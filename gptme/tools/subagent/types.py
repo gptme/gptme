@@ -24,6 +24,7 @@ if sys.version_info >= (3, 11):
 else:
     from typing_extensions import NotRequired
 
+from ...codeblock import Codeblock
 from ..base import ToolFormat, ToolUse
 
 if TYPE_CHECKING:
@@ -1119,34 +1120,41 @@ class Subagent:
             )
 
         # Ignore quoted calls in questions when reading the finished report too.
-        from ..yield_checkpoint import (
-            find_signal_payloads,
-            iter_xml_signal_calls,
-            without_signal_calls,
-        )
+        from ..yield_checkpoint import iter_xml_signal_calls, without_signal_calls
 
         completion_content = without_signal_calls(terminal_msg.content, "clarify")
-        # Check for a complete tool call in the terminal assistant message.
-        # Try parsing as ToolUse first
-        tool_uses = list(
-            ToolUse.iter_from_content(
-                completion_content, tool_format_override="markdown"
-            )
-        )
+        # Parse markdown independently of the parent's loaded tools, just as
+        # clarification detection does. Every format participates in source order.
+        line_starts = [0]
+        for line in completion_content.splitlines(keepends=True):
+            line_starts.append(line_starts[-1] + len(line))
+        tool_uses = [
+            ToolUse("complete", [], block.content, start=line_starts[block.start or 0])
+            for block in Codeblock.iter_from_markdown(completion_content)
+            if block.lang.split() == ["complete"]
+        ]
         # A child's native tool format need not match the parent's current format.
-        native_tools = list(
-            ToolUse.iter_from_content(completion_content, tool_format_override="tool")
-        )
+        # This parser also returns loaded markdown tools (with line offsets).
+        # Keep them as prose-recovery boundaries, using character offsets too.
+        native_tools = [
+            replace(call, start=line_starts[call.start or 0])
+            if call.kwargs is None
+            else call
+            for call in ToolUse.iter_from_content(
+                completion_content, tool_format_override="tool"
+            )
+        ]
         # Skip XML groups quoted in fences, but preserve fences inside real
         # completion answers. Yield recognition shares the same boundary rule.
         xml_tools = list(iter_xml_signal_calls(completion_content))
-        complete_tool = next(
+        complete_tool = min(
             (
                 tu
                 for tu in tool_uses + native_tools + xml_tools
                 if tu.tool == "complete"
             ),
-            None,
+            key=lambda tu: tu.start or 0,
+            default=None,
         )
 
         if complete_tool:
@@ -1225,24 +1233,6 @@ class Subagent:
             return ReturnType(
                 "success",
                 result + f"\n\nFull log: {self.logdir}",
-                **usage,
-                tool_uses=n_tool_uses,
-                duration_s=duration_s,
-            )
-
-        # Fallback: the parent may not have ``complete`` loaded, and ToolUse only
-        # finds the markdown blocks of loaded tools. Take the first call, as above.
-        reports = find_signal_payloads(completion_content, "complete", "result")
-        if reports:
-            report = reports[0].strip()
-            result = (
-                self._normalize_json_result(report)
-                if report
-                else "Task completed (no summary provided)"
-            )
-            return ReturnType(
-                "success",
-                f"{result}\n\nFull log: {self.logdir}",
                 **usage,
                 tool_uses=n_tool_uses,
                 duration_s=duration_s,

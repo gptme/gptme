@@ -2822,6 +2822,106 @@ class TestClarifyBlock:
         assert result.status == "success"
         assert str(result.result).startswith("Done\n")
 
+    @pytest.mark.parametrize("signal", ["clarify", "complete"])
+    @pytest.mark.parametrize("wrapper", ["tool-use", "function_calls"])
+    @pytest.mark.parametrize("fence_lang", ["", "xml"])
+    @pytest.mark.parametrize("standalone_format", [None, "markdown", "xml", "tool"])
+    def test_xml_signal_with_fenced_closing_tag_keeps_quoted_calls_opaque(
+        self, tmp_path, signal, wrapper, fence_lang, standalone_format
+    ):
+        tag = signal if wrapper == "tool-use" else f'invoke name="{signal}"'
+        closing = signal if wrapper == "tool-use" else "invoke"
+        payload = (
+            f"Like this?\n```{fence_lang}\n<{signal}>x</{closing}>\n```\n"
+            "```complete\nDone\n```"
+        )
+        call = f"<{wrapper}>\n<{tag}>\n{payload}\n</{closing}>\n</{wrapper}>"
+        if standalone_format:
+            call += (
+                "\n"
+                + {
+                    "markdown": "```complete\nReal report\n```",
+                    "xml": "<tool-use>\n<complete>\nReal report\n</complete>\n</tool-use>",
+                    "tool": '@complete(call_real): {"result": "Real report"}',
+                }[standalone_format]
+            )
+        result = self._make_subagent(tmp_path, call)._read_log()
+        if signal == "clarify" and not standalone_format:
+            assert (result.status, result.result) == ("clarification_needed", payload)
+        else:
+            expected = "Real report" if signal == "clarify" else payload
+            assert result.status == "success"
+            assert str(result.result).startswith(expected + "\n")
+
+    @pytest.mark.parametrize("question", [["JSON?", "CSV?"], {"format": "JSON?"}])
+    def test_structured_native_question_is_json_not_python_repr(
+        self, tmp_path, question
+    ):
+        call = f"@clarify(call_1): {json.dumps({'question': question})}"
+        result = self._make_subagent(tmp_path, call)._read_log()
+        assert (result.status, result.result) == (
+            "clarification_needed",
+            json.dumps(question),
+        )
+
+    @pytest.mark.parametrize("first_format", ["markdown", "xml", "tool"])
+    @pytest.mark.parametrize("second_format", ["markdown", "xml", "tool"])
+    @pytest.mark.parametrize("complete_loaded", [True, False])
+    @pytest.mark.parametrize("signal", ["clarify", "complete"])
+    def test_mixed_format_signals_use_source_order_with_any_parent_toolset(
+        self,
+        tmp_path,
+        monkeypatch,
+        first_format,
+        second_format,
+        complete_loaded,
+        signal,
+    ):
+        import gptme.tools as tools_module
+        from gptme.tools.complete import tool as complete_tool
+
+        monkeypatch.setattr(
+            tools_module,
+            "get_tool_for_langtag",
+            lambda lang: (
+                complete_tool if complete_loaded and lang == "complete" else None
+            ),
+        )
+
+        def report(fmt, text):
+            parameter = "question" if signal == "clarify" else "result"
+            return {
+                "markdown": f"```{signal}\n{text}\n```",
+                "xml": f"<tool-use>\n<{signal}>\n{text}\n</{signal}>\n</tool-use>",
+                "tool": f"@{signal}(call_{text}): {json.dumps({parameter: text})}",
+            }[fmt]
+
+        content = (
+            report(first_format, "first") + "\n\n" + report(second_format, "second")
+        )
+        result = self._make_subagent(tmp_path, content)._read_log()
+        if signal == "clarify":
+            assert (result.status, result.result) == ("clarification_needed", "first")
+        else:
+            assert result.status == "success"
+            assert str(result.result).startswith("first\n")
+
+    def test_native_completion_does_not_consume_markdown_work_as_prose(
+        self, tmp_path, monkeypatch
+    ):
+        import gptme.tools as tools_module
+        from gptme.tools.shell import tool as shell_tool
+
+        monkeypatch.setattr(
+            tools_module,
+            "get_tool_for_langtag",
+            lambda lang: shell_tool if lang == "shell" else None,
+        )
+        content = "```shell\ntrue\n```\n@complete(call_x): {}"
+        result = self._make_subagent(tmp_path, content)._read_log()
+        assert result.status == "success"
+        assert str(result.result).startswith("Task completed (no summary provided)\n")
+
     def test_complete_wins_over_a_question_that_is_part_of_its_syntax(self, tmp_path):
         done = "<tool-use>\n<complete>\nDone\n</complete>\n</tool-use>"
         sa = self._make_subagent(tmp_path, f"{done}\n\n```clarify\nuse\n```")

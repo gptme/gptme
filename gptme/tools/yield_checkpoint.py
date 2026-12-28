@@ -110,8 +110,11 @@ def find_signal_payloads(content: str, tool: str, parameter: str) -> list[str]:
     mistaken for calls. Parse markdown blocks directly because ToolUse filters
     those by loaded tools.
     """
+    line_starts = [0]
+    for line in content.splitlines(keepends=True):
+        line_starts.append(line_starts[-1] + len(line))
     calls: list[tuple[int, str]] = [
-        (block.start or 0, block.content)
+        (line_starts[block.start or 0], block.content)
         for block in Codeblock.iter_from_markdown(content)
         if block.lang.split() == [tool]
     ]
@@ -130,15 +133,20 @@ def find_signal_payloads(content: str, tool: str, parameter: str) -> list[str]:
                 if call.kwargs is not None
                 else call.content
             )
-            calls.append((call.start or 0, payload or ""))
+            if payload is None:
+                payload = ""
+            elif not isinstance(payload, str):
+                payload = json.dumps(payload)
+            calls.append((call.start or 0, payload))
     return [payload for _, payload in sorted(calls, key=lambda item: item[0])]
 
 
 def _signal_call_ranges(content: str, tool: str) -> list[tuple[int, int]]:
     """Locate signal calls in each format, including cross-format quoted calls."""
+    fences = _codeblock_char_ranges(content)
     ranges = [
         (start, end)
-        for start, end in _codeblock_char_ranges(content)
+        for start, end in fences
         if Codeblock.from_markdown(content[start:end]).lang.split() == [tool]
     ]
     for call in ToolUse.iter_from_content(content, tool_format_override="tool"):
@@ -155,6 +163,10 @@ def _signal_call_ranges(content: str, tool: str) -> list[tuple[int, int]]:
             if tag:
                 closing = f"</{tag.group(1)}>"
                 end = content.find(closing, start)
+                # iter_xml_signal_calls treats fenced examples as opaque; the
+                # source span must use the same closing tag as the payload parser.
+                while end >= 0 and any(left <= end < right for left, right in fences):
+                    end = content.find(closing, end + len(closing))
                 if end >= 0:
                     ranges.append((start, end + len(closing)))
     return ranges
