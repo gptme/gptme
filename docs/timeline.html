@@ -350,6 +350,11 @@
 <li class="toctree-l1"><a class="reference internal" href="misc/acronyms.html">What does “gptme” stand for?</a></li>
 <li class="toctree-l1 current active"><a class="current reference internal" href="#">Timeline</a></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="changelog.html">Changelog</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="releases/v0.41.1.html">v0.41.1</a></li>
+<li class="toctree-l2"><a class="reference internal" href="releases/v0.41.0.html">v0.41.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="releases/v0.40.2.html">v0.40.2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="releases/v0.40.1.html">v0.40.1</a></li>
+<li class="toctree-l2"><a class="reference internal" href="releases/v0.40.0.html">v0.40.0</a></li>
 <li class="toctree-l2"><a class="reference internal" href="releases/v0.39.0.html">v0.39.0</a></li>
 <li class="toctree-l2"><a class="reference internal" href="releases/v0.38.0.html">v0.38.0</a></li>
 <li class="toctree-l2"><a class="reference internal" href="releases/v0.37.0.html">v0.37.0</a></li>
@@ -660,6 +665,44 @@
 </section>
 <section id="id1">
 <h2>2026<a class="headerlink" href="#id1" title="Link to this heading">#</a></h2>
+<p>December</p>
+<ul class="simple">
+<li><p>v0.41.1 (2026-12-26)</p>
+<ul>
+<li><p>Typing ahead in <code class="docutils literal notranslate"><span class="pre">gptme-tui</span></code> no longer approves a command by accident; the <code class="docutils literal notranslate"><span class="pre">read</span></code> tool is on in new chats</p></li>
+<li><p>OpenAI models that are switched off in January are no longer listed or chosen; the web UI counts the cost of a whole chat</p></li>
+</ul>
+</li>
+<li><p>v0.41.0 (2026-12-26)</p>
+<ul>
+<li><p>Stop and Ctrl+C end the running command; a restart or a lost connection no longer loses what you wrote</p></li>
+<li><p>Files that gptme changed can be taken back; PDF, Word, Excel and PowerPoint files can be read</p></li>
+</ul>
+</li>
+<li><p>v0.40.2 (2026-12-26)</p>
+<ul>
+<li><p>Asks before more things run, are read or are changed: the <code class="docutils literal notranslate"><span class="pre">gh</span></code> tool, shell reads through variables, login files</p></li>
+<li><p>A new task in the web UI starts at once; WebP pictures and large photos reach the model</p></li>
+</ul>
+</li>
+<li><p>v0.40.1 (2026-12-25)</p>
+<ul>
+<li><p>Fixes for Windows consoles, Enter with a Japanese or Chinese word in the web UI, <code class="docutils literal notranslate"><span class="pre">/undo</span></code> and <code class="docutils literal notranslate"><span class="pre">/rename</span></code></p></li>
+</ul>
+</li>
+<li><p>v0.40.0 (2026-12-24)</p>
+<ul>
+<li><p>Web UI: fewer confirmation prompts in the workspace, clickable file names, messages while gptme works</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">/btw</span></code> for side questions, <code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">chats</span> <span class="pre">export</span> <span class="pre">-f</span> <span class="pre">jsonl</span></code></p></li>
+<li><p>Clearer errors for local models, and a stop for endlessly repeated lines</p></li>
+</ul>
+</li>
+<li><p>v0.39.0 (2026-12-02)</p>
+<ul>
+<li><p>MCP tools for coding agents (<code class="docutils literal notranslate"><span class="pre">ask_model</span></code>, <code class="docutils literal notranslate"><span class="pre">search_chats</span></code>), realtime voice gateway mode</p></li>
+</ul>
+</li>
+</ul>
 <p>August</p>
 <ul class="simple">
 <li><p>v0.33.0 (2026-08-19)</p>
