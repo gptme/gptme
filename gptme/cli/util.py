@@ -1680,11 +1680,16 @@ def _parse_call_arg(fn: Callable[..., Any], key: str, value: str) -> Any:
     try:
         return adapter.validate_python(value)
     except ValidationError as e:
-        error = e
+        error = e.errors()[0]
     try:
         return adapter.validate_json(value)
-    except ValidationError:
-        raise ValueError(f"{error.errors()[0]['msg']}, got: {value}") from None
+    except ValidationError as e:
+        # The JSON was read, so its error names what is wrong inside it.
+        if e.errors()[0]["type"] != "json_invalid":
+            error = e.errors()[0]
+    where = "".join(f"[{part!r}]" for part in error["loc"])
+    prefix = f"{where}: " if where else ""
+    raise ValueError(f"{prefix}{error['msg']}, got: {value}")
 
 
 @tools.command("call")

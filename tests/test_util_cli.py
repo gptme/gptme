@@ -1103,6 +1103,18 @@ def test_tools_call_names_the_argument_that_does_not_fit(
     assert "got: many" in result.output
 
 
+def test_tools_call_names_the_bad_element_of_a_list(monkeypatch: pytest.MonkeyPatch):
+    def fn(ids: list[str]):
+        raise AssertionError("not reached")
+
+    result = _call_with_args(monkeypatch, fn, 'ids=["a", 1]')
+    assert result.exit_code == 1
+    assert "Argument 'ids': [1]: Input should be a valid string" in result.output
+
+    result = _call_with_args(monkeypatch, fn, "ids=a")
+    assert "Input should be a valid list, got: a" in result.output
+
+
 @pytest.mark.parametrize(
     ("error", "shown"),
     [(ValueError("not a URL: nope"), "not a URL: nope"), (KeyError(), "KeyError")],
