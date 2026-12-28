@@ -872,10 +872,8 @@ def _is_pdf_url(url: str) -> bool:
         # Manual redirect following: every hop is allowlist-checked
         # before the request is made.
         response = _request_allowlisted("HEAD", url, timeout=10)
-        if not response.ok:
-            # Both backends can discover a PDF during the real load. A probe GET
-            # here could use up a link that works only once.
-            return False
+        # If HEAD is refused, don't probe with a GET: that could use up a link
+        # that works only once. Both backends notice a PDF during the real load.
         content_type = response.headers.get("Content-Type", "").lower()
         return "application/pdf" in content_type
     except requests.RequestException:
