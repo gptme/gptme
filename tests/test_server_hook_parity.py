@@ -6,6 +6,7 @@ explicit triggers, and guard against the two loops drifting apart again.
 """
 
 import re
+import threading
 from pathlib import Path
 from uuid import uuid4
 
@@ -78,7 +79,13 @@ def conversation(client, tmp_path, monkeypatch):
     monkeypatch.setattr(
         "gptme.server.session_step._try_auto_name_and_notify", lambda *a, **kw: None
     )
+    threads_before = set(threading.enumerate())
     yield name, session, manager
+    # A correction starts a continuation step on its own thread. Let it finish
+    # while this test's patches are still in place, or it runs inside the next
+    # test and takes that test's replies and hook messages.
+    for thread in set(threading.enumerate()) - threads_before:
+        thread.join(timeout=10)
     SessionManager.remove_session(session.id)
 
 
