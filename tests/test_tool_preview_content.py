@@ -77,7 +77,7 @@ def test_py_call_from_before_ipython_was_loaded_is_checked(monkeypatch):
     from gptme.hooks import trigger_hook as _trigger_hook
 
     init_tools(["ipython"])
-    seen = []
+    seen: list[str] = []
 
     def spy(hook_type, *args, **kwargs):
         seen.extend(a.tool_use.tool for a in args if hasattr(a, "tool_use"))
