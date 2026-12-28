@@ -6553,7 +6553,7 @@ def test_compress_content_treats_a_quoted_pointer_as_text():
     assert len(compressed) < len(content)
 
 
-def test_split_sentences_makes_every_list_item_its_own_unit():
+def test_split_sentences_splits_lists_at_their_top_level_items():
     from gptme.tools.autocompact.scoring import _split_sentences
 
     text = "Steps:\n\n1. Install deps\n2. Run it. Twice.\n   - with a flag\n3) Deploy\n\nDone"
@@ -6563,8 +6563,7 @@ def test_split_sentences_makes_every_list_item_its_own_unit():
         "Steps:",
         "1. Install deps",
         "2. Run it.",
-        "Twice.",
-        "- with a flag",
+        "Twice.\n   - with a flag",
         "3) Deploy\n\nDone",
     ]
     pairs = zip(separators, sentences, strict=True)
@@ -6579,3 +6578,18 @@ def test_compress_content_drops_single_items_of_a_list_without_full_stops():
 
     kept = [line for line in lines if line in compressed.split("\n")]
     assert 10 < len(kept) < len(lines)
+
+
+@pytest.mark.parametrize("stop", ["", "."])
+def test_compress_content_never_moves_a_nested_item_to_another_parent(stop):
+    from gptme.tools.autocompact import compress_content
+
+    pairs = [
+        f"- Install part {i}{stop}\n  - with the flag --part-{i}{stop}"
+        for i in range(30)
+    ]
+    compressed = compress_content("\n".join(pairs))
+
+    assert len(compressed) < len("\n".join(pairs))
+    kept = [pair for pair in pairs if pair in compressed]
+    assert compressed == "\n".join(kept)

@@ -400,6 +400,9 @@ _SENTENCE_GAP_RE = re.compile(
     r"((?<=[.!?])\s+|\n\s{0,80}(?=(?:[-*+]|\d{1,9}[.)])[ \t]))"
 )
 
+# An indented list item: the gap before it, joined with its marker.
+_NESTED_ITEM_RE = re.compile(r"\n(?:[ ]{2,}|[ ]*\t[ \t]*)(?:[-*+]|\d{1,9}[.)])(?:\s|$)")
+
 # The number of an ordered-list item, alone on its line.
 _LIST_NUMBER_RE = re.compile(r"(?:^|\n)[ \t]*\d+\.$")
 
@@ -407,13 +410,16 @@ _LIST_NUMBER_RE = re.compile(r"(?:^|\n)[ \t]*\d+\.$")
 def _split_sentences(text: str) -> tuple[list[str], list[str]]:
     """Split text into sentences and list items, with the whitespace before each.
 
-    The number of a list item ("2.") stays with the item's text.
+    The number of a list item ("2.") stays with the item's text, and an indented
+    item with the text before it: alone, it would seem to belong to another item.
     """
     parts = _SENTENCE_GAP_RE.split(text)
     sentences = [parts[0]]
     separators = [""]
     for separator, sentence in zip(parts[1::2], parts[2::2]):
-        if _LIST_NUMBER_RE.search(sentences[-1]):
+        if _LIST_NUMBER_RE.search(sentences[-1]) or _NESTED_ITEM_RE.search(
+            separator + sentence[:12]
+        ):
             sentences[-1] += separator + sentence
         else:
             sentences.append(sentence)
