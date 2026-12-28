@@ -29,6 +29,7 @@ from gptme.llm import (
     mark_llm_reply_origin,
 )
 from gptme.llm.credential_errors import _env_key_source, describe_provider_failure
+from gptme.llm.sent_keys import sent_keys
 from gptme.message import Message
 
 SECRET = "sk-very-secret"
@@ -497,7 +498,7 @@ def test_a_key_replaced_while_the_request_was_in_flight_is_not_printed(
     # The same text is what the server and the TUI store and show
     assert sent not in describe_provider_failure(exc.value)
     # What we noted is on the object only: it is not part of its text
-    assert exc.value._gptme_sent_keys == (sent,)
+    assert sent_keys(exc.value) == (sent,)
     assert later not in shown
 
 
