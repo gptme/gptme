@@ -11,8 +11,9 @@ from textual.app import App
 from textual.widgets import Static
 
 from gptme.hooks import ConfirmationResult
+from gptme.hooks.confirm import get_confirmation
 from gptme.logmanager import LogManager
-from gptme.tools import ToolUse
+from gptme.tools import ToolUse, init_tools
 from gptme.tui.app import ConfirmScreen, GptmeApp
 
 
@@ -102,3 +103,41 @@ async def test_risky_call_is_marked_before_it_is_approved(
         # it has not been blocked, and the rule's name helps nobody here
         assert "blocked" not in warning.lower()
         assert "[rule:" not in warning
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool", "command", "asks"),
+    [
+        ("shell", "ls -la", False),
+        ("shell", "cat README.md", False),
+        ("watch", "run cat README.md", False),
+        ("shell", "touch notes.txt", True),
+        ("shell", "ls && touch notes.txt", True),
+        ("shell", "cat .env", True),
+        ("save", "hello", True),
+    ],
+)
+async def test_only_calls_the_allowlist_leaves_open_are_asked(
+    tool: str, command: str, asks: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The dialog used to outrank the allowlist, so every ``ls`` was asked."""
+    monkeypatch.chdir(tmp_path)
+    init_tools(["shell", "watch", "save"])
+    use = ToolUse(tool, ["notes.txt"] if tool == "save" else [], command)
+    app = GptmeApp(
+        LogManager([], logdir=tmp_path / "chat", lock=False), workspace=tmp_path
+    )
+    async with app.run_test() as pilot:
+        answer = asyncio.create_task(
+            asyncio.to_thread(get_confirmation, use, workspace=tmp_path)
+        )
+        asked = False
+        async with asyncio.timeout(10):
+            while not answer.done():
+                if isinstance(app.screen, ConfirmScreen) and not asked:
+                    asked = True
+                    await pilot.press("n")
+                await pilot.pause(0.01)
+        assert asked is asks
+        assert ((await answer).action.value == "confirm") is not asks

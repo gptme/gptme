@@ -4161,12 +4161,13 @@ class GptmeApp(App):
         self._named_logdir = self.manager.logdir
         self._write_title(push=True)
         # confirmation dialog for tool execution; takes precedence over the
-        # CLI hook (priority 0) registered by init()
+        # CLI hook (priority 0) registered by init(), but runs after the shell
+        # and watch allowlists (10), so read-only commands need no answer
         register_hook(
             name="tui_confirm",
             hook_type=HookType.TOOL_CONFIRM,
             func=self._tui_confirm_hook,
-            priority=100,
+            priority=5,
         )
         # same for agent questions (elicit): without this they fall back to
         # input()/getpass on a terminal Textual owns
