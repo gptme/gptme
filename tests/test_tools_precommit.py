@@ -1292,7 +1292,13 @@ class TestRunRunner:
         def interrupted(_seconds):
             raise KeyboardInterrupt
 
-        def end_early(*_args, **_kwargs):
+        communicate = subprocess.Popen.communicate
+        runners: list[subprocess.Popen] = []
+
+        def end_early(process, *args, **kwargs):
+            if runners:
+                return communicate(process, *args, **kwargs)
+            runners.append(process)
             self._wait_for_hook(pid_file)
             monkeypatch.setattr("gptme.tools.precommit.time.sleep", interrupted)
             raise KeyboardInterrupt
@@ -1302,6 +1308,7 @@ class TestRunRunner:
             _run_runner(cmd, timeout=30)
         monkeypatch.undo()
         self._assert_stops(int(pid_file.read_text(encoding="utf-8")))
+        assert runners[0].returncode is not None, "the runner is a zombie"
 
     def test_real_timeout_stops_the_hooks(self, runner):
         cmd, pid_file = runner

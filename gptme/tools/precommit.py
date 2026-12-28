@@ -31,6 +31,7 @@ Enable with: --tools precommit
 Or configure pre-commit checks via: GPTME_CHECK=true
 """
 
+import contextlib
 import logging
 import os
 import shutil
@@ -130,12 +131,12 @@ def _run_runner(
     try:
         stdout, stderr = process.communicate(timeout=timeout)
     except BaseException:  # timeout or Ctrl-C
-        _stop_runner(process)
         try:
+            _stop_runner(process)
+        finally:  # a second Ctrl-C must not leave a zombie and open pipes
             # Bounded: a hook that was not found can hold the pipes open.
-            process.communicate(timeout=5)
-        except subprocess.TimeoutExpired:
-            pass
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.communicate(timeout=5)
         raise
     result = subprocess.CompletedProcess(cmd, process.returncode, stdout, stderr)
     if check:
