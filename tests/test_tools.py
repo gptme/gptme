@@ -10,6 +10,7 @@ import pytest
 
 from gptme.message import Message
 from gptme.tools import (
+    _collect_tool_modules,
     _discover_tools,
     clear_tools,
     execute_msg,
@@ -1004,6 +1005,32 @@ def test_discover_tools_knows_the_users_own_second_file(
     assert f"nosuch_helper is next to {importer}" in caplog.text
     assert f'Add "{package}" to PYTHONPATH' in caplog.text
     assert "To add nosuch_helper" not in caplog.text
+
+
+def test_discover_tools_helps_with_a_package_of_tools(tmp_path, monkeypatch, caplog):
+    """An empty __init__.py and a file for each tool: the same help as for one module."""
+    package = tmp_path / "manytools"
+    package.mkdir()
+    (package / "__init__.py").touch()
+    (package / "search.py").write_text("import nosuch_pkg\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(tmp_path)
+
+    assert _discover_tools(["manytools"]) == []
+    assert "'nosuch_pkg' for module manytools.search" in caplog.text
+    assert "To add nosuch_pkg" in caplog.text
+
+
+def test_discover_tools_gives_no_command_for_gptmes_own_tools(monkeypatch, caplog):
+    """What they need comes with an extra of gptme, not with `--with`."""
+    import gptme.tools
+
+    def missing(name):
+        raise ModuleNotFoundError("No module named 'nosuch_pkg'", name="nosuch_pkg")
+
+    monkeypatch.setattr("gptme.tools.importlib.import_module", missing)
+    _collect_tool_modules("gptme.tools", gptme.tools)
+    assert "'nosuch_pkg' for module gptme.tools.save" in caplog.text
+    assert "To add nosuch_pkg" not in caplog.text
 
 
 def test_tool_loading_handles_mutating_module_members(monkeypatch):

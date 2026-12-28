@@ -176,10 +176,13 @@ def _collect_tool_modules(
         try:
             submodule = importlib.import_module(full_submodule_name)
         except ModuleNotFoundError as e:
+            # What gptme's own tools need comes with one of its extras.
+            own = full_submodule_name.startswith("gptme.")
             logger.warning(
-                "Missing dependency '%s' for module %s",
+                "Missing dependency '%s' for module %s%s",
                 e.name,
                 full_submodule_name,
+                "" if own else missing_module_help(e),
             )
             continue
         except Exception:
