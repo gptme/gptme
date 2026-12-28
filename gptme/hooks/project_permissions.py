@@ -136,9 +136,13 @@ class Permissions:
 # ------------------------------------------------------------------- storage
 
 
+def _store_dir() -> Path:
+    return get_state_dir() / "project-permissions"
+
+
 def _store_path(root: Path) -> Path:
     key = hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:32]
-    return get_state_dir() / "project-permissions" / f"{key}.json"
+    return _store_dir() / f"{key}.json"
 
 
 def _created(root: Path) -> str:
@@ -228,7 +232,7 @@ def _changing() -> Iterator[None]:
     """One change at a time, or a parallel session brings back a removed rule."""
     from ..util.history import _history_lock
 
-    folder = _store_path(Path.cwd()).parent
+    folder = _store_dir()
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     with _history_lock(folder / "changes"):
         yield
@@ -244,7 +248,7 @@ def remember(root: Path, offer: Offer) -> None:
 def load_all() -> list[tuple[Path, Permissions]]:
     """Every project that is still there and has something allowed."""
     found = []
-    for file in _store_path(Path.cwd()).parent.glob("*.json"):
+    for file in _store_dir().glob("*.json"):
         try:
             root = Path(json.loads(file.read_text(encoding="utf-8"))["project"]["path"])
             permissions = load(root)

@@ -665,6 +665,15 @@ def test_a_damaged_record_does_not_hide_the_others(ws):
     assert [root for root, _ in pp.load_all()] == [ws]
 
 
+def test_works_when_the_folder_of_the_process_is_gone(ws, tmp_path, monkeypatch):
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    monkeypatch.chdir(gone)
+    gone.rmdir()
+    allow(ws, ("pytest",))
+    assert [root for root, _ in pp.load_all()] == [ws]
+
+
 def test_home_directory_is_no_project(ws, monkeypatch):
     allow(ws, ("pytest",))
     monkeypatch.setenv("HOME", str(ws / "tests"))
