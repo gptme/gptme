@@ -4,6 +4,7 @@ The children here run the real ``chat()`` loop in a real thread; only the model
 reply is scripted.
 """
 
+import importlib
 import threading
 import time
 from collections.abc import Callable
@@ -12,7 +13,6 @@ from types import SimpleNamespace
 
 import pytest
 
-import gptme.chat as chat_module
 import gptme.llm.llm_mock as llm_mock
 import gptme.tools.subagent.execution as execution
 import gptme.tools.subagent.hooks as hooks
@@ -60,6 +60,8 @@ def replies(monkeypatch, tmp_path) -> list[str]:
     script: list[str] = []
 
     monkeypatch.setattr(llm_mock, "_generate", lambda *a: script.pop(0))
+    # `gptme.chat` can also be the function the package exports.
+    chat_module = importlib.import_module("gptme.chat")
     monkeypatch.setattr(chat_module, "_start_auto_naming_thread", lambda *a, **k: None)
     monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
     monkeypatch.setenv("GPTME_NO_EXAMPLES", "1")
