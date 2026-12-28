@@ -1,12 +1,14 @@
 """Web search through the conversation's ChatGPT login."""
 
 import json
+import threading
 from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
 
 from gptme.llm import llm_openai_subscription as subscription
+from gptme.llm import request_cancel, subagent_deadline
 from gptme.llm.models import set_default_model
 from gptme.llm.models.resolution import _default_model_var
 from gptme.tools import browser
@@ -114,6 +116,46 @@ def test_a_cancelled_subagent_sends_no_search(post, monkeypatch):
     set_default_model("openai-subscription/gpt-6-astra")
     assert browser.search("query", "chatgpt").startswith("Error:")
     post.assert_not_called()
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["answering", "silent"])
+def test_a_subagent_cancelled_while_searching_asks_no_other_engine(
+    post, monkeypatch, fails
+):
+    asked = []
+    monkeypatch.setattr(browser, "search_lynx", lambda q, engine: asked.append(engine))
+    set_default_model("openai-subscription/gpt-6-astra")
+    worker = threading.current_thread()
+
+    def cancelled_meanwhile(*args, **kwargs):
+        request_cancel.abort_thread(worker)
+        if fails:
+            raise requests.ReadTimeout("silent")
+        return stream(SEARCHED, message("Too late."))
+
+    post.side_effect = cancelled_meanwhile
+    request_cancel.bind_thread_request_cancel()
+    try:
+        with pytest.raises(request_cancel.RequestAborted):
+            browser.search("query")
+    finally:
+        request_cancel.release_thread_request_cancel()
+    assert asked == []
+
+
+def test_a_subagent_out_of_time_asks_no_other_engine(post, monkeypatch):
+    asked = []
+    monkeypatch.setattr(browser, "search_lynx", lambda q, engine: asked.append(engine))
+    set_default_model("openai-subscription/gpt-6-astra")
+
+    def time_runs_out(*args, **kwargs):
+        monkeypatch.setattr(subagent_deadline._deadline, "value", 1.0, raising=False)
+        raise requests.ReadTimeout("silent")
+
+    post.side_effect = time_runs_out
+    with pytest.raises(TimeoutError, match="deadline"):
+        browser.search("query")
+    assert asked == []
 
 
 @pytest.mark.parametrize("model", [None, "openai/gpt-6-luna", "local/llama3.2:3b"])
