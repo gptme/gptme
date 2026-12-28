@@ -5,6 +5,7 @@ reply is scripted.
 """
 
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -215,6 +216,39 @@ def test_batches_do_not_announce_what_they_return(replies):
     assert _notices() == []
 
 
+@pytest.mark.parametrize("collect", ["wait_any", "wait_all"])
+def test_collecting_the_loser_later_delivers_it(replies, collect):
+    """The first wait_any() stored b's result without returning it."""
+    replies += ["1", "2"]
+    job = subagent_batch([("b", "x"), ("a", "x")], model="mock/echo")
+    first, _ = job.wait_any(timeout=20)
+    _join("a")
+    _join("b")
+    other = {"a": "b", "b": "a"}[first]
+    deadline = time.monotonic() + 10
+    while other not in job.results and time.monotonic() < deadline:
+        time.sleep(0.01)
+    job.results.pop(first)  # so that wait_any() returns the stored one
+    if collect == "wait_any":
+        assert job.wait_any(timeout=20)[0] == other
+    else:
+        assert set(job.wait_all(timeout=20)) == {"a", "b"}
+    assert _notices() == []
+
+
+def test_stored_batch_result_does_not_silence_a_continuation(replies):
+    replies += ["144", "169"]
+    job = subagent_batch([("a", "x")], model="mock/echo")
+    job.wait_all(timeout=20)
+    _join("a")
+    subagent_continue("a", "And 13 * 13?")
+    _join("a")
+    assert "144" in job.wait_all(timeout=20)["a"]["result"]
+    notices = _notices()
+    assert len(notices) == 1
+    assert "169" in notices[0]
+
+
 def test_loser_of_a_race_is_still_announced(replies, monkeypatch):
     """wait_any() returns one result. The parent has not seen the other."""
     release = threading.Event()
@@ -280,5 +314,5 @@ def test_placeholder_does_not_hide_the_real_outcome(tmp_path):
     run = Subagent("a", "x", None, Path(tmp_path / "a"), None)
     _subagents.append(run)
     set_subagent_result_if_absent("a", ReturnType("success", "144"), attempt=run)
-    _mark_delivered("a", "timeout")
+    _mark_delivered(run, "timeout")
     assert not run.result_delivered
