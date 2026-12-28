@@ -6397,3 +6397,116 @@ def test_resume_via_llm_chunks_history_larger_than_window(
     # Chunk requests for the omitted prefix, then the final summarizer request.
     assert len(requests) > 1, "no chunk requests: oldest history was dropped"
     assert any("OLDEST-0 " in m.content for m in requests[0])
+
+
+_FILLER = [f"Point {i} describes the ordinary case number {i}." for i in range(12)]
+
+
+@pytest.mark.parametrize(
+    ("opening", "closing"),
+    [("````md\n```py\n", "\n```\n````"), ("~~~py\n", "\n~~~")],
+)
+def test_compress_content_keeps_code_in_every_kind_of_fence(opening, closing):
+    from gptme.tools.autocompact import compress_content
+
+    code = "# Step one. Then two.\na = 1\n# Read it. Close it. Go on.\nreturn a"
+    block = f"{opening}{code}{closing}"
+    content = "\n\n".join([*_FILLER[:6], block, *_FILLER[6:]])
+
+    compressed = compress_content(content)
+
+    assert len(compressed) < len(content)
+    assert block in compressed
+
+
+def test_compress_content_keeps_lines_and_list_numbers():
+    from gptme.tools.autocompact import compress_content
+
+    lines = [f"{i}. Item {i} is one step of the plan." for i in range(1, 21)]
+    content = "Here is the plan.\n\n" + "\n".join(lines) + "\n\nThat is all of it."
+
+    compressed = compress_content(content)
+
+    kept = [line for line in compressed.split("\n") if line]
+    assert 5 < len(kept) < len(lines)
+    assert set(kept) <= {"Here is the plan.", *lines, "That is all of it."}
+
+
+def test_compress_content_keeps_a_paragraph_break_before_a_dropped_sentence():
+    from gptme.tools.autocompact.scoring import _join_kept, _split_sentences
+
+    sentences, separators = _split_sentences("One.\n\nTwo. Three.\n  Four.")
+    assert sentences == ["One.", "Two.", "Three.", "Four."]
+    assert _join_kept([(0, "One."), (2, "Three.")], separators) == "One.\n\nThree."
+    assert _join_kept([(0, "One."), (3, "Four.")], separators) == "One.\n\n  Four."
+
+
+def test_compress_content_restores_code_inside_reasoning():
+    from gptme.tools.autocompact import compress_content
+
+    think = "<think>Try this.\n```py\nx = 1\n```\nIt works.</think>"
+    assert think in compress_content("\n\n".join([think, *_FILLER]))
+
+
+def test_second_compression_keeps_the_pointer_to_the_full_text(tmp_path):
+    """Errors and paths score higher than the pointer, which then was dropped."""
+    from gptme.logmanager import LogManager
+    from gptme.tools.autocompact import auto_compact_log
+
+    answer = "\n\n".join(
+        f"Fixed the error in /src/mod{i}.py, so test {i} no longer failed."
+        for i in range(300)
+    )
+    manager = LogManager(
+        [
+            Message("user", "hi"),
+            Message("assistant", answer),
+            *(Message("user", f"question {i}") for i in range(4)),
+        ],
+        logdir=tmp_path / "conversation",
+        lock=False,
+    )
+    manager.write()
+
+    log = manager.log.messages
+    lengths = [len(answer)]
+    for _ in range(2):
+        log = list(
+            auto_compact_log(
+                log,
+                limit=1_000_000,
+                logdir=manager.logdir,
+                source_logfile=manager.logfile,
+            )
+        )
+        lengths.append(len(log[1].content))
+        assert log[1].content.count(f"Master context: {manager.logfile} (bytes ") == 1
+    assert lengths[0] > lengths[1] > lengths[2]
+
+
+def test_mostly_code_answer_is_left_whole_when_the_pointer_costs_more(tmp_path):
+    from gptme.logmanager import LogManager
+    from gptme.tools.autocompact import auto_compact_log
+
+    code = "\n".join(f"value_{i} = compute({i})" for i in range(400))
+    answer = f"One. Two. Three. Four. Five.\n\n```js\n{code}\n```"
+    manager = LogManager(
+        [
+            Message("user", "hi"),
+            Message("assistant", answer),
+            *(Message("user", f"question {i}") for i in range(4)),
+        ],
+        logdir=tmp_path / "conversation",
+        lock=False,
+    )
+    manager.write()
+
+    log = list(
+        auto_compact_log(
+            manager.log.messages,
+            limit=1_000_000,
+            logdir=manager.logdir,
+            source_logfile=manager.logfile,
+        )
+    )
+    assert log[1].content == answer
