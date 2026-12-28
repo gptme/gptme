@@ -39,6 +39,9 @@ Show the conversation log.
    /log           # Show visible messages
    /log --hidden  # Include hidden system messages
 
+The TUI already shows the conversation, so ``/log --hidden`` there does the same as
+``/display hidden on``.
+
 /edit
 ^^^^^
 
