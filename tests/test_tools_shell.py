@@ -727,6 +727,18 @@ def real_tokenizer():
     return tokenizer
 
 
+def test_shorten_stdout_very_long_run_of_blanks(monkeypatch, real_tokenizer):
+    """tiktoken gives up on it with a ValueError, which failed the whole command."""
+    monkeypatch.setattr(shell_module, "get_tokenizer", lambda _model: real_tokenizer)
+
+    stdout = "first" + " " * 3_000_000 + "last"
+    shortened = _shorten_stdout(stdout, pre_tokens=2000, post_tokens=8000)
+
+    assert "output truncated" in shortened
+    assert shortened.startswith("first")
+    assert shortened.endswith("last")
+
+
 def test_shorten_stdout_special_tokens_are_plain_text(monkeypatch, real_tokenizer):
     """Special tokens in shell output truncate as text instead of crashing.
 

@@ -101,7 +101,7 @@ from ..util.context_savings import record_context_savings
 from ..util.output_storage import save_large_output
 from ..util.redact import redact_secret_values_from_output
 from ..util.terminal import LiveEchoFilter, collapse_progress, strip_escape_sequences
-from ..util.tokens import get_tokenizer, len_tokens
+from ..util.tokens import encode_text, get_tokenizer, len_tokens
 from ..util.win_pipe import (
     kill_process_tree,
     pipe_bytes_available,
@@ -4837,10 +4837,7 @@ def _shorten_stdout(
         model_name = model.model if model else "gpt-4"
         tokenizer = get_tokenizer(model_name)
         if tokenizer is not None:
-            # Count special token strings (e.g. "<|endoftext|>") as plain text,
-            # matching len_tokens(); default encode() raises ValueError on them,
-            # which would fail the whole tool call.
-            tokens = tokenizer.encode(stdout, disallowed_special=[])
+            tokens = encode_text(tokenizer, stdout)
             stdout_tokens_model = model_name
             will_truncate_by_tokens = len(tokens) > pre_tokens + post_tokens
         else:
@@ -4940,7 +4937,7 @@ def _shorten_stdout(
             model_name = model.model if model else "gpt-4"
             tokenizer = get_tokenizer(model_name)
             if tokenizer is not None:
-                tokens = tokenizer.encode(stdout, disallowed_special=[])
+                tokens = encode_text(tokenizer, stdout)
                 stdout_tokens_model = model_name
         if tokenizer is not None and len(tokens) > pre_tokens + post_tokens:
             truncation_msg = "... (output truncated"
