@@ -1423,7 +1423,7 @@ def execute_python(
     yield from (_strip_message_controls(m) for m in messages)
     if (
         messages
-        and (last_messages or result.result is None)
+        and (last_messages or (result.result is None and post_images == pre_images))
         and not captured_stdout
         and not captured_stderr
         and result.success

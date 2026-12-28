@@ -518,7 +518,8 @@ def test_messages_keep_what_the_cell_printed(in_process):
     assert "Message" not in second.content
 
 
-def test_messages_before_an_error_or_a_result(in_process):
+def test_messages_before_an_error_or_a_result(in_process, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     cell = _TWO_PICTURES + 'look("a")\n'
     first, second = execute_python(cell + "1 / 0", [], None)
     assert first.content == "picture a"
@@ -526,6 +527,11 @@ def test_messages_before_an_error_or_a_result(in_process):
     first, second = execute_python(cell + "6 * 7", [], None)
     assert first.content == "picture a"
     assert "42" in second.content
+    # A plot saved by the last line keeps its preview.
+    plot = "from pathlib import Path\nx = Path('p.png').write_bytes(b'png')"
+    first, second = execute_python(cell + plot, [], None)
+    assert first.content == "picture a"
+    assert (second.metadata or {}).get("artifacts")
     # Nothing is left over for the next cell, and other calls stay unshown.
     (only,) = execute_python("len('abcde')\nx = 1", [], None)
     assert only.content.strip() == "Executed code block."
