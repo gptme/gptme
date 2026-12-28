@@ -900,7 +900,18 @@ def _read_start(path: str) -> str:
 
 
 _NPM_LOGIN_KEY = re.compile(r"auth(?!or)|token|passw|secret|key|cert", re.IGNORECASE)
-_URL_LOGIN = re.compile(r"://[^/\s]*[^/\s:@][^/\s]*@")
+# ``user:password@host``, or anything in the query or after ``#name=``.
+_URL_LOGIN = re.compile(r"://(?:[^/\s]*[^/\s:@][^/\s]*@|\S*(?:\?\S|#\S*=\S))")
+_LOGIN_WORD = rf"(?:{_NPM_LOGIN_KEY.pattern})\w*[\"']?"
+# A login written without ``=``: ``token: value``, ``_authToken value``.
+_LOGIN_AFTER_COLON = re.compile(rf"{_LOGIN_WORD}\s*:\s*[\"']*[^\s\"']", re.IGNORECASE)
+_LOGIN_AFTER_SPACE = re.compile(rf"{_LOGIN_WORD}\s+[\"']*[^\s\"']", re.IGNORECASE)
+# In a comment, "ask for a token before you publish" is prose. A word with a digit
+# after ``token``, a token's prefix or a long word with a digit is not.
+_LOGIN_IN_COMMENT = re.compile(
+    rf"{_LOGIN_WORD}\s+\S*\d|\b(?:npm|gh[a-z])_\w|(?=[\w-]*\d)[\w-]{{20,}}",
+    re.IGNORECASE,
+)
 
 
 def _is_npmrc_without_login(path: str) -> bool:
@@ -920,14 +931,19 @@ def _is_npmrc_without_login(path: str) -> bool:
     if len(text) >= _READ_LIMIT or "-----BEGIN" in text:
         return False
     for line in text.splitlines():
-        key, _, value = re.sub(r"\$\{\w+\??\}", "", line).partition("=")
-        if _URL_LOGIN.search(value):
+        line = re.sub(r"\$\{\w+\??\}", "", line).strip()
+        key, _, value = line.partition("=")
+        value = value.strip(" \t\"'")
+        if _URL_LOGIN.search(line):
             return False
-        if _NPM_LOGIN_KEY.search(key) and value.strip(" \t\"'") not in (
-            "",
-            "true",
-            "false",
-        ):
+        if _NPM_LOGIN_KEY.search(key) and value not in ("", "true", "false"):
+            return False
+        comment = line.startswith(("#", ";"))
+        if (comment or not value) and _LOGIN_AFTER_COLON.search(line):
+            return False
+        if comment and _LOGIN_IN_COMMENT.search(line):
+            return False
+        if not comment and not value and _LOGIN_AFTER_SPACE.search(key):
             return False
     return True
 
