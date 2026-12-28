@@ -904,6 +904,9 @@ gptme<span class="w"> </span>--tools<span class="w"> </span>save,patch,./my_tool
 
 <span class="c1"># Load multiple custom tool files (additive — one '+' is enough)</span>
 gptme<span class="w"> </span>--tools<span class="w"> </span>+./tools/search.py,./tools/deploy.py<span class="w"> </span><span class="s2">"prompt"</span>
+
+<span class="c1"># In the web UI: the default tools and yours, for every conversation</span>
+gptme-server<span class="w"> </span>serve<span class="w"> </span>--tools<span class="w"> </span>+./my_tool.py
 </pre></div>
 </div>
 <p>The <code class="docutils literal notranslate"><span class="pre">+</span></code> prefix adds tools on top of the default toolset. Without <code class="docutils literal notranslate"><span class="pre">+</span></code>, the argument replaces the entire toolset — so you’d need to explicitly list any built-in tools you still want.</p>

@@ -802,6 +802,12 @@ gptme<span class="w"> </span>--tools<span class="w"> </span>none<span class="w">
 gptme<span class="w"> </span>--tools<span class="w"> </span>read-only<span class="w"> </span><span class="s2">"summarise this repo"</span>
 </pre></div>
 </div>
+<p><code class="docutils literal notranslate"><span class="pre">gptme-server</span> <span class="pre">serve</span> <span class="pre">--tools</span></code> takes the same syntax. There the result is also the
+limit for every conversation: a client can pick from these tools, but not add
+others. MCP tools are not among the defaults that <code class="docutils literal notranslate"><span class="pre">+name</span></code> and <code class="docutils literal notranslate"><span class="pre">-name</span></code> start
+from. <code class="docutils literal notranslate"><span class="pre">--tools</span> <span class="pre">&quot;+./my_tool.py,+github.*&quot;</span></code> allows those of the MCP server
+<code class="docutils literal notranslate"><span class="pre">github</span></code>; a new conversation starts with an MCP tool only if you give its full
+name.</p>
 <p>In <code class="docutils literal notranslate"><span class="pre">gptme-server</span></code>, <code class="docutils literal notranslate"><span class="pre">TOOL_ALLOWLIST</span></code> sets the tools a new conversation starts
 with (from the environment or your user config, not a project’s), and a client can
 still pick others. A value that cannot be parsed, or names an unknown tool, stops
