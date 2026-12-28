@@ -487,7 +487,7 @@ gptme 'convert to h265 and adjust the volume' @video.mp4
 git diff | gptme 'complete the TODOs in this diff'
 
 # Fix failing tests
-make test | gptme 'fix the failing tests'
+make test 2>&1 | gptme 'fix the failing tests'
 
 # Auto-approve tool confirmations (user can still watch and interrupt)
 gptme -y 'run the test suite and fix any failing tests'
