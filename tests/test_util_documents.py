@@ -729,6 +729,7 @@ def test_odt_header_footer_and_notes(tmp_path, starts_with_letter):
 
     s = 'xmlns:s="urn:oasis:names:tc:opendocument:xmlns:style:1.0"'
     styles = '<s:style s:name="P1" s:master-page-name="Last"/>'
+    styles += '<s:style s:name="P9" s:master-page-name="Envelope"/>'
     shared = ""
     if starts_with_letter == "own style":  # then no page has the style "Standard"
         styles += '<s:style s:name="P0" s:master-page-name="Letter"/>'
@@ -736,6 +737,7 @@ def test_odt_header_footer_and_notes(tmp_path, starts_with_letter):
         styles += '<s:style s:name="P0" s:parent-style-name="Sender"/>'
         shared = '<s:style s:name="Sender" s:master-page-name="Letter"/>'
     body = (
+        "<x:tracked-changes><x:p x:style-name='P9'>Deleted</x:p></x:tracked-changes>"
         f"<x:p x:style-name='P0'>Total 625{note('footnote', 1, 'Excluding VAT.')} SEK</x:p>"
         f'<x:p x:style-name="P1">End{note("endnote", "i", "Valid 30 days.")}</x:p>'
     )

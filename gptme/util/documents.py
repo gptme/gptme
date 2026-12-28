@@ -1216,19 +1216,8 @@ def _odf_take_notes(root: ET.Element) -> list[str]:
     A note stands inside its paragraph, right behind the word or the amount it
     belongs to. Leaves a mark like ``[^1]`` there and returns the notes.
     """
-    found: list[ET.Element] = []
-
-    def find(el: ET.Element) -> None:
-        for child in el:
-            tag = _local(child.tag)
-            if tag == "note":
-                found.append(child)
-            elif tag != "tracked-changes":
-                find(child)
-
-    find(root)
     texts: dict[str, list[str]] = {"": [], "e": []}
-    for note in found:
+    for note in [el for el in root.iter() if _local(el.tag) == "note"]:
         kind = "e" if _attr(note, "note-class") == "endnote" else ""
         mark = f"[^{kind}{len(texts[kind]) + 1}]"
         body = next((e for e in note if _local(e.tag) == "note-body"), None)
@@ -1244,12 +1233,9 @@ def _odf_first_style(root: ET.Element) -> str | None:
     """The style of the first paragraph or table of a text document."""
     for body in root:
         for text in body:
-            for child in text if _local(text.tag) == "text" else ():
-                if _local(child.tag) == "tracked-changes":
-                    continue
-                for el in child.iter():
-                    if _local(el.tag) in ("p", "h", "table"):
-                        return _attr(el, "style-name")
+            for el in text.iter() if _local(text.tag) == "text" else ():
+                if _local(el.tag) in ("p", "h", "table"):
+                    return _attr(el, "style-name")
     return None
 
 
@@ -1323,6 +1309,10 @@ def _odf(r: _ZipReader) -> DocumentText:
     ):
         raise DocumentError("The document is password-protected.")
     root = r.xml("content.xml")
+    for el in list(root.iter()):
+        for child in list(el):
+            if _local(child.tag) == "tracked-changes":  # text that was deleted
+                el.remove(child)
     out = _Out()
     tables = slides = cells = 0
 
@@ -1356,7 +1346,7 @@ def _odf(r: _ZipReader) -> DocumentText:
                 slides += 1
                 out.add(f"--- Slide {slides} ---")
                 walk(child)
-            elif tag != "tracked-changes":  # text that was deleted
+            else:
                 walk(child)
 
     def add_parts(label: str, parts: list[ET.Element]) -> None:
