@@ -11,7 +11,7 @@ Tools to let the assistant control a browser, including:
  - converting PDFs to images (using pdftoppm, ImageMagick, or vips)
 
 Reading pages works with nothing but gptme itself: ``read_url`` fetches
-the page and turns it into text. PDFs also need the ``docs`` extra. It reads what the server sends, so a page that
+the page or PDF and turns it into text. It reads what the server sends, so a page that
 builds its text with JavaScript needs a browser. A page may take 30 seconds and
 5 MB; a redirect from a public host into the local network is not followed.
 

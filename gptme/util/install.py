@@ -333,10 +333,9 @@ def get_browser_setup_commands(browser: str = "chromium-headless-shell") -> str:
     return f"{extra}\n{get_browser_install_command(browser)}"
 
 
+# gptme's own start, so that every browser setting counts: engine, path, CDP address.
 _BROWSER_CHECK = (
-    "from playwright.sync_api import sync_playwright\n"
-    "with sync_playwright() as p:\n"
-    "    p.{engine}.launch().close()\n"
+    "from gptme.tools._browser_thread import BrowserThread; BrowserThread().stop()"
 )
 
 
@@ -345,8 +344,8 @@ def _run(command: str, dry_run: bool) -> bool:
     return dry_run or subprocess.run(command, shell=True, check=False).returncode == 0
 
 
-def _browser_starts(engine: str) -> subprocess.CompletedProcess[str]:
-    command = [sys.executable, "-c", _BROWSER_CHECK.format(engine=engine)]
+def _browser_starts() -> subprocess.CompletedProcess[str]:
+    command = [sys.executable, "-c", _BROWSER_CHECK]
     try:
         return subprocess.run(
             command, capture_output=True, text=True, timeout=120, check=False
@@ -389,14 +388,18 @@ def setup_browser(dry_run: bool = False) -> bool:
         return False
     if dry_run:
         return True
-    check = _browser_starts(engine)
-    if check.returncode != 0 and sys.platform.startswith("linux"):
+    check = _browser_starts()
+    if (
+        check.returncode != 0
+        and sys.platform.startswith("linux")
+        and "Custom browser executable not found" not in check.stderr
+    ):
         # Most often the system libraries the browser needs are missing.
         deps = _shell_join(
             [sys.executable, "-m", "playwright", "install-deps", browser]
         )
         if _run(sudo + deps, dry_run):
-            check = _browser_starts(engine)
+            check = _browser_starts()
     if check.returncode != 0:
         lines = (check.stderr or check.stdout).strip().splitlines()
         print("The browser does not start:", *lines[-5:], sep="\n  ")

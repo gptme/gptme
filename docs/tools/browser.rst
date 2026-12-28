@@ -17,7 +17,7 @@ Without a browser
 ~~~~~~~~~~~~~~~~~
 
 Nothing to install. ``read_url`` fetches pages itself and turns them into
-text (PDFs also need the ``docs`` extra). Text that a page builds with JavaScript is not there, and there is no
+text; PDFs work too. Text that a page builds with JavaScript is not there, and there is no
 clicking or screenshots. The session's ``--allow-hosts`` rules apply to every
 redirect.
 

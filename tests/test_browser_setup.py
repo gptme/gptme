@@ -1,7 +1,9 @@
 """`gptme-util tools setup browser`: each step only when needed, then a real start."""
 
+import os
 import subprocess
 import sys
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -28,6 +30,9 @@ def machine(monkeypatch):
         )
 
     monkeypatch.delenv("GPTME_BROWSER_ENGINE", raising=False)
+    # Only the environment counts here, not the config files of this computer.
+    config = SimpleNamespace(get_env=lambda key: os.environ.get(f"GPTME_{key}"))
+    monkeypatch.setattr("gptme.config.get_config", lambda: config)
     monkeypatch.setattr(install.subprocess, "run", run)
     monkeypatch.setattr(install, "detect_install_environment", lambda: "venv")
     monkeypatch.setattr(install.sys, "platform", "linux")
@@ -121,17 +126,31 @@ def test_cli_exit_code_follows_the_result(machine):
     assert CliRunner().invoke(main, ["tools", "setup", "browser"]).exit_code == 0
 
 
-def test_the_configured_engine_is_downloaded_and_started(machine, monkeypatch):
+def test_the_configured_engine_is_downloaded(machine, monkeypatch):
     monkeypatch.setenv("GPTME_BROWSER_ENGINE", "firefox")
-    checked: list[str] = []
-    real_run = install.subprocess.run
-
-    def run(command, *args, **kwargs):
-        if not isinstance(command, str):
-            checked.append(command[-1])
-        return real_run(command, *args, **kwargs)
-
-    monkeypatch.setattr(install.subprocess, "run", run)
     assert install.setup_browser()
     assert machine["shell"][0].endswith("-m playwright install firefox")
-    assert "p.firefox.launch()" in checked[0]
+
+
+def test_the_check_starts_the_browser_that_gptme_is_set_to_use(monkeypatch):
+    pytest.importorskip("playwright")
+    monkeypatch.delenv("GPTME_BROWSER_CDP_URL", raising=False)
+    monkeypatch.delenv("BROWSER_CDP_URL", raising=False)
+    monkeypatch.setenv("GPTME_BROWSER_EXECUTABLE_PATH", "/missing/browser")
+    check = install._browser_starts()
+    assert check.returncode != 0
+    assert "Custom browser executable not found: /missing/browser" in check.stderr
+
+
+def test_a_wrong_browser_path_is_not_answered_with_system_libraries(
+    machine, monkeypatch, capsys
+):
+    message = "RuntimeError: Custom browser executable not found: /missing/browser."
+    monkeypatch.setattr(
+        install,
+        "_browser_starts",
+        lambda: subprocess.CompletedProcess([], 1, "", message),
+    )
+    assert not install.setup_browser()
+    assert not any("install-deps" in command for command in machine["shell"])
+    assert "/missing/browser" in capsys.readouterr().out
