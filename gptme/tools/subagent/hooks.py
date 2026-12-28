@@ -12,6 +12,7 @@ children and zombie threads with dangling concurrency slots.
 import logging
 import threading
 from collections.abc import Generator
+from contextlib import nullcontext
 from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -25,7 +26,6 @@ from .types import (
     Status,
     Subagent,
     _completion_queue,
-    _delivery_lock,
     _progress_queue,
     _shadowed_subagents,
     _subagent_results,
@@ -357,39 +357,36 @@ def notify_completion(
     read the result (see ``mark_result_delivered``). The agent ID can't tell:
     a continuation reuses it.
     """
-    if run is not None and run.result_delivered:
-        _play_completion_cue(status)
-        return
     parent_logdir = _notification_parent(agent_id, parent_logdir=parent_logdir)
     parent_branch = _notification_branch(agent_id, parent_logdir, parent_branch)
-    if _notify_server(
-        parent_logdir,
-        agent_id,
-        status,
-        summary,
-        branch=parent_branch,
-    ):
-        _play_completion_cue(status)
-    else:
-        notice = (parent_logdir, agent_id, status, summary, parent_branch)
-        with _delivery_lock:
-            # The parent may have read the result since the check above.
-            delivered = run is not None and run.result_delivered
-            if not delivered:
-                _completion_queue.put(notice)
-                if run is not None:
-                    object.__setattr__(run, "queued_notice", notice)
-        if delivered:
-            _play_completion_cue(status)
-            return
-        from ...util.notification_ready import signal
-
-        signal(parent_logdir)
-        logger.debug(
-            "Queued completion notification for subagent '%s': %s",
+    queued = False
+    # Held across the wake. A parent that reads the result meanwhile can't leave
+    # its tool call until the lock is free, so the wake finds it busy and the
+    # notice is queued, where the read then drops it.
+    with run._delivery_lock if run is not None else nullcontext():
+        if not (run is not None and run.result_delivered) and not _notify_server(
+            parent_logdir,
             agent_id,
             status,
-        )
+            summary,
+            branch=parent_branch,
+        ):
+            notice = (parent_logdir, agent_id, status, summary, parent_branch)
+            _completion_queue.put(notice)
+            if run is not None:
+                object.__setattr__(run, "queued_notice", notice)
+            queued = True
+    if not queued:
+        _play_completion_cue(status)
+        return
+    from ...util.notification_ready import signal
+
+    signal(parent_logdir)
+    logger.debug(
+        "Queued completion notification for subagent '%s': %s",
+        agent_id,
+        status,
+    )
 
 
 def mark_result_delivered(run: Subagent) -> None:
@@ -398,7 +395,7 @@ def mark_result_delivered(run: Subagent) -> None:
     A result is published before its notice is queued, so a wait can return in
     between: the mark then makes ``notify_completion`` skip the notice.
     """
-    with _delivery_lock:
+    with run._delivery_lock:
         object.__setattr__(run, "result_delivered", True)
         notice = run.queued_notice
         object.__setattr__(run, "queued_notice", None)

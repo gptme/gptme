@@ -146,10 +146,6 @@ _subagent_results_lock = threading.Lock()
 _completion_queue: queue.Queue[tuple[Path | None, str, Status, str, str | None]] = (
     queue.Queue()
 )
-# Guards ``Subagent.result_delivered`` together with the run's queued notice, so
-# a result is either announced or read by the parent, never both. Taken before
-# ``_completion_queue.mutex``.
-_delivery_lock = threading.Lock()
 _progress_queue: queue.Queue[
     tuple[Path | None, str, str] | tuple[Path | None, str, str, str]
 ] = queue.Queue()
@@ -623,6 +619,10 @@ class Subagent:
     result_delivered: bool = field(default=False, init=False, compare=False, repr=False)
     queued_notice: tuple | None = field(
         default=None, init=False, compare=False, repr=False
+    )
+    # Taken before the server's conversation lock and ``_completion_queue.mutex``.
+    _delivery_lock: threading.Lock = field(
+        default_factory=threading.Lock, init=False, compare=False, repr=False
     )
     # In-memory request used by exact pipeline cancellation and by the fallback
     # when the public cancel API cannot write the thread's control file.

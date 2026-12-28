@@ -5,6 +5,7 @@ reply is scripted.
 """
 
 import importlib
+import json
 import threading
 import time
 from collections.abc import Callable
@@ -29,6 +30,7 @@ from gptme.tools.subagent import (
     subagent_wait,
     subagent_wait_any,
 )
+from gptme.tools.subagent.persistence import _subagent_to_dict
 from gptme.tools.subagent.types import (
     ReturnType,
     Subagent,
@@ -329,3 +331,11 @@ def test_task_that_never_started_leaves_an_older_run_alone(tmp_path):
     result = subagent_parallel([("a", "x")], timeout=0, max_concurrent=1)
     assert result[0]["status"] == "timeout"
     assert len(_notices()) == 1
+
+
+def test_run_with_a_queued_notice_can_be_persisted(tmp_path):
+    run = Subagent("a", "x", None, tmp_path / "a", None, parent_logdir=tmp_path)
+    _subagents.append(run)
+    hooks.notify_completion("a", "success", "144", parent_logdir=tmp_path, run=run)
+    assert run.queued_notice is not None
+    json.dumps(_subagent_to_dict(run))
