@@ -33,7 +33,7 @@ import shlex
 from dataclasses import dataclass, field
 
 from ..guards._bash_parse import _split_lines as _split_lines
-from ..guards._secret_reach import AG_NUMBER
+from ..guards._secret_reach import AG_NUMBER, ag_number_too_big
 from .shell_heredoc import (
     _ANSI_C,
     _COMMENT,
@@ -167,6 +167,7 @@ _RG_LONG_VALUE = _fs(
 # -z/--search-zip (decompression), --print-long-lines is fine but
 # anything spawning a process is not.
 # after, before and context take a value only with `=`, never the next word.
+_AG_CONTEXT_OPTION = re.compile(r"-[^-ABCGgmp]*[ABC]|--(?:after|before|context)=")
 _AG_LONG = _fs(
     """
     ackmate affinity after all-text all-types before break color color-line-number
@@ -608,6 +609,10 @@ def _check_segment(segment: list[str]) -> bool:
         permitted, consumes_next = _check_flag_token(token, spec)
         if not permitted:
             return False
+        if binary == "ag" and (match := _AG_CONTEXT_OPTION.match(token)):
+            following = segment[index] if consumes_next and index < len(segment) else ""
+            if ag_number_too_big(token[match.end() :] or following):
+                return False
         if consumes_next:
             if index >= len(segment):
                 return False

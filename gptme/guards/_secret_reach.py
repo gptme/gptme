@@ -119,6 +119,8 @@ class _Grep:
     silver_searcher: bool = False
     # ag prints the ignore files it loads, whatever the pattern is.
     debug: bool = False
+    # A number too big for ag changes which word is the pattern.
+    unclear: bool = False
     # ag searches the folder even in a pipe with --vimgrep and three others.
     ignores_pipe: bool = False
     # `ag -g NAME` lists the names in a folder, but prints a file it is given.
@@ -192,6 +194,23 @@ _AG_CONTEXT = {"-A", "-B", "-C", "--after", "--before", "--context"}
 # The next word that `ag -A`, `-B` and `-C` take as their value. Any other word they
 # give back: it is an option of its own, or the pattern.
 AG_NUMBER = re.compile(r"\s*[+-]?\d+", re.ASCII)
+
+
+def ag_number_too_big(value: str) -> bool:
+    """Whether the number that ``value`` starts with does not fit in a C long.
+
+    ag gives such a word back too, and after it every later value of ``-A``, ``-B``
+    and ``-C``. Which word is the pattern is then not worth working out: ask.
+    """
+    match = AG_NUMBER.match(value)
+    if match is None:
+        return False
+    number = match[0].strip()
+    digits = number.lstrip("+-").lstrip("0")
+    # The length comes first: int() refuses a very long text.
+    return len(digits) > 19 or int(digits or "0") >= 2**63 + number.startswith("-")
+
+
 _AG_VALUE = {
     "-g",
     "-G",
@@ -254,6 +273,10 @@ def _parse_ag(
         """Apply one option; ``value`` is the text attached to it, if any."""
         nonlocal case
         if name in _AG_CONTEXT:
+            word = value
+            if value is None and not name.startswith("--") and pending:
+                word = pending[-1][0]
+            result.unclear |= word is not None and ag_number_too_big(word)
             # A separate word counts only after the short form, and only if it is
             # a number: `ag -C TOKEN` and `ag --context 2` search for that word.
             if (
@@ -1331,8 +1354,8 @@ def find_secret_reach(
                 node=node,
                 extra_args=extra_arg_nodes,  # type: ignore[arg-type]
             )
-            if grep.debug:
-                # Which ignore files it loads depends on the folder and on git's
+            if grep.debug or grep.unclear:
+                # With debug, which ignore files it loads depends on the folder and on git's
                 # settings: any of them can be a link to a secret file, and
                 # core.excludesfile can name one.
                 return (node.text or b"").decode(errors="replace")

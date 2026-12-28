@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from gptme.guards.secret_path import reads_secret
+from gptme.tools.shell_flags import flags_permitted
 from gptme.tools.shell_validation import is_allowlisted
 
 
@@ -196,6 +197,49 @@ def test_ag_long_context_option_takes_only_an_attached_value(
     assert is_allowlisted(f"ag {context}=2 TODO")
     assert is_allowlisted(f"ag {context} -i TODO")
     assert is_allowlisted(f"ag TODO {context}")
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        "-C 99999999999999999999",
+        "-A 9223372036854775808",
+        "-B +9223372036854775808",
+        "-C -9223372036854775809",
+        "-uC 99999999999999999999",
+        "-C99999999999999999999",
+        "--context=99999999999999999999",
+        # ag gives back every later value too, also after a word that only starts
+        # with such a number.
+        "-A 99999999999999999999 -C 2",
+        "-C 2 -A 99999999999999999999",
+        "-A 99999999999999999999x -C 2",
+        # int() refuses this many digits.
+        pytest.param(f"-C {'9' * 5000}", id="5000 digits"),
+    ],
+)
+def test_ag_context_number_too_big_asks(project: Path, options: str) -> None:
+    """ag takes the number as the pattern, and the next word as a file."""
+    command = f"ag -v {options} prod.env notes.txt"
+    assert reads_secret(command, project)
+    assert not flags_permitted(command)
+    assert not is_allowlisted(command)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        "-C 9223372036854775807 load",
+        "-C -9223372036854775808 load",
+        "-C 000000000000000000000002 load",
+        "-C 2 99999999999999999999",
+        "--context 99999999999999999999",
+        "99999999999999999999 src",
+    ],
+)
+def test_ag_number_that_fits_or_is_the_pattern(project: Path, arguments: str) -> None:
+    assert not reads_secret(f"ag {arguments}", project)
+    assert is_allowlisted(f"ag {arguments}")
 
 
 def test_ag_file_name_search_of_home_asks(project: Path) -> None:
