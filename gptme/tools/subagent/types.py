@@ -10,6 +10,7 @@ Contains the core type definitions used across the subagent package:
 import json
 import logging
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -1198,6 +1199,11 @@ class Subagent:
                     summary, _ = strip_reasoning(
                         _strip_think_sig(completion_content[:first_call_start])
                     )
+                    # Masking an XML signal leaves its now-empty call envelope.
+                    # That envelope is syntax, not substantive report prose.
+                    summary = re.sub(
+                        r"<(tool-use|function_calls)>\s*</\1>", "", summary
+                    ).strip()
                     if summary:
                         # A real prose report may quote a clarification example.
                         # Keep it intact, but a question alone is not a report.

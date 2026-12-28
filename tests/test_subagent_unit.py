@@ -2960,7 +2960,9 @@ class TestClarifyBlock:
         assert result.status == "success"
         assert str(result.result).startswith("Done\n")
 
-    @pytest.mark.parametrize("question_format", ["markdown", "tool"])
+    @pytest.mark.parametrize(
+        "question_format", ["markdown", "tool", "xml", "xml_function_calls"]
+    )
     @pytest.mark.parametrize(
         "completion_kwargs", [{}, {"result": ""}, {"result": None}]
     )
@@ -2975,6 +2977,11 @@ class TestClarifyBlock:
             if question_format == "markdown"
             else '@clarify(call_q): {"question": "Which format?"}'
         )
+        if question_format.startswith("xml"):
+            wrapper = "tool-use" if question_format == "xml" else "function_calls"
+            tag = "clarify" if question_format == "xml" else 'invoke name="clarify"'
+            closing = "clarify" if question_format == "xml" else "invoke"
+            question = f"<{wrapper}><{tag}>Which?</{closing}></{wrapper}>"
         content = (
             prose + question + "\n@complete(call_x): " + json.dumps(completion_kwargs)
         )
