@@ -1,0 +1,191 @@
+import { getClientForServer } from '@/stores/serverClients';
+import { addServer, connectServer, serverRegistry$ } from '@/stores/servers';
+import { ApiClient, type EventStreamConnectionState } from '../api';
+
+const INSTANCE = 'https://fleet.gptme.ai/api/v1/instances/i1';
+const STATUS = 'https://fleet.gptme.ai/api/v1/operator/instances/i1';
+const ENDED = 'Your gptme.ai sign-in has ended.';
+const PASS = 'gptme_pat_abc';
+const sse = (ttl: number, id = 's') =>
+  `${btoa(JSON.stringify({ i: 'i1', e: Math.floor(Date.now() / 1000) + ttl })).replace(/=+$/, '')}.${id}`;
+
+class MockEventSource {
+  static instances: MockEventSource[] = [];
+  onopen: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  close = jest.fn();
+  constructor(public url: string) {
+    MockEventSource.instances.push(this);
+  }
+  get token() {
+    return new URL(this.url).searchParams.get('token');
+  }
+}
+
+/** The pass that the app gets for itself: gptme/gptme-cloud#1898. */
+describe('the pass of the app for gptme.ai', () => {
+  const originalEventSource = global.EventSource;
+  const originalFetch = global.fetch;
+  let fetchMock: jest.Mock;
+
+  beforeEach(() => {
+    MockEventSource.instances = [];
+    jest.useFakeTimers();
+    window.__TAURI_INTERNALS__ = {} as typeof window.__TAURI_INTERNALS__;
+    Object.defineProperty(global, 'EventSource', { value: MockEventSource, configurable: true });
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    delete window.__TAURI_INTERNALS__;
+    global.fetch = originalFetch;
+    Object.defineProperty(global, 'EventSource', {
+      value: originalEventSource,
+      configurable: true,
+    });
+  });
+
+  const answer = (status: number, body: object) =>
+    (global.fetch = fetchMock =
+      jest.fn().mockResolvedValue({ ok: status === 200, status, json: async () => body }));
+
+  async function subscribe(client: Pick<ApiClient, 'subscribeToEvents'>) {
+    const states: EventStreamConnectionState[] = [];
+    await client.subscribeToEvents('c', {
+      onConnectionState: (state: EventStreamConnectionState) => states.push(state),
+      onError: jest.fn(),
+    } as unknown as Parameters<ApiClient['subscribeToEvents']>[1]);
+    return states;
+  }
+  const streams = () => MockEventSource.instances;
+  const newClient = (token: string | null, url = INSTANCE, pass = PASS) =>
+    new ApiClient(url, `Bearer ${pass}`, token);
+
+  it('opens a stream without asking while its token is good', async () => {
+    answer(200, {});
+    const good = sse(3600);
+    await subscribe(newClient(good));
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(streams()[0].token).toBe(good);
+  });
+
+  it.each([
+    ['is about to end', () => sse(30)],
+    ['is missing', () => null],
+  ])('gets a new token first when the old one %s', async (_name, old) => {
+    const fresh = sse(7200, 'fresh');
+    answer(200, { status: 'running', sseToken: fresh });
+    await subscribe(newClient(old()));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe(STATUS);
+    expect(fetchMock.mock.calls[0][1].headers).toMatchObject({ Authorization: `Bearer ${PASS}` });
+    // Only a person may wake a sleeping instance (gptme/gptme-cloud#1368).
+    expect(fetchMock.mock.calls[0][1].headers).not.toHaveProperty('x-wake-request');
+    expect(streams().map((s) => s.token)).toEqual([fresh]);
+  });
+
+  it('gets a new token when a stream was refused although the clock here says it is good', async () => {
+    const fresh = sse(7200, 'fresh');
+    answer(200, { sseToken: fresh });
+    await subscribe(newClient(sse(3600)));
+    streams()[0].onerror?.();
+    await jest.advanceTimersByTimeAsync(1_500);
+    expect(streams()[1].token).toBe(fresh);
+  });
+
+  it('keeps the token when an open stream only dropped', async () => {
+    answer(200, { sseToken: sse(7200, 'fresh') });
+    await subscribe(newClient(sse(3600)));
+    streams()[0].onopen?.();
+    streams()[0].onerror?.();
+    await jest.advanceTimersByTimeAsync(1_500);
+    expect(streams()).toHaveLength(2);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('goes on with the old token when the network is down, and asks again later', async () => {
+    global.fetch = fetchMock = jest.fn().mockRejectedValue(new TypeError('offline'));
+    const old = sse(30);
+    const client = newClient(old);
+    await subscribe(client);
+    expect(streams()[0].token).toBe(old);
+    expect(client.signInEnded$.get()).toBe(false);
+
+    const fresh = sse(7200, 'fresh');
+    answer(200, { sseToken: fresh });
+    streams()[0].onerror?.();
+    await jest.advanceTimersByTimeAsync(1_500);
+    expect(streams()[1].token).toBe(fresh);
+  });
+
+  it('never puts the pass itself into an address', async () => {
+    answer(500, {});
+    await subscribe(newClient(null));
+    expect(streams()[0].url).not.toContain(PASS);
+  });
+
+  it.each(['token_revoked', 'token_expired', 'invalid_token'])(
+    'says that the sign-in has ended after %s, and asks nothing more',
+    async (error) => {
+      answer(401, { error });
+      const client = newClient(sse(3600));
+      const states = await subscribe(client);
+      streams()[0].onerror?.();
+      await jest.advanceTimersByTimeAsync(1_500);
+      expect(client.signInEnded$.get()).toBe(true);
+      expect(states[states.length - 1]).toEqual({ status: 'disconnected', message: ENDED });
+
+      window.dispatchEvent(new Event('online'));
+      await jest.advanceTimersByTimeAsync(3_600_000);
+      expect(streams()).toHaveLength(1);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each([
+    ['another refusal', 403, { error: 'insufficient_scope' }],
+    ['a failed lookup', 503, { error: 'token_resolution_unavailable' }],
+    ['an answer that names no reason', 401, {}],
+  ])('does not take %s for the end', async (_name, status, body) => {
+    answer(status, body);
+    const client = newClient(sse(3600));
+    await expect(client.getVoiceStatus()).rejects.toThrow();
+    expect(client.signInEnded$.get()).toBe(false);
+  });
+
+  it('says so when the app starts with a pass that was revoked', async () => {
+    answer(401, { error: 'token_revoked' });
+    const client = newClient(sse(3600));
+    await expect(client.checkConnection()).resolves.toBe(false);
+    expect(client.signInEnded$.get()).toBe(true);
+    expect(client.lastConnectionResult$.get()).toMatchObject({ ok: false, message: ENDED });
+  });
+
+  it.each([
+    ['on the website, which renews them itself', INSTANCE, PASS, false],
+    ['for a server of your own', 'https://my.server/api/v1/instances/i1', PASS, true],
+    ['with the sign-in of a browser', INSTANCE, 'h.e.s', true],
+  ])('leaves tokens alone %s', async (_name, url, pass, inApp) => {
+    if (!inApp) delete window.__TAURI_INTERNALS__;
+    answer(200, { sseToken: sse(7200) });
+    await subscribe(newClient(sse(30), url, pass));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps the client, and stores the new token for the next start', async () => {
+    const fresh = sse(7200, 'fresh');
+    answer(200, { sseToken: fresh });
+    const { id } = addServer({
+      name: 'gptme.ai',
+      baseUrl: INSTANCE,
+      authToken: PASS,
+      useAuthToken: true,
+      sseToken: sse(30),
+    });
+    connectServer(id);
+    const client = getClientForServer(id)!;
+    await subscribe(client as ApiClient);
+    expect(serverRegistry$.get().servers.find((s) => s.id === id)?.sseToken).toBe(fresh);
+    expect(getClientForServer(id)).toBe(client); // a new one would interrupt the open chats
+  });
+});

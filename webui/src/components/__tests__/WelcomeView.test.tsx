@@ -46,6 +46,7 @@ const lastConnectionResult$ = observable<null | {
   message: string;
   blocker?: 'insecure_content' | 'cross_origin';
 }>(null);
+const signInEnded$ = observable(false);
 let mockBaseUrl = 'http://localhost:5700';
 // Controls whether isLikelyChromeCorsPna() classifies the last probe URL as PNA.
 const mockIsLikelyChromeCorsPna = jest.fn().mockReturnValue(false);
@@ -93,6 +94,7 @@ jest.mock('@/contexts/ApiContext', () => {
         authHeader: null,
         lastConnectionResult$,
         compatibilityWarning$,
+        signInEnded$,
       },
       isConnected$,
       isAutoConnecting$,
@@ -199,6 +201,7 @@ describe('WelcomeView', () => {
     isConnected$.set(true);
     isAutoConnecting$.set(false);
     lastConnectionResult$.set(null);
+    signInEnded$.set(false);
     compatibilityWarning$.set(null);
     mockBaseUrl = 'http://localhost:5700';
     setupWizard$.step.set('welcome');
@@ -1067,6 +1070,28 @@ describe('WelcomeView', () => {
 
     expect(screen.getByText(/Connection refused/i)).toBeInTheDocument();
     expect(screen.queryByText(/Check the server URL and auth token/i)).not.toBeInTheDocument();
+  });
+
+  it('offers to sign in, not to retry, when the gptme.ai sign-in has ended', () => {
+    mockBaseUrl = 'https://fleet.gptme.ai/api/v1/instances/i1';
+    isConnected$.set(false);
+    signInEnded$.set(true);
+    lastConnectionResult$.set({
+      ok: false,
+      url: `${mockBaseUrl}/api/v2`,
+      reason: 'http_error',
+      message: 'Your gptme.ai sign-in has ended.',
+    });
+
+    render(
+      <SettingsProvider>
+        <WelcomeView />
+      </SettingsProvider>
+    );
+
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument();
+    expect(screen.getByText(/sign-in has ended. Sign in again to go on\./)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Retry connection/ })).not.toBeInTheDocument();
   });
 
   it('shows CORS guidance and the cors-origin command for a cors error on a custom server', () => {

@@ -9,6 +9,7 @@ import { use$, useObservable } from '@legendapp/state/react';
 import { ChatInput, type ChatOptions, type ChatInputHandle } from '@/components/ChatInput';
 import { AlertTriangle, History, Server, Copy, RotateCcw } from 'lucide-react';
 import { useSettings } from '@/contexts/SettingsContext';
+import { CloudSignInEndedBanner } from '@/components/CloudSignInEndedBanner';
 import { ExamplesSection } from '@/components/ExamplesSection';
 import { serverRegistry$, getConnectedServers } from '@/stores/servers';
 import { getExamples } from '@/utils/examples';
@@ -122,6 +123,7 @@ export const WelcomeView = () => {
   const isAutoConnecting = use$(isAutoConnecting$);
   const connectionStatus = useConnectionStatus();
   const lastConnectionResult = use$(api.lastConnectionResult$);
+  const signInEnded = use$(api.signInEnded$);
   const compatibilityWarning = use$(api.compatibilityWarning$);
   const providerStatusVersion = use$(setupWizard$.providerStatusVersion);
   const registry = use$(serverRegistry$);
@@ -608,7 +610,13 @@ export const WelcomeView = () => {
               </Alert>
             )}
 
-            {showDisconnected && (
+            {showDisconnected && signInEnded && (
+              <div className="mx-auto w-full max-w-2xl text-left">
+                <CloudSignInEndedBanner inChat={false} />
+              </div>
+            )}
+
+            {showDisconnected && !signInEnded && (
               <Alert className="mx-auto w-full max-w-2xl border-amber-500/30 bg-amber-500/10 text-left">
                 <Server className="h-4 w-4 text-amber-700 dark:text-amber-300" />
                 <AlertTitle>

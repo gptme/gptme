@@ -23,7 +23,15 @@ import type { ConversationSummary, GenerationRetry, Message, ToolUse } from '@/t
 import type { PendingElicitation } from '@/stores/conversations';
 import { hasAssistantReplyAfter } from '@/utils/assistantReply';
 import { getApiBaseUrl } from '@/utils/connectionConfig';
-import { CLOUD_SIGN_IN_ENDED, cloudSignInExpired } from '@/utils/cloudSession';
+import {
+  CLOUD_SIGN_IN_ENDED,
+  cloudSignInExpired,
+  hasAppPass,
+  isSignInEnded,
+  storeStreamToken,
+  streamTokenRunsOut,
+  streamTokenUrl,
+} from '@/utils/cloudSession';
 import { isTauriAndroid } from '@/utils/tauri';
 import { getTargetAddressSpace, isLocalUrl, withLocalAddressSpace } from '@/utils/addressSpace';
 import {
@@ -1056,6 +1064,8 @@ export class ApiClient {
   // Streams that got no greeting in time, `times` in a row, although nothing refused
   // them. `held`: a normal request was answered meanwhile (see checkHeldStream).
   private ungreetedStreams = new Map<string, { times: number; held: boolean }>();
+  // The last event stream failed before it opened, perhaps because of its token.
+  private streamTokenDoubtful = false;
   private wakeListenersInstalled = false;
   private wakeHandler: (() => void) | null = null;
   private isCleaningUp = false;
@@ -1497,12 +1507,12 @@ export class ApiClient {
     );
 
     if (!response.ok) {
-      if ([401, 403].includes(response.status) && cloudSignInExpired(this)) {
+      // Try to extract error message from response body (may be non-JSON, e.g. proxy HTML)
+      const errorData = await parseErrorJson(response);
+      if (isSignInEnded(this, response.status, errorData)) {
         this.signInEnded$.set(true);
         throw new ApiClientError(CLOUD_SIGN_IN_ENDED, 401); // not the gateway's "invalid or expired token"
       }
-      // Try to extract error message from response body (may be non-JSON, e.g. proxy HTML)
-      const errorData = await parseErrorJson(response);
       if (isApiErrorResponse(errorData)) {
         const apiError = normalizeApiError(errorData, response.status);
         throw new ApiClientError(apiError.message, apiError.status, apiError);
@@ -1520,6 +1530,30 @@ export class ApiClient {
     }
 
     return data as T;
+  }
+
+  /**
+   * Get a new token for the event stream if the app's own is about to end or may
+   * have been refused. An open stream outlives its token, so before opening one is
+   * early enough. If it fails, the old token stays and the next attempt asks again.
+   */
+  private async renewStreamToken(url: string): Promise<void> {
+    if (!this.streamTokenDoubtful && !streamTokenRunsOut(this.sseToken)) return;
+    const abort = new AbortController();
+    const timer = window.setTimeout(() => abort.abort(), 4000);
+    try {
+      const { sseToken } = await this.fetchJson<{ sseToken?: string }>(url, {
+        signal: abort.signal,
+      });
+      if (!sseToken) return;
+      this.sseToken = sseToken;
+      this.streamTokenDoubtful = false;
+      storeStreamToken(this);
+    } catch (error) {
+      console.warn('[ApiClient] Could not renew the event stream token:', error);
+    } finally {
+      window.clearTimeout(timer);
+    }
   }
 
   public async cancelPendingRequests() {
@@ -1587,6 +1621,14 @@ export class ApiClient {
     return promise;
   }
 
+  /** Remember it if a refused probe means that the gptme.ai sign-in has ended. */
+  private async noteSignInEnded(response: Response): Promise<boolean> {
+    const body = hasAppPass(this) ? await parseErrorJson(response).catch(() => null) : null;
+    const ended = isSignInEnded(this, response.status, body);
+    if (ended) this.signInEnded$.set(true);
+    return ended;
+  }
+
   private adoptSupersedingProbe(probe: ProbeAttempt): Promise<boolean> {
     // Reached only once _probeNonce has moved on, which means a newer
     // checkConnection() already replaced `adopt` with its own promise. Each
@@ -1608,6 +1650,8 @@ export class ApiClient {
       if (this._probeNonce !== nonce) return this.adoptSupersedingProbe(probe);
       if (!response.ok) {
         console.error('API endpoint returned non-OK status:', response.status);
+        const ended = await this.noteSignInEnded(response);
+        if (this._probeNonce !== nonce) return this.adoptSupersedingProbe(probe);
         this.isConnected$.set(false);
         this.compatibilityWarning$.set(null);
         this.lastConnectionResult$.set({
@@ -1615,8 +1659,9 @@ export class ApiClient {
           url,
           reason: 'http_error',
           status: response.status,
-          message:
-            `Server responded with HTTP ${response.status} ${response.statusText || ''}`.trim(),
+          message: ended
+            ? CLOUD_SIGN_IN_ENDED
+            : `Server responded with HTTP ${response.status} ${response.statusText || ''}`.trim(),
         });
         return false;
       }
@@ -1662,6 +1707,8 @@ export class ApiClient {
       }
       if (authResponse.status === 401) {
         console.error('API accepted the root probe but rejected authenticated routes:', 401);
+        const ended = await this.noteSignInEnded(authResponse);
+        if (this._probeNonce !== nonce) return this.adoptSupersedingProbe(probe);
         this.isConnected$.set(false);
         this.compatibilityWarning$.set(null);
         this.lastConnectionResult$.set({
@@ -1669,8 +1716,9 @@ export class ApiClient {
           url: authUrl,
           reason: 'http_error',
           status: 401,
-          message:
-            'Server is running but requires a bearer token. Paste the token printed by gptme-server.',
+          message: ended
+            ? CLOUD_SIGN_IN_ENDED
+            : 'Server is running but requires a bearer token. Paste the token printed by gptme-server.',
         });
         return false;
       }
@@ -2012,11 +2060,18 @@ export class ApiClient {
 
     // Wait for the cookie setup to complete before deciding auth method.
     // This eliminates the race condition where SSE connects before cookie is set.
-    if (this.authCookiePromise) {
+    const renewalUrl = streamTokenUrl(this);
+    if (this.authCookiePromise || renewalUrl) {
       await this.authCookiePromise;
+      if (renewalUrl) await this.renewStreamToken(renewalUrl);
       // Closed or replaced meanwhile: a stream opened now would belong to nobody.
       const current = this.eventStreamTimers.get(conversationId)?.sessionIdTimeout;
       if (current !== sessionIdTimeout) return;
+      if (this.signInEnded$.get()) {
+        this.teardownEventStream(conversationId);
+        callbacks.onConnectionState?.({ status: 'disconnected', message: CLOUD_SIGN_IN_ENDED });
+        return;
+      }
     }
 
     // Only bypass the sseToken when cookie auth is actually available right now.
@@ -2031,10 +2086,11 @@ export class ApiClient {
       // this instance/user/purpose and never exposes the Supabase JWT in the URL.
       url.searchParams.set('token', this.sseToken);
       console.log('[ApiClient] Using instance-scoped SSE token for EventSource ?token=');
-    } else if (this.authHeader && !this.authCookieSet && !skipSseToken) {
+    } else if (this.authHeader && !this.authCookieSet && !skipSseToken && !hasAppPass(this)) {
       // Fallback: pass token as query param if cookie endpoint was unavailable.
       // Suppressed when skipSseToken=true (we already tried with the sseToken in this
       // reconnect cycle and failed) — avoid exposing the broader user token in a URL
+      // (never an app's pass: it lasts for weeks, and the server refuses it there)
       // when the sseToken failure may have been transient. Try cookie/no-auth instead.
       const token = this.authHeader.split(' ')[1];
       if (!token) {
@@ -2063,6 +2119,7 @@ export class ApiClient {
       if (!isCurrentEventSource()) return;
       console.log(`[ApiClient] Event stream connected for ${conversationId}`);
       isConnected = true;
+      this.streamTokenDoubtful = false;
     };
 
     // A connection can die without an error (laptop sleep, network change, a
@@ -2314,6 +2371,7 @@ export class ApiClient {
 
       // Close the old EventSource and clean up — we'll reconnect from scratch
       const wasConnected = isConnected;
+      if (!wasConnected) this.streamTokenDoubtful = true;
       if (isConnected) {
         isConnected = false;
       }
