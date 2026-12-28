@@ -95,8 +95,8 @@ def _ask(query: str, model: str) -> list[dict[str, Any]]:
             stream=True,
             timeout=(min(10, left), min(_SILENCE_TIMEOUT, left)),
         ) as response,
-        # Ends a read that is still waiting when the subagent's time is up.
-        subscription._response_deadline(response),
+        # Ends a read that is still waiting when the time is up.
+        subscription._response_deadline(response, time_left()),
     ):
         if response.status_code != 200:
             raise RuntimeError(f"HTTP {response.status_code}: {response.text[:300]}")
@@ -115,6 +115,7 @@ def _ask(query: str, model: str) -> list[dict[str, Any]]:
                 raise ResponsesStreamError.from_error(
                     kind, failed.get("error") or event.get("error") or event
                 )
+    time_left()  # Say so if it was our own limit that ended the connection.
     raise RuntimeError("the connection ended before the answer did")
 
 

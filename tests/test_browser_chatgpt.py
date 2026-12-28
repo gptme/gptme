@@ -162,15 +162,18 @@ def test_a_subagent_out_of_time_asks_no_other_engine(post, monkeypatch, engine):
     assert asked == []
 
 
-def test_a_search_does_not_outlast_the_subagent(monkeypatch):
+@pytest.fixture
+def silent_server(monkeypatch):
     """A real connection that sends its headers and then goes silent."""
     server = socket.create_server(("127.0.0.1", 0))
     done = threading.Event()
+    requested = threading.Event()
 
     def serve():
         connection, _ = server.accept()
         with connection:
             connection.recv(65536)
+            requested.set()
             connection.sendall(
                 b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
             )
@@ -181,19 +184,39 @@ def test_a_search_does_not_outlast_the_subagent(monkeypatch):
     url = f"http://127.0.0.1:{server.getsockname()[1]}/"
     monkeypatch.setattr(subscription, "CODEX_ENDPOINT", url)
     monkeypatch.setattr("gptme.tools._browser_chatgpt._SILENCE_TIMEOUT", 10)
+    yield requested
+    done.set()
+    thread.join(5)
+    server.close()
+
+
+def test_a_search_does_not_outlast_the_subagent(silent_server, monkeypatch):
     set_default_model("openai-subscription/gpt-6-astra")
     started = time.time()
     monkeypatch.setattr(
         subagent_deadline._deadline, "value", started + 1, raising=False
     )
-    try:
-        with pytest.raises(TimeoutError, match="deadline"):
-            browser.search("query")
-        assert time.time() - started < 5
-    finally:
-        done.set()
-        thread.join(5)
-        server.close()
+    with pytest.raises(TimeoutError, match="deadline"):
+        browser.search("query")
+    assert time.time() - started < 5
+
+
+def test_a_silent_read_ends_with_the_search_time(silent_server, monkeypatch, caplog):
+    """Outside a subagent, too, and before the longer limit for silence."""
+    monkeypatch.setattr("gptme.tools._browser_chatgpt._TOTAL_TIMEOUT", 1)
+    # The limit for a read is set once, when there is still more time.
+    post = subscription._http_session.post
+    monkeypatch.setattr(
+        subscription._http_session,
+        "post",
+        lambda *args, **kwargs: post(*args, **{**kwargs, "timeout": 10}),
+    )
+    set_default_model("openai-subscription/gpt-6-astra")
+    started = time.monotonic()
+    assert browser.search("query") == "google result"
+    assert time.monotonic() - started < 5
+    assert silent_server.is_set()
+    assert "took too long" in caplog.text
 
 
 def test_the_timeouts_shrink_to_the_time_the_subagent_has_left(post, monkeypatch):
@@ -241,10 +264,18 @@ def test_a_failed_search_asks_the_next_engine_at_once(post, reply):
 
 
 def test_an_answer_that_never_ends_is_given_up(post, monkeypatch):
-    monkeypatch.setattr("gptme.tools._browser_chatgpt._TOTAL_TIMEOUT", -1)
+    monkeypatch.setattr("gptme.tools._browser_chatgpt._TOTAL_TIMEOUT", 0.2)
     set_default_model("openai-subscription/gpt-6-astra")
-    post.return_value = stream(SEARCHED, message("late"))
+
+    def endless():
+        while True:
+            time.sleep(0.01)
+            yield b'data: {"type": "response.in_progress"}'
+
+    post.return_value = stream()
+    post.return_value.iter_lines.return_value = endless()
     assert browser.search("query") == "google result"
+    post.assert_called_once()
 
 
 def test_no_search_past_the_host_allowlist(post):

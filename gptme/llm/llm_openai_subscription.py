@@ -957,9 +957,16 @@ def _set_read_timeout(response: requests.Response, timeout: float) -> None:
 
 
 @contextmanager
-def _response_deadline(response: requests.Response) -> Generator[bool, None, None]:
-    """Interrupt even a read buffering an unfinished SSE line or HTTP chunk."""
+def _response_deadline(
+    response: requests.Response, limit: float | None = None
+) -> Generator[bool, None, None]:
+    """Interrupt even a read buffering an unfinished SSE line or HTTP chunk.
+
+    It ends when the subagent's time is up, or after ``limit`` seconds if sooner.
+    """
     left = _subagent_time_left()
+    if limit is not None:
+        left = limit if left is None else min(left, limit)
     sock = _response_socket(response)
     if left is None or sock is None:
         yield False
