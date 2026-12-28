@@ -9,6 +9,10 @@ import select
 import sys
 import threading
 import time
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 # How long to wait for the first byte. In automation stdin is often an open pipe
 # that nobody writes to.
@@ -229,3 +233,33 @@ def read_stdin() -> str:
 
     parts.append(decoder.decode(b"", final=True))
     return "".join(parts)
+
+
+def shorten_for_model(text: str, logdir: Path, context: int) -> str:
+    """Keep input the model has no room for as a file, and show its start and end.
+
+    A file named with ``@`` is cut too, but the model can open it again. A pipe can
+    be read only once, and in the output of a build or a test run the end counts.
+    """
+    # Logs, code and Chinese have 1.7 to 3.7 characters per token: as many characters
+    # as the window has tokens leave room for the instructions and an answer.
+    if len(text) <= context:
+        return text
+
+    from ..constants import CONTENT_SIZE_WARN_THRESHOLD
+    from ..util.output_storage import save_large_output
+
+    where = "It could not be saved."
+    with contextlib.suppress(OSError):
+        _, path = save_large_output(text, logdir, output_type="stdin")
+        where = f"All of it is in {path}"
+    half = min(context, CONTENT_SIZE_WARN_THRESHOLD) // 2
+    left_out = len(text) - 2 * half
+    print(
+        f"The piped input is too long for the model ({len(text):,} characters): "
+        f"it sees the start and the end. {where}",
+        file=sys.stderr,
+        flush=True,
+    )
+    note = f"[{left_out:,} of {len(text):,} characters left out here. {where}]"
+    return f"{text[:half]}\n\n{note}\n\n{text[-half:]}"
