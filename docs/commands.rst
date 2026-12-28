@@ -258,6 +258,7 @@ Manage and inspect tools in the current session.
    /tools --all        # Show all available tools, including unloaded
    /tools <name>       # Show detailed info for a specific tool
    /tools load <name>  # Load a tool into the current conversation
+   /tools load <file>  # Load your own tool from a Python file
 
 The ``/tools load`` subcommand lets you add tools mid-conversation without restarting.
 When a tool is loaded, its system prompt is injected as a message so the assistant
@@ -267,6 +268,7 @@ becomes immediately aware of the new capability.
 
    /tools load browser    # Enable the browser tool mid-session
    /tools load screenshot # Add screenshot capability
+   /tools load ./hello.py # Add a tool you wrote yourself
 
 Tab completion is available for tool names.
 

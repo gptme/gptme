@@ -1614,47 +1614,95 @@ def load_tool(tool_name: str, *, allow_required: bool = False) -> ToolSpec:
         if not requested_spec.is_available:
             raise ValueError(_unavailable_message(tool_name, [requested_spec]))
 
-        allowlist = None if allow_required else get_session_allowlist()
-        to_load = _add_required_tools(
+        return _load_with_companions(
             [requested_spec],
             list(available.values()),
-            allowlist=allowlist,
-            already_loaded={spec.name for spec in get_tools()},
-        )
-        if is_read_only_session():
-            for spec in to_load:
-                if _denied_for_read_only(spec):
-                    raise ValueError(
-                        f"Tool '{spec.name}' is not allowed in a read-only session"
-                    )
-        # Initialize the full closure before publishing any of it to the active
-        # toolset.  A companion failure must not leave the requested tool loaded
-        # without its dependency (or make a retry fail as "already loaded").
-        initialized: list[ToolSpec] = []
-        requested: ToolSpec | None = None
-        # _add_required_tools appends dependencies after their dependants, so
-        # reverse the closure: companions must initialize before the tool that
-        # requires them.
-        for spec in reversed(to_load):
+            allowlist=None if allow_required else get_session_allowlist(),
+        )[0]
+
+
+def load_tools_from_file(path: Path) -> list[ToolSpec]:
+    """Load every tool a Python file defines mid-conversation.
+
+    For an explicit user action, ``/tools load path/to/tool.py``: it runs the file.
+
+    Raises:
+        ValueError: If the file can't be loaded, or one of its tools can't.
+    """
+    from .base import load_from_file
+
+    with _tools_init_lock:
+        specs = load_from_file(path)
+        if not specs:
+            raise ValueError(f"No tools found in {path}")
+        for spec in specs:
             if has_tool(spec.name):
-                continue
-            initialized_spec = _init_single_tool(spec)
-            initialized.append(initialized_spec)
-            if spec is requested_spec:
-                requested = initialized_spec
+                raise ValueError(f"Tool '{spec.name}' is already loaded")
+            if not spec.is_available:
+                raise ValueError(_unavailable_message(spec.name, [spec]))
+        # A file's own companion wins over one of ours with the same name.
+        own = {spec.name for spec in specs}
+        others = [t for t in get_available_tools() if t.name not in own]
+        hooks, commands = _copy_hook_registry(), _copy_command_registry()
+        try:
+            return _load_with_companions(specs, [*specs, *others], allowlist=None)
+        except Exception as err:
+            # A bug in the user's init() is theirs to fix, not the end of the chat.
+            _restore_hook_registry(hooks)
+            _restore_command_registry(commands)
+            if isinstance(err, ValueError):
+                raise
+            raise ValueError(
+                f"Could not load tool file {path}: {type(err).__name__}: {err}"
+            ) from err
 
-        assert requested is not None
-        if _read_only_session_var.get():
-            initialized = restrict_tools_for_read_only(initialized)
-            requested_name = requested.name
-            requested = next(t for t in initialized if t.name == requested_name)
-        if not has_tool(FUNCTION_CALL_TOOL):
-            initialized = with_direct_function_calls(initialized)
-            requested_name = requested.name
-            requested = next(t for t in initialized if t.name == requested_name)
 
-        _get_loaded_tools().extend(initialized)
-        for spec in initialized:
-            logger.info("Loaded tool '%s' mid-conversation", spec.name)
+def _load_with_companions(
+    requested: list[ToolSpec],
+    available: list[ToolSpec],
+    *,
+    allowlist: list[str] | None,
+) -> list[ToolSpec]:
+    """Add tools and what they require to the loaded ones; return the requested.
 
-        return requested
+    The caller holds ``_tools_init_lock``.
+    """
+    to_load = _add_required_tools(
+        list(requested),
+        available,
+        allowlist=allowlist,
+        already_loaded={spec.name for spec in get_tools()},
+    )
+    if is_read_only_session():
+        for spec in to_load:
+            if _denied_for_read_only(spec):
+                raise ValueError(
+                    f"Tool '{spec.name}' is not allowed in a read-only session"
+                )
+    # Initialize the full closure before publishing any of it to the active
+    # toolset.  A companion failure must not leave the requested tool loaded
+    # without its dependency (or make a retry fail as "already loaded").
+    initialized: list[ToolSpec] = []
+    names: list[str] = []
+    # _add_required_tools appends dependencies after their dependants, so
+    # reverse the closure: companions must initialize before the tool that
+    # requires them.
+    for spec in reversed(to_load):
+        if has_tool(spec.name):
+            continue
+        initialized_spec = _init_single_tool(spec)
+        initialized.append(initialized_spec)
+        if any(spec is r for r in requested):
+            names.insert(0, initialized_spec.name)
+
+    if _read_only_session_var.get():
+        initialized = restrict_tools_for_read_only(initialized)
+    if not has_tool(FUNCTION_CALL_TOOL):
+        initialized = with_direct_function_calls(initialized)
+
+    _get_loaded_tools().extend(initialized)
+    for spec in initialized:
+        logger.info("Loaded tool '%s' mid-conversation", spec.name)
+
+    by_name = {spec.name: spec for spec in initialized}
+    return [by_name[name] for name in names]
