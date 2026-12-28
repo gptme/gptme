@@ -9,6 +9,8 @@ test('a long error without spaces stays inside its toast and its message', async
   const error = `This model is retired. Choose another model. ${JSON.stringify({
     code: 'model_not_found_' + 'x'.repeat(120),
   })}`;
+  // The page reloads the chat whenever the short event stream ends.
+  const log: unknown[] = [];
   await page.route('**/api/**', async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
@@ -46,8 +48,10 @@ test('a long error without spaces stays inside its toast and its message', async
     if (path.endsWith('/config')) return reply({ model: 'mock/echo', stream: true });
     if (path.endsWith('/conversations') || path.endsWith('/conversations/'))
       return reply({ conversations: [{ id, name: id, message_count: 0, modified: 1796688000 }] });
-    if (path.endsWith(`/conversations/${id}`))
-      return reply({ id, name: id, log: [], branches: {}, workspace: '.' });
+    if (path.endsWith(`/conversations/${id}`)) {
+      if (request.method() === 'POST') log.push(request.postDataJSON());
+      return reply({ id, name: id, log, branches: {}, workspace: '.' });
+    }
     return reply({});
   });
 
