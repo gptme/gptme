@@ -203,9 +203,10 @@ def get_package_install_command(package: str) -> str:
     return f"{_pip_install_command(env)} {name}"
 
 
-def missing_module_help(error: Exception, folder: Path) -> str:
-    """What to do when a file in ``folder`` imports a module that gptme doesn't have.
+def missing_module_help(error: Exception, folder: Path | None = None) -> str:
+    """What to do when a tool imports a module that gptme doesn't have.
 
+    ``folder`` is where the tool's file is, if it was loaded by its path.
     Starts with a new line, or is empty if the error is a different one.
     """
     if not isinstance(error, ModuleNotFoundError) or not error.name:
@@ -213,7 +214,7 @@ def missing_module_help(error: Exception, folder: Path) -> str:
     module = error.name.partition(".")[0]
     if module in sys.modules or importlib.util.find_spec(module):
         return ""  # the package is there, a part of it isn't
-    if (folder / f"{module}.py").exists() or (folder / module).is_dir():
+    if folder and ((folder / f"{module}.py").exists() or (folder / module).is_dir()):
         return (
             f"\n{module} is next to that file, but gptme doesn't look there. "
             f"Set PYTHONPATH to {_quote(str(folder))} before you start gptme."

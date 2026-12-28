@@ -16,6 +16,7 @@ from ..constants import INTERRUPT_CONTENT
 from ..message import Message
 from ..plugins import get_plugin_tool_modules
 from ..telemetry import trace_function
+from ..util.install import missing_module_help
 from ..util.interrupt import (
     clear_interruptible,
     enter_tool_window,
@@ -201,8 +202,16 @@ def _discover_tools(module_names: list[str]) -> list[ToolSpec]:
         try:
             # Dynamically import the package or module
             module = importlib.import_module(module_name)
-        except ModuleNotFoundError:
-            logger.warning("Module or package %s not found", module_name)
+        except ModuleNotFoundError as err:
+            if f"{module_name}.".startswith(f"{err.name}."):
+                logger.warning("Module or package %s not found", module_name)
+            else:  # it is there, but something it imports isn't
+                logger.warning(
+                    "Could not load tool module %s: %s%s",
+                    module_name,
+                    err,
+                    missing_module_help(err),
+                )
             continue
         except Exception:
             logger.exception("Failed to import tool module %s", module_name)

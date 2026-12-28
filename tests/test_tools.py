@@ -972,6 +972,21 @@ def test_tool_loading_with_missing_package():
     assert not found
 
 
+def test_discover_tools_names_the_module_that_is_missing(tmp_path, monkeypatch, caplog):
+    """A tool module that imports a missing package was called "not found" itself."""
+    (tmp_path / "needs_nosuch.py").write_text("import nosuch_pkg\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(tmp_path)
+
+    assert _discover_tools(["needs_nosuch"]) == []
+    assert "Could not load tool module needs_nosuch" in caplog.text
+    assert "No module named 'nosuch_pkg'" in caplog.text
+    assert "To add nosuch_pkg" in caplog.text
+
+    caplog.clear()
+    assert _discover_tools(["nosuch_pkg.tools"]) == []
+    assert "Module or package nosuch_pkg.tools not found" in caplog.text
+
+
 def test_tool_loading_handles_mutating_module_members(monkeypatch):
     from gptme.tools.base import ToolSpec
 
