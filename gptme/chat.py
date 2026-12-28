@@ -71,6 +71,7 @@ from .util.context_measurement import anchor_context_usage, input_log_digest
 from .util.cost import log_costs
 from .util.cost_display import print_inline_cost
 from .util.interrupt import clear_interruptible, set_interruptible
+from .util.piped_prompt import fit_piped_input
 from .util.program_status import (
     mark_turn_cancelled,
     mark_turn_done,
@@ -345,6 +346,7 @@ def chat(
     output_format: str = "text",
     resume_msgs: list[Message] | None = None,
     stop_on_answer: bool = False,
+    piped_input: str | None = None,
 ) -> bool:
     """
     Run the chat loop. Returns True if a non-interactive run was interrupted.
@@ -479,7 +481,9 @@ def chat(
             (logdir / "prompt-queue-closed").unlink(missing_ok=True)
 
         # Convert prompt_msgs to a queue for unified handling
-        prompt_queue = list(prompt_msgs)
+        prompt_queue = fit_piped_input(
+            list(prompt_msgs), piped_input, logdir, modelmeta
+        )
 
         interrupted = _run_chat_loop(
             manager,

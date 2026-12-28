@@ -42,7 +42,7 @@ from .fatal_error import (
 )
 from .named_resume import ensure_new_conversation, warn_named_resume
 from .persist_option import persist_option
-from .piped_input import read_stdin, shorten_for_model
+from .piped_input import read_stdin
 
 # NOTE: keep module-level imports of the wider gptme package out of this file.
 # Importing gptme.cli.main should stay cheap: `gptme --help`, `--version`, and
@@ -1669,13 +1669,6 @@ def main(
             _cleanup_aborted_new_logdir(logdir, preexisting=logdir_preexisting)
             raise click.UsageError(f"--model: {e}") from e
 
-    if piped_input and prompt_msgs and config.chat.model:
-        window = get_model(config.chat.model).context
-        shortened = shorten_for_model(piped_input, logdir, window)
-        prompt_msgs[0] = prompt_msgs[0].replace(
-            content=prompt_msgs[0].content.replace(piped_input, shortened)
-        )
-
     if prompt_system == "full-noexamples":
         os.environ["GPTME_NO_EXAMPLES"] = "1"
 
@@ -1781,6 +1774,7 @@ def main(
             output_format,
             resume_msgs=resume_msgs,
             stop_on_answer=stop_on_answer,
+            piped_input=piped_input,
         )
         show_resume_hint_on_exit = True
         if interrupted:

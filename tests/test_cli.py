@@ -542,25 +542,6 @@ def test_read_stdin_reads_until_eof_across_long_pause(monkeypatch):
         read_file.close()
 
 
-def test_piped_input_that_fits_stays_whole(tmp_path):
-    assert piped_input.shorten_for_model("x" * 1000, tmp_path, 1000) == "x" * 1000
-    assert not list(tmp_path.iterdir())
-
-
-def test_piped_input_too_long_for_the_model_is_kept_as_a_file(tmp_path, capsys):
-    """The model sees the start and the end, and where the rest is."""
-    text = "START" + "x" * 50_000 + "1 failed"
-    short = piped_input.shorten_for_model(text, tmp_path, 1000)
-
-    assert short.startswith("START")
-    assert short.endswith("1 failed")
-    assert len(short) < 1500
-    (saved,) = (tmp_path / "tool-outputs" / "stdin").iterdir()
-    assert saved.read_text() == text
-    assert str(saved) in short
-    assert "too long for the model" in capsys.readouterr().err
-
-
 @pytest.mark.skipif(
     not hasattr(os, "set_blocking"), reason="os.set_blocking is POSIX-only"
 )
