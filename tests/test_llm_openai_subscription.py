@@ -1385,6 +1385,9 @@ def test_stream_clamps_joined_system_instructions_to_codex_char_cap():
             "gptme.llm.llm_openai_subscription._http_session.post",
             return_value=response,
         ) as mock_post,
+        patch(
+            "gptme.llm.llm_openai_subscription._text_tool_format_note", return_value=""
+        ),
     ):
         list(llm_openai_subscription.stream(messages, "gpt-5.6-sol"))
 
@@ -1394,6 +1397,50 @@ def test_stream_clamps_joined_system_instructions_to_codex_char_cap():
     assert request_json["instructions"].endswith("B")
     # The shared converter clamps first, so its marker is the one in the request.
     assert "truncated to fit the Responses API" in request_json["instructions"]
+
+
+@pytest.mark.parametrize(
+    ("tool_format", "api_tools", "expect_note"),
+    [
+        ("xml", None, True),
+        ("markdown", None, True),
+        ("tool", None, False),
+        ("markdown", [object()], False),
+    ],
+    ids=["xml", "markdown", "native-format", "api-tools-sent"],
+)
+def test_text_tool_format_tells_the_model_its_tools_are_in_the_prompt(
+    tool_format: str, api_tools: list | None, expect_note: bool
+):
+    """No API tool list made gpt-5.6-sol answer "tool unavailable" or guess output."""
+    from gptme.tools import init_tools, set_tool_format
+
+    init_tools(["shell"])
+    set_tool_format(tool_format)  # type: ignore[arg-type]
+    response = _FakeSSEStreamResponse([{"type": "response.done"}])
+    messages = [
+        Message(role="system", content="You are gptme."),
+        Message(role="user", content="hello"),
+    ]
+
+    with (
+        patch("gptme.llm.llm_openai_subscription.get_auth", return_value=_make_auth()),
+        patch(
+            "gptme.llm.llm_openai_subscription._http_session.post",
+            return_value=response,
+        ) as mock_post,
+        patch(
+            "gptme.llm.llm_openai_subscription._tool_spec_to_responses_tool",
+            return_value={"type": "function", "name": "shell"},
+        ),
+    ):
+        list(llm_openai_subscription.stream(messages, "gpt-5.6-sol", api_tools))
+
+    instructions = mock_post.call_args.kwargs["json"]["instructions"]
+    assert instructions.startswith("You are gptme.")
+    assert (
+        llm_openai_subscription.TEXT_TOOL_FORMAT_NOTE in instructions
+    ) is expect_note
 
 
 @pytest.mark.parametrize("chunked", [False, True], ids=["content-length", "chunked"])
