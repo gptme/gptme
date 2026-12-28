@@ -112,13 +112,13 @@ class _Grep:
     exclude_dirs: list[str] = field(default_factory=list)
     pattern_file: bool = False
     pattern_files: list[str] = field(default_factory=list)
-    # Files printed line by line whatever the pattern is, as spelled in the command.
-    raw_printed_files: list[str] = field(default_factory=list)
     crlf: bool = False
     passthru: bool = False
     dereference: bool = False
     ripgrep: bool = False
     silver_searcher: bool = False
+    # ag prints the ignore files it loads, whatever the pattern is.
+    debug: bool = False
     # ag searches the folder even in a pipe with --vimgrep and three others.
     ignores_pipe: bool = False
     # `ag -g NAME` lists the names in a folder, but prints a file it is given.
@@ -248,13 +248,11 @@ def _parse_ag(
     result = _Grep(silver_searcher=True)
     operands: list[tuple[str, str]] = []
     case = "S"
-    debug = False
-    raw_ignore_files: list[str] = []
     pending = _raw_arguments(args, node, extra_args)[::-1]
 
-    def option(name: str, value: str | None, raw_value: str = "") -> None:
+    def option(name: str, value: str | None) -> None:
         """Apply one option; ``value`` is the text attached to it, if any."""
-        nonlocal case, debug
+        nonlocal case
         if name in _AG_CONTEXT:
             # A separate word counts only after the short form, and only if it is
             # a number: `ag -C TOKEN` and `ag --context 2` search for that word.
@@ -269,14 +267,12 @@ def _parse_ag(
                 result.flags += "C"
         elif name in _AG_VALUE:
             if value is None and pending:
-                _, raw_value = pending.pop()
-            if name in {"-p", "--path-to-ignore"} and raw_value:
-                raw_ignore_files.append(raw_value)
+                pending.pop()
             result.lists_folders |= name in {"-g", "--filename-pattern"}
         elif name in {"-f", "--follow", "--nofollow", "--no-follow"}:
             result.dereference = name in {"-f", "--follow"}
         elif name in {"-D", "--debug"}:
-            debug = True
+            result.debug = True
         elif name == "--passthrough":
             result.passthru = True
         elif name in {"--vimgrep", "--ackmate", "--parallel", "--search-files"}:
@@ -294,17 +290,14 @@ def _parse_ag(
             break
         if arg.startswith("--"):
             name, eq, value = arg.partition("=")
-            raw_value = _raw_option_value(raw, len(name) + 1) if eq else ""
             name = _full_long_option(name, _AG_LONG_OPTIONS, _AG_SAME_OPTION)
-            option(name, value if eq else None, raw_value)
+            option(name, value if eq else None)
         elif arg.startswith("-") and len(arg) > 1:
             for index, letter in enumerate(arg[1:], 1):
                 name = f"-{letter}"
                 takes_value = name in _AG_CONTEXT or name in _AG_VALUE
                 if takes_value:
-                    attached = arg[index + 1 :] or None
-                    raw_value = _raw_option_value(raw, index + 1) if attached else ""
-                    option(name, attached, raw_value)
+                    option(name, arg[index + 1 :] or None)
                     break
                 option(name, None)
         else:
@@ -315,8 +308,6 @@ def _parse_ag(
         result.patterns.append(pattern)
         result.raw_patterns.append(raw_pattern)
     result.files.extend(word for word, _ in operands)
-    if debug:  # wherever it stands, it prints every line of the ignore files
-        result.raw_printed_files = raw_ignore_files
     return result
 
 
@@ -1163,6 +1154,14 @@ def _matches_values(grep: _Grep, path: str) -> bool:
             return True
         if any(regex.search(line) for line in lines):
             return True
+        # ag searches the whole text, so a range like [\t-~] can match a line break,
+        # and it prints every line of the match. The lookahead finds matches that
+        # overlap, too.
+        if grep.silver_searcher and any(
+            "\n" in match[1]
+            for match in re.finditer(rf"(?=({source}))", text, flags | re.MULTILINE)
+        ):
+            return True
     return False
 
 
@@ -1332,10 +1331,11 @@ def find_secret_reach(
                 node=node,
                 extra_args=extra_arg_nodes,  # type: ignore[arg-type]
             )
-            if grep.raw_printed_files:
-                # Judged like the `cat` that it amounts to.
-                printed = " ".join(["cat --", *grep.raw_printed_files])
-                pending.extend((root, {}) for root in parse_readings(printed.encode()))
+            if grep.debug:
+                # Which ignore files it loads depends on the folder and on git's
+                # settings: any of them can be a link to a secret file, and
+                # core.excludesfile can name one.
+                return (node.text or b"").decode(errors="replace")
         elif name in {"grep", "egrep", "fgrep", "rg"}:
             grep = _parse_grep(
                 words[1:],

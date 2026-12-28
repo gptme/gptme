@@ -149,17 +149,19 @@ def test_ag_debug_output_asks(project: Path) -> None:
         "--debug --path-to-ignore prod.env",
         "--debug --path-to-ignore=prod.env",
         "--deb --path='prod.env'",
+        # Without -p too: .ignore, .gitignore and core.excludesfile can lead to a secret.
+        "-D",
+        "-Dl",
+        "-uD",
+        "--debug",
     ],
 )
-def test_ag_debug_reads_the_ignore_file(project: Path, options: str) -> None:
-    # The word is in no file: the ignore file is printed whatever the pattern is.
+def test_ag_debug_prints_ignore_files(project: Path, options: str) -> None:
+    # The word is in no file: ignore files are printed whatever the pattern is.
     assert reads_secret(f"ag {options} nowhere", project)
 
 
-@pytest.mark.parametrize(
-    "options",
-    ["-p prod.env", "--path-to-ignore=prod.env", "-D", "-D -p notes.txt", "-Dl"],
-)
+@pytest.mark.parametrize("options", ["-p prod.env", "--path-to-ignore=prod.env"])
 def test_ag_ignore_file_is_printed_only_with_debug(project: Path, options: str) -> None:
     assert not reads_secret(f"ag {options} nowhere", project)
 
@@ -200,3 +202,24 @@ def test_ag_file_name_search_of_home_asks(project: Path) -> None:
     """After ``-g NAME`` the first operand is a path already, not the pattern."""
     assert not is_allowlisted(f"ag -g . {Path.home()}")
     assert is_allowlisted("ag -g . src")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # The control characters themselves, as `$'[\t-\r]'` passes them to ag.
+        "ag '1[\x01-~]client' two.env",
+        "ag '1[\t-\r]client' two.env",
+        "ag '1[\t-\r]client_secret=synthetic$' two.env",
+        "ag 'note[\t-\r]API' .env",  # from a comment into the value
+    ],
+)
+def test_ag_match_across_lines_prints_all_of_them(project: Path, command: str) -> None:
+    (project / "two.env").write_text("A=1\nclient_secret=synthetic\n")
+    assert reads_secret(command, project)
+
+
+def test_ag_range_without_a_match_across_lines(project: Path) -> None:
+    (project / "two.env").write_text("A=1\nclient_secret=synthetic\n")
+    assert not reads_secret("ag '2[\t-\r]client' two.env", project)
+    assert not reads_secret("ag '[Nn]ote' .env", project)
