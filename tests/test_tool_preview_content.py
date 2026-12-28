@@ -1,6 +1,9 @@
 """Confirmation previews for tool-format calls, whose args live in kwargs."""
 
+import pytest
+
 from gptme.hooks.confirm import ConfirmAction
+from gptme.tools import init_tools
 from gptme.tools.base import ToolUse
 
 
@@ -42,3 +45,28 @@ def test_preview_content_ignores_non_string_values():
     assert tu.preview_content == "list-sessions"
     only_ints = ToolUse("x", None, None, kwargs={"code": 1})  # type: ignore[dict-item]
     assert only_ints.preview_content == '{\n  "code": 1\n}'
+
+
+@pytest.mark.parametrize(
+    ("tool_format", "call"),
+    [
+        (
+            "tool",
+            '@py(c1): {"command": "print(1)", "code": "open(\'/x/.ssh/id_rsa\')"}',
+        ),
+        ("xml", "<tool-use>\n<py>\nopen('/x/.ssh/id_rsa')\n</py>\n</tool-use>"),
+        ("markdown", "```py\nopen('/x/.ssh/id_rsa')\n```"),
+    ],
+)
+def test_py_is_approved_and_checked_like_ipython(monkeypatch, tool_format, call):
+    """``py`` is another name of the Python tool, not a way around its checks."""
+    from gptme.hooks import guardrails
+
+    monkeypatch.setattr(guardrails, "_get_mode", lambda: "enforce")
+    init_tools(["ipython"])
+    (tool_use,) = ToolUse.iter_from_content(call, tool_format_override=tool_format)
+    assert tool_use.tool == "ipython"
+    assert tool_use.preview_content is not None
+    assert tool_use.preview_content.strip() == "open('/x/.ssh/id_rsa')"
+    result = guardrails.guardrail_hook(tool_use)
+    assert result is not None and result.action == ConfirmAction.SKIP
