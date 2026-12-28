@@ -19,6 +19,7 @@ from gptme.agent.workspace import (
     DEFAULT_FORK_SCRIPT,
     WorkspaceError,
     create_workspace_from_template,
+    detect_workspaces,
     parse_fork_script,
 )
 
@@ -119,7 +120,25 @@ def test_create_workspace_runs_default_fork_script_as_argv(tmp_path: Path):
     assert argv[1] == str(dest)
     assert argv[2] == "test-agent"
     # not in the system's temp folder, where a noexec mount would refuse to run it
-    assert Path(argv[0]).parents[2] == dest.parent
+    assert Path(argv[0]).parents[3] == dest.parent
+
+
+def test_a_create_in_progress_is_not_listed_as_an_agent(tmp_path: Path):
+    """Nor is the clone of one that was killed: both look the same on disk."""
+    listed: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        if cmd[1] == "clone":
+            (Path(cmd[-1]) / "gptme.toml").write_text('[agent]\nname = "template"\n')
+            listed.append([w.name for w in detect_workspaces([tmp_path])])
+        return subprocess.CompletedProcess(cmd, int(cmd[1] != "clone"), b"", b"")
+
+    with (
+        patch("gptme.agent.workspace.subprocess.run", side_effect=fake_run),
+        pytest.raises(WorkspaceError, match="submodules"),
+    ):
+        create_workspace_from_template(tmp_path / "new-agent", "test-agent")
+    assert listed == [[]]
 
 
 @pytest.mark.parametrize("fork_command", [DEFAULT_FORK_SCRIPT, None])
