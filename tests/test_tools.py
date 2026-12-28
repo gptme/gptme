@@ -987,6 +987,25 @@ def test_discover_tools_names_the_module_that_is_missing(tmp_path, monkeypatch, 
     assert "Module or package nosuch_pkg.tools not found" in caplog.text
 
 
+@pytest.mark.parametrize("importer", ["tool.py", "__init__.py"])
+def test_discover_tools_knows_the_users_own_second_file(
+    tmp_path, monkeypatch, caplog, importer
+):
+    """`import helper` for mypkg/helper.py: not a package to install from PyPI."""
+    # A name for each case: Python keeps what it imported.
+    package = tmp_path / f"own_{importer.strip('_').partition('.')[0]}_tools"
+    package.mkdir()
+    for name in ("__init__.py", "tool.py", "nosuch_helper.py"):
+        (package / name).touch()
+    (package / importer).write_text("import nosuch_helper\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(tmp_path)
+
+    assert _discover_tools([f"{package.name}.tool"]) == []
+    assert f"nosuch_helper is next to {importer}" in caplog.text
+    assert f'PYTHONPATH to "{package}"' in caplog.text
+    assert "To add nosuch_helper" not in caplog.text
+
+
 def test_tool_loading_handles_mutating_module_members(monkeypatch):
     from gptme.tools.base import ToolSpec
 

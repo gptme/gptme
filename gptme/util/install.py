@@ -5,6 +5,7 @@ import os
 import shlex
 import subprocess
 import sys
+import traceback
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
@@ -213,10 +214,21 @@ def _is_beside(module: str, tool_file: Path) -> bool:
     )
 
 
+def _importing_file(error: BaseException) -> Path | None:
+    """The file with the import that failed, from the error's traceback."""
+    files = [
+        frame.f_code.co_filename for frame, _ in traceback.walk_tb(error.__traceback__)
+    ]
+    # Python's own import code is in "<frozen importlib._bootstrap>".
+    files = [name for name in files if not name.startswith("<")]
+    return Path(files[-1]) if files else None
+
+
 def missing_module_help(error: Exception, tool_file: Path | None = None) -> str:
     """What to do when a tool imports a module that gptme doesn't have.
 
-    ``tool_file`` is the tool's own file, if it was loaded by its path.
+    ``tool_file`` is the tool's own file, if it was loaded by its path. Without
+    it, the file that has the import counts.
     Starts with a new line, or is empty if the error is a different one.
     """
     if not isinstance(error, ModuleNotFoundError) or not error.name:
@@ -224,9 +236,10 @@ def missing_module_help(error: Exception, tool_file: Path | None = None) -> str:
     module = error.name.partition(".")[0]
     if module in sys.modules or importlib.util.find_spec(module):
         return ""  # the package is there, a part of it isn't
+    tool_file = tool_file or _importing_file(error)
     if tool_file and _is_beside(module, tool_file):
         return (
-            f"\n{module} is next to that file, but gptme doesn't look there. "
+            f"\n{module} is next to {tool_file.name}, but gptme doesn't look there. "
             f"Set PYTHONPATH to {_quote(str(tool_file.parent))} before you start gptme."
         )
     if detect_install_environment() in ("uvx", "pipx"):
