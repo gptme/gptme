@@ -17,6 +17,7 @@ from playwright.sync_api import (
     BrowserContext,
     ElementHandle,
     Page,
+    Response,
 )
 from playwright.sync_api import (
     TimeoutError as PlaywrightTimeoutError,
@@ -32,7 +33,7 @@ from ._browser_thread import (
     set_storage_state_override,
 )
 from ._computer_gate import sensitive_action_gate
-from ._url_safety import _validate_entry_url, _validate_page_url
+from ._url_safety import PdfResponse, _validate_entry_url, _validate_page_url
 
 _browser: BrowserThread | None = None
 # Console logs from each conversation's most recent page load, keyed by
@@ -271,10 +272,41 @@ def _execute_with_retry(
     raise last_error
 
 
+# Navigation and PDF fetching share a budget below the browser thread's 20s
+# TIMEOUT, leaving time to close the page and return the outside-browser fallback.
+_PDF_LOAD_BUDGET = 15
+_PDF_WAIT = 8
+
+
+def _pdf_bytes(page: Page, url: str, deadline: float) -> bytes | None:
+    """Fetch a PDF with the page's cookies and user agent; None if that fails.
+
+    The page load itself can't be used: depending on the browser it ends in a
+    download or in a PDF viewer, and the viewer doesn't hand out the file.
+    """
+    remaining = min(_PDF_WAIT, deadline - _monotonic())
+    if remaining <= 0:
+        return None
+    try:
+        # No redirects: only this address was checked against the allowlist.
+        answer = page.context.request.get(
+            url, max_redirects=0, timeout=remaining * 1000
+        )
+        return answer.body() if answer.ok else None
+    except Exception as e:
+        logger.debug("Could not fetch the PDF from the browser: %s", e)
+        return None
+
+
 def _load_page(browser: Browser, url: str) -> tuple[str, bool]:
-    """Load a page and return its content plus whether it is Markdown."""
+    """Load a page and return its content plus whether it is Markdown.
+
+    Raises ``PdfResponse`` when the server answered with a PDF: the browser
+    shows no text for one, so the caller has to read it as a PDF.
+    """
     global _last_logs
 
+    pdf_deadline = _monotonic() + _PDF_LOAD_BUDGET
     managed = _create_page(
         browser,
         **get_context_options(),
@@ -309,6 +341,16 @@ def _load_page(browser: Browser, url: str) -> tuple[str, bool]:
     page.on("console", on_console)
     page.on("pageerror", on_page_error)
 
+    # page.goto() raises for a download, so note the answer as it comes in.
+    documents: list[Response] = []
+
+    def on_response(response):
+        request = response.request
+        if request.is_navigation_request() and request.frame == page.main_frame:
+            documents.append(response)
+
+    page.on("response", on_response)
+
     # Navigate to the page
     nav_response = None
     try:
@@ -325,6 +367,13 @@ def _load_page(browser: Browser, url: str) -> tuple[str, bool]:
     content_type = nav_response.headers.get("content-type", "") if nav_response else ""
     is_markdown = content_type.partition(";")[0].strip().lower() == "text/markdown"
 
+    document = nav_response or (documents[-1] if documents else None)
+    pdf_url = None
+    if document is not None and document.ok:
+        document_type = document.headers.get("content-type", "")
+        if document_type.partition(";")[0].strip().lower() == "application/pdf":
+            pdf_url = document.url
+
     try:
         # A server redirect, meta-refresh, or JS navigation can land on a host
         # outside the allowlist; re-check the live document URL (page.url, not
@@ -336,7 +385,8 @@ def _load_page(browser: Browser, url: str) -> tuple[str, bool]:
         # below still closes the managed page.
         owner = _conversation_key()
         try:
-            _validate_page_url(page.url)
+            # A PDF can end in a download, which leaves page.url at about:blank.
+            _validate_page_url(pdf_url or page.url)
         except ValueError:
             # Keep nothing from a blocked landing page: its console output and
             # page errors can both carry internal host names or token-bearing
@@ -352,6 +402,9 @@ def _load_page(browser: Browser, url: str) -> tuple[str, bool]:
         _last_logs[owner] = {"logs": logs, "errors": page_errors, "url": url}
         while len(_last_logs) > _MAX_LOG_ENTRIES:
             _last_logs.pop(next(iter(_last_logs)))
+
+        if pdf_url:
+            raise PdfResponse(url, _pdf_bytes(page, pdf_url, pdf_deadline))
 
         # Server returned markdown directly — preserve source whitespace and skip HTML extraction
         if is_markdown:
@@ -480,8 +533,17 @@ def read_url(url: str) -> str:
     _validate_entry_url(url)
     body_content, is_markdown = _execute_with_retry(_load_page, url)
     if is_markdown:
-        return _inline_data_image.sub("", body_content)
-    return html_to_markdown(body_content)
+        text = _inline_data_image.sub("", body_content)
+    else:
+        text = html_to_markdown(body_content)
+    if not text.strip():
+        # A failed load or a download leaves an empty page; an empty answer
+        # would look like a page with nothing on it.
+        entry = _last_logs.get(_conversation_key())
+        errors = entry["errors"] if entry and entry["url"] == url else []
+        if errors:
+            return f"Error: no text could be read from {url}\n" + "\n".join(errors)
+    return text
 
 
 def read_logs() -> str:

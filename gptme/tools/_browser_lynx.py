@@ -18,7 +18,12 @@ from urllib.parse import quote_plus, urljoin, urlparse
 if TYPE_CHECKING:
     from publicsuffixlist import PublicSuffixList
 
-from ._url_safety import _MAX_INPUT_LENGTH, _get_allow_hosts, _validate_url_scheme
+from ._url_safety import (
+    _MAX_INPUT_LENGTH,
+    PdfResponse,
+    _get_allow_hosts,
+    _validate_url_scheme,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -473,12 +478,13 @@ def read_url(url: str, cookies: dict | None = None) -> str:
             env=env,
             check=True,
             capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
             timeout=_remaining(deadline),
         )
-        return p.stdout
+        # lynx dumps PDFs verbatim. Keep the bytes intact for pypdf rather than
+        # decoding them as text (or fetching the URL a second time).
+        if p.stdout.startswith(b"%PDF-"):
+            raise PdfResponse(url, p.stdout)
+        return p.stdout.decode("utf-8", errors="replace")
     finally:
         if jar is not None:
             Path(jar.path).unlink(missing_ok=True)
