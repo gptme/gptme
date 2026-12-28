@@ -714,8 +714,11 @@ def init_tools(
             from .base import load_from_file
 
             for file_path in file_paths:
-                path = Path(file_path).expanduser()
-                file_tools.extend(load_from_file(path))
+                try:
+                    path = Path(file_path).expanduser()
+                    file_tools.extend(load_from_file(path))
+                except (RuntimeError, ValueError) as e:
+                    raise UnknownToolError(str(e)) from e
             available = [*file_tools, *get_available_tools(include_mcp=include_mcp)]
             permitted = [*(tool.name for tool in file_tools), *tool_names]
             file_tools = _add_required_tools(file_tools, available, allowlist=permitted)
@@ -827,10 +830,11 @@ def _unavailable_message(tool_name: str, matched_tools: list[ToolSpec]) -> str:
 class UnknownToolError(ValueError):
     """A tool allowlist entry names a tool that cannot be provided.
 
-    Covers a name that matches nothing, a discovered-but-unavailable tool, and a
-    companion tool that is missing or not permitted by the allowlist. Subclasses
-    ValueError so existing handlers keep working; CLI entry points catch it to
-    report a one-line error instead of a traceback.
+    Covers a name that matches nothing, a tool file that is missing or cannot be
+    loaded, a discovered-but-unavailable tool, and a companion tool that is
+    missing or not permitted by the allowlist. Subclasses ValueError so existing
+    handlers keep working; CLI entry points catch it to report a one-line error
+    instead of a traceback.
     """
 
 
