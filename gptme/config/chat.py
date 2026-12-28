@@ -566,6 +566,8 @@ class ChatConfig:
             "_degraded",
             "_relative_tool_spec",
             "_relative_tools",
+            "_saved_tools_to_persist",
+            "_saved_tools_baseline",
             "_saved_tools",
             "_load_failure",
             "agent",
