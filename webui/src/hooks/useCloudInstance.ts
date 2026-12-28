@@ -26,6 +26,7 @@ export function useCloudInstance(client: IApiClient, trouble: string | null) {
   // What was said about one server doesn't hold for the next. A wake request
   // may still be in flight when the app changes servers (or unmounts).
   const clientGeneration = useRef(0);
+  const wakeAttempt = useRef(0);
   useEffect(() => {
     const generation = clientGeneration.current;
     setState(null);
@@ -81,12 +82,13 @@ export function useCloudInstance(client: IApiClient, trouble: string | null) {
 
   const wake = useCallback(async () => {
     const generation = clientGeneration.current;
+    const attempt = ++wakeAttempt.current;
     setState('waking');
     const status = await client
       .getCloudInstanceStatus({ wake: true })
       // No answer in time: the request may have arrived, so keep looking.
       .catch((err: Error) => (err.name === 'AbortError' ? 'creating' : null));
-    if (clientGeneration.current !== generation) return;
+    if (clientGeneration.current !== generation || wakeAttempt.current !== attempt) return;
     // Somebody it was only shared with may not wake it. This answer can come after
     // the instance was already reached: then there is nothing left to fail.
     if (status === null || isAsleep(status) || status === 'error')

@@ -149,6 +149,59 @@ describe('the pass of the app for gptme.ai', () => {
     }
   );
 
+  it.each(['root', 'user', 'legacy conversations'])(
+    'does not publish a delayed %s refusal after a newer probe authenticated',
+    async (route) => {
+      let finish!: (body: object) => void;
+      const body = new Promise((resolve) => (finish = resolve));
+      let parsing = false;
+      fetchMock = jest.fn(async (url: string) => {
+        if (route !== 'root' && url.endsWith('/api/v2'))
+          return { ok: true, status: 200, json: async () => ({}) };
+        if (route === 'legacy conversations' && url.endsWith('/user'))
+          return { ok: false, status: 404 };
+        return {
+          ok: false,
+          status: 401,
+          json: () => {
+            parsing = true;
+            return body;
+          },
+        };
+      });
+      global.fetch = fetchMock;
+      const client = newClient(sse(3600));
+      const old = client.checkConnection();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(parsing).toBe(true);
+      answer(200, {});
+      await expect(client.checkConnection()).resolves.toBe(true);
+      finish({ error: 'token_revoked' });
+      await expect(old).resolves.toBe(true);
+      expect(client.isConnected$.get()).toBe(true);
+      expect(client.signInEnded$.get()).toBe(false);
+      expect(client.lastConnectionResult$.get()).toMatchObject({ ok: true });
+      await subscribe(client);
+      expect(streams()).toHaveLength(1);
+    }
+  );
+
+  it.each([401, 403])(
+    'recognises an expired JWT at HTTP %i without reading its body',
+    async (status) => {
+      const json = jest.fn(() => new Promise(() => {}));
+      global.fetch = jest.fn().mockResolvedValue({ ok: false, status, json });
+      const jwt = `header.${btoa(JSON.stringify({ exp: Date.now() / 1000 - 1 }))}.sig`;
+      const client = newClient(sse(3600), INSTANCE, jwt);
+      let error: Error | undefined;
+      void client.getVoiceStatus().catch((err: Error) => (error = err));
+      await jest.advanceTimersByTimeAsync(0);
+      expect(error?.message).toBe(ENDED);
+      expect(client.signInEnded$.get()).toBe(true);
+      expect(json).not.toHaveBeenCalled();
+    }
+  );
+
   it('never puts the pass itself into an address', async () => {
     answer(500, {});
     await subscribe(newClient(null));

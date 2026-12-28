@@ -1516,7 +1516,10 @@ export class ApiClient {
 
     if (!response.ok) {
       // Try to extract error message from response body (may be non-JSON, e.g. proxy HTML)
-      const errorData = await parseErrorJson(response);
+      // An expired JWT needs only the refusal status, not a possibly stalled body.
+      const errorData = isSignInEnded(this, response.status, null)
+        ? null
+        : await parseErrorJson(response);
       if (isSignInEnded(this, response.status, errorData)) {
         this.signInEnded$.set(true);
         throw new ApiClientError(CLOUD_SIGN_IN_ENDED, 401); // not the gateway's "invalid or expired token"
@@ -1634,8 +1637,8 @@ export class ApiClient {
     return promise;
   }
 
-  /** Remember it if a refused probe means that the gptme.ai sign-in has ended. */
-  private async noteSignInEnded(response: Response): Promise<boolean> {
+  /** Whether a refused probe means that the gptme.ai sign-in has ended. */
+  private async probeSignInEnded(response: Response): Promise<boolean> {
     let body: unknown = null;
     if (response.status === 401 && hasAppPass(this)) {
       // fetchWithTimeout ends at the headers. A gateway can leave its error
@@ -1652,9 +1655,7 @@ export class ApiClient {
         clearTimeout(timer);
       }
     }
-    const ended = isSignInEnded(this, response.status, body);
-    if (ended) this.signInEnded$.set(true);
-    return ended;
+    return isSignInEnded(this, response.status, body);
   }
 
   private adoptSupersedingProbe(probe: ProbeAttempt): Promise<boolean> {
@@ -1678,8 +1679,9 @@ export class ApiClient {
       if (this._probeNonce !== nonce) return this.adoptSupersedingProbe(probe);
       if (!response.ok) {
         console.error('API endpoint returned non-OK status:', response.status);
-        const ended = await this.noteSignInEnded(response);
+        const ended = await this.probeSignInEnded(response);
         if (this._probeNonce !== nonce) return this.adoptSupersedingProbe(probe);
+        if (ended) this.signInEnded$.set(true);
         this.isConnected$.set(false);
         this.compatibilityWarning$.set(null);
         this.lastConnectionResult$.set({
@@ -1735,8 +1737,9 @@ export class ApiClient {
       }
       if (authResponse.status === 401) {
         console.error('API accepted the root probe but rejected authenticated routes:', 401);
-        const ended = await this.noteSignInEnded(authResponse);
+        const ended = await this.probeSignInEnded(authResponse);
         if (this._probeNonce !== nonce) return this.adoptSupersedingProbe(probe);
+        if (ended) this.signInEnded$.set(true);
         this.isConnected$.set(false);
         this.compatibilityWarning$.set(null);
         this.lastConnectionResult$.set({

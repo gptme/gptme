@@ -152,6 +152,39 @@ describe('an instance that gptme.ai has put to sleep', () => {
     }
   );
 
+  it.each(['sleeping', 'error', 'network failure'])(
+    'ignores the first wake returning %s after retrying on the same server',
+    async (answer) => {
+      let finish!: () => void;
+      let refuse!: (reason: Error) => void;
+      answersWake = answer;
+      wakeAnswer = new Promise((resolve, reject) => {
+        finish = resolve;
+        refuse = reject;
+      });
+      const client = newClient();
+      await show(client);
+      fireEvent.click(screen.getByRole('button', { name: 'Wake it up' }));
+      status = 'error';
+      await pass(3_000);
+      expect(screen.getByRole('status')).toHaveTextContent('did not wake up');
+
+      status = 'sleeping';
+      answersWake = 'creating';
+      wakeAnswer = undefined;
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      await pass(0);
+      if (answer === 'network failure') refuse(new TypeError('Failed to fetch'));
+      else finish();
+      await pass(0);
+      expect(screen.getByRole('status')).toHaveTextContent('waking up');
+      status = 'ready';
+      await pass(3_000);
+      expect(client.isConnected$.get()).toBe(true);
+      expect(screen.getByText('nothing to say')).toBeInTheDocument();
+    }
+  );
+
   it('leaves the entry of the server alone while it only looks', async () => {
     const client = newClient();
     await show(client);
