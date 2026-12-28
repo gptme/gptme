@@ -118,6 +118,8 @@ def test_create_workspace_runs_default_fork_script_as_argv(tmp_path: Path):
     argv = fork_calls[0]
     assert argv[1] == str(dest)
     assert argv[2] == "test-agent"
+    # not in the system's temp folder, where a noexec mount would refuse to run it
+    assert Path(argv[0]).parents[2] == dest.parent
 
 
 @pytest.mark.parametrize("fork_command", [DEFAULT_FORK_SCRIPT, None])
@@ -200,9 +202,7 @@ def test_create_workspace_claims_the_destination_before_writing(
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs a #!/bin/sh script")
 @pytest.mark.parametrize("exit_code", [0, 1])
-def test_create_workspace_leaves_no_clone_behind(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exit_code: int
-):
+def test_create_workspace_leaves_no_clone_behind(tmp_path: Path, exit_code: int):
     """The temporary clone goes away, whether the fork script works or not."""
     template = tmp_path / "template"
     script = template / "scripts" / "fork.sh"
@@ -222,9 +222,6 @@ def test_create_workspace_leaves_no_clone_behind(
     ):
         subprocess.run([*git, *args], cwd=template, check=True)
 
-    temp_root = tmp_path / "tmp"
-    temp_root.mkdir()
-    monkeypatch.setattr("tempfile.tempdir", str(temp_root))
     dest = tmp_path / "new-agent"
 
     def create():
@@ -243,5 +240,4 @@ def test_create_workspace_leaves_no_clone_behind(
     else:
         assert create() == dest
         assert (dest / "NAME").read_text() == "test-agent\n"
-    assert list(temp_root.iterdir()) == []
-    assert not list(tmp_path.glob(".*")), "the claim is still there"
+    assert not list(tmp_path.glob(".*")), "the clone or the claim is still there"

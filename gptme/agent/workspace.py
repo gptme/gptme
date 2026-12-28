@@ -18,7 +18,6 @@ import re
 import shlex
 import shutil
 import subprocess
-import tempfile
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -173,8 +172,9 @@ def create_workspace_from_template(
     if fork_command:
         fork_script = parse_fork_script(fork_command)
 
-    # Clone to temp directory first
-    temp_dir = Path(tempfile.gettempdir()) / str(uuid.uuid4())
+    # Clone beside the destination, not into the system's temp folder: that is
+    # often mounted noexec, and the fork script runs from the clone.
+    temp_dir = path.with_name(f".{path.name}.{uuid.uuid4()}")
     temp_dir.mkdir(parents=True, exist_ok=True)
 
     _success = False
