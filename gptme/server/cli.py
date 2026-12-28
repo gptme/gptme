@@ -562,6 +562,11 @@ def serve(
         # Written inside the try so a failed startup still removes it.
         if shared_token:
             write_token_file(shared_token)
+        # A slash command that asks a question (`/rename`) would wait for an answer
+        # in this terminal and keep its conversation busy until then. With nothing
+        # to read, the question fails at once. --debug keeps it for breakpoint().
+        if not debug:
+            sys.stdin = open(os.devnull, encoding="utf-8")
         # Flask would otherwise load .env/.flaskenv from the working directory.
         app.run(debug=debug, host=host, port=port, load_dotenv=False)
     finally:

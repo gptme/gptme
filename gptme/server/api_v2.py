@@ -73,6 +73,7 @@ from gptme.llm.validate import (
 from gptme.prompts import _loaded_agent_files_var, get_prompt
 
 from ..commands import handle_cmd
+from ..commands.base import as_command_output
 from ..config import get_project_config
 from ..config.chat import chat_config_lock
 from ..config.models import (
@@ -3644,7 +3645,18 @@ def api_conversation_post(conversation_id: str):
                 list(drain_prompt_queue(log.logdir, branch=log.current_branch))
             except Exception:
                 pass
-            error_msg = Message("system", f"Command error: {e}")
+            text = f"Command error: {e}"
+            if isinstance(e, EOFError) and str(e) in {"", "EOF when reading a line"}:
+                text = (
+                    f"`/{_cmd_name}` asks a question, which can't be answered here. "
+                    f"Put the answer after the command (`/{_cmd_name} <answer>`), "
+                    "or use it in the terminal."
+                )
+            # As in the terminal, the model gets neither the failure to answer nor
+            # the command's own line.
+            if log.log.messages[-1:] == [msg]:
+                log.undo(1, quiet=True)
+            error_msg = as_command_output(Message("system", text))
             log.append(error_msg)
             responses.append(error_msg)
             SessionManager.add_event(
