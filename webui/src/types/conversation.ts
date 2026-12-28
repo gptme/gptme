@@ -18,6 +18,8 @@ export interface SourceDescriptor {
 }
 
 export interface MessageMetadata {
+  /** What a slash command answered; the model does not reply to it. */
+  command_output?: boolean;
   model?: string;
   /** The subprovider that actually served the request (set when OpenRouter auto-routed
    *  to a different provider than what the model string alone implies). Format:
