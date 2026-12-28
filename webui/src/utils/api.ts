@@ -1018,6 +1018,9 @@ interface ProbeAttempt {
 // the chat. After a lost answer or a proxy's error, it may.
 const failedCreations = new Map<string, { retry: (client: ApiClient) => void; refused: boolean }>();
 
+/** How long an event stream waits for a new token before it opens with the old one. */
+const TOKEN_RENEWAL_MS = 4000;
+
 export class ApiClient {
   public baseUrl: string;
   public authHeader: string | null = null;
@@ -1137,14 +1140,19 @@ export class ApiClient {
     this.wakeListenersInstalled = true;
     const wake = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      for (const conversationId of Array.from(this.deadStreamRetries.keys())) {
-        this.reviveEventStream(conversationId);
-      }
+      this.reviveDeadStreams();
     };
     this.wakeHandler = wake;
     window.addEventListener('online', wake);
     window.addEventListener('focus', wake);
     document.addEventListener('visibilitychange', wake);
+  }
+
+  /** Re-open the streams that gave up, now that the server is known to be back. */
+  reviveDeadStreams(): void {
+    for (const conversationId of Array.from(this.deadStreamRetries.keys())) {
+      this.reviveEventStream(conversationId);
+    }
   }
 
   /**
@@ -1533,24 +1541,26 @@ export class ApiClient {
   }
 
   /**
-   * Get a new token for the event stream if the app's own is about to end or may
-   * have been refused. An open stream outlives its token, so before opening one is
-   * early enough. If it fails, the old token stays and the next attempt asks again.
+   * How the app's gptme.ai instance is doing (`ready`, `sleeping`, `creating`, …);
+   * null if this server is none. The answer brings a new token for the event stream.
+   * `wake` starts a sleeping instance, which costs its owner: only when a person asks.
    */
-  private async renewStreamToken(url: string): Promise<void> {
-    if (!this.streamTokenDoubtful && !streamTokenRunsOut(this.sseToken)) return;
+  async getCloudInstanceStatus({ wake = false } = {}): Promise<string | null> {
+    const url = streamTokenUrl(this);
+    if (!url) return null;
     const abort = new AbortController();
-    const timer = window.setTimeout(() => abort.abort(), 4000);
+    const timer = window.setTimeout(() => abort.abort(), wake ? 15_000 : TOKEN_RENEWAL_MS);
     try {
-      const { sseToken } = await this.fetchJson<{ sseToken?: string }>(url, {
-        signal: abort.signal,
-      });
-      if (!sseToken) return;
-      this.sseToken = sseToken;
-      this.streamTokenDoubtful = false;
-      storeStreamToken(this);
-    } catch (error) {
-      console.warn('[ApiClient] Could not renew the event stream token:', error);
+      const { status, sseToken } = await this.fetchJson<{ status?: string; sseToken?: string }>(
+        url,
+        { signal: abort.signal, ...(wake && { headers: { 'x-wake-request': '1' } }) }
+      );
+      if (sseToken) {
+        this.sseToken = sseToken;
+        this.streamTokenDoubtful = false;
+        storeStreamToken(this);
+      }
+      return status ?? null;
     } finally {
       window.clearTimeout(timer);
     }
@@ -1986,6 +1996,9 @@ export class ApiClient {
       );
     };
 
+    const renewsToken =
+      streamTokenUrl(this) !== null &&
+      (this.streamTokenDoubtful || streamTokenRunsOut(this.sseToken));
     // Reconnect if the server doesn't greet us in time. Not only while we have no session
     // ID: a reconnect that reuses one can hang on a dead connection just the same.
     // Later attempts get longer, for a server that is slow rather than gone.
@@ -2030,7 +2043,7 @@ export class ApiClient {
           callbacks.onError?.('Timed out waiting for event stream session');
         }
       },
-      5000 * (reconnectAttempt + 1)
+      5000 * (reconnectAttempt + 1) + (renewsToken ? TOKEN_RENEWAL_MS : 0)
     );
     this.eventStreamTimers.set(conversationId, {
       ...this.eventStreamTimers.get(conversationId),
@@ -2060,10 +2073,15 @@ export class ApiClient {
 
     // Wait for the cookie setup to complete before deciding auth method.
     // This eliminates the race condition where SSE connects before cookie is set.
-    const renewalUrl = streamTokenUrl(this);
-    if (this.authCookiePromise || renewalUrl) {
+    if (this.authCookiePromise || renewsToken) {
       await this.authCookiePromise;
-      if (renewalUrl) await this.renewStreamToken(renewalUrl);
+      // An open stream outlives its token, so this is early enough to renew it. If
+      // it fails, the old token stays and the next attempt asks again.
+      if (renewsToken) {
+        await this.getCloudInstanceStatus().catch((error) => {
+          console.warn('[ApiClient] Could not renew the event stream token:', error);
+        });
+      }
       // Closed or replaced meanwhile: a stream opened now would belong to nobody.
       const current = this.eventStreamTimers.get(conversationId)?.sessionIdTimeout;
       if (current !== sessionIdTimeout) return;

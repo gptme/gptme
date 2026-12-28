@@ -35,7 +35,7 @@ function isCloudInApp(client: CloudClient): boolean {
  * revoked in the gptme.ai settings, and doesn't say itself when it ends.
  */
 export function hasAppPass(client: CloudClient): boolean {
-  return isCloudInApp(client) && !!client.authHeader?.startsWith('Bearer gptme_pat_');
+  return !!client.authHeader?.startsWith('Bearer gptme_pat_') && isCloudInApp(client);
 }
 
 /**

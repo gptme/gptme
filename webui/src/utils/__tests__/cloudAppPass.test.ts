@@ -134,13 +134,45 @@ describe('the pass of the app for gptme.ai', () => {
       await jest.advanceTimersByTimeAsync(1_500);
       expect(client.signInEnded$.get()).toBe(true);
       expect(states[states.length - 1]).toEqual({ status: 'disconnected', message: ENDED });
-
-      window.dispatchEvent(new Event('online'));
-      await jest.advanceTimersByTimeAsync(3_600_000);
       expect(streams()).toHaveLength(1);
       expect(fetchMock).toHaveBeenCalledTimes(1);
     }
   );
+
+  it('ends the slow retries too, when the sign-in ended during an outage', async () => {
+    global.fetch = fetchMock = jest.fn().mockRejectedValue(new TypeError('offline'));
+    const client = newClient(sse(3600));
+    const states = await subscribe(client);
+    for (let i = 0; i < 6; i++) {
+      streams()[i].onerror?.();
+      await jest.advanceTimersByTimeAsync(20_000);
+    }
+    expect(streams()).toHaveLength(6); // the fast retries are used up
+    expect(states[states.length - 1].status).toBe('disconnected');
+
+    answer(401, { error: 'token_revoked' });
+    for (let i = 0; i < 3; i++) {
+      window.dispatchEvent(new Event('online'));
+      await jest.advanceTimersByTimeAsync(3_600_000);
+    }
+    expect(client.signInEnded$.get()).toBe(true);
+    expect(streams()).toHaveLength(6);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives a stream its full time to answer after a slow renewal', async () => {
+    global.fetch = fetchMock = jest.fn(
+      (_url: string, init: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init.signal?.addEventListener('abort', () => reject(new DOMException('', 'AbortError')));
+        })
+    ) as jest.Mock;
+    const opening = subscribe(newClient(sse(30)));
+    await jest.advanceTimersByTimeAsync(8_500);
+    await opening;
+    expect(streams()).toHaveLength(1);
+    expect(streams()[0].close).not.toHaveBeenCalled();
+  });
 
   it.each([
     ['another refusal', 403, { error: 'insufficient_scope' }],

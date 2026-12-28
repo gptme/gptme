@@ -1,0 +1,79 @@
+import { useCallback, useEffect, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import type { IApiClient } from '@/utils/api';
+import { streamTokenUrl } from '@/utils/cloudSession';
+
+const POLL_MS = 3000;
+const GIVE_UP_MS = 180_000;
+
+export type CloudInstanceState = 'asleep' | 'waking' | 'failed';
+
+const isAsleep = (status: string | null) => status === 'sleeping' || status === 'terminated';
+
+/**
+ * Why the app can't reach its gptme.ai instance, if the reason is that it sleeps:
+ * gptme.ai puts one to sleep when it was idle for an hour, and its address is gone.
+ * Null for every other server and reason.
+ *
+ * `trouble` names the current connection problem (null if there is none). The
+ * instance is looked up again whenever it changes. Looking doesn't wake it.
+ */
+export function useCloudInstance(client: IApiClient, trouble: string | null) {
+  const queryClient = useQueryClient();
+  const [state, setState] = useState<CloudInstanceState | null>(null);
+  const isInstance = streamTokenUrl(client) !== null;
+
+  useEffect(() => {
+    if (!isInstance || !trouble) {
+      setState(null);
+      return;
+    }
+    let current = true;
+    client.getCloudInstanceStatus().then(
+      (status) => {
+        if (!current) return;
+        // Don't take back what a click on "Wake it up" has started meanwhile.
+        if (isAsleep(status)) setState((now) => now ?? 'asleep');
+        else if (status === 'creating') setState('waking');
+      },
+      () => {} // offline, or the sign-in ended: other notices say so
+    );
+    return () => {
+      current = false;
+    };
+  }, [client, isInstance, trouble]);
+
+  useEffect(() => {
+    if (state !== 'waking') return;
+    let current = true;
+    let timer: number;
+    const deadline = Date.now() + GIVE_UP_MS;
+    const look = async () => {
+      const status = await client.getCloudInstanceStatus().catch(() => null);
+      if (!current) return;
+      if (status === 'ready' && (await client.checkConnection())) {
+        client.reviveDeadStreams();
+        await queryClient.invalidateQueries();
+        if (current) setState(null);
+        return;
+      }
+      if (!current) return;
+      if (status === 'error' || Date.now() > deadline) setState('failed');
+      else timer = window.setTimeout(look, POLL_MS);
+    };
+    timer = window.setTimeout(look, POLL_MS);
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+    };
+  }, [client, queryClient, state]);
+
+  const wake = useCallback(async () => {
+    setState('waking');
+    const status = await client.getCloudInstanceStatus({ wake: true }).catch(() => null);
+    // Somebody it was only shared with may not wake it.
+    if (status === null || isAsleep(status) || status === 'error') setState('failed');
+  }, [client]);
+
+  return { state, wake };
+}

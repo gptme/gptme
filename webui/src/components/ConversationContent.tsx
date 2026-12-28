@@ -49,10 +49,12 @@ import { InlineElicitation } from './InlineElicitation';
 import { MessageSearchBar } from './MessageSearchBar';
 import { InlineToolExecution } from './InlineToolExecution';
 import { OpenConversationPathButton } from './OpenConversationPathButton';
+import { CloudInstanceNotice } from './CloudInstanceNotice';
 import { CloudSignInEndedBanner } from './CloudSignInEndedBanner';
 import { observable } from '@legendapp/state';
 import { Memo, use$, useObservable, useObserveEffect } from '@legendapp/state/react';
 import { useApi } from '@/contexts/ApiContext';
+import { useCloudInstance } from '@/hooks/useCloudInstance';
 import { useConnectionStatus } from '@/hooks/useConnectionStatus';
 import { useSettings } from '@/contexts/SettingsContext';
 import { useModels } from '@/hooks/useModels';
@@ -1258,7 +1260,16 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   const showServerDisconnectedBanner =
     (serverNotFound || serverConnectionStatus === 'disconnected') &&
     !hostHandlesConnection &&
+    !(signInEnded && !isReadOnly) &&
     !isDemoMode();
+  const cloudInstance = useCloudInstance(
+    serverClient,
+    showServerDisconnectedBanner && !serverNotFound
+      ? 'unreachable'
+      : showConnectionBanner
+        ? connectionStatus
+        : null
+  );
 
   // Classify failure reason to give actionable guidance (mirrors WelcomeView logic).
   const disconnectedDesc = (() => {
@@ -1374,7 +1385,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         }
       </Memo>
 
-      {showServerDisconnectedBanner && (
+      {showServerDisconnectedBanner && !cloudInstance.state && (
         <div className="flex shrink-0 items-center gap-3 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-sm">
           <WifiOff className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
           <span className="min-w-0 flex-1 text-amber-800 dark:text-amber-200">
@@ -1838,7 +1849,10 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
           {/* In flow, not absolute: an overlay covered the queued-message badge and
               its inline editor and swallowed clicks on Save while reconnecting. */}
           {signInEnded && !isReadOnly && <CloudSignInEndedBanner />}
-          {showConnectionBanner && (
+          {cloudInstance.state && (
+            <CloudInstanceNotice state={cloudInstance.state} onWake={cloudInstance.wake} />
+          )}
+          {showConnectionBanner && !cloudInstance.state && (
             <div className="mb-2 rounded-md border border-border bg-background/95 px-3 py-2 text-sm shadow-sm">
               {connectionStatus === 'reconnecting' ? (
                 <div className="flex items-center gap-2 text-muted-foreground">

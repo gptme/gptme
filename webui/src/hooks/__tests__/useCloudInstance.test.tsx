@@ -1,0 +1,99 @@
+import '@testing-library/jest-dom';
+import type { ReactNode } from 'react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { CloudInstanceNotice } from '@/components/CloudInstanceNotice';
+import { ApiClient, type IApiClient } from '@/utils/api';
+import { useCloudInstance } from '../useCloudInstance';
+
+const INSTANCE = 'https://fleet.gptme.ai/api/v1/instances/i1';
+
+function View({ client, trouble }: { client: IApiClient; trouble: string | null }) {
+  const { state, wake } = useCloudInstance(client, trouble);
+  return state ? <CloudInstanceNotice state={state} onWake={wake} /> : <p>nothing to say</p>;
+}
+
+describe('an instance that gptme.ai has put to sleep', () => {
+  const originalFetch = global.fetch;
+  let status: string;
+  let wakes: number;
+  let looks: number;
+  let answersWake: string;
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    window.__TAURI_INTERNALS__ = {} as typeof window.__TAURI_INTERNALS__;
+    [status, answersWake, wakes, looks] = ['sleeping', 'creating', 0, 0];
+    global.fetch = jest.fn(async (url: string, init: RequestInit) => {
+      if (url.includes('/operator/')) {
+        const wake = 'x-wake-request' in (init.headers as Record<string, string>);
+        if (wake) wakes++;
+        else looks++;
+        if (wake && status === 'sleeping') status = answersWake;
+        return { ok: true, status: 200, json: async () => ({ status }) };
+      }
+      if (status !== 'ready') throw new TypeError('Failed to fetch');
+      return { ok: true, status: 200, json: async () => ({}) };
+    }) as unknown as typeof fetch;
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    delete window.__TAURI_INTERNALS__;
+    global.fetch = originalFetch;
+  });
+
+  const newClient = (pass = 'gptme_pat_abc') => new ApiClient(INSTANCE, `Bearer ${pass}`);
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>
+  );
+  const pass = (ms: number) => act(async () => void (await jest.advanceTimersByTimeAsync(ms)));
+  const show = async (client: IApiClient, trouble: string | null = 'unreachable') => {
+    render(<View client={client} trouble={trouble} />, { wrapper });
+    await pass(0);
+  };
+
+  it('says so, leaves it asleep until asked, then wakes it and connects', async () => {
+    const client = newClient();
+    const revive = jest.spyOn(client, 'reviveDeadStreams');
+    await show(client);
+    await pass(60_000);
+    expect(screen.getByRole('status')).toHaveTextContent('Your gptme.ai instance is asleep.');
+    expect([wakes, looks]).toEqual([0, 1]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Wake it up' }));
+    await pass(7_000);
+    expect(screen.getByRole('status')).toHaveTextContent('waking up');
+    expect(client.isConnected$.get()).toBe(false);
+
+    status = 'ready';
+    await pass(3_000);
+    expect(client.isConnected$.get()).toBe(true);
+    expect(revive).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('nothing to say')).toBeInTheDocument();
+    expect(wakes).toBe(1);
+  });
+
+  it.each([
+    ['the person may not wake it', () => (answersWake = 'sleeping'), 0],
+    ['it never gets ready', () => {}, 190_000],
+  ])('offers to try again when %s', async (_name, prepare, wait) => {
+    prepare();
+    await show(newClient());
+    fireEvent.click(screen.getByRole('button', { name: 'Wake it up' }));
+    await pass(wait);
+    expect(screen.getByRole('status')).toHaveTextContent('did not wake up');
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+  });
+
+  it.each([
+    ['nothing is wrong', 'gptme_pat_abc', 'sleeping', null, 0],
+    ['the instance is up', 'gptme_pat_abc', 'ready', 'unreachable', 1],
+    ['the app has the sign-in of a browser', 'h.e.s', 'sleeping', 'unreachable', 0],
+  ])('says nothing when %s', async (_name, token, now, trouble, asked) => {
+    status = now;
+    await show(newClient(token), trouble);
+    expect(screen.getByText('nothing to say')).toBeInTheDocument();
+    expect(looks).toBe(asked);
+  });
+});
