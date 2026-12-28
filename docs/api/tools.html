@@ -864,8 +864,9 @@ results under their call (see execute_msg).</p>
 <dd><p>What to show when asking to confirm this call.</p>
 <p>Tool-format calls (<code class="docutils literal notranslate"><span class="pre">&#64;ipython(id):</span> <span class="pre">{...}</span></code>) carry their arguments in
 <code class="docutils literal notranslate"><span class="pre">kwargs</span></code> and have no <code class="docutils literal notranslate"><span class="pre">content</span></code>: show what the tool will run
-(<code class="docutils literal notranslate"><span class="pre">command</span></code> before <code class="docutils literal notranslate"><span class="pre">code</span></code>, as shell/tmux run <code class="docutils literal notranslate"><span class="pre">command</span></code>), else
-all arguments. Non-string values fall through to the full dump.</p>
+(<code class="docutils literal notranslate"><span class="pre">ipython</span></code> runs <code class="docutils literal notranslate"><span class="pre">code</span></code>, shell and tmux run <code class="docutils literal notranslate"><span class="pre">command</span></code>, and a call can
+carry both), else all arguments. Non-string values fall through to the
+full dump.</p>
 </dd></dl>
 
 </dd></dl>
