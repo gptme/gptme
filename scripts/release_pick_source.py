@@ -70,6 +70,21 @@ def newest_nightly(repo: str, head: str) -> str | None:
 
 def verdict(repo: str, sha: str) -> str:
     """'green', 'unfinished' or 'failed' for the checks on `sha`."""
+    # The runs the pre-flight counts. Other scheduled workflows also land on
+    # whatever commit is newest, and say nothing about that commit.
+    suites = set(
+        run(
+            "gh",
+            "api",
+            f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100",
+            "--paginate",
+            "--jq",
+            '.workflow_runs[] | select(.event == "push" or .event == "merge_group"'
+            ' or (.name == "Test" and'
+            ' (.event == "schedule" or .event == "workflow_dispatch")))'
+            " | .check_suite_id",
+        ).split()
+    )
     lines = run(
         "gh",
         "api",
@@ -77,9 +92,13 @@ def verdict(repo: str, sha: str) -> str:
         "--paginate",
         "--jq",
         '.check_runs[] | select(.app.slug == "github-actions")'
-        ' | "\\(.conclusion // "pending") \\(.name)"',
+        ' | "\\(.check_suite.id) \\(.conclusion // "pending") \\(.name)"',
     ).splitlines()
-    checks = [line.split(" ", 1) for line in lines]
+    checks = [
+        (result, name)
+        for suite, result, name in (line.split(" ", 2) for line in lines)
+        if suite in suites
+    ]
     conclusions = {result for result, name in checks if not IGNORED.search(name)}
     if conclusions - DONE - UNFINISHED:
         return "failed"

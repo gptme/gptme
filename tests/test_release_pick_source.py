@@ -20,8 +20,13 @@ if "/check-runs" in url:
     if checks == "error":
         sys.exit("gh: API rate limit exceeded")
     payload = {"check_runs": [
-        {"app": {"slug": app}, "name": name, "conclusion": conclusion}
-        for name, conclusion, app in checks]}
+        {"app": {"slug": app}, "name": name, "conclusion": conclusion,
+         "check_suite": {"id": suite}}
+        for name, conclusion, app, suite in checks]}
+elif "actions/runs?head_sha=" in url:
+    payload = {"workflow_runs": [
+        {"check_suite_id": suite, "name": name, "event": event}
+        for suite, (name, event) in enumerate(data["runs"])]}
 else:
     assert "workflows/test.yml/runs?event=schedule" in url, url
     payload = {"workflow_runs": data["nightlies"]}
@@ -31,8 +36,23 @@ sys.exit(subprocess.run(
 """
 
 
-def check(conclusion: str | None, name: str = "Lint", app: str = "github-actions"):
-    return [name, conclusion, app]
+# Workflow runs on every commit; a check belongs to one of them by index.
+RUNS = [
+    ("Lint", "push"),
+    ("Test", "merge_group"),
+    ("Test", "schedule"),
+    ("Test", "workflow_dispatch"),
+    ("Model Freshness", "schedule"),
+]
+
+
+def check(
+    conclusion: str | None,
+    name: str = "Lint",
+    app: str = "github-actions",
+    run: tuple[str, str] = ("Lint", "push"),
+) -> list:
+    return [name, conclusion, app, RUNS.index(run)]
 
 
 GREEN = [check("success"), check("skipped", "Docker")]
@@ -70,6 +90,23 @@ FAILED = [check("failure"), check("cancelled", "PyInstaller on macos-latest")]
             {"c4": RUNNING, "c3": [*GREEN, check("failure", "bot", "other-app")]},
             "c3",
             id="other-apps-ignored",
+        ),
+        # The pre-flight does not count these either.
+        pytest.param(
+            {
+                "c4": RUNNING,
+                "c3": [*GREEN, check("failure", run=("Model Freshness", "schedule"))],
+            },
+            "c3",
+            id="other-scheduled-workflow-ignored",
+        ),
+        *(
+            pytest.param(
+                {"c4": RUNNING, "c3": [*GREEN, check("failure", run=("Test", event))]},
+                "c4",
+                id=f"red-{event}-test-blocks",
+            )
+            for event in ("merge_group", "schedule", "workflow_dispatch")
         ),
     ],
 )
@@ -115,6 +152,7 @@ def pick(tmp_path: Path, checks: dict, nightlies: list) -> str:
         json.dumps(
             {
                 "checks": {sha: checks.get(name, GREEN) for name, sha in shas.items()},
+                "runs": RUNS,
                 "nightlies": [
                     {"head_sha": shas[name], "status": status, "run_attempt": attempt}
                     for name, status, attempt in nightlies
