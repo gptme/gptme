@@ -2994,6 +2994,41 @@ class TestClarifyBlock:
         if not prose:
             assert "Which format?" not in str(result.result)
 
+    @pytest.mark.parametrize(
+        "question",
+        [
+            "```clarify\nWhich format?\n```",
+            '@clarify(call_q): {"question": "Which format?"}',
+            "<tool-use><clarify>Which?</clarify></tool-use>",
+        ],
+    )
+    def test_empty_native_completion_beside_a_question_does_not_reuse_earlier_prose(
+        self, tmp_path, question
+    ):
+        # The message made two calls, so the earlier assistant message is not
+        # the report for an empty completion.
+        sa = self._make_subagent(tmp_path, "unused")
+        (sa.logdir / "conversation.jsonl").write_text(
+            "".join(
+                json.dumps(
+                    {
+                        "role": "assistant",
+                        "content": content,
+                        "timestamp": "2025-01-01T00:00:00+00:00",
+                    }
+                )
+                + "\n"
+                for content in (
+                    "I'll draft the docs now.",
+                    question + "\n@complete(call_x): {}",
+                )
+            )
+        )
+        result = sa._read_log()
+        assert result.status == "success"
+        assert str(result.result).startswith("Task completed (no summary provided)\n")
+        assert "draft the docs" not in str(result.result)
+
     def test_native_completion_does_not_consume_markdown_work_as_prose(
         self, tmp_path, monkeypatch
     ):

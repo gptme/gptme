@@ -1235,8 +1235,13 @@ class Subagent:
                         )
                     # Only walk back to earlier messages when ``complete`` was
                     # the message's sole call: other calls in this message are
-                    # work done after any earlier prose.
-                    if not summary and len(native_tools) == 1:
+                    # work done after any earlier prose. A masked question is
+                    # one of those calls.
+                    if (
+                        not summary
+                        and len(native_tools) == 1
+                        and completion_content == terminal_msg.content
+                    ):
                         for previous in reversed(
                             log[self.fork_message_count : terminal_index]
                         ):
