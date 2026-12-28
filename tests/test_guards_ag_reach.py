@@ -136,6 +136,34 @@ def test_ag_debug_output_asks(project: Path) -> None:
     assert not is_allowlisted("ag -Dp pr* load")
 
 
+@pytest.mark.parametrize(
+    "options",
+    [
+        "-D -p prod.env",
+        "-Dp prod.env",
+        "-Dpprod.env",
+        "-p prod.env -D",
+        "-p 'prod.env' -l -D",
+        "-p notes.txt -p prod.env -D",
+        "-D -p pr*.env",
+        "--debug --path-to-ignore prod.env",
+        "--debug --path-to-ignore=prod.env",
+        "--deb --path='prod.env'",
+    ],
+)
+def test_ag_debug_reads_the_ignore_file(project: Path, options: str) -> None:
+    # The word is in no file: the ignore file is printed whatever the pattern is.
+    assert reads_secret(f"ag {options} nowhere", project)
+
+
+@pytest.mark.parametrize(
+    "options",
+    ["-p prod.env", "--path-to-ignore=prod.env", "-D", "-D -p notes.txt", "-Dl"],
+)
+def test_ag_ignore_file_is_printed_only_with_debug(project: Path, options: str) -> None:
+    assert not reads_secret(f"ag {options} nowhere", project)
+
+
 @pytest.mark.parametrize("context", ["-A", "-B", "-C", "-iC"])
 def test_ag_option_after_a_context_option_is_checked(
     project: Path, context: str
