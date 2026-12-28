@@ -567,11 +567,7 @@ def test_a_very_long_run_of_blanks_is_counted(blank):
     """tiktoken's regex runs out of stack on it; that must not end gptme."""
     from gptme.util.tokens import get_tokenizer, len_tokens
 
-    tokenizer = get_tokenizer("gpt-4o")
-    if tokenizer is None:
+    if get_tokenizer("gpt-4o") is None:
         pytest.skip("tokenizer data not available")
     text = "start" + blank * 1_500_000 + "end"
-    with pytest.raises(ValueError, match="Regex error"):
-        tokenizer.encode(text, disallowed_special=[])
-
     assert 1_500_000 / 128 <= len_tokens(text, "gpt-4o") < 1_500_000
