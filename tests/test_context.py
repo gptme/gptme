@@ -1320,6 +1320,27 @@ def test_include_paths_url_content_is_marked_untrusted(monkeypatch):
     assert "[UNTRUSTED:" not in appended
 
 
+@pytest.mark.parametrize("failure", ["no browser", "error", "empty page"])
+def test_include_paths_tells_the_model_a_url_was_not_read(monkeypatch, failure):
+    """A failed fetch is stated in the message, not only logged to the terminal."""
+    from gptme.util import context
+
+    def read_url(_url: str) -> str:
+        if failure == "error":
+            raise RuntimeError("connection refused")
+        return ""
+
+    monkeypatch.setattr(
+        context, "has_tool", lambda name: name == "browser" and failure != "no browser"
+    )
+    monkeypatch.setattr("gptme.tools.browser.read_url", read_url)
+    original, expanded, _ = _expand_url_offline(monkeypatch, "")
+    assert expanded.content.startswith(original.content)
+    appended = expanded.content[len(original.content) :]
+    assert appended.strip().startswith(f"[Not included: {_ISSUE_URL} could not be read")
+    assert "[EXTERNAL CONTENT" not in appended
+
+
 def test_include_paths_url_content_is_screened_for_injection(monkeypatch):
     """Injection patterns in fetched URL text get the same warning as tool output."""
     _, expanded, log_attempt = _expand_url_offline(monkeypatch, _CANARY, mode=None)

@@ -168,6 +168,14 @@ def test_cli_invalid_bounds(history, args):
     assert "Traceback" not in result.output
 
 
+def test_cli_errors_name_cli_flags(history):
+    """Errors spell the flags the user typed, not read_chat() arguments."""
+    args = ["chats", "read", history[0], "--full", "--content-offset", "5"]
+    result = CliRunner().invoke(main, args)
+    assert result.exit_code == 2
+    assert "--content-offset requires --full, --limit 1 and no context" in result.output
+
+
 def test_cli_character_continuation_and_boundaries(history):
     conv_id, content = history
     runner = CliRunner()
