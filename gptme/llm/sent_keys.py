@@ -41,10 +41,14 @@ def sent_keys(error: BaseException) -> tuple[str, ...]:
 
 @contextmanager
 def capture_sent_keys() -> Iterator[None]:
-    """Attach the keys that were sent inside to any error that leaves the block."""
-    if _sent.get() is not None:  # nested: the outer scope attaches
-        yield
-        return
+    """Attach the keys that were sent inside to any error that leaves the block.
+
+    A nested scope (an auxiliary reply made under ``independent_recovery_scope``)
+    keeps its own list: its errors may be caught by the enclosing generation and
+    never reach the outer scope, so it must tag them itself. Its keys are also
+    handed to the outer scope, so an error that does propagate carries them too.
+    """
+    outer = _sent.get()
     keys: list[str] = []
     token = _sent.set(keys)
     try:
@@ -58,3 +62,5 @@ def capture_sent_keys() -> Iterator[None]:
         raise
     finally:
         _sent.reset(token)
+        if outer is not None:
+            outer.extend(k for k in keys if k not in outer)

@@ -28,7 +28,11 @@ from gptme.llm import (
     llm_openai,
     mark_llm_reply_origin,
 )
-from gptme.llm.credential_errors import _env_key_source, describe_provider_failure
+from gptme.llm.credential_errors import (
+    _env_key_source,
+    describe_provider_failure,
+    tag_provider,
+)
 from gptme.llm.sent_keys import sent_keys
 from gptme.message import Message
 
@@ -547,6 +551,42 @@ def test_keys_of_one_generation_do_not_reach_the_next(
     with pytest.raises(openai.APIStatusError) as exc:
         llm.reply([Message("user", "hi")], "openai/some-model", stream=False)
     assert exc.value._gptme_sent_keys == ("sk-second",)  # type: ignore[attr-defined]
+
+
+def test_an_auxiliary_reply_caught_by_the_outer_generation_keeps_its_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A GENERATION_PRE hook (the context selector) replies under
+    # ``independent_recovery_scope`` inside the main generation, and catches
+    # its failure: the error never leaves the outer scope, so the inner one
+    # has to tag it.
+    from gptme.llm.recovery import independent_recovery_scope, recover_generation
+
+    sent, later = "sk-aux-key-A", "sk-new-key-B"
+    _install_client(monkeypatch, "openai", sent)
+    caught: list[openai.APIStatusError] = []
+
+    def auxiliary() -> None:
+        llm_openai.get_client("openai")
+        _install_client(monkeypatch, "openai", later)
+        error = _echoing_401(sent)
+        mark_llm_reply_origin(error)
+        raise error
+
+    def main() -> str:
+        with independent_recovery_scope():
+            try:
+                recover_generation(auxiliary)
+            except openai.APIStatusError as error:
+                caught.append(error)
+        return "ok"
+
+    assert recover_generation(main) == "ok"
+    assert sent_keys(caught[0]) == (sent,)
+    tag_provider(caught[0], "openai/some-model")  # what ``reply()`` does
+    shown = describe_provider_failure(caught[0])
+    assert "rejected the API key" in shown
+    assert sent not in shown
 
 
 def test_no_credit_reads_as_a_sentence() -> None:
