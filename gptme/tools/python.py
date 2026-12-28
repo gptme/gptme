@@ -329,12 +329,20 @@ def _get_timeout() -> float | None:
     return timeout if timeout > 0 else None
 
 
+# How long a timed-out cell gets to clean up before it is interrupted again.
+_TIMEOUT_RETRY_S = 5.0
+
+
 @contextmanager
 def _cell_timeout(timeout: float | None) -> Generator[Callable[[], bool], None, None]:
     """Interrupt the running cell after ``timeout`` seconds.
 
     Raises CellTimeout in this thread and kills the processes the cell
     started (unblocking e.g. ``subprocess.run``). Yields whether it fired.
+
+    Repeats until the cell ends, since one interrupt can get lost: in the cell's
+    own ``except:``, or in a weakref callback or ``__del__``, where Python
+    discards exceptions.
     """
     fired = threading.Event()
     if timeout is None:
@@ -343,15 +351,18 @@ def _cell_timeout(timeout: float | None) -> Generator[Callable[[], bool], None, 
     thread_id = threading.get_ident()
     started = start_tracking()  # only this cell's processes, not other threads'
     lock = threading.Lock()
-    running = True
+    ended = threading.Event()
 
     def fire() -> None:
-        with lock:
-            if not running:
+        while True:
+            with lock:
+                if ended.is_set():
+                    return
+                fired.set()
+                raise_in_thread(thread_id, CellTimeout)
+            kill_processes(set(started))
+            if ended.wait(_TIMEOUT_RETRY_S):
                 return
-            fired.set()
-            raise_in_thread(thread_id, CellTimeout)
-        kill_processes(set(started))
 
     timer = threading.Timer(timeout, fire)
     timer.daemon = True
@@ -361,10 +372,15 @@ def _cell_timeout(timeout: float | None) -> Generator[Callable[[], bool], None, 
     except CellTimeout:
         pass  # landed outside the cell's code (IPython catches it inside)
     finally:
-        with lock:
-            running = False
-            timer.cancel()
-            clear_pending(thread_id)
+        while True:
+            try:  # an interrupt can still land here until ended is set
+                with lock:
+                    ended.set()
+                    timer.cancel()
+                    clear_pending(thread_id)
+                break
+            except CellTimeout:
+                continue
         stop_tracking(started)
 
 
@@ -630,13 +646,16 @@ def _setup_venv_paths(env_only: bool = False) -> None:
         return
 
     sp_resolved = str(sp.resolve())
-    if sp_resolved not in [str(Path(p).resolve()) for p in sys.path]:
-        # Append after gptme's own site-packages so gptme's deps always take
-        # precedence (including lazy-imported modules loaded on-demand)
-        sys.path.append(sp_resolved)
-        # Also process .pth files in the venv (handles editable installs etc.)
-        site.addsitedir(sp_resolved)
-        logger.info("Added user venv site-packages to sys.path: %s", sp_resolved)
+    if sp_resolved in [str(Path(p).resolve()) for p in sys.path]:
+        return
+
+    # A .pth file can prepend to sys.path (virtualenvwrapper's add2virtualenv
+    # writes one). Put gptme's own paths back in front, so its deps always take
+    # precedence (including lazy-imported modules loaded on-demand).
+    original = sys.path.copy()
+    site.addsitedir(sp_resolved)
+    sys.path[:] = original + [p for p in sys.path if p not in original]
+    logger.info("Added user venv site-packages to sys.path: %s", sp_resolved)
 
 
 def _load_ipython() -> None:
@@ -1317,9 +1336,10 @@ def execute_python(
         cwd = Path.cwd()
         pre_images = _snapshot_images(cwd)
         with (
-            _cell_timeout(timeout) as timed_out,
             interruptible_sleep(),
             capture_and_display() as (stdout_capture, stderr_capture),
+            # Innermost, so that it can't interrupt the others' cleanup.
+            _cell_timeout(timeout) as timed_out,
         ):
             # Execute the code (output will be displayed in real-time)
             result = _ipython.run_cell(code, silent=False, store_history=False)

@@ -2743,6 +2743,28 @@ def test_finish_session_opens_web_without_reexec(tmp_path, monkeypatch):
     assert calls == ["end", ("web", "http://127.0.0.1:5700/chat/conv")]
 
 
+def test_end_session_prints_what_the_hooks_say(tmp_path, capsys, monkeypatch):
+    """The app keeps the log quiet, so a note such as "stopped job #1" needs printing."""
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+    notes = [Message("system", "stopped [job] #1"), Message("system", "x", hide=True)]
+    monkeypatch.setattr("gptme.tui.app.trigger_hook", lambda *a, **k: notes)
+    monkeypatch.setattr("gptme.logmanager.manager.print_msg", lambda *a, **k: None)
+    app.end_session()
+    assert capsys.readouterr().out.strip() == "stopped [job] #1"
+    assert app.manager.log[-2].content == "stopped [job] #1"
+
+
+def test_empty_enter_after_a_notice_starts_no_turn(tmp_path):
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+    app.manager.append(Message("user", "start the app"))
+    assert app._can_resume()
+    app.manager.append(Message("assistant", "It is running."))
+    app.manager.append(
+        Message("system", "stopped #1", metadata={"idle_notification": True})
+    )
+    assert not app._can_resume()
+
+
 def test_end_session_prints_cost_summary(tmp_path, capsys):
     """Exiting the TUI fires SESSION_END in the chat context (cost summary)."""
     from gptme.hooks import HookType, register_hook, unregister_hook
@@ -3442,6 +3464,63 @@ def test_tool_format_title_shows_path_not_json():
     # the expanded body is the content to be saved, highlighted as its file type
     assert code == "print(1)"
     assert lang == "python"
+
+
+@pytest.mark.parametrize(
+    ("tool", "runs"),
+    [("shell", "ls"), ("tmux", "ls"), ("gh", "ls"), ("ipython", "x()")],
+)
+def test_tool_call_shows_the_key_that_runs(tool, runs):
+    """A call can carry ``command`` and ``code``; the chat shows what ran."""
+    from gptme.tools.base import ToolUse
+    from gptme.tui.app import _RunningTool
+
+    args = {"command": "ls", "code": "x()"}
+    title, code, _ = _tool_call_renderable(f"@{tool}(c1): {json.dumps(args)}")
+    assert (title, code) == (f"▶ {tool}: {runs}", runs)
+    running = _RunningTool.from_tool_use(ToolUse(tool, None, None, args))
+    assert running.summary == runs
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "runs"),
+    [
+        ("shell", {"code": "x()", "command": "ls"}, "ls"),
+        ("tmux", {"code": "x()", "command": "ls"}, "ls"),
+        ("shell", {"path": "/tmp", "command": "ls"}, "ls"),
+        ("ipython", {"command": "ls", "code": "x()"}, "x()"),
+        ("ipython", {"path": "a.py", "code": "x()"}, "x()"),
+        ("py", {"command": "ls", "code": "x()"}, "x()"),
+    ],
+)
+def test_streaming_tool_call_shows_the_key_that_runs(tool, args, runs):
+    """Nor does the line show the other key while the call is still arriving."""
+    call = f"@{tool}(c1): {json.dumps(args)}"
+    assert _streaming_tool_stub(call) == f"▶ {tool}: {runs}…"
+    only_first_key = call[: call.index(", ")]
+    assert _streaming_tool_stub(only_first_key) == f"▶ {tool}…"
+
+
+def test_streaming_tool_call_spread_over_lines_shows_what_runs():
+    args = json.dumps({"command": "ls", "code": "x()\ny()"}, indent=2)
+    call = f"@ipython(c1): {args}"
+    for arrived in (call, call[: call.index("y()")]):
+        ((kind, text),) = _streaming_all_segments(arrived)
+        assert kind == "tool_call"
+        assert _streaming_tool_stub(text) == "▶ ipython: x()…"
+
+
+def test_streaming_direct_call_shows_the_code_once_it_arrives():
+    call = '@browser(c1): {"command": "ls", "code": "read_url(1)"}'
+    assert _streaming_tool_stub(call) == "▶ browser: read_url(1)…"
+
+
+def test_streaming_patch_many_keeps_the_first_file():
+    """The line doesn't jump to the next file when its patch arrives."""
+    patches = [{"path": "a.py", "patch": "x"}, {"path": "b.py", "patch": "y"}]
+    call = f"@patch_many(c1): {json.dumps({'patches': patches})}"
+    for arrived in (call[: call.index("}, ")], call):
+        assert _streaming_tool_stub(arrived) == "▶ patch_many: a.py…"
 
 
 def test_patch_renders_as_diff_in_all_formats():

@@ -1,6 +1,7 @@
 """Secret-reach scan-budget regressions: every match gets its own share."""
 
 import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -372,3 +373,21 @@ def test_unused_shares_go_back_to_a_cut_short_scan(
     )
     found = _find_secret_path_in_cmd("grep -r TOKEN */")
     assert found is not None and found.endswith("zz.pem")
+
+
+@pytest.mark.parametrize("secret_at", [None, 0, 3999])
+def test_many_redirects_and_repeated_words_are_checked_in_linear_time(
+    tmp_path: Path, secret_at: int | None
+) -> None:
+    (tmp_path / "s").mkdir()
+    (tmp_path / "s" / "prod.env").write_text("TOKEN=synthetic\n", encoding="utf-8")
+    (tmp_path / "notes").symlink_to("s/prod.env")
+    words = [">/dev/null word"] * 4000
+    if secret_at is not None:
+        words[secret_at] = ">/dev/null notes"
+
+    start = time.perf_counter()
+    found = _find_secret_path_in_cmd("cat " + " ".join(words), tmp_path)
+
+    assert time.perf_counter() - start < 5
+    assert (found is not None) == (secret_at is not None)

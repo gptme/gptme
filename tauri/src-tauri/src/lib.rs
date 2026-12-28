@@ -27,6 +27,7 @@ mod downloads;
 mod lan_access;
 #[cfg(desktop)]
 mod mei_cleanup;
+mod private_dirs;
 mod redact;
 mod updater;
 use lan_access::{disable_lan_access, enable_lan_access, get_lan_access_status, LanAccess};
@@ -909,6 +910,7 @@ pub fn run() {
             updater::restart_app,
         ])
         .setup(|app| {
+            private_dirs::make_private(app.handle());
             log::info!("Starting gptme application");
 
             // Build the config-defined main window here instead of letting

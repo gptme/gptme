@@ -2,6 +2,7 @@
 
 import json
 import logging
+import math
 import os
 import sqlite3
 import threading
@@ -54,6 +55,7 @@ JSONRPC_INTERNAL_ERROR = -32603
 
 A2A_TASK_NOT_FOUND = -32001
 A2A_CONTENT_TYPE_NOT_SUPPORTED = -32005
+DEFAULT_A2A_BLOCKING_TIMEOUT = 120.0
 
 # Sentinel file written to a task's logdir when its blocking run fails. It lets
 # GetTask report TASK_STATE_FAILED even after the in-memory session is GC'd
@@ -552,6 +554,29 @@ def _start_task(task_id: str, session: ConversationSession) -> int:
     return initial_event_count
 
 
+def _blocking_timeout() -> float:
+    raw = os.environ.get("GPTME_A2A_BLOCKING_TIMEOUT")
+    if raw is None:
+        return DEFAULT_A2A_BLOCKING_TIMEOUT
+    try:
+        value = float(raw)
+    except ValueError:
+        logger.warning(
+            "Invalid GPTME_A2A_BLOCKING_TIMEOUT=%r, falling back to %.0fs",
+            raw,
+            DEFAULT_A2A_BLOCKING_TIMEOUT,
+        )
+        return DEFAULT_A2A_BLOCKING_TIMEOUT
+    if math.isnan(value) or value < 0:
+        logger.warning(
+            "Invalid GPTME_A2A_BLOCKING_TIMEOUT=%r, falling back to %.0fs",
+            raw,
+            DEFAULT_A2A_BLOCKING_TIMEOUT,
+        )
+        return DEFAULT_A2A_BLOCKING_TIMEOUT
+    return value
+
+
 def _run_task_blocking(
     task_id: str,
     session: ConversationSession,
@@ -560,7 +585,7 @@ def _run_task_blocking(
 ) -> None:
     if initial_event_count is None:
         initial_event_count = _start_task(task_id, session)
-    timeout = float(os.environ.get("GPTME_A2A_BLOCKING_TIMEOUT", "120"))
+    timeout = _blocking_timeout()
     deadline = time.monotonic() + timeout
     event_index = initial_event_count
 

@@ -91,6 +91,7 @@ from ..hooks.elicitation import (
     _cli_form,
     _confirmation_default,
 )
+from ..hooks.guardrails import guardrail_warning
 from ..hooks.types import ToolExecutePreData, emit_turn_blocked
 from ..lessons.skill_events import (
     SkillPhase,
@@ -107,7 +108,7 @@ from ..llm.recovery import (
     recovery_notifications,
 )
 from ..logmanager import LogManager
-from ..message import Message
+from ..message import Message, turn_messages
 from ..prompt_queue import drain_peer_prompts, drain_prompt_queue
 from ..tools import ToolFormat, ToolUse
 from ..tools.base import ToolUse as ToolUseType
@@ -453,6 +454,10 @@ def _split_tool_calls(text: str) -> list[tuple[bool, str]]:
     return segments or [(False, text)]
 
 
+# Tools that run ``command``. The others run ``code``, and a call can carry both.
+_COMMAND_TOOLS = ("shell", "tmux", "gh", "mcp", "todo")
+
+
 def _tool_call_renderable(call_text: str) -> tuple[str, str, str]:
     """Parse a tool-format line into (title, code, lang) for a Collapsible."""
     import json  # local import — json not used elsewhere in this module
@@ -469,7 +474,8 @@ def _tool_call_renderable(call_text: str) -> tuple[str, str, str]:
         args = None
     if not isinstance(args, dict):
         return _tool_renderable(tool_name, None, json_body)
-    if text := args.get("code") or args.get("command"):
+    keys = ("command", "code") if tool_name in _COMMAND_TOOLS else ("code", "command")
+    if text := args.get(keys[0]) or args.get(keys[1]):
         return _tool_renderable(tool_name, None, str(text))
     if tool_name == "patch_many":
         return _patch_many_renderable(args.get("patches"))
@@ -690,18 +696,30 @@ def _streaming_tool_stub(tool_body: str) -> str:
     """One-line stub for a streaming (open/incomplete) markdown tool call."""
     first_line = tool_body.lstrip("\n").split("\n")[0].rstrip()
     if native := re.match(r"^@(\w+)\(", first_line):
-        # native call: show its main argument (command/code/path), if any yet
-        arg = _NATIVE_ARG_RE.search(first_line)
+        # native call: show its main argument, if any yet. For a tool we know, only
+        # the one that runs, even while just the other has arrived.
+        tool_name = native.group(1)
+        keys: tuple[str, ...] = ("code", "command", "path", "file")
+        if tool_name in _COMMAND_TOOLS:
+            keys = ("command",)
+        elif tool_name in ("ipython", "py"):
+            keys = ("code",)
+        # the whole call, not its first line: the JSON can be spread over several
+        # patch_many has a path per patch: the first stays, as in the finished line
+        args: dict[str, str] = {}
+        for key, value in _NATIVE_ARG_RE.findall(tool_body):
+            args.setdefault(key, value)
+        raw = next((args[key] for key in keys if args.get(key)), "")
         summary = ""
-        if arg:
+        if raw:
             with contextlib.suppress(ValueError):
-                summary = json.loads(f'"{arg.group(1)}"')
-            summary = summary or arg.group(1)
+                summary = json.loads(f'"{raw}"')
+            summary = summary or raw
             summary = summary.strip().split("\n")[0]
         if summary:
             summary = summary if len(summary) <= 55 else summary[:54] + "…"
-            return f"▶ {native.group(1)}: {summary}…"
-        return f"▶ {native.group(1)}…"
+            return f"▶ {tool_name}: {summary}…"
+        return f"▶ {tool_name}…"
     m = re.match(r"^`{3,}(\S+)(?:\s+(.+?))?[ \t]*$", first_line)
     if not m:
         return "▶ tool…"
@@ -790,7 +808,7 @@ def _split_streaming_xml_tool_calls(text: str) -> list[tuple[bool, str]]:
     return out
 
 
-_NATIVE_ARG_RE = re.compile(r'"(?:command|code|path|file)"\s*:\s*"((?:[^"\\]|\\.)*)')
+_NATIVE_ARG_RE = re.compile(r'"(command|code|path|file)"\s*:\s*"((?:[^"\\]|\\.)*)')
 
 
 def _xml_call_spans(
@@ -1503,7 +1521,8 @@ class _RunningTool:
     def from_tool_use(cls, tool_use: ToolUse) -> "_RunningTool":
         content = tool_use.content or ""
         if not content and tool_use.kwargs:
-            content = tool_use.kwargs.get("command") or " ".join(
+            runs = "command" if tool_use.tool in _COMMAND_TOOLS else "code"
+            content = tool_use.kwargs.get(runs) or " ".join(
                 str(v) for v in tool_use.kwargs.values()
             )
         if not content and tool_use.args:
@@ -2203,15 +2222,23 @@ class DialogScreen(ModalScreen[_DialogResult]):
     message (usually what the dialog asks about) scrolls into view above it.
     """
 
+    BINDINGS = [
+        # before the part with the focus, which only knows about itself
+        Binding("pagedown", "page(1)", "Scroll down", show=False, priority=True),
+        Binding("pageup", "page(-1)", "Scroll up", show=False, priority=True),
+    ]
+
     # what gives way when the dialog has less room than its content
-    SCROLL_AREAS = "#confirm-preview, #elicit-preview, #elicit-choice, #elicit-multi"
+    SCROLL_AREAS = (
+        ".dialog-text, #confirm-preview, #elicit-preview, #elicit-choice, #elicit-multi"
+    )
 
     # the chat we padded and its padding before, restored on close (by
     # then this screen is off the stack, so the chat can't be looked up)
     _padded: tuple[ChatScroll, Spacing] | None = None
 
-    # rows of the help line when we last looked
-    _help_height = 0
+    # what the lower edge says about lines that are out of view
+    _more = ""
 
     # The user was writing a message when the dialog opened. Then the keyboard
     # stays with that message until Esc (or a click on the answer) hands it to
@@ -2236,6 +2263,13 @@ class DialogScreen(ModalScreen[_DialogResult]):
     # A letter ignored as a second press of the last answer. It comes back if
     # more text follows at once: then it began a message ("yes but...").
     _ignored: events.Key | None = None
+
+    class Page(TextualMessage):
+        """PageDown or PageUp was pressed: 1 or -1."""
+
+        def __init__(self, direction: int) -> None:
+            super().__init__()
+            self.direction = direction
 
     class AnswerDue(TextualMessage):
         """The wait for more text is over; takes the way that keys take."""
@@ -2279,12 +2313,20 @@ class DialogScreen(ModalScreen[_DialogResult]):
             text.append(line[column + 1 :])
         self._show_help(text)
 
+    @staticmethod
+    def _text(text: Text, id: str) -> VerticalScroll:
+        """A text that scrolls when it is too long, and never has the focus."""
+        return VerticalScroll(
+            Static(text, id=id), classes=f"dialog-text {id}-text", can_focus=False
+        )
+
     def _hint(self) -> str:
         """Name the keys that answer this dialog."""
         raise NotImplementedError
 
     def _show_help(self, text: Text) -> None:
         self.query_one("#confirm-help", Static).update(text)
+        self.call_after_refresh(self._settle)  # it can take more rows, or fewer
 
     def _start_answering(self) -> None:
         """Hand the keyboard from the message to the dialog."""
@@ -2455,23 +2497,17 @@ class DialogScreen(ModalScreen[_DialogResult]):
 
     def on_mount(self) -> None:
         self._sync_draft()
-        # where each area was scrolled to while _refit_scroll_area works
-        self._scrolled: dict[Widget, int] = {}
-        self._refits = 0
         self._dock_above_input()
-        self.call_after_refresh(self._reserve_chat_space)
+        self.call_after_refresh(self._settle)
         # the composer can move while the dialog is open without the screen
         # resizing: a held input height is released, the statusline wraps
         # ("awaiting confirmation"), the work indicator appears
-        self.set_interval(0.25, self._dock_above_input)
-        self.set_interval(0.25, self._refit_after_help)
-        self.call_after_refresh(self._fit_scroll_area)
-        self.set_interval(0.25, self._fit_scroll_area)
+        self.set_interval(0.25, self._settle)
+        for area in self.query(self.SCROLL_AREAS):
+            self.watch(area, "scroll_y", self._show_more, init=False)
 
     def on_resize(self) -> None:
-        self._dock_above_input()
-        self.call_after_refresh(self._reserve_chat_space)
-        self._refit_scroll_area()
+        self.call_after_refresh(self._settle)
 
     def on_unmount(self) -> None:
         if self._padded is not None:
@@ -2510,56 +2546,134 @@ class DialogScreen(ModalScreen[_DialogResult]):
         for dialog in self.query("#confirm-dialog"):
             if dialog.styles.margin != Spacing(0, 1, offset, 1):
                 dialog.styles.margin = (0, 1, offset, 1)
-                self._refit_scroll_area()
 
-    def _refit_after_help(self) -> None:
-        """Inline, the help shows the message being written: Esc frees its rows."""
-        for help_line in self.query("#confirm-help"):
-            height = help_line.outer_size.height
-            if height < self._help_height:
-                self._refit_scroll_area()
-            self._help_height = height
+    def _settle(self) -> None:
+        """Fit the dialog to the room it has now. Changes nothing if it fits."""
+        self._dock_above_input()
+        self._fit_scroll_areas()
+        self.call_after_refresh(self._reserve_chat_space)
+        self.call_after_refresh(self._show_more)
 
-    def _refit_scroll_area(self) -> None:
-        """The room changed, maybe grew: start again from the stylesheet's height."""
-        for area in self.query(self.SCROLL_AREAS):
-            # at full height there is nothing to scroll, which resets the offset
-            self._scrolled.setdefault(area, area.scroll_offset.y)
-            area.styles.max_height = None
-        self._refits += 1
-        self.call_after_refresh(self._fit_and_scroll_back, self._refits)
+    def _room(self, dialog: Widget) -> int:
+        """The most rows the dialog can have for its content."""
+        size = self.size
+        if self.app.is_inline:  # the region grows with the dialog, up to its limit
+            size = self.app.size
+            if (limit := self.styles.max_height) is not None:
+                size = Size(size.width, int(limit.resolve(size, size)))
+        size = Size(size.width, size.height - dialog.styles.margin.height)
+        if (limit := dialog.styles.max_height) is not None:
+            size = Size(size.width, int(limit.resolve(size, self.app.size)))
+        return size.height - dialog.gutter.height
 
-    def _fit_and_scroll_back(self, refit: int) -> None:
-        self._fit_scroll_area()
-        self.call_after_refresh(self._scroll_back, refit)
+    @staticmethod
+    def _most_rows(area: Widget) -> int:
+        """The most rows the stylesheet gives this part."""
+        most = area.styles.base.max_height
+        return int(most.value) if most is not None and most.is_cells else sys.maxsize
 
-    def _scroll_back(self, refit: int) -> None:
-        if refit != self._refits:  # at full height again: the later one does it
-            return
-        for area, y in self._scrolled.items():
-            if not isinstance(area, OptionList):  # shows its highlight instead
-                area.scroll_to(y=y, animate=False)
-        # scroll_to waits for a refresh, too: until then this is the only record
-        self.call_after_refresh(self._forget_scrolled, refit)
-
-    def _forget_scrolled(self, refit: int) -> None:
-        if refit == self._refits:
-            self._scrolled.clear()
-
-    def _fit_scroll_area(self) -> None:
-        """Shrink the part that scrolls to the rows the dialog has for it.
+    def _fit_scroll_areas(self) -> None:
+        """Share the rows the dialog has among the parts that scroll.
 
         At its full height the dialog would cut off its last lines, out of
         reach of scrolling and with no scrollbar to say that there is more.
+        A short part gets all it needs, long ones the same share of the rest. A
+        list of answers gets more, as long as a few lines of the others show.
         """
         for dialog in self.query("#confirm-dialog"):
-            room = dialog.content_size.height
-            missing = dialog.virtual_size.height - room
-            if room and missing > 0:
-                for area in dialog.query(self.SCROLL_AREAS):
-                    area.styles.max_height = max(area.outer_size.height - missing, 1)
-                    if isinstance(area, OptionList):  # Enter picks this one
-                        area.call_after_refresh(area.scroll_to_highlight)
+            # A part that is wholly cut off has no region: its rows count as
+            # taken, so the others make way and it gets its share after that.
+            areas = [a for a in dialog.query(self.SCROLL_AREAS) if a.region.height]
+            taken = dialog.virtual_size.height - sum(a.region.height for a in areas)
+            left = self._room(dialog) - taken
+            most = {area: self._most_rows(area) for area in areas}
+            needs = {
+                area: min(area.region.height + area.max_scroll_y, most[area])
+                for area in areas
+            }
+            heights: dict[Widget, int] = {}
+            for i, area in enumerate(sorted(areas, key=needs.__getitem__)):
+                others = len(areas) - i - 1
+                share = left // (others + 1)
+                if isinstance(area, OptionList):
+                    share = max(share, left - 3 * others)
+                heights[area] = max(min(needs[area], share), 1)
+                left -= heights[area]
+            changed = False
+            for area, height in heights.items():
+                height = min(height + max(left, 0), most[area])  # room to grow
+                limit = area.styles.inline.max_height
+                if limit is not None and limit.value == height:
+                    continue
+                changed = True
+                area.styles.max_height = height
+                if isinstance(area, OptionList):  # Enter picks this one
+                    area.call_after_refresh(area.scroll_to_highlight)
+            if changed:
+                self.call_after_refresh(self._settle)
+
+    def action_page(self, direction: int) -> None:
+        # behind the keys that are typed but not handled yet: a `y` before this
+        # one is taken back, so it has to be known
+        (self.focused or self).post_message(self.Page(direction))
+
+    def on_dialog_screen_page(self, message: Page) -> None:
+        message.stop()
+        self._release_held()
+        # the app handles End and the like, after they were here
+        self.app.call_later(self._page, message.direction)
+
+    def _page(self, direction: int) -> None:
+        """Scroll through the texts of the dialog as if they were one.
+
+        A list only moves if there is no text to read: one PageDown too many
+        would mark another answer, and Enter sends the marked one.
+        """
+        # a list that is out of view would crash
+        areas = [
+            area
+            for area in self.query(self.SCROLL_AREAS)
+            if area.scrollable_content_region.height
+        ]
+        texts = [a for a in areas if a.max_scroll_y and not isinstance(a, OptionList)]
+        for text in texts[::direction]:
+            # not scroll_target_y: it keeps an old value when the window changes
+            if text.scroll_offset.y != (text.max_scroll_y if direction > 0 else 0):
+                if direction > 0:
+                    text.scroll_page_down()
+                else:
+                    text.scroll_page_up()
+                return
+        for area in areas:
+            if isinstance(area, OptionList) and area.has_focus and not texts:
+                if direction > 0:
+                    area.action_page_down()
+                else:
+                    area.action_page_up()
+
+    def _show_more(self) -> None:
+        """Say on the lower edge how many lines are out of view below it."""
+        for dialog in self.query("#confirm-dialog"):
+            areas = list(dialog.query(self.SCROLL_AREAS))
+            below = {
+                area: max(area.max_scroll_y - area.scroll_offset.y, 0) for area in areas
+            }
+            lines = sum(below.values())
+            more = ""
+            if dialog.virtual_size.height > dialog.content_size.height or any(
+                area.outer_size.height and not area.scrollable_content_region.height
+                for area in areas
+            ):
+                # not even one line of the part that scrolls fits
+                more = "↓ the window is too small for the rest"
+            elif lines:
+                more = f"↓ {lines} more line{'s' if lines > 1 else ''}"
+                # a list has keys of its own, and none while a message is written
+                if any(n and not isinstance(a, OptionList) for a, n in below.items()):
+                    more += " [pgdn]"
+            if more != self._more:
+                self._more = more
+                dialog.border_subtitle = Text(more)
 
     def _reserve_chat_space(self) -> None:
         """Pad the chat's end by the dialog's height, keeping it at the end."""
@@ -2574,7 +2688,10 @@ class DialogScreen(ModalScreen[_DialogResult]):
             self._padded = (chat, chat.styles.padding)
         at_end = chat.scroll_y >= chat.max_scroll_y
         top, right, _, left = self._padded[1]
-        chat.styles.padding = (top, right, dialog.outer_size.height, left)
+        padding = Spacing(top, right, dialog.outer_size.height, left)
+        if chat.styles.padding == padding:
+            return
+        chat.styles.padding = padding
         if at_end:
             chat.call_after_refresh(chat.scroll_end, animate=False)
 
@@ -2589,9 +2706,15 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
         Binding("a", "auto", "Auto-confirm session"),
     ]
 
-    def __init__(self, tool_use: ToolUseType | None, preview: str | None):
+    def __init__(
+        self,
+        tool_use: ToolUseType | None,
+        preview: str | None,
+        warning: str | None = None,
+    ):
         super().__init__()
         self.tool_name = tool_use.tool if tool_use else "tool"
+        self.warning = warning
         self.confirmation_header = tool_use.confirmation_header if tool_use else None
         self.confirmation_default = tool_use.confirmation_default if tool_use else True
         self.confirmation_question = (
@@ -2603,7 +2726,7 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="confirm-dialog"):
-            yield Static(
+            yield self._text(
                 Text(self.confirmation_question, style="bold"), id="confirm-title"
             )
             # key hints go above the preview: a tall preview can push the
@@ -2613,8 +2736,15 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
                 id="confirm-help",
             )
             if self.confirmation_header:
-                yield Static(Text(self.confirmation_header), id="confirm-header")
+                yield self._text(Text(self.confirmation_header), id="confirm-header")
             with VerticalScroll(id="confirm-preview"):
+                # In the part that scrolls: the warning quotes paths, and a long
+                # one must not push the command out of reach.
+                if self.warning:
+                    yield Static(
+                        Text(show_terminal_controls(f"Warning: {self.warning}")),
+                        id="confirm-warning",
+                    )
                 yield Static(
                     Syntax(
                         show_terminal_controls(self.preview_content),
@@ -2783,14 +2913,14 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
         req = self.request
         options = req.options or []
         with Vertical(id="confirm-dialog"):
-            yield Static(Text(req.prompt, style="bold"), id="confirm-title")
+            yield self._text(Text(req.prompt, style="bold"), id="confirm-title")
             yield Static(Text(self._hint()), id="confirm-help")
             if req.description:
                 if req.type == "confirmation":
                     with VerticalScroll(id="elicit-preview"):
                         yield Static(Text(req.description))
                 else:
-                    yield Static(Text(req.description), id="confirm-header")
+                    yield self._text(Text(req.description), id="confirm-header")
             if req.type == "choice" and options:
                 # Labels are markup-enabled by default: an option containing
                 # "[bold]x[/bold]" would render differently from its value, and
@@ -3665,7 +3795,10 @@ class GptmeApp(App):
     DialogScreen:inline #confirm-dialog {
         max-height: 100%;
     }
-    #confirm-header {
+    .dialog-text {
+        height: auto;
+    }
+    .confirm-header-text {
         margin-top: 1;
     }
     #confirm-preview {
@@ -3679,6 +3812,10 @@ class GptmeApp(App):
     }
     #confirm-help {
         color: $text-muted;
+    }
+    #confirm-warning {
+        color: $text-error;
+        margin-bottom: 1;
     }
     #completions {
         display: none;
@@ -4380,6 +4517,8 @@ class GptmeApp(App):
         """
         from ..tools.mcp_adapter import close_mcp_clients
 
+        notes: list[str] = []
+
         def run_hooks() -> None:
             if msgs := trigger_hook(
                 HookType.SESSION_END,
@@ -4388,6 +4527,8 @@ class GptmeApp(App):
             ):
                 for msg in msgs:
                     self.manager.append(msg)
+                    if not msg.hide:
+                        notes.append(msg.content)
 
         try:
             try:
@@ -4397,6 +4538,11 @@ class GptmeApp(App):
                 # a generation thread that outlived the app still holds the context
                 logger.warning("Skipping session-end hooks: generation still running")
             self.manager.write(sync=True)
+            # The app keeps the log's own printing quiet. A terminal that is gone
+            # or can't show the text must not stop the rest of the exit.
+            with contextlib.suppress(OSError, UnicodeError):
+                for note in notes:
+                    RichConsole().print(WithoutControls(Text(note)), end="\n\n")
         finally:
             close_mcp_clients()
 
@@ -5071,7 +5217,9 @@ class GptmeApp(App):
             self.call_later(self._submit, msg)
 
     def _can_resume(self) -> bool:
-        last = next((m for m in reversed(self.manager.log) if not m.hide), None)
+        # Notices, such as the jobs that quitting stopped, leave nothing to answer.
+        turns = turn_messages(self.manager.log)
+        last = next((m for m in reversed(turns) if not m.hide), None)
         return last is not None and last.role != "assistant"
 
     # commands that take over the terminal (e.g. spawn $EDITOR), which would
@@ -6201,6 +6349,8 @@ class GptmeApp(App):
         # not respond and typed chars/mouse reports would echo as garbage)
         self._restore_terminal()
 
+        # The hook's own warning goes to the log, which is not on the screen.
+        warning = guardrail_warning(tool_use)
         result: dict[str, ConfirmationResult] = {}
         done = threading.Event()
 
@@ -6212,7 +6362,7 @@ class GptmeApp(App):
                 result["r"] = r or ConfirmationResult.skip("Dialog dismissed")
                 done.set()
 
-            dialog = ConfirmScreen(tool_use, preview)
+            dialog = ConfirmScreen(tool_use, preview, warning)
             if self._child_view is not None:
                 self._pending_parent_confirm = (dialog, on_result)
             else:

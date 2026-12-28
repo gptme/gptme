@@ -111,3 +111,40 @@ def test_read_github_repo_keeps_metadata_when_readme_parse_fails(monkeypatch):
     assert "**Default branch**: master" in result
     assert "## README" not in result
     fallback.assert_not_called()
+
+
+def test_read_github_repo_handles_null_topics(monkeypatch):
+    url = "https://github.com/gptme/gptme"
+    fallback = Mock(return_value="fallback content")
+
+    repo_payload = {
+        "name": "gptme",
+        "description": "Terminal AI assistant",
+        "url": url,
+        "stargazerCount": 123,
+        "forkCount": 45,
+        "licenseInfo": {"name": "MIT"},
+        "repositoryTopics": None,
+        "homepageUrl": "https://gptme.org",
+        "defaultBranchRef": {"name": "master"},
+    }
+
+    def fake_run(cmd, **kwargs):
+        if cmd[:3] == ["gh", "repo", "view"]:
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout=json.dumps(repo_payload), stderr=""
+            )
+        if cmd[:2] == ["gh", "api"]:
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="not found")
+        raise AssertionError(f"Unexpected command: {cmd}")
+
+    monkeypatch.setattr("gptme.tools.browser._read_url_with_browser", fallback)
+    monkeypatch.setattr("gptme.tools.browser.subprocess.run", fake_run)
+
+    result = _read_github_repo(url)
+
+    assert result.startswith("<!-- Source: gh repo view (GitHub CLI) -->")
+    assert "# gptme" in result
+    assert "**Topics**:" not in result
+    assert "**Default branch**: master" in result
+    fallback.assert_not_called()

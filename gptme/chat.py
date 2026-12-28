@@ -38,6 +38,7 @@ from .message import (
     MessageMetadata,
     MessageTimings,
     get_output_format,
+    is_other_run_msg,
     is_output_json,
     is_output_quiet,
     len_tokens,
@@ -299,7 +300,10 @@ def _apply_resume_msgs(manager: LogManager, resume_msgs: list[Message]) -> None:
             (
                 m
                 for m in reversed(list(manager.log))
-                if key and m.metadata and m.metadata.get("resume_key") == key
+                if key
+                and m.metadata
+                and m.metadata.get("resume_key") == key
+                and not is_other_run_msg(m)
             ),
             None,
         )

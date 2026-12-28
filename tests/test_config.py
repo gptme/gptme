@@ -4909,6 +4909,55 @@ def test_chat_config_default_implicit_watch_is_not_saved(tmp_path):
     assert ChatConfig.from_logdir(logdir).implicit_watch is True
 
 
+def test_run_kind_is_recorded_when_the_conversation_starts(
+    tmp_path, monkeypatch, caplog
+):
+    from gptme.config import ChatConfig
+
+    def saved(logdir):
+        return ChatConfig.from_logdir(logdir).run_kind
+
+    monkeypatch.setenv("GPTME_RUN_KIND", "eval")
+    ChatConfig(_logdir=tmp_path / "eval").save()
+    assert saved(tmp_path / "eval") == "eval"
+
+    # A later run in the same conversation doesn't change what it was started for.
+    monkeypatch.setenv("GPTME_RUN_KIND", "test")
+    ChatConfig.load_or_create(tmp_path / "eval").save()
+    assert saved(tmp_path / "eval") == "eval"
+
+    # Nothing is claimed for a run whose starter said nothing, now or later.
+    monkeypatch.delenv("GPTME_RUN_KIND")
+    ChatConfig(_logdir=tmp_path / "plain").save()
+    assert "run_kind" not in (tmp_path / "plain" / "config.toml").read_text()
+    monkeypatch.setenv("GPTME_RUN_KIND", "test")
+    ChatConfig.load_or_create(tmp_path / "plain").save()
+    assert saved(tmp_path / "plain") is None
+
+    # An older conversation without a config wasn't started by whoever opens it.
+    (tmp_path / "old").mkdir()
+    (tmp_path / "old" / "conversation.jsonl").touch()
+    ChatConfig.load_or_create(tmp_path / "old").save()
+    assert saved(tmp_path / "old") is None
+
+    monkeypatch.setenv("GPTME_RUN_KIND", "nope")
+    ChatConfig(_logdir=tmp_path / "typo").save()
+    assert saved(tmp_path / "typo") is None
+    assert "GPTME_RUN_KIND='nope'" in caplog.text
+
+
+def test_unknown_saved_run_kind_leaves_the_conversation_usable(tmp_path):
+    """For example one that a newer gptme added."""
+    from gptme.config import ChatConfig
+
+    path = tmp_path / "config.toml"
+    path.write_text('[chat]\nmodel = "a/b"\nrun_kind = "demo"\n')
+    config = ChatConfig.from_logdir(tmp_path)
+    assert (config.run_kind, config.model) == (None, "a/b")
+    config.save()
+    assert 'run_kind = "demo"' in path.read_text()
+
+
 @pytest.mark.parametrize("extra", ['type = "stdio"', "args = 1"])
 @pytest.mark.parametrize("layer", ["user", "project"])
 def test_rejected_mcp_override_still_disables_the_server(

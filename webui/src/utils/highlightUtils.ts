@@ -60,6 +60,13 @@ hljs.registerLanguage('yaml', yaml);
 // Auto-detection guesses among the set above only. The grammars below are for
 // fences that name them; letting them compete changes how unnamed blocks look.
 const AUTO_DETECT_LANGUAGES = hljs.listLanguages();
+// The diff grammar colours every line that starts with `-` or `+`, so a guess paints
+// `ls -l` output or a dash list as deleted lines. Guess diff only for text with a
+// header, or with both kinds of line. A `-rw-r--r--` mode string is not a removed
+// line, and `+ cmd` is a `set -x` trace line, not an added one.
+const looksLikeDiff = (code: string) =>
+  /^(?:@@ |diff --git )/m.test(code) ||
+  (/^-(?![-rwxsStT]{9}\s)/m.test(code) && /^\+(?! \S)/m.test(code));
 hljs.registerLanguage('kotlin', kotlin);
 hljs.registerLanguage('lua', lua);
 hljs.registerLanguage('makefile', makefile);
@@ -124,7 +131,12 @@ export function highlightCode(
     // Auto-detect language for shorter code blocks if requested. This includes
     // fences naming a grammar we don't ship: a guess beats no colour there.
     if (autoDetect && code.length < maxDetectionLength) {
-      const result = hljs.highlightAuto(code, AUTO_DETECT_LANGUAGES);
+      const result = hljs.highlightAuto(
+        code,
+        looksLikeDiff(code)
+          ? AUTO_DETECT_LANGUAGES
+          : AUTO_DETECT_LANGUAGES.filter((name) => name !== 'diff')
+      );
       return { code: result.value, language: result.language };
     }
 

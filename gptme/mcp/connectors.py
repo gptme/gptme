@@ -277,7 +277,12 @@ def _input_for(kind: str, spec: dict[str, Any], plan: ConnectorPlan) -> None:
 
 def _plan_package(info: MCPServerInfo, name: str) -> ConnectorPlan:
     package = select_package(info.raw.get("packages") or [{}])
-    transport = package.get("transport", {}).get("type", "stdio")
+    transport_info = package.get("transport")
+    transport = (
+        transport_info.get("type", "stdio")
+        if isinstance(transport_info, dict)
+        else "stdio"
+    )
     if transport != "stdio":
         raise ConnectorError(
             f"{info.name}: package transport {transport!r} unsupported"

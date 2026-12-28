@@ -975,15 +975,24 @@ class TestTmuxInlineMode:
                 tui.send(line)
             tui.send_key("Enter")
             tui.wait_for("Execute shell?")
-            time.sleep(0.7)  # the dialog settles
-            pane = tui.capture_scrollback()
+            deadline = time.monotonic() + 10
+            while True:  # until the dialog has settled
+                pane = tui.capture_scrollback()
+                above, dialog = pane.rsplit("Execute shell?", 1)
+                # without its title, which names the first line, too
+                call = above[above.rindex("shell: touch file1") :].split("\n", 1)[1]
+                missing = [
+                    line
+                    for part in (call, dialog)
+                    for line in command
+                    if f"{line} " not in part
+                ]
+                if not missing or time.monotonic() > deadline:
+                    break
+                time.sleep(0.1)
         finally:
             tui.kill()
-        above, dialog = pane.rsplit("Execute shell?", 1)
-        # without its title, which names the first line, too
-        call = above[above.rindex("shell: touch file1") :].split("\n", 1)[1]
-        for part in (call, dialog):
-            assert [line for line in command if f"{line} " not in part] == [], pane
+        assert missing == [], pane
 
     @pytest.mark.slow
     def test_inline_tool_flow(self, tmux_tui, tmp_path):

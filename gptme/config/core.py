@@ -93,6 +93,9 @@ class Config:
     _cli_resume_saved_format: str | None = field(default=None, repr=False)
     # Runtime-only, set by the CLI/TUI on a resume: the prompt choices of this run.
     _cli_resume_prompt: "ResumePromptArgs | None" = field(default=None, repr=False)
+    # Runtime-only, set while a -m switch of an existing conversation is saved but
+    # not in effect yet: the saved chat config from before it.
+    _cli_resume_undo: ChatConfig | None = field(default=None, repr=False)
 
     @classmethod
     def from_workspace(cls, workspace: Path) -> Self:
@@ -329,6 +332,13 @@ def reload_config() -> Config:
     # in the files being reloaded, so carry them over as well.
     chat = config.chat if config is not None else None
     env_overrides = dict(config.env_overrides) if config is not None else {}
+    # init() can reload after API key entry, before the replacement prompt is built.
+    resume_model_changed = (
+        config._cli_resume_model_changed if config is not None else None
+    )
+    saved_format = config._cli_resume_saved_format if config is not None else None
+    resume_prompt = config._cli_resume_prompt if config is not None else None
+    resume_undo = config._cli_resume_undo if config is not None else None
     if config is None:
         config = Config()
         _config_var.set(config)
@@ -341,6 +351,10 @@ def reload_config() -> Config:
     config._model_source = model_source
     config.chat = chat
     config.env_overrides = env_overrides
+    config._cli_resume_model_changed = resume_model_changed
+    config._cli_resume_saved_format = saved_format
+    config._cli_resume_prompt = resume_prompt
+    config._cli_resume_undo = resume_undo
 
     # Clear tools cache so MCP tools are recreated with new config
     from gptme.tools import clear_tools  # fmt: skip
