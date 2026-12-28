@@ -200,6 +200,13 @@ absolute so resume does not depend on the later cwd. An exact list, ``none``,
 or a named preset is a frozen boundary. ``/tools load`` replaces a stored
 selector with the resolved names.
 
+``gptme-server serve --tools`` takes the same syntax. There the result is also the
+limit for every conversation: a client can pick from these tools, but not add
+others. MCP tools are not among the defaults that ``+name`` and ``-name`` start
+from. ``--tools "+./my_tool.py,+github.*"`` allows those of the MCP server
+``github``; a new conversation starts with an MCP tool only if you give its full
+name.
+
 In ``gptme-server``, ``TOOL_ALLOWLIST`` sets the tools a new conversation starts
 with (from the environment or your user config, not a project's), and a client can
 still pick others. A value that cannot be parsed, or names an unknown tool, stops

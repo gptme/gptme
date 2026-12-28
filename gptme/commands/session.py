@@ -212,7 +212,7 @@ def cmd_edit(ctx: CommandContext) -> None:
 def cmd_undo(ctx: CommandContext) -> None:
     """Undo the last action(s)."""
     from ..config.trust import sanitize_for_prompt  # fmt: skip
-    from ..message import turn_messages  # fmt: skip
+    from ..message import conversation_start, turn_messages  # fmt: skip
 
     # auto_undo already removed the '/undo' command itself
     # if int, undo n messages. Restrict to ASCII decimals: str.isdigit() is also
@@ -224,6 +224,12 @@ def cmd_undo(ctx: CommandContext) -> None:
     from ..util.content import is_message_command  # fmt: skip
 
     messages = ctx.manager.log.messages
+    start = conversation_start(messages)
+    if messages:
+        if start == len(messages):
+            print("Nothing to undo.")
+            return
+        n = min(n, len(messages) - start)
     cut = len(messages) - n
     # A list printed by /skills, /mcp, ... goes together with the command.
     if (

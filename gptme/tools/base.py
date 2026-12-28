@@ -54,6 +54,8 @@ from ..util.workspace import (
     resolve_in_workspace as resolve_in_workspace,
 )
 from ._required_args import missing_required, missing_required_error
+from ._results import describe_error, no_result_message, tool_result_message
+from ._results import unanswered_call_ids as unanswered_call_ids
 from ._xml_calls import iter_xml_blocks
 
 if TYPE_CHECKING:
@@ -665,6 +667,7 @@ class ToolSpec:
         functions: Functions registered in the IPython REPL.
         init: An optional function that is called when the tool is first loaded.
         execute: An optional function that is called when the tool executes a block.
+            It returns or yields its result, as text or as a Message.
         block_types: A list of block types that the tool will execute.
         available: Whether the tool is available for use.
         available_hint: Optional guidance shown when the tool is explicitly
@@ -1232,8 +1235,8 @@ class ToolUse:
                         )
                         single_result = (
                             None
-                            if generator_result is not None
-                            else cast(Message | None, ex)
+                            if generator_result is not None or ex is None
+                            else tool_result_message(ex)
                         )
                         if generator_result is not None:
                             if self.call_id:
@@ -1305,6 +1308,13 @@ class ToolUse:
                                 )
                             else:
                                 yield own(single_result)
+                        tool_output = tuple(result_msgs)  # for the hooks
+                        if not result_msgs:
+                            nothing = no_result_message(self.tool, self.call_id)
+                            if on_result_message:
+                                on_result_message(nothing)
+                            result_msgs = [nothing]  # if that raised, the error answers
+                            yield own(nothing)
                     finally:
                         _current_tool_use.reset(token)
 
@@ -1328,7 +1338,7 @@ class ToolUse:
                         log=log,
                         workspace=workspace,
                         tool_use=self,
-                        result_msgs=tuple(result_msgs)
+                        result_msgs=tool_output
                         if generator_result is not None
                         else None,
                     )
@@ -1365,7 +1375,7 @@ class ToolUse:
                     failed = not execution_completed
                     error_msg = Message(
                         "system",
-                        f"Error executing tool '{self.tool}': {e}",
+                        f"Error executing tool '{self.tool}': {describe_error(e)}",
                         call_id=self.call_id if not result_msgs else None,
                         metadata=(
                             {"tool": self.tool, "tool_status": "failed"}
@@ -1404,7 +1414,7 @@ class ToolUse:
                     with LogManager.preserve_current():
                         _current_log_var.set(owner)
                         try:
-                            msg = next(generator)
+                            msg = tool_result_message(next(generator))
                         except StopIteration:
                             return
                         finally:
@@ -1973,22 +1983,3 @@ def load_from_file(path: Path) -> list[ToolSpec]:
         logger.warning("No ToolSpec instances found in %s", path)
 
     return tools
-
-
-def unanswered_call_ids(messages: Sequence[Message]) -> list[str]:
-    """Native tool calls of the latest assistant turn that have no result yet."""
-    last = next(
-        (i for i in range(len(messages) - 1, -1, -1) if messages[i].role != "system"),
-        None,
-    )
-    if last is None or messages[last].role != "assistant":
-        return []
-    done = {m.call_id for m in messages[last + 1 :] if m.call_id}
-    return [
-        tooluse.call_id
-        for tooluse in ToolUse.iter_from_content(
-            messages[last].content,
-            (messages[last].metadata or {}).get("tool_format"),
-        )
-        if tooluse.call_id and tooluse.call_id not in done
-    ]

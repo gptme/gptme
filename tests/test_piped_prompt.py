@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from gptme.message import Message
+from gptme.message import Message, format_msgs
 from gptme.util.piped_prompt import fit_piped_input, shorten_piped_input
 from gptme.util.tokens import len_tokens
 
@@ -71,3 +71,31 @@ def test_only_the_piped_part_is_shortened(tmp_path):
     assert "left out here" in first.content
     assert second is msgs[1]
     assert fit_piped_input(msgs, None, tmp_path, model) == msgs  # type: ignore[arg-type]
+
+
+def test_the_terminal_shows_the_start_and_end_of_a_long_log(tmp_path):
+    """The model gets all of it; printed back, it would bury the answer."""
+    text = "\n".join(f"line {i}" for i in range(1, 3001))
+    prompt = Message("user", f"why did it fail?\n\n```stdin\n{text}\n```")
+    model = SimpleNamespace(context=1_000_000, model=MODEL)
+
+    (msg,) = fit_piped_input([prompt], text, tmp_path, model)  # type: ignore[arg-type]
+
+    assert msg.content == prompt.content
+    (shown,) = format_msgs([msg])
+    assert len(shown.splitlines()) < 40
+    assert "why did it fail?" in shown
+    assert "line 10\n" in shown
+    assert "line 11\n" not in shown
+    assert "[2,980 of 3,000 lines not shown here]" in shown
+    assert shown.endswith("line 3000\n```")
+
+
+def test_the_terminal_shows_all_of_a_short_input(tmp_path):
+    text = "\n".join(f"line {i}" for i in range(1, 41))
+    prompt = Message("user", f"```stdin\n{text}\n```")
+    model = SimpleNamespace(context=1_000_000, model=MODEL)
+
+    (msg,) = fit_piped_input([prompt], text, tmp_path, model)  # type: ignore[arg-type]
+
+    assert msg.terminal_display_content is None

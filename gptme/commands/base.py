@@ -255,14 +255,21 @@ def execute_cmd(
             from ..message import is_output_json  # fmt: skip
             from ..tools.complete import SessionCompleteException  # fmt: skip
 
-            # Ctrl-D at a command's own prompt and a completed session still end it.
-            if not report_errors or isinstance(e, EOFError | SessionCompleteException):
+            # A completed session still ends the chat.
+            if not report_errors or isinstance(e, SessionCompleteException):
                 raise
             logger.debug("Command failed", exc_info=True)
-            reason = str(e).strip() or f"({type(e).__name__})"
-            notice = f"❌ {msg.content.split()[0]} failed: {reason}"
+            name = msg.content.split()[0]
+            reason = str(e).strip()
+            if isinstance(e, EOFError) and reason in ("", "EOF when reading a line"):
+                # Ctrl-D at the command's own question, like Ctrl-C there. Another
+                # text is a real error, such as a compressed file cut short.
+                notice = f"\n{name} cancelled."
+            else:
+                reason = reason or f"({type(e).__name__})"
+                notice = f"❌ {name} failed: {reason}"
             if is_output_json():
-                _emit_json_command_output(notice)
+                _emit_json_command_output(notice.strip())
             else:
                 # The reason can hold text that is not the user's own.
                 print(sanitize_for_prompt(notice, allow_newlines=True))

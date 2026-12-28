@@ -753,7 +753,9 @@ def recover_generation(generate: Callable[[], T]) -> T:
     """
     if _recovering.get():
         return generate()
-    with recovery_scope() as budget:
+    from .sent_keys import capture_sent_keys
+
+    with capture_sent_keys(), recovery_scope() as budget:
         return _recover_with_budget(generate, budget)
 
 
