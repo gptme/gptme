@@ -87,7 +87,7 @@ def examples(tool_format):
             ),
         ).to_output(tool_format)
     }
-> System: User provided secret value (not shown)
+> System: Secret value provided by user: sk-...
 
 ### Ask user to choose an option
 
@@ -226,10 +226,13 @@ def execute_elicit(
         )
         return
 
-    # A form never hands over a secret (see _cli_form). Say so before the user
-    # types a password that nobody receives.
+    # The terminal, the TUI and the web UI drop secrets from a form's answer.
+    # Say so before the user types a password that nobody receives. A
+    # "password" field is no known type and would be asked in plain sight.
     secret_fields = [
-        f.name or f.prompt for f in request.fields or [] if f.type == "secret"
+        str(f.name or f.prompt or "the secret")
+        for f in request.fields or []
+        if str(f.type).lower() in ("secret", "password")
     ]
     if request.type == "form" and secret_fields:
         yield Message(
