@@ -264,16 +264,15 @@ def test_real_step_applies_effort_and_records_metadata(client, monkeypatch, with
         ],
     )
     create = Mock(return_value=SimpleNamespace(parse=lambda: completion, headers={}))
+    # Recovery bounds the client's time and turns its redirects and retries off.
+    provider_client = Mock(timeout=60.0)
+    provider_client.with_options.return_value = provider_client
+    provider_client._client.follow_redirects = False
+    provider_client.chat.completions.with_raw_response.create = create
     monkeypatch.setattr(
         llm_openai,
         "get_client",
-        lambda provider: SimpleNamespace(
-            chat=SimpleNamespace(
-                completions=SimpleNamespace(
-                    with_raw_response=SimpleNamespace(create=create)
-                )
-            ),
-        ),
+        lambda provider: provider_client,
     )
     monkeypatch.setattr(llm_openai, "_is_proxy", lambda client: False)
     monkeypatch.setattr(llm_openai, "_should_use_responses_api", lambda *a: False)
