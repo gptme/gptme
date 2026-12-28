@@ -65,10 +65,20 @@ def iter_xml_signal_calls(content: str) -> Generator[ToolUse, None, None]:
     Fences inside a real call are answer content, not quoted call groups.
     """
     fences = [(start, end) for _, start, end in _markdown_blocks_with_ranges(content)]
+    # Reasoning is not a call, with or without a fence around the example. The
+    # Markdown parser drops it from ``fences``, so exclude its spans here.
+    from ..context.compress import _reasoning_segments
+
+    reasoning: list[tuple[int, int]] = []
+    pos = 0
+    for kind, text in _reasoning_segments(content):
+        if kind == "reasoning":
+            reasoning.append((pos, pos + len(text)))
+        pos += len(text)
     group_start: int | None = None
     wrapper: str | None = None
     for tag in re.finditer(r"<(/?)(tool-use|function_calls)>", content):
-        if any(start <= tag.start() < end for start, end in fences):
+        if any(start <= tag.start() < end for start, end in fences + reasoning):
             continue
         if group_start is None:
             if not tag.group(1):

@@ -3022,6 +3022,18 @@ class TestClarifyBlock:
         assert result.status == "success"
         assert str(result.result).startswith("Task completed (no summary provided)\n")
 
+    @pytest.mark.parametrize("fenced", [True, False])
+    def test_xml_completion_example_in_reasoning_does_not_hide_a_question(
+        self, tmp_path, fenced
+    ):
+        example = "<tool-use><complete>draft</complete></tool-use>"
+        if fenced:
+            example = f"```xml\n{example}\n```"
+        content = f"<think>\n{example}\n</think>\n```clarify\nWhich?\n```"
+        result = self._make_subagent(tmp_path, content)._read_log()
+        assert result.status == "clarification_needed"
+        assert result.result == "Which?"
+
     def test_complete_wins_over_a_question_that_is_part_of_its_syntax(self, tmp_path):
         done = "<tool-use>\n<complete>\nDone\n</complete>\n</tool-use>"
         sa = self._make_subagent(tmp_path, f"{done}\n\n```clarify\nuse\n```")
