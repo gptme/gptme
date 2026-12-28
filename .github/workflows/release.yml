@@ -69,10 +69,24 @@ jobs:
         with:
           fetch-depth: 0
 
+      # On a schedule nobody picks a commit: take the newest one whose checks are
+      # done and green, not whatever is still being tested at that moment. The
+      # checks below judge it in full.
+      - name: Pick the commit for a scheduled release
+        id: pick
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          WORKFLOW_SHA: ${{ github.sha }}
+        run: |
+          SHA=$(python3 scripts/release_pick_source.py "$WORKFLOW_SHA")
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
       - name: Resolve release source
         id: source
         env:
-          SOURCE_REF: ${{ inputs.source_ref }}
+          SOURCE_REF: ${{ inputs.source_ref || steps.pick.outputs.sha }}
           WORKFLOW_SHA: ${{ github.sha }}
         run: |
           # Resolve explicit branches from the remote, not checkout's potentially
