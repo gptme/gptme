@@ -847,7 +847,7 @@ def test_load_mcp_server_from_registry(query: str) -> None:
                 == f"Successfully loaded server '{canonical}' with 1 tools: ping"
             )
             # one lookup serves both the confirmation and the load
-            search.assert_called_once_with(query, limit=50)
+            search.assert_called_once_with(query, limit=100, latest=True)
             setup_stdio.assert_awaited_once()
             params = setup_stdio.await_args_list[0].args[0]
             assert (params.command, params.args) == ("npx", ["tiny@1.2.3"])
