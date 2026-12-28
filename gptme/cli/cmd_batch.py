@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -188,13 +189,6 @@ def _summarize_child_output(
     return record
 
 
-def _as_text(output: str | bytes | None) -> str:
-    # TimeoutExpired holds bytes also when the pipes were opened as text.
-    if isinstance(output, bytes):
-        return output.decode("utf-8", errors="replace")
-    return output or ""
-
-
 def _run_child(
     cmd: list[str], *, env: dict[str, str], timeout: float
 ) -> tuple[subprocess.CompletedProcess[str], bool]:
@@ -203,49 +197,36 @@ def _run_child(
     ``subprocess.run`` kills the child on timeout. That leaves the command its
     shell tool was running alive, next to the prompts that follow, so ask the
     child to stop first: it then ends its own commands.
+
+    The output goes to files, because a pipe stays open for as long as anything
+    the child left running holds it.
     """
-    with subprocess.Popen(
-        cmd,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        env=env,
-    ) as process:
-        timed_out = False
+    timed_out = False
+    with (
+        tempfile.TemporaryFile() as stdout,
+        tempfile.TemporaryFile() as stderr,
+        subprocess.Popen(
+            cmd, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, env=env
+        ) as process,
+    ):
         try:
-            try:
-                stdout, stderr = process.communicate(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                # Something it left running can hold the pipes of a child that
-                # has long finished: that is no timeout.
-                timed_out = process.poll() is None
-                process.terminate()
-                try:
-                    stdout, stderr = process.communicate(
-                        timeout=STOP_GRACE_S if timed_out else 0
-                    )
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
-                    try:
-                        stdout, stderr = process.communicate(timeout=1)
-                    except subprocess.TimeoutExpired as expired:
-                        # Something it started still holds the pipes open.
-                        # Don't wait for that: keep what was read until now.
-                        stdout = _as_text(expired.stdout)
-                        stderr = _as_text(expired.stderr)
-        except BaseException:
-            # Ctrl-C: it has to end its own commands here too.
+            process.wait(timeout=timeout)
+        except BaseException as e:  # Ctrl-C has to end its commands too
             process.terminate()
             try:
                 with contextlib.suppress(subprocess.TimeoutExpired):
                     process.wait(timeout=STOP_GRACE_S)
             finally:
                 process.kill()
-            raise
-    result = subprocess.CompletedProcess(cmd, process.returncode, stdout, stderr)
-    return result, timed_out
+            if not isinstance(e, subprocess.TimeoutExpired):
+                raise
+            timed_out = True
+            process.wait()
+        texts = []
+        for file in (stdout, stderr):
+            file.seek(0)
+            texts.append(file.read().decode("utf-8", errors="replace"))
+    return subprocess.CompletedProcess(cmd, process.returncode, *texts), timed_out
 
 
 def _run_one_prompt(

@@ -473,37 +473,46 @@ def test_timeout_does_not_wait_for_what_the_child_left_running(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX sleep")
-def test_a_child_that_finished_did_not_time_out():
+def test_a_finished_child_is_not_waited_for_any_longer():
     code = (
         "import subprocess\n"
         "print(subprocess.Popen(['sleep', '30'], start_new_session=True).pid)\n"
     )
 
+    started = time.monotonic()
+
     result, timed_out = cmd_batch._run_child(
-        [sys.executable, "-c", code], env=os.environ.copy(), timeout=2
+        [sys.executable, "-c", code], env=os.environ.copy(), timeout=20
     )
+    took = time.monotonic() - started
 
     os.kill(int(result.stdout), signal.SIGKILL)
     assert (timed_out, result.returncode) == (False, 0)
+    assert took < 15
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no SIGTERM handler")
 def test_ctrl_c_lets_the_child_stop_its_own_command(tmp_path, monkeypatch):
-    stopped = tmp_path / "stopped"
+    ready, stopped = tmp_path / "ready", tmp_path / "stopped"
     code = (
         "import pathlib, signal, sys, time\n"
         "def stop(*_):\n"
         f"    pathlib.Path({str(stopped)!r}).touch(); sys.exit(143)\n"
         "signal.signal(signal.SIGTERM, stop)\n"
-        "print('ready', flush=True)\n"
+        f"pathlib.Path({str(ready)!r}).touch()\n"
         "time.sleep(30)\n"
     )
 
+    wait = subprocess.Popen.wait
+
     def interrupted(process, timeout=None):
-        assert process.stdout.readline() == "ready\n"
+        if timeout != 20:
+            return wait(process, timeout)
+        while not ready.exists():
+            time.sleep(0.05)
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(subprocess.Popen, "communicate", interrupted)
+    monkeypatch.setattr(subprocess.Popen, "wait", interrupted)
     with pytest.raises(KeyboardInterrupt):
         cmd_batch._run_child(
             [sys.executable, "-c", code], env=os.environ.copy(), timeout=20
