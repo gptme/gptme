@@ -19,7 +19,7 @@ import tomlkit
 from dateutil.parser import isoparse
 from rich.markup import escape as escape_markup
 from rich.syntax import Syntax
-from rich.text import Text
+from rich.text import Span, Text
 from tomlkit._utils import escape_string
 from tomlkit.items import Item
 from typing_extensions import NotRequired, Required, Self
@@ -946,31 +946,33 @@ def _code_markup(code: str, label: str) -> str:
     if lang in ("save", "append") and path:
         lang = Syntax.guess_lexer(path.strip())
     # The terminal's own colours, which stay readable on a light background.
-    spans = Syntax("", lang, theme="ansi_dark").highlight(code).spans
+    # tab_size=0: expanding tabs would shift every later colour.
+    text = Syntax("", lang, theme="ansi_dark", tab_size=0).highlight(code)
+    if text.plain != code + "\n":  # e.g. "\r\n" was changed: colours would be off
+        return _escape_markup_exact(code)
     # Neighbouring pieces with the same style are joined: a literal "[red]" must
     # not be split, or its parts would be escaped as if they were no tag.
-    pieces: list[tuple[str, str]] = []
+    pieces: list[tuple[str, list[str]]] = []
     end = 0
-    for span in spans:
-        style = str(span.style)
+    for span in [*text.spans, Span(len(code), len(code), "")]:
+        style = "" if str(span.style) == "none" else str(span.style)
         for piece, piece_style in (
             (code[end : span.start], ""),
-            (code[span.start : span.end], "" if style == "none" else style),
+            (code[span.start : span.end], style),
         ):
-            if piece and pieces and pieces[-1][1] == piece_style:
-                pieces[-1] = (pieces[-1][0] + piece, piece_style)
+            if piece and pieces and pieces[-1][0] == piece_style:
+                pieces[-1][1].append(piece)
             elif piece:
-                pieces.append((piece, piece_style))
-        end = max(end, span.end)
-    pieces.append((code[end:], ""))
+                pieces.append((piece_style, [piece]))
+        end = span.end
 
-    markup = ""
-    for piece, style in pieces:
-        escaped = _escape_markup_exact(piece)
+    markup = []
+    for style, parts in pieces:
+        escaped = _escape_markup_exact("".join(parts))
         # A tag follows every piece, and backslashes before a tag would escape it.
         escaped += "\\" * (len(escaped) - len(escaped.rstrip("\\")))
-        markup += f"[{style or 'default'}]{escaped}[/]" if escaped else ""
-    return markup
+        markup.append(f"[{style or 'default'}]{escaped}[/]")
+    return "".join(markup)
 
 
 def format_msgs(
