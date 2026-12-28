@@ -23,6 +23,9 @@ export function useCloudInstance(client: IApiClient, trouble: string | null) {
   const [state, setState] = useState<CloudInstanceState | null>(null);
   const isInstance = streamTokenUrl(client) !== null;
 
+  // What was said about one server doesn't hold for the next.
+  useEffect(() => setState(null), [client]);
+
   useEffect(() => {
     if (!isInstance || !trouble) {
       setState(null);

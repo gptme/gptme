@@ -108,6 +108,16 @@ describe('an instance that gptme.ai has put to sleep', () => {
     expect(wakes).toBe(1);
   });
 
+  it('forgets that one instance slept when the app changes to another', async () => {
+    const { rerender } = render(<View client={newClient()} trouble="unreachable" />, { wrapper });
+    await pass(0);
+    expect(screen.getByRole('status')).toHaveTextContent('asleep');
+    status = 'ready';
+    rerender(<View client={newClient('gptme_pat_def')} trouble="unreachable" />);
+    await pass(0);
+    expect(screen.getByText('nothing to say')).toBeInTheDocument();
+  });
+
   it('leaves the entry of the server alone while it only looks', async () => {
     const client = newClient();
     await show(client);
