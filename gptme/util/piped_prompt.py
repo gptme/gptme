@@ -41,6 +41,8 @@ def shorten_piped_input(text: str, logdir: Path, context: int, model: str) -> st
     A file named with ``@`` is cut too, but the model can open it again. A pipe can
     be read only once, and in the output of a build or a test run the end counts.
     """
+    if not context:  # the window is unknown, so nothing says that it doesn't fit
+        return text
     room = context * 3 // 4  # the rest is for the instructions and an answer
     if (
         len(text) <= context * _MAX_CHARS_PER_TOKEN and len_tokens(text, model) <= room

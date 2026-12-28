@@ -36,9 +36,15 @@ def test_too_long_input_is_kept_as_a_file(tmp_path, capsys, line):
     assert "too long for the model" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("context", [0, 1])
-def test_a_window_of_nothing_still_shortens(tmp_path, context):
-    assert len(shorten_piped_input("x y " * 5000, tmp_path, context, MODEL)) < 1000
+def test_a_tiny_window_still_shortens(tmp_path):
+    assert len(shorten_piped_input("x y " * 5000, tmp_path, 1, MODEL)) < 1000
+
+
+def test_an_unknown_window_leaves_the_input_whole(tmp_path):
+    """Models without a known window have a context of 0."""
+    text = "x y " * 5000
+    assert shorten_piped_input(text, tmp_path, 0, MODEL) == text
+    assert not list(tmp_path.iterdir())
 
 
 def test_only_the_piped_part_is_shortened(tmp_path):
