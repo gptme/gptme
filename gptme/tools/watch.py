@@ -34,6 +34,7 @@ from .base import (
     Parameter,
     ToolSpec,
     ToolUse,
+    get_tool_format,
 )
 from .shell_validation import is_allowlisted, is_denylisted
 from .tmux import _exact_target
@@ -1223,7 +1224,10 @@ def sleep_poll_guard_hook(
     if has_pipe:
         watch_hint = f"`watch timer {every}`"
     else:
-        watch_hint = f"```watch\nuntil {check} --every {every} --timeout {timeout}\n```"
+        # Native calls keep the block: their rendering drops the optional content.
+        watch_hint = ToolUse(
+            "watch", [], f"until {check} --every {every} --timeout {timeout}"
+        ).to_output("xml" if get_tool_format() == "xml" else "markdown")
     return ConfirmationResult.skip(
         f"Refused a `sleep {every}` polling chain. Arm a watch and keep working "
         f"instead of blocking:\n"

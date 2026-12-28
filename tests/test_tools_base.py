@@ -1841,7 +1841,7 @@ def test_xml_examples_show_no_markdown_tool_calls():
             fences := [
                 lang
                 for lang in re.findall(
-                    r"^(?:> )?```([\w-]+)$",
+                    r"^(?:> )?```([\w-]+)(?:\s.*)?$",
                     tool.get_examples("xml"),
                     re.MULTILINE,
                 )
