@@ -465,6 +465,22 @@ _HTTP_OAUTH_METADATA_NOTE = (
 )
 
 
+def _refused_headers_note(error: Exception, headers: dict[str, str] | None) -> str:
+    """Name configured headers without assuming they are rejected credentials.
+
+    A server can require OAuth alongside headers used for metadata or an API key.
+    A token-file error comes before any request, so it says nothing about the
+    headers. Names only: the values may be secrets.
+    """
+    if not headers or isinstance(error, OSError):
+        return ""
+    return (
+        f"The request included the configured {', '.join(headers)} headers. "
+        "If one supplies an API key, check its value and permissions; "
+        "OAuth sign-in may still be required. OAuth sign-in failed: "
+    )
+
+
 def _describe_oauth_error(error: Exception) -> str:
     """Name the OAuth stage that failed instead of blaming a cached token."""
     if isinstance(error, OAuthRegistrationError):
@@ -1258,7 +1274,10 @@ class MCPClient:
                 else None
             )
             if oauth_error is not None:
-                raise RuntimeError(_describe_oauth_error(oauth_error)) from None
+                raise RuntimeError(
+                    _refused_headers_note(oauth_error, headers)
+                    + _describe_oauth_error(oauth_error)
+                ) from None
             tls_message = await asyncio.to_thread(_diagnose_https_tls_failure, url)
             if tls_message:
                 raise RuntimeError(tls_message) from None
@@ -1344,7 +1363,8 @@ class MCPClient:
                     ),
                 ):
                     raise RuntimeError(
-                        f"{server_name}: MCP OAuth failed: {e}"
+                        f"{server_name}: {_refused_headers_note(e, server.headers)}"
+                        f"MCP OAuth failed: {e}"
                     ) from None
                 raise
         else:
