@@ -114,7 +114,10 @@ async def test_risky_call_is_marked_before_it_is_approved(
         ("watch", "run cat README.md", False),
         ("shell", "touch notes.txt", True),
         ("shell", "ls && touch notes.txt", True),
+        # The allowlist refuses what would print a secret, so its warning stays.
         ("shell", "cat .env", True),
+        ("shell", "grep -rn API_KEY .", True),
+        ("shell", "cat config/*", True),
         ("save", "hello", True),
     ],
 )
@@ -122,7 +125,12 @@ async def test_only_calls_the_allowlist_leaves_open_are_asked(
     tool: str, command: str, asks: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     """The dialog used to outrank the allowlist, so every ``ls`` was asked."""
+    monkeypatch.setenv("GPTME_GUARDRAILS", "shadow")
+    monkeypatch.setenv("HOOK_ALLOWLIST", "")
     monkeypatch.chdir(tmp_path)
+    Path(".env").write_text("API_KEY=sk-abcdef1234567890\n", encoding="utf-8")
+    Path("config").mkdir()
+    Path("config/server.pem").write_text("key\n", encoding="utf-8")
     init_tools(["shell", "watch", "save"])
     use = ToolUse(tool, ["notes.txt"] if tool == "save" else [], command)
     app = GptmeApp(
