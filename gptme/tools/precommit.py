@@ -120,7 +120,7 @@ def _stop_runner(process: subprocess.Popen[str]) -> None:
     # Hooks stay in gptme's own process group, so that closing the terminal or
     # Ctrl-Z still reaches them. That is why they are looked up by parent here.
     # Ask first, so that a formatter can finish the file it is writing.
-    running = signal_all(find({process.pid}) | holders, signal.SIGTERM)
+    running = signal_all(find({process.pid} | holders), signal.SIGTERM)
     deadline = time.monotonic() + _STOP_GRACE_SECONDS
     try:
         while running and time.monotonic() < deadline:

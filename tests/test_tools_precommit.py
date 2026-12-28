@@ -13,6 +13,7 @@ Tests cover:
 """
 
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -1221,7 +1222,7 @@ def _is_running(pid: int) -> bool:
             .split()[0]
         )
         return state != "Z"  # an orphan can wait a moment for init to reap it
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
         if Path("/proc/self/stat").exists():
             return False
     try:
@@ -1231,6 +1232,22 @@ def _is_running(pid: int) -> bool:
     return True
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="needs procfs")
+def test_finished_process_can_disappear_while_reading_stat(monkeypatch):
+    """procfs may return ESRCH after the stat file was opened successfully."""
+    stat = Path("/proc/123/stat")
+    read_text = Path.read_text
+
+    def gone(path, *args, **kwargs):
+        if path == stat:
+            raise ProcessLookupError(3, "No such process")
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", gone)
+    assert not _is_running(123)
+
+
+@pytest.mark.slow
 @pytest.mark.skipif(sys.platform == "win32", reason="uses a POSIX shell script")
 class TestRunRunner:
     """A check that ends early must not leave its hooks running."""
@@ -1238,12 +1255,17 @@ class TestRunRunner:
     @pytest.fixture(params=["", "trap '' TERM; "], ids=["hook", "stubborn-hook"])
     def runner(self, request, tmp_path: Path) -> Iterator[tuple[list[str], Path]]:
         """A runner that starts one hook as a child process and waits for it."""
+        tmp_path = tmp_path / "hooks with spaces"
+        tmp_path.mkdir()
         pid_file = tmp_path / "hook.pid"
         script = tmp_path / "pre-commit"
-        hook = f"{request.param}echo $$ > {pid_file}.tmp; mv {pid_file}.tmp {pid_file}"
+        hook = (
+            f"{request.param}echo $$ > {shlex.quote(str(pid_file) + '.tmp')}; "
+            f"mv {shlex.quote(str(pid_file) + '.tmp')} {shlex.quote(str(pid_file))}; "
+            "while :; do sleep 0.1; done"
+        )
         script.write_text(
-            f'#!/bin/sh\nsh -c "{hook.replace("$$", chr(92) + "$" + chr(92) + "$")}; '
-            'while :; do sleep 0.1; done" &\nwait\n',
+            f"#!/bin/sh\nsh -c {shlex.quote(hook)} &\nwait\n",
             encoding="utf-8",
         )
         script.chmod(0o755)
@@ -1386,13 +1408,52 @@ class TestRunRunner:
     @pytest.mark.skipif(sys.platform != "linux", reason="needs procfs")
     def test_hook_left_behind_by_an_exited_runner_is_stopped(self, tmp_path: Path):
         """The runner is gone, a hook holds its output open and ``communicate`` times out."""
+        tmp_path = tmp_path / "hooks with spaces"
+        tmp_path.mkdir()
         pid_file = tmp_path / "hook.pid"
         script = tmp_path / "pre-commit"
+        hook = (
+            f"echo $$ > {shlex.quote(str(pid_file) + '.tmp')}; "
+            f"mv {shlex.quote(str(pid_file) + '.tmp')} {shlex.quote(str(pid_file))}; "
+            "while :; do sleep 0.1; done"
+        )
         script.write_text(
-            "#!/bin/sh\n"
-            f'sh -c "echo \\$\\$ > {pid_file}.tmp; mv {pid_file}.tmp {pid_file}; '
-            'while :; do sleep 0.1; done" &\nexit 0\n',
+            f"#!/bin/sh\nsh -c {shlex.quote(hook)} &\nexit 0\n",
             encoding="utf-8",
+        )
+        script.chmod(0o755)
+        try:
+            with pytest.raises(subprocess.TimeoutExpired):
+                _run_runner([str(script)], timeout=2)
+            self._assert_stops(self._wait_for_hook(pid_file))
+        finally:
+            if pid_file.exists() and _is_running(
+                pid := int(pid_file.read_text(encoding="utf-8"))
+            ):
+                os.kill(pid, 9)  # only when the test failed
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="needs procfs")
+    def test_exited_runners_hook_with_redirected_child_is_stopped(self, tmp_path: Path):
+        """Find a pipe holder's children before killing and reparenting them."""
+        pid_file = tmp_path / "formatter.pid"
+        formatter = tmp_path / "formatter"
+        formatter.write_text(
+            "#!/bin/sh\ntrap '' TERM\n"
+            f"echo $$ > {shlex.quote(str(pid_file) + '.tmp')}\n"
+            f"mv {shlex.quote(str(pid_file) + '.tmp')} {shlex.quote(str(pid_file))}\n"
+            "while :; do sleep 0.1; done\n",
+            encoding="utf-8",
+        )
+        formatter.chmod(0o755)
+        hook = tmp_path / "hook"
+        hook.write_text(
+            f"#!/bin/sh\n{shlex.quote(str(formatter))} >/dev/null 2>&1 &\nwait\n",
+            encoding="utf-8",
+        )
+        hook.chmod(0o755)
+        script = tmp_path / "pre-commit"
+        script.write_text(
+            f"#!/bin/sh\n{shlex.quote(str(hook))} &\nexit 0\n", encoding="utf-8"
         )
         script.chmod(0o755)
         try:
