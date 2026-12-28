@@ -889,8 +889,51 @@ def _env_value_lines(lines: list[str]) -> list[str]:
     return kept
 
 
+_READ_LIMIT = 65536
+
+
+def _read_start(path: str) -> str:
+    # O_NONBLOCK avoids blocking if a file is replaced with a FIFO.
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    with os.fdopen(fd, errors="replace", newline="") as stream:
+        return stream.read(_READ_LIMIT)
+
+
+_NPM_LOGIN_KEY = re.compile(r"auth(?!or)|token|passw|secret|key|cert", re.IGNORECASE)
+_URL_LOGIN = re.compile(r"://[^/\s]*[^/\s:@][^/\s]*@")
+
+
+def _is_npmrc_without_login(path: str) -> bool:
+    """Whether ``path`` is an ``.npmrc`` with settings only.
+
+    Many projects check one in, and a search of the project should not ask because
+    of it. ``_authToken=${NPM_TOKEN}`` names a variable and holds no value. Any
+    doubt counts as a login, also in a comment.
+    """
+    # A link may lead to another secret.
+    if {Path(path).name, Path(os.path.realpath(path)).name} != {".npmrc"}:
+        return False
+    try:
+        text = _read_start(path)
+    except OSError:
+        return False
+    if len(text) >= _READ_LIMIT or "-----BEGIN" in text:
+        return False
+    for line in text.splitlines():
+        key, _, value = re.sub(r"\$\{\w+\??\}", "", line).partition("=")
+        if _URL_LOGIN.search(value):
+            return False
+        if _NPM_LOGIN_KEY.search(key) and value.strip(" \t\"'") not in (
+            "",
+            "true",
+            "false",
+        ):
+            return False
+    return True
+
+
 def _matches_values(grep: _Grep, path: str) -> bool:
-    if set(grep.flags) & set("qlLc"):
+    if set(grep.flags) & set("qlLc") or _is_npmrc_without_login(path):
         return False
     # --passthru prints every searched line, including non-matches.
     if grep.passthru:
@@ -898,10 +941,7 @@ def _matches_values(grep: _Grep, path: str) -> bool:
     if grep.pattern_file or "v" in grep.flags or not grep.patterns:
         return True
     try:
-        # O_NONBLOCK avoids blocking if a file is replaced with a FIFO.
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-        with os.fdopen(fd, errors="replace", newline="") as stream:
-            text = stream.read(65536)
+        text = _read_start(path)
     except OSError:
         return False
     lines = text.split("\0") if "z" in grep.flags else text.split("\n")

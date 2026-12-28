@@ -369,7 +369,7 @@ def _is_secret_basename(name: str) -> bool:
         if basename.endswith(ext):
             return True
     # Common literal filenames without extensions
-    if basename in _SECRET_LITERAL_NAMES:
+    if basename in _SECRET_LITERAL_NAMES or basename in _LOGIN_FILE_NAMES:
         return True
     # gptme's own secrets file, also next to a project's gptme.toml.
     if basename == "config.local.toml":
@@ -393,6 +393,29 @@ def _is_secret_basename(name: str) -> bool:
 
 
 _SECRET_LITERAL_NAMES = ("id_rsa", "id_ecdsa", "id_ed25519", "id_dsa", "credentials")
+# Files that hold a login by convention, wherever they are: a project's
+# ``.npmrc``, a downloaded ``credentials.json``. ``secrets.yaml``, ``auth.json``
+# and ``token.txt`` are left out: as often a template, a chart or a fixture, and
+# enforce mode would refuse to work on those at all. No glob rule for these:
+# ``*.json`` and ``.git*`` are everyday globs, and the reader-reach scan looks at
+# the files that a glob matches.
+_LOGIN_FILE_NAMES = (
+    ".netrc",
+    "_netrc",  # its name on Windows
+    ".npmrc",
+    ".pypirc",
+    ".pgpass",
+    ".my.cnf",
+    ".git-credentials",
+    ".vault-token",
+    ".credentials.json",
+    "credentials.json",
+    "service-account.json",
+    "service_account.json",
+    "service-account-key.json",
+    "service_account_key.json",
+    "serviceaccountkey.json",  # Firebase's serviceAccountKey.json
+)
 # What a secret name looks like, as globs. :func:`_globs_overlap` decides exactly
 # whether a command's glob can match one, so no wildcard spelling needs its own
 # rule. Only common ``.env`` qualifiers are listed: with any qualifier, ``*.py``
