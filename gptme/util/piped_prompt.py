@@ -20,11 +20,19 @@ if TYPE_CHECKING:
 # don't count it. Tables padded with spaces come to 30 characters per token.
 _MAX_CHARS_PER_TOKEN = 128
 
+# Above this many lines, the terminal shows only the first and last few of the input.
+_ECHO_LINES = 40
+_ECHO_LINES_EACH_END = 10
+
 
 def fit_piped_input(
     prompt_msgs: list[Message], piped_input: str | None, logdir: Path, model: ModelMeta
 ) -> list[Message]:
-    """Shorten ``piped_input`` in the first prompt if the model has no room for it."""
+    """Shorten ``piped_input`` in the first prompt if the model has no room for it.
+
+    The terminal shows only its first and last lines: the whole log of a build,
+    printed back, would push the answer to it far down the screen.
+    """
     if not piped_input or not prompt_msgs:
         return prompt_msgs
     # It comes last in the message; the user's own words before it stay as they are.
@@ -33,6 +41,12 @@ def fit_piped_input(
         return prompt_msgs
     short = shorten_piped_input(piped_input, logdir, model.context, model.model)
     first = prompt_msgs[0].replace(content=f"{before}{short}{after}")
+    lines = piped_input.rstrip("\n").split("\n")
+    if len(lines) > _ECHO_LINES:
+        n = _ECHO_LINES_EACH_END
+        note = f"[{len(lines) - 2 * n:,} of {len(lines):,} lines not shown here]"
+        shown = "\n".join([*lines[:n], "", note, "", *lines[-n:]])
+        first = first.replace(terminal_display_content=f"{before}{shown}{after}")
     return [first, *prompt_msgs[1:]]
 
 
