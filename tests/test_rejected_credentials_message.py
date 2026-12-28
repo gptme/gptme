@@ -340,7 +340,7 @@ def test_a_key_repeated_by_the_server_is_not_printed(
     elif provider == "gptme":
         monkeypatch.setattr(llm_anthropic, "_anthropic_gptme", client)
     else:
-        monkeypatch.setitem(llm_openai.clients, provider, client)
+        monkeypatch.setattr(llm_openai, "clients", {provider: client})
     text, _ = _message(monkeypatch, f"{provider}/some-model", _401_that_repeats(SECRET))
     assert SECRET not in text
     assert "(401: Bad key Bearer [REDACTED])" in text
@@ -350,7 +350,7 @@ def test_a_stand_in_key_does_not_change_the_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client = SimpleNamespace(api_key="ollama")
-    monkeypatch.setitem(llm_openai.clients, "local", client)
+    monkeypatch.setattr(llm_openai, "clients", {"local": client})
     text, _ = _message(monkeypatch, "local/some-model", _401_that_repeats("ollama"))
     assert "(401: Bad key Bearer ollama)" in text
 
