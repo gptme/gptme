@@ -1632,6 +1632,8 @@ def load_tools_from_file(path: Path) -> list[ToolSpec]:
     from .base import load_from_file
 
     with _tools_init_lock:
+        if is_read_only_session():  # reading the file already runs its code
+            raise ValueError("A tool file can't be loaded in a read-only session")
         # `alias = tool` in the file gives the same tool twice.
         specs = list({spec.name: spec for spec in load_from_file(path)}.values())
         if not specs:

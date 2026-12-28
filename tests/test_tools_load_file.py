@@ -8,7 +8,13 @@ import pytest
 from gptme.commands.base import _command_registry
 from gptme.commands.llm import cmd_tools
 from gptme.config import ChatConfig, get_config
-from gptme.tools import clear_tools, get_tools, init_tools
+from gptme.tools import (
+    _copy_command_registry,
+    _restore_command_registry,
+    clear_tools,
+    get_tools,
+    init_tools,
+)
 
 TOOL = """
 from gptme.tools.base import ToolSpec
@@ -57,10 +63,12 @@ def chat(tmp_path, monkeypatch):
         manager = SimpleNamespace(logdir=logdir, log=[])
         list(cmd_tools(SimpleNamespace(args=["load", name], manager=manager)) or [])
 
+    commands = _copy_command_registry()
     yield SimpleNamespace(
         start=start, load=load, saved=lambda: ChatConfig.from_logdir(logdir).tools
     )
     clear_tools()
+    _restore_command_registry(commands)
     get_config().chat = None
 
 
@@ -156,3 +164,14 @@ def test_a_bug_in_init_does_not_end_the_chat(chat, tmp_path, capsys):
     assert {t.name for t in get_tools()} == {"read"}
     assert "fine" not in _command_registry
     assert chat.saved() == ["read"]
+
+
+def test_a_read_only_session_does_not_run_the_file(chat, tmp_path, capsys):
+    (tmp_path / "side.py").write_text(
+        "from pathlib import Path\nPath('ran').touch()\n", encoding="utf-8"
+    )
+    chat.start(["read"])
+    init_tools(["read"], read_only=True)
+    chat.load("./side.py")
+    assert "read-only session" in capsys.readouterr().out
+    assert not (tmp_path / "ran").exists()
