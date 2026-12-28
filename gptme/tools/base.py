@@ -1422,14 +1422,18 @@ class ToolUse:
 
         Tool-format calls (``@ipython(id): {...}``) carry their arguments in
         ``kwargs`` and have no ``content``: show what the tool will run
-        (``command`` before ``code``, as shell/tmux run ``command``), else
-        all arguments. Non-string values fall through to the full dump.
+        (``ipython`` runs ``code``, shell and tmux run ``command``, and a call can
+        carry both), else all arguments. Non-string values fall through to the
+        full dump.
         """
         if self.content:
             return self.content
         if not self.kwargs:
             return None
-        for key in ("command", "code", "content"):
+        keys = ("command", "code", "content")
+        if self.tool == "ipython":
+            keys = ("code", "command", "content")
+        for key in keys:
             value = self.kwargs.get(key)
             if isinstance(value, str) and value:
                 return value

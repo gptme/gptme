@@ -261,11 +261,7 @@ def test_ipython_native_call_checks_kwargs_code(tmp_path: Path) -> None:
 
 
 def test_ipython_native_call_checks_code_not_command(tmp_path: Path) -> None:
-    """``execute_python`` runs kwargs["code"]; ``preview_content`` shows "command".
-
-    A call carrying both must be checked as the cell that will run, not as the
-    harmless one the confirmation preview happens to pick.
-    """
+    """A call carrying both keys must be checked as the cell that will run."""
     call = ToolUse(
         "ipython",
         [],

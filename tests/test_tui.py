@@ -3466,6 +3466,22 @@ def test_tool_format_title_shows_path_not_json():
     assert lang == "python"
 
 
+@pytest.mark.parametrize(
+    ("tool", "runs"),
+    [("shell", "ls"), ("tmux", "ls"), ("gh", "ls"), ("ipython", "x()")],
+)
+def test_tool_call_shows_the_key_that_runs(tool, runs):
+    """A call can carry ``command`` and ``code``; the chat shows what ran."""
+    from gptme.tools.base import ToolUse
+    from gptme.tui.app import _RunningTool
+
+    args = {"command": "ls", "code": "x()"}
+    title, code, _ = _tool_call_renderable(f"@{tool}(c1): {json.dumps(args)}")
+    assert (title, code) == (f"▶ {tool}: {runs}", runs)
+    running = _RunningTool.from_tool_use(ToolUse(tool, None, None, args))
+    assert running.summary == runs
+
+
 def test_patch_renders_as_diff_in_all_formats():
     patch = "<<<<<<< ORIGINAL\nold line\n=======\nnew line\n>>>>>>> UPDATED"
     import json
