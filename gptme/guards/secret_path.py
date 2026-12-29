@@ -852,7 +852,8 @@ _CD = re.compile(
     r"(?:(?:[{!]|then|do|else|if|elif|while|until|builtin|command)[ \t]+)*"
     r"cd(?:[ \t]+-[LPe@]+)*(?:[ \t]+--)?"
     r"(?:[ \t]+('[^'\n]*'|\"[^\"\n]*\"|[^\s;&|<>()'\"]+))??"
-    r"(?:[ \t]*[\d&]?>{1,2}&?[ \t]*[^\s;&|<>()]+)*[ \t]*(?:&&|\|\||;|\n)"
+    # A number is part of the redirection only after a space; ``a2>b`` is ``a2 >b``.
+    r"(?:(?:[ \t]*|[ \t]+[\d&])>{1,2}&?[ \t]*[^\s;&|<>()]+){0,8}[ \t]*(?:&&|\|\||;|\n)"
 )
 _CD_LIMIT = 64  # followed in one command; one with more is refused
 

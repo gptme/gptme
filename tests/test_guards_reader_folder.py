@@ -55,6 +55,8 @@ def _denied(command: str) -> bool:
         "for i in 1; do cd ~; cat .ssh/deploy; done",
         "if cd ~; then cat .ssh/deploy; fi",
         "cd ~ 2>/dev/null && cat .ssh/deploy",
+        "cd ~>/dev/null && cat .ssh/deploy",
+        "cd ~ &>/dev/null; cat .ssh/deploy",
         "cd ~ >/dev/null 2>&1 && cat .ssh/deploy",
         "cd 2>/dev/null; cat .ssh/deploy",
         "cd -P ~ && cat .ssh/deploy",
@@ -90,7 +92,14 @@ def test_many_cds_are_judged_quickly(home: Path) -> None:
     start = time.monotonic()
     assert _denied("cd a; " * 5000)
     assert not _denied("cd a; " * 64)
-    for text in ("then " * 5000, "cd " + "2>&1 " * 5000, "cd" + " -P" * 5000):
+    for text in (
+        "cd " + "a2>" * 5000 + "a x",
+        "cd 2>&1--2>&" * 5000,
+        "cd" + " 2>2" * 5000,
+        "then " * 5000,
+        "cd " + "2>&1 " * 5000,
+        "cd" + " -P" * 5000,
+    ):
         _denied(text + "|")
     assert time.monotonic() - start < 10
 
@@ -104,6 +113,8 @@ def test_ripgrep_config_file_counts(
     config.write_text(f"--smart-case\n{option}\n", encoding="utf-8")
     monkeypatch.setenv("RIPGREP_CONFIG_PATH", str(config))
     assert _denied("rg x ~")
+    assert _denied("r''g x ~")
+    assert _denied("$'r\\x67' x ~")
     assert not _denied("rg --no-config x ~")
     assert _denied("rg -e x -e --no-config ~")
     assert _denied("rg -- --no-config ~")
@@ -144,3 +155,13 @@ def test_a_pipe_as_ripgrep_config_file_does_not_block(
     monkeypatch.setenv("RIPGREP_CONFIG_PATH", str(home / "ripgreprc"))
     assert not _denied("rg x ~/notes")
     assert _denied("rg --hidden x ~")
+
+
+def test_a_relative_ripgrep_config_file_starts_at_the_command_folder(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (home / "work" / "ripgreprc").write_text("--hidden\n", encoding="utf-8")
+    monkeypatch.setenv("RIPGREP_CONFIG_PATH", "ripgreprc")
+    monkeypatch.chdir(home / "notes")
+    assert check("rg x ~", cwd=home / "work", env={}).action == "deny"
+    assert check("rg x ~", cwd=home / "notes", env={}).action != "deny"

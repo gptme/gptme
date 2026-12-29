@@ -129,14 +129,17 @@ class _Grep:
         return self.ripgrep and ("." in self.flags or self.flags.count("u") >= 2)
 
 
-def _ripgrep_config() -> list[str]:
-    """Options from the user's ripgrep config file, which rg puts before its own."""
+def _ripgrep_config(workspace: Path | None) -> list[str]:
+    """Options from the user's ripgrep config file, which rg puts before its own.
+
+    A relative path starts at the folder rg runs in.
+    """
     path = os.environ.get("RIPGREP_CONFIG_PATH")
     if not path:
         return []
     try:
         # O_NONBLOCK avoids blocking if the file is a FIFO.
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        fd = os.open(os.path.join(workspace or "", path), os.O_RDONLY | os.O_NONBLOCK)
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             os.close(fd)
             return []
@@ -1125,7 +1128,7 @@ def find_secret_reach(
     )
     if found := find(rg_config=[]):
         return found
-    config = _ripgrep_config() if "rg" in command else []
+    config = _ripgrep_config(workspace)
     return find(rg_config=config) if config else None
 
 
