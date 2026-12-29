@@ -142,7 +142,10 @@ other rules needed by the wrapper separately.
 
 The compatibility policy refuses a known printing reader that reaches an
 ``.env`` variant or ``config.local.toml``, regardless of its search pattern.
-Recursive searches use a bounded deep walk; unresolved roots, reader settings,
+Recursive searches use a bounded deep walk that retains the legacy exclusions
+for ``.git``, ``node_modules``, ``.venv``, ``__pycache__`` and ``.mypy_cache``.
+These directories are outside recursive inspection; naming a credential file
+directly still checks it. Within the inspected tree, unresolved roots, reader settings,
 unsupported search options and unmodeled syntax retain the old hook's
 conservative refusals. Names/counts/status operations, loading with ``source``,
 explicit exclusions and a command-scoped ``AGENT_ALLOW_CREDENTIAL_READ=1`` or

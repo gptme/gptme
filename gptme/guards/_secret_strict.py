@@ -310,6 +310,7 @@ def _segment_reason(
         operands = [by_raw[raw] for raw in search.raw_files]
         if not operands and recursive:
             operands = [Word((Fragment("unquoted", "."),))]
+        operands.extend(split_commands(raw)[0][0] for raw in search.raw_pattern_files)
     for word in operands:
         if word.expands:
             if recursive:

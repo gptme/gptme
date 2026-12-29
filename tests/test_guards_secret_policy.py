@@ -316,3 +316,35 @@ def test_linked_worktree_marker_keeps_normal_search_permit(workspace: Path) -> N
     clean = workspace / "clean"
     (clean / ".git").write_text("gitdir: ../metadata\n")
     assert judge("rg DOES_NOT_MATCH .", clean) == "allow"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "grep -f .env clean/file.txt",
+        "grep --file=.env clean/file.txt",
+        "rg -f .env clean/file.txt",
+        "rg --file=.env clean/file.txt",
+    ],
+)
+def test_pattern_file_operands_use_the_same_strict_reach(
+    command: str, workspace: Path
+) -> None:
+    assert judge(command, workspace) == "deny"
+
+
+def test_ordinary_attached_pattern_file_remains_supported(workspace: Path) -> None:
+    (workspace / "patterns.txt").write_text("ordinary\n")
+    assert judge("grep -fpatterns.txt clean/file.txt", workspace) == "allow"
+    assert judge("rg --file=patterns.txt clean/file.txt", workspace) == "allow"
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["rg --hidden -f patterns.txt", "rg -fpatterns.txt", "grep -rfpatterns.txt"],
+)
+def test_pattern_file_does_not_replace_implicit_search_root(
+    command: str, workspace: Path
+) -> None:
+    (workspace / "patterns.txt").write_text("ordinary\n")
+    assert judge(command, workspace) == "deny"

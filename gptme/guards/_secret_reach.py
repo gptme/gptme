@@ -113,6 +113,7 @@ class _Grep:
     exclude_dirs: list[str] = field(default_factory=list)
     pattern_file: bool = False
     pattern_files: list[str] = field(default_factory=list)
+    raw_pattern_files: list[str] = field(default_factory=list)
     crlf: bool = False
     passthru: bool = False
     dereference: bool = False
@@ -478,6 +479,7 @@ def _parse_grep(
         elif flag == "f":
             result.pattern_file = True
             result.pattern_files.append(value)
+            result.raw_pattern_files.append(raw_value)
         elif flag in {"include", "exclude"}:
             result.filters.append((flag == "include", value))
         elif flag == "exclude_dir":
