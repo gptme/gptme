@@ -3,6 +3,7 @@
 import os
 import shutil
 import subprocess
+import threading
 import time
 import uuid
 from collections.abc import Iterator
@@ -220,3 +221,49 @@ def test_session_window_and_pane_targets_still_resolve(
     message = tmux.send_keys(target, '"TARGET_MARKER" Enter')
     assert message.content.startswith("Sent "), message.content
     wait_for(panes["first"], "TARGET_MARKER")
+
+
+def test_missing_session_is_an_error_not_an_empty_pane(panes: dict[str, str]) -> None:
+    """gptme/gptme#7675: a gone session read as an empty pane."""
+    inspected = tmux.inspect_pane("gptme_2").content
+    assert inspected.startswith("Failed to inspect tmux pane `gptme_2`"), inspected
+    assert "can't find" in inspected
+
+    waited = tmux.wait_for_output("gptme_2", timeout=5, stable_time=0).content
+    assert waited.startswith("Failed to read tmux session `gptme_2`"), waited
+
+
+def test_session_that_ends_while_waiting_keeps_its_last_output(
+    panes: dict[str, str],
+) -> None:
+    tmux.subprocess.run(
+        ["tmux", "new-session", "-d", "-s", "gptme_2", "echo LAST_WORDS; cat"],
+        check=True,
+    )
+    wait_for("gptme_2", "LAST_WORDS")
+
+    ending = threading.Timer(1, tmux.kill_session, ["gptme_2"])
+    ending.start()
+    try:
+        waited = tmux.wait_for_output("gptme_2", timeout=30, stable_time=25).content
+    finally:
+        ending.join()
+    assert "can no longer be read" in waited, waited
+    assert "LAST_WORDS" in waited
+
+
+def test_keys_that_close_the_pane_are_reported_as_sent(
+    panes: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tmux.subprocess.run(
+        ["tmux", "new-session", "-d", "-s", "gptme_2", "read _"], check=True
+    )
+
+    def until_closed(_: float) -> None:
+        deadline = time.monotonic() + 10
+        while "gptme_2" in tmux.get_sessions() and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+    monkeypatch.setattr(tmux, "sleep", until_closed)
+    sent = tmux.send_keys("gptme_2", "Enter").content
+    assert sent.startswith("Sent 'Enter' to pane `gptme_2`, but"), sent
