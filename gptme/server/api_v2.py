@@ -4284,10 +4284,19 @@ def api_conversation_fork(conversation_id: str):
             ).save()
         except BaseException:
             shutil.rmtree(new_logdir, ignore_errors=True)
-            if new_logdir.exists():
+            try:
+                cleanup_incomplete = new_logdir.exists()
+            except OSError:
                 logger.warning(
-                    "Failed to clean up partial fork directory %s", new_logdir
+                    "Could not verify cleanup of partial fork directory %s",
+                    new_logdir,
+                    exc_info=True,
                 )
+            else:
+                if cleanup_incomplete:
+                    logger.warning(
+                        "Failed to clean up partial fork directory %s", new_logdir
+                    )
             # A cold-cache listing may have scanned the half-made fork; drop
             # it so that it cannot publish a phantom entry.
             _invalidate_conversations_cache()
