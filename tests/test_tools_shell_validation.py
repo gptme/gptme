@@ -2112,6 +2112,12 @@ class TestSensitiveArgs:
         (tmp_path / "~").symlink_to("/")
         assert not is_allowlisted("cat '~/etc/hostname'")
 
+    @pytest.mark.parametrize("command", ["cat ~?", "cat ~*/x", "cat ~[x]"])
+    def test_glob_in_a_tilde_prefix_asks(self, tmp_path, command):
+        """`~?` is not a home, so the shell matches it against the folder's names."""
+        (tmp_path / "~x").symlink_to("/etc/hostname")
+        assert not is_allowlisted(command, tmp_path)
+
     def test_folder_named_tilde_does_not_hide_the_home(self, monkeypatch, tmp_path):
         """An unquoted `~` is the home folder, so a `~` folder next to it is no reason to ask."""
         monkeypatch.setenv("HOME", str(tmp_path / "home"))
