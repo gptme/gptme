@@ -1010,6 +1010,14 @@ entries, duplicate names, dangling targets, or asymmetric links, making
 </section>
 <section id="forgetting-a-memory">
 <h3>Forgetting a memory<a class="headerlink" href="#forgetting-a-memory" title="Link to this heading">#</a></h3>
+<p>To correct a memory or remove just one fact, save it again with the same name
+and scope, using the full corrected text and a new first-line summary. The
+memory tool updates both the note and its line in <code class="docutils literal notranslate"><span class="pre">MEMORY.md</span></code>. Do not patch
+or edit only the note file: that leaves the old index line for the next chat.
+For example, a memory saved with <code class="docutils literal notranslate"><span class="pre">--scope</span> <span class="pre">user</span></code> must be corrected with
+<code class="docutils literal notranslate"><span class="pre">--scope</span> <span class="pre">user</span></code> too; omitting the scope can write a different copy in the
+project or CC root and leave the original unchanged.</p>
+<p>To forget a whole memory:</p>
 <div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="gp">$ </span>gptme-util<span class="w"> </span>memory<span class="w"> </span>delete<span class="w"> </span>old-server-name
 </pre></div>
 </div>
