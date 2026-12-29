@@ -1761,8 +1761,7 @@ def _resource_to_codeblock(
                 content = get_github_pr_content(url)
 
         # If GitHub handling failed or not a GitHub issue/PR, fall back to browser
-        is_pr = github_info is not None and github_info["type"] == "pull"
-        if not content and (is_pr or has_tool("browser")):
+        if not content and has_tool("browser"):
             try:
                 from ..tools.browser import (  # deferred to avoid circular import
                     read_pr_without_gh,
@@ -1773,18 +1772,14 @@ def _resource_to_codeblock(
                 transformed_url = transform_github_url(url)
                 if transformed_url != url:
                     logger.debug(f"Transformed GitHub URL: {url} -> {transformed_url}")
-                if is_pr:
-                    # A public PR's code can be read without the browser tool
-                    content = read_pr_without_gh(url, use_browser=has_tool("browser"))
+                if github_info and github_info["type"] == "pull":
+                    content = read_pr_without_gh(url)
                 else:
                     content = read_url(transformed_url)
             except Exception as e:
                 logger.warning(f"Failed to read URL {url}: {e}")
-        if not content and not has_tool("browser"):
-            if is_pr:
-                logger.warning(f"Could not read the code changes of {url}")
-            else:
-                logger.warning("Browser tool not available, skipping URL read")
+        elif not content and not has_tool("browser"):
+            logger.warning("Browser tool not available, skipping URL read")
 
         if content:
             # Check content size and potentially truncate

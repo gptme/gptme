@@ -1342,11 +1342,15 @@ def test_include_paths_tells_the_model_a_url_was_not_read(monkeypatch, failure):
 
 
 def test_include_paths_reads_a_public_pr_without_gh_or_browser(monkeypatch):
-    """`gptme 'review this PR' <url>` gets the code without gh and without a browser."""
+    """The code is read without gh when the browser tool is on but has no browser."""
     from gptme.util import context
 
+    def no_browser(_url: str) -> str:
+        raise RuntimeError("Browser executable not found")
+
     url = "https://github.com/example/synthetic/pull/2"
-    monkeypatch.setattr(context, "has_tool", lambda name: False)
+    monkeypatch.setattr(context, "has_tool", lambda name: name == "browser")
+    monkeypatch.setattr("gptme.tools.browser._read_url_with_browser", no_browser)
     monkeypatch.setattr(context, "get_github_pr_content", lambda _url: None)
     monkeypatch.setattr(
         "gptme.tools.browser._read_public_pr_diff", lambda _url: "+the changed line"
@@ -1355,6 +1359,25 @@ def test_include_paths_reads_a_public_pr_without_gh_or_browser(monkeypatch):
     assert "+the changed line" in expanded.content
     assert f"[EXTERNAL CONTENT from {url}" in expanded.content
     assert "[Not included" not in expanded.content
+
+
+def test_include_paths_does_not_fetch_a_pr_with_the_browser_tool_off(monkeypatch):
+    """Turning the browser tool off also turns off the plain HTTP download."""
+    from gptme.util import context
+
+    url = "https://github.com/example/synthetic/pull/2"
+    fetched: list[str] = []
+
+    def request(_method: str, target: str, **_kwargs) -> None:
+        fetched.append(target)
+        raise OSError("no network in tests")
+
+    monkeypatch.setattr(context, "has_tool", lambda name: False)
+    monkeypatch.setattr(context, "get_github_pr_content", lambda _url: None)
+    monkeypatch.setattr("gptme.tools.browser._request_allowlisted", request)
+    _, expanded, _ = _expand_url_offline(monkeypatch, "", prompt=f"Review {url}")
+    assert fetched == []
+    assert f"[Not included: {url} could not be read" in expanded.content
 
 
 def test_include_paths_long_pr_page_leaves_room_for_the_code(monkeypatch):

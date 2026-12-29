@@ -1056,9 +1056,7 @@ def _read_public_pr_diff(url: str) -> str | None:
     return diff or None
 
 
-def read_pr_without_gh(
-    url: str, use_browser: bool = True, bound_lone_page: bool = True
-) -> str | None:
+def read_pr_without_gh(url: str, bound_lone_page: bool = True) -> str:
     """Read a GitHub PR when gh can't: its page, and its code if it is public.
 
     The page has the description and the conversation but not the code, and needs
@@ -1077,17 +1075,14 @@ def read_pr_without_gh(
 
     diff = _read_public_pr_diff(url)
     if diff is None:
-        if not use_browser:
-            return None
         return read_page(limit if bound_lone_page else None)
 
     page = ""
-    if use_browser:
-        try:
-            # At most half, so that a long discussion can't crowd out the code
-            page = read_page(limit // 2)
-        except Exception as e:
-            logger.debug(f"Could not open the page of {url}: {e}")
+    try:
+        # At most half, so that a long discussion can't crowd out the code
+        page = read_page(limit // 2)
+    except Exception as e:
+        logger.debug(f"Could not open the page of {url}: {e}")
     about = page or (
         "The PR's page could not be read, so its title, description, comments and "
         "checks are missing here."
@@ -1115,7 +1110,7 @@ def read_url(url: str, max_pages: int | None = None) -> str:
             content = get_github_pr_content(url)
             if content:
                 return f"<!-- Source: gh pr view (GitHub CLI) -->\n\n{content}"
-            return read_pr_without_gh(url, bound_lone_page=False) or ""
+            return read_pr_without_gh(url, bound_lone_page=False)
         content = get_github_issue_content(
             github_info["owner"], github_info["repo"], github_info["number"]
         )
