@@ -29,6 +29,9 @@ BANK = "Empfänger;Betrag\r\nBäckerei Größenwahn;-7,40 €\r\nCafé Köln;-12
         (BANK.encode("utf-16"), "utf-16"),
         (b"\xfe\xff" + BANK.encode("utf-16-be"), "utf-16"),
         ("名前 住所\n".encode("utf-16"), "utf-16"),
+        # The last byte could also be the first of a longer UTF-8 character.
+        ("Name;Ort\r\nJosé".encode("cp1252"), "cp1252"),
+        ("CAFÉ".encode("cp1252"), "cp1252"),
     ],
 )
 def test_reads_text_in_another_encoding(data: bytes, codec: str) -> None:
@@ -48,6 +51,7 @@ def test_reads_text_in_another_encoding(data: bytes, codec: str) -> None:
             id="one-utf8-line-among-many-others",
         ),
         pytest.param("notes”".encode()[:-1], id="utf8-cut-in-a-character"),
+        pytest.param("notes é".encode()[:-1], id="utf8-cut-after-one-byte"),
         pytest.param(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj\n", id="pdf"),
         pytest.param("Получатель платежа\n".encode("cp1251"), id="russian"),
         pytest.param("受取人の名前\n".encode("cp932"), id="japanese"),
@@ -76,6 +80,43 @@ def test_attached_file_is_shown_with_its_encoding(tmp_path: Path, codec: str) ->
     assert "Binary file" not in block
     # The copy that is attached to the message takes the same way.
     assert _parse_prompt_files(str(path)) == path
+
+
+@pytest.mark.parametrize(
+    ("machine", "codec", "text"),
+    [
+        ("cp1252", "cp1252", BANK),
+        ("ISO-8859-1", "iso8859-1", "Käse\n"),
+        ("cp936", "gbk", "name: 名前\n"),
+    ],
+)
+def test_attached_file_in_the_machines_encoding_has_the_note_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, machine: str, codec: str, text: str
+) -> None:
+    monkeypatch.setattr("locale.getpreferredencoding", lambda _=True: machine)
+    path = tmp_path / "bank.csv"
+    path.write_bytes(text.encode(codec))
+    block = _resource_to_codeblock(str(path), literal_path=True)
+    assert block is not None
+    assert text.replace("\r\n", "\n") in block
+    assert "which is a guess" in block
+    assert f"encoding='{codec}'" in block
+    path.write_bytes(BANK.encode())
+    assert "guess" not in (_resource_to_codeblock(str(path), literal_path=True) or "")
+
+
+@pytest.mark.parametrize("codec", ["cp1252", "utf-16"])
+def test_range_of_a_file_above_the_read_limit(
+    tmp_path: Path, codec: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("gptme.tools.read._MAX_READ_BYTES", 1001)
+    path = tmp_path / "bank.csv"
+    path.write_bytes((BANK * 100).encode(codec))
+    lines = {"path": str(path), "start_line": "299", "end_line": "300"}
+    content = next(iter(execute_read(None, None, lines))).content
+    assert "299\tBäckerei Größenwahn;-7,40 €\n300\tCafé Köln;-12,00 €\n" in content
+    assert f"encoding='{codec}'" in content
+    assert "Warning" not in content
 
 
 @pytest.mark.parametrize("codec", ["cp1252", "utf-16"])

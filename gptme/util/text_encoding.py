@@ -19,7 +19,20 @@ def _special(text: str) -> int:
     return len(text) - len(text.encode("ascii", "ignore"))
 
 
-def _only_cut_short(data: bytes) -> bool:
+def _only_cut_short(data: bytes, *, complete: bool) -> bool:
+    """Whether the data is UTF-8 that stops in the middle of a character.
+
+    A file that ends in "José" looks the same in Windows-1252. So if nothing was cut
+    off here, one last byte is a letter, except for those that UTF-8 text is most
+    often cut after: the first bytes of "é", "°" and "’".
+    """
+    last = data[-2:]
+    if (
+        complete
+        and last[:-1].isascii()
+        and last[-1:] not in (b"\xc2", b"\xc3", b"\xe2")
+    ):
+        return False
     try:
         codecs.getincrementaldecoder("utf-8")().decode(data)
     except UnicodeDecodeError:
@@ -56,7 +69,9 @@ def guess_text(data: bytes, *, complete: bool = True) -> tuple[str, str] | None:
     # UTF-8 with a broken byte, or cut in the middle of a character, is still UTF-8:
     # read as Windows-1252, its good characters would be garbled too. One of them is
     # enough to tell, because in Windows-1252 they are pairs such as "Ã¤".
-    if _special(data.decode("utf-8", "ignore")) or _only_cut_short(data):
+    if _special(data.decode("utf-8", "ignore")) or _only_cut_short(
+        data, complete=complete
+    ):
         return None
     try:
         text = data.decode("cp1252")
@@ -73,8 +88,8 @@ def guess_text(data: bytes, *, complete: bool = True) -> tuple[str, str] | None:
 
 def encoding_note(codec: str, what: str = "file") -> str:
     """What the model has to know about text read with `guess_text`."""
-    note = f"This {what} is not UTF-8. It is shown as {_NAMES[codec]}"
-    if codec == "cp1252":
+    note = f"This {what} is not UTF-8. It is shown as {_NAMES.get(codec, codec)}"
+    if codec != "utf-16":
         note += ", which is a guess: if letters look wrong, it is another encoding"
     if what == "file":
         note += (

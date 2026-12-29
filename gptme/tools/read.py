@@ -180,7 +180,7 @@ def _cap_lines(lines: list[str], start_idx: int) -> tuple[list[str], bool]:
 
 
 def _read_line_range(
-    path: Path, start_idx: int, end_line: int | None
+    path: Path, start_idx: int, end_line: int | None, codec: str = "utf-8"
 ) -> tuple[list[str], int, bool, bool, bool]:
     """Stream lines ``start_idx:end_line`` with bounded input and output.
 
@@ -266,7 +266,9 @@ def _read_line_range(
                 pending_bytes += char_bytes
         return False, False
 
-    decoder = codecs.getincrementaldecoder("utf-8")(errors="surrogateescape")
+    # UTF-16 can't be decoded with escapes, and has no byte that needs them.
+    errors = "replace" if codec == "utf-16" else "surrogateescape"
+    decoder = codecs.getincrementaldecoder(codec)(errors=errors)
     with path.open("rb") as f:
         while chunk := f.read(_READ_CHUNK_BYTES):
             stop, truncated = process(decoder.decode(chunk))
@@ -439,8 +441,17 @@ def _read_one(
                     f"{_MAX_READ_BYTES}). Pass start_line/end_line to read a range.",
                 )
                 return
+            # A file above the limit is judged by its start.
+            with path.open("rb") as f:
+                data = f.read(_MAX_READ_BYTES + 1)
+            codec = "utf-8"
+            if len(data) > _MAX_READ_BYTES and (
+                guessed := guess_text(data, complete=False)
+            ):
+                codec = guessed[1]
+                document_note = encoding_note(codec)
             selected, total_lines, range_truncated, total_exact, has_invalid_utf8 = (
-                _read_line_range(path, start_idx, end_line)
+                _read_line_range(path, start_idx, end_line, codec)
             )
         else:
             lines = content.splitlines()
@@ -580,8 +591,9 @@ def _read_one(
             f"continue with start_line={end_idx + 1}."
         )
     if has_invalid_utf8:
+        invalid_as = "Windows-1252" if document_note else "UTF-8"
         body += (
-            "\n\nWarning: the selected range contains invalid UTF-8 bytes "
+            f"\n\nWarning: the selected range contains invalid {invalid_as} bytes "
             "(shown as \N{REPLACEMENT CHARACTER}). "
             "The displayed content does not exactly match the file."
         )

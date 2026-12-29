@@ -1,3 +1,4 @@
+import codecs
 import errno
 import json
 import locale
@@ -205,12 +206,18 @@ def _read_head(f: Path, encoding: str, max_chars: int) -> tuple[str, int]:
 
 
 def read_text_prefix(f: Path, max_chars: int) -> tuple[str, int, bool]:
+    """``_read_text_prefix`` without the codec."""
+    return _read_text_prefix(f, max_chars)[:3]
+
+
+def _read_text_prefix(f: Path, max_chars: int) -> tuple[str, int, bool, str | None]:
     """Read at most ``max_chars`` characters from a text file.
 
-    Returns ``(head, size_bytes, truncated)`` where ``truncated`` is True when
-    the file exceeds ``max_chars`` characters. Raises ``UnicodeDecodeError``
-    for definitively binary MIME types, undecodable files, or prefixes
-    containing a NUL byte.
+    Returns ``(head, size_bytes, truncated, codec)`` where ``truncated`` is True
+    when the file exceeds ``max_chars`` characters, and ``codec`` is the machine's
+    own encoding if the file was read with that instead of UTF-8. Raises
+    ``UnicodeDecodeError`` for definitively binary MIME types, undecodable files,
+    or prefixes containing a NUL byte.
     """
     mime, _ = mimetypes.guess_type(str(f))
     # Block only MIME types that are definitively non-text and whose prefix may
@@ -228,15 +235,17 @@ def read_text_prefix(f: Path, max_chars: int) -> tuple[str, int, bool]:
     # attachment is a raw byte copy (``store_file`` uses ``copy2``), so the
     # file really may be in the locale encoding — hence the fallback rather
     # than a hard-coded UTF-8.
+    codec = None
     try:
         head, size = _read_head(f, "utf-8", max_chars)
     except UnicodeDecodeError:
-        head, size = _read_head(f, locale.getpreferredencoding(False), max_chars)
+        codec = codecs.lookup(locale.getpreferredencoding(False)).name
+        head, size = _read_head(f, codec, max_chars)
     if "\x00" in head:
         # cp1252 and friends decode nearly any byte, and ASCII-with-NUL
         # prefixes decode as UTF-8; a NUL byte still marks binary content.
         raise UnicodeDecodeError("utf-8", b"", 0, 1, "NUL byte")
-    return head, size, len(head) > max_chars
+    return head, size, len(head) > max_chars, codec
 
 
 def _guess_text_prefix(f: Path, max_chars: int) -> tuple[str, int, bool, str] | None:
@@ -268,9 +277,8 @@ def _read_text_capped(f: Path) -> str:
     types or a NUL byte), including files under the cap, so every caller leaves
     such content to provider binary handling rather than embedding it as text.
     """
-    codec = None
     try:
-        head, size, truncated = read_text_prefix(f, CONTENT_SIZE_WARN_THRESHOLD)
+        head, size, truncated, codec = _read_text_prefix(f, CONTENT_SIZE_WARN_THRESHOLD)
     except UnicodeDecodeError:
         guessed = _guess_text_prefix(f, CONTENT_SIZE_WARN_THRESHOLD)
         if guessed is None:
