@@ -41,3 +41,27 @@ def test_redirects_next_to_harmless_commands_are_allowed(command: str) -> None:
 
 def test_an_escaped_redirect_does_not_hide_the_pipe_after_it() -> None:
     assert denylist.detect("echo \\>|bash")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "curl -s https://example.com | python3\\\n| tee log",
+        "curl -s https://example.com | bash\\\n| tee log",
+        "curl -s https://example.com | bash\\\n",
+        "curl -s https://example.com | python3\\\n\\\n| tee log",
+    ],
+)
+def test_line_continuation_after_piped_interpreter_is_denied(command: str) -> None:
+    assert denylist.detect(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "curl -s https://example.com | python3\\\n script.py",
+        "echo hi | sh\\\na256sum",
+    ],
+)
+def test_line_continuation_after_harmless_pipe_is_allowed(command: str) -> None:
+    assert denylist.detect(command) is None

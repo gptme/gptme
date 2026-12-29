@@ -88,7 +88,7 @@ _INTERPRETER_PIPE_RE = re.compile(
     r"\\.|\|\||>\||\|&?(?:\s|\\\n)*"
     r"(?:(?P<shell>(?i:bash|sh|/bin/bash|/bin/sh))"
     r"|(?P<interp>(?:[^\s|;&()]*/)?(?:python[\d.]*|perl|ruby|node)))"
-    r"(?=[\s)};|&<>]|$)",
+    r"(?=(?:\\\n)*(?:[\s)};|&<>]|$))",
     re.DOTALL,
 )
 _PIPE_REASON = (
