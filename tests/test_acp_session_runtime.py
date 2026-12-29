@@ -1291,11 +1291,18 @@ def test_without_env_var_default_remains_false(
     ("requested", "env_default", "sticky"),
     [
         (True, False, False),
+        (True, False, True),
         (None, True, False),
         (None, False, True),
         (False, False, True),
     ],
-    ids=["requested", "server-default", "acp-session", "acp-session-opt-out"],
+    ids=[
+        "requested",
+        "acp-session-requested",
+        "server-default",
+        "acp-session",
+        "acp-session-opt-out",
+    ],
 )
 def test_host_allowlist_never_runs_through_acp(
     monkeypatch, client: FlaskClient, hosts, requested, env_default, sticky
