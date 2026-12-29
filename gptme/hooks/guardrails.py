@@ -127,6 +127,9 @@ from ..guards.secret_path import (
 from ..guards.secret_path import (
     _substitution_read_secret as _substitution_read_secret,
 )
+from ..guards.secret_path import (
+    note_dirs_open,
+)
 from ..message import Message
 from ._policy_block import policy_block_message
 from .confirm import ConfirmationResult
@@ -162,6 +165,7 @@ def _read_paths_from_tool_use(tool_use: "ToolUse") -> list[str]:
     return []
 
 
+@note_dirs_open()
 def _read_secret_path_reason(
     tool_use: "ToolUse",
     preview: str | None = None,
@@ -219,6 +223,7 @@ def _read_secret_path_reason(
     return None
 
 
+@note_dirs_open()
 def _patch_many_secret_path_reason(
     tool_use: "ToolUse", preview: str | None = None
 ) -> str | None:
@@ -283,6 +288,7 @@ def _file_tool_paths(tool_use: "ToolUse") -> list[str]:
     return [c for c in candidates if c.strip()]
 
 
+@note_dirs_open()
 def _file_tool_secret_path_reason(tool_use: "ToolUse") -> str | None:
     """Return the block reason if a file tool targets a secret path.
 

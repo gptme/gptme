@@ -35,7 +35,10 @@ warning, unless you set ``GPTME_GUARDRAILS=enforce`` (see `Inside gptme`_).
        login files such as ``.npmrc``, ``.netrc`` and ``credentials.json``,
        ``.pem``/``.key``-style files and globs that expand to them, also inside
        ``bash -c '...'``. A recursive search is denied only if it would print a
-       value from such a file.
+       value from such a file. Inside gptme, the file tools (``read``, ``save``,
+       ``append``, ``patch`` and the like) may open files in the ``memory``,
+       ``lessons`` and ``skills`` folders of ``~/.config/gptme``. Shell commands,
+       Python code and ``rag_index`` may not.
    * - ``credential-output``
      - Commands that print credentials: shell xtrace (``bash -x``, ``set -x``),
        environment dumps (``env``, ``printenv``, bare ``set``/``export -p``) and

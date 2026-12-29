@@ -13,6 +13,7 @@ import re
 import shlex
 import sys
 from collections.abc import Callable
+from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
@@ -35,6 +36,10 @@ GPTME_LOGIN_FILES = (
     "credentials.toml",
 )
 GPTME_LOGIN_DIRS = ("credentials", "auth", "oauth", "mcp-oauth")
+_GPTME_CONFIG_DIR = "~/.config/gptme"
+# Folders in there with the user's own notes, which gptme edits when asked to
+# remember or forget something. Secret like the rest, except in :func:`note_dirs_open`.
+_GPTME_NOTE_DIRS = ("memory", "lessons", "skills")
 
 # Sensitive home-relative directory prefixes (resolved against "~").
 # If a tool reads a path under one of these, it's a secret-path access.
@@ -62,7 +67,7 @@ _SECRET_HOME_DIRS: tuple[str, ...] = (
     "~/.cargo/credentials",
     # Agent login tokens: only the file, the directory also holds settings.
     "~/.grok/auth.json",
-    "~/.config/gptme",
+    _GPTME_CONFIG_DIR,
     "~/.local/share/gptme/server-token",
     # macOS keeps what goes through ``gptme.dirs`` in one folder of its own.
     "~/Library/Application Support/gptme/server-token",
@@ -141,6 +146,42 @@ def _agent_credential_files() -> list[str]:
                 if spelling not in files:
                     files.append(spelling)
     return files
+
+
+_note_dirs_open: ContextVar[bool] = ContextVar("_note_dirs_open", default=False)
+
+
+@contextmanager
+def note_dirs_open() -> Iterator[None]:
+    """Don't treat gptme's own notes as secret.
+
+    Only for a tool that opens the one path it is given. A shell command, Python code
+    or an indexer can go on from a note folder to the logins beside it.
+    """
+    token = _note_dirs_open.set(True)
+    try:
+        yield
+    finally:
+        _note_dirs_open.reset(token)
+
+
+def _is_open_note(expanded: str, config_dir: str) -> bool:
+    """Whether ``expanded`` may be opened as a note in gptme's ``config_dir``.
+
+    Judged by the real target, so a link or ``..`` that leaves the note folders
+    doesn't count.
+    """
+    if not _note_dirs_open.get():
+        return False
+    try:
+        target = os.path.realpath(expanded)
+        real_dir = os.path.realpath(config_dir)
+    except (OSError, ValueError):
+        return False
+    return any(
+        _path_has_prefix(target, os.path.join(real_dir, name))
+        for name in _GPTME_NOTE_DIRS
+    )
 
 
 # Absolute path prefixes that are always sensitive.
@@ -323,10 +364,15 @@ def _is_secret_path(
 
 def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
     for secret_dir in _SECRET_HOME_DIRS:
-        if _path_has_prefix(expanded, _normalize_path_token(secret_dir)):
+        prefix = _normalize_path_token(secret_dir)
+        if _path_has_prefix(expanded, prefix) and not (
+            secret_dir == _GPTME_CONFIG_DIR and _is_open_note(expanded, prefix)
+        ):
             return True
     for secret_file in _agent_credential_files():
-        if _path_has_prefix(expanded, secret_file):
+        if _path_has_prefix(expanded, secret_file) and not _is_open_note(
+            expanded, secret_file
+        ):  # the other files in this list have no folders in them
             return True
 
     for prefix in _SECRET_ABS_PREFIXES:
@@ -1025,6 +1071,15 @@ def detect(
     secret = _find_secret_path_in_cmd(cmd, cwd, exempt)
     if not secret:
         return None
+    is_note = _is_secret_path(secret, cwd, exempt)
+    with note_dirs_open():
+        is_note = is_note and not _is_secret_path(secret, cwd, exempt)
+    if is_note:
+        return (
+            f"Secret path access blocked: {subject} references {secret!r}. "
+            "For gptme's own notes, use the read, save, append and patch tools "
+            "instead of a command, with the path of one file."
+        )
     return (
         f"Secret path access blocked: {subject} references {secret!r}. "
         "Use a dedicated secrets manager or explicit user approval."
