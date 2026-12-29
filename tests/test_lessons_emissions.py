@@ -352,7 +352,8 @@ def test_final_items_after_selection_caps_dedup_and_materialization(
         tool,
         "_get_lesson_index",
         lambda: SimpleNamespace(
-            lessons=catalog, materialize_lesson=lambda lesson: materialized
+            lessons=catalog,
+            materialize_lesson=lambda lesson, *, persist=True: materialized,
         ),
     )
     env["settings"]["GPTME_LESSONS_MAX_PER_TURN"] = "3"
