@@ -475,13 +475,22 @@ def test_execute_todo_markdown_block_with_read_in_body():
     assert "Existing" in result[0]
 
 
-@pytest.mark.parametrize("body", ['save "x"', "list", 'writeadd "x"'])
-def test_execute_todo_markdown_block_with_unknown_command_errors(body):
+@pytest.mark.parametrize(
+    ("body", "error"),
+    [
+        ('save "x"', "Error: Unknown todo command 'save'"),
+        ("list", "Error: Unknown todo command 'list'"),
+        ('writeadd "x"', "Error: Unknown todo command 'writeadd'"),
+        ('read add "x"', "Error: todo read takes no operations"),
+        ('read\nadd "x"', "Error: todo read takes no operations"),
+    ],
+)
+def test_execute_todo_markdown_block_with_unknown_command_errors(body, error):
     """Other text gets an error, not the list, which reads like a success."""
     _todowrite("add", "Existing")
     result = _execute(code=body, args=[])
     assert len(result) == 1
-    assert result[0].startswith("Error: Unknown todo command")
+    assert result[0].startswith(error)
     assert "Existing" not in result[0]
     assert [todo["text"] for todo in _get_todos().values()] == ["Existing"]
 
@@ -495,6 +504,7 @@ def test_execute_todo_markdown_block_with_unknown_command_errors(body):
         ('write\nadd "write report"\nadd "open PR"', ["write report", "open PR"]),
         ('write add "a"\nwrite add "b"', ["a", "b"]),
         ('save "x"', []),
+        ('read add "x"', []),
     ],
 )
 def test_replay_matches_a_markdown_block_without_subcommand(body, restored):

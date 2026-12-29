@@ -690,6 +690,15 @@ def execute_todo(
         elif first == "write":
             args, code = ["write"], rest
         elif first == "read":
+            if rest.strip():
+                # Showing the list would let the caller believe it was saved.
+                yield Message(
+                    "system",
+                    "Error: todo read takes no operations; nothing was saved. "
+                    'To edit, use: write add "todo text" | update ID state | '
+                    "remove ID | clear",
+                )
+                return
             args = ["read"]
         else:
             # Showing the list here would let the caller believe it was saved.
