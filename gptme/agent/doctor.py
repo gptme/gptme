@@ -472,7 +472,7 @@ def check_lessons(workspace: Path, report: DoctorReport) -> None:
     if parse_errors:
         report.warn(
             "Lesson parse errors",
-            f"{len(parse_errors)} file(s) with YAML errors: {', '.join(parse_errors[:3])}",
+            f"{len(parse_errors)} file(s) with invalid frontmatter: {', '.join(parse_errors[:3])}",
         )
 
     if no_frontmatter:
