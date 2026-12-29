@@ -251,9 +251,10 @@ confirmation and saving, even if the process directory changes. The shared write
 index under its existing policy and budget.
 
 Project ``memory/`` stays local to the selected workspace, including a temporary
-Git worktree. The ``cc`` scope at a registered linked worktree root instead uses
-the main checkout's CC memory directory, shared across worktrees of that
-repository. Ordinary subdirectory workspaces keep their own CC path. Use
+Git worktree. The ``cc`` scope instead uses one CC memory directory for the whole
+repository, as Claude Code does: all its subfolders and registered linked
+worktrees share the main checkout's. What gptme up to 0.41 saved from a subfolder
+is still read there; new memories go to the shared directory. Use
 ``project`` for worktree-local facts, ``user`` for cross-project feedback, or a
 configured ``agent`` root for agent-wide knowledge.
 
@@ -654,10 +655,9 @@ memory roots`` prints to ``~/.codex/config.toml``, and create that directory:
    writable_roots = ["~/.claude/projects/<workspace-hash>/memory"]
 
 The entry is written to project ``memory/`` when that directory exists,
-otherwise to ``~/.claude/projects/<workspace-hash>/memory/``. A registered
-linked git worktree uses the main checkout's hash, so gptme and Claude Code
-share one CC memory directory across worktrees of the same repository.
-Nested workspaces that are not linked worktrees still hash their own path.
+otherwise to ``~/.claude/projects/<workspace-hash>/memory/``. In a git
+repository the hash is that of the main checkout's root, so gptme and Claude Code
+share one CC memory directory across its subfolders and linked worktrees.
 The selector checks existence, not writability: an unwritable project
 directory makes ``save`` fail rather than falling back.
 

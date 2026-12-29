@@ -8,7 +8,9 @@ Order (see gptme/gptme#3734, "layers, not a third store"):
 3. ``cc`` — Claude Code's ``~/.claude/projects/<hash>/memory/``. Present
    so CC-native memories are never invisible (omitted only when
    ``CLAUDE_CONFIG_DIR`` is set but rejected); written only when it is the only
-   writable layer.
+   writable layer. The hash is that of the git repository's root, so all its
+   subfolders share it. A subfolder's own directory, where gptme up to 0.41
+   saved, follows as a second ``cc`` root if it exists; saves go to the first.
 4. ``agent`` — ``$GPTME_AGENT_WORKSPACE/memory/`` when set: an agent's brain
    while it works in another repository.
 5. ``user`` — ``<config dir>/memory/``, shared across every workspace.
@@ -31,6 +33,7 @@ if TYPE_CHECKING:
 from ..dirs import (
     claude_config_dir_rejected,
     get_cc_memory_dir,
+    get_cc_subfolder_memory_dir,
     get_config_dir,
     get_workspace,
 )
@@ -85,6 +88,8 @@ def resolve_roots(
     # reading that profile's memory anyway would cross profiles.
     if not claude_config_dir_rejected(env.get("CLAUDE_CONFIG_DIR")):
         candidates.append(MemoryRoot("cc", get_cc_memory_dir(ws, env=env)))
+        if (subfolder := get_cc_subfolder_memory_dir(ws, env=env)) is not None:
+            candidates.append(MemoryRoot("cc", subfolder))
     agent_ws = env.get(ENV_AGENT_WORKSPACE, "").strip()
     if agent_ws:
         agent = (ws / Path(agent_ws).expanduser() / "memory").resolve()

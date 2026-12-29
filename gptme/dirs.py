@@ -437,13 +437,25 @@ def _cc_auto_memory_directory(config_dir: Path) -> Path | None:
     return None
 
 
+def _cc_config_dir(env: Mapping[str, str] | None) -> Path:
+    env = os.environ if env is None else env
+    return resolve_claude_config_dir(env.get("CLAUDE_CONFIG_DIR")) or (
+        Path.home() / ".claude"
+    )
+
+
+def _cc_project_memory_dir(config_dir: Path, project: Path) -> Path:
+    return config_dir / "projects" / _claude_project_dirname(str(project)) / "memory"
+
+
 def get_cc_memory_dir(workspace: Path, *, env: Mapping[str, str] | None = None) -> Path:
     """Get the Claude Code memory directory for a given workspace.
 
     Claude Code stores per-project memories at:
         ~/.claude/projects/<workspace-hash>/memory/
 
-    where ``<workspace-hash>`` is the absolute workspace path encoded via
+    where ``<workspace-hash>`` is the absolute path of the git repository's root,
+    or of the workspace itself outside a repository, encoded via
     :func:`_claude_project_dirname` (every non-alphanumeric character replaced
     by a dash), e.g. ``/home/user/my_project`` → ``-home-user-my-project`` and
     ``C:\\Users\\user\\project`` → ``C--Users-user-project``.
@@ -451,10 +463,9 @@ def get_cc_memory_dir(workspace: Path, *, env: Mapping[str, str] | None = None) 
     This allows gptme sessions to read memories written by CC sessions (and vice
     versa when the memory tool writes to this location).
 
-    A registered linked git worktree encodes the main checkout's path, matching
-    Claude Code's "worktrees of one repository share auto-memory" contract.
-    Ordinary subdirectory workspaces still encode their own path so existing
-    memories are not silently migrated.
+    All subfolders and registered linked worktrees of one repository share the
+    main checkout's directory, as in Claude Code. For what older versions saved
+    under a subfolder's own path, see :func:`get_cc_subfolder_memory_dir`.
 
     A user-set ``autoMemoryDirectory`` (see ``_cc_auto_memory_directory``)
     replaces the whole path; existing memories are not migrated into it.
@@ -474,23 +485,39 @@ def get_cc_memory_dir(workspace: Path, *, env: Mapping[str, str] | None = None) 
         The collision risk is inherited from CC's design and cannot be resolved
         without diverging from CC's path formula.
     """
-    env = os.environ if env is None else env
-    config_dir = resolve_claude_config_dir(env.get("CLAUDE_CONFIG_DIR")) or (
-        Path.home() / ".claude"
-    )
+    config_dir = _cc_config_dir(env)
     resolved = workspace.resolve()
     encoded = resolved
     # Tests patch Path.resolve to a non-Path stand-in; keep hashing str() only.
     if isinstance(resolved, Path):
-        project_root = _claude_code_project_root(resolved)
         custom = _cc_auto_memory_directory(config_dir)
         if custom is not None:
             return custom
-        git_root = _up_to_git_root(resolved)[-1]
-        if project_root != git_root and resolved == git_root:
-            encoded = project_root
-    workspace_hash = _claude_project_dirname(str(encoded))
-    return config_dir / "projects" / workspace_hash / "memory"
+        encoded = _claude_code_project_root(resolved)
+    return _cc_project_memory_dir(config_dir, encoded)
+
+
+def get_cc_subfolder_memory_dir(
+    workspace: Path, *, env: Mapping[str, str] | None = None
+) -> Path | None:
+    """Where gptme up to 0.41 saved memories of a repository's subfolder.
+
+    Those versions encoded the subfolder's own path. Memories saved there must
+    stay readable, but new ones belong in :func:`get_cc_memory_dir`.
+
+    Returns:
+        The directory if it exists. None if not, if ``workspace`` is not a
+        subfolder of a repository, or if ``autoMemoryDirectory`` is set.
+    """
+    config_dir = _cc_config_dir(env)
+    resolved = workspace.resolve()
+    if (
+        _up_to_git_root(resolved)[-1] == resolved
+        or _cc_auto_memory_directory(config_dir) is not None
+    ):
+        return None
+    own = _cc_project_memory_dir(config_dir, resolved)
+    return own if own.is_dir() else None
 
 
 def get_cc_memory_file(workspace: Path) -> Path:

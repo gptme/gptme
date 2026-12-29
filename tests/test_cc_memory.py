@@ -9,7 +9,8 @@ from unittest.mock import patch
 import pytest
 
 from gptme.dirs import _claude_project_dirname, get_cc_memory_dir, get_cc_memory_file
-from gptme.memory import MemoryRoot
+from gptme.memory import MemoryRoot, MemoryStore
+from gptme.memory.roots import resolve_roots
 
 
 @pytest.fixture(autouse=True)
@@ -186,13 +187,48 @@ class TestGetCcMemoryDir:
         (linked / ".git").write_text("gitdir: ../main/.git/worktrees/linked\n")
         assert get_cc_memory_dir(linked) == get_cc_memory_dir(main)
 
-    def test_ordinary_subdirectory_keeps_its_own_hash(self, tmp_path):
-        """Do not silently migrate memories saved from a nested workspace."""
+        # and so does a subfolder of the worktree
+        (linked / "src").mkdir()
+        assert get_cc_memory_dir(linked / "src") == get_cc_memory_dir(main)
+
+    def test_subfolder_shares_the_repository_dir(self, tmp_path):
+        """Subfolders of one repository share its memories, matching CC."""
+        repo = tmp_path / "repo"
+        (repo / ".git").mkdir(parents=True)
+        nested = repo / "pkg" / "src"
+        nested.mkdir(parents=True)
+        assert get_cc_memory_dir(nested) == get_cc_memory_dir(repo)
+
+    def test_subfolder_outside_a_repository_keeps_its_own_dir(self, tmp_path):
+        nested = tmp_path / "plain" / "sub"
+        nested.mkdir(parents=True)
+        assert get_cc_memory_dir(nested) != get_cc_memory_dir(nested.parent)
+
+    def test_what_an_older_version_saved_in_a_subfolder_stays_readable(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.delenv("GPTME_MEMORY_DIRS", raising=False)
         repo = tmp_path / "repo"
         (repo / ".git").mkdir(parents=True)
         nested = repo / "pkg"
         nested.mkdir()
-        assert get_cc_memory_dir(nested) != get_cc_memory_dir(repo)
+        shared = get_cc_memory_dir(repo)
+        assert [r.path for r in resolve_roots(nested) if r.scope == "cc"] == [shared]
+
+        old = shared.parent.parent / _claude_project_dirname(str(nested)) / "memory"
+        MemoryStore([MemoryRoot("cc", old)]).save("deploy", "Never on Fridays.")
+        store = MemoryStore.from_workspace(nested)
+        assert [r.path for r in store.roots if r.scope == "cc"] == [shared, old]
+        assert [e.description for e in store.entries()] == ["Never on Fridays."]
+        assert old not in [r.path for r in resolve_roots(repo)]
+
+        # a correction goes to the shared directory and wins over the old text
+        saved = store.save("deploy", "Fridays are fine now.")
+        assert saved.parent == shared
+        for ws in (repo, nested):
+            entry = MemoryStore.from_workspace(ws).get("deploy")
+            assert entry is not None
+            assert entry.description == "Fridays are fine now."
 
 
 class TestGetCcMemoryFile:
