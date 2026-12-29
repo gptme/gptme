@@ -1778,7 +1778,7 @@ def renderables_for_message(
 
 
 # display-only settings toggled by /display (they never affect the model)
-DISPLAY_SETTINGS = ("thinking", "outputs", "hidden", "highlight")
+DISPLAY_SETTINGS = ("thinking", "outputs", "hidden", "highlight", "grouping")
 _ON = ("on", "show", "expanded", "true", "1")
 _OFF = ("off", "hide", "collapsed", "false", "0")
 
@@ -5248,6 +5248,15 @@ class GptmeApp(App):
         if cmd == "display":  # TUI-local: display only, allowed while working
             self._display_command(text.split()[1:])
             return
+        if cmd == "log":  # would print nothing: the messages are on screen
+            if "--hidden" in text.split():
+                self._display_command(["hidden", "on"])
+            else:
+                self._show_info(
+                    "The conversation is shown above; /display hidden also shows "
+                    "the messages that are normally left out."
+                )
+            return
         if cmd in self.UNSUPPORTED_COMMANDS:
             self._show_info(
                 f"/{cmd} takes over the terminal and is not supported in the "
@@ -5392,7 +5401,12 @@ class GptmeApp(App):
             return _CommandResult(error=f"Command failed: {e}")
         finally:
             sys.stdin = real_stdin
-        return _CommandResult(handled=handled, output=buf.getvalue().strip())
+        # The shared rich console chose its colours when stdout was the terminal
+        # and keeps using them here: `/tokens` showed their codes as text. It also
+        # pads its lines to the width of the terminal, which wrapped each of them.
+        plain = Text.from_ansi(buf.getvalue()).plain
+        output = "\n".join(line.rstrip() for line in plain.splitlines())
+        return _CommandResult(handled=handled, output=output.strip("\n"))
 
     def _finish_command(
         self, cmd: str, before: list[Message], result: _CommandResult
@@ -5401,6 +5415,11 @@ class GptmeApp(App):
             self._request_exit()
             return
         if result.error:
+            # The model would otherwise answer what a failed command left at the
+            # end of the log: its own line and partial output (as in execute_cmd).
+            messages = self.manager.log.messages
+            if len(messages) > len(before) and messages[: len(before)] == before:
+                self.manager.undo(len(messages) - len(before), quiet=True)
             self._show_info(result.error, error=True)
             return
         self._model = self._chat_ctx.run(get_default_model)

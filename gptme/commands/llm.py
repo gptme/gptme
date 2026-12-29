@@ -5,6 +5,7 @@ LLM-related commands: model, tools, context, tokens, btw.
 import re
 from collections import defaultdict
 from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
@@ -284,6 +285,7 @@ def cmd_tools(ctx: CommandContext):
         /tools <name>       Show detailed info for a specific tool
         /tools --all        Show all available tools including unloaded
         /tools load <name>  Load a tool into the current conversation
+        /tools load <path.py>  Load tools from a Python file
     """
     from ..config import ChatConfig, get_config  # fmt: skip
     from ..llm.models import get_default_model  # fmt: skip
@@ -292,26 +294,29 @@ def cmd_tools(ctx: CommandContext):
         get_tool,
         get_tools,
         load_tool,
+        load_tools_from_file,
         relative_spec_additions,
         relative_tool_selector,
         resolve_tool_allowlist_spec,
         tool_matches_allowlist,
         unavailable_tools,
     )
+    from ..tools._allowlist import is_tool_file_path
     from ..tools.base import get_tool_format  # fmt: skip
     from ..util.tool_format import (  # fmt: skip
         escape_for_display,
         format_tool_info,
         format_tools_list,
     )
+    from ..util.workspace import resolve_in_workspace  # fmt: skip
 
     show_all = ctx.args and ctx.args[0] == "--all"
     args = [a for a in ctx.args if a != "--all"] if ctx.args else []
 
-    # Handle /tools load <name>
+    # Handle /tools load <name|path.py>
     if args and args[0] == "load":
         if len(args) < 2:
-            print("Usage: /tools load <name>")
+            print("Usage: /tools load <name|path.py>")
             print("Available unloaded tools:")
             loaded_names = {t.name for t in get_tools()}
             for t in sorted(get_available_tools(), key=lambda t: t.name):
@@ -326,12 +331,19 @@ def cmd_tools(ctx: CommandContext):
         # load (a plugin tool may require it).
         watch_before_load = "watch" in {t.name for t in get_tools()}
         try:
-            new_tool = load_tool(tool_name, allow_required=True)
-        except ValueError as e:
+            if is_tool_file_path(tool_name):
+                path = resolve_in_workspace(Path(tool_name))
+                new_tools = load_tools_from_file(path)
+            else:
+                new_tools = [load_tool(tool_name, allow_required=True)]
+        except (ValueError, OSError, RuntimeError) as e:
             print(f"Error: {escape_for_display(str(e))}")
             return
 
-        print(f"Tool '{escape_for_display(str(new_tool.name))}' loaded successfully.")
+        for new_tool in new_tools:
+            print(
+                f"Tool '{escape_for_display(str(new_tool.name))}' loaded successfully."
+            )
 
         # The tool overview is part of the generated startup prompt. Replace the
         # full generation so the provider sees one authoritative tool set.
@@ -339,16 +351,18 @@ def cmd_tools(ctx: CommandContext):
         chat_config = ChatConfig.from_logdir(ctx.manager.logdir)
         resolved_names = [tool.name for tool in get_tools()]
         # Names the user picked, before this load replaces them.
-        chosen = [new_tool.name, *(chat_config.tools or [])]
+        chosen = [tool.name for tool in new_tools]
         if spec := relative_tool_selector(chat_config.tools):
-            chosen[1:] = relative_spec_additions(spec)
+            chosen.extend(relative_spec_additions(spec))
             # Relative saves omit run-specific provenance. Recover it from the
             # loaded set, not the saved run mode (resume can override that).
             _, implicit_watch = resolve_tool_allowlist_spec(
                 spec, interactive=watch_before_load, strict=False
             )
             chat_config.implicit_watch = implicit_watch and "watch" in resolved_names
-        elif chat_config.tools is None:
+        else:
+            chosen.extend(chat_config.tools or [])
+        if chat_config.tools is None:
             # Plain defaults: a loaded ``watch`` can only have come from
             # ``init_tools``' interactive default (an explicit ``/tools load
             # watch`` saves a concrete list). Record that provenance before the
@@ -383,14 +397,17 @@ def cmd_tools(ctx: CommandContext):
                 or tool_matches_allowlist(tool.name, chosen, tool.hints)
             )
         )
-        persisted_tools = list(dict.fromkeys([*persisted_tools, *kept]))
+        # Keep file paths first, as in a fresh explicit file selection.
+        files = [tool for tool in persisted_tools if is_tool_file_path(tool)]
+        names = [tool for tool in persisted_tools if not is_tool_file_path(tool)]
+        persisted_tools = list(dict.fromkeys([*files, *names, *kept]))
         chat_config.tools = persisted_tools
         # A load is an explicit replacement: freeze the resolved names so a
         # stored ``+x``/``-x`` selector cannot reappear on CLI resume.
         # Keep the existing or recovered provenance unless this load is watch
         # itself, or a loaded tool requires it: the concrete list names that
         # tool, so a non-interactive resume must not drop its watch.
-        if new_tool.name == "watch" or "watch" in required:
+        if any(tool.name == "watch" for tool in new_tools) or "watch" in required:
             chat_config.implicit_watch = False
         live_chat = get_config().chat
         live_here = live_chat is not None and live_chat._logdir == ctx.manager.logdir

@@ -42,6 +42,21 @@ def _isolated_logs_home(tmp_path, monkeypatch):
     monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
 
 
+@pytest.fixture(autouse=True)
+def _no_mcp_server_starts(monkeypatch):
+    """Don't start the MCP servers that config tests only store.
+
+    A config PATCH loads tools, which connects to every enabled MCP server.
+    The servers here (``uvx mcp-search``, ``npx server.js``,
+    ``https://mcp.example/sse``) would ask PyPI and npm for packages: without
+    a network npm retries past the 10-second timeout (gptme/gptme#7587).
+    No test in this file needs a real MCP connection.
+    """
+    from gptme.tools import mcp_adapter
+
+    monkeypatch.setattr(mcp_adapter, "create_mcp_tools", lambda *a, **kw: [])
+
+
 def create_conversation(client: FlaskClient, config: ChatConfig | None = None):
     """Create a V2 conversation with a session and optional config."""
     convname = f"test-server-v2-{random.randint(0, 1000000)}"

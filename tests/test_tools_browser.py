@@ -372,6 +372,27 @@ class TestIsPdfUrl:
             mock_req.RequestException = Exception
             assert _is_pdf_url("https://example.com/page") is False
 
+    def test_head_refused_defers_to_browser(
+        self, local_pdf_head_refused_url, monkeypatch
+    ):
+        """A refused HEAD must not consume the GET before either backend reads it."""
+        monkeypatch.setattr("gptme.tools.browser.browser", "lynx")
+        assert _is_pdf_url(local_pdf_head_refused_url) is False
+
+    def test_head_refused_but_labelled_pdf(self):
+        """A refused HEAD that still names a PDF is enough, even without a browser."""
+        with patch("gptme.tools.browser.requests") as mock_req:
+            mock_resp = MagicMock(ok=False, status_code=405)
+            mock_resp.url = "https://example.com/document"
+            mock_resp.headers = {"Content-Type": "application/pdf"}
+            mock_req.Session.return_value.request.return_value = mock_resp
+            mock_req.RequestException = Exception
+            assert _is_pdf_url("https://example.com/document") is True
+
+    def test_head_refused_non_pdf(self, local_download_head_refused_url, monkeypatch):
+        monkeypatch.setattr("gptme.tools.browser.browser", "lynx")
+        assert _is_pdf_url(local_download_head_refused_url) is False
+
     def test_pdf_extension_with_query_params(self):
         # .pdf?v=2 doesn't end with .pdf, so it falls through to HEAD check — mock it
         with patch("gptme.tools.browser.requests") as mock_req:

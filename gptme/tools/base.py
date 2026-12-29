@@ -47,6 +47,7 @@ if _LXML_AVAILABLE:
 from ..codeblock import Codeblock
 from ..message import Message
 from ..util import clean_example, transform_examples_to_chat_directives
+from ..util.install import missing_module_help
 from ..util.workspace import (
     current_workspace as current_workspace,
 )
@@ -1968,6 +1969,7 @@ def load_from_file(path: Path) -> list[ToolSpec]:
         where = f" (line {lines[-1]})" if lines else ""
         raise ValueError(
             f"Could not load tool file {path}: {type(err).__name__}: {err}{where}"
+            f"{missing_module_help(err, resolved_path)}"
         ) from err
 
     # Discover ToolSpec instances in the imported module

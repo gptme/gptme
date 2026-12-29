@@ -208,7 +208,8 @@ export function buildStepRoles(
     // Collect visible (non-hidden) indices in this range.
     const visibleIndices: number[] = [];
     for (let k = i + 1; k < j; k++) {
-      if (!isHidden(k)) {
+      // The answer to a slash command is no step of the assistant's work.
+      if (!isHidden(k) && !messages[k].metadata?.command_output) {
         visibleIndices.push(k);
       }
     }
