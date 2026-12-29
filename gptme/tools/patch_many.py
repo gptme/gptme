@@ -94,7 +94,8 @@ def _resolve_path(raw_path: str, *, resolve_symlinks: bool = True) -> Path:
                 f"which is outside current directory {cwd}"
             ) from err
 
-    return path if resolve_symlinks else path_display.absolute()
+    # Joining keeps an absolute name as it is.
+    return path if resolve_symlinks else current_workspace() / path_display
 
 
 def _parse_patches_from_content(

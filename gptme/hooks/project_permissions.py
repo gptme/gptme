@@ -357,15 +357,9 @@ def _writes_ordinary_files(tool_use: ToolUse, root: Path, cwd: Path) -> bool:
         return [path for path, _ in entries]
 
     # The files it will write, and the names it was given: a link called
-    # AGENTS.md is refused for its name. Relative names come back anchored at the
-    # process's folder, which on a server is not the project.
-    process_cwd = Path.cwd()
-    names = [
-        path.relative_to(process_cwd) if path.is_relative_to(process_cwd) else path
-        for path in paths(resolve_symlinks=False)
-    ]
-    targets = paths(resolve_symlinks=True) + names
-    return bool(names) and all(
+    # AGENTS.md is refused for its name.
+    targets = paths(resolve_symlinks=True) + paths(resolve_symlinks=False)
+    return bool(targets) and all(
         _assess_write(ToolUse("save", [str(path)], ""), root, cwd) is not None
         for path in targets
     )
