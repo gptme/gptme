@@ -363,13 +363,14 @@ def _may_hide_api_flags(command: str) -> bool:
 
 
 # `gh api "repos/o/r/commits/$SHA/check-runs"` where a program can stand. The
-# words before gh are the ones that leave its arguments alone.
+# words before gh are the ones that leave its arguments alone. A variable takes
+# its whole name (`(?!\w)`): read in more than one way, a few of them hang the hook.
 _QUOTED_ENDPOINT_CALL = re.compile(
     r"[ \t]*(?:(?:if|then|elif|else|while|until|do|!|\{|time)[ \t]+"
     r"|timeout[ \t]+\d+[smh]?[ \t]+|[A-Za-z_]\w*=[\w./:-]*[ \t]+)*"
     r"gh[ \t]+api[ \t]+(?:(?:--paginate|--slurp|--silent|--include|-i"
     r"|--allow-escape-sequences|(?:-H|--header)[ \t]+(?:\"[\w /.:;+-]+\"|'[\w /.:;+-]+'))[ \t]+)*"
-    r"(\"[A-Za-z/](?:[\w/.?=&%:,+~{}<>-]|\$[A-Za-z_]\w*|\$\d|\$\{[A-Za-z_]\w*\})*\")"
+    r"(\"[A-Za-z/](?:[\w/.?=&%:,+~{}<>-]|\$[A-Za-z_]\w*(?!\w)|\$\d|\$\{[A-Za-z_]\w*\})*\")"
     r"(?=[\s;|&)]|$)"
 )
 _CASE_WORD = re.compile(r"(?<![\w./~-])case(?=\s)")

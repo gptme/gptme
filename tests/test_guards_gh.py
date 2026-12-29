@@ -5,6 +5,8 @@ Ported from gptme-contrib. These pin the supported and refused boundary.
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from typing import TYPE_CHECKING
 
 import pytest
@@ -622,3 +624,14 @@ def test_computed_head_and_wrappers_next_to_gh_read_stay_refused(
     command: str,
 ) -> None:
     assert gh.evaluate(command) is not None
+
+
+def test_many_variables_in_an_endpoint_do_not_hang() -> None:
+    # In a subprocess: a regex that backtracks for hours cannot be interrupted here.
+    names = "/".join(f"$ABCDEFGHIJKLMNOPQRS{n}" for n in range(9))
+    code = (
+        "import sys; from gptme.guards import gh\n"
+        "for end in ('...$(git rev-parse HEAD)\"', '\"?x'):\n"
+        "    gh.evaluate('gh api \"repos/' + sys.argv[1] + end)\n"
+    )
+    subprocess.run([sys.executable, "-c", code, names], check=True, timeout=30)
