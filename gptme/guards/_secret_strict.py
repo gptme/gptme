@@ -99,8 +99,22 @@ def _is_cred_path(path: str) -> bool:
     return bool(_CRED_NAME_RE.fullmatch(os.path.basename(path)))
 
 
-def _resolve(value: str, cwd: str | None) -> str:
-    value = os.path.expanduser(value)
+def _resolve(value: str | Word, cwd: str | None) -> str:
+    if isinstance(value, Word):
+        fragments = value.fragments
+        value = value.value
+        # A tilde prefix must be wholly unquoted. Quoting later pathname
+        # components does not suppress an already complete prefix.
+        first = fragments[0] if fragments else None
+        if (
+            first is not None
+            and first.kind == "unquoted"
+            and first.text.startswith("~")
+            and ("/" in first.text or len(fragments) == 1)
+        ):
+            value = os.path.expanduser(value)
+    else:
+        value = os.path.expanduser(value)
     if os.path.isabs(value):
         return value
     if cwd is None:
@@ -146,10 +160,10 @@ def _operand_paths(word: Word, cwd: str | None, budget: _Budget) -> list[str]:
     ):
         raise _Unresolved
     if not word.globs:
-        return [_resolve(word.value, cwd)]
+        return [_resolve(word, cwd)]
     patterns = _glob_patterns(_raw_word(word), include_literal=True)
     if not patterns:
-        return [_resolve(word.value, cwd)]
+        return [_resolve(word, cwd)]
     paths = [
         path
         for pattern in patterns
@@ -329,13 +343,18 @@ def _segment_reason(
     operands = []
     options = True
     for word in args:
-        if options and word.value == "--":
+        value = word.value
+        if options and value == "--":
             options = False
-        elif not options or not word.value.startswith("-"):
+            continue
+        option = options and value.startswith("-")
+        carried_path = (option and "=" in value) or (
+            name == "dd" and value.startswith("if=")
+        )
+        if not option and not carried_path:
             operands.append(word)
-    # Preserve the quoting on option-carried paths (dd if=PATH, diff --from-file=PATH).
-    for word in args:
-        if "=" in word.value:
+        # Preserve quoting only on operands that actually carry a path.
+        if carried_path:
             remaining = word.value.index("=") + 1
             fragments = []
             for fragment in word.fragments:
@@ -454,9 +473,28 @@ def detect(command: str, cwd: Path | None, env: Mapping[str, str]) -> str | None
         return READ_REASON  # deliberately extend the old snapshot-only boundary
     try:
         for words in commands:
-            for key in ("POSIXLY_CORRECT", "RIPGREP_CONFIG_PATH"):
-                if any(key in word.value for word in words):
-                    reader_env.add(key)
+            # Assignments precede the command or belong to a shell declaration;
+            # an ordinary reader's argument is data even if it names a setting.
+            assignments = set()
+            assignment_words = words
+            while (
+                assignment_words
+                and assignment_words[0].value in _KEYWORDS
+                and len(assignment_words[0].fragments) == 1
+            ):
+                assignment_words = assignment_words[1:]
+            for index, word in enumerate(assignment_words):
+                if _ASSIGNMENT_RE.match(word.value):
+                    assignments.add(word.value.partition("=")[0])
+                    continue
+                if word.value in {"export", "readonly", "declare", "typeset", "local"}:
+                    assignments.update(
+                        arg.value.partition("=")[0]
+                        for arg in assignment_words[index + 1 :]
+                        if _ASSIGNMENT_RE.match(arg.value)
+                    )
+                break
+            reader_env.update(assignments & {"POSIXLY_CORRECT", "RIPGREP_CONFIG_PATH"})
             if reason := _segment_reason(words, here, reader_env):
                 return reason
             if any(re.search(r"\b(?:cd|pushd|popd)\b", word.value) for word in words):

@@ -104,11 +104,17 @@ def test_unknown_policy_is_an_error(workspace: Path) -> None:
 @pytest.mark.parametrize("fmt", ["claude", "codex", "agy"])
 @pytest.mark.parametrize(
     ("command", "denied"),
-    [("grep -r DOES_NOT_MATCH .", True), ("grep -c FIRST .env", False)],
+    [
+        ("grep -r DOES_NOT_MATCH .", True),
+        ("grep -c FIRST .env", False),
+        ("rg RIPGREP_CONFIG_PATH clean/file.txt", False),
+        ("cat 'notes=.env'", False),
+    ],
 )
 def test_adapter_policy_selection(
     fmt: str, command: str, denied: bool, workspace: Path
 ) -> None:
+    (workspace / "notes=.env").write_text("ordinary\n")
     payload = (
         {
             "toolCall": {
@@ -563,6 +569,101 @@ def test_adapter_retains_recursive_reader_and_separator_denials(
         assert response["decision"] == "deny"
     else:
         assert response["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+@pytest.mark.parametrize(
+    ("operand", "home_relative"),
+    [
+        ("'~/ordinary.txt'", False),
+        ('"~/ordinary.txt"', False),
+        (r"\~/ordinary.txt", False),
+        ("'~'/ordinary.txt", False),
+        ("~''/ordinary.txt", False),
+        ("~/'ordinary.txt'", True),
+        ("~/ordinary.txt", True),
+        ("'~'/ordinary.*", False),
+        ('"~"/ordinary.*', False),
+        (r"\~/ordinary.*", False),
+        ("~/ordinary.*", True),
+    ],
+)
+@pytest.mark.parametrize("reader", ["cat", "grep ordinary", "dd if="])
+def test_reader_resolves_literal_tilde_with_operand_quoting(
+    operand: str,
+    home_relative: bool,
+    reader: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from gptme.guards import _secret_strict
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    literal = tmp_path / "~"
+    literal.mkdir()
+    for directory in (home, literal):
+        (directory / "ordinary.txt").write_text("ordinary\n")
+    inspected = []
+    original = _secret_strict._links_to_cred
+
+    def record(path: str) -> bool:
+        inspected.append(path)
+        return original(path)
+
+    monkeypatch.setattr(_secret_strict, "_links_to_cred", record)
+    command = reader + ("" if reader.endswith("=") else " ") + operand
+    assert judge(command, tmp_path) == "allow"
+    assert str((home if home_relative else literal) / "ordinary.txt") in inspected
+    assert str((literal if home_relative else home) / "ordinary.txt") not in inspected
+
+
+@pytest.mark.parametrize(
+    ("reader", "setting"), [("rg", "RIPGREP_CONFIG_PATH"), ("grep", "POSIXLY_CORRECT")]
+)
+@pytest.mark.parametrize(
+    "argument", ["{setting}", "prefix_{setting}", "note={setting}", "{setting}=fixture"]
+)
+def test_reader_setting_names_in_argument_data_are_not_assignments(
+    reader: str, setting: str, argument: str, workspace: Path
+) -> None:
+    command = f"{reader} {argument.format(setting=setting)} clean/file.txt"
+    for policy in ("default", "contrib"):
+        assert judge(command, workspace, policy=policy) == "allow"
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    ["", "export ", "declare -x ", "readonly ", "typeset -x ", "! export "],
+)
+@pytest.mark.parametrize(
+    ("reader", "setting"), [("rg", "RIPGREP_CONFIG_PATH"), ("grep", "POSIXLY_CORRECT")]
+)
+def test_reader_environment_assignments_remain_distinct_from_argument_data(
+    prefix: str, reader: str, setting: str, workspace: Path
+) -> None:
+    command = f"{prefix}{setting}=fixture; {reader} ordinary clean/file.txt"
+    assert judge(command, workspace) == "deny"
+
+
+@pytest.mark.parametrize(
+    ("command", "default_action"),
+    [
+        ("cat 'notes=.env'", "deny"),
+        ("head 'notes=.env'", "deny"),
+        ("tail 'notes=.env'", "deny"),
+        ("diff 'notes=.env' clean/file.txt", "allow"),
+        ("cat -- '--from-file=.env'", "deny"),
+    ],
+)
+def test_equals_in_literal_filename_does_not_create_an_operand(
+    command: str, default_action: str, workspace: Path
+) -> None:
+    (workspace / "notes=.env").write_text("ordinary\n")
+    (workspace / "--from-file=.env").write_text("ordinary\n")
+    assert judge(command, workspace) == "allow"
+    # The existing default-policy decisions are intentionally unchanged.
+    assert judge(command, workspace, policy="default") == default_action
 
 
 @pytest.mark.parametrize(
