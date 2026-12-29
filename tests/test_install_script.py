@@ -199,3 +199,32 @@ def test_pipx_is_used_only_with_a_supported_python(machine, python_ok, used):
         used == "pipx"
     )
     assert ("uv tool install" in calls) == (used == "uv")
+
+
+def test_resolve_ignores_cdpath(tmp_path: Path) -> None:
+    """resolve() must not search CDPATH or capture its stdout for relative paths."""
+    text = SCRIPT.read_text(encoding="utf-8")
+    start = text.index("resolve() (")
+    end = text.index("\n)\n", start) + len("\n)\n")
+    resolve_fn = text[start:end]
+
+    real_dir = tmp_path / "real"
+    target = real_dir / "bin" / "gptme"
+    _write(target, "#!/bin/sh\n")
+
+    cdpath_base = tmp_path / "cdpath_base"
+    (cdpath_base / "bin").mkdir(parents=True)
+
+    env = os.environ.copy()
+    env["CDPATH"] = str(cdpath_base)
+    result = subprocess.run(
+        ["sh", "-c", f"{resolve_fn}\nresolve 'bin/gptme'\n"],
+        cwd=real_dir,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert result.stdout.strip() == str(target.resolve())
+    assert "\n" not in result.stdout.strip()
