@@ -7,6 +7,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
@@ -267,7 +268,9 @@ def fake_jobs(tmp_path: Path):
             elapsed_time=lambda: 83.0,
         )
         with shell_background._job_lock:
-            shell_background._background_jobs.setdefault(conv, {})[job_id] = job
+            shell_background._background_jobs.setdefault(conv, {})[job_id] = cast(
+                "shell_background.BackgroundJob", job
+            )
         return job
 
     yield add

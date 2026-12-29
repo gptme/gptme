@@ -677,6 +677,7 @@ async def test_running_background_job_is_in_indicator_and_overview(
 ) -> None:
     """A running shell job shows in the footer and Work overview, then leaves."""
     from types import SimpleNamespace
+    from typing import cast
 
     from gptme.tools import shell_background
 
@@ -691,7 +692,9 @@ async def test_running_background_job_is_in_indicator_and_overview(
         elapsed_time=lambda: 5.0,
     )
     with shell_background._job_lock:
-        shell_background._background_jobs.setdefault(conv, {})[3] = job
+        shell_background._background_jobs.setdefault(conv, {})[3] = cast(
+            "shell_background.BackgroundJob", job
+        )
     try:
         app = GptmeApp(manager, workspace=tmp_path)
         async with app.run_test() as pilot:
