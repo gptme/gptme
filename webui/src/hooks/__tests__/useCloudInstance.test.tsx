@@ -402,6 +402,29 @@ describe('an instance that gptme.ai has put to sleep', () => {
     expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
   });
 
+  it.each([
+    ['was given up on', true],
+    ['was woken from another tab', false],
+  ])('connects to an instance that %s and is ready at the next lookup', async (_, givenUp) => {
+    const client = newClient();
+    const { rerender } = render(<View client={client} trouble="reconnecting" />, { wrapper });
+    await pass(0);
+    if (givenUp) {
+      fireEvent.click(screen.getByRole('button', { name: 'Wake it up' }));
+      await pass(180_000);
+      expect(screen.getByRole('status')).toHaveTextContent('did not wake up');
+    }
+    const asked = wakes;
+    status = 'ready';
+    rerender(<View client={client} trouble="disconnected" />);
+    await pass(0);
+    expect(screen.getByRole('status')).toHaveTextContent('waking up');
+    await pass(3_000);
+    expect(client.isConnected$.get()).toBe(true);
+    expect(screen.getByText('nothing to say')).toBeInTheDocument();
+    expect(wakes).toBe(asked);
+  });
+
   it('leaves the entry of the server alone while it only looks', async () => {
     const client = newClient();
     await show(client);

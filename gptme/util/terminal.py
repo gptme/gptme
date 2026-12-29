@@ -41,9 +41,10 @@ _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0e-\x1f\x7f-\x9f]")
 def set_env_hint(name: str, value: str) -> str:
     """The command that sets an environment variable in the user's shell.
 
-    Windows terminals open PowerShell, which rejects ``export``.
+    Windows terminals open PowerShell, which rejects ``export``. Git Bash and
+    MSYS2 need it, and set ``MSYSTEM`` for the programs they start.
     """
-    if os.name == "nt":
+    if os.name == "nt" and not os.environ.get("MSYSTEM"):
         return f"$env:{name} = '{value}'"
     return f"export {name}='{value}'"
 

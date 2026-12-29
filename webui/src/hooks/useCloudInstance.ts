@@ -57,6 +57,8 @@ export function useCloudInstance(client: IApiClient, trouble: string | null) {
           // Don't take back what a click on "Wake it up" has started meanwhile.
           if (isAsleep(status)) setState((now) => now ?? 'asleep');
           else if (status === 'creating') setState('waking');
+          // It woke up after all, late or from another tab: 'waking' connects to it.
+          else if (status === 'ready') setState((now) => now && 'waking');
         },
         (err) => {
           // A permanent refusal needs changed credentials or an instance, not polling.
