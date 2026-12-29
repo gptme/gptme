@@ -5277,13 +5277,6 @@ class GptmeApp(App):
                 "TUI; switch to the CLI with /restart cli to use it."
             )
             return
-        if cmd == "exit":
-            # The shared command runs the session-end hooks while the app is on
-            # screen, where nothing they say is shown: closing the shell there
-            # left end_session() no background jobs to name. Exit instead, and
-            # let end_session() run them once, after the app has closed.
-            self._request_exit()
-            return
         if self.generating:
             if cmd in SIDE_COMMANDS:
                 self._start_side_command(text, cmd)
@@ -5291,8 +5284,15 @@ class GptmeApp(App):
             allowed = ", ".join(f"/{c}" for c in sorted(SIDE_COMMANDS))
             self._show_info(
                 f"/{cmd} can't run while the agent is working; retry when idle. "
-                f"These can: {allowed}, /display, /log, /exit."
+                f"These can: {allowed}, /display, /log, /quit."
             )
+            return
+        if cmd == "exit":
+            # The shared command runs the session-end hooks while the app is on
+            # screen, where nothing they say is shown: closing the shell there
+            # left end_session() no background jobs to name. Exit instead, and
+            # let end_session() run them once, after the app has closed.
+            self._request_exit()
             return
         if cmd == "restart":
             # The shared command prompts on stdin and execs in place, which
@@ -5335,6 +5335,13 @@ class GptmeApp(App):
             group="command",
         )
 
+    def _show_beside_turn(self, text: str, error: bool) -> None:
+        """Show a side command's output without ending the turn's current group:
+        a tool's result still goes under its call."""
+        flow = self._flow_prev
+        self._show_info(text, error)
+        self._flow_prev = flow
+
     def _start_side_command(self, text: str, cmd: str) -> None:
         """Run a read-only command beside the running turn, and show its output."""
         if cmd == "btw":
@@ -5355,7 +5362,7 @@ class GptmeApp(App):
             shown = f"{text}\n\n{_plain_output(output)}"
             # The app can close between the check above and this call.
             with contextlib.suppress(RuntimeError):
-                self.call_from_thread(self._show_info, shown, error)
+                self.call_from_thread(self._show_beside_turn, shown, error)
 
         # A copy of the chat context: the turn is inside the context itself.
         # A daemon thread, so that quitting does not wait for the model.

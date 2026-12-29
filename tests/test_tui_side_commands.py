@@ -78,10 +78,12 @@ async def test_command_runs_while_generating(tmp_path, manager, command, expecte
         await pilot.pause()
         app.generating = True
         state = app.state
+        app._flow_prev = "step"  # a tool call waits for its result
         await submit(app, pilot, command)
         await wait_for(pilot, lambda: expected in infos(app))
         assert app.generating  # the turn goes on
         assert app.state == state
+        assert app._flow_prev == "step"
         assert not app.prompt_queue
         assert len(manager.log) == len(LOG)
 
@@ -134,27 +136,16 @@ async def test_failed_side_command_is_reported(tmp_path, manager):
 
 
 @pytest.mark.asyncio
-async def test_command_that_changes_the_log_still_waits(tmp_path, manager):
+@pytest.mark.parametrize("command", ["/undo", "/exit"])
+async def test_other_commands_still_wait(tmp_path, manager, command):
     app = GptmeApp(manager, workspace=tmp_path)
     async with app.run_test() as pilot:
         await pilot.pause()
         app.generating = True
-        await submit(app, pilot, "/undo")
-        assert "/undo can't run while the agent is working" in infos(app)
+        await submit(app, pilot, command)
+        assert f"{command} can't run while the agent is working" in infos(app)
         assert "/btw" in infos(app)
         assert len(manager.log) == len(LOG)
-
-
-@pytest.mark.asyncio
-async def test_exit_while_generating(tmp_path, manager):
-    app = GptmeApp(manager, workspace=tmp_path)
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.generating = True
-        with patch.object(app, "exit") as leave:
-            await submit(app, pilot, "/exit")
-            leave.assert_called_once()
-        app._quitting = False
 
 
 @pytest.mark.asyncio
