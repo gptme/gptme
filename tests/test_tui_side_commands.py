@@ -4,6 +4,7 @@ import json
 import sys
 import threading
 from collections import OrderedDict
+from contextvars import copy_context
 from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import patch
@@ -190,6 +191,45 @@ async def test_btw_answers_while_the_turn_appends(tmp_path, manager):
             *(m.content for m in LOG),
             "tool result",
         ]
+
+
+@pytest.mark.parametrize("attempts", [1, 2])
+def test_btw_has_its_own_request_allowance(
+    manager: LogManager, monkeypatch: pytest.MonkeyPatch, attempts: int
+) -> None:
+    from gptme.llm import recovery
+
+    monkeypatch.setenv("GPTME_LLM_MAX_RETRIES", str(attempts))
+    monkeypatch.setattr(
+        "gptme.llm.models.get_default_model", lambda: get_model("openai/gpt-4o")
+    )
+    budgets: list[recovery.RecoveryBudget] = []
+
+    def send() -> Message:
+        recovery.reserve_recovery_request()
+        budget = recovery.get_recovery_budget()
+        assert budget is not None
+        budgets.append(budget)
+        return Message("assistant", "Independent answer")
+
+    def reply(*args: object, **kwargs: object) -> Message:
+        return recovery.recover_generation(send)
+
+    monkeypatch.setattr("gptme.llm.reply", reply)
+
+    def main_request() -> str:
+        recovery.reserve_recovery_request()
+        main = recovery.get_recovery_budget()
+        assert main is not None
+        # The TUI copies the live turn's context for the side thread.
+        answer = copy_context().run(run_side_command, "/btw why?", manager)
+        assert recovery.get_recovery_budget() is main
+        assert main.requests == 1
+        assert budgets[0] is not main
+        assert budgets[0].requests == budgets[0].attempts == 1
+        return answer
+
+    assert recovery.recover_generation(main_request) == "Independent answer"
 
 
 @pytest.mark.asyncio

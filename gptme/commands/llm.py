@@ -624,6 +624,7 @@ def _btw_model(question: str) -> "tuple[ModelMeta | None, str]":
 def _ask_btw(manager: "LogManager", question: str, model: "ModelMeta") -> "Message":
     from ..llm import reply  # fmt: skip
     from ..llm.llm_anthropic import native_web_search_disabled  # fmt: skip
+    from ..llm.recovery import independent_recovery_scope  # fmt: skip
     from ..logmanager import prepare_messages  # fmt: skip
     from ..message import Message  # fmt: skip
 
@@ -636,7 +637,7 @@ def _ask_btw(manager: "LogManager", question: str, model: "ModelMeta") -> "Messa
     # the log or passed to execute_msg, so any tool block in it is ignored.
     # The Anthropic adapter adds its native search tool from an env var even
     # when tools=None, so opt this thread's request out of it.
-    with native_web_search_disabled():
+    with native_web_search_disabled(), independent_recovery_scope():
         return reply(
             msgs, model.full, stream=True, tools=None, workspace=manager.workspace
         )
