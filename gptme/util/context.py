@@ -1024,10 +1024,14 @@ def _include_paths(
                     # application/json, application/toml, ... are text too: read
                     # them like the under-budget path does.
                     try:
-                        _read_text_capped(f)
-                        is_text = True
-                    except UnicodeDecodeError:
-                        pass
+                        try:
+                            read_text_prefix(f, CONTENT_SIZE_WARN_THRESHOLD)
+                            is_text = True
+                        except UnicodeDecodeError:
+                            is_text = (
+                                _guess_text_prefix(f, CONTENT_SIZE_WARN_THRESHOLD)
+                                is not None
+                            )
                     except OSError:
                         logger.warning("Skipping unreadable file: %s", word)
                         continue

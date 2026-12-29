@@ -417,8 +417,10 @@ def _read_one(
                 document_text if document_text is not None else _read_text_bounded(path)
             )
         except UnicodeDecodeError:
-            # Only files within the read limit get here.
-            if guessed := guess_text(path.read_bytes()):
+            # The file was within the limit, but it may have grown since.
+            with path.open("rb") as f:
+                data = f.read(_MAX_READ_BYTES + 1)
+            if len(data) <= _MAX_READ_BYTES and (guessed := guess_text(data)):
                 document_text = content = guessed[0].replace("\r\n", "\n")
                 document_note = encoding_note(guessed[1])
             elif start_line == 1 and end_line is None:

@@ -8,8 +8,13 @@ from unittest.mock import patch
 import pytest
 
 from gptme.cli.piped_input import read_stdin
+from gptme.message import Message
 from gptme.tools.read import execute_read
-from gptme.util.context import _parse_prompt_files, _resource_to_codeblock
+from gptme.util.context import (
+    _include_paths,
+    _parse_prompt_files,
+    _resource_to_codeblock,
+)
 from gptme.util.text_encoding import guess_text
 
 BANK = "Empfänger;Betrag\r\nBäckerei Größenwahn;-7,40 €\r\nCafé Köln;-12,00 €\r\n"
@@ -104,6 +109,25 @@ def test_read_tool_shows_the_text_and_takes_no_snapshot(
         assert f"encoding='{codec}'" in content
     # An edit against this text would write the file back as UTF-8.
     notify.assert_not_called()
+
+
+@pytest.mark.parametrize("codec", ["utf-8", "cp1252", "utf-16"])
+def test_file_over_the_budget_is_skipped_not_truncated(
+    tmp_path: Path,
+    codec: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("gptme.util.context.CONTENT_SIZE_WARN_THRESHOLD", 1000)
+    monkeypatch.setattr("gptme.util.context.INCLUDE_PATHS_MAX_CONTENT", 100)
+    path = tmp_path / "bank.json"
+    path.write_bytes((BANK * 100).encode(codec))
+    with patch("gptme.util.context.logger.warning") as warning:
+        sent = _include_paths(Message("user", f"Look at `@{path}`"))
+    warnings = str(warning.call_args_list)
+    assert "Bäckerei" not in sent.content
+    assert not sent.files
+    assert "budget reached" in warnings
+    assert "truncating" not in warnings
 
 
 def test_note_survives_just_below_the_limit(
