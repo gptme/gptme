@@ -1544,7 +1544,14 @@ def find_secret_reach(
             # takes that place, the others are files. The same word can also be a file
             # (`grep --exclude p* TODO p*`), so compare how often it stands in each.
             moved_to_files = False  # at least one word became a file
-            roles_unclear = False
+            # A word such as `$X` is none if X is empty, and several if it has spaces.
+            roles_unclear = any(
+                child.type != "raw_string" and set(b"$`{") & set(child.text or b"")
+                for child in [
+                    *node.children_by_field_name("argument"),
+                    *extra_arg_nodes,
+                ]
+            )
             argument_counts = Counter({w: len(g) for w, g in argument_globs.items()})
             for word in argument_counts - Counter(files):
                 # Count each place by itself: one match in two places moves nothing.

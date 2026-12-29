@@ -424,6 +424,19 @@ def test_a_later_word_can_take_the_file_away_again(project: Path) -> None:
     assert not reads_secret("grep -rv --exclude *.py 3", project)
 
 
+@pytest.mark.parametrize("word", ["$X", "${X}", '"$@"', "$(true)", "`true`", "{,}"])
+def test_a_word_that_may_vanish_names_no_file(
+    project: Path, monkeypatch: pytest.MonkeyPatch, word: str
+) -> None:
+    monkeypatch.delenv("X", raising=False)
+    for name in ("a.py", "b.py"):
+        (project / name).write_text("x\n")
+    # `--exclude a.py b.py`: without the word, b.py is the pattern.
+    assert reads_secret(f"grep -rv --exclude *.py {word}", project)
+    assert reads_secret(f"rg -v -r *.py {word}", project)
+    assert not reads_secret("grep -rv --exclude *.py '$X'", project)
+
+
 @pytest.mark.parametrize(
     ("command", "secret"),
     [
