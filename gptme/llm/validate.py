@@ -223,8 +223,11 @@ def _validate_anthropic(api_key: str, timeout: int) -> tuple[bool, str]:
             error_data = response.json()
         except ValueError:
             return False, "Invalid API key. Please check your key and try again."
-        error = error_data.get("error", {}) if isinstance(error_data, dict) else {}
-        if not isinstance(error, dict):
+        error = error_data.get("error") if isinstance(error_data, dict) else error_data
+        if isinstance(error, str):
+            # Gateways and proxies often send the reason as a plain string.
+            error = {"message": error}
+        elif not isinstance(error, dict):
             error = {}
         raw_type = error.get("type")
         error_type = raw_type.lower() if isinstance(raw_type, str) else ""
@@ -244,6 +247,7 @@ def _validate_anthropic(api_key: str, timeout: int) -> tuple[bool, str]:
         if (
             "authentication" in error_msg
             or "invalid api key" in error_msg
+            or "invalid x-api-key" in error_msg
             or "invalid_api_key" in error_type
             or "authentication_error" in error_type
         ):
