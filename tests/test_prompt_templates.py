@@ -1291,9 +1291,9 @@ class TestPromptGptmeEditingGuidance:
                     "patch tool",
                     "save tool",
                     "Code Editing Strategy",
-                    "do not use patch on CSV/Excel/JSON cells",
+                    "prefer a script to load, modify, and save",
                 ],
-                ["show the changes clearly"],
+                ["show the changes clearly", "CSV/Excel/JSON cells"],
             ),
             # Patch only
             (
@@ -1301,9 +1301,9 @@ class TestPromptGptmeEditingGuidance:
                 [
                     "patch tool",
                     "Code Editing Strategy",
-                    "do not use patch on CSV/Excel/JSON cells",
+                    "prefer a script to load, modify, and save",
                 ],
-                ["save tool", "show the changes clearly"],
+                ["save tool", "show the changes clearly", "CSV/Excel/JSON cells"],
             ),
             # Save only
             (
@@ -1312,7 +1312,7 @@ class TestPromptGptmeEditingGuidance:
                 [
                     "patch tool",
                     "show the changes clearly",
-                    "do not use patch on CSV/Excel/JSON cells",
+                    "prefer a script to load, modify, and save",
                 ],
             ),
             # No editing tools
