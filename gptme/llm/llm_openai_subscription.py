@@ -1321,6 +1321,12 @@ def stream(
         nonlocal _incomplete
         _incomplete = True
 
+    _empty_message = False
+
+    def _capture_empty_message() -> None:
+        nonlocal _empty_message
+        _empty_message = True
+
     # The parser can raise while the event generator is suspended at yield.
     # Close it explicitly so retained exception tracebacks do not hold sockets.
     phases = ResponsesPhaseCapture()
@@ -1331,6 +1337,7 @@ def stream(
             usage_callback=_capture_usage,
             model_callback=_capture_model,
             incomplete_callback=_capture_incomplete,
+            empty_message_callback=_capture_empty_message,
         ):
             output.append(chunk)
             yield chunk
@@ -1349,6 +1356,8 @@ def stream(
     if _incomplete:
         # `response.incomplete`: an empty reply is a cut-off, not a finish.
         effort_meta["incomplete"] = True
+    if _empty_message:
+        effort_meta["empty_message"] = True
     effort_meta = phases.metadata(effort_meta, "".join(output)) or effort_meta
     if not _usage_holder:
         return effort_meta

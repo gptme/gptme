@@ -114,7 +114,7 @@ from ..tools import ToolFormat, ToolUse
 from ..tools.base import ToolUse as ToolUseType
 from ..tools.base import find_json_end, get_tool_format
 from ..tools.base import toolcall_re as _TOOL_CALL_RE
-from ..tools.complete import SessionCompleteException
+from ..tools.complete import SessionCompleteException, is_turn_end_marker
 from ..tools.restart import (
     Interface,
     RestartError,
@@ -5849,6 +5849,8 @@ class GptmeApp(App):
                             persister.append(msg)
                             if msg.role == "assistant":
                                 response = msg
+                            elif is_turn_end_marker(msg):
+                                outcome = "completed"
                             if msg.content == DECLINED_CONTENT:
                                 declined = True
                             if (

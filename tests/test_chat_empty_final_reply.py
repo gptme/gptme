@@ -567,3 +567,144 @@ def test_billed_blank_reply_that_arrived_is_a_normal_finish():
         EmptyStreamError("gpt-5.6", metadata, received_output=True).normal_finish
         is True
     )
+
+
+EMPTY_MESSAGE: MessageMetadata = {
+    "empty_message": True,
+    "usage": {"output_tokens": 4, "reasoning_tokens": 0},
+}
+
+
+@pytest.mark.parametrize("headless", [True, False])
+def test_empty_message_after_a_tool_result_ends_the_turn(offline, headless):
+    """ChatGPT bills 4 tokens for its empty message. It arrived, so the turn is
+    over in a chat too, where the user already sees what the tool printed."""
+    chat, calls = offline
+    init_tools(allowlist=["shell"])
+    chat._test_finish.update(EMPTY_MESSAGE)
+
+    msgs = _run_step(chat, AFTER_TOOL, headless=headless)
+
+    assert len(calls) == 1
+    assert [m.metadata for m in msgs] == [{"session_stop_outcome": "completed"}]
+    assert msgs[0].ui_only and msgs[0].hide
+    assert chat._should_prompt_for_input(Log(AFTER_TOOL + msgs))
+
+
+@pytest.mark.parametrize("headless", [True, False])
+def test_empty_message_to_a_prompt_is_one_error(offline, headless):
+    """The prompt is owed an answer, but the same request gets the same one."""
+    chat, calls = offline
+    init_tools(allowlist=["shell"])
+    chat._test_finish.update(EMPTY_MESSAGE)
+
+    with pytest.raises(EmptyStreamError):
+        _run_step(chat, [Message("user", "write pick.json")], headless=headless)
+
+    assert len(calls) == 1
+
+
+def test_empty_message_that_billed_a_whole_reply_is_lost_output(offline):
+    chat, calls = offline
+    init_tools(allowlist=["shell"])
+    chat._test_finish.update(EMPTY_MESSAGE, usage={"output_tokens": 166})
+
+    with pytest.raises(EmptyStreamError) as excinfo:
+        _run_step(chat, AFTER_TOOL, headless=True)
+
+    assert excinfo.value.lost_output
+    assert len(calls) == 1
+
+
+def _message(text: str | None = "", status: str = "completed") -> dict:
+    content = [] if text is None else [{"type": "output_text", "text": text}]
+    return {"type": "message", "id": "msg_1", "status": status, "content": content}
+
+
+def _closing_events(done: dict | None, output: list[dict]) -> list[dict]:
+    """The events of a gpt-6-astra reply that streamed no delta."""
+    events: list[dict] = [
+        {"type": "response.created", "response": {}},
+        {
+            "type": "response.output_item.added",
+            "output_index": 0,
+            "item": _message(None, "in_progress"),
+        },
+    ]
+    if done is not None:
+        events.append(
+            {"type": "response.output_item.done", "output_index": 0, "item": done}
+        )
+    usage = {"input_tokens": 50, "output_tokens": 4}
+    response = {"status": "completed", "output": output, "usage": usage}
+    return [*events, {"type": "response.completed", "response": response}]
+
+
+BROKEN_CALL = {
+    "type": "function_call",
+    "call_id": "call_1",
+    "name": "shell",
+    "arguments": "{",
+}
+
+
+@pytest.mark.parametrize(
+    ("done", "output", "empty"),
+    [
+        (_message(), [_message()], True),
+        # The backend can leave the output out of the closing event.
+        (_message(), [], True),
+        (None, [_message()], True),
+        (None, [], False),
+        (_message(None), [_message(None)], False),
+        (_message(status="incomplete"), [], False),
+        (_message("the answer"), [], False),
+        (_message(), [_message(), BROKEN_CALL], False),
+    ],
+    ids=[
+        "chatgpt",
+        "closed-only",
+        "terminal-only",
+        "never-closed",
+        "no-text-part",
+        "cut-off",
+        "text-lost",
+        "rejected-call",
+    ],
+)
+@pytest.mark.parametrize("provider", ["openai", "openai-subscription"])
+def test_only_a_closed_empty_message_counts_as_arrived(
+    monkeypatch, provider, done, output, empty
+):
+    import json
+
+    from gptme.llm import llm_openai
+    from gptme.llm import llm_openai_subscription as subscription
+
+    events = _closing_events(done, output)
+    messages = [Message("user", "hello")]
+    if provider == "openai":
+        client = MagicMock()
+        client.responses.create.return_value = iter(events)
+        monkeypatch.setattr(llm_openai, "get_client", lambda provider: client)
+        monkeypatch.setattr(llm_openai, "_is_proxy", lambda client: False)
+        monkeypatch.setattr(llm_openai, "_should_use_responses_api", lambda *a: True)
+        gen = llm_openai.stream(messages, "openai/gpt-5.4", None)
+    else:
+        response = Mock(status_code=200)
+        response.iter_lines.return_value = [
+            f"data: {json.dumps(event)}".encode() for event in events
+        ]
+        auth = subscription.SubscriptionAuth("token", None, "account", 9_999_999_999.0)
+        monkeypatch.setattr(subscription, "get_auth", lambda: auth)
+        monkeypatch.setattr(
+            subscription._http_session, "post", Mock(return_value=response)
+        )
+        gen = subscription.stream(messages, "gpt-5.4")
+
+    text, metadata = _drain(gen)
+
+    assert text == ""
+    error = EmptyStreamError("gpt-5.4", metadata)
+    assert error.empty_message is empty
+    assert error.normal_finish is empty

@@ -2473,6 +2473,12 @@ def _stream_responses(
         nonlocal incomplete
         incomplete = True
 
+    empty_message = False
+
+    def _capture_empty_message() -> None:
+        nonlocal empty_message
+        empty_message = True
+
     def _capture_usage(usage: Any) -> None:
         nonlocal captured_metadata
         captured_metadata = _record_usage(
@@ -2510,6 +2516,7 @@ def _stream_responses(
                 usage_callback=_capture_usage,
                 model_callback=_capture_model,
                 incomplete_callback=_capture_incomplete,
+                empty_message_callback=_capture_empty_message,
             ):
                 output.append(chunk)
                 yield chunk
@@ -2532,6 +2539,11 @@ def _stream_responses(
         captured_metadata = cast(
             MessageMetadata,
             {**(captured_metadata or {"model": model}), "incomplete": True},
+        )
+    if empty_message:
+        captured_metadata = cast(
+            MessageMetadata,
+            {**(captured_metadata or {"model": model}), "empty_message": True},
         )
     return phases.metadata(captured_metadata, "".join(output))
 

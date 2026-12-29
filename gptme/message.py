@@ -352,6 +352,9 @@ class MessageMetadata(TypedDict, total=False):
     # Completions `length`/`content_filter`):
     # an empty reply then is a cut-off, not the model ending its turn.
     incomplete: bool
+    # The provider closed a message whose text is empty (Responses API): the
+    # model had nothing to add, no output was lost.
+    empty_message: bool
     # Idle child/watch notice. Transparent to crash-recovery so a progress or
     # notification-only completion does not start an unrequested model turn.
     idle_notification: bool

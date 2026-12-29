@@ -105,9 +105,9 @@ _headless_run: ContextVar[bool] = ContextVar("headless_run", default=False)
 
 
 def _empty_reply_ends_turn(
-    messages: list[Message], output_schema: type | None = None
+    messages: list[Message], output_schema: type | None = None, arrived: bool = False
 ) -> bool:
-    """Whether an empty reply right now ends this headless turn.
+    """Whether an empty reply right now ends this turn: headless, or if it `arrived`.
 
     Models answer a last tool result (or an auto-reply nudge) with an empty
     message, and a replay repeats it until the run fails (#7024). Without
@@ -115,7 +115,7 @@ def _empty_reply_ends_turn(
     a reply without tools, so no empty assistant turn is kept (#4222). An
     `output_schema` request stays an error: an empty reply cannot satisfy it.
     """
-    if not _headless_run.get() or output_schema is not None:
+    if not (arrived or _headless_run.get()) or output_schema is not None:
         return False
     if answered_auto_reply_nudge(messages):
         return True
@@ -1842,11 +1842,13 @@ def step(
         except EmptyStreamError as exc:
             # Only a normal finish is the model ending its turn; a malformed or
             # cut-off response stays a provider error.
-            if not (empty_ends_turn and exc.normal_finish):
+            arrived = exc.empty_message
+            if not exc.normal_finish or not (
+                _empty_reply_ends_turn(log.messages, output_schema, arrived)
+            ):
                 raise
-            logger.warning(
-                "Model ended the run with an empty reply after a tool result"
-            )
+            level = logging.DEBUG if arrived else logging.WARNING
+            logger.log(level, "Model ended the turn with an empty reply")
             # End the turn through the normal loop (background jobs still get
             # their wait) and leave a hidden stop marker so a resume returns to
             # the prompt instead of regenerating. No empty assistant message.
