@@ -3832,7 +3832,9 @@ def _message_from_json_line(line: str, path: PathLike, file_mtime: datetime) -> 
     files = [parse_file_reference(f) for f in json_data.pop("files", [])]
     file_hashes = json_data.pop("file_hashes", {})
     if "timestamp" in json_data:
-        json_data["timestamp"] = _parse_iso_timestamp(json_data["timestamp"])
+        json_data["timestamp"] = _parse_iso_timestamp(json_data["timestamp"]).replace(
+            fold=json_data.pop("timestamp_fold", 0)
+        )
     else:
         # Old messages lack timestamps; use file mtime instead of
         # datetime.now() (the Message default) to avoid making old

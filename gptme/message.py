@@ -710,6 +710,10 @@ class Message:
             "content": self.content,
             "timestamp": self.timestamp.isoformat(),
         }
+        # ISO strings omit fold. Keep the second pass of a repeated local hour
+        # without making naive timestamps aware (which would break comparisons).
+        if self.timestamp.fold:
+            d["timestamp_fold"] = self.timestamp.fold
         if self.files:
             # Resolve Paths to absolute paths, keep URIs as-is
             d["files"] = [
@@ -832,6 +836,7 @@ class Message:
             + metadata_toml
             + "\n"
             + call_id_toml
+            + ("\ntimestamp_fold = 1" if self.timestamp.fold else "")
         ).strip()
 
         # Escape each real line separately: replacing escaped \\n globally also
@@ -875,7 +880,9 @@ timestamp = "{self.timestamp.isoformat()}"
             ephemeral_ttl=msg.get("ephemeral_ttl"),
             files=[parse_file_reference(f) for f in msg.get("files", [])],
             file_hashes=msg.get("file_hashes", {}),
-            timestamp=isoparse(msg["timestamp"]),
+            timestamp=isoparse(msg["timestamp"]).replace(
+                fold=msg.get("timestamp_fold", 0)
+            ),
             call_id=msg.get("call_id"),
             metadata=metadata,
         )
@@ -1355,7 +1362,9 @@ def toml_to_msgs(toml: str) -> list[Message]:
             hide=msg.get("hide", False),
             ui_only=msg.get("ui_only", False),
             ephemeral_ttl=msg.get("ephemeral_ttl"),
-            timestamp=isoparse(msg["timestamp"]),
+            timestamp=isoparse(msg["timestamp"]).replace(
+                fold=msg.get("timestamp_fold", 0)
+            ),
             files=[parse_file_reference(f) for f in msg.get("files", [])],
             file_hashes=dict(msg.get("file_hashes", {})),
             call_id=msg.get("call_id"),

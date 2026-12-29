@@ -13,7 +13,7 @@ import pytest
 pytest.importorskip("flask")
 
 from gptme.logmanager import LogManager
-from gptme.message import Message
+from gptme.message import Message, msgs_to_toml, toml_to_msgs
 from gptme.server.api_v2_common import msg2dict
 from gptme.server.artifacts_api import derive_artifacts
 from gptme.server.file_history_api import _turns
@@ -83,20 +83,59 @@ def test_file_changes(conversation):
 def test_the_file_keeps_what_it_had(conversation):
     rows = conversation.logfile.read_text().splitlines()
     assert json.loads(rows[0])["timestamp"] == WRITTEN.isoformat()
+    assert "timestamp_fold" not in json.loads(rows[0])
 
 
-def test_repeated_hour_is_the_same_live_and_loaded(conversation, monkeypatch, tmp_path):
-    """``datetime.now()`` marks the second pass with ``fold``; the file loses it."""
+@pytest.mark.parametrize("offset", ["+02:00", "+01:00"])
+def test_repeated_hour_keeps_the_instant(
+    client, conversation, monkeypatch, tmp_path, offset
+):
+    """Use the local naive datetime produced by the real clock on either pass."""
     monkeypatch.setenv("TZ", "Europe/Stockholm")
     time.tzset()
-    second_pass = datetime.fromisoformat("2026-10-25T02:30:00").replace(fold=1)
-    live = Message("user", "hi", timestamp=second_pass)
-    conversation.append(live)
-    loaded = LogManager.load("conv", lock=False).log[-1]
-    assert loaded.content == "hi"
-    assert (
-        msg2dict(live, tmp_path)["timestamp"] == msg2dict(loaded, tmp_path)["timestamp"]
+    expected = f"2026-10-25T02:30:00{offset}"
+    instant = datetime.fromisoformat(expected).timestamp()
+    local = datetime.fromtimestamp(instant)  # noqa: DTZ006 - reproduce datetime.now()
+    live = Message(
+        "user",
+        "hi",
+        timestamp=local,
+        metadata={"artifacts": [{"source_type": "inline", "title": "t"}]},
     )
+    conversation.append(live)
+    assert msg2dict(live, tmp_path)["timestamp"] == expected
+
+    loaded = LogManager.load("conv", lock=False)
+    assert loaded.log[-1].timestamp.timestamp() == instant
+    assert loaded.log[-1].timestamp.fold == local.fold
+    assert msg2dict(loaded.log[-1], tmp_path)["timestamp"] == expected
+    # A full save must retain the bit too, not just append and the first load.
+    loaded.write(sync=True)
+    reloaded = LogManager.load("conv", lock=False)
+    assert msg2dict(reloaded.log[-1], tmp_path)["timestamp"] == expected
+    assert (
+        client.get("/api/v2/conversations/conv").get_json()["log"][-1]["timestamp"]
+        == expected
+    )
+    assert [sent for _, sent in _turns(loaded)][-1] == expected
+    assert any(a.created_at == expected for a in derive_artifacts(loaded))
+
+    response = client.get("/api/v2/conversations/conv/events", buffered=False)
+    try:
+        event = json.loads(
+            next(response.iter_encoded()).decode().removeprefix("data: ")
+        )
+    finally:
+        response.close()
+    assert event["latest_user_timestamp"] == expected
+
+    # Editing/exporting a log through TOML must not lose the same clock bit.
+    for restored in (
+        Message.from_toml(live.to_toml()),
+        toml_to_msgs(msgs_to_toml([live]))[0],
+    ):
+        assert restored.timestamp.timestamp() == instant
+        assert restored.timestamp.fold == local.fold
 
 
 def test_an_offset_that_is_there_stays(tmp_path):
