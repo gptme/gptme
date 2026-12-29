@@ -709,10 +709,8 @@ def _token_is_sensitive(
             return True
         # Quoted, or without such a user, it is a name like any other, and may be a
         # link to anywhere. An unquoted ``~`` is the home folder, never that name.
-        if (
-            cwd is not None
-            and (quoted or prefix != "~")
-            and os.path.lexists(cwd / prefix)
+        if (quoted or prefix != "~") and os.path.lexists(
+            (cwd if cwd is not None else Path()) / prefix
         ):
             return True
         # Another user's home is ``/`` for some system accounts. If this spelling is

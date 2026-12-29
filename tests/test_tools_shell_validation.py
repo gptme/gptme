@@ -2089,6 +2089,7 @@ class TestSensitiveArgs:
     def test_tilde_username_is_expanded(self, monkeypatch, tmp_path, command, allowed):
         """`~svc/etc` is `/etc` when the home of that account is `/`."""
         pwd = pytest.importorskip("pwd")
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
         homes = {"svc": "/", "carol": "/home/carol"}
         monkeypatch.setattr(
             pwd, "getpwnam", lambda name: SimpleNamespace(pw_dir=homes[name])
@@ -2104,6 +2105,13 @@ class TestSensitiveArgs:
         assert not is_allowlisted(f"cat '{name}/etc/hostname'", tmp_path)
         assert not is_allowlisted(f"cd '{name}/etc' && cat hostname", tmp_path)
 
+    def test_quoted_tilde_link_asks_without_a_workspace(self, monkeypatch, tmp_path):
+        """With no workspace given, the folder the process is in is the one to look at."""
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "~").symlink_to("/")
+        assert not is_allowlisted("cat '~/etc/hostname'")
+
     def test_folder_named_tilde_does_not_hide_the_home(self, monkeypatch, tmp_path):
         """An unquoted `~` is the home folder, so a `~` folder next to it is no reason to ask."""
         monkeypatch.setenv("HOME", str(tmp_path / "home"))
@@ -2114,8 +2122,7 @@ class TestSensitiveArgs:
         # Where the quotes cannot be read apart, the `~` may be a name: ask.
         assert not is_allowlisted('cat "\\"" ~/README.md', tmp_path)
         # Any quoted character in the prefix makes it a name, not a home.
-        (tmp_path / "~x").mkdir()
-        for command in ('cat ~"x"/README.md', "cat ~\\x/README.md", "cat ~x/README.md"):
+        for command in ('cat ~"/"README.md', "cat ~\\/README.md", 'cat "~"/README.md'):
             assert not is_allowlisted(command, tmp_path), command
 
 
