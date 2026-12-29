@@ -46,11 +46,10 @@ _GPTME_NOTE_DIRS = ("memory", "lessons", "skills")
 _MAY_LEAVE_FOLDER = re.compile(r"\.\.|\.[*?]|[$`{\[(\\]")
 # Commands that go on from the folder they are given: after ``cd`` any relative name
 # counts, ``git log -p`` prints the whole repository, and ``xargs`` gets paths the
-# guard does not see.
+# guard does not see. Matched as a word anywhere, because much can stand before it
+# (``timeout 5 git``); a note about git asks once too often instead.
 _LEAVES_FOLDER_COMMAND = re.compile(
-    r"(?:^|[;&|\n])[ \t]*"
-    r"(?:(?:sudo|command|env|time|exec|nohup|then|do|else|!|\w+=[^\s;&|]*)[ \t]+)*"
-    r"(?:cd|pushd|git|xargs|dirname|realpath|readlink)\b"
+    r"(?:^|[\s;&|]|bin/)(?:cd|pushd|git|xargs|dirname|realpath|readlink)(?=[\s;&|]|$)"
 )
 
 # Sensitive home-relative directory prefixes (resolved against "~").
