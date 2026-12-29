@@ -107,7 +107,9 @@ def resolve_roots(
         project_root = _claude_code_project_root(ws)
         # Still offered if other chats share it, as with ``autoMemoryDirectory``.
         own = cc.parent.name == _claude_project_dirname(str(project_root))
-        if not (own and is_chat_folder(project_root)):
+        # A repo around the logs (``~`` in git) is the project root of every chat.
+        chat = is_chat_folder(ws) or is_chat_folder(project_root)
+        if not (own and chat):
             candidates.append(MemoryRoot("cc", cc))
     agent_ws = env.get(ENV_AGENT_WORKSPACE, "").strip()
     if agent_ws:
