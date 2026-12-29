@@ -3807,7 +3807,6 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
     proxy_key = config.get_env("LLM_PROXY_API_KEY")
     proxy_url = config.get_env("LLM_PROXY_URL")
 
-    proxied = bool(proxy_key and proxy_url)
     if proxy_key and proxy_url:
         # Use proxy for models endpoint
         # Strip /messages from proxy URL and replace with /models
@@ -3844,7 +3843,7 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
         entry_error: Exception | None = None
         for model in raw_models:
             try:
-                models.append(openrouter_model_to_modelmeta(model, proxied=proxied))
+                models.append(openrouter_model_to_modelmeta(model))
             except (
                 AttributeError,
                 KeyError,
@@ -4018,13 +4017,8 @@ def _per_million(price_per_token: object) -> float:
     return price
 
 
-def openrouter_model_to_modelmeta(
-    model_data: dict, *, proxied: bool = False
-) -> ModelMeta:
-    """Convert OpenRouter model data to ModelMeta object.
-
-    ``proxied`` marks data from the Supabase models proxy, which pre-prefixes IDs.
-    """
+def openrouter_model_to_modelmeta(model_data: dict) -> ModelMeta:
+    """Convert OpenRouter model data to ModelMeta object."""
     pricing = model_data.get("pricing", {})
     price_input = _per_million(pricing.get("prompt", 0))
     price_output = _per_million(pricing.get("completion", 0))
@@ -4073,11 +4067,11 @@ def openrouter_model_to_modelmeta(
 
     # The Supabase models proxy pre-prefixes IDs (e.g.
     # "openrouter/anthropic/claude-3-5-sonnet") and ModelMeta.full adds the
-    # provider prefix again, so strip it there. OpenRouter's own API has genuine
-    # IDs starting with "openrouter/" ("openrouter/free", "openrouter/auto"),
-    # which must be kept.
+    # provider prefix again, so strip it there. OpenRouter's own IDs have two
+    # parts, and some start with "openrouter/" ("openrouter/free",
+    # "openrouter/auto"): keep those, also when another proxy passes them on.
     model_id = model_data.get("id", "")
-    if proxied:
+    if model_id.count("/") > 1:
         model_id = model_id.removeprefix("openrouter/")
 
     return ModelMeta(
