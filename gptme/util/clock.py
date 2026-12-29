@@ -23,6 +23,16 @@ def to_local(dt: datetime) -> datetime:
     return dt.astimezone()
 
 
+def isoformat_with_offset(dt: datetime) -> str:
+    """ISO 8601 with a UTC offset, for times sent to a client.
+
+    A client in another timezone reads a time without an offset as its own local
+    time. Naive datetimes are local time here, see :func:`to_local`; aware ones
+    keep the offset they have.
+    """
+    return (dt if dt.tzinfo else to_local(dt)).isoformat()
+
+
 def format_tz(dt: datetime) -> str:
     """Format the timezone of ``dt`` as e.g. ``CEST (UTC+02:00)`` or ``UTC+00:00``."""
     dt = to_local(dt)
