@@ -2104,6 +2104,14 @@ class TestSensitiveArgs:
         assert not is_allowlisted(f"cat '{name}/etc/hostname'", tmp_path)
         assert not is_allowlisted(f"cd '{name}/etc' && cat hostname", tmp_path)
 
+    def test_folder_named_tilde_does_not_hide_the_home(self, monkeypatch, tmp_path):
+        """An unquoted `~` is the home folder, so a `~` folder next to it is no reason to ask."""
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        (tmp_path / "~").mkdir()
+        for command in ("cat ~/README.md", "ls ~", "ls ~/projects"):
+            assert is_allowlisted(command, tmp_path), command
+        assert not is_allowlisted("cat '~/README.md'", tmp_path)
+
 
 # ── P2: Unquoted backtick detection ─────────────────────────────────────────
 

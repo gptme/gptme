@@ -670,13 +670,15 @@ def _token_is_sensitive(
     *,
     is_pattern: bool = False,
     skip_name_rule: bool = False,
+    quoted: bool = True,
 ) -> bool:
     """Whether one argument names a sensitive path, read from ``cwd``.
 
     ``is_pattern`` marks a grep/rg/ag search pattern: ``TODO.*`` is a regex
     there, not a glob that could expand to ``TODO.env``. ``skip_name_rule``
     does the same for a metadata-only command whose arguments are never
-    printed as file contents.
+    printed as file contents. ``quoted`` is whether the shell leaves a leading
+    ``~`` alone; it is true when that is not known.
     """
     if token and all(char in ";&|><()" for char in token):
         return False
@@ -686,8 +688,12 @@ def _token_is_sensitive(
         if re.fullmatch(r"~[+-]?\d+|~[+-]", prefix):
             return True
         # Quoted, or without such a user, it is a name like any other, and may be a
-        # link to anywhere.
-        if cwd is not None and os.path.lexists(cwd / prefix):
+        # link to anywhere. An unquoted ``~`` is the home folder, never that name.
+        if (
+            cwd is not None
+            and (quoted or prefix != "~")
+            and os.path.lexists(cwd / prefix)
+        ):
             return True
         # Another user's home is ``/`` for some system accounts. If this spelling is
         # harmless, the checks below still look for ``~name/.ssh``.
@@ -987,7 +993,7 @@ def _has_sensitive_args(cmd: str, cwd: Path | None = None) -> bool:
         if not segment:
             continue
         name, args = segment[0], segment[1:]
-        candidates: list[tuple[str, bool]] = []
+        candidates: list[tuple[str, bool, bool]] = []
         patterns: set[int] = set()
         if name in ("grep", "rg", "ag"):
             patterns = _split_search_args(name, args)[1]
@@ -1017,10 +1023,11 @@ def _has_sensitive_args(cmd: str, cwd: Path | None = None) -> bool:
                     token,
                     arg_index in patterns
                     and (quoted[arg_index + 1] or not any(c in token for c in "*?[{")),
+                    quoted[arg_index + 1],
                 )
             )
             if (value := _attached_option_value(name, token)) is not None:
-                candidates.append((value, False))
+                candidates.append((value, False, True))
         skip_name_rule = _only_reports_names(name, args)
         # A bare ``*`` can match any visible name, so look at what it matches
         # in the start directory; ``reads_secret`` checks subdirectories for
@@ -1034,12 +1041,13 @@ def _has_sensitive_args(cmd: str, cwd: Path | None = None) -> bool:
             if star_reaches_secret is None:
                 star_reaches_secret = _star_may_reach_secret(cwd)
             star_is_harmless = not star_reaches_secret
-        for token, is_pattern in candidates:
+        for token, is_pattern, token_quoted in candidates:
             if any(
                 _token_is_sensitive(
                     token,
                     base,
                     is_pattern=is_pattern,
+                    quoted=token_quoted,
                     skip_name_rule=skip_name_rule
                     or (not token.strip("*") and star_is_harmless),
                 )
