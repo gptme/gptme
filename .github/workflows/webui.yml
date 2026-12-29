@@ -40,7 +40,54 @@ defaults:
     working-directory: webui
 
 jobs:
+  # On master pushes, skip build/e2e/deploy when no WebUI or server inputs
+  # changed since the last green WebUI push run. Using the last *green* push
+  # preserves release.yml's fail-closed check: an earlier failure keeps the
+  # baseline before the broken commit, so later pushes re-run until green.
+  push-gate:
+    name: Detect WebUI push changes
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.gate.outputs.changed }}
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
+        filter: blob:none
+
+    - name: Check changes since last green WebUI push
+      id: gate
+      working-directory: .
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        REPO: ${{ github.repository }}
+        HEAD_SHA: ${{ github.sha }}
+      run: |
+        python3 scripts/ci_push_changed.py \
+          --workflow webui.yml \
+          --repo "$REPO" \
+          --head "$HEAD_SHA" \
+          --path 'webui/**' \
+          --path 'media/chime.wav' \
+          --path 'gptme/server/**' \
+          --path 'pyproject.toml' \
+          --path 'uv.lock' \
+          --path 'Makefile' \
+          --path 'scripts/validate_release_package.py' \
+          --path '.github/workflows/webui.yml' \
+          --path '.github/workflows/webui-visual-diff.yml' \
+          --path '.github/scripts/diff-screenshots.sh' \
+          --path 'scripts/ci_push_changed.py' \
+          >> "$GITHUB_OUTPUT"
+
   build:
+    needs: [push-gate]
+    if: always() && !cancelled() && (github.event_name != 'push' || needs.push-gate.outputs.run != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -63,8 +110,10 @@ jobs:
     - name: Type check
       run: npm run typecheck
 
+    # Type check just ran `tsc -p tsconfig.app.json --noEmit`; avoid repeating
+    # it inside `npm run lint` and `npm run build` (saves ~35s per WebUI run).
     - name: Lint
-      run: npm run lint
+      run: npx eslint .
 
     - name: Unused files and dependencies
       run: npm run knip
@@ -75,7 +124,7 @@ jobs:
 
     - name: Build
       if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-      run: npm run build
+      run: npx vite build
 
     - name: Install extension dependencies
       if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
@@ -357,11 +406,36 @@ jobs:
     if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
 
     steps:
+    # Screenshots run the webui in demo mode with no gptme server, so
+    # server-only PRs produce byte-identical snapshots. Fails open on error.
+    - uses: dorny/paths-filter@v4
+      id: webui
+      continue-on-error: true
+      with:
+        token: ${{ secrets.GITHUB_TOKEN }}
+        filters: |
+          webui:
+            - 'webui/**'
+            - 'media/chime.wav'
+            - '.github/workflows/webui.yml'
+            - '.github/workflows/webui-visual-diff.yml'
+            - '.github/scripts/diff-screenshots.sh'
+
+    - name: Skip screenshots for non-WebUI PRs
+      if: steps.webui.outputs.webui == 'false'
+      working-directory: .
+      run: echo "No WebUI visual inputs changed; skipping demo-mode screenshots."
+
     - uses: actions/checkout@v7
+      if: steps.webui.outputs.webui != 'false'
 
     - name: Use Node.js 20
+      if: steps.webui.outputs.webui != 'false'
       uses: actions/setup-node@v7
       with:
         node-version: 20
@@ -369,18 +443,22 @@ jobs:
         cache-dependency-path: webui/package-lock.json
 
     - name: Install dependencies
+      if: steps.webui.outputs.webui != 'false'
       run: npm ci
 
     - name: Install Playwright browsers
+      if: steps.webui.outputs.webui != 'false'
       run: npx playwright install --with-deps chromium
 
     - name: Take visual snapshots (PR branch — "after")
+      if: steps.webui.outputs.webui != 'false'
       working-directory: webui
       env:
         SCREENSHOTS_DIR: ${{ github.workspace }}/visual-snapshots
       run: npx playwright test e2e/visual-snapshots.spec.ts --reporter=dot
 
     - name: Upload visual snapshots
+      if: steps.webui.outputs.webui != 'false'
       uses: actions/upload-artifact@v7
       with:
         # Fixed name: the downstream workflow_run job scopes the download by
