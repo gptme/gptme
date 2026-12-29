@@ -302,7 +302,7 @@ def recovery_scope() -> Iterator[RecoveryBudget]:
 
 
 @contextmanager
-def independent_recovery_scope() -> Iterator[None]:
+def independent_recovery_scope(*, inherit_deadline: bool = True) -> Iterator[None]:
     """Give an auxiliary reply its own allowance instead of the enclosing one.
 
     A GENERATION_PRE hook that makes its own LLM call (the context selector)
@@ -313,11 +313,13 @@ def independent_recovery_scope() -> Iterator[None]:
     auxiliary reply's own deadline. Its retries are not reported to the bound
     consumer, which would show them as failures of the main reply. SDK network phase timeouts use the remaining
     allowance, but the selector can still consume all of that allowance.
+
+    Set ``inherit_deadline=False`` for a separately submitted request, such as
+    /btw during a long stream, that can outlive the enclosing reply's deadline.
     """
     enclosing = get_recovery_budget()
-    cap_token = _deadline_cap.set(
-        enclosing.deadline if enclosing is not None else _deadline_cap.get()
-    )
+    cap = enclosing.deadline if enclosing is not None else _deadline_cap.get()
+    cap_token = _deadline_cap.set(cap if inherit_deadline else None)
     budget_token = _budget.set(None)
     recovering_token = _recovering.set(False)
     notification_token = _notification.set(None)

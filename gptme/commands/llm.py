@@ -637,7 +637,10 @@ def _ask_btw(manager: "LogManager", question: str, model: "ModelMeta") -> "Messa
     # the log or passed to execute_msg, so any tool block in it is ignored.
     # The Anthropic adapter adds its native search tool from an env var even
     # when tools=None, so opt this thread's request out of it.
-    with native_web_search_disabled(), independent_recovery_scope():
+    with (
+        native_web_search_disabled(),
+        independent_recovery_scope(inherit_deadline=False),
+    ):
         return reply(
             msgs, model.full, stream=True, tools=None, workspace=manager.workspace
         )

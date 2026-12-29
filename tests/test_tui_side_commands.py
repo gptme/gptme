@@ -194,8 +194,9 @@ async def test_btw_answers_while_the_turn_appends(tmp_path, manager):
 
 
 @pytest.mark.parametrize("attempts", [1, 2])
+@pytest.mark.parametrize("expired", [False, True])
 def test_btw_has_its_own_request_allowance(
-    manager: LogManager, monkeypatch: pytest.MonkeyPatch, attempts: int
+    manager: LogManager, monkeypatch: pytest.MonkeyPatch, attempts: int, expired: bool
 ) -> None:
     from gptme.llm import recovery
 
@@ -221,12 +222,16 @@ def test_btw_has_its_own_request_allowance(
         recovery.reserve_recovery_request()
         main = recovery.get_recovery_budget()
         assert main is not None
+        if expired:
+            main.deadline = 0  # a continuously streaming reply can outlive it
         # The TUI copies the live turn's context for the side thread.
         answer = copy_context().run(run_side_command, "/btw why?", manager)
         assert recovery.get_recovery_budget() is main
         assert main.requests == 1
         assert budgets[0] is not main
         assert budgets[0].requests == budgets[0].attempts == 1
+        if expired:
+            assert budgets[0].deadline > main.deadline
         return answer
 
     assert recovery.recover_generation(main_request) == "Independent answer"
