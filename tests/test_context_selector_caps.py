@@ -63,6 +63,18 @@ def test_selector_rejects_invalid_max_results(tmp_path: Path, selector_cls, bad)
         selector.select("alpha", _items(tmp_path), max_results=bad)
 
 
+@pytest.mark.parametrize("bad", [-1, True, "3"])
+def test_hybrid_selector_rejects_invalid_max_candidates(tmp_path: Path, bad):
+    config = ContextSelectorConfig(strategy="hybrid")
+    config.max_candidates = bad  # type: ignore[assignment]
+    selector = HybridSelector(config)
+
+    with pytest.raises(
+        ValueError, match="max_candidates must be a non-negative integer"
+    ):
+        selector.select("alpha", _items(tmp_path), max_results=2)
+
+
 @pytest.mark.parametrize("use_selector", [False, True])
 @pytest.mark.parametrize("bad", [-1, True, "2"])
 def test_select_relevant_files_rejects_invalid_max_files(

@@ -43,6 +43,7 @@ class HybridSelector(ContextSelector):
 
         # Phase 1: Rule-based pre-filter
         max_candidates = self.config.max_candidates
+        check_cap("max_candidates", max_candidates)
         pre_filtered = self.rule_selector.select(
             query=query,
             candidates=candidates,
