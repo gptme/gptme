@@ -351,6 +351,35 @@ class TestMemoryTypeGuidance:
         for kind in ("user", "feedback", "project", "reference"):
             assert kind in text
 
+    def test_instructions_say_how_to_take_one_fact_out(self):
+        """Patching the note alone leaves the fact in MEMORY.md (#7665)."""
+        text = " ".join(tool.instructions.lower().split())
+        assert "same name" in text
+        assert "memory.md" in text
+        assert "memory delete" in text
+
+    def test_saving_again_under_the_same_name_updates_the_index_line(self, tmp_path):
+        from gptme.tools.memory import save_memory
+
+        root = tmp_path / "memory"
+        root.mkdir()
+        save_memory(
+            "diet",
+            "User is vegetarian and allergic to walnuts\nCooks for three.",
+            tmp_path,
+            scope="project",
+        )
+        assert "walnut" in (root / "MEMORY.md").read_text()
+
+        save_memory(
+            "diet",
+            "User is vegetarian\nCooks for three.",
+            tmp_path,
+            scope="project",
+        )
+        assert "walnut" not in (root / "MEMORY.md").read_text()
+        assert "walnut" not in (root / "diet.md").read_text()
+
 
 class TestConfirmationText:
     @pytest.mark.parametrize(
