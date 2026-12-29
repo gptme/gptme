@@ -1001,7 +1001,9 @@ def _xlsx(r: _ZipReader, *, formulas: bool) -> DocumentText:
     shared: list[str] = []
     if r.has("xl/sharedStrings.xml"):
         shared = [
-            _texts(si) for si in r.xml("xl/sharedStrings.xml") if _local(si.tag) == "si"
+            _xlsx_text(_texts(si))
+            for si in r.xml("xl/sharedStrings.xml")
+            if _local(si.tag) == "si"
         ]
 
     date_styles: dict[int, str] = {}
@@ -1064,6 +1066,21 @@ def _xlsx(r: _ZipReader, *, formulas: bool) -> DocumentText:
     return DocumentText(out.text(), summary, out.truncated)
 
 
+def _xlsx_text(text: str) -> str:
+    """Text without escapes like ``_x000D_``, a carriage return.
+
+    Nothing is left of a character that shows nothing, and a space of a blank one.
+    """
+
+    def shown(m: re.Match[str]) -> str:
+        char = chr(int(m[1], 16))
+        if char.isprintable():
+            return char
+        return " " if char.isspace() and text[m.end() : m.end() + 1] != "\n" else ""
+
+    return re.sub("_x([0-9A-Fa-f]{4})_", shown, text)
+
+
 _MAX_COLUMNS = 16384  # Excel's last column, XFD
 
 
@@ -1093,7 +1110,7 @@ def _cell_value(
     if kind == "s":
         value = shared[int(v)] if v.isdigit() and int(v) < len(shared) else ""
     elif kind == "inlineStr":
-        value = _texts(c)
+        value = _xlsx_text(_texts(c))
     elif not v:
         value = ""
     elif kind == "b":
@@ -1101,7 +1118,7 @@ def _cell_value(
     elif kind == "n":
         value = _number(v, date_styles.get(int(c.get("s", "0") or 0), ""), date1904)
     else:
-        value = v
+        value = _xlsx_text(v)
     if formula is None:
         return value
     if not v and kind != "str":

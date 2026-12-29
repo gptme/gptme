@@ -110,6 +110,36 @@ def test_xlsx_formulas_on_request(tmp_path):
     assert "10 (=SUM(B2:B2))" in document_to_text(path, formulas=True).text
 
 
+def test_xlsx_escaped_characters(tmp_path):
+    """``_x000D_`` is how Windows line breaks are saved, ``_x005F_`` an underscore."""
+    texts = [
+        "12 High Street_x000D_\nLeeds",
+        "one_x000D_two",
+        "bell_x0007_",
+        "5_x20AC_",
+        "half an emoji_xD83D_",
+        "log_x005F_x000D_.txt",
+        "a_x00_b_x000D",
+    ]
+    strings = "".join(f"<si><t>{text}</t></si>" for text in texts)
+    cells = "".join(f'<c t="s"><v>{i}</v></c>' for i in range(len(texts)))
+    cells += "<c t='inlineStr'><is><t>x_x000D_\ny</t></is></c>"
+    cells += "<c t='str'><f>A1</f><v>x_x000D_\nz</v></c>"
+    path = _zip(
+        tmp_path / "orders.xlsx",
+        {
+            "xl/workbook.xml": f'<workbook {S} {R}><sheets><sheet name="A" sheetId="1" r:id="r1"/></sheets></workbook>',
+            "xl/_rels/workbook.xml.rels": '<Relationships><Relationship Id="r1" Target="worksheets/sheet1.xml"/></Relationships>',
+            "xl/sharedStrings.xml": f"<sst {S}>{strings}</sst>",
+            "xl/worksheets/sheet1.xml": f"<worksheet {S}><sheetData><row>{cells}</row></sheetData></worksheet>",
+        },
+    )
+    assert (
+        "| 12 High Street Leeds | one two | bell | 5€ | half an emoji "
+        "| log_x000D_.txt | a_x00_b_x000D | x y | x z |\n"
+    ) in document_to_text(path).text
+
+
 def test_pptx_slides_in_order(tmp_path):
     def slide(t):
         return f"<p:sld {A} xmlns:p='x'><a:p><a:r><a:t>{t}</a:t></a:r></a:p></p:sld>"
