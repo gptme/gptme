@@ -15,6 +15,8 @@ from ._credential_captured_stdin import hoisted_operands
 
 # Words that the braces of one script may add. A command beyond that is not expanded.
 _WORD_LIMIT = 1024
+# Characters that one word may become: a long substitution is copied with each word.
+_SIZE_LIMIT = 2**18
 # Braces inside a substitution inside braces need another pass.
 _PASSES = 3
 _RANGE = re.compile(r"(-?\d+|[A-Za-z])\.\.(-?\d+|[A-Za-z])(?:\.\.(-?\d+))?", re.ASCII)
@@ -133,6 +135,8 @@ def _expand_pieces(pieces: list[str]) -> list[str]:
         total *= len(values)
         if total > _WORD_LIMIT:
             raise TooManyWords
+    if total > 1 and total * sum(map(len, pieces)) > _SIZE_LIMIT:
+        raise TooManyWords
     return ["".join(parts) for parts in product(*factors)]
 
 

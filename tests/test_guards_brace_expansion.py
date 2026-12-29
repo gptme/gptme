@@ -1,10 +1,12 @@
 """Bash expands braces first, so a search is judged by the words that come out."""
 
+import shlex
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from gptme.guards import _secret_reach
 from gptme.guards._brace_expansion import TooManyWords, expand_braces, expand_word
 from gptme.guards.secret_path import reads_secret
 from gptme.tools.shell_validation import is_allowlisted
@@ -176,6 +178,8 @@ def folder(tmp_path: Path) -> Path:
         # An include is compared with the whole path of a file named here.
         "grep --include='[^p]*' client ./sub/prod.env",
         "grep --include='s*' client sub/prod.env",
+        "grep --include='./s*' client ./sub/prod.env",
+        "grep --include='./sub/*' client ./sub/*.env",
     ],
 )
 def test_braces_that_reach_a_secret_file(folder: Path, command: str) -> None:
@@ -205,3 +209,36 @@ def test_braces_that_reach_a_secret_file(folder: Path, command: str) -> None:
 )
 def test_braces_that_reach_no_secret_file(folder: Path, command: str) -> None:
     assert not reads_secret(command, folder)
+
+
+def test_copies_of_a_nested_script_are_judged_once(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scripts: list[bytes] = []
+
+    def counted(source: bytes) -> tuple[bytes, set[bytes]]:
+        scripts.append(source)
+        assert len(scripts) < 20
+        return expand_braces(source)
+
+    monkeypatch.setattr(_secret_reach, "expand_braces", counted)
+    for reader, secret in (("cat notes.txt", False), ("cat sub/prod.env", True)):
+        command = reader
+        for _ in range(3):
+            command = f"echo {{1..30}}$(bash -c {shlex.quote(command)})"
+        scripts.clear()
+        assert bool(reads_secret(command, folder)) is secret
+
+
+def test_same_command_with_another_input_is_judged_again(folder: Path) -> None:
+    assert reads_secret("cat; cat < sub/prod.env", folder)
+    assert reads_secret("cat < sub/prod.env; cat", folder)
+    assert reads_secret("echo x | rg client; rg client", folder)
+    assert reads_secret("rg client; echo x | rg client", folder)
+
+
+def test_size_of_the_copies_is_bounded() -> None:
+    with pytest.raises(TooManyWords):
+        expand_word("{1..1000}$(echo " + "x" * 1000 + ")")
+    long = "'{" + "x" * 2**19 + "'"
+    assert expand_word(long) == [long]

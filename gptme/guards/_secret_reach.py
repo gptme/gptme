@@ -1320,15 +1320,19 @@ def _selected(grep: _Grep, path: str, root: str) -> bool:
     return not any(fnmatch.fnmatchcase(d, p) for d in dirs for p in grep.exclude_dirs)
 
 
-def _named_file_selected(grep: _Grep, path: str) -> bool:
+def _named_file_selected(grep: _Grep, path: str, operand: str) -> bool:
     """`_selected` for a file named on the command line.
 
     An include is compared with the path as given there, from any `/` on:
-    `--include='[!p]*' x ./prod.env` reads the file, because of the dot.
+    `--include='[!p]*' x ./prod.env` reads the file, because of the dot. *path* has
+    lost such a dot, and *operand* can be a glob, so both are compared.
     """
-    parts = Path(path).parts
-    tails = [os.path.join(*parts[i:]) for i in range(len(parts))]
-    names = [*tails, os.path.join(".", parts[-1])]
+    tails = [
+        "/".join(parts[i:])
+        for parts in (operand.split("/"), path.split("/"))
+        for i in range(len(parts))
+    ]
+    names = [*tails, *(f"./{tail}" for tail in tails)]
     selected = not grep.filters or not grep.filters[0][0]
     for include, pattern in grep.filters:
         if any(
@@ -1393,7 +1397,7 @@ def _check_reader_path(
         # given; --include/--exclude then do not apply.
         skip_name_filters = operand in stdin_operands and not recursive
         if grep is None or (
-            (skip_name_filters or _named_file_selected(grep, path))
+            (skip_name_filters or _named_file_selected(grep, path, operand))
             and _matches_values(grep, path)
         ):
             return path
@@ -1441,6 +1445,9 @@ def find_secret_reach(
     # parsed tree, so a shared one would hand a command another script's redirects.
     pending: list[tuple[Any, dict[tuple[int, int, str], list[object]]]] = []
     unjudged: set[bytes] = set()  # commands with too many words in their braces
+    # Braces copy a substitution: `{1..1000}$(bash -c ...)` has 1,000 equal commands,
+    # and a script in each of them can do the same again. One of them is enough.
+    judged: set[tuple[bytes | None, tuple[bytes | None, ...], bool]] = set()
 
     def add_script(script: str) -> None:
         # As written too: `sh` may be a shell that expands no braces.
@@ -1469,13 +1476,21 @@ def find_secret_reach(
             return (node.text or b"").decode(errors="replace")
         if node.type != "command":
             continue
+        hoisted = redirected.get((node.start_byte, node.end_byte, node.type), [])
+        key = (
+            node.text,
+            tuple(n.text for n in hoisted),  # type: ignore[attr-defined]
+            _stdin_from_pipeline(node),
+        )
+        if key in judged:
+            continue
+        judged.add(key)
         # One budget per command. A shallow recursive scan in an unrelated
         # command (e.g. a plain `rg TODO`) must not drain the entries a later
         # command's glob needs to resolve, which would refuse a harmless
         # `cat docs/*.md` as an unresolved operand. Within a command the budget
         # stays shared so no operand can starve another.
         budget = _Budget()
-        hoisted = redirected.get((node.start_byte, node.end_byte, node.type), [])
         extra_arg_nodes = hoisted_operands(hoisted)  # type: ignore[arg-type]
         node_words = _split_words(node)
         hoisted_words = _hoisted_words(hoisted)  # type: ignore[arg-type]
