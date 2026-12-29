@@ -103,6 +103,16 @@ def _own_server_key_advice(provider: str, config: "Config") -> str | None:
 
     custom = next((p for p in config.user.providers if p.name == provider), None)
     if provider == "local":
+        if not (config.get_env("OPENAI_API_BASE") or config.get_env("OPENAI_BASE_URL")):
+            # Without an address the key isn't sent either: see init in llm_openai.
+            from .constants import OLLAMA_DEFAULT_BASE_URL
+
+            return (
+                f"No server address is set, so gptme sent the placeholder key "
+                f"'ollama' to {OLLAMA_DEFAULT_BASE_URL}. Set OPENAI_BASE_URL to "
+                "your server's address, and OPENAI_API_KEY if it needs a key, "
+                "then restart gptme."
+            )
         env_var = "OPENAI_API_KEY"
     elif custom:
         if custom.api_key:
