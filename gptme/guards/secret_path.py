@@ -8,6 +8,7 @@ secret-path shell command checks without importing ``gptme.hooks`` or
 from __future__ import annotations
 
 import functools
+import itertools
 import os
 import re
 import shlex
@@ -845,6 +846,34 @@ def _command_readings(cmd: str) -> list[str]:
     return list(dict.fromkeys((cmd, *joined)))
 
 
+# A literal ``cd`` that starts a command, up to the separator after it.
+_CD = re.compile(
+    r"(?:^|(?<=[;&|(\n]))[ \t]*cd(?:[ \t]+--)?"
+    r"(?:[ \t]+('[^'\n]*'|\"[^\"\n]*\"|[^\s;&|<>()'\"]+))?[ \t]*(?:&&|;|\n)"
+)
+_CD_LIMIT = 16  # folders followed in one command
+
+
+def _parts_after_cd(cmd: str, base: Path) -> Iterator[tuple[str, Path]]:
+    """What follows each literal ``cd`` in ``cmd``, with the folder it runs in.
+
+    Each part ends after the next ``cd``, whose own target is relative too. A folder
+    only the shell knows (``cd "$dir"``, ``cd -``) ends the walk.
+    """
+    moves = list(itertools.islice(_CD.finditer(cmd), _CD_LIMIT + 1))
+    for move, following in itertools.zip_longest(moves[:_CD_LIMIT], moves[1:]):
+        word = move[1] or "~"
+        target = word.strip("'\"")
+        if word[0] != "'":
+            target = os.path.expandvars(target)
+        if word[0] not in "'\"":
+            target = os.path.expanduser(target)
+        if target == "-" or "$" in target or "`" in target:
+            return
+        base = Path(os.path.normpath(base / target))
+        yield cmd[move.end() : following.end() if following else None], base
+
+
 @_credential_files_scoped
 def _find_secret_path_in_cmd(
     cmd: str, workspace: Path | None = None, exempt: Path | None = None
@@ -857,6 +886,13 @@ def _find_secret_path_in_cmd(
     for reading in _command_readings(cmd):
         if secret := _scan_for_secret_path(reading, workspace, exempt):
             return secret
+        try:
+            base = workspace if workspace is not None else _default_workspace()
+        except OSError:
+            continue  # the process cwd was removed
+        for part, folder in _parts_after_cd(reading, base):
+            if secret := _scan_for_secret_path(part, folder, exempt or base):
+                return secret
     return None
 
 

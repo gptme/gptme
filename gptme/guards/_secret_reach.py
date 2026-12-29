@@ -1,6 +1,6 @@
 """Bounded glob and shallow recursive-grep reach; not a shell sandbox.
 
-No command evaluation, cwd tracking, deep walk or directory-symlink traversal.
+No command evaluation, deep walk or directory-symlink traversal.
 Complex grep patterns are conservative rather than evaluated with unbounded
 backtracking. File contents never enter refusal messages.
 """
@@ -24,6 +24,7 @@ _LIMIT = 256
 # Names a command's globs may list after the entry budget runs out. Every
 # match is then checked (about 70us each), so this bounds the guard's latency.
 _NAME_LIMIT = 16384
+_CONFIG_LIMIT = 65536  # characters read from a ripgrep config file
 _READERS = {
     "cat",
     "head",
@@ -125,6 +126,19 @@ class _Grep:
         files under ``-uu --no-hidden`` (verified with 13.0.0).
         """
         return self.ripgrep and ("." in self.flags or self.flags.count("u") >= 2)
+
+
+def _ripgrep_config_args(args: list[str]) -> list[str]:
+    """Options from the user's ripgrep config file, which rg puts before its own."""
+    path = os.environ.get("RIPGREP_CONFIG_PATH")
+    if not path or "--no-config" in args:
+        return []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as file:
+            lines = [line.strip() for line in file.read(_CONFIG_LIMIT).splitlines()]
+    except (OSError, ValueError):
+        return []
+    return [line for line in lines if line and not line.startswith("#")]
 
 
 def _parse_grep(
@@ -1148,7 +1162,7 @@ def find_secret_reach(
             continue
         grep = (
             _parse_grep(
-                words[1:],
+                [*(_ripgrep_config_args(words) if name == "rg" else []), *words[1:]],
                 ripgrep=name == "rg",
                 node=node,
                 extra_args=extra_arg_nodes,  # type: ignore[arg-type]
