@@ -332,6 +332,9 @@ def _segment_reason(
                     remaining = 0
             operands.append(Word(tuple(fragments)))
     if name in _GREPS:
+        # The shared parser would expand it from this process's environment.
+        if any(w.expands and w.value.startswith("--exclude") for w in args):
+            raise _Unresolved
         search = _parse_grep(
             [w.value for w in args],
             ripgrep=name == "rg",
