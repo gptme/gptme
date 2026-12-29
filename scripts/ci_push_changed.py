@@ -113,8 +113,11 @@ def changed_files_between(
         )
         if chk.returncode != 0:
             return None
+    # Disable rename detection so moving a watched file out of a watched path
+    # still reports the deleted source path, and use -z so non-ASCII or special
+    # characters are never C-quoted by Git.
     res = subprocess.run(
-        ["git", "diff", "--name-only", base_sha, head_sha],
+        ["git", "diff", "--no-renames", "--name-only", "-z", base_sha, head_sha],
         cwd=cwd,
         capture_output=True,
         text=True,
@@ -122,7 +125,7 @@ def changed_files_between(
     )
     if res.returncode != 0:
         return None
-    return [line for line in res.stdout.splitlines() if line.strip()]
+    return [p for p in res.stdout.split("\0") if p]
 
 
 def should_run(

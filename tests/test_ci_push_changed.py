@@ -112,6 +112,48 @@ def test_should_run_skips_unchanged_and_recovers_after_earlier_failure(
     assert changed is True
 
 
+def test_should_run_detects_rename_out_and_non_ascii_paths(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path)
+    (repo / "webui" / "src").mkdir(parents=True)
+    (repo / "archive").mkdir()
+
+    (repo / "webui" / "src" / "App.tsx").write_text("export const App = () => null;\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "c1: initial webui")
+    c1 = _git(repo, "rev-parse", "HEAD")
+
+    # Pure rename out of webui/ must still match webui/** (--no-renames).
+    _git(repo, "mv", "webui/src/App.tsx", "archive/App.tsx")
+    _git(repo, "commit", "-m", "c2: move App.tsx out of webui")
+    c2 = _git(repo, "rev-parse", "HEAD")
+
+    changed, _ = ci_push_changed.should_run(
+        repo="gptme/gptme",
+        workflow="webui.yml",
+        head_sha=c2,
+        patterns=["webui/**"],
+        base_sha=c1,
+        cwd=str(repo),
+    )
+    assert changed is True
+
+    # Non-ASCII filename under webui/ must not be C-quoted (-z).
+    (repo / "webui" / "src" / "café.ts").write_text("export const x = 1;\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "c3: add non-ascii webui file")
+    c3 = _git(repo, "rev-parse", "HEAD")
+
+    changed, _ = ci_push_changed.should_run(
+        repo="gptme/gptme",
+        workflow="webui.yml",
+        head_sha=c3,
+        patterns=["webui/**"],
+        base_sha=c2,
+        cwd=str(repo),
+    )
+    assert changed is True
+
+
 def test_should_run_fails_open_when_baseline_missing_or_api_errors(
     tmp_path: Path,
 ) -> None:
