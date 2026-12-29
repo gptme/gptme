@@ -3955,10 +3955,12 @@ async def test_exit_command_does_not_submit_queued_prompt(tmp_path, monkeypatch)
     assert started == []
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(sys.platform == "win32", reason="runs sleep")
+@pytest.mark.parametrize("earlier_job", [False, True])
 @pytest.mark.asyncio
 async def test_exit_command_names_the_background_jobs_it_stops(
-    tmp_path, capsys, monkeypatch
+    tmp_path, capsys, monkeypatch, earlier_job
 ):
     """/exit prints the stopped jobs once, as Ctrl+D does (gptme/gptme#7667)."""
     from gptme.hooks import (
@@ -3979,6 +3981,8 @@ async def test_exit_command_names_the_background_jobs_it_stops(
     register_hook("test.shell_end", HookType.SESSION_END, _session_end_shell_cleanup)
     token = current_conversation_id.set(manager.logdir.name)
     try:
+        if earlier_job:
+            start_background_job("true").process.wait(timeout=10)
         job = start_background_job("sleep 60")
         app = GptmeApp(manager, workspace=tmp_path, initial_prompts=["/exit"])
         async with app.run_test() as pilot:
@@ -3992,8 +3996,9 @@ async def test_exit_command_names_the_background_jobs_it_stops(
         unregister_hook("test.shell_end", HookType.SESSION_END)
         reset_background_jobs()
     assert not job.is_running()
-    assert capsys.readouterr().out.count("- #1: sleep 60") == 1
-    notes = [m for m in app.manager.log if "- #1: sleep 60" in m.content]
+    stopped_job = f"- #{job.id}: sleep 60"
+    assert capsys.readouterr().out.count(stopped_job) == 1
+    notes = [m for m in app.manager.log if stopped_job in m.content]
     assert len(notes) == 1
 
 
