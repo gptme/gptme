@@ -64,6 +64,15 @@ def test_accepts_valid_values():
     assert config.max_selected == 0
 
 
+def test_unknown_key_is_ignored_with_a_warning(caplog):
+    """``cost_limit_daily`` never limited anything; don't let it look like a cap."""
+    config = ContextSelectorConfig.from_dict(
+        {"cost_limit_daily": 0.3, "max_selected": 3}
+    )
+    assert config.max_selected == 3
+    assert "['cost_limit_daily'] (ignored)" in caplog.text
+
+
 def test_project_config_names_the_file(tmp_path):
     (tmp_path / "gptme.toml").write_text("[context.selector]\nmax_selected = -1\n")
 
