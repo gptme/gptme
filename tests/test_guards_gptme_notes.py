@@ -293,6 +293,7 @@ def test_no_link_is_moved_into_a_note_folder(config_dir: Path, link: str) -> Non
     memory = config_dir / "memory"
     Path("up").symlink_to(link)
     Path("-up").symlink_to(link)
+    Path("-").symlink_to(link)
     Path("folder").mkdir()
     Path("folder/up").symlink_to(link)
     Path("a.md").write_text("walnuts\n", encoding="utf-8")
@@ -307,11 +308,47 @@ def test_no_link_is_moved_into_a_note_folder(config_dir: Path, link: str) -> Non
         f"mv up x; mv x {memory}/",
         f"mv -- -up {memory}/",
         f"cp -P -- a.md -up {memory}/",
+        f"mv - {memory}/new",
+        f"mv -f - {memory}/new",
+        f"cp -P - {memory}/new",
     ):
         assert _denied(command), command
     assert not _denied(f"mv a.md {memory}/")
     assert not _denied(f"mv -- a.md {memory}/")
     assert not _denied(f"cp ~/work/a.md {memory}/b.md")
+
+
+@pytest.mark.parametrize("source", ["*", "?p", "[u]p", "a*", "~+/up", "~-/a.md"])
+def test_no_source_only_the_shell_can_expand(config_dir: Path, source: str) -> None:
+    """``dotglob`` or ``nocaseglob`` let a glob match more than the guard sees."""
+    Path("a.md").write_text("walnuts\n", encoding="utf-8")
+    Path(".up").symlink_to("..")
+    for command in ("mv", "cp -P"):
+        assert _denied(f"{command} {source} {config_dir}/memory/"), command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "mv a.md {memory}/b.md; grep -r sk- {memory}/b.md",
+        "cp a.md {memory}/b.md && cat {memory}/b.md",
+        "grep -r sk- {memory}\nmv a.md {memory}/b.md",
+        "cp a.md {memory}/b.md & rg sk- {memory}",
+        "cp -s ~/work/a.md {memory}/b.md",
+        "cp -l a.md {memory}/b.md",
+        "cp --symbolic-link ~/work/a.md {memory}/b.md",
+        "cp --link a.md {memory}/b.md",
+    ],
+)
+def test_files_are_moved_in_by_a_command_of_their_own(
+    config_dir: Path, command: str
+) -> None:
+    memory = config_dir / "memory"
+    (memory / "link.md").unlink()
+    (memory / "up").unlink()
+    Path("a.md").write_text("walnuts\n", encoding="utf-8")
+    assert _denied(command.format(memory=memory))
+    assert not _denied(f"mv a.md {memory}/b.md")
 
 
 def test_links_in_a_note_folder_are_not_followed(config_dir: Path) -> None:

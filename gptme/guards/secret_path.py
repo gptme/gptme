@@ -55,7 +55,8 @@ _NOTE_COMMANDS = frozenset(
 # Options of these that run a program, read file names from a file, set a variable
 # or follow links found inside a folder.
 _LEAVING_OPTION = {
-    "cp": re.compile(r"-[A-Za-z]*[LHt]|--(?:d|t)"),  # --dereference, --target-directory
+    # --dereference, --link, --symbolic-link, --target-directory
+    "cp": re.compile(r"-[A-Za-z]*[LHlst]|--[dlst]"),
     "find": re.compile(r"-(?:exec|ok|files0-from|[LH]|follow)"),
     "grep": re.compile(r"-[A-Za-z0-9]*R|--der"),  # --dereference-recursive
     "mv": re.compile(r"-[A-Za-z]*t|--t"),  # --target-directory
@@ -233,6 +234,7 @@ def _only_note_commands(cmd: str, cwd: Path | None = None) -> bool:
     except ValueError:
         return False
     words: list[str] = []
+    names: list[str] = []
     after_redirection = False
     for token in [*tokens, "\n"]:
         if token in _REDIRECTIONS:
@@ -242,13 +244,16 @@ def _only_note_commands(cmd: str, cwd: Path | None = None) -> bool:
         elif not token.strip(";&|\n"):  # the end of a command
             if words and not _is_note_command(words, cwd):
                 return False
+            names += words[:1]
             words, after_redirection = [], False
         elif token.strip(";&|<>\n") == "":
             return False  # an operator not known here
         else:  # also the file redirected to
             words.append(token)
             after_redirection = False
-    return True
+    # What ``cp`` and ``mv`` put somewhere can only be checked once it is there, so
+    # no other command may run with them.
+    return len(names) < 2 or not {"cp", "mv"}.intersection(names)
 
 
 def _is_note_command(words: list[str], cwd: Path | None = None) -> bool:
@@ -266,7 +271,7 @@ def _is_note_command(words: list[str], cwd: Path | None = None) -> bool:
         return False
     if name in ("cp", "mv"):
         end = args.index("--") if "--" in args else len(args)
-        operands = [arg for arg in args[:end] if not arg.startswith("-")]
+        operands = [arg for arg in args[:end] if arg == "-" or arg[:1] != "-"]
         operands += args[end + 1 :]  # after ``--`` also names like ``-up``
         return all(_is_plain_source(source, cwd) for source in operands[:-1])
     return True
@@ -276,15 +281,16 @@ def _is_plain_source(source: str, cwd: Path | None) -> bool:
     """Whether ``source`` names only regular files, not links or folders.
 
     A link moved into a note folder, or copied out of one, gives a login a name
-    the guard does not know. False too for a file that does not exist yet.
+    the guard does not know. False too for a file that does not exist yet, and for
+    a glob or ``~+``: what they stand for depends on the shell's own state.
     """
+    expanded = os.path.expandvars(os.path.expanduser(source))
+    if glob.has_magic(source) or expanded.startswith("~"):
+        return False
     base = str(cwd if cwd is not None else _default_workspace())
-    spellings = {source, os.path.expandvars(os.path.expanduser(source))}
     files = [
         path
-        for spelling in spellings
-        for path in glob.glob(os.path.join(base, spelling))
-        + ([os.path.join(base, spelling)] if glob.has_magic(spelling) else [])
+        for path in {os.path.join(base, source), os.path.join(base, expanded)}
         if os.path.lexists(path)
     ]
     return bool(files) and all(
