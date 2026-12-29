@@ -1517,7 +1517,7 @@ def find_secret_reach(
         # expansion. Glob them directly: reparsing would expand literal $/quotes
         # from variable values a second time, unlike the shell.
         patterns: dict[str, list[str]] = {word: [word] for word in extra_files}
-        argument_counts: Counter[str] = Counter()
+        argument_globs: dict[str, list[list[str]]] = {}
         for child in [*node.children_by_field_name("argument"), *extra_arg_nodes]:
             raw = (child.text or b"").decode()
             # Quoted metacharacters are literal filenames too. Include them so
@@ -1529,20 +1529,26 @@ def find_secret_reach(
                 except (ValueError, IndexError):
                     continue
                 patterns.setdefault(word, []).extend(expanded_patterns)
-                argument_counts[word] += 1
+                argument_globs.setdefault(word, []).append(
+                    [p for p in expanded_patterns if glob.has_magic(p)]
+                )
         if grep:
             # The shell expands an unquoted glob before the program sees which word
             # is the pattern or an option's value. Of `ag -g p*` only the first match
             # takes that place, the others are files. The same word can also be a file
             # (`grep --exclude p* TODO p*`), so compare how often it stands in each.
+            argument_counts = Counter({w: len(g) for w, g in argument_globs.items()})
             for word in argument_counts - Counter(files):
-                globs = [p for p in patterns[word] if glob.has_magic(p)]
-                expanded = [
-                    path
-                    for p in globs
-                    for path in _expand(p, budget, workspace=workspace)
-                ]
-                if len(expanded) > 1 or (globs and budget.expansion_truncated):
+                # Count each place by itself: one match in two places moves nothing.
+                globs = argument_globs[word]
+                most = max(
+                    sum(
+                        len(list(_expand(p, budget, workspace=workspace)))
+                        for p in place
+                    )
+                    for place in globs
+                )
+                if most > 1 or (any(globs) and budget.expansion_truncated):
                     # After an option's value the words move up: a match is the
                     # pattern, and what looked like the pattern is a file.
                     files.extend([word, *grep.patterns])

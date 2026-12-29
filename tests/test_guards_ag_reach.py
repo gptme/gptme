@@ -338,6 +338,16 @@ def test_glob_in_place_of_the_pattern_that_prints_no_secret(
     assert is_allowlisted(command, cwd=project)
 
 
+def test_one_match_in_two_places_keeps_the_filters(project: Path) -> None:
+    (project / "package.json").write_text("{}\n")
+    command = "grep -r --exclude='*.env' --exclude pa* TODO pa* ."
+    assert not reads_secret(command, project)
+    assert is_allowlisted(command, cwd=project)
+    # With a second match the words move, and the filter can't be relied on.
+    (project / "pages.txt").write_text("nothing\n")
+    assert reads_secret(command, project)
+
+
 @pytest.mark.parametrize(
     "option", ["--color-path", "--color-match", "--color-line-number"]
 )
