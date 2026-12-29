@@ -3885,9 +3885,12 @@ class GptmeApp(App):
         self.pressed_at = 0.0
         self._child_drafts: dict[str, tuple[str, Selection, dict[str, str]]] = {}
         self._child_sends: set[tuple[str, float]] = set()
-        self._pending_parent_confirm: (
-            tuple[DialogScreen[Any], Callable[[Any], None]] | None
-        ) = None
+        # A turn and a /feedback beside it can both ask while a child is shown.
+        self._pending_parent_confirm: list[
+            tuple[DialogScreen[Any], Callable[[Any], None]]
+        ] = []
+        # Threads of commands that run beside the turn; its status is not theirs.
+        self._side_threads: set[int] = set()
         self._parent_visibility: list[tuple[Widget, bool]] = []
         self._parent_scroll: tuple[float, float, bool, bool] | None = None
         # Opened transcripts belong to this TUI, not the model delivery queues.
@@ -4090,9 +4093,8 @@ class GptmeApp(App):
         if self.inline:
             self._update_queued_view()
         self.call_after_refresh(self._restore_parent_view)
-        if self._pending_parent_confirm is not None:
-            dialog, callback = self._pending_parent_confirm
-            self._pending_parent_confirm = None
+        waiting, self._pending_parent_confirm = self._pending_parent_confirm, []
+        for dialog, callback in waiting:
             self.push_screen(dialog, callback)
 
     def _restore_parent_view(self) -> None:
@@ -5339,11 +5341,14 @@ class GptmeApp(App):
             self.notify("Answering your side question…")
 
         def work() -> None:
+            self._side_threads.add(threading.get_ident())
             try:
                 output, error = run_side_command(text, self.manager), False
             except Exception as e:
                 logger.exception("Side command failed")
                 output, error = f"Command failed: {e}", True
+            finally:
+                self._side_threads.discard(threading.get_ident())
             if self._quitting:
                 return
             # It appears amid the agent's output: say what it answers.
@@ -5804,9 +5809,7 @@ class GptmeApp(App):
             self._tool_placeholder.set_running(text)
 
     def _after_confirm(self) -> None:
-        if not self.generating:  # /feedback was answered after the turn ended
-            self._set_state("idle")
-        elif (running := self._running_tool) is not None:
+        if (running := self._running_tool) is not None:
             running.started = time.monotonic()  # time running, not awaiting you
             self._set_state(f"running {running.tool}")
             self._tick_running_tool()
@@ -6439,7 +6442,7 @@ class GptmeApp(App):
 
             dialog = ConfirmScreen(tool_use, preview, warning)
             if self._child_view is not None:
-                self._pending_parent_confirm = (dialog, on_result)
+                self._pending_parent_confirm.append((dialog, on_result))
             else:
                 self.push_screen(dialog, on_result)
 
@@ -6501,11 +6504,13 @@ class GptmeApp(App):
         # Notify out-of-band sinks that the agent is about to block on the human.
         emit_turn_blocked("elicitation", request.prompt)
         self._restore_terminal()
+        beside_turn = threading.get_ident() in self._side_threads
         result: dict[str, ElicitationResponse] = {}
         done = threading.Event()
 
         def show() -> None:
-            self._set_state("awaiting input")
+            if not beside_turn:
+                self._set_state("awaiting input")
 
             def on_result(r: ElicitationResponse | None) -> None:
                 result["r"] = r or ElicitationResponse.cancel()
@@ -6513,7 +6518,7 @@ class GptmeApp(App):
 
             dialog = ElicitScreen(request, follow_up, secret_form)
             if self._child_view is not None:
-                self._pending_parent_confirm = (dialog, on_result)
+                self._pending_parent_confirm.append((dialog, on_result))
             else:
                 self.push_screen(dialog, on_result)
 
@@ -6522,7 +6527,8 @@ class GptmeApp(App):
             if self._quitting:
                 return ElicitationResponse.cancel()
         self._restore_terminal()
-        self.call_from_thread(self._after_confirm)
+        if not beside_turn:
+            self.call_from_thread(self._after_confirm)
         return result["r"]
 
     # ------------------------------------------------------------ actions
