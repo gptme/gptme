@@ -207,12 +207,29 @@ def _write_operations(tooluse: ToolUse) -> list[str]:
             if subcommand not in _WRITE_OPS:
                 return []
             body = command
-    return _operation_lines(body)
+    return [line.strip() for line in body.strip().split("\n") if line.strip()]
 
 
 def _replay_lines(tooluse: ToolUse) -> list[str]:
     """Operation lines to replay for a todo call (any invocation format)."""
-    return _write_operations(tooluse)
+    return [_drop_repeated_write(line) for line in _write_operations(tooluse)]
+
+
+def _refused_repeated_write(messages: list[Message], index: int) -> bool:
+    """Did the calls in ``messages[index]`` run before a repeated ``write`` worked?
+
+    Those lines added nothing then. Replaying them now would shift the IDs that
+    later calls in the conversation refer to.
+    """
+    for msg in messages[index + 1 :]:
+        if msg.role == "assistant":
+            return False
+        if msg.role == "system" and any(
+            line.startswith("Error: Unknown operation 'write'")
+            for line in msg.content.splitlines()
+        ):
+            return True
+    return False
 
 
 def _call_identity(call: ToolUse) -> tuple:
@@ -225,7 +242,7 @@ def _restore_todos(
     """Rebuild into a private store so replay cannot touch another conversation."""
     todos: dict[str, dict] = {}
     restored = False
-    for msg in messages:
+    for index, msg in enumerate(messages):
         # System prompts contain examples, not executed assistant instructions.
         if msg.role != "assistant":
             continue
@@ -325,7 +342,10 @@ def _restore_todos(
                 return todos, restored
             if tooluse.tool != "todo":
                 continue
-            for line in _write_operations(tooluse):
+            lines = _write_operations(tooluse)
+            if not _refused_repeated_write(messages, index):
+                lines = [_drop_repeated_write(line) for line in lines]
+            for line in lines:
                 try:
                     parts = shlex.split(line)
                     if parts:
@@ -555,19 +575,13 @@ def _split_command(command: str) -> tuple[str, str]:
     return parts[0].lower(), parts[1] if len(parts) > 1 else ""
 
 
-def _operation_lines(body: str) -> list[str]:
-    """Split a write body into its operations, one per line.
+def _drop_repeated_write(line: str) -> str:
+    """Drop the subcommand from an operation line.
 
-    Models often repeat the subcommand on every line (``write add "a"``, then
-    ``write add "b"``), so a leading ``write`` is dropped from each of them.
+    Models often repeat it on every line: ``write add "a"``, ``write add "b"``.
     """
-    lines = []
-    for line in body.split("\n"):
-        subcommand, rest = _split_command(line)
-        operation = rest if subcommand == "write" else line
-        if operation.strip():
-            lines.append(operation.strip())
-    return lines
+    subcommand, operation = _split_command(line)
+    return operation if subcommand == "write" else line
 
 
 def execute_todo(
@@ -619,7 +633,7 @@ def execute_todo(
             return
 
         # Split code into lines for multiple operations
-        lines = _operation_lines(code)
+        lines = [line.strip() for line in code.strip().split("\n") if line.strip()]
 
         if not lines:
             yield Message(
@@ -632,7 +646,7 @@ def execute_todo(
 
         # Process each line as a separate operation
         for line in lines:
-            parts = shlex.split(line)
+            parts = shlex.split(_drop_repeated_write(line))
             if not parts:
                 continue
 

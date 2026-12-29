@@ -1,5 +1,7 @@
 """Tests for the todo tools."""
 
+import json
+
 import pytest
 
 from gptme.tools.todo import TodoItem, _get_todos, _todoread, _todowrite
@@ -497,6 +499,31 @@ def test_replay_restores_write_repeated_on_every_line(native_tool_format):
     call = '@todo(call_1): {"command": "write add \\"One\\"\\nwrite add \\"Two\\""}'
     list(replay_todos([Message("user", "hi"), Message("assistant", call)]))
     assert [t["text"] for t in _get_todos().values()] == ["One", "Two"]
+
+
+def test_replay_keeps_ids_of_a_log_that_refused_a_repeated_write(native_tool_format):
+    """Older versions refused the later lines; restoring them would shift IDs."""
+    from gptme.message import Message
+
+    def call(command: str) -> Message:
+        return Message(
+            "assistant", f"@todo(call_1): {json.dumps({'command': command})}"
+        )
+
+    refused = "Error: Unknown operation 'write'. Use: add, update, remove, clear"
+    log = [
+        Message("user", "hi"),
+        call('write add "One"\nwrite add "Two"'),
+        Message("system", f"Added todo 1: One\n{refused}"),
+        call('write add "Two"'),
+        Message("system", "Added todo 2: Two"),
+        call("write update 2 completed"),
+    ]
+    list(replay_todos(log))
+    assert [(t["text"], t["state"]) for t in _get_todos().values()] == [
+        ("One", "pending"),
+        ("Two", "completed"),
+    ]
 
 
 def test_replay_restores_native_bare_write_operation(native_tool_format):
