@@ -91,6 +91,7 @@ jobs:
           --path 'uv.lock' \
           --path 'Makefile' \
           --path 'scripts/validate_release_package.py' \
+          --path 'scripts/verify_cloudflare_pages_deep_links.py' \
           --path '.github/workflows/webui.yml' \
           --path '.github/workflows/webui-visual-diff.yml' \
           --path '.github/scripts/diff-screenshots.sh' \

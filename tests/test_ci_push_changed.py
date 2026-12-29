@@ -37,6 +37,8 @@ _SPEC.loader.exec_module(ci_push_changed)
         ("a/b", ["a/**/b"], True),
         ("a/x/y/b", ["a/**/b"], True),
         ("a/x/c", ["a/**/b"], False),
+        ("webui/src/a\nb.ts", ["webui/**"], True),
+        ("media/chime.wav\n", ["media/chime.wav"], False),
     ],
 )
 def test_path_matches_github_glob_semantics(

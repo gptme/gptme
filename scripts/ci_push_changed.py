@@ -29,7 +29,7 @@ def _compile_glob(pattern: str) -> re.Pattern[str]:
     """Compile a GitHub Actions ``paths``-style glob into a regex."""
     i = 0
     n = len(pattern)
-    out: list[str] = ["^"]
+    out: list[str] = [r"\A"]
     while i < n:
         if pattern[i : i + 4] == "/**/":
             out.append("(?:/.*/|/)")
@@ -52,8 +52,8 @@ def _compile_glob(pattern: str) -> re.Pattern[str]:
         else:
             out.append(re.escape(pattern[i]))
             i += 1
-    out.append("$")
-    return re.compile("".join(out))
+    out.append(r"\Z")
+    return re.compile("".join(out), re.DOTALL)
 
 
 def path_matches(path: str, patterns: Sequence[str]) -> bool:
