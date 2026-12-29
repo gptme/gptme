@@ -150,7 +150,8 @@ def _poll_device_authorization(
     last_network_error: Exception | None = None
 
     while time.monotonic() < deadline:
-        time.sleep(current_interval)
+        # A server that sends 0 must not make us poll in a tight loop.
+        time.sleep(max(current_interval, 1))
         console.print(".", end="")  # progress dots while polling
 
         try:
