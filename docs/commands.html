@@ -910,6 +910,7 @@ Request preparation may prune that log. Last provider input is historical.</p>
 /tools --all        # Show all available tools, including unloaded
 /tools &lt;name&gt;       # Show detailed info for a specific tool
 /tools load &lt;name&gt;  # Load a tool into the current conversation
+/tools load &lt;file&gt;  # Load your own tool from a Python file
 </pre></div>
 </div>
 <p>The <code class="docutils literal notranslate"><span class="pre">/tools</span> <span class="pre">load</span></code> subcommand lets you add tools mid-conversation without restarting.
@@ -917,6 +918,7 @@ When a tool is loaded, its system prompt is injected as a message so the assista
 becomes immediately aware of the new capability.</p>
 <div class="highlight-text notranslate"><div class="highlight"><pre><span></span>/tools load browser    # Enable the browser tool mid-session
 /tools load screenshot # Add screenshot capability
+/tools load ./hello.py # Add a tool you wrote yourself
 </pre></div>
 </div>
 <p>Tab completion is available for tool names.</p>
