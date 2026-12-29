@@ -106,8 +106,11 @@ export function getRelativeTimeString(date: Date): string {
     return `${diffInHours}h ago`;
   }
 
-  const diffInDays = Math.floor(diffInHours / 24);
-  if (diffInDays === 1) {
+  // From here on calendar days count, as in getDateGroup: 40 hours ago can be the
+  // day before yesterday. Rounded, because a day has 23 or 25 hours when clocks change.
+  const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const diffInDays = Math.round((startOfDay(now) - startOfDay(date)) / 86_400_000);
+  if (diffInDays <= 1) {
     return 'yesterday';
   }
   if (diffInDays < 7) {
