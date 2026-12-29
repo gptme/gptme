@@ -698,8 +698,10 @@ export function SetupWizard() {
         }
       } catch (err) {
         // fetch throws a TypeError when nothing answers, e.g. after the app's
-        // server crashed. The app can start it again.
-        if (!canRestart || !(err instanceof TypeError)) throw err;
+        // server crashed. The app can start that one again, but no other server.
+        const usesOwnServer =
+          connectionConfig.baseUrl.replace(/\/+$/, '') === `http://127.0.0.1:${serverStatus?.port}`;
+        if (!canRestart || !usesOwnServer || !(err instanceof TypeError)) throw err;
         serverDown = true;
       }
       // The server reads its config when it starts, so an edited file only counts

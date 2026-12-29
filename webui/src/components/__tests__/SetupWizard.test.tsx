@@ -2090,6 +2090,29 @@ describe('SetupWizard', () => {
     expect(started).toBe(true);
   });
 
+  it('does not start the local server when a remote server does not answer', async () => {
+    let up = true;
+    mockFetch.mockImplementation(async (url: string) => {
+      if (!up) throw new TypeError('Failed to fetch');
+      return {
+        ok: true,
+        status: 200,
+        json: async () =>
+          url.endsWith('/api/v2/models')
+            ? { models: [], recommended: [] }
+            : { provider_configured: false },
+      };
+    });
+    mockConnectionBaseUrl = 'http://192.168.1.20:5700';
+    await reachProviderStep();
+    up = false;
+    fireEvent.click(screen.getByRole('button', { name: /i configured a provider/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/failed to fetch/i);
+    expect(mockInvokeTauri).not.toHaveBeenCalledWith('stop_server');
+    expect(mockInvokeTauri).not.toHaveBeenCalledWith('start_server');
+  });
+
   it('blocks saving a key while the provider check restarts the server', async () => {
     mockFetch.mockImplementation(async (url: string) => ({
       ok: true,
