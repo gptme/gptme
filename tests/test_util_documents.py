@@ -723,6 +723,26 @@ def test_xlsx_durations_uncalculated_formulas_and_rounding(tmp_path):
     assert "(not calculated: =SUM(A1:B1))" in text
 
 
+def test_xlsx_dates_and_amounts_of_other_countries(tmp_path):
+    """Excel in Chinese has date formats of its own. A format for amounts can have
+    the letters of a date, for a gap as wide as the currency."""
+    amount = (
+        r"_-* #,##0.00\ _D_M_-;\-* #,##0.00\ _D_M_-;_-* &quot;-&quot;??\ _D_M_-;_-@_-"
+    )
+    styles = (
+        f'<styleSheet {S}><numFmts><numFmt numFmtId="170" formatCode="{amount}"/></numFmts>'
+        '<cellXfs><xf numFmtId="31"/><xf numFmtId="57"/><xf numFmtId="32"/><xf numFmtId="170"/></cellXfs></styleSheet>'
+    )
+    path = _one_sheet(
+        tmp_path / "t.xlsx",
+        '<row r="1"><c r="A1" s="0"><v>43831</v></c><c r="B1" s="1"><v>43831.5</v></c>'
+        '<c r="C1" s="2"><v>0.75</v></c><c r="D1" s="3"><v>1234.5</v></c></row>',
+        styles,
+    )
+    text = document_to_text(path).text
+    assert "| 2020-01-01 | 2020-01-01 12:00:00 | 18:00:00 | 1234.5 |" in text
+
+
 OD = (
     'xmlns:o="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
     'xmlns:t="urn:oasis:names:tc:opendocument:xmlns:table:1.0" '
