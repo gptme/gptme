@@ -590,3 +590,35 @@ def test_redirect_support_does_not_skip_unverifiable_commands(command: str) -> N
 )
 def test_literal_gh_named_redirect_target_is_allowed(command: str) -> None:
     assert gh.evaluate(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "for n in 1 2; do gh pr view $n && awk '{print $1, $2}' file; done",
+        'for n in 1 2; do gh pr list --json number && python3 script.py "$1" "$2"; done',
+        'for n in 1 2; do gh pr view $n && echo "$a" "$b"; done',
+        'for n in 1 2; do gh pr view $n && printf \'%s %s\\n\' "$a" "$b"; done',
+    ],
+)
+def test_plain_program_with_computed_args_next_to_gh_read_is_allowed(
+    command: str,
+) -> None:
+    assert gh.evaluate(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'for n in 1; do gh pr view $n; $GH $SUB 1 -b "$BODY"; done',
+        "for n in 1; do gh pr view $n; env FOO=1 $GH $SUB 1; done",
+        "for n in 1; do gh pr view $n; timeout 10 $GH $SUB 1; done",
+        "for n in 1; do gh pr view $n; FOO=1 $GH pr comment 1; done",
+        "for n in 1; do gh pr view $n; if true; then $GH pr comment 1; fi; done",
+        "for n in 1; do gh pr view $n; /usr/bin/env $GH pr comment 1; done",
+    ],
+)
+def test_computed_head_and_wrappers_next_to_gh_read_stay_refused(
+    command: str,
+) -> None:
+    assert gh.evaluate(command) is not None

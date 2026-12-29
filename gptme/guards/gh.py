@@ -221,6 +221,65 @@ _GH_OBJECTS = frozenset(
     }
 )
 _SUBSTITUTION = re.compile(r"\$\([^()]*\)")
+_LEADING_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_SHELL_KEYWORDS = frozenset(
+    {
+        "if",
+        "then",
+        "else",
+        "elif",
+        "fi",
+        "do",
+        "done",
+        "while",
+        "until",
+        "for",
+        "in",
+        "case",
+        "esac",
+        "time",
+        "!",
+        "{",
+        "}",
+    }
+)
+_COMMAND_WRAPPERS = frozenset(
+    {
+        "ash",
+        "bash",
+        "builtin",
+        "chrt",
+        "command",
+        "csh",
+        "dash",
+        "doas",
+        "env",
+        "eval",
+        "exec",
+        "find",
+        "fish",
+        "flock",
+        "ionice",
+        "ksh",
+        "nice",
+        "nohup",
+        "parallel",
+        "runuser",
+        "script",
+        "setsid",
+        "sh",
+        "ssh",
+        "stdbuf",
+        "su",
+        "sudo",
+        "taskset",
+        "tcsh",
+        "timeout",
+        "watch",
+        "xargs",
+        "zsh",
+    }
+)
 
 
 def _may_compute_gh(text: str) -> bool:
@@ -236,10 +295,23 @@ def _may_compute_gh(text: str) -> bool:
         text = _SUBSTITUTION.sub("$", text)
     for segment in re.split(r"[\n;|&()]", text):
         computed = option = False  # only options since a computed word
+        saw_head = False
         for word in segment.split():
             word = word.lstrip("`")  # starts a program, like `$(`
-            if word.rsplit("/", 1)[-1] == "gh":
+            base = word.rsplit("/", 1)[-1]
+            if base == "gh":
                 break  # a visible call, which _only_reads judges itself
+            if not saw_head:
+                if word in _SHELL_KEYWORDS or _LEADING_ASSIGNMENT.match(word):
+                    continue
+                saw_head = True
+                if (
+                    "$" not in word
+                    and "`" not in word
+                    and "{" not in word
+                    and base not in _COMMAND_WRAPPERS
+                ):
+                    break  # plain non-wrapper program; its args cannot be gh
             if computed and (word in _GH_OBJECTS or ("{" in word and "}" in word)):
                 return True
             if "$" in word or "`" in word:
