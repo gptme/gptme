@@ -16,6 +16,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from ._brace_expansion import TooManyWords, expand_braces
 from ._credential_captured_stdin import hoisted_operands
 from ._credential_output import _SHELLS, _command_string, _last_command, _unwrap
 from ._credential_words import _hoisted_words, _split_words, argument_word
@@ -465,9 +466,9 @@ def _parse_grep(
             result.pattern_file = True
             result.pattern_files.append(value)
         elif flag in {"include", "exclude"}:
-            result.filters.append((flag == "include", value))
+            result.filters.append((flag == "include", _bash_glob_pattern(value)))
         elif flag == "exclude_dir":
-            result.exclude_dirs.append(value)
+            result.exclude_dirs.append(_bash_glob_pattern(value))
         elif flag == "exclude_from":
             try:
                 path = (
@@ -485,7 +486,9 @@ def _parse_grep(
             for record in data.split(b"\n"):
                 record = record.rstrip(b" \t\r\v\f")
                 if record:
-                    result.filters.append((False, os.fsdecode(record)))
+                    result.filters.append(
+                        (False, _bash_glob_pattern(os.fsdecode(record)))
+                    )
         elif flag == "d":
             # The value may be shortened too: `-d rec`.
             value = _full_long_option(value, _GREP_DIRECTORY_ACTIONS)
@@ -1415,9 +1418,21 @@ def find_secret_reach(
 
     # Each script brings its own redirect table: byte offsets start at 0 in every
     # parsed tree, so a shared one would hand a command another script's redirects.
-    pending: list[tuple[Any, dict[tuple[int, int, str], list[object]]]] = [
-        (root, {}) for root in parse_readings(command.encode())
-    ]
+    pending: list[tuple[Any, dict[tuple[int, int, str], list[object]]]] = []
+    too_many_words = False
+
+    def add_script(script: str) -> None:
+        # As written too: `sh` may be a shell that expands no braces.
+        nonlocal too_many_words
+        sources = [script.encode()]
+        try:
+            sources.append(expand_braces(sources[0]))
+        except TooManyWords:
+            too_many_words = True
+        for source in dict.fromkeys(sources):
+            pending.extend((root, {}) for root in parse_readings(source))
+
+    add_script(command)
     while pending:
         node, redirected = pending.pop()
         pending.extend((child, redirected) for child in node.named_children)
@@ -1457,10 +1472,12 @@ def find_secret_reach(
             # `bash -c 'cat .env'`: the script is judged like the outer command.
             # Each nested script is shorter than its parent, so this ends.
             if script := _command_string(words[1:], wrapper=name):
-                pending.extend((root, {}) for root in parse_readings(script.encode()))
+                add_script(script)
             continue
         if name not in _READERS:
             continue
+        if too_many_words:
+            return (node.text or b"").decode(errors="replace")
         grep: _Grep | None = None
         if name == "ag":
             grep = _parse_ag(
