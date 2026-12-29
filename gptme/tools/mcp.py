@@ -27,7 +27,6 @@ from ..hooks.confirm import (
     ConfirmAction,
     approved_by_human,
     declined_message,
-    skip_reason,
 )
 from ..message import Message
 from .base import (
@@ -545,9 +544,6 @@ def execute_mcp(
                     ),
                     default_confirm=False,
                 )
-                if review.action == ConfirmAction.SKIP and not skip_reason(review):
-                    yield declined_message(review)
-                    return
                 if review.action != ConfirmAction.CONFIRM or not review.human:
                     yield Message(
                         "system",
