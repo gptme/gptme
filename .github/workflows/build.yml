@@ -348,7 +348,7 @@ jobs:
     - name: Install dependencies
       run: uv sync --extra server --extra pyinstaller --frozen
 
-    # webui/dist is a deterministic build of webui/**; cache it on non-release
+    # webui/dist is built from webui/** and media/chime.wav only; cache it on non-release
     # runs so Python-only PRs and master pushes skip Node setup, npm ci, and
     # vite build (~45s on Ubuntu, ~60s on macOS). Release tags always build fresh.
     - name: Cache built webui
@@ -357,7 +357,7 @@ jobs:
       uses: actions/cache@v6
       with:
         path: webui/dist
-        key: webui-dist-${{ runner.os }}-${{ hashFiles('webui/**') }}
+        key: webui-dist-${{ runner.os }}-${{ hashFiles('webui/**', 'media/chime.wav') }}
 
     - name: Set up Node.js
       if: steps.webui-dist-cache.outputs.cache-hit != 'true'

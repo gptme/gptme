@@ -6,12 +6,6 @@ on:
     # No `paths` on master pushes: release.yml judges only the runs on the release
     # commit itself, and a path-filtered workflow creates no run at all, so an
     # earlier commit's failure here would go unseen at a later docs-only HEAD.
-    # Instead, push-gate skips heavy jobs when no WebUI/server/runtime inputs
-    # changed since the last green push, and the nightly schedule below exercises
-    # the full checkout unconditionally.
-  schedule:
-    - cron: '47 3 * * *'
-  workflow_dispatch:
   pull_request:
     branches: [ master, 'dev/*' ]
     # ready_for_review is not in the default pull_request types; it starts the
@@ -46,61 +40,7 @@ defaults:
     working-directory: webui
 
 jobs:
-  # On master pushes, skip build/e2e/deploy when no WebUI or server inputs
-  # changed since the last green WebUI push run. Using the last *green* push
-  # preserves release.yml's fail-closed check: an earlier failure keeps the
-  # baseline before the broken commit, so later pushes re-run until green.
-  push-gate:
-    name: Detect WebUI push changes
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      actions: read
-    outputs:
-      run: ${{ steps.gate.outputs.changed }}
-    steps:
-    - uses: actions/checkout@v7
-      with:
-        fetch-depth: 0
-        filter: blob:none
-
-    - name: Check changes since last green WebUI push
-      id: gate
-      working-directory: .
-      env:
-        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        REPO: ${{ github.repository }}
-        HEAD_SHA: ${{ github.sha }}
-      run: |
-        python3 scripts/ci_push_changed.py \
-          --workflow webui.yml \
-          --repo "$REPO" \
-          --head "$HEAD_SHA" \
-          --path 'webui/**' \
-          --path 'media/chime.wav' \
-          --path 'gptme/server/**' \
-          --path 'gptme/llm/llm_mock.py' \
-          --path 'gptme/llm/__init__.py' \
-          --path 'gptme/chat.py' \
-          --path 'gptme/logmanager.py' \
-          --path 'gptme/message.py' \
-          --path 'gptme/session.py' \
-          --path 'pyproject.toml' \
-          --path 'uv.lock' \
-          --path 'Makefile' \
-          --path 'scripts/validate_release_package.py' \
-          --path 'scripts/verify_cloudflare_pages_deep_links.py' \
-          --path '.github/workflows/webui.yml' \
-          --path '.github/workflows/webui-visual-diff.yml' \
-          --path '.github/scripts/diff-screenshots.sh' \
-          --path 'scripts/ci_push_changed.py' \
-          >> "$GITHUB_OUTPUT"
-
   build:
-    needs: [push-gate]
-    if: always() && !cancelled() && (github.event_name != 'push' || needs.push-gate.outputs.run != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -214,10 +154,7 @@ jobs:
     # 35m leaves room without letting a hung stable pass cancel the job.
     timeout-minutes: 35
     needs: build
-    # On PRs, push-gate is skipped; GitHub propagates skipped ancestors to
-    # downstream jobs that rely on implicit success(), so check build's result
-    # explicitly while keeping the draft guard as the leading conjunct.
-    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (always() && !cancelled() && needs.build.result == 'success')
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     steps:
     - uses: actions/checkout@v7
       with:

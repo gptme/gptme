@@ -208,8 +208,7 @@ def test_webui_drafts_run_only_the_lint_steps() -> None:
         "Unused files and dependencies",
         "Upload dist artifact",  # master only
     ]
-    _assert_leading_draft_guard(workflow["jobs"]["e2e"]["if"], "e2e")
-    assert "needs.build.result == 'success'" in workflow["jobs"]["e2e"]["if"]
+    assert workflow["jobs"]["e2e"]["if"] == DRAFT_GUARD
     assert "draft == false" in workflow["jobs"]["screenshots"]["if"]
 
 
