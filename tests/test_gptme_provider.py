@@ -750,6 +750,24 @@ def test_device_flow_authorize_invalid_number(field: str, value: object):
         device_flow_authenticate()
 
 
+def test_device_flow_waits_between_polls_when_server_sends_zero():
+    """An interval of 0 must not turn polling into a tight request loop."""
+    from gptme.llm.llm_gptme import device_flow_authenticate
+
+    auth_resp, tok_resp = _mock_device_flow_responses()
+    auth_resp.json.return_value["interval"] = 0
+    pending = MagicMock(status_code=428)
+
+    with (
+        patch("requests.post", side_effect=[auth_resp, pending, tok_resp]),
+        patch("gptme.llm.llm_gptme._save_token"),
+        patch("gptme.llm.llm_gptme.time.sleep") as sleep,
+    ):
+        device_flow_authenticate()
+
+    assert [call.args[0] for call in sleep.call_args_list] == [1, 1]
+
+
 @pytest.mark.parametrize(
     "source", ["runtime", "process", "chat", "project", "user", "base-url"]
 )

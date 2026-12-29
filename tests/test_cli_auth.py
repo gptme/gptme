@@ -647,3 +647,17 @@ def test_device_code_prompt_escapes_rich_markup() -> None:
     assert "AB[/bar]" in text
     assert "https://x.test/[/foo]" in text
     assert "https://x.test/[/baz]" in text
+
+
+def test_device_poll_waits_when_server_sends_zero():
+    """Neither a zero interval nor a zero back-off may remove the wait."""
+    from gptme.cli import auth
+
+    outcomes = iter([None, auth._SlowDown(0), "token"])
+    with patch("gptme.cli.auth.time.sleep") as sleep:
+        result = auth._poll_device_authorization(
+            lambda: next(outcomes), interval=0, expires_in=60
+        )
+
+    assert result == "token"
+    assert [call.args[0] for call in sleep.call_args_list] == [1, 1, 1]
