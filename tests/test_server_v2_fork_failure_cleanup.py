@@ -3,6 +3,7 @@ at any step used to leave a listed fork: with the default config (workspace no
 longer the source's project directory), or half-copied attachments/log."""
 
 import errno
+from pathlib import Path
 
 import pytest
 
@@ -84,3 +85,65 @@ def test_failed_fork_leaves_no_partial_conversation(
     # A concurrent listing that scanned the half-made fork must not publish it.
     assert api_v2._conversations_listing is None
     assert api_v2._conversations_cache is None
+
+
+@pytest.mark.parametrize("probe_errno", [None, errno.EACCES, errno.EIO])
+def test_failed_fork_logs_warning_when_cleanup_leaves_directory(
+    client, monkeypatch, tmp_path, caplog, probe_errno
+):
+    project = tmp_path / "project"
+    project.mkdir()
+    r = client.put(
+        f"/api/v2/conversations/{_SRC}",
+        json={
+            "config": {"chat": {"workspace": str(project)}},
+            "messages": [{"role": "user", "content": "hello"}],
+        },
+    )
+    assert r.status_code == 200, r.get_json()
+    before = {p.name for p in get_logs_dir().iterdir()}
+    n = len(client.get(f"/api/v2/conversations/{_SRC}").get_json()["log"])
+
+    api_v2._invalidate_conversations_cache()
+    client.get("/api/v2/conversations?limit=1")
+    assert api_v2._conversations_listing or api_v2._conversations_cache
+
+    real_lstat = Path.lstat
+    cleanup_attempted = False
+
+    def fail_cleanup(*args, **kwargs):
+        nonlocal cleanup_attempted
+        cleanup_attempted = True
+
+    def lstat(path):
+        if cleanup_attempted and probe_errno is not None:
+            if path.parent == get_logs_dir() and path.name != _SRC:
+                raise OSError(probe_errno, "Cannot stat partial fork directory")
+        return real_lstat(path)
+
+    # Simulate shutil.rmtree failing to remove the partial fork directory
+    # (e.g. open file handle on Windows or permission/I/O error).
+    with (
+        caplog.at_level("WARNING", logger=api_v2.logger.name),
+        monkeypatch.context() as m,
+    ):
+        _fail_config_save(m)
+        m.setattr(api_v2.shutil, "rmtree", fail_cleanup)
+        m.setattr(Path, "lstat", lstat)
+        r = client.post(f"/api/v2/conversations/{_SRC}/fork?after_message={n - 1}")
+
+    assert r.status_code == 507, r.get_json()
+    assert api_v2._conversations_listing is None
+    assert api_v2._conversations_cache is None
+    leftover = {p.name for p in get_logs_dir().iterdir()} - before
+    assert len(leftover) == 1
+    leftover_name = next(iter(leftover))
+    warning = (
+        "Failed to clean up partial fork directory"
+        if probe_errno is None
+        else "Could not verify cleanup of partial fork directory"
+    )
+    assert any(
+        warning in rec.message and leftover_name in rec.message
+        for rec in caplog.records
+    ), [rec.message for rec in caplog.records]
