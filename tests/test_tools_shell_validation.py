@@ -2113,6 +2113,10 @@ class TestSensitiveArgs:
         assert not is_allowlisted("cat '~/README.md'", tmp_path)
         # Where the quotes cannot be read apart, the `~` may be a name: ask.
         assert not is_allowlisted('cat "\\"" ~/README.md', tmp_path)
+        # Any quoted character in the prefix makes it a name, not a home.
+        (tmp_path / "~x").mkdir()
+        for command in ('cat ~"x"/README.md', "cat ~\\x/README.md", "cat ~x/README.md"):
+            assert not is_allowlisted(command, tmp_path), command
 
 
 # ── P2: Unquoted backtick detection ─────────────────────────────────────────

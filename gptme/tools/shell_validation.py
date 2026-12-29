@@ -589,8 +589,9 @@ def _quoted_words(piece: str, count: int) -> list[bool]:
 def _tilde_expanded_words(piece: str, count: int) -> list[bool]:
     """Per word of ``piece``: whether the shell reads its leading ``~`` as a home.
 
-    That is so only when the word starts with a bare ``~``. If the lexing is not
-    understood, nothing counts as expanded, so every ``~`` stays a possible name.
+    That is so only when the prefix up to the first ``/`` has no quote, escape or
+    expansion in it (``~"x"/y`` is a name). If the lexing is not understood,
+    nothing counts as expanded, so every ``~`` stays a possible name.
     """
     lexer = shlex.shlex(piece, posix=False, punctuation_chars="><")
     lexer.whitespace_split = True
@@ -598,7 +599,7 @@ def _tilde_expanded_words(piece: str, count: int) -> list[bool]:
     raw = list(lexer)
     if len(raw) != count:
         return [False] * count
-    return [word.startswith("~") for word in raw]
+    return [re.match(r"~[^/'\"\\$`]*(?:/|$)", word) is not None for word in raw]
 
 
 def _command_segments(
