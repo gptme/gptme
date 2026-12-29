@@ -485,6 +485,8 @@ def providers_test(provider_name: str):
     try:
         from openai import NotFoundError, OpenAI  # fmt: skip
 
+        from ..llm.credential_errors import redact_keys  # fmt: skip
+
         client = OpenAI(api_key=api_key, base_url=provider_cfg.base_url, timeout=10)
 
         click.echo("   Connecting...")
@@ -495,7 +497,7 @@ def providers_test(provider_name: str):
             # Not found, or a web page, which the SDK trips over (AttributeError).
             click.echo("   ❌ The server answers, but not with a list of models.")
             if isinstance(e, NotFoundError):
-                click.echo(f"      It says: {e}")
+                click.echo(f"      It says: {redact_keys(str(e), [api_key])}")
             if not provider_cfg.base_url.rstrip("/").endswith("/v1"):
                 click.echo("      Check the base URL: it usually ends in /v1.")
             sys.exit(1)
@@ -525,7 +527,8 @@ def providers_test(provider_name: str):
                 )
 
     except Exception as e:
-        click.echo(f"   ❌ Connection failed: {e}")
+        # Some servers repeat the key they refused
+        click.echo(f"   ❌ Connection failed: {redact_keys(str(e), [api_key])}")
         sys.exit(1)
 
 
@@ -2271,11 +2274,13 @@ def models_test(model_name: str | None, as_json: bool):
     try:
         init_llm(provider)
         from ..llm import _chat_complete  # fmt: skip
+        from ..llm.credential_errors import without_sent_key  # fmt: skip
         from ..llm.retry_policy import limit_attempts  # fmt: skip
+        from ..llm.sent_keys import capture_sent_keys  # fmt: skip
 
         start = time.monotonic()
         # A chat waits out an outage for minutes. A test has to say what's wrong.
-        with limit_attempts(2):
+        with limit_attempts(2), capture_sent_keys():
             response, metadata = _chat_complete(
                 [
                     Message("system", "You are a test assistant."),
@@ -2303,11 +2308,12 @@ def models_test(model_name: str | None, as_json: bool):
             click.echo(f"✅ Model {model_name!r} is working correctly")
 
     except Exception as e:
-        result["error"] = str(e)
+        # Some servers repeat the key they refused
+        result["error"] = without_sent_key(str(e), str(provider), e)
         if as_json:
             click.echo(json.dumps(result, indent=2))
         else:
-            click.echo(f"   ❌ Request failed: {e}")
+            click.echo(f"   ❌ Request failed: {result['error']}")
             from ..llm.llm_openai import NotAChatReplyError  # fmt: skip
 
             if isinstance(e, NotAChatReplyError):
