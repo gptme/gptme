@@ -50,9 +50,16 @@ export function cloudSignInExpired(client: CloudClient): boolean {
   return expiry !== null && expiry <= Date.now() / 1000;
 }
 
-/** Whether this refusal means that only a new sign-in helps. `body` is the answer's JSON, if any. */
-export function isSignInEnded(client: CloudClient, status: number, body: unknown): boolean {
+/**
+ * Whether this refusal means that only a new sign-in helps. `body` is the answer's JSON, if any.
+ *
+ * gptme.ai refuses an expired token with a 403 too, as an HTML page from its gateway. A 403 in
+ * JSON comes from the server behind the gateway: the token was accepted, the action was not.
+ */
+export function isSignInEnded(client: CloudClient, response: Response, body: unknown): boolean {
+  const { status } = response;
   if (status !== 401 && status !== 403) return false;
+  if (status === 403 && response.headers?.get('Content-Type')?.includes('json')) return false;
   if (cloudSignInExpired(client)) return true;
   if (status !== 401 || !hasAppPass(client)) return false;
   const code = (body as { error?: unknown } | null)?.error;

@@ -1521,7 +1521,7 @@ export class ApiClient {
     if (!response.ok) {
       // Try to extract error message from response body (may be non-JSON, e.g. proxy HTML)
       // An expired JWT needs only the refusal status, not a possibly stalled body.
-      const errorData = isSignInEnded(this, response.status, null)
+      const errorData = isSignInEnded(this, response, null)
         ? null
         : await parseErrorJson(response).catch((err) => {
             // Operator polling must retain a refusal even if its body is aborted.
@@ -1529,7 +1529,7 @@ export class ApiClient {
             if (preserveHttpError) return null;
             throw err;
           });
-      if (isSignInEnded(this, response.status, errorData)) {
+      if (isSignInEnded(this, response, errorData)) {
         this.signInEnded$.set(true);
         throw new ApiClientError(CLOUD_SIGN_IN_ENDED, 401); // not the gateway's "invalid or expired token"
       }
@@ -1665,7 +1665,7 @@ export class ApiClient {
         clearTimeout(timer);
       }
     }
-    return isSignInEnded(this, response.status, body);
+    return isSignInEnded(this, response, body);
   }
 
   private adoptSupersedingProbe(probe: ProbeAttempt): Promise<boolean> {
@@ -1745,7 +1745,7 @@ export class ApiClient {
         authResponse = await this.fetchWithTimeout(authUrl, {}, 3000);
         if (this._probeNonce !== nonce) return this.adoptSupersedingProbe(probe);
       }
-      if (authResponse.status === 401 || isSignInEnded(this, authResponse.status, null)) {
+      if (authResponse.status === 401 || isSignInEnded(this, authResponse, null)) {
         console.error(
           'API accepted the root probe but rejected authenticated routes:',
           authResponse.status

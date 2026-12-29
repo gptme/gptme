@@ -81,6 +81,32 @@ describe('a gptme.ai sign-in that ran out', () => {
     expect(MockEventSource.instances.length).toBeGreaterThan(1);
   });
 
+  // What gptme.ai's gateway sends for an expired token.
+  it('reads the HTML 403 of the gateway as ended', async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 403,
+      headers: new Headers({ 'Content-Type': 'text/html' }),
+    });
+    const client = new ApiClient(CLOUD, `Bearer ${jwt(-60)}`, sse(3600));
+    await expect(client.getVoiceStatus()).rejects.toThrow('Your gptme.ai sign-in has ended.');
+    expect(client.signInEnded$.get()).toBe(true);
+  });
+
+  it('stays signed in, and shows the reason, when a fast clock meets a permission refusal', async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 403,
+      headers: new Headers({ 'Content-Type': 'application/json' }),
+      json: async () => ({ error: 'Path is outside the workspace' }),
+    });
+    const client = new ApiClient(CLOUD, `Bearer ${jwt(-60)}`, sse(3600));
+    await expect(client.getVoiceStatus()).rejects.toThrow('Path is outside the workspace');
+    await failStream(client);
+    expect(client.signInEnded$.get()).toBe(false);
+    expect(MockEventSource.instances.length).toBeGreaterThan(1);
+  });
+
   it('fails a send at once, with the reason, instead of waiting for the stream', async () => {
     answer(401);
     const client = new ApiClient(CLOUD, `Bearer ${jwt(-60)}`, sse(3600));
