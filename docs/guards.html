@@ -679,7 +679,10 @@ program).</p></td>
 login files such as <code class="docutils literal notranslate"><span class="pre">.npmrc</span></code>, <code class="docutils literal notranslate"><span class="pre">.netrc</span></code> and <code class="docutils literal notranslate"><span class="pre">credentials.json</span></code>,
 <code class="docutils literal notranslate"><span class="pre">.pem</span></code>/<code class="docutils literal notranslate"><span class="pre">.key</span></code>-style files and globs that expand to them, also inside
 <code class="docutils literal notranslate"><span class="pre">bash</span> <span class="pre">-c</span> <span class="pre">'...'</span></code>. A recursive search is denied only if it would print a
-value from such a file.</p></td>
+value from such a file. Inside gptme, the file tools (<code class="docutils literal notranslate"><span class="pre">read</span></code>, <code class="docutils literal notranslate"><span class="pre">save</span></code>,
+<code class="docutils literal notranslate"><span class="pre">append</span></code>, <code class="docutils literal notranslate"><span class="pre">patch</span></code> and the like) may open files in the <code class="docutils literal notranslate"><span class="pre">memory</span></code>,
+<code class="docutils literal notranslate"><span class="pre">lessons</span></code> and <code class="docutils literal notranslate"><span class="pre">skills</span></code> folders of <code class="docutils literal notranslate"><span class="pre">~/.config/gptme</span></code>. Shell commands,
+Python code and <code class="docutils literal notranslate"><span class="pre">rag_index</span></code> may not.</p></td>
 </tr>
 <tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">credential-output</span></code></p></td>
 <td><p>Commands that print credentials: shell xtrace (<code class="docutils literal notranslate"><span class="pre">bash</span> <span class="pre">-x</span></code>, <code class="docutils literal notranslate"><span class="pre">set</span> <span class="pre">-x</span></code>),
