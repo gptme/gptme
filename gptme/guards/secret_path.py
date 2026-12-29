@@ -44,13 +44,31 @@ _GPTME_NOTE_DIRS = ("memory", "lessons", "skills")
 # What can lead out of a folder again: ``..``, a glob that matches it, or text
 # only the shell knows the value of.
 _MAY_LEAVE_FOLDER = re.compile(r"\.\.|\.[*?]|[$`{\[(\\]")
-# Commands that go on from the folder they are given: after ``cd`` any relative name
-# counts, ``git log -p`` prints the whole repository, and ``xargs`` gets paths the
-# guard does not see. Matched as a word anywhere, because much can stand before it
-# (``timeout 5 git``); a note about git asks once too often instead.
-_LEAVES_FOLDER_COMMAND = re.compile(
-    r"(?:^|[\s;&|]|bin/)(?:cd|pushd|git|xargs|dirname|realpath|readlink)(?=[\s;&|]|$)"
+# The only commands that may use a note folder: they stay with the files they are
+# given. A list of the others (``cd``, ``git -C``, ``xargs``, ``env -C``) is never
+# complete, because each has more names (``/usr/lib/git-core/git``, ``hub``).
+_NOTE_COMMANDS = frozenset(
+    "cat cp cut echo egrep fgrep find grep head ls mkdir mv printf rg rm sed sort"
+    " stat tail tee touch tr true uniq wc".split()
 )
+# Options of these that run a program, read file names from a file or set a variable.
+_LEAVING_OPTION = {
+    "find": re.compile(r"-(?:exec|ok|files0-from)"),
+    "printf": re.compile(r"-v"),  # sets a variable, also ``HOME``
+    "rg": re.compile(r"--(?:pre|hostname-bin)(?:=|$)"),
+    "sort": re.compile(r"--[cf]"),  # --compress-program, --files0-from
+    "wc": re.compile(r"--f"),  # --files0-from
+}
+# ``sed`` can run programs too (``1e cmd``, ``s/a/b/e``), so only plain scripts.
+_PLAIN_SED_OPTION = re.compile(r"-[nEr]*(?:i\S*)?")
+_PLAIN_SED_SCRIPT = re.compile(
+    r"(?:\d+(?:,\d+)?|/[^/\n]*/)?"
+    r"(?:[dp]|s(?P<sep>[/|#,])(?:(?!(?P=sep)).)*(?P=sep)(?:(?!(?P=sep)).)*(?P=sep)[gIip\d]*)"
+)
+_HEREDOC = re.compile(
+    r"(?<!<)<<(-)?[ \t]*(['\"]?)(\w+)\2(?=[\s;&|>])([^\n]*)\n(?:.*\n)*?(?(1)\t*)\3(?=\n|\Z)"
+)
+_REDIRECTIONS = frozenset({">", ">>", "<", ">&", "<&", "&>", "&>>", ">|", "<<<"})
 
 # Sensitive home-relative directory prefixes (resolved against "~").
 # If a tool reads a path under one of these, it's a secret-path access.
@@ -181,7 +199,64 @@ def _command_may_leave_folder(cmd: str) -> bool:
     """
     text = re.sub(r"\$(?:HOME|XDG_CONFIG_HOME)\b", "", re.sub(r"['\"]", "", cmd))
     text = re.sub(r"\$\{(?:HOME|XDG_CONFIG_HOME)\}", "", text)
-    return bool(_MAY_LEAVE_FOLDER.search(text) or _LEAVES_FOLDER_COMMAND.search(text))
+    return bool(_MAY_LEAVE_FOLDER.search(text)) or not _only_note_commands(cmd)
+
+
+def _shell_tokens(text: str) -> list[str]:
+    """Words and operators of ``text``; raises ``ValueError`` on an open quote."""
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|<>\n")
+    lexer.whitespace = " \t"
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    return list(lexer)
+
+
+def _only_note_commands(cmd: str) -> bool:
+    """Whether ``cmd`` runs nothing but ``_NOTE_COMMANDS``; False if in doubt."""
+    try:
+        while heredoc := _HEREDOC.search(cmd):
+            # Raise if the ``<<`` is quoted, or a quote after it goes past the line.
+            _shell_tokens(cmd[: heredoc.start()])
+            _shell_tokens(heredoc[4])
+            cmd = cmd[: heredoc.start()] + heredoc[4] + cmd[heredoc.end() :]
+        if re.search(r"(?:^|[\s;&|<>])#", cmd):
+            return False  # quotes in a comment would hide the lines after it
+        if re.search(r"(['\"])[;&|<>\n]*\1", cmd):
+            return False  # a quoted ``;`` would look like the end of a command
+        tokens = _shell_tokens(cmd)
+    except ValueError:
+        return False
+    words: list[str] = []
+    after_redirection = False
+    for token in [*tokens, "\n"]:
+        if token in _REDIRECTIONS:
+            if not words or after_redirection:
+                return False
+            after_redirection = True
+        elif not token.strip(";&|\n"):  # the end of a command
+            if words and not _is_note_command(words):
+                return False
+            words, after_redirection = [], False
+        elif token.strip(";&|<>\n") == "":
+            return False  # an operator not known here
+        else:  # also the file redirected to
+            words.append(token)
+            after_redirection = False
+    return True
+
+
+def _is_note_command(words: list[str]) -> bool:
+    name, *args = words
+    if name not in _NOTE_COMMANDS:
+        return False
+    if name == "sed":
+        options = [arg for arg in args if arg.startswith("-")]
+        script = next((arg for arg in args if not arg.startswith("-")), "")
+        return all(map(_PLAIN_SED_OPTION.fullmatch, options)) and bool(
+            _PLAIN_SED_SCRIPT.fullmatch(script)
+        )
+    leaving = _LEAVING_OPTION.get(name)
+    return not (leaving and any(map(leaving.match, args)))
 
 
 def _is_gptme_note(expanded: str, config_dir: str) -> bool:

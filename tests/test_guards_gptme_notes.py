@@ -6,7 +6,11 @@ from pathlib import Path
 import pytest
 
 from gptme.guards import check
-from gptme.guards.secret_path import _is_secret_path, reads_secret
+from gptme.guards.secret_path import (
+    _command_may_leave_folder,
+    _is_secret_path,
+    reads_secret,
+)
 from gptme.hooks.guardrails import (
     _file_tool_secret_path_reason,
     _ipython_secret_path_reason,
@@ -70,6 +74,7 @@ def test_notes_are_not_secret(config_dir: Path, folder: str) -> None:
     for command in (
         f"ls {config_dir}/{folder}",
         f"ls -la {config_dir}/{folder}/",
+        f"find {config_dir}/{folder} -name 'a*'",
         f"cat {config_dir}/{folder}/a.md",
         f"cat {config_dir}/{folder}/*.md",
         f"grep -rn walnuts {config_dir}/{folder}",
@@ -79,6 +84,11 @@ def test_notes_are_not_secret(config_dir: Path, folder: str) -> None:
         f"cat {config_dir}/{folder}/git-cd.md",
         f"sed -i /walnuts/d '{config_dir}/{folder}/a.md'",
         f"echo 'no walnuts' >> {config_dir}/{folder}/a.md",
+        f"sed -i 's/walnuts/nuts/g' {config_dir}/{folder}/a.md",
+        f"sed -n 1,5p {config_dir}/{folder}/a.md 2>/dev/null || true",
+        f"echo 'uses git; and cd' >> {config_dir}/{folder}/a.md && echo done",
+        f"mkdir -p {config_dir}/{folder}/x\ncat {config_dir}/{folder}/a.md 2>&1",
+        f"cat > {config_dir}/{folder}/a.md <<'EOF'\n# Food\nit's git; no nuts\nEOF\nls",
         f"rm {config_dir}/{folder}/a.md",
     ):
         assert not _denied(command), command
@@ -163,6 +173,29 @@ def test_no_way_out_of_a_note_folder(config_dir: Path, path: str) -> None:
         "GIT_PAGER=cat git -C {memory} show",
         "timeout 5 git -C {memory} show",
         "/usr/bin/git -C {memory} show",
+        "/usr/lib/git-core/git -C {memory} show HEAD:twitter.json",
+        "env -C {memory} /usr/lib/git-core/git-log -p",
+        "hub -C {memory} show",
+        "'git' -C {memory} show",
+        "ls;>x hub -C {memory} show",
+        ">cat hub -C {memory} show",
+        "ls\nhub -C {memory} show",
+        "ls & hub -C {memory} show",
+        "X=1 hub -C {memory} show",
+        "echo '<<EOF'\nhub -C {memory} show\nEOF",
+        "cat <<EOF\nEOF\nhub -C {memory} show\nEOF",
+        "cat <<EOF | hub -C {memory} show\nEOF",
+        "echo hub -C {memory} show | sed 's/^//e'",
+        "sort --compress-program=x {memory}/a.md",
+        "rg --pre x key {memory}",
+        "sed 1e {memory}/a.md",
+        "find -files0-from {memory}/a.md",
+        "echo '<<E \n'; hub -C {memory} show; echo '\nE\n'",
+        "find x ';' cat -exec hub -C {memory} show ';'",
+        "find x '' cat -exec hub -C {memory} show +",
+        "printf -v HOME %s%s . .; cat {memory}/$HOME/twitter.json",
+        "cat <<A 'x\n' ; hub -C {memory} show\nA\ny'",
+        "find {memory} -exec hub show ';'",
         "if true; then cd {memory}; fi",
         "dirname {memory} | xargs -I% cat %/twitter.json",
         "echo {memory} | sed s/memory/twitter.json/ | xargs cat",
@@ -171,6 +204,24 @@ def test_no_way_out_of_a_note_folder(config_dir: Path, path: str) -> None:
 )
 def test_commands_that_lead_out(config_dir: Path, command: str) -> None:
     assert _denied(command.format(memory=config_dir / "memory"))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ls # '\nhub show\n# '",
+        "sed '1e hub show' x",
+        "sed -n -e '1e hub show' x",
+        "sed -n p -e '1e hub show' x",
+        "sed 's/a/b/;1e hub show' x",
+        "echo 'a",
+        "ls |& hub show",
+        "find x '>' -exec hub show ';'",
+        "ls <<E\n\tE\nls '\nE\nhub show\n'",
+    ],
+)
+def test_a_program_hidden_in_a_plain_command(command: str) -> None:
+    assert _command_may_leave_folder(command)
 
 
 def test_from_inside_a_note_folder(

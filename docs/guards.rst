@@ -35,9 +35,11 @@ warning, unless you set ``GPTME_GUARDRAILS=enforce`` (see `Inside gptme`_).
        ``.pem``/``.key``-style files and globs that expand to them, also inside
        ``bash -c '...'``. A recursive search is denied only if it would print a
        value from such a file. The ``memory``, ``lessons`` and ``skills`` folders
-       in ``~/.config/gptme`` are allowed, but not in Python code and not in a
-       command that could lead from there to the logins beside them: one with
-       ``cd``, ``git``, ``xargs``, ``..``, ``$``, brackets or a backslash.
+       in ``~/.config/gptme`` are allowed for the file tools and for plain commands
+       such as ``cat``, ``ls``, ``grep``, ``echo`` and simple ``sed`` edits. Python
+       code, any other command, and one with ``..``, ``$``, brackets or a
+       backslash are still denied there, because they could lead to the logins
+       beside them.
    * - ``credential-output``
      - Commands that print credentials: shell xtrace (``bash -x``, ``set -x``),
        environment dumps (``env``, ``printenv``, bare ``set``/``export -p``) and
