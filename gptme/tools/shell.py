@@ -1,6 +1,12 @@
 """
 The assistant can execute shell commands with bash by outputting code blocks with `shell` as the language.
 
+The lines of a call run one at a time, and the call stops at the first line that
+exits nonzero, like ``set -e``. So if a ``cd`` fails, a following ``rm`` does not run
+in the wrong folder. Commands joined with ``;`` on one line all run, as in Bash.
+To go on past an expected nonzero exit (``grep`` with no match, ``diff`` with a
+difference), write ``|| true`` after it.
+
 Configuration:
     GPTME_SHELL_TIMEOUT: Environment variable to configure command timeout (set before starting gptme)
 
