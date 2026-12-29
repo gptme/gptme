@@ -24,11 +24,11 @@ from collections import deque
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait as futures_wait
-from dataclasses import asdict, replace
+from dataclasses import asdict, fields, replace
 from datetime import datetime, timezone
 from itertools import islice
 from pathlib import Path, PurePath
-from typing import TYPE_CHECKING, BinaryIO, Literal, NamedTuple, cast, get_args
+from typing import TYPE_CHECKING, Any, BinaryIO, Literal, NamedTuple, cast, get_args
 
 import flask
 import tomlkit
@@ -4284,6 +4284,21 @@ def api_conversation_fork(conversation_id: str):
             ).save()
         except BaseException:
             shutil.rmtree(new_logdir, ignore_errors=True)
+            # lstat, not exists(): from Python 3.14 exists() hides stat errors.
+            try:
+                new_logdir.lstat()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                logger.warning(
+                    "Could not verify cleanup of partial fork directory %s",
+                    new_logdir,
+                    exc_info=True,
+                )
+            else:
+                logger.warning(
+                    "Failed to clean up partial fork directory %s", new_logdir
+                )
             # A cold-cache listing may have scanned the half-made fork; drop
             # it so that it cannot publish a phantom entry.
             _invalidate_conversations_cache()
@@ -5092,10 +5107,14 @@ def api_conversation_config_patch(conversation_id: str):
         try:
             chat_config = ChatConfig.load_or_create(logdir, request_config)
             if reset_fields:
-                chat_config = replace(
-                    chat_config,
-                    **{f: getattr(request_config, f) for f in reset_fields},
-                )
+                # Null means the default. Resolve it here: the saved file does so
+                # on reload, but the prompt and response below use this object.
+                resets: dict[str, Any] = {}
+                for f in fields(ChatConfig):
+                    if f.name in reset_fields:
+                        value = getattr(request_config, f.name)
+                        resets[f.name] = f.default if value is None else value
+                chat_config = replace(chat_config, **resets)
             if env_in_patch:
                 chat_config = replace(chat_config, env=request_config.env)
             effective_model = _effective_model_for_effort_validation(chat_config)

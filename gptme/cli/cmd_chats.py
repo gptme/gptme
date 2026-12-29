@@ -93,11 +93,12 @@ def _format_size(size_bytes: int) -> str:
 
 def _init_summary_model() -> None:
     """Set up the provider in use, whose summary model writes the summaries."""
-    from ..init import NoProviderError, init  # fmt: skip
+    from ..init import init  # fmt: skip
 
     try:
         init(None, interactive=False, tool_allowlist=[], tool_format="markdown")
-    except (NoProviderError, KeyError) as e:  # KeyError: the model's key is missing
+    # KeyError: the model's key is missing. ValueError: no provider, or a mistyped model.
+    except (ValueError, KeyError) as e:
         raise click.ClickException(str(e.args[0] if e.args else e)) from e
 
 

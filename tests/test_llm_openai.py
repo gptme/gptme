@@ -4676,6 +4676,11 @@ class TestRecordUsageCacheTokens:
         ("azure/gpt-35-turbo", False),
         ("azure/gpt-35-turbo-16k", False),
         ("azure/gpt-35-turbo-instruct", False),
+        ("azure/gpt-35", False),
+        ("azure/gpt-35-turbo16k", False),
+        ("azure/gpt-35-turbo_prod", False),
+        ("azure/gpt-41-mini", False),
+        ("azure/gpt-52", True),
         ("local/gpt-35-turbo", False),
         ("openai/gpt-4o", False),
         ("openai/gpt-5", True),
@@ -4811,30 +4816,36 @@ class TestOpenrouterModelToModelmeta:
         from gptme.llm.llm_openai import openrouter_model_to_modelmeta
 
         meta = openrouter_model_to_modelmeta(
-            self._model_data("openrouter/anthropic/claude-sonnet-4-20250514"),
-            proxied=True,
+            self._model_data("openrouter/anthropic/claude-sonnet-4-20250514")
         )
         assert meta.full == "openrouter/anthropic/claude-sonnet-4-20250514"
 
     @pytest.mark.parametrize(
-        ("model_id", "proxied"),
-        [("openrouter/free", False), ("openrouter/openrouter/free", True)],
+        "model_id", ["openrouter/free", "openrouter/openrouter/free"]
     )
-    def test_genuine_openrouter_prefixed_id_is_kept(self, model_id, proxied):
+    def test_genuine_openrouter_prefixed_id_is_kept(self, model_id):
         """gptme/gptme#6904: "openrouter/free" became model "free", which 404s."""
         from gptme.llm import _get_base_model
         from gptme.llm.llm_openai import openrouter_model_to_modelmeta
 
-        meta = openrouter_model_to_modelmeta(
-            self._model_data(model_id), proxied=proxied
-        )
+        meta = openrouter_model_to_modelmeta(self._model_data(model_id))
         assert meta.full == "openrouter/openrouter/free"
         assert _get_base_model(meta.full) == "openrouter/free"
 
-    @pytest.mark.parametrize("proxied", [False, True])
+    @pytest.mark.parametrize(
+        ("proxied", "model_id"),
+        [
+            (False, "openrouter/free"),
+            (True, "openrouter/openrouter/free"),
+            # A proxy that passes OpenRouter's own list on unchanged.
+            (True, "openrouter/free"),
+        ],
+    )
     @patch("gptme.llm.llm_openai.requests.get")
     @patch("gptme.llm.llm_openai.get_config")
-    def test_listing_strips_only_proxy_ids(self, mock_get_config, mock_get, proxied):
+    def test_listing_strips_only_added_prefixes(
+        self, mock_get_config, mock_get, proxied, model_id
+    ):
         from gptme.llm.llm_openai import get_available_models
 
         get_available_models.cache_clear()
@@ -4843,7 +4854,6 @@ class TestOpenrouterModelToModelmeta:
             env |= {"LLM_PROXY_API_KEY": "k", "LLM_PROXY_URL": "https://p/messages"}
         mock_get_config.return_value.get_env.side_effect = env.get
         mock_get_config.return_value.get_env_required.side_effect = env.__getitem__
-        model_id = "openrouter/openrouter/free" if proxied else "openrouter/free"
         mock_get.return_value.json.return_value = {"data": [self._model_data(model_id)]}
 
         try:

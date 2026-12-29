@@ -217,7 +217,8 @@ If you could only check helper functions, simulate state by hand, or skip a step
         if has_patch:
             bullets.append(
                 "- **patch**: targeted edits to existing files (conflict-marker format). "
-                "Read the file first so context lines match; do not use patch on CSV/Excel/JSON cells."
+                "Read the file first so context lines match; "
+                "do not use patch on CSV/Excel cells or large JSON datasets."
             )
         if has_save:
             bullets.append(

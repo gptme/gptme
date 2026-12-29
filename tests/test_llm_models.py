@@ -1097,10 +1097,25 @@ def test_openai_compatible_constructor_stamps_default_tool_format():
 
 @pytest.mark.parametrize(
     "bad_context",
-    ["32768", 32768.0, 1e5, -1, -8192, 0, None, True, False, [], {}],
+    [
+        "",
+        "32k",
+        "-1",
+        "0",
+        32768.5,
+        float("inf"),
+        -1,
+        -8192,
+        0,
+        None,
+        True,
+        False,
+        [],
+        {},
+    ],
 )
 def test_openai_compatible_constructor_rejects_invalid_context_length(bad_context):
-    """A non-int or non-positive context_length falls back to the 128k default."""
+    """A context_length that is not a positive whole number falls back to the 128k default."""
     from gptme.llm.llm_openai import _openai_compatible_model_to_modelmeta
 
     meta = _openai_compatible_model_to_modelmeta(
@@ -1121,11 +1136,24 @@ def test_openai_compatible_constructor_keeps_valid_context_length():
 
 @pytest.mark.parametrize(
     "bad_value",
-    ["4096", 4096.5, -1, 0, None, True, False, [0], {}],
+    [
+        "4096.5",
+        "4k",
+        "9" * 5000,
+        4096.5,
+        float("nan"),
+        -1.0,
+        -1,
+        0,
+        None,
+        True,
+        [0],
+        {},
+    ],
 )
 def test_listing_converters_reject_invalid_context_and_max_output(bad_value):
-    """Both listing converters drop a non-int or non-positive context_length and
-    max_completion_tokens (top-level and under top_provider) instead of passing it on."""
+    """Both listing converters drop a context_length and max_completion_tokens
+    that is not a positive whole number (top-level and under top_provider) instead of passing it on."""
     from gptme.llm.llm_openai import (
         _openai_compatible_model_to_modelmeta,
         openrouter_model_to_modelmeta,
@@ -1157,14 +1185,20 @@ def test_listing_converters_reject_invalid_context_and_max_output(bad_value):
     assert router.max_output is None
 
 
-def test_listing_converters_keep_valid_max_output():
+@pytest.mark.parametrize("form", [int, float, str])
+def test_listing_converters_keep_valid_limits(form):
+    """Some servers send 32768.0 or "32768"; that is still the model's real limit."""
     from gptme.llm.llm_openai import (
         _openai_compatible_model_to_modelmeta,
         openrouter_model_to_modelmeta,
     )
 
     compat = _openai_compatible_model_to_modelmeta(
-        {"id": "m", "context_length": 32768, "max_completion_tokens": 4096},
+        {
+            "id": "m",
+            "context_length": form(32768),
+            "max_completion_tokens": form(4096),
+        },
         provider_name="custom",
     )
     assert (compat.context, compat.max_output) == (32768, 4096)
@@ -1172,14 +1206,16 @@ def test_listing_converters_keep_valid_max_output():
     router = openrouter_model_to_modelmeta(
         {
             "id": "vendor/m",
-            "context_length": 32768,
-            "top_provider": {"max_completion_tokens": 2048},
+            "context_length": form(32768),
+            "top_provider": {"max_completion_tokens": form(2048)},
             "pricing": {"prompt": "0", "completion": "0"},
             "architecture": {"input_modalities": ["text"]},
             "supported_parameters": [],
         }
     )
     assert (router.context, router.max_output) == (32768, 2048)
+    for limit in (compat.context, compat.max_output, router.context, router.max_output):
+        assert type(limit) is int
 
 
 def test_model_to_dict_serializes_default_tool_format():

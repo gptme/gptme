@@ -14,6 +14,7 @@ other than ``find``:
 - ``sort -o <file>``                → arbitrary file overwrite
 - ``find -fprintf/-fprint/-fls``    → arbitrary file write
 - ``tree -o <file>``                → arbitrary file write
+- ``tree -R``                       → writes index files into the folders it lists
 
 Rather than keep extending the denylist, each allowlisted binary declares the
 flags it is *permitted* to be auto-approved with. Anything not in the set —
@@ -72,6 +73,9 @@ class FlagSpec:
         any_flag: Accept any flag-shaped token. Only for binaries that cannot
             spawn a process or write a file no matter what they are passed,
             and whose arguments are ordinary text (``echo``).
+        attached_value: Whether text after a ``short_value`` letter is its value,
+            as in getopt. ``tree`` takes the value from the next word and reads
+            the rest as more flags, so only digits (``tree -L2``) pass there.
     """
 
     short: str = ""
@@ -84,6 +88,7 @@ class FlagSpec:
     numeric: bool = False
     max_operands: int | None = None
     any_flag: bool = False
+    attached_value: bool = True
 
 
 def _fs(names: str) -> frozenset[str]:
@@ -349,18 +354,20 @@ PERMITTED_FLAGS: dict[str, FlagSpec] = {
         ),
     ),
     "type": FlagSpec(short="afpPt"),
-    # EXCLUDED for tree: -o (writes output to an arbitrary file).
+    # EXCLUDED for tree: -o (writes output to a file) and -R (writes index files
+    # into the folders it lists).
     "tree": FlagSpec(
-        short="ACDFJNQRSUXacdfghilnpqrstuvx",
+        short="ACDFJNQSUXacdfghilnpqrstuvx",
         short_value="HILPT",
+        attached_value=False,
         long=_fs(
             """
             device dirsfirst du fflinks filesfirst fromfile fromtabfile
-            gitignore help hintro houtro ignore-case info inodes matchdirs
+            gitignore help ignore-case info inodes matchdirs
             metafirst nolinks noreport prune si version
             """
         ),
-        long_value=_fs("charset filelimit gitfile infofile sort timefmt"),
+        long_value=_fs("charset filelimit gitfile hintro houtro infofile sort timefmt"),
     ),
     "du": FlagSpec(
         short="0DHLPSabchklmsx",
@@ -516,6 +523,9 @@ def _check_short_bundle(body: str, spec: FlagSpec) -> tuple[bool, bool]:
         if char in spec.short_value:
             # Value is either attached (``-d,``) or the next token (``-d ,``).
             attached = body[i + 1 :]
+            digits = attached.isascii() and attached.isdigit()
+            if attached and not spec.attached_value and not digits:
+                return False, False
             return True, not attached
         return False, False
     return True, False

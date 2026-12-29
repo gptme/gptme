@@ -57,7 +57,7 @@ from ..util.workspace import (
 from ._required_args import missing_required, missing_required_error
 from ._results import describe_error, no_result_message, tool_result_message
 from ._results import unanswered_call_ids as unanswered_call_ids
-from ._xml_calls import iter_xml_blocks
+from ._xml_calls import iter_xml_blocks, trim_content
 
 if TYPE_CHECKING:
     from ..hooks import HookFunc
@@ -1683,7 +1683,7 @@ class ToolUse:
                     args = list(child.attrib.values())
                     # Use itertext() to capture text across child elements
                     # (handles <, > in code and angle-bracket tokens like <filename>)
-                    tool_content = "".join(child.itertext()).strip()
+                    tool_content = trim_content("".join(child.itertext()))
 
                     start_pos = cls._find_tag(content, tool_name, after)
                     if start_pos is not None:
@@ -1714,7 +1714,7 @@ class ToolUse:
                     args = [v for k, v in invoke.attrib.items() if k != "name"]
                     # Use itertext() to capture text across child elements
                     # (handles <, > in code and angle-bracket tokens like <filename>)
-                    tool_content = "".join(invoke.itertext()).strip()
+                    tool_content = trim_content("".join(invoke.itertext()))
 
                     yield ToolUse(
                         tool_name,
@@ -1744,7 +1744,7 @@ class ToolUse:
                 for child in tooluse:
                     tool_name = child.tag
                     args = list(child.attrib.values())
-                    tool_content = "".join(child.itertext()).strip()
+                    tool_content = trim_content("".join(child.itertext()))
                     start_pos = cls._find_tag(content, tool_name, after)
                     if start_pos is not None:
                         after = start_pos + 1
@@ -1768,7 +1768,7 @@ class ToolUse:
                         continue
                     tool_name = invoke_name
                     args = [v for k, v in invoke.attrib.items() if k != "name"]
-                    tool_content = "".join(invoke.itertext()).strip()
+                    tool_content = trim_content("".join(invoke.itertext()))
                     yield ToolUse(
                         tool_name,
                         args,

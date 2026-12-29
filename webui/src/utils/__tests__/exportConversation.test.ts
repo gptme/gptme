@@ -410,6 +410,38 @@ describe('exportConversationAsMarkdown', () => {
     expect(anchor.download).toBe('conv-123.md');
     createElementSpy.mockRestore();
   });
+
+  it.each([
+    // Letters of every script stay, with their accents and vowel signs
+    ['Отчёт за декабрь', 'Отчёт-за-декабрь.md'],
+    ['北京旅行计划', '北京旅行计划.md'],
+    ['Menü für Zoë', 'Menü-für-Zoë.md'],
+    ['हिन्दी में योजना', 'हिन्दी-में-योजना.md'],
+    // Emoji and invisible characters become dashes as a whole
+    ['Trip ✈️ 1️⃣ plan', 'Trip-1-plan.md'],
+    ['отчёт\u202Efdp.exe', 'отчёт-fdp.exe.md'],
+    // Nothing readable left: use the conversation ID
+    ['🎉 🎊', 'conv-123.md'],
+    // English names keep their limit of 100 characters
+    ['a'.repeat(120), `${'a'.repeat(100)}.md`],
+  ])('names the file of "%s" %s', (name, filename) => {
+    const createElementSpy = jest.spyOn(document, 'createElement');
+    exportConversationAsMarkdown('conv-123', name, sampleMessages);
+
+    const anchor = createElementSpy.mock.results[0]?.value as HTMLAnchorElement;
+    expect(anchor.download).toBe(filename);
+    createElementSpy.mockRestore();
+  });
+
+  it.each(['京', '𠮷'])('keeps a long name of %s within the 255 bytes of a file name', (letter) => {
+    const createElementSpy = jest.spyOn(document, 'createElement');
+    exportConversationAsMarkdown('conv-123', letter.repeat(300), sampleMessages);
+
+    const anchor = createElementSpy.mock.results[0]?.value as HTMLAnchorElement;
+    expect(anchor.download).toMatch(new RegExp(`^(${letter}){50,}\\.md$`, 'u'));
+    expect(new TextEncoder().encode(anchor.download).length).toBeLessThan(240);
+    createElementSpy.mockRestore();
+  });
 });
 
 describe('exportConversationAsJSON', () => {
@@ -466,6 +498,15 @@ describe('exportConversationAsJSON', () => {
 
     const anchor = createElementSpy.mock.results[0]?.value as HTMLAnchorElement;
     expect(anchor.download).toBe('Test-Chat.json');
+    createElementSpy.mockRestore();
+  });
+
+  it('keeps letters of other scripts in the filename', () => {
+    const createElementSpy = jest.spyOn(document, 'createElement');
+    exportConversationAsJSON('conv-123', '北京旅行计划', sampleMessages);
+
+    const anchor = createElementSpy.mock.results[0]?.value as HTMLAnchorElement;
+    expect(anchor.download).toBe('北京旅行计划.json');
     createElementSpy.mockRestore();
   });
 });

@@ -365,6 +365,8 @@ class ExternalSessionProvider:
 # same order of time the in-process provider takes, while still bounding a
 # hung CLI.
 _CLI_DISCOVER_TIMEOUT_SECONDS = 600
+# How long a failed ``discover --help`` is remembered before it is tried again.
+_CLI_HELP_RETRY_SECONDS = 300.0
 
 
 # Runs a command that the kernel ends when the server dies, even by SIGKILL: a
@@ -381,8 +383,10 @@ if os.getppid() == int(sys.argv[1]):  # else the server died before prctl
 
 def _tied_to_server(cmd: list[str]) -> list[str]:
     """Wrap *cmd* so that it does not outlive this process (Linux only)."""
-    if sys.platform != "linux" or getattr(sys, "frozen", False):
-        return cmd  # no prctl, or sys.executable is gptme itself
+    if not sys.executable or sys.platform != "linux" or getattr(sys, "frozen", False):
+        # No interpreter to wrap with (embedded hosts report "" or None), no
+        # prctl, or sys.executable is gptme itself.
+        return cmd
     if shutil.which(cmd[0]) is None:
         return cmd  # let the caller see FileNotFoundError
     wrapper = [sys.executable, "-I", "-S", "-c", _RUN_TIED_TO_PARENT]
@@ -401,6 +405,8 @@ class CLIExternalSessionProvider:
 
     def __init__(self) -> None:
         self._discover_help: str | None = None
+        self._help_retry_at = 0.0
+        self._help_lock = threading.Lock()
 
     @property
     def capabilities(self) -> dict[str, bool]:
@@ -442,9 +448,12 @@ class CLIExternalSessionProvider:
 
     def _discover_supports(self, option: str) -> bool:
         """Whether the installed CLI's ``discover`` has *option*."""
-        if self._discover_help is None:
-            self._discover_help = self._run_cli(["discover", "--help"], timeout=10)
-        return option in (self._discover_help or "")
+        with self._help_lock:  # requests that arrive together share one call
+            if self._discover_help is None and time.monotonic() >= self._help_retry_at:
+                self._discover_help = self._run_cli(["discover", "--help"], timeout=10)
+                # Try again later: without the options a scan reads the whole history.
+                self._help_retry_at = time.monotonic() + _CLI_HELP_RETRY_SECONDS
+            return option in (self._discover_help or "")
 
     def _discover_paths(
         self, days: int, cc_newest: int | None = None, cc_undated: bool = False

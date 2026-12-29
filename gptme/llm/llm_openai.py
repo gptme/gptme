@@ -662,8 +662,9 @@ def _create_responses_with_reasoning_retry(
 
 _VALID_VERBOSITY = {"low", "medium", "high"}
 _verbosity_warned = False  # warn at most once per process lifetime
-# Azure calls GPT-3.5 `gpt-35-turbo`; it is not a future GPT-35 model.
-_GPT5_PLUS_RE = re.compile(r"^gpt-(?!35-turbo(?:-|$))(?:[5-9]|\d\d)")
+# On Azure the name is the user's own deployment name, often without the dot:
+# `gpt-35-turbo` is GPT-3.5 and `gpt-41` is GPT-4.1, so only 10-29 are two digits.
+_GPT5_PLUS_RE = re.compile(r"^gpt-(?:[5-9]|[12]\d)")
 
 
 def _supports_verbosity(model_meta: ModelMeta) -> bool:
@@ -3807,7 +3808,6 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
     proxy_key = config.get_env("LLM_PROXY_API_KEY")
     proxy_url = config.get_env("LLM_PROXY_URL")
 
-    proxied = bool(proxy_key and proxy_url)
     if proxy_key and proxy_url:
         # Use proxy for models endpoint
         # Strip /messages from proxy URL and replace with /models
@@ -3844,7 +3844,7 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
         entry_error: Exception | None = None
         for model in raw_models:
             try:
-                models.append(openrouter_model_to_modelmeta(model, proxied=proxied))
+                models.append(openrouter_model_to_modelmeta(model))
             except (
                 AttributeError,
                 KeyError,
@@ -3954,7 +3954,15 @@ def _get_openai_compatible_models(
 
 
 def _positive_int(value: object) -> int | None:
-    """Listings are untrusted: accept only a positive int (bool is an int subclass)."""
+    """Read a positive whole number from an untrusted model listing, else None.
+
+    Some OpenAI-compatible servers send ``32768.0`` or ``"32768"``. Those name a real
+    limit, so they are converted. Bools (an int subclass) are not numbers here.
+    """
+    if (isinstance(value, float) and value.is_integer()) or (
+        isinstance(value, str) and re.fullmatch(r"[0-9]{1,18}", value)
+    ):
+        value = int(value)
     if isinstance(value, int) and not isinstance(value, bool) and value > 0:
         return value
     return None
@@ -4018,13 +4026,8 @@ def _per_million(price_per_token: object) -> float:
     return price
 
 
-def openrouter_model_to_modelmeta(
-    model_data: dict, *, proxied: bool = False
-) -> ModelMeta:
-    """Convert OpenRouter model data to ModelMeta object.
-
-    ``proxied`` marks data from the Supabase models proxy, which pre-prefixes IDs.
-    """
+def openrouter_model_to_modelmeta(model_data: dict) -> ModelMeta:
+    """Convert OpenRouter model data to ModelMeta object."""
     pricing = model_data.get("pricing", {})
     price_input = _per_million(pricing.get("prompt", 0))
     price_output = _per_million(pricing.get("completion", 0))
@@ -4073,11 +4076,11 @@ def openrouter_model_to_modelmeta(
 
     # The Supabase models proxy pre-prefixes IDs (e.g.
     # "openrouter/anthropic/claude-3-5-sonnet") and ModelMeta.full adds the
-    # provider prefix again, so strip it there. OpenRouter's own API has genuine
-    # IDs starting with "openrouter/" ("openrouter/free", "openrouter/auto"),
-    # which must be kept.
+    # provider prefix again, so strip it there. OpenRouter's own IDs have two
+    # parts, and some start with "openrouter/" ("openrouter/free",
+    # "openrouter/auto"): keep those, also when another proxy passes them on.
     model_id = model_data.get("id", "")
-    if proxied:
+    if model_id.count("/") > 1:
         model_id = model_id.removeprefix("openrouter/")
 
     return ModelMeta(

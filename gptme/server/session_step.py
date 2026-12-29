@@ -1063,6 +1063,11 @@ _STATUS_LABEL_RE = re.compile(
 # (429). Any other early error, including a provider 401 (our own key is bad),
 # is a server fault and stays a 500.
 _CALLER_ACTIONABLE_STATUSES = frozenset({402, 429})
+# A 429 carrying this code is the operator's own OpenAI account out of credits,
+# which the caller cannot fix or wait out: a server fault, so callers must not
+# back off and retry it as a rate limit. ``usage_limit_reached`` is not listed:
+# it is a plan cap that resets, and per-user allowance limits may use it too.
+_OPERATOR_QUOTA_CODE = "insufficient_quota"
 
 
 def _early_error_status(error: object) -> int:
@@ -1071,9 +1076,14 @@ def _early_error_status(error: object) -> int:
     The provider's status survives only as an ``Error code: 402 - ...`` label
     in the error text; a quota refusal returned as 500 reads as a server fault.
     """
-    match = _STATUS_LABEL_RE.match(str(error).strip())
+    text = str(error).strip()
+    match = _STATUS_LABEL_RE.match(text)
     if match and int(match.group(1)) in _CALLER_ACTIONABLE_STATUSES:
-        return int(match.group(1))
+        status = int(match.group(1))
+        # Only a 429 is rewritten: a 402 stays the caller's own payment refusal.
+        if status == 429 and _OPERATOR_QUOTA_CODE in text:
+            return 500
+        return status
     return 500
 
 
@@ -1089,18 +1099,20 @@ _PAYMENT_REASON_RE = re.compile(
 
 # Words of an HTTP status rendering. A reason made only of these
 # (``HTTP 402 Payment Required``, ``Payment Required (402)``) restates the
-# label. Version digits (``HTTP/1.1`` → ``1``) are accepted separately:
-# ``[^\W_]+`` splits them out of the protocol token.
+# label. Strip an HTTP protocol version (``HTTP/1.1``, ``HTTP/2``) before
+# tokenizing so arbitrary numbers (amounts, error codes, dates) are kept.
 _PAYMENT_STATUS_WORDS = frozenset(
     {"http", "status", "error", "code", "402", "payment", "required"}
 )
+_HTTP_VERSION_RE = re.compile(r"\bhttp/\d+(?:\.\d+)?\b", re.IGNORECASE)
 
 
 def _is_uninformative_payment_reason(reason: str) -> bool:
     """True for a status phrase, a bare machine code, or a null scalar."""
     text = reason.strip().rstrip(".").strip("'\"")
-    words = re.findall(r"[^\W_]+", text.lower())
-    if words and all(word in _PAYMENT_STATUS_WORDS or word.isdigit() for word in words):
+    normalized = _HTTP_VERSION_RE.sub("http", text)
+    words = re.findall(r"[^\W_]+", normalized.lower())
+    if words and all(word in _PAYMENT_STATUS_WORDS for word in words):
         return True
     return bool(
         re.fullmatch(
