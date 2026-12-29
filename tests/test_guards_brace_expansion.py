@@ -46,13 +46,58 @@ def test_expansion_is_what_bash_makes_of_it(word: str) -> None:
 
 def test_only_words_of_commands_are_expanded() -> None:
     source = b"X={a,b}; f() { echo $(cat {c,d}) > {e,f}; } # {g,h}"
-    assert expand_braces(source) == source.replace(b"{c,d}", b"c d")
+    assert expand_braces(source) == (source.replace(b"{c,d}", b"c d"), set())
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "printf '<%s>' {x,#}; printf '<%s>' y",
+        "printf '<%s>' {x,#a} y",
+        "printf '<%s>' {x,2}>&1 y",
+        "printf '<%s>' $(printf '%s ' {x,#}) y",
+        "echo {if,!,{,}}",
+        # tree-sitter takes the first word apart, and joins the two of the second.
+        r"printf '<%s>' {a,b}\,{c,d}",
+        "printf '<%s>' } {x,#}; printf '<%s>' y",
+    ],
+)
+def test_expanded_text_reads_the_same(command: str) -> None:
+    def output(script: str, option: str) -> str:
+        return subprocess.run(
+            ["bash", option, "-c", script], capture_output=True, text=True, check=True
+        ).stdout
+
+    expanded, unjudged = expand_braces(command.encode())
+    assert not unjudged
+    assert output(expanded.decode(), "+B") == output(command, "-B")
+
+
+@pytest.mark.parametrize(
+    "word",
+    [
+        "{1..99999999999999999999}",
+        "{1..1..99999999999999999999}",
+        "{1.." + "9" * 5000 + "}",
+    ],
+)
+def test_range_with_too_large_a_number_is_left_alone(word: str) -> None:
+    assert expand_word(word) == [word]
+
+
+def test_widest_range_is_judged_by_its_ends() -> None:
+    ends = [str(-(2**63)), str(2**63 - 1)]
+    assert expand_word("{" + "..".join(ends) + "}") == ends
 
 
 def test_number_of_words_is_bounded() -> None:
     assert expand_word("{1..99999}") == ["1", "99999"]
     with pytest.raises(TooManyWords):
         expand_word("{a..z}" * 3)
+    many = b"echo " + b"{a..z}" * 3
+    assert expand_braces(many + b"; cat {c,d}") == (many + b"; cat c d", {many})
+    nested = b"echo " + b"{a," * 5000 + b"b" + b"}" * 5000
+    assert expand_braces(nested) == (nested, {nested})
 
 
 @pytest.fixture
@@ -73,7 +118,20 @@ def folder(tmp_path: Path) -> Path:
         "grep -r --exclude {a,client} sub",
         "grep {-r,client} sub",
         "bash -c 'grep -r --include=*.{py,env} client .'",
-        "cat {a..z}{a..z}{a..z}",  # more words than are judged
+        "echo {x,#}; grep -r --include=*.{py,env} client .",
+        "echo } {x,#}; grep -r --include=*.{py,env} client .",
+        "{cat,sub/prod.env}",
+        "echo x; {cat,sub/prod.env} notes.txt",
+        "{{cat,sub/prod.env},notes.txt}",
+        "{bash,-c,'cat sub/prod.env'}",
+        # More words than are judged.
+        "{cat,sub/prod.env,{a..z}{a..z}{a..z}}",
+        "cat {a..z}{a..z}{a..z}",
+        "cat 2>&1 {a..z}{a..z}{a..z}",
+        "{cat,sub/prod.env} {a..z}{a..z}{a..z}",
+        "env {-i,cat} sub/prod.env {a..z}{a..z}{a..z}",
+        "{bash,-c,'cat sub/prod.env'} {a..z}{a..z}{a..z}",
+        "bash {-c,'cat sub/prod.env'} {a..z}{a..z}{a..z}",
         # Not a brace: `^` negates in a filter as `!` does.
         "grep -r --include='[^n]*' client .",
         "grep -r --exclude-dir='[^s]*' client sub",
@@ -91,9 +149,14 @@ def test_braces_that_reach_a_secret_file(folder: Path, command: str) -> None:
         "grep -rn client --include={*.py,*.ts} . | head -20",
         "grep -r --include '*.{py,env}' client .",  # quoted: one odd name
         "cat {notes,other}.txt",
+        "{cat,notes.txt}",
+        "{ cat notes.txt; }",
         "grep -E 'a{1,2}' notes.txt",
         "grep -r --exclude='[^n]*' client .",
         "echo {a..z}{a..z}{a..z}",  # reads no file
+        "echo {a..z}{a..z}{a..z}; grep client notes.txt",
+        "bash -c 'echo {a..z}{a..z}{a..z}'; grep client notes.txt",
+        "echo {1..99999999999999999999}",
     ],
 )
 def test_braces_that_reach_no_secret_file(folder: Path, command: str) -> None:

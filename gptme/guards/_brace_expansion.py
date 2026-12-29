@@ -6,19 +6,28 @@ other checks can read: ``grep --include=*.{py,env}`` has two filters, and in
 """
 
 import re
-from itertools import product
+from itertools import groupby, product
 from typing import Any
 
 from ._bash_parse import parse_readings
 from ._credential_captured_stdin import hoisted_operands
 
-# Words that one command block may expand to. More than that is not judged.
+# Words that the braces of one script may add. A command beyond that is not expanded.
 _WORD_LIMIT = 1024
 # A longer range is judged by its two ends: `{1..5000}` names no secret by itself.
 _RANGE_LIMIT = 64
 # Braces inside a substitution inside braces need another pass.
 _PASSES = 3
 _RANGE = re.compile(r"(-?\d+|[A-Za-z])\.\.(-?\d+|[A-Za-z])(?:\.\.(-?\d+))?", re.ASCII)
+# bash leaves a range alone when a number in it needs more than 64 bits.
+_INT64 = range(-(2**63), 2**63)
+# Words that are plain arguments when they come out of braces, but not when the
+# expanded text is read again: `echo {x,#}; cat a` has no comment in it.
+_SPECIAL = re.compile(
+    r"#.*|[0-9]+|!|[{}]|\[\[|\]\]|if|then|elif|else|fi|for|while|until|do|done|case|"
+    r"esac|in|select|function|time|coproc",
+    re.DOTALL,
+)
 # Text in which bash expands no braces: escaped, quoted or a substitution's.
 _OPAQUE = re.compile(
     r"""\\.|\$?"(?:\\.|[^"\\])*"|\$'(?:\\.|[^'\\])*'|'[^']*'|`(?:\\.|[^`\\])*`""",
@@ -60,12 +69,20 @@ def _range(body: str) -> list[str] | None:
     if match is None or match[1].isalpha() != match[2].isalpha():
         return None
     letters = match[1].isalpha()
+    # int() refuses very long numbers. Leading zeros don't count.
+    if any(len(v.lstrip("-0")) > 19 for v in match.groups("")):
+        return None
     first, last = (ord(v) if letters else int(v) for v in match.group(1, 2))
-    step = abs(int(match[3] or 1)) or 1
+    step = int(match[3] or 1)
+    if any(v not in _INT64 for v in (first, last, step)):
+        return None
+    step = abs(step) or 1
     values = (
         range(first, last + 1, step) if first <= last else range(first, last - 1, -step)
     )
-    chosen = list(values) if len(values) <= _RANGE_LIMIT else [values[0], values[-1]]
+    # Not len(values), which fails for more than 2**63 values.
+    few = abs(last - first) // step < _RANGE_LIMIT
+    chosen = list(values) if few else [values[0], values[-1]]
     if letters:
         return [chr(v) for v in chosen]
     padded = any(re.match(r"-?0\d", v) for v in match.group(1, 2))
@@ -121,49 +138,85 @@ def expand_word(word: str) -> list[str]:
     return [w for w in _expand_pieces(_pieces(word)) if w]
 
 
-def _command_words(root: Any) -> list[Any]:
-    words: list[Any] = []
+def _word_groups(root: Any) -> list[tuple[Any, list[Any]]]:
+    """Each command with its words, and each redirect with those it holds."""
+    groups: list[tuple[Any, list[Any]]] = []
     pending = [root]
     while pending:
         node = pending.pop()
         pending.extend(node.named_children)
         if node.type == "command":
-            words.extend(node.children_by_field_name("name"))
-            words.extend(node.children_by_field_name("argument"))
+            names = node.children_by_field_name("name")
+            groups.append((node, [*names, *node.children_by_field_name("argument")]))
+        elif node.type == "command_name" and node.parent.type != "command":
+            groups.append((node, [node]))  # all there is of `{cat,a}`
         elif node.type.endswith("_redirect"):
-            words.extend(hoisted_operands([node]))
-    return words
+            groups.append((node, hoisted_operands([node])))
+    return groups
 
 
-def expand_braces(source: bytes) -> bytes:
+def _expand_words(source: bytes, nodes: list[Any]) -> dict[int, tuple[int, list[str]]]:
+    """The words that braces change, as start -> (end, what they expand to)."""
+    spans: list[tuple[int, int]] = []
+    for node in sorted(nodes, key=lambda n: n.start_byte):
+        start = node.start_byte
+        if node.type == "command_name":
+            # tree-sitter reads the brace that starts `{cat,a}` as a block's.
+            while source[start - 1 : start] == b"{":
+                start -= 1
+        if spans and spans[-1][1] == start:
+            # One word that tree-sitter took apart, as in `{a,b}\,c`.
+            start = spans.pop()[0]
+        spans.append((start, node.end_byte))
+    found: dict[int, tuple[int, list[str]]] = {}
+    for start, end in spans:
+        if b"{" not in source[start:end]:
+            continue
+        # A stray brace makes one node of `} {a,b}`, with the space in it.
+        text = source[start:end].decode(errors="surrogateescape")
+        for blank, group in groupby(_pieces(text), key=str.isspace):
+            word = "".join(group)
+            end = start + len(word.encode(errors="surrogateescape"))
+            if not blank and (expanded := expand_word(word)) != [word]:
+                found[start] = (end, expanded)
+            start = end
+    return found
+
+
+def expand_braces(source: bytes) -> tuple[bytes, set[bytes]]:
     """*source* with the braces in its commands' words expanded.
 
-    Raises :class:`TooManyWords` if that gives more words than are judged.
+    Also returns the text of every command and redirect left as written, because
+    its braces expand to more words than are judged.
     """
+    unjudged: set[bytes] = set()
     for _ in range(_PASSES):
         if b"{" not in source:
-            return source
-        edits: dict[int, tuple[int, bytes]] = {}
+            break
+        edits: dict[int, tuple[int, list[str]]] = {}
         total = 0
         for root in parse_readings(source):
             # Both readings have the same byte offsets, see without_closes().
-            for node in _command_words(root):
-                raw = node.text or b""
-                word = raw.decode(errors="surrogateescape")
-                expanded = expand_word(word)
-                if expanded != [word]:
-                    total += len(expanded)
-                    text = " ".join(expanded).encode(errors="surrogateescape")
-                    edits[node.start_byte] = (node.end_byte, text)
-        if total > _WORD_LIMIT:
-            raise TooManyWords
+            for node, words in _word_groups(root):
+                try:
+                    changed = _expand_words(source, words)
+                except (TooManyWords, RecursionError):
+                    unjudged.add(node.text or b"")
+                    continue
+                added = sum(len(w) for at, (_, w) in changed.items() if at not in edits)
+                if total + added > _WORD_LIMIT:
+                    unjudged.add(node.text or b"")
+                    continue
+                total += added
+                edits.update(changed)
         if not edits:
-            return source
+            break
         out, position = b"", 0
-        for start, (end, text) in sorted(edits.items()):
+        for start, (end, expanded) in sorted(edits.items()):
             if start < position:  # inside a word that was just replaced
                 continue
-            out += source[position:start] + text
+            text = " ".join("\\" + w if _SPECIAL.fullmatch(w) else w for w in expanded)
+            out += source[position:start] + text.encode(errors="surrogateescape")
             position = end
         source = out + source[position:]
-    return source
+    return source, unjudged

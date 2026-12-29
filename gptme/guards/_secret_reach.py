@@ -16,7 +16,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from ._brace_expansion import TooManyWords, expand_braces
+from ._brace_expansion import expand_braces
 from ._credential_captured_stdin import hoisted_operands
 from ._credential_output import _SHELLS, _command_string, _last_command, _unwrap
 from ._credential_words import _hoisted_words, _split_words, argument_word
@@ -1419,18 +1419,15 @@ def find_secret_reach(
     # Each script brings its own redirect table: byte offsets start at 0 in every
     # parsed tree, so a shared one would hand a command another script's redirects.
     pending: list[tuple[Any, dict[tuple[int, int, str], list[object]]]] = []
-    too_many_words = False
+    unjudged: set[bytes] = set()  # commands with too many words in their braces
 
     def add_script(script: str) -> None:
         # As written too: `sh` may be a shell that expands no braces.
-        nonlocal too_many_words
-        sources = [script.encode()]
-        try:
-            sources.append(expand_braces(sources[0]))
-        except TooManyWords:
-            too_many_words = True
-        for source in dict.fromkeys(sources):
-            pending.extend((root, {}) for root in parse_readings(source))
+        source = script.encode()
+        expanded, left = expand_braces(source)
+        unjudged.update(left)
+        for reading in dict.fromkeys([source, expanded]):
+            pending.extend((root, {}) for root in parse_readings(reading))
 
     add_script(command)
     while pending:
@@ -1447,6 +1444,8 @@ def find_secret_reach(
                     (target.start_byte, target.end_byte, target.type), []
                 ).extend(redirect_nodes)
             continue
+        if node.type == "command_name" and node.text in unjudged:
+            return (node.text or b"").decode(errors="replace")
         if node.type != "command":
             continue
         # One budget per command. A shallow recursive scan in an unrelated
@@ -1465,9 +1464,18 @@ def find_secret_reach(
             return (node.text or b"").decode(errors="replace")
         raw_words = [*node_words, *hoisted_words]
         words = _unwrap(raw_words)
+        name = Path(words[0]).name if words else ""
+        if any(n.text in unjudged for n in [node, *hoisted]):
+            # Braces can also hold the command's name: `{cat,.env}`, `env {-i,cat}`.
+            head = raw_words[: len(raw_words) - len(words) + 1]
+            if (
+                name in _READERS
+                or name in _SHELLS
+                or any(set("{}") & set(w) for w in head)
+            ):
+                return (node.text or b"").decode(errors="replace")
         if not words:
             continue
-        name = Path(words[0]).name
         if name in _SHELLS:
             # `bash -c 'cat .env'`: the script is judged like the outer command.
             # Each nested script is shorter than its parent, so this ends.
@@ -1476,8 +1484,6 @@ def find_secret_reach(
             continue
         if name not in _READERS:
             continue
-        if too_many_words:
-            return (node.text or b"").decode(errors="replace")
         grep: _Grep | None = None
         if name == "ag":
             grep = _parse_ag(
