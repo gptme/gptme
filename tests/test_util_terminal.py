@@ -345,15 +345,33 @@ def test_collapse_progress_reads_the_curl_meter():
 
 
 @pytest.mark.parametrize(
-    ("os_name", "expected"),
+    ("os_name", "env", "expected"),
     [
-        ("posix", "export OPENAI_API_KEY='sk-...'"),
-        # Windows terminals open PowerShell, which has no `export`.
-        ("nt", "$env:OPENAI_API_KEY = 'sk-...'"),
+        ("posix", {}, "export OPENAI_API_KEY='sk-...'"),
+        # Native Windows terminals open PowerShell, which has no `export`.
+        ("nt", {}, "$env:OPENAI_API_KEY = 'sk-...'"),
+        (
+            "nt",
+            {"SHELL": r"C:\Program Files\PowerShell\7\pwsh.exe"},
+            "$env:OPENAI_API_KEY = 'sk-...'",
+        ),
+        # Git Bash / MSYS2 on Windows uses POSIX `export`.
+        ("nt", {"MSYSTEM": "MINGW64"}, "export OPENAI_API_KEY='sk-...'"),
+        ("nt", {"SHELL": "/usr/bin/bash"}, "export OPENAI_API_KEY='sk-...'"),
+        (
+            "nt",
+            {"SHELL": r"C:\Program Files\Git\usr\bin\bash.exe"},
+            "export OPENAI_API_KEY='sk-...'",
+        ),
+        ("nt", {"SHELL": "/bin/zsh"}, "export OPENAI_API_KEY='sk-...'"),
     ],
 )
-def test_set_env_hint_matches_the_shell(monkeypatch, os_name, expected):
+def test_set_env_hint_matches_the_shell(monkeypatch, os_name, env, expected):
     from gptme.util import terminal
 
     monkeypatch.setattr(terminal.os, "name", os_name)
+    monkeypatch.delenv("MSYSTEM", raising=False)
+    monkeypatch.delenv("SHELL", raising=False)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
     assert terminal.set_env_hint("OPENAI_API_KEY", "sk-...") == expected

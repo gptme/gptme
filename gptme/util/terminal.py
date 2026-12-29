@@ -38,12 +38,27 @@ _CSI_SEQUENCE = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]")
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0e-\x1f\x7f-\x9f]")
 
 
+_POSIX_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "mksh"})
+
+
+def _is_posix_shell_on_windows() -> bool:
+    """True when running under a POSIX shell (Git Bash, MSYS2, Cygwin) on Windows."""
+    if os.environ.get("MSYSTEM"):
+        return True
+    shell = os.environ.get("SHELL", "").strip()
+    if not shell:
+        return False
+    name = os.path.basename(shell.replace("\\", "/")).lower().removesuffix(".exe")
+    return name in _POSIX_SHELLS
+
+
 def set_env_hint(name: str, value: str) -> str:
     """The command that sets an environment variable in the user's shell.
 
-    Windows terminals open PowerShell, which rejects ``export``.
+    Native Windows terminals open PowerShell, which rejects ``export``, while
+    Git Bash / MSYS2 / Cygwin use POSIX ``export`` syntax.
     """
-    if os.name == "nt":
+    if os.name == "nt" and not _is_posix_shell_on_windows():
         return f"$env:{name} = '{value}'"
     return f"export {name}='{value}'"
 
