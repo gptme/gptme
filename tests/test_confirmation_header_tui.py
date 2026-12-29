@@ -49,6 +49,7 @@ async def test_tui_p_remembers_only_what_is_offered(
     # The dialog runs outside the conversation's context: after a ``cd`` there,
     # this would be another folder.
     monkeypatch.setattr(tui, "session_root", lambda: tmp_path)
+    monkeypatch.setattr(ConfirmScreen, "ANSWER_DELAY", 0.05)
     offer = pp.Offer("`pytest`", rules=(("pytest",),)) if offered else None
     screen = ConfirmScreen(
         ToolUse("shell", [], "pytest"),
