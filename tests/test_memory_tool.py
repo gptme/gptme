@@ -355,6 +355,8 @@ class TestMemoryTypeGuidance:
         "guidance",
         [
             "same name and scope",
+            "gptme-util memory show",
+            "leave a dropped fact out without a remark",
             "never patch/edit the note file: memory.md keeps the old line",
             "memory delete",
         ],
@@ -494,3 +496,28 @@ def test_chats_inside_a_repo_do_not_share_its_scope(tmp_path, monkeypatch):
     env = {"HOME": str(tmp_path)}
     assert [r.scope for r in resolve_roots(chat, env=env)] == ["user"]
     assert [r.scope for r in resolve_roots(project, env=env)] == ["cc", "user"]
+
+
+def test_a_wrong_scope_names_the_scope_that_has_the_memory(tmp_path, monkeypatch):
+    """Models guess ``explicit``; without the right scope they gave up (#7665)."""
+    monkeypatch.delenv("GPTME_MEMORY_DIRS", raising=False)
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setattr(
+        "gptme.memory.roots.get_config_dir", lambda: tmp_path / "config" / "gptme"
+    )
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    monkeypatch.chdir(workspace)
+    save_memory("diet", "Allergic to walnuts.", workspace, scope="user")
+
+    def error(name: str) -> str:
+        return list(execute_memory("Eats all.", [name, "--scope", "explicit"]))[
+            -1
+        ].content
+
+    assert "no memory root for scope 'explicit'" in error("diet")
+    assert "'diet' is saved in scope user" in error("diet")
+    assert "is saved in" not in error("unknown")

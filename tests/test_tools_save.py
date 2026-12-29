@@ -13,6 +13,7 @@ from gptme.message import Message
 from gptme.tools import save as save_tool
 from gptme.tools.base import ToolUse, detect_newline
 from gptme.tools.save import (
+    _READ_CHUNK_BYTES,
     _get_preview_lang,
     _inspect_line_endings,
     _read_text_safe,
@@ -73,7 +74,7 @@ def test_save_preserves_line_endings(
     assert path.read_bytes() == newline.join([b"third", b"fourth", b""])
 
 
-@pytest.mark.parametrize("original", [None, b"", b"\xff\xfe\r\n"])
+@pytest.mark.parametrize("original", [None, b""])
 @pytest.mark.parametrize("content", ["first\nsecond\n", "first\r\nsecond\r\n"])
 def test_save_without_text_convention(
     tmp_path: Path, original: bytes | None, content: str
@@ -586,15 +587,52 @@ def test_line_endings_are_counted_across_chunks(
     assert ended == (not data or data.endswith(b"\n"))
 
 
-def test_save_overwrites_binary_file(tmp_path: Path):
-    """Test that save can overwrite a binary file without crashing."""
-    path = tmp_path / "binary.bin"
-    path.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\xff\xfe")
-    messages = list(execute_save("new content", [str(path)], None))
+@pytest.mark.parametrize(
+    "original",
+    [
+        # Read as Windows-1252, the "ž" is a "¾", and a save would keep it that way.
+        "žltý kôň\r\n".encode("iso8859-2"),
+        b"\xff\xfe" + "Empfänger\r\n".encode("utf-16-le"),
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\xff\xfe",
+    ],
+)
+def test_save_refuses_file_in_other_encoding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, original: bytes
+) -> None:
+    """Saving text read through a guessed encoding would make its errors permanent."""
+    path = tmp_path / "bank.csv"
+    path.write_bytes(original)
+
+    def confirm(**kwargs):
+        pytest.fail("asked to approve a save that is refused")
+
+    monkeypatch.setattr("gptme.hooks.get_confirmation", confirm)
+    messages = list(
+        execute_save(original.decode("cp1252", "replace"), [str(path)], None)
+    )
+
+    assert path.read_bytes() == original
     assert len(messages) == 1
-    assert messages[0].role == "system"
-    assert "Saved to" in messages[0].content
-    assert path.read_text() == "new content\n"
+    assert "Save aborted" in messages[0].content
+    assert "not valid UTF-8" in messages[0].content
+    assert messages[0].metadata is not None
+    assert messages[0].metadata["tool_status"] == "failed"
+
+
+def test_save_refuses_other_encoding_before_hooks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "bank.csv"
+    path.write_bytes(b"Empf\xe4nger\r\n")
+
+    def hook(*args, **kwargs):
+        pytest.fail("ran a hook for a save that is refused")
+
+    monkeypatch.setattr("gptme.hooks.trigger_hook", hook)
+    messages = list(save_tool.execute_save_impl("Empfänger", path))
+
+    assert "Save aborted" in messages[0].content
+    assert path.read_bytes() == b"Empf\xe4nger\r\n"
 
 
 def test_append_to_binary_file(tmp_path: Path):
@@ -630,6 +668,49 @@ def test_append_to_non_utf8_file_separates_and_preserves_line_endings(
     assert len(messages) == 1
     assert "Appended to" in messages[0].content
     assert path.read_bytes() == expected
+
+
+@pytest.mark.parametrize(
+    ("original", "content", "reason"),
+    [
+        ("Empfänger;Betrag\r\n".encode("cp1252"), "Bäckerei;-7,40", "not valid UTF-8"),
+        ("Получатель\n".encode("cp1251"), "Кафе", "not valid UTF-8"),
+        (b"\xff\xfe" + "Empfänger\r\n".encode("utf-16-le"), "Bäckerei", "utf-16-le"),
+        (b"\xfe\xff" + "plain\r\n".encode("utf-16-be"), "plain", "utf-16-be"),
+        (b"\xff\xfe\0\0" + "plain\n".encode("utf-32-le"), "plain", "utf-32-le"),
+        (b"\0\0\xfe\xff" + "plain\n".encode("utf-32-be"), "plain", "utf-32-be"),
+        # The byte that isn't UTF-8 comes late, behind a character cut by a chunk.
+        (b"x" + "ä".encode() * _READ_CHUNK_BYTES + b"\xe4\n", "ä", "not valid UTF-8"),
+    ],
+)
+def test_append_does_not_mix_encodings(
+    tmp_path: Path, original: bytes, content: str, reason: str
+) -> None:
+    """UTF-8 text at the end of a file in another encoding is garbled for its reader."""
+    path = tmp_path / "bank.csv"
+    path.write_bytes(original)
+
+    messages = list(execute_append(content, [str(path)], None))
+
+    assert path.read_bytes() == original
+    assert len(messages) == 1
+    assert "Append aborted" in messages[0].content
+    assert reason in messages[0].content
+    assert messages[0].metadata is not None
+    assert messages[0].metadata["tool_status"] == "failed"
+
+
+def test_append_to_large_utf8_file_with_characters_across_chunks(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "log.txt"
+    original = b"x" + "ä".encode() * _READ_CHUNK_BYTES + b"\n"
+    path.write_bytes(original)
+
+    messages = list(execute_append("ö", [str(path)], None))
+
+    assert "Appended to" in messages[0].content
+    assert path.read_bytes() == original + "ö\n".encode()
 
 
 @pytest.mark.parametrize("original", [b"old", b"first\r\nold"])
@@ -687,7 +768,7 @@ def test_execute_save_skips_diff_preview_for_binary_file(tmp_path: Path, monkeyp
         save_tool, "execute_with_confirmation", fake_execute_with_confirmation
     )
 
-    messages = list(save_tool.execute_save("new content", [str(path)], None))
+    messages = list(save_tool.execute_save("", [str(path)], None))
 
     assert len(messages) == 1
     assert messages[0].content == "stub"

@@ -2,6 +2,7 @@
 Gives the assistant the ability to save whole files, or append to them.
 """
 
+import codecs
 import os
 import re
 from collections.abc import Callable, Generator
@@ -132,6 +133,40 @@ def _inspect_line_endings(path: Path) -> tuple[str, bool]:
     return ("\r\n" if crlf and crlf >= lf - crlf else "\n"), last == b"\n"
 
 
+# UTF-32-LE starts with the mark of UTF-16-LE, so it has to come first.
+_WIDE_ENCODINGS = (
+    (codecs.BOM_UTF32_LE, "utf-32-le"),
+    (codecs.BOM_UTF32_BE, "utf-32-be"),
+    (codecs.BOM_UTF16_LE, "utf-16-le"),
+    (codecs.BOM_UTF16_BE, "utf-16-be"),
+)
+
+
+def _encoding_conflict(path: Path, content: str) -> str | None:
+    """Why ``content``, written as UTF-8, would garble the end of this file.
+
+    A CSV from a bank or from Excel is often Windows-1252: a UTF-8 "ä" added to it
+    shows up as "Ã¤" in every program that opens the file. Plain ASCII is the same
+    in both, so it can still be added. In UTF-16 and UTF-32 no text is.
+    """
+    with path.open("rb") as f:
+        start = f.read(4)
+        for bom, codec in _WIDE_ENCODINGS:
+            if start.startswith(bom):
+                return f"is {codec.upper()} text (encoding='{codec}')"
+        if content.isascii():
+            return None
+        f.seek(0)
+        decoder = codecs.getincrementaldecoder("utf-8")()
+        try:
+            while chunk := f.read(_READ_CHUNK_BYTES):
+                decoder.decode(chunk)
+            decoder.decode(b"", final=True)
+        except UnicodeDecodeError:
+            return "is not valid UTF-8 (older programs often write Windows-1252)"
+    return None
+
+
 def _is_non_regular(path: Path) -> bool:
     """True if path exists but is not a regular file (FIFO, device, directory).
 
@@ -149,6 +184,34 @@ def _get_preview_lang(
     if not path.exists():
         return None
     return "diff" if read(path) is not None else None
+
+
+def _refuse_other_encoding(path: Path, content: str) -> Message | None:
+    """Refuse to replace an existing file that is not UTF-8 with UTF-8 text.
+
+    The model may have read it through a guessed encoding (see
+    ``util.text_encoding``). Saving that text would make every wrong letter, and
+    the change of encoding, permanent. Emptying the file garbles nothing.
+    """
+    resolved = resolve_in_workspace(path)
+    if not content or not resolved.is_file():
+        return None
+    try:
+        resolved.read_bytes().decode("utf-8")
+    except UnicodeDecodeError as e:
+        return Message(
+            "system",
+            f"Save aborted: {path} is not valid UTF-8 (byte 0x{e.object[e.start]:02x} "
+            f"at offset {e.start}), and save writes UTF-8, which would change its "
+            "encoding and could garble its text for good. The file is unchanged. Find "
+            "out its encoding and line endings and write it with those instead, e.g. "
+            "with Python's Path(path).write_bytes(text.encode(encoding)), or save to a "
+            "new path.",
+            metadata={"tool_status": "failed"},
+        )
+    except OSError:
+        return None  # reported where the file is read for the preview or written
+    return None
 
 
 @dataclass(frozen=True)
@@ -290,6 +353,11 @@ def execute_save_impl(
     # the confirmation prompt was pending.
     if _is_non_regular(path):
         yield Message("system", f"Cannot save to {path_display}: not a regular file")
+        return
+
+    # Again at use time: the content can be edited while the prompt is pending.
+    if refusal := _refuse_other_encoding(path_display, content):
+        yield refusal
         return
 
     # Trigger pre-save hooks (file.save.pre)
@@ -475,10 +543,21 @@ def execute_append_impl(
         newline, ends_with_newline = (
             _inspect_line_endings(path) if path.exists() else ("", True)
         )
+        conflict = _encoding_conflict(path, content) if path.exists() else None
     except OSError as err:
         yield Message(
             "system",
             f"Append aborted: cannot inspect {path_display}: {err}",
+            metadata={"tool_status": "failed"},
+        )
+        return
+    if conflict:
+        yield Message(
+            "system",
+            f"Append aborted: {path_display} {conflict}, and append writes UTF-8, "
+            "which would garble the new text. The file is unchanged. Find out its "
+            "encoding and line endings and add the text with those instead, e.g. "
+            "with Python's open(path, 'a', encoding=..., newline='').",
             metadata={"tool_status": "failed"},
         )
         return
@@ -559,6 +638,11 @@ def _validate_and_execute(
     # even asked), so refuse anything that exists but is not a regular file.
     if _is_non_regular(path):
         yield Message("system", f"Cannot {operation} to {path}: not a regular file")
+        return
+
+    # Before anybody is asked to approve it.
+    if operation == "save" and (refusal := _refuse_other_encoding(path, code)):
+        yield refusal
         return
 
     preview_lang = _get_preview_lang(

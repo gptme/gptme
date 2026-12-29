@@ -241,7 +241,7 @@ def decline_messages(result: ConfirmationResult) -> "Generator[Message, None, No
     if reason:
         yield Message("system", reason, metadata={"tool_status": "denied"})
     if result.ends_turn or not reason:
-        yield Message("system", DECLINED_CONTENT)
+        yield Message("system", DECLINED_CONTENT, metadata={"tool_status": "denied"})
 
 
 def get_confirmation(
