@@ -2057,6 +2057,39 @@ describe('SetupWizard', () => {
     expect(screen.queryByText(/restarted the server/i)).not.toBeInTheDocument();
   });
 
+  it.each([
+    { name: 'finishes when it finds the provider', found: true },
+    { name: 'points at the config file when it finds none', found: false },
+  ])('"I configured a provider" starts a crashed server again and $name', async ({ found }) => {
+    let up = true;
+    mockFetch.mockImplementation(async (url: string) => {
+      if (!up) throw new TypeError('Failed to fetch');
+      return {
+        ok: true,
+        status: 200,
+        json: async () =>
+          url.endsWith('/api/v2/models')
+            ? { models: [], recommended: [] }
+            : { provider_configured: found && started },
+      };
+    });
+    let started = false;
+    mockInvokeTauri.mockImplementation(async (command: string) => {
+      if (command === 'stop_server') throw new Error('No server process running');
+      if (command === 'start_server') up = started = true;
+    });
+    await reachProviderStep();
+    up = false;
+    fireEvent.click(screen.getByRole('button', { name: /i configured a provider/i }));
+
+    if (found) {
+      expect(await screen.findByRole('heading', { name: /you're all set/i })).toBeInTheDocument();
+    } else {
+      expect(await screen.findByRole('alert')).toHaveTextContent(/check your gptme config file/i);
+    }
+    expect(started).toBe(true);
+  });
+
   it('blocks saving a key while the provider check restarts the server', async () => {
     mockFetch.mockImplementation(async (url: string) => ({
       ok: true,

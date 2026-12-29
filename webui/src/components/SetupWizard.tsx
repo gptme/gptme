@@ -686,17 +686,28 @@ export function SetupWizard() {
     setApiKeyError(null);
     setProviderCheckError(null);
     setProviderChecking(true);
+    // A restart would end a sign-in that is still waiting.
+    const canRestart = canManageApiKeyInApp && !subscriptionConnecting;
     try {
-      if (await checkProviderConfigured()) {
-        completeSetup();
-        setStep('complete');
-        return;
+      let serverDown = false;
+      try {
+        if (await checkProviderConfigured()) {
+          completeSetup();
+          setStep('complete');
+          return;
+        }
+      } catch (err) {
+        // fetch throws a TypeError when nothing answers, e.g. after the app's
+        // server crashed. The app can start it again.
+        if (!canRestart || !(err instanceof TypeError)) throw err;
+        serverDown = true;
       }
       // The server reads its config when it starts, so an edited file only counts
-      // after a restart. A restart would end a sign-in that is still waiting.
+      // after a restart.
       let restarted = false;
-      if (canManageApiKeyInApp && !subscriptionConnecting) {
-        restarted = await restartServer();
+      if (canRestart) {
+        // With no server up before, the one now running has read the current config.
+        restarted = (await restartServer()) || serverDown;
         const configured = await waitForRestartedServer(
           'The server did not come back in time. Try again in a few seconds.'
         );
