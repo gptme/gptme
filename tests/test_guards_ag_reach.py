@@ -1,9 +1,11 @@
 """Which files the silver searcher (``ag``) prints, as checked against ag 2.2.0."""
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from gptme.guards import _secret_reach
 from gptme.guards.secret_path import reads_secret
 from gptme.tools.shell_flags import flags_permitted
 from gptme.tools.shell_validation import is_allowlisted
@@ -413,3 +415,19 @@ def test_ag_color_value_is_not_the_pattern(
     assert not is_allowlisted(f"ag --hidden {option} 30 oauth_token", cwd=tmp_path)
     assert not is_allowlisted(f"ag --hidden {option}=30 oauth_token", cwd=tmp_path)
     assert is_allowlisted(f"ag {option} 30 oauth_token src", cwd=tmp_path)
+
+
+def test_repeated_glob_is_expanded_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    expand = _secret_reach._expand
+
+    def counted(pattern: str, *args: Any, **kwargs: Any) -> Any:
+        calls.append(pattern)
+        return expand(pattern, *args, **kwargs)
+
+    monkeypatch.setattr(_secret_reach, "_expand", counted)
+    (tmp_path / "notes.txt").write_text("a\n")
+    assert not reads_secret("grep " + "-e 'a*' " * 200 + "notes.txt", tmp_path)
+    assert 0 < calls.count("a[*]") < 10

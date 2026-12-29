@@ -1545,7 +1545,8 @@ def find_secret_reach(
             argument_counts = Counter({w: len(g) for w, g in argument_globs.items()})
             for word in argument_counts - Counter(files):
                 # Count each place by itself: one match in two places moves nothing.
-                globs = argument_globs[word]
+                # A repeated spelling is expanded once: `-e 'a*'` 4,000 times over.
+                globs = list(map(list, dict.fromkeys(map(tuple, argument_globs[word]))))
                 matches_by_place = [
                     [m for p in place for m in _expand(p, budget, workspace=workspace)]
                     for place in globs
