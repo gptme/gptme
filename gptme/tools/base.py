@@ -47,6 +47,7 @@ if _LXML_AVAILABLE:
 from ..codeblock import Codeblock
 from ..message import Message
 from ..util import clean_example, transform_examples_to_chat_directives
+from ..util.install import missing_module_help
 from ..util.workspace import (
     current_workspace as current_workspace,
 )
@@ -54,6 +55,8 @@ from ..util.workspace import (
     resolve_in_workspace as resolve_in_workspace,
 )
 from ._required_args import missing_required, missing_required_error
+from ._results import describe_error, no_result_message, tool_result_message
+from ._xml_calls import iter_xml_blocks, trim_content
 
 if TYPE_CHECKING:
     from ..hooks import HookFunc
@@ -664,6 +667,7 @@ class ToolSpec:
         functions: Functions registered in the IPython REPL.
         init: An optional function that is called when the tool is first loaded.
         execute: An optional function that is called when the tool executes a block.
+            It returns or yields its result, as text or as a Message.
         block_types: A list of block types that the tool will execute.
         available: Whether the tool is available for use.
         available_hint: Optional guidance shown when the tool is explicitly
@@ -1116,6 +1120,14 @@ class ToolUse:
         from ..telemetry import record_tool_call, trace_function  # fmt: skip
         from . import get_tool  # fmt: skip
 
+        # A call built or parsed before its tool was loaded can still say ``py``.
+        # Hooks and the approval must see the tool that runs.
+        if (spec := get_tool(self.tool)) and spec.name != self.tool:
+            yield from dataclasses.replace(self, tool=spec.name).execute(
+                log, workspace, on_result_message, call_index
+            )
+            return
+
         def own(msg: Message) -> Message:
             """Mark a message as this call's output (not a hook's)."""
             if call_index is None:
@@ -1220,8 +1232,8 @@ class ToolUse:
                         )
                         single_result = (
                             None
-                            if generator_result is not None
-                            else cast(Message | None, ex)
+                            if generator_result is not None or ex is None
+                            else tool_result_message(ex)
                         )
                         if generator_result is not None:
                             if self.call_id:
@@ -1293,6 +1305,13 @@ class ToolUse:
                                 )
                             else:
                                 yield own(single_result)
+                        tool_output = tuple(result_msgs)  # for the hooks
+                        if not result_msgs:
+                            nothing = no_result_message(self.tool, self.call_id)
+                            if on_result_message:
+                                on_result_message(nothing)
+                            result_msgs = [nothing]  # if that raised, the error answers
+                            yield own(nothing)
                     finally:
                         _current_tool_use.reset(token)
 
@@ -1316,7 +1335,7 @@ class ToolUse:
                         log=log,
                         workspace=workspace,
                         tool_use=self,
-                        result_msgs=tuple(result_msgs)
+                        result_msgs=tool_output
                         if generator_result is not None
                         else None,
                     )
@@ -1353,7 +1372,7 @@ class ToolUse:
                     failed = not execution_completed
                     error_msg = Message(
                         "system",
-                        f"Error executing tool '{self.tool}': {e}",
+                        f"Error executing tool '{self.tool}': {describe_error(e)}",
                         call_id=self.call_id if not result_msgs else None,
                         metadata=(
                             {"tool": self.tool, "tool_status": "failed"}
@@ -1392,7 +1411,7 @@ class ToolUse:
                     with LogManager.preserve_current():
                         _current_log_var.set(owner)
                         try:
-                            msg = next(generator)
+                            msg = tool_result_message(next(generator))
                         except StopIteration:
                             return
                         finally:
@@ -1421,14 +1440,18 @@ class ToolUse:
 
         Tool-format calls (``@ipython(id): {...}``) carry their arguments in
         ``kwargs`` and have no ``content``: show what the tool will run
-        (``command`` before ``code``, as shell/tmux run ``command``), else
-        all arguments. Non-string values fall through to the full dump.
+        (``ipython`` runs ``code``, shell and tmux run ``command``, and a call can
+        carry both), else all arguments. Non-string values fall through to the
+        full dump.
         """
         if self.content:
             return self.content
         if not self.kwargs:
             return None
-        for key in ("command", "code", "content"):
+        keys = ("command", "code", "content")
+        if self.tool == "ipython":
+            keys = ("code", "command", "content")
+        for key in keys:
             value = self.kwargs.get(key)
             if isinstance(value, str) and value:
                 return value
@@ -1481,6 +1504,13 @@ class ToolUse:
             tool_format_override: Optional tool format override
             streaming: If True, requires blank line after code blocks for completion
         """
+        from . import get_tool  # fmt: skip
+
+        def tool_name_of(name: str) -> str:
+            """``py`` is ``ipython``: approval and guardrails go by the tool's name."""
+            tool = get_tool(name)
+            return tool.name if tool else name
+
         # Use override if provided, otherwise the current context's format
         active_format = tool_format_override or get_tool_format()
 
@@ -1503,7 +1533,9 @@ class ToolUse:
         # sort by position; tools with unknown position (None) go last
         tool_uses.sort(key=lambda x: x.start if x.start is not None else len(content))
         for call in tool_uses:
-            yield dataclasses.replace(call, _source_content=content)
+            yield dataclasses.replace(
+                call, tool=tool_name_of(call.tool), _source_content=content
+            )
 
         # don't continue unless tool format (or override allows it)
         if active_format != "tool":
@@ -1530,7 +1562,7 @@ class ToolUse:
                 continue
             from .native_names import canonical_tool_name
 
-            tool_name = canonical_tool_name(match.group(1))
+            tool_name = tool_name_of(canonical_tool_name(match.group(1)))
             call_id = match.group(2)
             json_start = match.start(3)
             json_end = find_json_end(content, json_start)
@@ -1599,19 +1631,21 @@ class ToolUse:
           </invoke>
           </function_calls>
         """
-        # Check for either format
-        has_tool_use = "<tool-use>" in content and "</tool-use>" in content
-        has_function_calls = (
-            "<function_calls>" in content and "</function_calls>" in content
-        )
+        from . import get_tool  # fmt: skip
 
-        if not (has_tool_use or has_function_calls):
-            return
-
-        if _LXML_AVAILABLE:
-            yield from cls._iter_from_xml_lxml(content)
-        else:
-            yield from cls._iter_from_xml_etree(content)
+        parse = cls._iter_from_xml_lxml if _LXML_AVAILABLE else cls._iter_from_xml_etree
+        for offset, block, calls in iter_xml_blocks(content):
+            if calls is None:
+                for use in parse(block):
+                    start = None if use.start is None else offset + use.start
+                    yield dataclasses.replace(use, start=start)
+                continue
+            for call in calls:
+                # Models write <Shell> too, but an MCP tool may have capitals.
+                name = call.tool if get_tool(call.tool) else call.tool.lower()
+                yield ToolUse(
+                    name, call.args, call.content, start=call.start, _format="xml"
+                )
 
     @staticmethod
     def _find_tag(content: str, tag: str, after: int) -> int | None:
@@ -1645,7 +1679,7 @@ class ToolUse:
                     args = list(child.attrib.values())
                     # Use itertext() to capture text across child elements
                     # (handles <, > in code and angle-bracket tokens like <filename>)
-                    tool_content = "".join(child.itertext()).strip()
+                    tool_content = trim_content("".join(child.itertext()))
 
                     start_pos = cls._find_tag(content, tool_name, after)
                     if start_pos is not None:
@@ -1676,7 +1710,7 @@ class ToolUse:
                     args = [v for k, v in invoke.attrib.items() if k != "name"]
                     # Use itertext() to capture text across child elements
                     # (handles <, > in code and angle-bracket tokens like <filename>)
-                    tool_content = "".join(invoke.itertext()).strip()
+                    tool_content = trim_content("".join(invoke.itertext()))
 
                     yield ToolUse(
                         tool_name,
@@ -1706,7 +1740,7 @@ class ToolUse:
                 for child in tooluse:
                     tool_name = child.tag
                     args = list(child.attrib.values())
-                    tool_content = "".join(child.itertext()).strip()
+                    tool_content = trim_content("".join(child.itertext()))
                     start_pos = cls._find_tag(content, tool_name, after)
                     if start_pos is not None:
                         after = start_pos + 1
@@ -1730,7 +1764,7 @@ class ToolUse:
                         continue
                     tool_name = invoke_name
                     args = [v for k, v in invoke.attrib.items() if k != "name"]
-                    tool_content = "".join(invoke.itertext()).strip()
+                    tool_content = trim_content("".join(invoke.itertext()))
                     yield ToolUse(
                         tool_name,
                         args,
@@ -1931,6 +1965,7 @@ def load_from_file(path: Path) -> list[ToolSpec]:
         where = f" (line {lines[-1]})" if lines else ""
         raise ValueError(
             f"Could not load tool file {path}: {type(err).__name__}: {err}{where}"
+            f"{missing_module_help(err, resolved_path)}"
         ) from err
 
     # Discover ToolSpec instances in the imported module

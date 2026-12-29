@@ -52,13 +52,17 @@ MCP Elicitation:
     agent-initiated elicitation.
 """
 
+import asyncio
 import getpass
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from typing import Literal, Protocol, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
 from ..util.program_status import program_status
+
+if TYPE_CHECKING:
+    from questionary import Question
 
 logger = logging.getLogger(__name__)
 
@@ -241,6 +245,23 @@ def _cli_secret(request: ElicitationRequest) -> ElicitationResponse:
     return ElicitationResponse.text(value, sensitive=True)
 
 
+def _ask_questionary(question: "Question") -> Any:
+    """Ask a questionary question; ``None`` when the user cancels.
+
+    MCP servers ask from inside the client's running event loop, where
+    ``question.ask()`` fails because it starts a loop of its own. The prompt
+    then gets a loop in another thread, while this one waits for the answer.
+    """
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return question.ask()
+    try:
+        return question.application.run(in_thread=True)
+    except KeyboardInterrupt:
+        return None
+
+
 def _cli_choice(request: ElicitationRequest) -> ElicitationResponse:
     """CLI handler for single-choice elicitation."""
     if not request.options:
@@ -256,12 +277,14 @@ def _cli_choice(request: ElicitationRequest) -> ElicitationResponse:
     try:
         import questionary
 
-        value = questionary.select(
-            request.prompt,
-            choices=request.options,
-            default=default,
-            use_shortcuts=True,
-        ).ask()
+        value = _ask_questionary(
+            questionary.select(
+                request.prompt,
+                choices=request.options,
+                default=default,
+                use_shortcuts=True,
+            )
+        )
 
         if value is None:
             return ElicitationResponse.cancel()
@@ -296,10 +319,12 @@ def _cli_multi_choice(request: ElicitationRequest) -> ElicitationResponse:
     try:
         import questionary
 
-        values = questionary.checkbox(
-            request.prompt,
-            choices=request.options,
-        ).ask()
+        values = _ask_questionary(
+            questionary.checkbox(
+                request.prompt,
+                choices=request.options,
+            )
+        )
 
         if values is None:
             return ElicitationResponse.cancel()
@@ -352,7 +377,7 @@ def _cli_confirmation(request: ElicitationRequest) -> ElicitationResponse:
     try:
         import questionary
 
-        result = questionary.confirm(request.prompt, default=default).ask()
+        result = _ask_questionary(questionary.confirm(request.prompt, default=default))
         if result is None:
             return ElicitationResponse.cancel()
         return ElicitationResponse.text("yes" if result else "no")

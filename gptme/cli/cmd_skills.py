@@ -373,6 +373,10 @@ def skills_init(path: str, name: str | None, description: str, author: str, tags
     from ..lessons.index import LessonIndex
     from ..lessons.installer import init_skill
 
+    # A blank path would resolve to the current directory and make that the skill.
+    if not path.strip():
+        raise click.UsageError("PATH must not be blank.")
+
     target = Path(path).resolve()
     success, message = init_skill(
         target, name=name, description=description, author=author, tags=tags

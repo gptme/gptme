@@ -194,9 +194,12 @@ export function isAuthGatedPreviewSrc(
   }
 }
 
-/** The gptme.ai fleet gateway: it wants the bearer token itself, so no ticket opens it. */
+/**
+ * The gptme.ai fleet gateway: it wants the bearer token itself, so no ticket opens it.
+ * The path alone does not tell: a self-hosted server can be mounted on the same one.
+ */
 export function isFleetGateway(apiBaseUrl?: string | null): boolean {
-  return /\/api\/v\d+\/instances\/[^/]+\/*$/.test(apiBaseUrl ?? '');
+  return /^https?:\/\/fleet\.[^/]+\/api\/v\d+\/instances\/[^/]+\/*$/i.test(apiBaseUrl ?? '');
 }
 
 /**

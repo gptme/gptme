@@ -69,7 +69,7 @@ def pick_log(limit: int = 20) -> Path:
 
         console.print(f"[bold]{title}[/bold]")
         for i, option in enumerate(options):
-            console.print(f"  {i}: {option}")
+            console.print(f"  {i}: {option}", markup=False)
         index = _ask_number(len(options))
     else:
         _, index = pick(options, title)

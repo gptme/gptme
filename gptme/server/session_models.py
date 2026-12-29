@@ -122,6 +122,8 @@ class ToolExecution:
     approval_reason: str | None = None
     # What the guardrail warns about, for clients to show before the approval.
     guardrail_warning: str | None = None
+    # What a save changes in the existing file, for clients to show.
+    save_diff: str | None = None
     # Which check wrote it (see ConversationSession.next_guardrail_check).
     guardrail_check: int = 0
     registered_at: datetime = field(
@@ -160,6 +162,8 @@ class ToolExecution:
             tooluse["confirmation_header"] = header
         if self.guardrail_warning is not None:
             tooluse["guardrail_warning"] = self.guardrail_warning
+        if self.save_diff is not None:
+            tooluse["diff"] = self.save_diff
         return {
             "tool_id": self.tool_id,
             "tooluse": tooluse,

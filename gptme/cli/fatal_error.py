@@ -77,14 +77,18 @@ def _is_users_to_fix(e: BaseException) -> bool:
         describe_missing_model,
         describe_unsendable_request,
     )
-    from ..llm.recovery import describe_connection_failure
+    from ..llm.llm_openai import NotAChatReplyError
+    from ..llm.recovery import describe_connection_failure, is_out_of_memory_error
 
     if not getattr(e, "_gptme_from_llm_reply", False):
         return False
+    if isinstance(e, NotAChatReplyError):  # a base URL that serves a web page
+        return True
     return _status_code(e) in (401, 402, 403, 404, 429) or bool(
         describe_connection_failure(e)
         or describe_unsendable_request(e)
         or describe_missing_model(e)
+        or is_out_of_memory_error(e)
     )
 
 
@@ -202,6 +206,8 @@ def _classify_fatal_error(e: BaseException) -> tuple[str, int]:
         etype in ("NotFoundError", "ServiceUnavailableError")
         or _has_http_status_code(e, emsg, (404, 503))
         or "model_unavailable" in emsg_lower
+        # OpenAI's error code; the ChatGPT backend sends it with a 400
+        or "model_not_found" in emsg_lower
     ):
         return "model_unavailable", EXIT_MODEL_UNAVAIL
 

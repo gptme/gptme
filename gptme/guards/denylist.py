@@ -13,7 +13,6 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import git
 from ._shell_heredoc import (
     _ANSI_C,
     _COMMENT,
@@ -418,6 +417,8 @@ def is_denylisted(
         if not found:
             continue
         if reason == _BROAD_STAGING_REASON:
+            from . import git
+
             try:
                 if git.broad_staging_exempt(
                     cmd,

@@ -599,7 +599,6 @@ def test_read_text_capped_survives_path_removed_after_read(tmp_path, monkeypatch
 
 def test_binary_file_metadata(tmp_path):
     """Test that binary files return metadata instead of None."""
-    import mimetypes
 
     from gptme.util.context import _binary_file_metadata, _human_readable_size
 
@@ -618,7 +617,10 @@ def test_binary_file_metadata(tmp_path):
     result = _binary_file_metadata(zip_file, str(zip_file))
     assert result is not None
     # Windows registers .zip as application/x-zip-compressed
-    assert str(mimetypes.guess_type(zip_file.name)[0]) in result
+    assert any(
+        f"Type: {t}" in result
+        for t in ("application/zip", "application/x-zip-compressed")
+    )
 
     # Test non-existent file returns None
     missing = tmp_path / "missing.bin"
@@ -827,10 +829,15 @@ def test_dir_to_listing_bounds_directory_heavy_walk(tmp_path):
     tree = tmp_path / "dirs"
     tree.mkdir()
     cursor = tree
-    for i in range(80):
-        cursor = cursor / f"d{i:02d}"
+    # Keep nesting under Windows's 260-char MAX_PATH while still exceeding
+    # max_visited=12 along the chain to deep.txt, and add sibling dirs so an
+    # unbounded walk would still exceed 40 scandir calls.
+    for _ in range(15):
+        cursor = cursor / "d"
         cursor.mkdir()
     (cursor / "deep.txt").write_text("late")
+    for i in range(65):
+        (tree / f"b{i:02d}").mkdir()
     (tree / "early.txt").write_text("early")
 
     scandir_calls: list[str] = []
@@ -902,8 +909,9 @@ def test_dir_to_listing_bounds_excluded_entries(tmp_path):
     tree = tmp_path / "mixed"
     tree.mkdir()
     cursor = tree
-    for i in range(30):
-        cursor = cursor / f"dir_{i:02d}"
+    # Keep nesting under Windows's 260-char MAX_PATH while exceeding max_visited=10.
+    for _ in range(15):
+        cursor = cursor / "d"
         cursor.mkdir()
     (cursor / "late.txt").write_text("late")
     (tree / "only.txt").write_text("one")
@@ -1312,6 +1320,86 @@ def test_include_paths_url_content_is_marked_untrusted(monkeypatch):
     assert "[UNTRUSTED:" not in appended
 
 
+@pytest.mark.parametrize("failure", ["no browser", "error", "empty page"])
+def test_include_paths_tells_the_model_a_url_was_not_read(monkeypatch, failure):
+    """A failed fetch is stated in the message, not only logged to the terminal."""
+    from gptme.util import context
+
+    def read_url(_url: str) -> str:
+        if failure == "error":
+            raise RuntimeError("connection refused")
+        return ""
+
+    monkeypatch.setattr(
+        context, "has_tool", lambda name: name == "browser" and failure != "no browser"
+    )
+    monkeypatch.setattr("gptme.tools.browser.read_url", read_url)
+    original, expanded, _ = _expand_url_offline(monkeypatch, "")
+    assert expanded.content.startswith(original.content)
+    appended = expanded.content[len(original.content) :]
+    assert appended.strip().startswith(f"[Not included: {_ISSUE_URL} could not be read")
+    assert "[EXTERNAL CONTENT" not in appended
+
+
+def test_include_paths_reads_a_public_pr_without_gh_or_browser(monkeypatch):
+    """The code is read without gh when the browser tool is on but has no browser."""
+    from gptme.util import context
+
+    def no_browser(_url: str) -> str:
+        raise RuntimeError("Browser executable not found")
+
+    url = "https://github.com/example/synthetic/pull/2"
+    monkeypatch.setattr(context, "has_tool", lambda name: name == "browser")
+    monkeypatch.setattr("gptme.tools.browser._read_url_with_browser", no_browser)
+    monkeypatch.setattr(context, "get_github_pr_content", lambda _url: None)
+    monkeypatch.setattr(
+        "gptme.tools.browser._read_public_pr_diff", lambda _url: "+the changed line"
+    )
+    _, expanded, _ = _expand_url_offline(monkeypatch, "", prompt=f"Review {url}")
+    assert "+the changed line" in expanded.content
+    assert f"[EXTERNAL CONTENT from {url}" in expanded.content
+    assert "[Not included" not in expanded.content
+
+
+def test_include_paths_does_not_fetch_a_pr_with_the_browser_tool_off(monkeypatch):
+    """Turning the browser tool off also turns off the plain HTTP download."""
+    from gptme.util import context
+
+    url = "https://github.com/example/synthetic/pull/2"
+    fetched: list[str] = []
+
+    def request(_method: str, target: str, **_kwargs) -> None:
+        fetched.append(target)
+        raise OSError("no network in tests")
+
+    monkeypatch.setattr(context, "has_tool", lambda name: False)
+    monkeypatch.setattr(context, "get_github_pr_content", lambda _url: None)
+    monkeypatch.setattr("gptme.tools.browser._request_allowlisted", request)
+    _, expanded, _ = _expand_url_offline(monkeypatch, "", prompt=f"Review {url}")
+    assert fetched == []
+    assert f"[Not included: {url} could not be read" in expanded.content
+
+
+def test_include_paths_long_pr_page_leaves_room_for_the_code(monkeypatch):
+    """A very long discussion must not push the diff out of the prompt."""
+    from gptme.util import context
+
+    url = "https://github.com/example/synthetic/pull/2"
+    monkeypatch.delenv("GPTME_BROWSER_MAX_OUTPUT_CHARS", raising=False)
+    monkeypatch.setattr(context, "has_tool", lambda name: name == "browser")
+    monkeypatch.setattr(context, "get_github_pr_content", lambda _url: None)
+    monkeypatch.setattr(
+        "gptme.tools.browser._read_public_pr_diff", lambda _url: "+the changed line"
+    )
+    monkeypatch.setattr(
+        "gptme.tools.browser._read_url_with_browser",
+        lambda _url: "first comment " + "a long discussion " * 20_000,
+    )
+    _, expanded, _ = _expand_url_offline(monkeypatch, "", prompt=f"Review {url}")
+    assert "first comment" in expanded.content
+    assert "+the changed line" in expanded.content
+
+
 def test_include_paths_url_content_is_screened_for_injection(monkeypatch):
     """Injection patterns in fetched URL text get the same warning as tool output."""
     _, expanded, log_attempt = _expand_url_offline(monkeypatch, _CANARY, mode=None)
@@ -1481,6 +1569,22 @@ def test_codeblock_stripper_treats_tab_indented_fence_as_content():
     content = "```\n\t```\n@src/private.py\n```\n@src/outer.py\n"
     refs = _iter_discovered_paths(content, auto_include=False)
     assert [ref.path for ref in refs] == ["src/outer.py"]
+
+
+@pytest.mark.parametrize(
+    "fence", ["```", "~~~", "~~~~"], ids=["backtick", "tilde", "long-tilde"]
+)
+def test_include_paths_ignores_path_in_fenced_block(tmp_path, monkeypatch, fence):
+    from gptme.message import Message
+    from gptme.util.context import include_paths
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("GPTME_DISABLE_PATH_INCLUDE", raising=False)
+    (tmp_path / "notes.txt").write_text("FILE-BODY")
+
+    msg = Message("user", f"look:\n{fence}\n@notes.txt\n{fence}\n")
+
+    assert "FILE-BODY" not in include_paths(msg, tmp_path).content
 
 
 @pytest.mark.parametrize("ext", ["json", "yaml", "toml", "sql"])

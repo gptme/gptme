@@ -36,6 +36,7 @@ _READERS = {
     "egrep",
     "fgrep",
     "rg",
+    "ag",
     # Programs that print a file's bytes or lines in another form.
     "base64",
     "basenc",
@@ -115,28 +116,31 @@ class _Grep:
     passthru: bool = False
     dereference: bool = False
     ripgrep: bool = False
+    silver_searcher: bool = False
+    # ag prints the ignore files it loads, whatever the pattern is.
+    debug: bool = False
+    # A number too big for ag changes which word is the pattern.
+    unclear: bool = False
+    # ag searches the folder even in a pipe with --vimgrep and three others.
+    ignores_pipe: bool = False
+    # `ag -g NAME` lists the names in a folder, but prints a file it is given.
+    lists_folders: bool = False
 
     @property
     def searches_hidden(self) -> bool:
-        """rg descends into hidden files with --hidden/-. or -uu.
+        """rg descends into hidden files with --hidden/-. or -uu, ag with --hidden/-u.
 
         ``--no-hidden`` only cancels an explicit ``--hidden``/``-.``; the
         unrestricted count stays because ripgrep 13 still searches hidden
         files under ``-uu --no-hidden`` (verified with 13.0.0).
         """
-        return self.ripgrep and ("." in self.flags or self.flags.count("u") >= 2)
+        return "." in self.flags or (self.ripgrep and self.flags.count("u") >= 2)
 
 
-def _parse_grep(
-    args: list[str],
-    *,
-    ripgrep: bool = False,
-    node: object | None = None,
-    extra_args: list[object] | None = None,
-    workspace: Path | None = None,
-) -> _Grep:
-    result = _Grep(ripgrep=ripgrep)
-    operands: list[tuple[str, str]] = []
+def _raw_arguments(
+    args: list[str], node: object | None, extra_args: list[object] | None
+) -> list[tuple[str, str]]:
+    """Pair each decoded argument with its spelling in the command."""
     raw_by_word: dict[str, list[str]] = {}
     arg_nodes = (
         list(node.children_by_field_name("argument"))  # type: ignore[attr-defined]
@@ -152,10 +156,203 @@ def _parse_grep(
         except (ValueError, IndexError):
             continue
     # Keep each occurrence's quoting, including identical decoded arguments.
-    raw_args = [
+    return [
         (arg, raw_by_word[arg].pop(0) if raw_by_word.get(arg) else arg) for arg in args
     ]
-    args_iter = iter(raw_args)
+
+
+# ag's options in the letters that _Grep uses. The others change neither which
+# files are searched nor whether their lines are printed. --ignore, -G and
+# --depth narrow the search; like rg's -g and -t they are not evaluated.
+_AG_FLAGS = {
+    "-c": "c",
+    "--count": "c",
+    "--stats-only": "c",
+    "-l": "l",
+    "--files-with-matches": "l",
+    "-L": "l",
+    "--files-without-matches": "l",
+    "-u": ".",
+    "--unrestricted": ".",
+    "--hidden": ".",
+    "-F": "F",
+    "--fixed-strings": "F",
+    "-Q": "F",
+    "--literal": "F",
+    "-v": "v",
+    "--invert-match": "v",
+    "-w": "w",
+    "--word-regexp": "w",
+    "-i": "i",
+    "--ignore-case": "i",
+    "-s": "s",
+    "--case-sensitive": "s",
+    "-S": "S",
+    "--smart-case": "S",
+}
+_AG_CONTEXT = {"-A", "-B", "-C", "--after", "--before", "--context"}
+# The next word that `ag -A`, `-B` and `-C` take as their value. Any other word they
+# give back: it is an option of its own, or the pattern.
+AG_NUMBER = re.compile(r"\s*[+-]?\d+", re.ASCII)
+
+
+# The other options whose number ag reads the same way. (It refuses a --width that
+# is too big.)
+_AG_COUNT = {"-m", "--max-count", "--depth", "--workers"}
+
+
+def ag_number_too_big(value: str) -> bool:
+    """Whether the number that ``value`` starts with does not fit in a C long.
+
+    ag gives such a word back too, and after it every later value of ``-A``, ``-B``
+    and ``-C``, also when the number belongs to an option in ``_AG_COUNT``. Which
+    word is the pattern is then not worth working out: ask.
+    """
+    match = AG_NUMBER.match(value)
+    if match is None:
+        return False
+    number = match[0].strip()
+    digits = number.lstrip("+-").lstrip("0")
+    # The length comes first: int() refuses a very long text.
+    return len(digits) > 19 or int(digits or "0") >= 2**63 + number.startswith("-")
+
+
+_AG_VALUE = {
+    "-g",
+    "-G",
+    "-m",
+    "-p",
+    "-W",
+    "--ackmate-dir-filter",
+    "--color-line-number",
+    "--color-match",
+    "--color-path",
+    "--depth",
+    "--file-search-regex",
+    "--filename-pattern",
+    "--ignore",
+    "--ignore-dir",
+    "--max-count",
+    "--pager",
+    "--path-to-ignore",
+    "--width",
+    "--workers",
+}
+# All long options of ag 2.2.0: which short forms are unique depends on it. Its
+# file types (--python) are left out. Next to them more forms are ambiguous, and
+# those ag refuses.
+_AG_LONG_OPTIONS = frozenset(
+    f"--{name}"
+    for name in (
+        "ackmate ackmate-dir-filter affinity after all-text all-types before break "
+        "case-sensitive color color-line-number color-match color-path "
+        "color-win-ansi column context count debug depth filename filename-pattern "
+        "file-search-regex files-with-matches files-without-matches fixed-strings "
+        "follow group heading help hidden ignore ignore-case ignore-dir "
+        "invert-match line-numbers list-file-types literal match max-count mmap "
+        "multiline no-affinity noaffinity no-break nobreak no-color nocolor "
+        "no-filename nofilename no-follow nofollow no-group nogroup no-heading "
+        "noheading no-mmap nommap no-multiline nomultiline no-numbers nonumbers "
+        "no-pager nopager no-recurse norecurse null numbers only-matching "
+        "one-device pager parallel passthrough passthru path-to-ignore print0 "
+        "print-all-files print-long-lines recurse search-binary search-files "
+        "search-zip silent skip-vcs-ignores smart-case stats stats-only "
+        "unrestricted version vimgrep width word-regexp workers"
+    ).split()
+)
+_AG_SAME_OPTION = {"--passthru": "--passthrough"}
+
+
+def _parse_ag(
+    args: list[str],
+    *,
+    node: object | None = None,
+    extra_args: list[object] | None = None,
+) -> _Grep:
+    """Parse the silver searcher's arguments (checked against ag 2.2.0)."""
+    result = _Grep(silver_searcher=True)
+    operands: list[tuple[str, str]] = []
+    case = "S"
+    pending = _raw_arguments(args, node, extra_args)[::-1]
+
+    def option(name: str, value: str | None) -> None:
+        """Apply one option; ``value`` is the text attached to it, if any."""
+        nonlocal case
+        if name in _AG_CONTEXT:
+            word = value
+            if value is None and not name.startswith("--") and pending:
+                word = pending[-1][0]
+            result.unclear |= word is not None and ag_number_too_big(word)
+            # A separate word counts only after the short form, and only if it is
+            # a number: `ag -C TOKEN` and `ag --context 2` search for that word.
+            if (
+                value is None
+                and not name.startswith("--")
+                and pending
+                and AG_NUMBER.fullmatch(pending[-1][0])
+            ):
+                value = pending.pop()[0]
+            if value is None or value.strip(" +-0"):
+                result.flags += "C"
+        elif name in _AG_VALUE:
+            if value is None and pending:
+                value = pending.pop()[0]
+            if name in _AG_COUNT and value is not None:
+                result.unclear |= ag_number_too_big(value)
+            result.lists_folders |= name in {"-g", "--filename-pattern"}
+        elif name in {"-f", "--follow", "--nofollow", "--no-follow"}:
+            result.dereference = name in {"-f", "--follow"}
+        elif name in {"-D", "--debug"}:
+            result.debug = True
+        elif name == "--passthrough":
+            result.passthru = True
+        elif name in {"--vimgrep", "--ackmate", "--parallel", "--search-files"}:
+            result.ignores_pipe = True
+        elif flag := _AG_FLAGS.get(name):
+            if flag in "isS":
+                case = flag  # the last one wins
+            else:
+                result.flags += flag
+
+    while pending:
+        arg, raw = pending.pop()
+        if arg == "--":
+            operands.extend(reversed(pending))
+            break
+        if arg.startswith("--"):
+            name, eq, value = arg.partition("=")
+            name = _full_long_option(name, _AG_LONG_OPTIONS, _AG_SAME_OPTION)
+            option(name, value if eq else None)
+        elif arg.startswith("-") and len(arg) > 1:
+            for index, letter in enumerate(arg[1:], 1):
+                name = f"-{letter}"
+                takes_value = name in _AG_CONTEXT or name in _AG_VALUE
+                if takes_value:
+                    option(name, arg[index + 1 :] or None)
+                    break
+                option(name, None)
+        else:
+            operands.append((arg, raw))
+    result.flags += case
+    if operands and not result.lists_folders:
+        pattern, raw_pattern = operands.pop(0)
+        result.patterns.append(pattern)
+        result.raw_patterns.append(raw_pattern)
+    result.files.extend(word for word, _ in operands)
+    return result
+
+
+def _parse_grep(
+    args: list[str],
+    *,
+    ripgrep: bool = False,
+    node: object | None = None,
+    extra_args: list[object] | None = None,
+    workspace: Path | None = None,
+) -> _Grep:
+    result = _Grep(ripgrep=ripgrep)
+    operands: list[tuple[str, str]] = []
+    args_iter = iter(_raw_arguments(args, node, extra_args))
     long_flags = {
         "--recursive": "r",
         "--dereference-recursive": "R",
@@ -290,6 +487,8 @@ def _parse_grep(
                 if record:
                     result.filters.append((False, os.fsdecode(record)))
         elif flag == "d":
+            # The value may be shortened too: `-d rec`.
+            value = _full_long_option(value, _GREP_DIRECTORY_ACTIONS)
             if value == "recurse":
                 add_flag("r")
             elif value in {"skip", "read"}:
@@ -303,6 +502,9 @@ def _parse_grep(
             break
         if arg.startswith("--"):
             name, eq, value = arg.partition("=")
+            name_length = len(name)
+            if not ripgrep:  # rg accepts full names only
+                name = _full_long_option(name, _GREP_LONG_OPTIONS, _GREP_SAME_OPTION)
             # --crlf has no short option; -N is ripgrep --no-line-number.
             if ripgrep and name == "--crlf":
                 result.crlf = True
@@ -333,7 +535,7 @@ def _parse_grep(
                 continue
             if name in value_flags:
                 if eq:
-                    raw_value = _raw_option_value(raw, len(name) + 1)
+                    raw_value = _raw_option_value(raw, name_length + 1)
                 else:
                     value, raw_value = next(args_iter, ("", ""))
                 if value_flags[name] in {
@@ -374,6 +576,40 @@ def _parse_grep(
         result.raw_patterns.append(raw_pattern)
     result.files.extend(word for word, _ in operands)
     return result
+
+
+# GNU grep's long options, all of them: which short forms are unique depends on it.
+_GREP_LONG_OPTIONS = frozenset(
+    f"--{name}"
+    for name in (
+        "after-context basic-regexp before-context binary binary-files byte-offset "
+        "color colour context count dereference-recursive devices directories "
+        "exclude exclude-dir exclude-from extended-regexp file files-with-matches "
+        "files-without-match fixed-regexp fixed-strings group-separator help "
+        "ignore-case include initial-tab invert-match label line-buffered "
+        "line-number line-regexp max-count no-filename no-group-separator "
+        "no-ignore-case no-messages null null-data only-matching perl-regexp quiet "
+        "recursive regexp silent text unix-byte-offsets version with-filename "
+        "word-regexp"
+    ).split()
+)
+_GREP_DIRECTORY_ACTIONS = frozenset({"read", "recurse", "skip"})
+_GREP_SAME_OPTION = {"--fixed-regexp": "--fixed-strings", "--colour": "--color"}
+
+
+def _full_long_option(
+    name: str, options: frozenset[str], same: dict[str, str] | None = None
+) -> str:
+    """Complete a long option the way getopt_long does: any unique start counts.
+
+    An ambiguous or unknown name is returned as it is; the program refuses it.
+    ``same`` maps second names of an option to the first one.
+    """
+    same = same or {}
+    if name in options:
+        return same.get(name, name)
+    found = {same.get(option, option) for option in options if option.startswith(name)}
+    return found.pop() if len(found) == 1 else name
 
 
 def _raw_option_value(raw: str, prefix_length: int) -> str:
@@ -889,19 +1125,122 @@ def _env_value_lines(lines: list[str]) -> list[str]:
     return kept
 
 
+_READ_LIMIT = 65536
+
+
+def _read_start(path: str) -> str:
+    # O_NONBLOCK avoids blocking if a file is replaced with a FIFO.
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    with os.fdopen(fd, errors="replace", newline="") as stream:
+        return stream.read(_READ_LIMIT)
+
+
+# What an ``.npmrc`` may hold without being a login: known settings with a value that
+# cannot be one. Anything not listed counts as a possible login, comments included.
+_NPM_SWITCHES = """
+    allow-same-version always-auth audit auto-install-peers bin-links color
+    commit-hooks dedupe-peer-dependents depth disallow-workspace-cycles
+    enable-pre-post-scripts engine-strict fetch-retries fetch-retry-factor
+    fetch-retry-maxtimeout fetch-retry-mintimeout fetch-timeout force
+    foreground-scripts format-package-lock frozen-lockfile fund git-tag-version
+    global hoist ignore-scripts ignore-workspace-root-check include-workspace-root
+    install-links json legacy-peer-deps link-workspace-packages lockfile
+    lockfile-version long manage-package-manager-versions maxsockets
+    min-release-age network-concurrency offline omit-lockfile-registry-resolved optional
+    package-lock package-lock-only package-manager-strict prefer-dedupe
+    prefer-frozen-lockfile prefer-offline prefer-online prefer-workspace-packages
+    production progress provenance recursive-install
+    resolve-peers-from-workspace-root save save-bundle save-dev save-exact
+    save-optional save-peer save-prod save-workspace-protocol shamefully-hoist
+    shared-workspace-lockfile shrinkwrap side-effects-cache sign-git-commit
+    sign-git-tag strict-peer-dependencies strict-peer-deps strict-ssl symlink
+    timeout unicode update-notifier verify-store-integrity workspace-concurrency
+    workspaces workspaces-update
+""".split()
+_NPM_WORDS = {
+    "access": "public restricted",
+    "allow-git": "all none root",
+    "audit-level": "info low moderate high critical none",
+    "auth-type": "legacy web",
+    "include": "prod dev optional peer",
+    "install-strategy": "hoisted nested shallow linked",
+    "loglevel": "silent error warn notice http timing info verbose silly",
+    "node-linker": "hoisted isolated pnp",
+    "omit": "dev optional peer",
+    "replace-registry-host": "never always npmjs",
+    "resolution-mode": "highest time-based lowest-direct",
+    "save-prefix": "^ ~",
+    "save-workspace-protocol": "rolling",
+}
+_NPM_VARIABLE = r"\$\{\w+\??\}"
+# Host, port and folders. A longer folder name could be a token,
+# ``https://npm.example/<token>/account/``.
+_NPM_ADDRESS = r"[A-Za-z0-9.-]+(?::\d{1,5})?(?:/[\w.~-]{0,11})*"
+
+
+def _npm_setting(key: str, value: str) -> str:
+    value = rf"(?:{value}|{_NPM_VARIABLE})?"
+    return rf"(?:{key})[ \t]*=[ \t]*(?:{value}|\"{value}\"|'{value}')"
+
+
+_NPM_SWITCH = rf"(?:{'|'.join(_NPM_SWITCHES)})"
+_NPM_LOGIN = r"_auth|_authToken|_password|username|email|certfile|keyfile"
+_NPM_HARMLESS_LINE = re.compile(
+    "|".join(
+        [
+            _NPM_SWITCH,  # without a value: true
+            rf"(?://{_NPM_ADDRESS}/:)?"
+            + _npm_setting(_NPM_SWITCH, r"(?:true|false|null|\d{1,9})"),
+            *(
+                _npm_setting(key, f"(?:{'|'.join(map(re.escape, words.split()))})")
+                for key, words in _NPM_WORDS.items()
+            ),
+            _npm_setting(
+                r"(?:@[\w.~-]+:)?registry",
+                rf"https?://(?:{_NPM_VARIABLE}(?::{_NPM_VARIABLE})?@)?{_NPM_ADDRESS}",
+            ),
+            # A login that is only named: ``_authToken=${NPM_TOKEN}``, or empty.
+            rf"(?://{_NPM_ADDRESS}/:)?" + _npm_setting(_NPM_LOGIN, _NPM_VARIABLE),
+        ]
+    ),
+    re.ASCII,
+)
+
+
+def _npmrc_other_lines(lines: list[str]) -> list[str]:
+    """Lines of an ``.npmrc`` that are not known to be harmless.
+
+    Many projects check in an ``.npmrc`` with settings only, and a search of the
+    project should not ask because of it.
+    """
+    return [
+        line
+        for line in lines
+        if (setting := line.removesuffix("\r").strip(" \t"))
+        and not _NPM_HARMLESS_LINE.fullmatch(setting)
+    ]
+
+
 def _matches_values(grep: _Grep, path: str) -> bool:
     if set(grep.flags) & set("qlLc"):
         return False
+    npmrc = Path(path).name == ".npmrc"
+    if npmrc:
+        try:
+            text = _read_start(path)
+        except OSError:
+            return False
+        # What a longer file holds after the part that was read is unknown.
+        npmrc = len(text) < _READ_LIMIT
+        if npmrc and not _npmrc_other_lines(text.split("\n")):
+            return False
     # --passthru prints every searched line, including non-matches.
     if grep.passthru:
         return True
     if grep.pattern_file or "v" in grep.flags or not grep.patterns:
         return True
     try:
-        # O_NONBLOCK avoids blocking if a file is replaced with a FIFO.
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-        with os.fdopen(fd, errors="replace", newline="") as stream:
-            text = stream.read(65536)
+        text = _read_start(path)
     except OSError:
         return False
     lines = text.split("\0") if "z" in grep.flags else text.split("\n")
@@ -909,6 +1248,9 @@ def _matches_values(grep: _Grep, path: str) -> bool:
         lines = [line.removesuffix("\r") for line in lines]
     if Path(path).name.startswith(".env") and not set(grep.flags) & {"C", "z"}:
         lines = _env_value_lines(lines)
+    # With -C a harmless line can bring its neighbours along.
+    if npmrc and not set(grep.flags) & {"C", "z"}:
+        lines = _npmrc_other_lines(lines)
     # Smart case is selected for the entire pattern set, not each alternative.
     ignore_case = "i" in grep.flags or (
         "S" in grep.flags
@@ -930,7 +1272,11 @@ def _matches_values(grep: _Grep, path: str) -> bool:
             ):
                 return True
             source = pattern
-        if "w" in grep.flags:
+        if "w" in grep.flags and grep.silver_searcher:
+            # ag wants a word boundary: `ag -w =` finds KEY=value, `grep -w =` not.
+            # Its letters are ASCII only, so é next to a word is a boundary.
+            source = rf"(?:^|(?a:\b))(?:{source})(?:$|(?a:\b))"
+        elif "w" in grep.flags:
             source = rf"(?<!\w)(?:{source})(?!\w)"
         if "x" in grep.flags:
             source = rf"^(?:{source})$"
@@ -944,6 +1290,14 @@ def _matches_values(grep: _Grep, path: str) -> bool:
         except re.error:
             return True
         if any(regex.search(line) for line in lines):
+            return True
+        # ag searches the whole text, so a range like [\t-~] can match a line break,
+        # and it prints every line of the match. The lookahead finds matches that
+        # overlap, too.
+        if grep.silver_searcher and any(
+            "\n" in match[1]
+            for match in re.finditer(rf"(?=({source}))", text, flags | re.MULTILINE)
+        ):
             return True
     return False
 
@@ -1028,7 +1382,7 @@ def _check_reader_path(
             path,
             budget,
             follow_file_symlinks=grep.dereference,
-            include_hidden=reader_name != "rg" or grep.searches_hidden,
+            include_hidden=reader_name not in {"rg", "ag"} or grep.searches_hidden,
         ):
             # Recursion results are concrete names grep will read, so their
             # link targets count whatever spelling produced the search root
@@ -1052,7 +1406,7 @@ def find_secret_reach(
     workspace: Path | None = None,
 ) -> str | None:
     """Find a literal reader's direct, glob or shallow recursive secret operand."""
-    from ._bash_parse import _parse_bash
+    from ._bash_parse import parse_readings
 
     def anchor(path: str) -> str:
         # Shell sessions can have a cwd distinct from the server process. Anchor
@@ -1062,7 +1416,7 @@ def find_secret_reach(
     # Each script brings its own redirect table: byte offsets start at 0 in every
     # parsed tree, so a shared one would hand a command another script's redirects.
     pending: list[tuple[Any, dict[tuple[int, int, str], list[object]]]] = [
-        (_parse_bash(command.encode()), {})
+        (root, {}) for root in parse_readings(command.encode())
     ]
     while pending:
         node, redirected = pending.pop()
@@ -1103,37 +1457,52 @@ def find_secret_reach(
             # `bash -c 'cat .env'`: the script is judged like the outer command.
             # Each nested script is shorter than its parent, so this ends.
             if script := _command_string(words[1:], wrapper=name):
-                pending.append((_parse_bash(script.encode()), {}))
+                pending.extend((root, {}) for root in parse_readings(script.encode()))
             continue
         if name not in _READERS:
             continue
-        grep = (
-            _parse_grep(
+        grep: _Grep | None = None
+        if name == "ag":
+            grep = _parse_ag(
+                words[1:],
+                node=node,
+                extra_args=extra_arg_nodes,  # type: ignore[arg-type]
+            )
+            if grep.debug or grep.unclear:
+                # With debug, which ignore files it loads depends on the folder and on git's
+                # settings: any of them can be a link to a secret file, and
+                # core.excludesfile can name one.
+                return (node.text or b"").decode(errors="replace")
+        elif name in {"grep", "egrep", "fgrep", "rg"}:
+            grep = _parse_grep(
                 words[1:],
                 ripgrep=name == "rg",
                 node=node,
                 extra_args=extra_arg_nodes,  # type: ignore[arg-type]
                 workspace=workspace,
             )
-            if name in {"grep", "egrep", "fgrep", "rg"}
-            else None
-        )
         if grep and name == "fgrep":
             grep.flags += "F"
         extra_files = _expand_grep_patterns(grep) if grep else []
         files = list(grep.files) if grep else _reader_operands(words[1:])
-        # rg always descends into directory operands (and the cwd with none).
-        # It skips hidden entries unless --hidden/-. / -uu is given, so visible
-        # secret files such as `prod.env` are reached by an ordinary search.
-        recursive = bool(grep and (name == "rg" or set(grep.flags) & {"r", "R"}))
-        # Only rg falls back to the cwd with no path operand: with piped stdin
+        # rg and ag always descend into directory operands (and the cwd with none).
+        # They skip hidden entries unless --hidden/-. / -uu is given (-u for ag),
+        # so visible secret files such as `prod.env` are reached by an ordinary
+        # search.
+        recursive = bool(
+            grep
+            and not grep.lists_folders
+            and (name in {"rg", "ag"} or set(grep.flags) & {"r", "R"})
+        )
+        # Only rg and ag fall back to the cwd with no path operand: with piped stdin
         # it searches the pipe instead. GNU grep -r still walks the cwd. Most
         # wrappers preserve stdin (`printf TOKEN | env rg TOKEN` still reads the
         # pipe), but xargs gives its child /dev/null, so `printf '' | xargs rg
         # TOKEN` searches the cwd and must still be checked.
         prefix = raw_words[: len(raw_words) - len(words)]
         inherits_pipe = (
-            name == "rg"
+            name in {"rg", "ag"}
+            and not (grep and grep.ignores_pipe)
             and _stdin_from_pipeline(node)
             and bool(raw_words)
             and not any(Path(word).name == "xargs" for word in prefix)
@@ -1171,6 +1540,20 @@ def find_secret_reach(
             expanded_patterns = _glob_patterns(raw, include_literal=True)
             if expanded_patterns:
                 patterns.setdefault(word, []).extend(expanded_patterns)
+        if grep and grep.silver_searcher:
+            # --passthrough prints all of a file on stdin, also with -l or -c, but
+            # only the matches of files that ag opens itself. -g prints all of a
+            # file it is given; with -l or -c it doesn't, which is not evaluated.
+            grep.passthru = grep.lists_folders or (
+                grep.passthru and bool(stdin_operands) and not grep.files
+            )
+            if grep.passthru:
+                grep.flags = grep.flags.translate(str.maketrans("", "", "lc"))
+        # Deduplicate once, before the loops below: a repeated argv word adds its
+        # patterns each time, and rescanning that list per occurrence is quadratic.
+        # One raw word can also be both the grep pattern and a file operand, and
+        # expanding it twice would burn the shared budget without adding candidates.
+        patterns = {word: list(dict.fromkeys(raws)) for word, raws in patterns.items()}
         check_path = partial(
             _check_reader_path,
             grep=grep,
@@ -1208,12 +1591,10 @@ def find_secret_reach(
         cut_short: list[tuple[str, bool, str, int]] = []
         for operand, needs_share in operands:
             if operand in patterns:
-                # Deduplicate: one raw word can be both the grep pattern and a
-                # file operand, and expanding it twice would burn the shared
-                # budget without adding candidates. Listings no longer spend
-                # the entry budget, so an operand's matches can all be resolved
-                # before the entry budget is shared between them.
-                patterns_for_operand = list(dict.fromkeys(patterns[operand]))
+                # Listings no longer spend the entry budget, so an operand's
+                # matches can all be resolved before the entry budget is shared
+                # between them.
+                patterns_for_operand = patterns[operand]
                 # Only a glob that cannot be resolved is evidence of reach.
                 # Literal words land in `patterns` too (so quoting cannot hide
                 # a read), but they need no expansion and must not inherit an

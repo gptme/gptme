@@ -46,6 +46,7 @@ from .retry_policy import (
     outlasts_retries,
     retry_delay_for_error,
 )
+from .sent_keys import record_sent_key
 from .subagent_deadline import (
     remaining_subagent_timeout as _remaining_subagent_timeout,
 )
@@ -979,6 +980,11 @@ _anthropic_gptme: "Anthropic | None" = None
 _anthropic_gptme_key: str | None = None
 
 
+def _request_client(via_gptme: bool) -> "Anthropic | None":
+    """The client a request is sent with, and its key noted for a 401 message."""
+    return record_sent_key(_get_gptme_client() if via_gptme else _anthropic)
+
+
 def _get_gptme_client() -> "Anthropic":
     """Lazily build the Anthropic client pointed at the gptme.ai gateway.
 
@@ -1102,7 +1108,7 @@ def chat(
         from ..config import get_config
 
         init(get_config())
-    client = _get_gptme_client() if via_gptme else _anthropic
+    client = _request_client(via_gptme)
     if not client:
         raise RuntimeError("LLM not initialized")
     messages_dicts, system_messages, tools_dict = _prepare_messages_for_api(
@@ -1277,7 +1283,7 @@ def stream(
     _partial: dict | None = None,
     via_gptme: bool = False,
 ) -> Generator[str, None, MessageMetadata | None]:
-    client = _get_gptme_client() if via_gptme else _anthropic
+    client = _request_client(via_gptme)
     if not client:
         raise RuntimeError("LLM not initialized")
     with bounded_client(client, "anthropic") as send_client:

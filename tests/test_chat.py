@@ -1229,6 +1229,57 @@ def test_decline_not_masked_by_later_tool_result(with_reminder):
     assert _should_prompt_for_input(Log(messages)) is False
 
 
+@pytest.mark.parametrize("call_id", [None, "call_1"])
+@pytest.mark.parametrize("tool", ["shell", "save", "ipython"])
+def test_no_to_a_tool_call_returns_to_the_prompt(tmp_path, monkeypatch, tool, call_id):
+    """gptme/gptme#7684: the model answered at once after the person said no."""
+    from gptme.chat import _should_prompt_for_input
+    from gptme.hooks import HookType, clear_hooks, register_hook
+    from gptme.hooks.confirm import ConfirmationResult
+    from gptme.logmanager import Log
+    from gptme.message import Message
+    from gptme.tools import ToolUse, init_tools
+
+    monkeypatch.chdir(tmp_path)
+    init_tools([tool])
+    clear_hooks()
+    decline = ConfirmationResult.skip("Declined by user")
+    register_hook(
+        "test_decline", HookType.TOOL_CONFIRM, lambda *_args, **_kwargs: decline
+    )
+    args = ["made.txt"] if tool == "save" else []
+    content = "touch made.txt" if tool == "shell" else "open('made.txt', 'w')"
+    try:
+        result = list(ToolUse(tool, args, content, call_id=call_id).execute())
+        # A hook's own reason is for the model to read.
+        decline = ConfirmationResult.skip("Blocked: use another folder")
+        blocked = list(ToolUse(tool, args, content, call_id=call_id).execute())
+    finally:
+        clear_hooks()
+
+    asked = [Message("user", "do it"), Message("assistant", "calling the tool")]
+    assert _should_prompt_for_input(Log([*asked, *result])) is True
+    assert all((m.metadata or {}).get("tool_status") == "denied" for m in result)
+    assert not (tmp_path / "made.txt").exists()
+    if tool != "ipython":  # its decline follows the reason, see decline_messages()
+        assert [m.content for m in blocked] == ["Blocked: use another folder"]
+        assert _should_prompt_for_input(Log([*asked, *blocked])) is False
+
+
+def test_tool_output_that_quotes_a_decline_goes_to_the_model():
+    from gptme.chat import _should_prompt_for_input
+    from gptme.constants import DECLINED_CONTENT
+    from gptme.logmanager import Log
+    from gptme.message import Message
+
+    messages = [
+        Message("user", "print it"),
+        Message("assistant", "calling the tool"),
+        Message("system", DECLINED_CONTENT, call_id="call_1"),
+    ]
+    assert _should_prompt_for_input(Log(messages)) is False
+
+
 @pytest.mark.parametrize("context_limit", [False, True])
 def test_interactive_survives_provider_error(tmp_path, context_limit):
     """A 429 returns control to the user, not a crash or retry loop.
@@ -2562,6 +2613,60 @@ def test_should_prompt_for_input_autocontinues_tool_result_under_resume_prompt()
     assert _should_prompt_for_input(saved) is False
     # ...and appending the re-applied profile must not change that.
     assert _should_prompt_for_input(Log(list(saved) + [_profile_resume_msg()])) is False
+
+
+def _run_scoped_profile_msg(scope: str, content: str = "# Agent Profile: explorer"):
+    from gptme.message import Message
+
+    return Message(
+        "system",
+        content,
+        hide=True,
+        pinned=True,
+        metadata={"resume_key": "agent_profile", "run_scope": scope},
+    )
+
+
+def test_hoist_resume_msgs_drops_a_message_for_another_run():
+    """A profile saved for one run's GPTME_AGENT_PROFILE is not sent by a later
+    process, and does not hide the profile the conversation itself has."""
+    from gptme.logmanager.manager import _hoist_resume_msgs
+    from gptme.message import RUN_SCOPE, Message
+
+    own = _profile_resume_msg("# Agent Profile: researcher\n\nOwn.")
+    msgs = [
+        Message("system", "startup prompt"),
+        Message("user", "hello"),
+        own,
+        _run_scoped_profile_msg("another-process"),
+    ]
+    prepared = _hoist_resume_msgs(msgs)
+    assert all("explorer" not in m.content for m in prepared)
+    assert any("Own." in m.content for m in prepared)
+
+    # The same message from this process is still sent.
+    msgs[-1] = _run_scoped_profile_msg(RUN_SCOPE)
+    assert any("explorer" in m.content for m in _hoist_resume_msgs(msgs))
+
+
+def test_apply_resume_msgs_reapplies_over_a_message_for_another_run(tmp_path):
+    """A saved copy for another run, even with the same content, must not make
+    this run skip the profile it should apply."""
+    import importlib
+
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+
+    chat_module = importlib.import_module("gptme.chat")
+    manager = LogManager(
+        [
+            Message("system", "startup prompt"),
+            _run_scoped_profile_msg("another-process"),
+        ],
+        logdir=tmp_path / "conversation",
+    )
+    chat_module._apply_resume_msgs(manager, [_profile_resume_msg()])
+    assert manager.log.messages[-1].metadata == {"resume_key": "agent_profile"}
 
 
 def test_hoist_resume_msgs_drops_old_copies_when_newest_is_embedded():

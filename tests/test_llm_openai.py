@@ -27,7 +27,10 @@ from gptme.llm.llm_openai import (
     _should_use_responses_api,
 )
 from gptme.llm.models import get_default_model, get_model, set_default_model
-from gptme.llm.openai_responses import _tool_spec_to_responses_tool
+from gptme.llm.openai_responses import (
+    ResponsesStreamError,
+    _tool_spec_to_responses_tool,
+)
 from gptme.message import Message
 from gptme.tools import ToolSpec, clear_tools, get_tool, init_tools
 from gptme.tools.base import MAX_TOOL_DESCRIPTION_LENGTH
@@ -1158,6 +1161,42 @@ def test_chat_uses_responses_api_for_gpt5_by_default(monkeypatch):
     assert kwargs["store"] is False
     assert kwargs["timeout"] == pytest.approx(30.0, abs=0.1)
     mock_client.chat.completions.create.assert_not_called()
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_chat_rejects_failed_responses_and_counts_usage(
+    monkeypatch: pytest.MonkeyPatch, partial: bool
+) -> None:
+    from openai.types.responses import Response
+
+    message = {
+        "type": "message",
+        "content": [{"type": "output_text", "text": "private partial answer"}],
+    }
+    response = Response.model_construct(
+        status="failed",
+        instructions="private instructions",
+        error={"code": "invalid_prompt", "message": "Invalid input"},
+        output=[message] if partial else [],
+        usage={"input_tokens": 10, "output_tokens": 2, "total_tokens": 12},
+    )
+    create = Mock(return_value=response)
+    client = SimpleNamespace(responses=SimpleNamespace(create=create))
+    monkeypatch.setattr(llm_openai, "get_client", lambda provider: client)
+    monkeypatch.setattr(llm_openai, "_is_proxy", lambda client: False)
+    record = Mock()
+    monkeypatch.setattr(llm_openai, "record_llm_request", record)
+
+    with pytest.raises(
+        ResponsesStreamError, match="invalid_prompt.*Invalid input"
+    ) as exc:
+        llm_openai.chat([Message(role="user", content="Hello")], "openai/gpt-5", None)
+
+    assert "private" not in str(exc.value)
+    create.assert_called_once()
+    record.assert_called_once()
+    assert record.call_args.kwargs["success"] is False
+    assert record.call_args.kwargs["total_tokens"] == 12
 
 
 def test_chat_does_not_send_after_subagent_deadline_expires(monkeypatch) -> None:
@@ -4637,6 +4676,11 @@ class TestRecordUsageCacheTokens:
         ("azure/gpt-35-turbo", False),
         ("azure/gpt-35-turbo-16k", False),
         ("azure/gpt-35-turbo-instruct", False),
+        ("azure/gpt-35", False),
+        ("azure/gpt-35-turbo16k", False),
+        ("azure/gpt-35-turbo_prod", False),
+        ("azure/gpt-41-mini", False),
+        ("azure/gpt-52", True),
         ("local/gpt-35-turbo", False),
         ("openai/gpt-4o", False),
         ("openai/gpt-5", True),
@@ -4772,30 +4816,36 @@ class TestOpenrouterModelToModelmeta:
         from gptme.llm.llm_openai import openrouter_model_to_modelmeta
 
         meta = openrouter_model_to_modelmeta(
-            self._model_data("openrouter/anthropic/claude-sonnet-4-20250514"),
-            proxied=True,
+            self._model_data("openrouter/anthropic/claude-sonnet-4-20250514")
         )
         assert meta.full == "openrouter/anthropic/claude-sonnet-4-20250514"
 
     @pytest.mark.parametrize(
-        ("model_id", "proxied"),
-        [("openrouter/free", False), ("openrouter/openrouter/free", True)],
+        "model_id", ["openrouter/free", "openrouter/openrouter/free"]
     )
-    def test_genuine_openrouter_prefixed_id_is_kept(self, model_id, proxied):
+    def test_genuine_openrouter_prefixed_id_is_kept(self, model_id):
         """gptme/gptme#6904: "openrouter/free" became model "free", which 404s."""
         from gptme.llm import _get_base_model
         from gptme.llm.llm_openai import openrouter_model_to_modelmeta
 
-        meta = openrouter_model_to_modelmeta(
-            self._model_data(model_id), proxied=proxied
-        )
+        meta = openrouter_model_to_modelmeta(self._model_data(model_id))
         assert meta.full == "openrouter/openrouter/free"
         assert _get_base_model(meta.full) == "openrouter/free"
 
-    @pytest.mark.parametrize("proxied", [False, True])
+    @pytest.mark.parametrize(
+        ("proxied", "model_id"),
+        [
+            (False, "openrouter/free"),
+            (True, "openrouter/openrouter/free"),
+            # A proxy that passes OpenRouter's own list on unchanged.
+            (True, "openrouter/free"),
+        ],
+    )
     @patch("gptme.llm.llm_openai.requests.get")
     @patch("gptme.llm.llm_openai.get_config")
-    def test_listing_strips_only_proxy_ids(self, mock_get_config, mock_get, proxied):
+    def test_listing_strips_only_added_prefixes(
+        self, mock_get_config, mock_get, proxied, model_id
+    ):
         from gptme.llm.llm_openai import get_available_models
 
         get_available_models.cache_clear()
@@ -4804,7 +4854,6 @@ class TestOpenrouterModelToModelmeta:
             env |= {"LLM_PROXY_API_KEY": "k", "LLM_PROXY_URL": "https://p/messages"}
         mock_get_config.return_value.get_env.side_effect = env.get
         mock_get_config.return_value.get_env_required.side_effect = env.__getitem__
-        model_id = "openrouter/openrouter/free" if proxied else "openrouter/free"
         mock_get.return_value.json.return_value = {"data": [self._model_data(model_id)]}
 
         try:

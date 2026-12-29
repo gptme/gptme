@@ -41,7 +41,7 @@ both work):
      - ``ANTHROPIC_BASE_URL``
    * - ``local``
      - no
-     - **required**
+     - yes (default: Ollama's ``http://127.0.0.1:11434/v1``)
      - none (``OPENAI_API_BASE`` also accepted)
    * - ``gemini``, ``xai``, ``groq``, ``deepseek``, ``moonshot``, ``nvidia``
      - no

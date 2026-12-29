@@ -300,7 +300,10 @@ def record_runtime_selection(
     """
     from .llm.models import MODEL_ALIASES, get_model
 
+    requested = model
     model_meta = get_model(model)
+    if "/" not in model:  # saved as typed, e.g. `-m claude-sonnet-5-5`
+        model = model_meta.full
     transport_provider, model_name = model.split("/", 1)
     resolved_model = model
     if transport_provider == "gptme" and "/" in model_meta.model:
@@ -356,10 +359,10 @@ def record_runtime_selection(
             logger.warning("registry lookup failed for %s: %s", model_meta.model, e)
 
     trace = create_selection_trace(
-        requested_model=model,
+        requested_model=requested,
         resolved_model=resolved_model,
         source_kind=source_kind,
-        source_value=model,
+        source_value=requested,
         transport_provider=transport_provider,
         backend_provider=backend_provider,
         alias_target=alias_target,
@@ -368,6 +371,8 @@ def record_runtime_selection(
             if alias_target is not None
             else ["resolved backend model from provider catalog"]
             if resolved_model != model
+            else [f"resolved '{requested}' to '{resolved_model}'"]
+            if resolved_model != requested
             else []
         ),
         registry_record=registry_record,

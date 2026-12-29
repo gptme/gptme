@@ -23,6 +23,7 @@ import flask
 from pydantic import BaseModel, Field
 
 from ..config import ChatConfig
+from ..config.chat import declared_run_kind
 from ..constants import INTERRUPTED_SUFFIX
 from ..dirs import get_logs_dir
 from ..hooks.server_elicit import list_pending_events
@@ -797,6 +798,7 @@ def create_task_conversation(task: Task, workspace: Path | None = None) -> str:
         name=task.content[:50] + "..." if len(task.content) > 50 else task.content,
         workspace=workspace,
         tools=tools,
+        run_kind=declared_run_kind(),
         _logdir=logdir,
     )
 

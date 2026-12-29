@@ -4,7 +4,7 @@ from gptme.llm import PROVIDER_DEFAULT_MODELS
 
 # Default model to use when no model is configured
 # This is used as a fallback in cli.py and shown as an example in api_v2_sessions.py
-DEFAULT_FALLBACK_MODEL = "anthropic/claude-sonnet-4-6"
+DEFAULT_FALLBACK_MODEL = PROVIDER_DEFAULT_MODELS["anthropic"]
 
 # Per-provider fallback models: imported from gptme.llm to avoid duplication with
 # the equivalent dict in gptme.cli.util. The goal is "server starts for first-run UX"

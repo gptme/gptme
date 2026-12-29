@@ -40,8 +40,8 @@ class MemoryMatch:
 def _keyworded_entries(store: MemoryStore) -> dict[Path, MemoryEntry]:
     return {
         entry.path: entry
-        for entry in store.entries(status="living")
-        if entry.keywords and entry.path is not None
+        for entry in store.keyworded_entries()
+        if entry.path is not None
     }
 
 

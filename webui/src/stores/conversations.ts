@@ -68,7 +68,7 @@ export interface ConversationState {
   /** Set while the server waits to repeat a failed model request. */
   generationRetry?: GenerationRetry | null;
   // Accepted steering messages still waiting for the next tool boundary
-  pendingSteers?: string[];
+  pendingSteers?: { clientId: string; content: string }[];
   // Whether this conversation has an active event stream
   isConnected: boolean;
   // Generation of the pooled client that owns the current event subscription.
@@ -340,21 +340,39 @@ export function removeMessage(id: string, timestamp: string) {
   }
 }
 
-/** Steering messages the server accepted but has not added to the log yet. */
-export function addPendingSteer(id: string, content: string) {
-  const conv = conversations$.get(id);
-  if (!conv) return;
-  conv.pendingSteers.set([...(conv.pendingSteers.peek() ?? []), content]);
+/**
+ * A step that ends without a reply (the model had nothing to add to a tool's
+ * result) would leave its placeholder saying "Thinking...".
+ */
+export function removeEmptyPlaceholder(id: string) {
+  const unanswered = [...(conversations$.get(id)?.data.log.peek() ?? [])]
+    .reverse()
+    .find((message) => 'isComplete' in message && !message.isComplete);
+  if (unanswered?.timestamp && unanswered.content === '') removeMessage(id, unanswered.timestamp);
 }
 
-export function removePendingSteer(id: string, content: string) {
+/** Steering messages the server accepted but has not added to the log yet. */
+export function addPendingSteer(id: string, content: string, clientId: string) {
+  const conv = conversations$.get(id);
+  if (!conv) return;
+  const pending = conv.pendingSteers.peek() ?? [];
+  if (!pending.some((item) => item.clientId === clientId)) {
+    conv.pendingSteers.set([...pending, { clientId, content }]);
+  }
+}
+
+/** Only claim a delivery when it matches a steer from this client. */
+export function removePendingSteer(id: string, content: string, clientId?: string): boolean {
   const conv = conversations$.get(id);
   const pending = conv?.pendingSteers.peek();
-  // The server stores the message trimmed.
-  const index = pending?.findIndex((item) => item.trim() === content.trim()) ?? -1;
-  if (conv && pending && index >= 0) {
-    conv.pendingSteers.set(pending.filter((_, i) => i !== index));
-  }
+  if (!conv || !pending) return false;
+  // Older servers return only the trimmed text.
+  const index = pending.findIndex((item) =>
+    clientId ? item.clientId === clientId : item.content.trim() === content.trim()
+  );
+  if (index < 0) return false;
+  conv.pendingSteers.set(pending.filter((_, i) => i !== index));
+  return true;
 }
 
 export function setGenerationRetry(id: string, generationRetry: GenerationRetry | null) {

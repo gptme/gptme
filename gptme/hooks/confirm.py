@@ -241,7 +241,7 @@ def decline_messages(result: ConfirmationResult) -> "Generator[Message, None, No
     if reason:
         yield Message("system", reason, metadata={"tool_status": "denied"})
     if result.ends_turn or not reason:
-        yield Message("system", DECLINED_CONTENT)
+        yield Message("system", DECLINED_CONTENT, metadata={"tool_status": "denied"})
 
 
 def get_confirmation(
@@ -572,7 +572,9 @@ def subagent_server_read_pre_hook(data: Any) -> Generator[Any, None, None]:
         # Relative paths open in the session's live directory, which the child's
         # shell may have moved out of the workspace.
         cwd = current_workspace()
-        workspace = getattr(data, "workspace", None) or get_session_workspace() or cwd
+        # The session's fixed root first: ``data.workspace`` comes from the child's
+        # log folder, which is not the directory the parent gave it to work in.
+        workspace = get_session_workspace() or getattr(data, "workspace", None) or cwd
         allowed = assess_tool_risk(tool_use, workspace, cwd=cwd) is not None
     except Exception:
         logger.exception("Could not check a subagent's %s; denying it", name)

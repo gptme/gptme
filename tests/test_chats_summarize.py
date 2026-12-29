@@ -43,7 +43,13 @@ def test_summarize_uses_the_provider_in_use(conversation, command):
 
 @pytest.mark.parametrize("command", COMMANDS, ids=["list", "search"])
 @pytest.mark.parametrize(
-    "error", [NoProviderError("no key here"), KeyError("no key here")], ids=repr
+    "error",
+    [
+        NoProviderError("no key here"),
+        KeyError("no key here"),
+        ValueError("no key here"),  # init_model: "Unknown model 'nonsense'"
+    ],
+    ids=repr,
 )
 def test_summarize_without_a_key_is_an_error_not_a_traceback(
     conversation, command, error

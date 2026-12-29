@@ -151,6 +151,41 @@ def test_pptx_follows_the_presentation_order(tmp_path):
     assert "--- Slide 2 of 2 ---" in doc.text
 
 
+def test_pptx_speaker_notes_follow_their_slide(tmp_path):
+    def shape(kind, t):
+        return f"<p:sp><p:nvPr><p:ph type='{kind}'/></p:nvPr><a:p><a:r><a:t>{t}</a:t></a:r></a:p></p:sp>"
+
+    def notes_page(t):
+        parts = shape("sldImg", "") + shape("body", t) + shape("sldNum", "7")
+        return f"<p:notes {A} xmlns:p='x'><p:spTree>{parts}</p:spTree></p:notes>"
+
+    def rels(number):
+        kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide"
+        target = f"../notesSlides/notesSlide{number}.xml"
+        return f"<Relationships><Relationship Id='rId2' Type='{kind}' Target='{target}'/></Relationships>"
+
+    slides = {
+        f"ppt/slides/slide{i}.xml": f"<p:sld {A} xmlns:p='x'>{shape('title', t)}</p:sld>"
+        for i, t in enumerate(["Results", "No notes", "Empty notes"], 1)
+    }
+    # The numbers of the notes don't have to be those of the slides.
+    path = _zip(
+        tmp_path / "talk.pptx",
+        {
+            **slides,
+            "ppt/slides/_rels/slide1.xml.rels": rels(9),
+            "ppt/slides/_rels/slide3.xml.rels": rels(8),
+            "ppt/notesSlides/notesSlide8.xml": notes_page(" "),
+            "ppt/notesSlides/notesSlide9.xml": notes_page("Mention the one-off sale"),
+        },
+    )
+    assert document_to_text(path).text == (
+        "--- Slide 1 of 3 ---\nResults\n[Speaker notes]\nMention the one-off sale\n\n"
+        "--- Slide 2 of 3 ---\nNo notes\n\n"
+        "--- Slide 3 of 3 ---\nEmpty notes\n"
+    )
+
+
 def test_pdf_text_by_page(tmp_path):
     doc = document_to_text(_minimal_pdf(tmp_path / "invoice.pdf", "Total 99 EUR"))
     assert "--- Page 1 of 1 ---" in doc.text
@@ -496,6 +531,207 @@ def test_docx_translated_heading_style(tmp_path):
     assert document_to_text(path).text == "# Rechnung\n"
 
 
+R = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+
+
+def _p(text: str) -> str:
+    return f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>"
+
+
+def _word_with_parts(path: Path, body: str, **parts: str) -> Path:
+    """``footer1="<w:p>…"`` becomes word/footer1.xml with the relationship id footer1."""
+    rels = "".join(
+        f'<Relationship Id="{name}" Type="http://x/{name.rstrip("0123456789")}" '
+        f'Target="{name}.xml"/>'
+        for name in parts
+    )
+    return _word(
+        path,
+        body,
+        **{f"word/{n}.xml": f"<w:x {W}>{xml}</w:x>" for n, xml in parts.items()},
+        **{"word/_rels/document.xml.rels": f"<Relationships>{rels}</Relationships>"},
+    )
+
+
+def _section(*refs: str, extra: str = "") -> str:
+    """``"footer1:first"`` refers to the part footer1 for the first page."""
+    out = ""
+    for ref in refs:
+        name, _, page = ref.partition(":")
+        kind = name.rstrip("0123456789")
+        out += f'<w:{kind}Reference {R} w:type="{page or "default"}" r:id="{name}"/>'
+    return f"<w:sectPr>{out}{extra}</w:sectPr>"
+
+
+def test_docx_header_footer_and_notes(tmp_path):
+    """An offer has its bank account in the footer and its terms in a footnote."""
+
+    def ref(kind, number):
+        return f'<w:r><w:{kind}Reference w:id="{number}"/></w:r>'
+
+    def note(kind, number, text):
+        return (
+            f'<w:{kind} w:id="{number}"><w:p><w:r><w:{kind}Ref/></w:r>'
+            f"<w:r><w:t> </w:t></w:r><w:r><w:t>{text}</w:t></w:r></w:p></w:{kind}>"
+        )
+
+    path = _word_with_parts(
+        tmp_path / "offer.docx",
+        # Ids are not the numbers a reader sees: those follow the text.
+        f"<w:p><w:r><w:t>Total 625 SEK</w:t></w:r>{ref('footnote', 7)}</w:p>"
+        f"<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Tea</w:t></w:r>{ref('footnote', 3)}</w:p>"
+        "</w:tc></w:tr></w:tbl>"
+        f"<w:p><w:del>{ref('footnote', 9)}</w:del>{ref('endnote', 2)}</w:p>"
+        + _section("header1", "footer1"),
+        header1=_p("Tea AB"),
+        footer1=f"<w:tbl><w:tr><w:tc>{_p('IBAN')}</w:tc><w:tc>{_p('SE45 5000')}</w:tc></w:tr></w:tbl>",
+        footnotes='<w:footnote w:type="separator" w:id="-1"><w:p/></w:footnote>'
+        + note("footnote", 3, "Green")
+        + note("footnote", 7, "Excluding VAT of 125 SEK.")
+        + note("footnote", 9, "Dropped"),
+        endnotes=note("endnote", 2, "Valid for 30 days."),
+    )
+    doc = document_to_text(path)
+    assert doc.summary == "2 paragraphs, 1 table"  # those of the text itself
+    assert doc.text == (
+        "[Page header]\n\nTea AB\n\nTotal 625 SEK[^1]\n\n"
+        "| Tea[^2] |\n| --- |\n\n[^e1]\n\n"
+        "[^1]: Excluding VAT of 125 SEK.\n\n[^2]: Green\n\n[^e1]: Valid for 30 days.\n\n"
+        "[Page footer]\n\n| IBAN | SE45 5000 |\n| --- | --- |\n"
+    )
+
+
+@pytest.mark.parametrize(("switch", "shown"), [("", False), ("<w:titlePg/>", True)])
+def test_docx_first_page_footer_counts_only_while_it_is_on(tmp_path, switch, shown):
+    path = _word_with_parts(
+        tmp_path / "a.docx",
+        _p("Hello") + _section("footer1:first", "footer2:even", extra=switch),
+        footer1=_p("Old address"),
+        footer2=_p("Even pages"),
+    )
+    text = document_to_text(path).text
+    assert ("Old address" in text) is shown
+    assert "Even pages" not in text
+
+
+def test_docx_even_page_header(tmp_path):
+    path = _word_with_parts(
+        tmp_path / "a.docx",
+        _p("Hello") + _section("header1:even"),
+        header1=_p("Chapter 2"),
+        settings="<w:evenAndOddHeaders/>",
+    )
+    assert "Chapter 2" in document_to_text(path).text
+
+
+def test_docx_sections_repeat_a_footer_once_and_page_numbers_are_left_out(tmp_path):
+    field = "<w:r><w:instrText> PAGE </w:instrText></w:r>"
+    path = _word_with_parts(
+        tmp_path / "a.docx",
+        f"<w:p><w:pPr>{_section('footer1')}</w:pPr><w:r><w:t>One</w:t></w:r></w:p>"
+        + _p("Two")
+        + _section("footer2", "header1"),
+        footer1=_p("Org. 556677-8899"),
+        footer2=_p("Org. 556677-8899"),
+        header1=f"<w:p>{field}<w:r><w:t>- 1 -</w:t></w:r></w:p>",
+    )
+    assert document_to_text(path).text == (
+        "One\n\nTwo\n\n[Page footer]\n\nOrg. 556677-8899\n"
+    )
+
+
+def test_docx_mail_merge_with_the_same_letterhead_in_every_letter(
+    tmp_path, monkeypatch
+):
+    """Word gives each letter its own copy, which is not a large document."""
+    monkeypatch.setattr(documents, "MAX_CHARS", 5000)
+    names = [f"header{i}" for i in range(1, 9)]
+    path = _word_with_parts(
+        tmp_path / "a.docx",
+        "".join(f"<w:p><w:pPr>{_section(n)}</w:pPr></w:p>" for n in names),
+        **{n: _p("Tea AB " + "x" * 400) for n in names},
+    )
+    assert document_to_text(path).text.count("Tea AB") == 1
+
+
+def test_docx_copies_of_the_letterhead_are_not_more_of_the_file(tmp_path, monkeypatch):
+    """Thousands of letters, each with its own copy, are read once in effect."""
+    monkeypatch.setattr(documents, "MAX_TOTAL_BYTES", 15000)
+    names = [f"header{i}" for i in range(1, 41)]
+    path = _word_with_parts(
+        tmp_path / "a.docx",
+        "".join(f"<w:p><w:pPr>{_section(n)}</w:pPr></w:p>" for n in names)
+        + _p("Dear Anna"),
+        # Not byte for byte the same, as with a number of its own in every copy
+        **{n: f'<w:p w:rsidR="{n}"><w:r><w:t>Tea AB</w:t></w:r></w:p>' for n in names},
+    )
+    text = document_to_text(path).text
+    assert text.count("Tea AB") == 1
+    assert "Dear Anna" in text
+
+
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        ("1", False),
+        ("- 1 -", False),
+        ("1 / 3", False),
+        ("1   08-123 45 67", True),
+        ("- 1 -  2024-03-12", True),
+        ("1 | 12.500,00", True),
+    ],
+)
+def test_docx_only_a_bare_page_number_is_left_out(tmp_path, text, shown):
+    field = "<w:r><w:instrText> PAGE </w:instrText></w:r>"
+    path = _word_with_parts(
+        tmp_path / "a.docx",
+        _p("Hello") + _section("footer1"),
+        footer1=f"<w:p>{field}<w:r><w:t>{text}</w:t></w:r></w:p>",
+    )
+    assert (text in document_to_text(path).text) is shown
+
+
+def test_docx_huge_headers_leave_room_for_the_text(tmp_path, monkeypatch):
+    """A mail merge can have another address in the header of every letter."""
+    monkeypatch.setattr(documents, "MAX_CHARS", 5000)
+    names = [f"header{i}" for i in range(1, 9)]
+    path = _word_with_parts(
+        tmp_path / "a.docx",
+        "".join(f"<w:p><w:pPr>{_section(n)}</w:pPr></w:p>" for n in names)
+        + _p("The text"),
+        **{n: _p(n + "x" * 200) for n in names},
+    )
+    text = document_to_text(path).text
+    assert text.count("[Page header]") == 2
+    assert text.endswith("The text\n\n[... more page headers and footers not shown]\n")
+
+
+@pytest.mark.parametrize("where", ["header", "footer"])
+@pytest.mark.parametrize("table", [False, True])
+def test_docx_page_part_budget_counts_rendered_output(
+    tmp_path, monkeypatch, where, table
+):
+    monkeypatch.setattr(documents, "MAX_CHARS", 1000)
+    names = [f"{where}{i}" for i in range(60)]
+    parts = {}
+    for i, name in enumerate(names):
+        content = _p(str(i))
+        if table:
+            content = f"<w:tbl><w:tr><w:tc>{content}</w:tc></w:tr></w:tbl>"
+        parts[name] = content
+    path = _word_with_parts(
+        tmp_path / "a.docx",
+        "".join(f"<w:p><w:pPr>{_section(n)}</w:pPr></w:p>" for n in names)
+        + _p("The body must survive"),
+        **parts,
+    )
+    doc = document_to_text(path)
+    assert "The body must survive" in doc.text
+    assert not doc.truncated
+    assert doc.text.count(f"[Page {where}]") <= 5
+    assert "more page headers and footers not shown" in doc.text
+
+
 def test_entity_declarations_refused_in_utf16(tmp_path):
     xml = '<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE d [<!ENTITY x "y">]><d>&x;</d>'
     path = tmp_path / "evil.docx"
@@ -520,6 +756,26 @@ def test_xlsx_durations_uncalculated_formulas_and_rounding(tmp_path):
     text = document_to_text(path).text
     assert "| 48:00:00 | 25:30:00 | 2026-09-30 14:00:00 | 0.3 |" in text
     assert "(not calculated: =SUM(A1:B1))" in text
+
+
+def test_xlsx_dates_and_amounts_of_other_countries(tmp_path):
+    """Excel in Chinese has date formats of its own. A format for amounts can have
+    the letters of a date, for a gap as wide as the currency."""
+    amount = (
+        r"_-* #,##0.00\ _D_M_-;\-* #,##0.00\ _D_M_-;_-* &quot;-&quot;??\ _D_M_-;_-@_-"
+    )
+    styles = (
+        f'<styleSheet {S}><numFmts><numFmt numFmtId="170" formatCode="{amount}"/></numFmts>'
+        '<cellXfs><xf numFmtId="31"/><xf numFmtId="57"/><xf numFmtId="32"/><xf numFmtId="170"/></cellXfs></styleSheet>'
+    )
+    path = _one_sheet(
+        tmp_path / "t.xlsx",
+        '<row r="1"><c r="A1" s="0"><v>43831</v></c><c r="B1" s="1"><v>43831.5</v></c>'
+        '<c r="C1" s="2"><v>0.75</v></c><c r="D1" s="3"><v>1234.5</v></c></row>',
+        styles,
+    )
+    text = document_to_text(path).text
+    assert "| 2020-01-01 | 2020-01-01 12:00:00 | 18:00:00 | 1234.5 |" in text
 
 
 OD = (
@@ -551,6 +807,23 @@ def test_ods_keeps_the_grid(tmp_path):
     assert lines[1:] == ["| 5 | 5 |"] * 3
 
 
+def test_odp_speaker_notes_are_told_apart_from_the_slide(tmp_path):
+    def page(text, notes):
+        box = "<d:frame><d:text-box><x:p>{}</x:p></d:text-box></d:frame>"
+        return (
+            f"<d:page>{box.format(text)}<n:notes>{box.format(notes)}</n:notes></d:page>"
+        )
+
+    path = _odf(
+        tmp_path / "a.odp",
+        "<o:presentation xmlns:d='d' xmlns:n='n'>"
+        f"{page('Results', 'Slow down')}{page('Next', '')}</o:presentation>",
+    )
+    assert document_to_text(path).text == (
+        "--- Slide 1 ---\nResults\n[Speaker notes]\nSlow down\n--- Slide 2 ---\nNext\n"
+    )
+
+
 def test_odt_spaces_breaks_and_deleted_text(tmp_path):
     path = _odf(
         tmp_path / "a.odt",
@@ -558,6 +831,163 @@ def test_odt_spaces_breaks_and_deleted_text(tmp_path):
         '<x:p>a<x:s x:c="2"/>b<x:tab/>c<x:line-break/>d</x:p>',
     )
     assert document_to_text(path).text == "a  b\tc\nd\n"
+
+
+@pytest.mark.parametrize("starts_with_letter", ["", "own style", "shared style"])
+def test_odt_header_footer_and_notes(tmp_path, starts_with_letter):
+    def note(kind, number, text):
+        return (
+            f'<x:note x:note-class="{kind}"><x:note-citation>{number}</x:note-citation>'
+            f"<x:note-body><x:p>{text}</x:p></x:note-body></x:note>"
+        )
+
+    s = 'xmlns:s="urn:oasis:names:tc:opendocument:xmlns:style:1.0"'
+    styles = '<s:style s:family="paragraph" s:name="P1" s:master-page-name="Last"/>'
+    styles += (
+        '<s:style s:family="paragraph" s:name="P9" s:master-page-name="Envelope"/>'
+    )
+    shared = ""
+    if starts_with_letter == "own style":  # then no page has the style "Standard"
+        styles += (
+            '<s:style s:family="paragraph" s:name="P0" s:master-page-name="Letter"/>'
+        )
+    elif starts_with_letter:
+        styles += (
+            '<s:style s:family="paragraph" s:name="P0" s:parent-style-name="Sender"/>'
+        )
+        shared = '<s:style s:family="paragraph" s:name="Sender" s:master-page-name="Letter"/>'
+    body = (
+        "<x:tracked-changes><x:p x:style-name='P9'>Deleted</x:p></x:tracked-changes>"
+        f"<x:p x:style-name='P0'>Total 625{note('footnote', 1, 'Excluding VAT.')} SEK</x:p>"
+        f'<x:p x:style-name="P1">End{note("endnote", "i", "Valid 30 days.")}</x:p>'
+    )
+    masters = (
+        '<s:master-page s:name="Standard"><s:header><x:p>Tea AB</x:p></s:header>'
+        "<s:footer><x:p><x:page-number>1</x:page-number></x:p></s:footer>"
+        '<s:footer-first s:display="false"><x:p>Switched off</x:p></s:footer-first>'
+        "</s:master-page>"
+        '<s:master-page s:name="Last">'
+        "<s:footer><x:p>IBAN SE45 5000</x:p></s:footer></s:master-page>"
+        '<s:master-page s:name="Letter"><s:header><x:p>Letter AB</x:p></s:header></s:master-page>'
+        '<s:master-page s:name="Envelope"><s:footer><x:p>Unused</x:p></s:footer></s:master-page>'
+    )
+    path = _zip(
+        tmp_path / "offer.odt",
+        {
+            "content.xml": f"<o:c {OD} {s}><o:automatic-styles>{styles}</o:automatic-styles><o:body><o:text>{body}</o:text></o:body></o:c>",
+            "styles.xml": f"<o:s {OD} {s}>{shared}{masters}</o:s>",
+        },
+    )
+    doc = document_to_text(path)
+    assert doc.summary == "2 paragraphs"
+    header = "Letter AB" if starts_with_letter else "Tea AB"
+    assert doc.text == (
+        f"[Page header]\n{header}\nTotal 625[^1] SEK\nEnd[^e1]\n"
+        "[^1]: Excluding VAT.\n[^e1]: Valid 30 days.\n[Page footer]\nIBAN SE45 5000\n"
+    )
+
+
+def test_odt_many_page_styles_leave_room_for_the_text(tmp_path, monkeypatch):
+    """Page styles that lead to each other can have a long address each."""
+    monkeypatch.setattr(documents, "MAX_CHARS", 5000)
+    s = 'xmlns:s="urn:oasis:names:tc:opendocument:xmlns:style:1.0"'
+    masters = '<s:master-page s:name="Standard" s:next-style-name="M1">'
+    masters += f"<s:header><x:p>{'a' * 400}</x:p></s:header></s:master-page>"
+    for i in range(1, 30):
+        masters += f'<s:master-page s:name="M{i}" s:next-style-name="M{i + 1}">'
+        masters += f"<s:header><x:p>{i} {'a' * 400}</x:p></s:header></s:master-page>"
+    path = _zip(
+        tmp_path / "a.odt",
+        {
+            "content.xml": f"<o:c {OD} {s}><o:body><o:text><x:p>Dear Anna</x:p></o:text></o:body></o:c>",
+            "styles.xml": f"<o:s {OD} {s}>{masters}</o:s>",
+        },
+    )
+    text = document_to_text(path).text
+    assert "Dear Anna" in text
+    assert "more page headers and footers not shown" in text
+    assert "text truncated" not in text
+
+
+def _odt_with_masters(tmp_path, styles: str, body: str, masters: str) -> Path:
+    s = 'xmlns:s="urn:oasis:names:tc:opendocument:xmlns:style:1.0"'
+    return _zip(
+        tmp_path / "a.odt",
+        {
+            "content.xml": f"<o:c {OD} {s}><o:automatic-styles>{styles}</o:automatic-styles><o:body><o:text>{body}</o:text></o:body></o:c>",
+            "styles.xml": f"<o:s {OD} {s}>{masters}</o:s>",
+        },
+    )
+
+
+def test_odt_a_table_style_with_the_name_of_a_paragraph_style(tmp_path):
+    styles = (
+        '<s:style s:family="paragraph" s:name="Shared" s:master-page-name="Letter"/>'
+        '<s:style s:family="table" s:name="Shared" s:master-page-name="Ledger"/>'
+    )
+    masters = (
+        '<s:master-page s:name="Standard"/>'
+        '<s:master-page s:name="Letter"><s:header><x:p>Letter AB</x:p></s:header></s:master-page>'
+        '<s:master-page s:name="Ledger"><s:header><x:p>Ledger AB</x:p></s:header></s:master-page>'
+    )
+    path = _odt_with_masters(
+        tmp_path, styles, "<x:p x:style-name='Shared'>Dear Anna</x:p>", masters
+    )
+    text = document_to_text(path).text
+    assert "Letter AB" in text
+    assert "Ledger AB" not in text
+
+
+def test_odt_the_cells_of_a_header_are_not_taken_from_the_body(tmp_path, monkeypatch):
+    monkeypatch.setattr(documents, "MAX_CELLS", 10)
+    masters = (
+        '<s:master-page s:name="Standard"><s:header>'
+        f"<t:table>{'<t:table-row><t:table-cell><x:p>h</x:p></t:table-cell></t:table-row>' * 8}</t:table>"
+        "</s:header></s:master-page>"
+    )
+    row = "<t:table-row><t:table-cell><x:p>b</x:p></t:table-cell></t:table-row>"
+    path = _odt_with_masters(tmp_path, "", f"<t:table>{row * 8}</t:table>", masters)
+    assert "stopped after" not in document_to_text(path).text
+
+
+def test_docx_copies_of_the_letterhead_stay_bounded(tmp_path, monkeypatch):
+    """Copies are not more of the file, but reading them all is not free."""
+    monkeypatch.setattr(documents, "MAX_TOTAL_BYTES", 160000)
+    names = [f"header{i}" for i in range(1, 400)]
+    path = _word_with_parts(
+        tmp_path / "a.docx",
+        "".join(f"<w:p><w:pPr>{_section(n)}</w:pPr></w:p>" for n in names)
+        + _p("Dear Anna"),
+        **{
+            n: f'<w:p w:rsidR="{n}{"x" * 1000}"><w:r><w:t>Tea AB</w:t></w:r></w:p>'
+            for n in names
+        },
+    )
+    with pytest.raises(documents.DocumentError, match="too large"):
+        document_to_text(path)
+
+
+def test_docx_a_huge_header_is_not_read_to_the_end(tmp_path, monkeypatch):
+    """The budget stops the reading, not only the output."""
+    monkeypatch.setattr(documents, "MAX_CHARS", 5000)
+    read = []
+    original = documents._docx_content
+
+    def counting(root, styles):
+        for block in original(root, styles):
+            read.append(block)
+            yield block
+
+    monkeypatch.setattr(documents, "_docx_content", counting)
+    path = _word_with_parts(
+        tmp_path / "a.docx",
+        _p("Dear Anna") + _section("header1"),
+        header1=_p("x" * 100) * 2000,
+    )
+    text = document_to_text(path).text
+    assert "Dear Anna" in text
+    assert "more page headers and footers not shown" in text
+    assert len(read) < 100
 
 
 def _scan(path: Path, pages: int = 2) -> Path:

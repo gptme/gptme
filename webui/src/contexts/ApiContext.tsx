@@ -4,6 +4,7 @@ import {
   processConnectionFromHash,
   type ConnectionConfig,
 } from '@/utils/connectionConfig';
+import { CLOUD_SIGN_IN_ENDED } from '@/utils/cloudSession';
 import {
   getActiveServer,
   keepServerCopy,
@@ -186,6 +187,7 @@ const isPermanentFailure = (probe: ConnectionProbeResult | null): boolean =>
 const probeFailureMessage = (probe: ConnectionProbeResult | null): string => {
   const message = 'Could not connect to gptme instance.';
   if (!probe || probe.ok) return message;
+  if (probe.message === CLOUD_SIGN_IN_ENDED) return probe.message;
   if (probe.reason === 'http_error' && probe.status === 403) {
     return `${message} Tried ${probe.url}. Server returned 403 Forbidden — check auth token / permissions.`;
   }
@@ -425,7 +427,9 @@ export function ApiProvider({
           // Show the URL we tried, distinguish 401 from "server not running",
           // and explain CORS issues so users know what to fix.
           errorMessage += ` Tried ${probe.url}.`;
-          if (probe.reason === 'http_error' && probe.status === 401) {
+          if (probe.message === CLOUD_SIGN_IN_ENDED) {
+            errorMessage = probe.message;
+          } else if (probe.reason === 'http_error' && probe.status === 401) {
             errorMessage +=
               ' Server is running but rejected the request (401). Check the API key / auth token in settings.';
           } else if (probe.reason === 'http_error' && probe.status === 403) {

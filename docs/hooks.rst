@@ -270,9 +270,9 @@ execution is auto-confirmed (autonomous mode).
    - ``guardrails`` — priority **200**
    - ``watch.sleep_poll_guard`` — priority **150** (watch tool)
    - ``server_confirm`` — priority **100**
-   - ``tui_confirm`` — priority **100** (TUI)
    - ``shell.allowlist`` — priority **10** (auto-confirms allowlisted commands)
    - ``watch.allowlist`` — priority **10**
+   - ``tui_confirm`` — priority **5** (TUI)
    - ``cli_confirm`` — priority **0**
    - ``auto_confirm`` — priority **0**
 

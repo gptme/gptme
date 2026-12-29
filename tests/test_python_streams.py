@@ -124,7 +124,11 @@ def test_registered_helper_message_delivery(as_list: bool) -> None:
 
     python_tool.registered_functions["stream_helper"] = helper
     messages, out, err = execute("stream_helper()")
-    assert messages == [expected]
+    assert messages[0] == expected
+    # What it printed goes to the model as well, once.
+    (printed,) = messages[1:]
+    assert printed.content.count("HELPER_LOG") == 1
+    assert "HELPER_MESSAGE" not in printed.content
     assert out == "Out[1]: HELPER_LOG\n"
     assert err == ""
 

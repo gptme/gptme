@@ -2178,6 +2178,35 @@ def reset_background_jobs(
                 job.kill()
 
 
+def running_jobs(conversation_id: str) -> list[BackgroundJob]:
+    """The conversation's jobs that still run."""
+    with _job_lock:
+        jobs = list(_jobs_for(conversation_id).values())
+    return [job for job in jobs if job.is_running()]
+
+
+def jobs_ended_with_session(jobs: list[BackgroundJob]) -> Message:
+    """Say that quitting stopped these jobs.
+
+    Whoever was told that an app "is running in the background" otherwise finds it
+    gone, and neither they nor the model of the resumed conversation know why.
+    """
+    lines = []
+    for job in jobs:
+        command = " ".join(job.command.split())
+        if len(command) > 200:
+            command = command[:200] + " …"
+        lines.append(f"- #{job.id}: {command}")
+    return Message(
+        "system",
+        "The gptme session ended, which stopped these background shell jobs:\n\n"
+        + "\n".join(lines)
+        + "\n\nTo keep something running after gptme exits, start it in another terminal.",
+        # Resuming the conversation waits for the user instead of answering this.
+        metadata={"idle_notification": True},
+    )
+
+
 # Register cleanup handler to prevent orphaned bg jobs when gptme exits (Issue #993)
 atexit.register(reset_background_jobs)
 

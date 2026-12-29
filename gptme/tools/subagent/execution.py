@@ -1154,6 +1154,8 @@ def _create_subagent_thread(
                 show_hidden=False,
                 tool_format=tool_format,
                 output_format="quiet",
+                # A schema needs the structured ``complete`` block.
+                stop_on_answer=output_schema is None,
             )
     finally:
         # Clear the deadline so it does not leak to a later call on this thread.
@@ -1275,6 +1277,7 @@ def _run_subagent_subprocess(
     context_window: int | None = None,
     *,
     resume: bool = False,
+    stop_on_answer: bool = True,
     writer_lease: BinaryIO | None = None,
     parent_tool_allowlist: list[str] | None = None,
     parent_allow_hosts: list[str] | None,
@@ -1313,6 +1316,8 @@ def _run_subagent_subprocess(
             or context_cmd output). ``N > 0`` is not supported in subprocess
             mode and is ignored with a warning. ``None`` keeps the CLI default.
         resume: Continue the conversation already stored in ``logdir``.
+        stop_on_answer: End the child at a plain-text answer. Turn it off for a
+            run with an output schema, which needs a ``complete`` call.
         writer_lease: Pre-acquired writer lease (see ``acquire_writer_lease``).
             Ownership transfers here: it is handed to the child and closed in
             this process. When None, the lease is acquired here.
@@ -1429,6 +1434,8 @@ def _run_subagent_subprocess(
 
     if output_schema:
         cmd.extend(["--output-schema", output_schema])
+    if stop_on_answer:
+        cmd.append("--stop-on-answer")
 
     # The initial run snapshots memory and completion instructions into its log.
     # Do not duplicate them on every continuation.
@@ -2157,6 +2164,7 @@ def _monitor_subprocess(
             summary,
             parent_logdir=subagent.parent_logdir,
             parent_branch=subagent.parent_branch,
+            run=subagent,
         )
     except Exception as e:
         logger.warning(f"Failed to notify subagent completion: {e}")
@@ -2446,6 +2454,7 @@ def _run_planner(
                                 f"Executor subprocess failed: {e}",
                                 parent_logdir=_sa.parent_logdir,
                                 parent_branch=_sa.parent_branch,
+                                run=_sa,
                             )
                         _cleanup_isolation(_sa)
                         return
@@ -2555,6 +2564,7 @@ def _run_planner(
                             f"Executor thread failed: {e}",
                             parent_logdir=cleanup_subagent.parent_logdir,
                             parent_branch=cleanup_subagent.parent_branch,
+                            run=own_run[0],
                         )
                 finally:
                     release_thread_request_cancel()

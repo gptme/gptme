@@ -1232,8 +1232,8 @@ def _iter_discovered_paths(
     # block content, not a fence — matching it as a closer would end the block
     # early and expose the ``@path`` lines that follow it.
     re_codeblock = (
-        r"(?m)^ {0,3}(`{3,})[^\n]*\n"
-        r"(?:[^\n]*\n)*? {0,3}\1`*[ \t]*\r?$"
+        r"(?m)^ {0,3}((`|~)\2{2,})[^\n]*\n"
+        r"(?:[^\n]*\n)*? {0,3}\1\2*[ \t]*\r?$"
     )
     assert re.match(re_codeblock, md_codeblock("test", "test")), (
         "Code block regex should match the md_codeblock format"
@@ -1763,15 +1763,19 @@ def _resource_to_codeblock(
         # If GitHub handling failed or not a GitHub issue/PR, fall back to browser
         if not content and has_tool("browser"):
             try:
-                from ..tools.browser import (
-                    read_url,  # deferred to avoid circular import
+                from ..tools.browser import (  # deferred to avoid circular import
+                    read_pr_without_gh,
+                    read_url,
                 )
 
                 # Transform GitHub blob URLs to raw URLs
                 transformed_url = transform_github_url(url)
                 if transformed_url != url:
                     logger.debug(f"Transformed GitHub URL: {url} -> {transformed_url}")
-                content = read_url(transformed_url)
+                if github_info and github_info["type"] == "pull":
+                    content = read_pr_without_gh(url)
+                else:
+                    content = read_url(transformed_url)
             except Exception as e:
                 logger.warning(f"Failed to read URL {url}: {e}")
         elif not content and not has_tool("browser"):
@@ -1782,6 +1786,13 @@ def _resource_to_codeblock(
             content = _check_content_size(content, url)
             # Label at the fetch boundary: prose/path fallback can reach URLs too.
             result += _mark_external_content(url, md_codeblock(url, content))
+        else:
+            # The warnings above reach only the terminal. Without a note here the
+            # model can answer as if it had read the page.
+            result += (
+                f"[Not included: {url} could not be read. Its content is unknown; "
+                "don't answer as if you had read it.]"
+            )
 
     return result
 

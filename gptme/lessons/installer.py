@@ -22,6 +22,7 @@ import yaml
 from ..dirs import get_config_dir
 from ..util.frontmatter_yaml import load_frontmatter_yaml
 from ..util.git_cmd import GIT_CMD
+from ..util.install import _shell_join
 
 logger = logging.getLogger(__name__)
 
@@ -1070,7 +1071,10 @@ def publish_skill(path: Path) -> tuple[bool, str, Path | None]:
     message = (
         f"Packaged '{skill_name}' v{version} → {archive_path}{warning_text}\n\n"
         f"To share this skill:\n"
-        f"  1. Others can install with: gptme-util skills install {path}\n"
+        f"  1. Send {archive_name} to others. They unpack and install it with:\n"
+        # Quoted: the name comes from the skill and may hold spaces or a `$`.
+        f"     {_shell_join(['tar', '-xzf', archive_name])}\n"
+        f"     {_shell_join(['gptme-util', 'skills', 'install', './' + skill_name])}\n"
         f"  2. To submit to the registry, open a PR to gptme-contrib:\n"
         f"     - Copy your skill directory to skills/{skill_name}/\n"
         f"     - PR: https://github.com/gptme/gptme-contrib/compare/master...your-branch"

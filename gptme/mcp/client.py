@@ -38,7 +38,7 @@ from gptme.dirs import get_state_dir
 from gptme.util.output_scope import detach_output
 
 from .connectors import with_stored_secrets
-from .imports import needs_scrub, scrub_error
+from .imports import _session_workspace, needs_scrub, scrub_error
 from .oauth import (
     DEFAULT_FLOW_TIMEOUT_S,
     OAUTH_ENV_VAR,
@@ -465,6 +465,22 @@ _HTTP_OAUTH_METADATA_NOTE = (
 )
 
 
+def _refused_headers_note(error: Exception, headers: dict[str, str] | None) -> str:
+    """Name configured headers without assuming they are rejected credentials.
+
+    A server can require OAuth alongside headers used for metadata or an API key.
+    A token-file error comes before any request, so it says nothing about the
+    headers. Names only: the values may be secrets.
+    """
+    if not headers or isinstance(error, OSError):
+        return ""
+    return (
+        f"The request included the configured {', '.join(headers)} headers. "
+        "If one supplies an API key, check its value and permissions; "
+        "OAuth sign-in may still be required. OAuth sign-in failed: "
+    )
+
+
 def _describe_oauth_error(error: Exception) -> str:
     """Name the OAuth stage that failed instead of blaming a cached token."""
     if isinstance(error, OAuthRegistrationError):
@@ -771,6 +787,19 @@ def _open_stdio_server_errlog(server_name: str) -> _StdioServerErrlog:
     errlog = _StdioServerErrlog(server_name)
     logger.debug(f"{server_name}: server stderr -> {errlog.path}")
     return errlog
+
+
+def _stdio_server_cwd(config: Config) -> Path | None:
+    """Where a stdio server without a pinned directory starts.
+
+    Servers can start before gptme changes into the workspace, and a resumed
+    conversation's workspace need not be the launch directory. ``None`` means
+    the process cwd, also if the workspace is gone (reported elsewhere).
+    """
+    workspace = _session_workspace(config)
+    if workspace == Path.cwd() or not workspace.is_dir():
+        return None
+    return workspace
 
 
 class MCPClient:
@@ -1245,7 +1274,10 @@ class MCPClient:
                 else None
             )
             if oauth_error is not None:
-                raise RuntimeError(_describe_oauth_error(oauth_error)) from None
+                raise RuntimeError(
+                    _refused_headers_note(oauth_error, headers)
+                    + _describe_oauth_error(oauth_error)
+                ) from None
             tls_message = await asyncio.to_thread(_diagnose_https_tls_failure, url)
             if tls_message:
                 raise RuntimeError(tls_message) from None
@@ -1331,7 +1363,8 @@ class MCPClient:
                     ),
                 ):
                     raise RuntimeError(
-                        f"{server_name}: MCP OAuth failed: {e}"
+                        f"{server_name}: {_refused_headers_note(e, server.headers)}"
+                        f"MCP OAuth failed: {e}"
                     ) from None
                 raise
         else:
@@ -1342,7 +1375,7 @@ class MCPClient:
                 command=server.command,
                 args=server.args,
                 env=env,
-                cwd=getattr(self, "_cwd", None),
+                cwd=getattr(self, "_cwd", None) or _stdio_server_cwd(self.config),
             )
             self._close_errlog()
             errlog = self._errlog = _open_stdio_server_errlog(server_name)

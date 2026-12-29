@@ -483,7 +483,10 @@ def _read_work_dir_from_unit_file(unit_path: Path) -> str | None:
     """Read WorkingDirectory from an existing systemd service unit file.
 
     systemd uses the last assignment when a directive appears more than once,
-    and doubles literal '%' as '%%'.
+    and doubles literal '%' as '%%'. A leading '-' (the directory may be missing)
+    is dropped and '%h' becomes the home directory. Any other specifier raises
+    click.UsageError: only systemd knows its value, and guessing would move the
+    agent to another directory.
     """
     last: str | None = None
     try:
@@ -495,10 +498,24 @@ def _read_work_dir_from_unit_file(unit_path: Path) -> str | None:
             if not sep or key.strip() != "WorkingDirectory":
                 continue
             val = value.strip()
-            last = val.replace("%%", "%") if val else None
+            last = val.removeprefix("-") or None
     except OSError:
         pass
-    return last
+    if last is None:
+        return None
+
+    def expand(match: re.Match[str]) -> str:
+        specifier = match.group(1)
+        if specifier == "%":
+            return "%"
+        if specifier == "h":
+            return str(Path.home())
+        raise click.UsageError(
+            f"{unit_path} sets WorkingDirectory={last}, and gptme can't tell what "
+            f"%{specifier} stands for. Pass --work-dir with the directory to use."
+        )
+
+    return re.sub(r"%(.?)", expand, last)
 
 
 def _read_on_calendar_from_timer_file(timer_path: Path) -> list[str]:

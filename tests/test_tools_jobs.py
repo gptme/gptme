@@ -709,6 +709,165 @@ def test_continuation_joined_expansion_words_are_capped():
         assert time.monotonic() - start < 5
 
 
+@pytest.mark.parametrize("scans", [0, 1, 2])
+@patch("gptme.tools.shell.check_with_shellcheck", return_value=(False, False, ""))
+def test_subshell_recovery_budget_refuses_before_execution(_shellcheck, scans):
+    """Recovery charges cumulative suffix lengths before copying or scanning them."""
+    import re
+
+    from gptme.tools import shell_selfkill
+
+    # The brace command word triggers parser recovery. Everything here is benign.
+    script = "echo kill; ((1+2)); ((3+4)); {echo,ok}"
+    costs = [len(script) - m.start() for m in re.finditer(r"\(\(", script)]
+    messages, bash = _run_shell(script)
+    assert not any("Not run:" in m.content for m in messages)
+    bash.assert_called_once()
+
+    with patch.object(shell_selfkill, "_SUBSHELL_SCAN_MAX", sum(costs[:scans])):
+        with patch.object(
+            shell_selfkill, "_is_arithmetic", wraps=shell_selfkill._is_arithmetic
+        ) as arithmetic:
+            if scans < len(costs):
+                with pytest.raises(shell_selfkill._SubshellOverflow):
+                    shell_selfkill._split_subshells(
+                        script, shell_selfkill._ScanBudget()
+                    )
+            else:
+                assert (
+                    shell_selfkill._split_subshells(
+                        script, shell_selfkill._ScanBudget()
+                    )
+                    == script
+                )
+            assert arithmetic.call_count == scans
+        messages, bash = _run_shell(script)
+    if scans < len(costs):
+        assert any("too much parsing work" in m.content for m in messages)
+        bash.assert_not_called()
+    else:
+        assert not any("Not run:" in m.content for m in messages)
+        bash.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("span", "expected"),
+    [
+        ("$(( (1+2) ))", True),
+        ("$(((1+2)*3))", True),
+        ("$((1+(2*(3+4))))", True),
+        ("$(( (1+2) )", False),
+    ],
+)
+def test_arithmetic_classification_counts_nested_parentheses(span, expected):
+    from gptme.tools.shell_selfkill import _is_arithmetic
+
+    assert _is_arithmetic(span) is expected
+
+
+@pytest.mark.parametrize(
+    ("script", "runs_kill"),
+    [
+        # A subshell inside `$(...)`, with and without a leading space.
+        ("x=$( (kill 2) ); echo $x", True),
+        ("x=$( ((kill 2); true) ); echo $x", True),
+        ("echo $( ((kill 2); true) )", True),
+        # `$((` that closes late is a substitution that starts with a subshell.
+        ("echo $((kill 2; true) )", True),
+        ("echo $((echo ')'; kill 2) )", True),
+        ('echo $((echo ")"; kill 2); true)', True),
+        ("echo $((cd /; kill 2) | cat)", True),
+        ("echo $((kill 2)\n)", True),
+        ("echo $(((1)); kill 2)", True),
+        ("echo $(((1+1)) ); kill 2", True),
+        # Arithmetic syntax errors: bash never reaches the kill.
+        ("echo $(( (kill 2) ))", False),
+        ("echo $(((kill 2); true))", False),
+        ("echo $(( 1 + 2 )) $((3))", False),
+    ],
+)
+def test_substitution_subshell_matches_bash(script, runs_kill):
+    """The inputs of the consensus-gate findings on the PR, checked against bash."""
+    import shutil
+    import subprocess
+
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={2}):
+        assert bool(find_self_kill(script)) is runs_kill
+    if shutil.which("bash"):
+        # `kill` is a function, so nothing is signalled.
+        out = subprocess.run(
+            ["bash", "-c", f"kill(){{ echo KILLED; }}; {script}"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        assert ("KILLED" in out.stdout) is runs_kill
+
+
+@pytest.mark.timeout(5)
+def test_subshell_recovery_default_budget():
+    import re
+
+    from gptme.tools import shell_selfkill
+
+    script = "echo kill; " + "((1+2)); " * 2000 + "{echo,ok}"
+    # The script must exceed the default budget, whatever its value is.
+    cost = sum(len(script) - m.start() for m in re.finditer(r"\(\(", script))
+    assert cost > shell_selfkill._SUBSHELL_SCAN_MAX
+    messages, bash = _run_shell(script)
+    assert any("too much parsing work" in m.content for m in messages)
+    bash.assert_not_called()
+
+
+@pytest.mark.timeout(10)
+def test_subshell_recovery_budget_covers_all_nesting_levels():
+    """Every level is under the budget; scanned level by level they are far over it."""
+    import re
+
+    from gptme.tools import shell_selfkill
+
+    script = "echo kill\n" + "echo aaaaaaaaaaaaaaaa\n" * 800
+    for _ in range(20):
+        script = f"((( x + $({{echo,b}}; {script}\n))))\n"
+    cost = sum(len(script) - m.start() for m in re.finditer(r"\((?=\()", script))
+    assert cost < shell_selfkill._SUBSHELL_SCAN_MAX
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={2}):
+        refusal = shell_selfkill.find_self_kill(script)
+    assert "too much parsing work" in (refusal or "")
+
+
+def test_subshell_recovery_budget_covers_both_readings():
+    """A closed descriptor makes the script be read twice, out of one budget."""
+    import re
+
+    from gptme.tools import shell_selfkill
+
+    script = "echo kill >&-; ((1+2)); {echo,ok}"
+    assert shell_selfkill.find_self_kill(script) is None
+    cost = sum(len(script) - m.start() for m in re.finditer(r"\(\(", script))
+    with patch.object(shell_selfkill, "_SUBSHELL_SCAN_MAX", cost):
+        # Enough for the first reading only.
+        assert shell_selfkill.find_self_kill(script.replace(" >&-", "    ")) is None
+        assert "too much parsing work" in (shell_selfkill.find_self_kill(script) or "")
+
+
+def test_text_shared_by_both_readings_is_not_scanned_again():
+    from gptme.tools import shell_selfkill
+
+    def scans(script: str) -> int:
+        with patch.object(
+            shell_selfkill, "_split_subshells", wraps=shell_selfkill._split_subshells
+        ) as split:
+            assert shell_selfkill.find_self_kill(script) is None
+        return [c.args[0] for c in split.call_args_list].count("{echo,b}; ((1+2))")
+
+    rest = "; {echo,ok} $({echo,b}; ((1+2)))"
+    assert scans("echo kill >&-" + rest) == scans("echo kill" + rest) > 0
+
+
 def test_deeply_nested_substitution_is_refused_not_a_traceback():
     from gptme.tools.shell_selfkill import find_self_kill
 
@@ -790,7 +949,7 @@ def test_brace_word_too_large_to_check_is_refused(script):
 def test_nested_substitutions_with_braces_are_parsed_once_per_level():
     """`echo {a,b} $(echo {a,b} $(...))` re-parsed each level once per enclosing
     level, 2**n parses (consensus finding on gptme/gptme#6861)."""
-    from gptme.tools import shell
+    from gptme.guards import _bash_parse
     from gptme.tools.shell_selfkill import find_self_kill
 
     def nested(depth: int, innermost: str) -> str:
@@ -806,7 +965,7 @@ def test_nested_substitutions_with_braces_are_parsed_once_per_level():
         return cmd
 
     parses = 0
-    parse = shell._parse_bash
+    parse = _bash_parse._parse_bash
 
     def counting_parse(src):
         nonlocal parses
@@ -815,10 +974,12 @@ def test_nested_substitutions_with_braces_are_parsed_once_per_level():
 
     with (
         patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}),
-        patch.object(shell, "_parse_bash", counting_parse),
+        patch.object(_bash_parse, "_parse_bash", counting_parse),
     ):
         assert find_self_kill(nested(30, "echo ok")) is None
-        assert parses < 100  # was 2**30
+        # The self-kill walk reads the parser from guards._bash_parse; a patch on
+        # another module leaves the count at 0 and the bound below meaningless.
+        assert 0 < parses < 100  # was 2**30
         # The kill at the bottom is still found, through every level's copy.
         assert find_self_kill(nested(30, "kill 2")) is not None
         assert find_self_kill(nested(30, "kill {1,2}")) is not None
@@ -893,6 +1054,41 @@ def test_brace_expanded_copy_keeps_the_kill_in_view(script, refused):
         ("echo ${x:-$(( $({kill,2}) ))}", True),
         ('echo "$(( $(kill 3) ))"', False),
         ("echo '$(( $(kill 2) ))'", False),
+        # `$((` is a subshell in a substitution unless the last two `)` are adjacent
+        # and close it.
+        ("echo $((true); {kill,2})", True),
+        ('echo "$((true); {kill,2})"', True),
+        ('x="$((true); {kill,2})"', True),
+        ("echo ${x:-$((true); {kill,2})}", True),
+        ('echo "$((kill 2) )"', True),
+        ("echo $((true); ({kill,2}))", True),
+        ('x="$(((kill 2); true) )"', True),
+        ("echo $((true); {kill,3})", False),
+        ('echo "$((true); {echo,ok})"', False),
+        # Real arithmetic: bash reports a syntax error and never runs the kill.
+        ('echo "$((kill 2))"', False),
+        ('x="$((kill 2))"', False),
+        # The same `((` anywhere a command can start, not only right after `$(`.
+        ('echo "$( ((kill 2); true) )"', True),
+        ('echo "$(true; ((kill 2); true))"', True),
+        ("((kill 2); true)", True),
+        ("if true; then\n((kill 2) )\nfi", True),
+        ("((kill 2))", False),
+        ("((kill 3); true)", False),
+        # tree-sitter reads this as an unclosed `{ ...; }` group.
+        ("{kill,2} # it's\n", True),
+        ("{kill,3} # it's\n", False),
+        ("{ kill 3; } # it's\n", False),
+        # An unquoted heredoc expands substitutions.
+        ("cat <<EOF\ndon't `{kill,2}`\nEOF", True),
+        ("cat <<-EOF\n\t$( ((kill 2); true) )\n\tEOF", True),
+        ("cat <<'EOF'\ndon't `{kill,2}`\nEOF", False),
+        ("cat <<EOF\ndon't $({kill,2})\nEOF\n # it's\n", True),
+        # ... and also a quoted one that bash reads twice because of the `((`.
+        ("((cat <<'EOF'\n$({kill,2})\nEOF\n) )", True),
+        # A quote in a heredoc body is text, not the start of a quoted span.
+        ("cat <<EOF\ndon't\nEOF\nx=\"$(((kill 2); true) )\" # it's", True),
+        ("echo '$((true); {kill,2})'", False),
         # A `)` that bash does not read as the end of the substitution.
         ('echo "$(case x in x) kill 2;; esac)"', True),
         ('echo "$(echo a # )\nkill 2)"', True),
@@ -1193,3 +1389,64 @@ def test_ps_ppid_reads_the_parent_from_ps():
         pytest.skip("ps here does not support `-o ppid= -p PID`")
     assert _ps_ppid(os.getpid()) == os.getppid()
     assert _ps_ppid(2**22 + 12345) is None  # no such process
+
+
+@pytest.mark.parametrize(
+    ("script", "refused"),
+    [
+        ("k?ll 2", True),
+        ("kil[l] 2", True),
+        ("k[i]ll 2", True),
+        ("k?l[l] 2", True),
+        ("kil[[:lower:]] 2", True),
+        ("k?ll -9 2", True),
+        ("k?ll -9 --list 2", True),
+        ("kil[l] -9 --list 2", True),
+        ("echo ok && k?ll 2", True),
+        ("k?ll 2 && echo ok", True),
+        ("kil[l] 2 | cat", True),
+        ("echo ok | k?ll 2", True),
+        ("k?ll 2 >/dev/null", True),
+        ("FOO=1 k?ll 2", True),
+        ("FOO=1 kil[l] 2", True),
+        ("$(k?ll 2)", True),
+        ("$(kil[l] 2)", True),
+        ("if true; then k?ll 2; fi", True),
+        ("! k?ll 2", True),
+        ("e?v kill 2", True),
+        ("en[v] kill 2", True),
+        ("k?ll {1,2}", True),
+        # A redirect in the middle takes the words after it along.
+        ("k?ll 2>/dev/null 2", True),
+        ("kil[l] 2>/dev/null 2", True),
+        ("kil[l] >/dev/null 2", True),
+        ("k?ll 2>/dev/null -9 2", True),
+        ("k?ll 999 2>/dev/null 2", True),
+        ("k?ll 2>/dev/null {1,2}", True),
+        ("FOO=1 k?ll 2>/dev/null 2", True),
+        ("echo ok && k?ll 2>/dev/null 2", True),
+        ("echo ok | k?ll 2>/dev/null 2", True),
+        ("k?ll 2>/dev/null 2 && echo ok", True),
+        ("! k?ll 2>/dev/null 2", True),
+        ("k?ll 2>/dev/null 999", False),
+        ("k?ll 2>/dev/null -0 2", False),
+        ("k?ll 999 2>/dev/null; echo 2", False),
+        ("cat file? 2>/dev/null 2", False),
+        # Safe / non-matching forms must not be refused.
+        ("k?ll -0 2", False),
+        ("kil[l] -0 2", False),
+        ("k?ll 999", False),
+        ("kil[l] 999", False),
+        ("k?ll\n2", False),
+        ("k?ll; echo 2", False),
+        ("k?ll 2>/dev/null", False),
+        ("echo k?ll 2", False),
+        ("cat file? 2", False),
+    ],
+)
+def test_bare_glob_command_word_self_kill(script, refused):
+    """tree-sitter-bash splits bare-glob command words (k?ll, kil[l]) into ERROR + command."""
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
+        assert (find_self_kill(script) is not None) is refused

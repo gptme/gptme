@@ -1820,8 +1820,14 @@ def credential_output_reason(
         # around `env` pass), or fish tracing the bash parser cannot see.
         return _REASON
     # Already a shell runtime dependency; load lazily to preserve CLI startup.
-    from ._bash_parse import _parse_bash
+    from ._bash_parse import _parse_bash, without_closes
 
+    # The parser loses words after a closed descriptor, so also read the command
+    # without them. Both readings are checked, so this can only add refusals.
+    unclosed = without_closes(command.encode()).decode()
+    if unclosed != command:
+        if reason := credential_output_reason(unclosed, depth, shell, piped):
+            return reason
     # tree-sitter misreads some redirect spellings (`bash 0<<EOF`,
     # `X=1 00<<EOF bash`), so also check the script without the descriptor and
     # the assignments. Both are checked, so this can only add refusals.

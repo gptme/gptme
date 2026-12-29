@@ -118,7 +118,7 @@ Each links to its setup details on :doc:`providers-supported`.
      - ``gptme-auth login``, or ``GPTME_CLOUD_API_KEY``
    * - :ref:`Local server <local-providers>`
      - ``local/``
-     - ``OPENAI_BASE_URL`` pointing at an OpenAI-compatible server
+     - none for Ollama; else ``OPENAI_BASE_URL`` pointing at an OpenAI-compatible server
 
 .. _default-models:
 

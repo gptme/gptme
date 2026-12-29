@@ -1,6 +1,6 @@
 """Injection screening hook for untrusted tool outputs.
 
-Screens tool outputs from shell, file reads, web, GitHub, MCP, research, and
+Screens tool outputs from shell, Python, file reads, web, GitHub, MCP, research, and
 terminal (tmux/watch) sources for prompt injection patterns. When detected,
 appends an [UNTRUSTED] or [INJECTION BLOCKED] warning to the model context so
 the model treats the preceding tool output as untrusted.
@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 _UNTRUSTED_SOURCE_TOOLS = frozenset(
     {
         "browser",  # Web page fetches
+        "ipython",  # read_url() and other browser calls, or any code that fetches content
         "read",  # File/URL reads (local files can embed injection payloads too)
         "gh",  # GitHub issue/PR bodies from non-collaborators
         "elicit",  # Web research
