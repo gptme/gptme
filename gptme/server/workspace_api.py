@@ -1098,8 +1098,10 @@ def serve_conversation_file(conversation_id: str, filepath: str):
         if not path.is_file() and (
             snapshot := re.fullmatch(r"files/([0-9a-f]+)(\.\w+)?", filepath)
         ):
-            if stored := get_stored_path(logdir, snapshot[1], snapshot[2] or ""):
-                path = stored.resolve()
+            if stored := get_stored_path(
+                logdir.resolve(), snapshot[1], snapshot[2] or ""
+            ):
+                path = stored
 
         if not path.is_file():
             return flask.jsonify({"error": "File not found"}), 404

@@ -1268,3 +1268,34 @@ def test_conversation_snapshot_symlink_escape_under_symlinked_logdir_returns_404
     )
     assert response.status_code == 404
     assert b"top-secret" not in response.data
+
+
+def test_conversation_snapshot_symlink_to_internal_config_returns_404(
+    client: FlaskClient, tmp_path, monkeypatch, auth_headers
+):
+    """A symlinked snapshot pointing to ../config.toml inside logdir must return 404."""
+    from types import SimpleNamespace
+
+    from gptme.server import workspace_api
+
+    real_logs = tmp_path / "real_logs"
+    conv_dir = real_logs / "conv1"
+    (conv_dir / "files").mkdir(parents=True)
+    workspace_dir = tmp_path / "workspace"
+    workspace_dir.mkdir()
+
+    config_toml = conv_dir / "config.toml"
+    config_toml.write_text('mcp_secret = "super-secret-token"\n')
+
+    digest = "c" * 16
+    (conv_dir / "files" / f"{digest}.png").symlink_to(config_toml)
+
+    fake_manager = SimpleNamespace(logdir=conv_dir.resolve(), workspace=workspace_dir)
+    monkeypatch.setattr(workspace_api, "_find_conversation", lambda cid: fake_manager)
+
+    response = client.get(
+        f"/api/v2/conversations/conv1/files/files/{digest}.jpg",
+        headers=auth_headers,
+    )
+    assert response.status_code == 404
+    assert b"super-secret-token" not in response.data
