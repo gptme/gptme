@@ -832,7 +832,12 @@ def chats_fork(id: str, at_turn: int, fork_name: str | None):
         new_name = fork_name
     else:
         ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-        new_name = f"{id}-fork-{ts}"
+        new_name = base_name = f"{id}-fork-{ts}"
+        # A second fork within the same second gets a number.
+        n = 2
+        while (logs_dir / new_name).exists():
+            new_name = f"{base_name}-{n}"
+            n += 1
 
     name_err = conversation_name_error(new_name)
     if name_err:
