@@ -443,8 +443,10 @@ class CLIExternalSessionProvider:
     def _discover_supports(self, option: str) -> bool:
         """Whether the installed CLI's ``discover`` has *option*."""
         if self._discover_help is None:
-            self._discover_help = self._run_cli(["discover", "--help"], timeout=10)
-        return option in (self._discover_help or "")
+            self._discover_help = (
+                self._run_cli(["discover", "--help"], timeout=10) or ""
+            )
+        return option in self._discover_help
 
     def _discover_paths(
         self, days: int, cc_newest: int | None = None, cc_undated: bool = False

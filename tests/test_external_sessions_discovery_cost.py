@@ -77,6 +77,31 @@ def test_cli_provider_limits_discovery(monkeypatch, transcripts, new_cli):
     assert calls[-1] == ["transcript", str(transcripts[2]), "--json"]
 
 
+def test_cli_provider_caches_discover_help_failure(monkeypatch, transcripts):
+    """A failed or timed-out `discover --help` probe is cached instead of retried on every request."""
+    provider = CLIExternalSessionProvider()
+    calls: list[list[str]] = []
+
+    def run_cli(args, timeout=60):
+        calls.append(args)
+        if args == ["discover", "--help"]:
+            return None
+        if args[0] == "discover":
+            return json.dumps({"sessions": [{"path": str(p)} for p in transcripts]})
+        return json.dumps(_transcript(args[1]))
+
+    monkeypatch.setattr(provider, "_run_cli", run_cli)
+    listed = provider.list_sessions(limit=100, days=30)
+    assert [i.trajectory_path for i in listed] == [str(p) for p in transcripts]
+    found = provider.get_session(listed[2].id, days=30)
+    assert found is not None
+
+    scans = [c for c in calls if "--json" in c and c[0] == "discover"]
+    base = ["discover", "--since", "30d", "--json"]
+    assert scans == [base, base]
+    assert calls.count(["discover", "--help"]) == 1
+
+
 @pytest.mark.parametrize("new_package", [True, False])
 def test_python_provider_limits_discovery(monkeypatch, transcripts, new_package):
     provider = ExternalSessionProvider.__new__(ExternalSessionProvider)
