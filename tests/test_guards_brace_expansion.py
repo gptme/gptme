@@ -32,6 +32,13 @@ from gptme.tools.shell_validation import is_allowlisted
         "{'a,b',c}",
         "${X:-{a,b}}",
         "{$X,b}",
+        # Backslash and backtick are among the letters between Z and a.
+        "{Z..a}",
+        "{a..Z}",
+        "x{A..z..27}y",
+        r"\\{A..z..27}",
+        "{A..z..27}{A..z..27}",
+        "{A..z..27}{'q r',$X}",
     ],
 )
 def test_expansion_is_what_bash_makes_of_it(word: str) -> None:
@@ -60,6 +67,7 @@ def test_only_words_of_commands_are_expanded() -> None:
         # tree-sitter takes the first word apart, and joins the two of the second.
         r"printf '<%s>' {a,b}\,{c,d}",
         "printf '<%s>' } {x,#}; printf '<%s>' y",
+        "printf '<%s>' {Z..a} '`' y; printf '<%s>' z",
     ],
 )
 def test_expanded_text_reads_the_same(command: str) -> None:
@@ -120,6 +128,14 @@ def folder(tmp_path: Path) -> Path:
         "bash -c 'grep -r --include=*.{py,env} client .'",
         "echo {x,#}; grep -r --include=*.{py,env} client .",
         "echo } {x,#}; grep -r --include=*.{py,env} client .",
+        # A backslash and a backtick come out of the range.
+        "echo {Z..a} '`'; grep -r --include=*.{py,env} client .",
+        "echo {A..z..27} ; grep -r --include=*.{py,env} client .",
+        "(echo {Z..a}x '`'); grep -r --include=*.{py,env} client .",
+        "echo {A..z..31}'`'; grep -r --include=*.{py,env} client .",
+        "echo {A..z..27}\"w\"'`'; grep -r --include=*.{py,env} client .",
+        "echo {A..z..31}#'\ncat sub/prod.env\n#`'",
+        "cat sub/pro{A..z..27}d.env",
         "{cat,sub/prod.env}",
         "echo x; {cat,sub/prod.env} notes.txt",
         "{{cat,sub/prod.env},notes.txt}",

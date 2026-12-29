@@ -6,6 +6,7 @@ other checks can read: ``grep --include=*.{py,env}`` has two filters, and in
 """
 
 import re
+import shlex
 from itertools import groupby, product
 from typing import Any
 
@@ -33,6 +34,12 @@ _OPAQUE = re.compile(
     r"""\\.|\$?"(?:\\.|[^"\\])*"|\$'(?:\\.|[^'\\])*'|'[^']*'|`(?:\\.|[^`\\])*`""",
     re.DOTALL,
 )
+
+
+# Quotes and escapes that open something and never close it. The words of a command
+# have none, until a range such as `{Z..a}` makes a backslash or a backtick.
+_STRAY = frozenset("\\`'\"")
+_BACKTICKS = re.compile(r"\\.|`((?:\\.|[^`\\])*)`|`", re.DOTALL)
 
 
 class TooManyWords(ValueError):
@@ -134,8 +141,46 @@ def expand_word(word: str) -> list[str]:
     """The words, still quoted, that bash makes of *word* by brace expansion."""
     if "{" not in word:
         return [word]
+    pieces = _pieces(word)
     # An empty alternative that stands alone (`{a,}`) is no word at all.
-    return [w for w in _expand_pieces(_pieces(word)) if w]
+    words = [w for w in _expand_pieces(pieces) if w]
+    # Text that was read wrong, such as `"$(echo '"')"`, is left as it is.
+    return words if _STRAY.intersection(pieces) else [_close(w, pieces) for w in words]
+
+
+def _close(word: str, written: list[str]) -> str:
+    """*word* with nothing left open that would take in the words after it.
+
+    Bash has already split the words. So a quote that opens here ends with the word, a
+    space stays in it, a backslash at its end is nothing and a backtick there is a
+    character. Otherwise a backslash escapes and a pair of backticks runs a command,
+    which can have quotes of its own open. *written* is the word before expansion.
+    """
+    pieces = _pieces(word)
+    closed = ""
+    for index, piece in enumerate(pieces):
+        if piece == "'":
+            closed += "".join(pieces[index:]) + piece
+            break
+        if piece == '"':
+            rest = "".join(pieces[index:])
+            if pieces[-1] == "\\":
+                rest = rest[:-1]
+            closed += _BACKTICKS.sub(_as_script, rest) + piece
+            break
+        if piece[0] == "`" and piece not in written:
+            closed += _BACKTICKS.sub(_as_script, piece)
+        elif piece != "\\":  # a stray one is the last piece
+            closed += "\\" + piece if piece.isspace() else piece
+    return closed or "''"
+
+
+def _as_script(match: re.Match[str]) -> str:
+    """A pair of backticks as a script of its own, and a single one as a character."""
+    if match[1] is None:
+        return match[0] if match[0] != "`" else "\\`"
+    script = re.sub(r"\\([\\$`])", r"\1", match[1])
+    return f"$(bash -c {shlex.quote(script)})"
 
 
 def _word_groups(root: Any) -> list[tuple[Any, list[Any]]]:
