@@ -238,6 +238,9 @@ class TestNonRegularFileRejection:
         assert read_stored_content(logdir, "../../secret.txt") is None
         assert read_stored_content(logdir, "deadbeef00000009", ".txt") is None
 
+    @pytest.mark.skipif(
+        not hasattr(os, "O_NOFOLLOW"), reason="needs O_NOFOLLOW (not on Windows)"
+    )
     def test_read_stored_content_does_not_follow_a_link_swapped_in_after_validation(
         self, tmp_path: Path, requires_symlinks: None, monkeypatch
     ) -> None:
