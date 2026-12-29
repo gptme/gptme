@@ -1357,6 +1357,26 @@ def test_include_paths_reads_a_public_pr_without_gh_or_browser(monkeypatch):
     assert "[Not included" not in expanded.content
 
 
+def test_include_paths_long_pr_page_leaves_room_for_the_code(monkeypatch):
+    """A very long discussion must not push the diff out of the prompt."""
+    from gptme.util import context
+
+    url = "https://github.com/example/synthetic/pull/2"
+    monkeypatch.delenv("GPTME_BROWSER_MAX_OUTPUT_CHARS", raising=False)
+    monkeypatch.setattr(context, "has_tool", lambda name: name == "browser")
+    monkeypatch.setattr(context, "get_github_pr_content", lambda _url: None)
+    monkeypatch.setattr(
+        "gptme.tools.browser._read_public_pr_diff", lambda _url: "+the changed line"
+    )
+    monkeypatch.setattr(
+        "gptme.tools.browser._read_url_with_browser",
+        lambda _url: "first comment " + "a long discussion " * 20_000,
+    )
+    _, expanded, _ = _expand_url_offline(monkeypatch, "", prompt=f"Review {url}")
+    assert "first comment" in expanded.content
+    assert "+the changed line" in expanded.content
+
+
 def test_include_paths_url_content_is_screened_for_injection(monkeypatch):
     """Injection patterns in fetched URL text get the same warning as tool output."""
     _, expanded, log_attempt = _expand_url_offline(monkeypatch, _CANARY, mode=None)

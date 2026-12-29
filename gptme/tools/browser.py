@@ -547,7 +547,9 @@ def _browser_max_output_chars() -> int:
     return value
 
 
-def _bound_browser_result(result: str, command_info: str) -> str:
+def _bound_browser_result(
+    result: str, command_info: str, limit: int | None = None
+) -> str:
     """Keep the head and tail of an oversized browser result.
 
     The full text is saved under the conversation's ``tool-outputs/`` when a
@@ -556,7 +558,8 @@ def _bound_browser_result(result: str, command_info: str) -> str:
     ``limit`` counts retained source characters, not total length: the marker
     (and saved path) are appended on top so recovery stays possible at any limit.
     """
-    limit = _browser_max_output_chars()
+    if limit is None:
+        limit = _browser_max_output_chars()
     if len(result) <= limit:
         return result
 
@@ -1014,19 +1017,21 @@ def read_pr_without_gh(url: str, use_browser: bool = True) -> str | None:
     a browser. The diff needs neither browser nor login. Returns what could be read.
     """
 
-    def read_page() -> str:
-        # Bounded by itself, so that a long discussion can't crowd out the code
+    def read_page(limit: int) -> str:
         text = strip_terminal_controls(_read_url_with_browser(url))
-        return _bound_browser_result(text, "read_url")
+        return _bound_browser_result(text, "read_url", limit)
+
+    limit = _browser_max_output_chars()
 
     diff = _read_public_pr_diff(url)
     if diff is None:
-        return read_page() if use_browser else None
+        return read_page(limit) if use_browser else None
 
     page = ""
     if use_browser:
         try:
-            page = read_page()
+            # At most half, so that a long discussion can't crowd out the code
+            page = read_page(limit // 2)
         except Exception as e:
             logger.debug(f"Could not open the page of {url}: {e}")
     about = page or (
