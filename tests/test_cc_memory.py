@@ -666,6 +666,8 @@ class TestCcMemoryInWorkspacePrompt:
         )
         payload = memory_message.content.split("):\n\n", 1)[1]
         assert len(payload.encode("utf-8")) <= 50
+        # A correction has to be saved to the scope the memory came from.
+        assert ", scope: " in memory_message.content.split("):\n\n", 1)[0]
 
     def test_no_memory_when_no_roots_exist(self, tmp_path):
         """No memory message is emitted when no memory roots have files."""

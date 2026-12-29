@@ -1329,7 +1329,10 @@ def prompt_workspace(
                         )
                 memory_content = "\n\n".join(parts).strip()
                 if memory_content:
-                    root_paths = ", ".join(f"`{r.path}`" for r in existing_roots)
+                    # A path does not say which scope to save a correction to.
+                    root_paths = "; ".join(
+                        f"`{r.path}`, scope: {r.scope}" for r in existing_roots
+                    )
                     yield Message(
                         "system",
                         f"## Persistent Memory\n\n"
