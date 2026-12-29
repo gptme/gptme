@@ -486,6 +486,50 @@ def test_docx_reads_content_controls_and_skips_deleted_text(tmp_path):
     assert "moved away" not in text
 
 
+def test_docx_check_boxes_and_drop_down_lists_of_an_older_form(tmp_path):
+    """Word draws them from settings: the file has no text for them."""
+
+    def field(settings: str) -> str:
+        return (
+            f'<w:r><w:fldChar w:fldCharType="begin"><w:ffData>{settings}</w:ffData>'
+            "</w:fldChar></w:r><w:r><w:instrText> FORM </w:instrText></w:r>"
+            '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+            '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+        )
+
+    def box(settings: str) -> str:
+        return field(f"<w:checkBox>{settings}</w:checkBox>")
+
+    def menu(settings: str) -> str:
+        items = "".join(f'<w:listEntry w:val="{i}"/>' for i in ("Oslo", "Lund", "Rome"))
+        return field(f"<w:ddList>{settings}{items}</w:ddList>")
+
+    path = _word(
+        tmp_path / "form.docx",
+        "<w:p>"
+        + box('<w:default w:val="0"/><w:checked/>')
+        + box('<w:default w:val="1"/><w:checked w:val="0"/>')
+        + box('<w:default w:val="1"/>')
+        + box("")
+        + "</w:p><w:p>"
+        + "<w:r><w:tab/></w:r>".join(
+            [
+                menu('<w:result w:val="2"/><w:default w:val="1"/>'),
+                menu('<w:default w:val="1"/>'),
+                menu(""),
+                menu('<w:result w:val="3"/>'),  # not in the list
+                field("<w:ddList/>"),
+            ]
+        )
+        + "</w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>Paid </w:t></w:r>"
+        + box("<w:checked/>")
+        + "</w:p></w:tc></w:tr></w:tbl>",
+    )
+    assert document_to_text(path).text == (
+        "☒☐☒☐\n\nRome\tLund\tOslo\tOslo\t\n\n| Paid ☒ |\n| --- |\n"
+    )
+
+
 def test_docx_translated_heading_style(tmp_path):
     styles = f'<w:styles {W}><w:style w:styleId="berschrift1"><w:name w:val="heading 1"/></w:style></w:styles>'
     path = _word(
@@ -759,6 +803,30 @@ def test_odt_spaces_breaks_and_deleted_text(tmp_path):
         '<x:p>a<x:s x:c="2"/>b<x:tab/>c<x:line-break/>d</x:p>',
     )
     assert document_to_text(path).text == "a  b\tc\nd\n"
+
+
+def test_odt_form_fields_of_a_word_form(tmp_path):
+    """As LibreOffice saves the check boxes and drop-down lists of a Word form."""
+
+    def field(kind: str, *params: tuple[str, str]) -> str:
+        inner = "".join(f'<f:param f:name="{n}" f:value="{v}"/>' for n, v in params)
+        name = f"vnd.oasis.opendocument.field.{kind}"
+        return f'<f:fieldmark xmlns:f="f" f:type="{name}">{inner}</f:fieldmark>'
+
+    menu = [("Dropdown_ListEntry", "Oslo"), ("Dropdown_ListEntry", "Lund")]
+    path = _odf(
+        tmp_path / "form.odt",
+        "<x:p>"
+        + field("FORMCHECKBOX", ("Checkbox_Checked", "true"))
+        + " News"
+        + field("FORMCHECKBOX")
+        + "</x:p><x:p>To "
+        + field("FORMDROPDOWN", *menu, ("Dropdown_Selected", "1"))
+        + "/"
+        + field("FORMDROPDOWN", *menu)
+        + ".</x:p>",
+    )
+    assert document_to_text(path).text == "☒ News☐\nTo Lund/Oslo.\n"
 
 
 @pytest.mark.parametrize("starts_with_letter", ["", "own style", "shared style"])

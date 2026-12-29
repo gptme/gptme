@@ -248,6 +248,12 @@ class _Out:
         return "\n".join(self.parts).strip() + "\n"
 
 
+def _chosen_item(items: list[str], *choices: str | None) -> str:
+    """What a drop-down list shows: the first choice that is in it, or the first item."""
+    by_number = {str(i): item for i, item in enumerate(items)}
+    return next((by_number[c] for c in choices if c in by_number), "".join(items[:1]))
+
+
 def _n(count: int, word: str) -> str:
     return f"{count} {word}{'' if count == 1 else 's'}"
 
@@ -827,6 +833,8 @@ def _ooxml_text(el: ET.Element) -> str:
             parts.append("-")
         elif tag in ("footnoteReference", "endnoteReference"):
             parts.append(child.get(_DOCX_NOTE_MARK, ""))
+        elif tag == "fldChar":
+            parts.append(_docx_form_field(child))
         elif tag == "tbl":
             parts.append(
                 "\n"
@@ -879,6 +887,24 @@ def _docx_prop(el: ET.Element, parent: str, name: str) -> ET.Element | None:
                 if _local(prop.tag) == name:
                     return prop
     return None
+
+
+def _docx_form_field(field: ET.Element) -> str:
+    """What Word draws for a check box or drop-down list of an older form.
+
+    The file has only the setting, no text for it as in a newer form.
+    """
+    box = _docx_prop(field, "ffData", "checkBox")
+    if box is not None:
+        settings = {_local(e.tag): e for e in box}
+        state = settings.get("checked", settings.get("default"))
+        return "☒" if state is not None and _docx_on(state) else "☐"
+    menu = _docx_prop(field, "ffData", "ddList")
+    if menu is not None:
+        items = [_attr(e, "val") or "" for e in menu if _local(e.tag) == "listEntry"]
+        choices = {_local(e.tag): _attr(e, "val") for e in menu}
+        return _chosen_item(items, choices.get("result"), choices.get("default"))
+    return ""
 
 
 def _docx_int(el: ET.Element | None, cap: int = 64) -> int:
@@ -1201,12 +1227,26 @@ def _odf_text(el: ET.Element) -> str:
             parts.append("\t")
         elif tag == "line-break":
             parts.append("\n")
+        elif tag == "fieldmark":
+            parts.append(_odf_form_field(child))
         elif tag != "annotation":  # a comment is not part of the value
             text = _odf_text(child)
             # Paragraphs of a cell stay apart.
             parts.append("\n" + text if tag == "p" and any(parts) else text)
         parts.append(child.tail or "")
     return "".join(parts)
+
+
+def _odf_form_field(field: ET.Element) -> str:
+    """The same for LibreOffice, which keeps these fields when it saves a Word form."""
+    kind = (_attr(field, "type") or "").rpartition(".")[2]
+    params = [(_attr(p, "name"), _attr(p, "value") or "") for p in field]
+    if kind == "FORMCHECKBOX":
+        return "☒" if ("Checkbox_Checked", "true") in params else "☐"
+    if kind == "FORMDROPDOWN":
+        items = [value for name, value in params if name == "Dropdown_ListEntry"]
+        return _chosen_item(items, dict(params).get("Dropdown_Selected"))
+    return ""
 
 
 def _odf_int(el: ET.Element, name: str) -> int:
