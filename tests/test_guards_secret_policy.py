@@ -587,7 +587,9 @@ def test_adapter_retains_recursive_reader_and_separator_denials(
         ("~/ordinary.*", True),
     ],
 )
-@pytest.mark.parametrize("reader", ["cat", "grep ordinary", "dd if="])
+@pytest.mark.parametrize(
+    "reader", ["cat", "grep ordinary", "dd if=", "diff --from-file="]
+)
 def test_reader_resolves_literal_tilde_with_operand_quoting(
     operand: str,
     home_relative: bool,
@@ -614,8 +616,56 @@ def test_reader_resolves_literal_tilde_with_operand_quoting(
     monkeypatch.setattr(_secret_strict, "_links_to_cred", record)
     command = reader + ("" if reader.endswith("=") else " ") + operand
     assert judge(command, tmp_path) == "allow"
+    home_relative = home_relative and reader != "diff --from-file="
     assert str((home if home_relative else literal) / "ordinary.txt") in inspected
     assert str((literal if home_relative else home) / "ordinary.txt") not in inspected
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    ["echo cd", "printf pushd", "printf '%s' popd", "VALUE=cd true"],
+)
+def test_directory_change_words_in_data_preserve_operand_inspection(
+    prefix: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.guards import _secret_strict
+
+    ordinary = tmp_path / "ordinary.txt"
+    ordinary.write_text("ordinary\n")
+    inspected = []
+    original = _secret_strict._links_to_cred
+
+    def record(path: str) -> bool:
+        inspected.append(path)
+        return original(path)
+
+    monkeypatch.setattr(_secret_strict, "_links_to_cred", record)
+    assert judge(f"{prefix}; cat ordinary.txt", tmp_path) == "allow"
+    assert str(ordinary) in inspected
+
+
+@pytest.mark.parametrize("prefix", ["cd clean", "! cd clean", "command cd clean"])
+def test_directory_changing_commands_still_invalidate_recursive_roots(
+    prefix: str, workspace: Path
+) -> None:
+    assert judge(f"{prefix}; grep -r ordinary .", workspace) == "deny"
+
+
+@pytest.mark.parametrize("name", ["AGENT", "BOB"])
+@pytest.mark.parametrize(
+    ("values", "action"), [("1 0", "deny"), ("0 1", "allow"), ("1 1 0", "deny")]
+)
+def test_last_override_assignment_is_effective(
+    name: str, values: str, action: str, workspace: Path
+) -> None:
+    from gptme.guards import _secret_strict
+    from gptme.guards.shell import split_commands
+
+    assignments = " ".join(f"{name}_ALLOW_CREDENTIAL_READ={v}" for v in values.split())
+    command = f"{assignments} POSIXLY_CORRECT=1 grep ordinary clean/file.txt"
+    assert judge(command, workspace) == action
+    simple = _secret_strict._simple_command(split_commands(command)[0])
+    assert (simple is None) == (action == "allow")
 
 
 @pytest.mark.parametrize(

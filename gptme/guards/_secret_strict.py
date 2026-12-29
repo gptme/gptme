@@ -36,7 +36,7 @@ _CRED_NAME_RE = re.compile(
 )
 # Substring screen for text the tokenizer cannot parse; deliberately loose.
 _CRED_MENTION_RE = re.compile(r"\.env(?:\.[\w.\-]*)?(?![\w\-])|config\.local\.toml")
-_OVERRIDE_RE = re.compile(r"^(?:AGENT|BOB)_ALLOW_CREDENTIAL_READ=1$")
+_OVERRIDE_NAMES = {"AGENT_ALLOW_CREDENTIAL_READ", "BOB_ALLOW_CREDENTIAL_READ"}
 _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 _READERS = {
@@ -250,13 +250,38 @@ def _walk_reaches(root: str, search: _Grep, budget: _Budget) -> bool:
     return False
 
 
+def _read_override(words: tuple[Word, ...]) -> bool:
+    assignments = {}
+    for word in words:
+        if not _ASSIGNMENT_RE.match(word.value):
+            break
+        name, _, value = word.value.partition("=")
+        assignments[name] = value
+    return any(assignments.get(name) == "1" for name in _OVERRIDE_NAMES)
+
+
+def _changes_directory(words: tuple[Word, ...]) -> bool:
+    while words and (
+        (words[0].value in _KEYWORDS and len(words[0].fragments) == 1)
+        or _ASSIGNMENT_RE.match(words[0].value)
+    ):
+        words = words[1:]
+    if not words:
+        return False
+    name = _basename(words[0])
+    return name in {"cd", "pushd", "popd"} or (
+        (name in _WRAPPERS or _INTERPRETER_RE.fullmatch(name) is not None)
+        and any(re.search(r"\b(?:cd|pushd|popd)\b", word.value) for word in words[1:])
+    )
+
+
 def _simple_command(words: tuple[Word, ...]) -> tuple[Word, ...] | None:
     """*words* from the command name on; None if a read is approved or no name."""
     while words and words[0].value in _KEYWORDS and len(words[0].fragments) == 1:
         words = words[1:]
+    if _read_override(words):
+        return None
     while words and _ASSIGNMENT_RE.match(words[0].value):
-        if _OVERRIDE_RE.fullmatch(words[0].value):
-            return None
         words = words[1:]
     return words or None
 
@@ -306,10 +331,10 @@ def _segment_reason(
 ) -> str | None:
     while words and words[0].value in _KEYWORDS and len(words[0].fragments) == 1:
         words = words[1:]
+    if _read_override(words):
+        return None
     lead = 0
     while lead < len(words) and _ASSIGNMENT_RE.match(words[lead].value):
-        if _OVERRIDE_RE.fullmatch(words[lead].value):
-            return None
         lead += 1
     if lead == len(words):
         return None
@@ -367,6 +392,19 @@ def _segment_reason(
                         )
                     )
                     remaining = 0
+            # --option=~ is not shell assignment syntax: stripping the option
+            # prefix must not introduce tilde expansion. dd's if= keeps it.
+            if (
+                option
+                and fragments
+                and fragments[0].kind == "unquoted"
+                and fragments[0].text.startswith("~")
+            ):
+                first = fragments[0]
+                fragments[:1] = [
+                    Fragment("escaped", "~"),
+                    Fragment(first.kind, first.text[1:], first.expands),
+                ]
             operands.append(Word(tuple(fragments)))
     if name in _GREPS:
         # The shared parser would expand it from this process's environment.
@@ -497,7 +535,7 @@ def detect(command: str, cwd: Path | None, env: Mapping[str, str]) -> str | None
             reader_env.update(assignments & {"POSIXLY_CORRECT", "RIPGREP_CONFIG_PATH"})
             if reason := _segment_reason(words, here, reader_env):
                 return reason
-            if any(re.search(r"\b(?:cd|pushd|popd)\b", word.value) for word in words):
+            if _changes_directory(words):
                 here = None
     except (ValueError, OSError):
         return UNRESOLVED_REASON
