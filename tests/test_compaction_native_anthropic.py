@@ -815,18 +815,19 @@ def test_native_compact_request_matches_a_normal_turn(monkeypatch, model):
     conversation again, and models with preserved thinking may refuse it.
     """
     from gptme.llm import llm_anthropic
-    from gptme.tools import get_tool, init_tools
+    from gptme.tools.save import tool_append, tool_save
 
     monkeypatch.setenv("GPTME_THINKING_EFFORT", "medium")
-    init_tools(["shell", "save"])
-    tools = [t for t in (get_tool("shell"), get_tool("save")) if t]
-    assert len(tools) == 2
+    monkeypatch.setenv("GPTME_REASONING", "1")
+    monkeypatch.delenv(llm_anthropic.ENV_FAST_MODE, raising=False)
+    # The specs themselves: loading tools would change them for later tests.
+    tools = [tool_save, tool_append]
     msgs = [
         Message("system", "You are a helper."),
-        Message("user", "list the files"),
-        Message("assistant", '@shell(call-1): {"command": "ls"}'),
-        Message("system", "a.txt", call_id="call-1"),
-        Message("assistant", "There is one file."),
+        Message("user", "save a note"),
+        Message("assistant", '@save(call-1): {"path": "a.txt", "content": "hi"}'),
+        Message("system", "Saved to a.txt", call_id="call-1"),
+        Message("assistant", "Saved it."),
     ]
     client = _compaction_client()
     monkeypatch.setattr(native, "_client", lambda: client)
@@ -842,6 +843,7 @@ def test_native_compact_request_matches_a_normal_turn(monkeypatch, model):
     assert native.anthropic_native_compact(msgs, model, tools=tools)
     compact = client.beta.messages.create.call_args.kwargs
     assert [t["name"] for t in compact["tools"]] == [t["name"] for t in turn["tools"]]
+    assert "tool_use" in str(compact["messages"])
     for key in ("tools", "system", "messages", "thinking", "output_config"):
         assert compact[key] == turn[key], key
 
