@@ -259,6 +259,64 @@ def test_plugin_scan_finds_a_declared_group_through_importlib(monkeypatch, tmp_p
     assert [ep.name for ep in guards._plugin_entry_points()] == ["mine"]
 
 
+def test_plugin_scan_reads_only_distributions_declaring_guards(monkeypatch, tmp_path):
+    from importlib.metadata import entry_points
+
+    _dist_info(tmp_path, "other", "[console_scripts]\nx = y:z\n")
+    _dist_info(tmp_path, "mine", f"[{guards.ENTRYPOINT_GROUP}]\nmine = mod:rule\n")
+    _dist_info(
+        tmp_path, "another", f"[{guards.ENTRYPOINT_GROUP}]\nextra = extra:rule\n"
+    )
+    monkeypatch.setattr(sys, "path", [str(tmp_path)])
+    expected = list(entry_points(group=guards.ENTRYPOINT_GROUP))
+
+    def full_scan(**kwargs):
+        pytest.fail("a regular plugin must not trigger a full entry-point scan")
+
+    monkeypatch.setattr("importlib.metadata.entry_points", full_scan)
+    points = list(guards._plugin_entry_points())
+    assert {ep.name for ep in points} == {"mine", "extra"}
+    assert points == expected
+    mine = next(ep for ep in points if ep.name == "mine")
+    assert mine.dist is not None
+    assert mine.dist.metadata["Name"] == "mine"
+
+
+@pytest.mark.parametrize("first_declares", [False, True])
+def test_plugin_scan_preserves_distribution_precedence(
+    monkeypatch, tmp_path, first_declares
+):
+    first, second = tmp_path / "first", tmp_path / "second"
+    group = f"[{guards.ENTRYPOINT_GROUP}]\nmine = mod:rule\n"
+    _dist_info(first, "Mine_Project", group if first_declares else "")
+    if not first_declares:
+        (first / "Mine_Project-1.0.dist-info/entry_points.txt").unlink()
+    _dist_info(second, "mine.project", group)
+    monkeypatch.setattr(sys, "path", [str(first), str(second)])
+    points = list(guards._plugin_entry_points())
+    assert [ep.name for ep in points] == (["mine"] if first_declares else [])
+    if first_declares:
+        assert points[0].dist is not None
+        assert points[0].dist.metadata["Name"] == "Mine_Project"
+
+
+@pytest.mark.parametrize("metadata_name", ["legacy.egg-info", "nonstandard.dist-info"])
+def test_plugin_scan_defers_nonstandard_metadata_to_importlib(
+    monkeypatch, tmp_path, metadata_name
+):
+    (tmp_path / metadata_name).mkdir()
+    monkeypatch.setattr(sys, "path", [str(tmp_path)])
+    seen = []
+
+    def full_scan(group):
+        seen.append(group)
+        return []
+
+    monkeypatch.setattr("importlib.metadata.entry_points", full_scan)
+    assert list(guards._plugin_entry_points()) == []
+    assert seen == [guards.ENTRYPOINT_GROUP]
+
+
 def test_plugin_scan_skips_importlib_metadata_when_nothing_declares_the_group(
     tmp_path,
 ):

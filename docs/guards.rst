@@ -150,6 +150,9 @@ Built-in rule implementations load when they are first evaluated. A hook using
 ``--only`` avoids importing the other implementations, except shared helpers
 its selected rules need. Plugin discovery and loading still run, including for
 ``--only`` calls; a plugin's imports therefore contribute to hook startup cost.
+For ordinary wheel installs, only distributions declaring guard entry points
+are parsed. Duplicate distribution names, legacy metadata, archives and custom
+distribution finders use importlib's full discovery path.
 
 Verification policy plugins
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~

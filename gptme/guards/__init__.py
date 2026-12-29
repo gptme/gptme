@@ -134,52 +134,73 @@ def _plugin_entry_points() -> Iterable[EntryPoint]:
     ``importlib.metadata.entry_points`` reads every installed distribution
     (about 45 ms in a venv of 250), which would be most of the budget of a hook
     that runs once per tool call. Nearly nothing declares this group, so look for
-    it in the raw ``entry_points.txt`` files first. Whatever this scan cannot see
-    the way ``importlib.metadata`` does goes to ``importlib.metadata``: a path
-    entry that is not a directory (a zip), an ``.egg`` directory (or an unpacked egg on ``sys.path``), or a finder
-    other than the standard one that supplies distributions.
+    it in the raw ``entry_points.txt`` files first, then let importlib parse
+    only the matching distributions. Nonstandard layouts and duplicate project
+    names go through the full importlib scan to preserve discovery precedence.
     """
     from importlib.machinery import PathFinder
 
     marker = f"[{ENTRYPOINT_GROUP}]"
-    found = any(
+    fallback = any(
         f is not PathFinder and hasattr(f, "find_distributions") for f in sys.meta_path
     )
-    for entry in () if found else sys.path:
+    candidates: list[str] = []
+    seen: set[str] = set()
+    for entry in () if fallback else sys.path:
         try:
             with os.scandir(entry or ".") as listing:
                 for item in listing:
                     name = item.name.lower()
-                    if name.endswith(".egg") or name == "egg-info":
-                        # An .egg directory next to us, or the EGG-INFO of an
-                        # unpacked egg that is itself on sys.path: let
-                        # importlib read it.
-                        found = True
+                    if name.endswith((".egg", ".egg-info")) or name == "egg-info":
+                        fallback = True
                         break
-                    if not name.endswith((".dist-info", ".egg-info")):
+                    if not name.endswith(".dist-info"):
                         continue
+                    stem = name.removesuffix(".dist-info")
+                    if not item.name.endswith(".dist-info") or stem.count("-") != 1:
+                        fallback = True
+                        break
+                    project = stem.partition("-")[0]
+                    # PEP 503 normalization; repeated separators and dots
+                    # denote the same distribution name. A duplicate without
+                    # our group can still shadow a later plugin distribution.
+                    project = "_".join(
+                        filter(None, project.replace(".", "_").split("_"))
+                    )
+                    if not project or project in seen:
+                        fallback = True
+                        break
+                    seen.add(project)
                     try:
                         with open(
                             os.path.join(item.path, "entry_points.txt"),
                             encoding="utf-8",
                             errors="replace",
                         ) as f:
-                            found = marker in f.read()
+                            if marker in f.read():
+                                candidates.append(item.path)
                     except OSError:
                         continue
-                    if found:
-                        break
         except NotADirectoryError:
-            found = True
+            fallback = True
         except OSError:
             continue
-        if found:
+        if fallback:
             break
-    if not found:
-        return ()
-    from importlib.metadata import entry_points
+    if fallback:
+        from importlib.metadata import entry_points
 
-    return entry_points(group=ENTRYPOINT_GROUP)
+        return entry_points(group=ENTRYPOINT_GROUP)
+    if not candidates:
+        return ()
+    from importlib.metadata import Distribution
+
+    return (
+        ep
+        for path in candidates
+        for ep in Distribution.at(path).entry_points
+        if ep.group == ENTRYPOINT_GROUP
+    )
 
 
 def _load_plugins() -> None:
