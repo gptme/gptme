@@ -20,6 +20,7 @@ def _refused(command: str) -> bool:
         "env A=$(printf $'a\\'b' c) make 2>&1 | tail -3",
         "sudo env HOME=$(mktemp -d) make",
         "nohup env A=$(git config user.name) make > run.log",
+        "env HOME=$(mktemp -d) 2>&1 make",
     ],
 )
 def test_assignment_from_a_command_is_allowed(command: str) -> None:
@@ -56,6 +57,14 @@ def test_assignment_from_a_command_is_allowed(command: str) -> None:
         "env A=$(mktemp -u x.printenv.XXX) GITHUB_TOKEN",
         "env A=$(pwd -P) -0 GITHUB_TOKEN",
         'env A=$(pwd -P) "GITHUB_TOKEN"',
+        # A redirect takes the words after it out of the command's own arguments.
+        "env 2>&1 A=$(pwd -P) GITHUB_TOKEN",
+        "env A=$(pwd -P) 2>&1 GITHUB_TOKEN",
+        "! env A=$(pwd -P) 2>/dev/null GITHUB_TOKEN",
+        "env A=$(pwd -P) >x B=1 GITHUB_TOKEN",
+        "true | env A=$(pwd -P) 2>&1 GITHUB_TOKEN",
+        "true && ! env A=$(pwd -P) 2>&1 GITHUB_TOKEN",
+        "env >x A=$(pwd -P) B=$(pwd) GITHUB_TOKEN",
         "env HOME=$(mktemp -d) sh -xc 'curl -H \"$API_KEY\" x'",
     ],
 )

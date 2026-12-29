@@ -4,7 +4,11 @@ import re
 import shlex
 from typing import TYPE_CHECKING
 
-from ._credential_captured_stdin import _redirect_spans, hoisted_operands
+from ._credential_captured_stdin import (
+    _command_redirects,
+    _redirect_spans,
+    hoisted_operands,
+)
 
 if TYPE_CHECKING:
     from tree_sitter import Node
@@ -48,7 +52,8 @@ def _hoisted_words(redirects: list["Node"]) -> list[str] | None:
     """
     words: list[str] = []
     for operand in hoisted_operands(redirects):
-        split = _split_node(operand)
+        # One operand does not show whether a secret name follows it.
+        split = _split_node(operand, fold=False)
         if split is None:
             return None
         words.extend(split)
@@ -123,9 +128,27 @@ def _has_secret_identifier(words: list[str]) -> bool:
     )
 
 
-def _split_node(node: "Node") -> list[str] | None:
-    """Split a single AST node into normalized shell words, or None if unsplittable."""
-    values = _assigned_substitutions([node])
+def _redirect_has_secret_identifier(node: "Node") -> bool:
+    """`_has_secret_identifier` for the arguments of command `node` that
+    tree-sitter put into a redirect after it (`env A=$(pwd) 2>&1 GITHUB_TOKEN`)."""
+    statement = node.parent
+    # The redirect can belong to a pipeline, list or `!` that ends with `node`.
+    while statement is not None and statement.type != "redirected_statement":
+        if statement.end_byte != node.end_byte:
+            return False
+        statement = statement.parent
+    if statement is None:
+        return False
+    hoisted = _hoisted_words(_command_redirects(statement))
+    return hoisted is None or _has_secret_identifier(["", *hoisted])
+
+
+def _split_node(node: "Node", fold: bool = True) -> list[str] | None:
+    """Split a single AST node into normalized shell words, or None if unsplittable.
+
+    `fold` reads `NAME=$(pwd)` as one word (see `_assigned_substitutions`).
+    """
+    values = _assigned_substitutions([node]) if fold else []
     try:
         edits = _word_normalizer_edits(node, values, node.start_byte)
     except _UnsplittableWord:
@@ -164,7 +187,9 @@ def _split_words(node: "Node") -> list[str] | None:
         words = shlex.split(text.decode())
     except ValueError:
         return None
-    if values and _has_secret_identifier(words):
+    if values and (
+        _has_secret_identifier(words) or _redirect_has_secret_identifier(node)
+    ):
         return None
     return words
 
