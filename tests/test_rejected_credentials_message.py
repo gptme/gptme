@@ -183,11 +183,31 @@ def test_custom_provider_key(
 
 
 def test_local_provider_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("OPENAI_API_BASE", raising=False)
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://llm.example/v1")
     text, _ = _message(monkeypatch, "local/m", _openai_401())
     assert "No key is set. Put the server's key in OPENAI_API_KEY" in text
     monkeypatch.setenv("OPENAI_API_KEY", SECRET)
     text, _ = _message(monkeypatch, "local/m", _openai_401())
     assert "the OPENAI_API_KEY environment variable" in text
+
+
+@pytest.mark.parametrize("own_key", [None, SECRET])
+def test_local_provider_without_address_names_the_address(
+    monkeypatch: pytest.MonkeyPatch, own_key: str | None
+) -> None:
+    """Without an address gptme sends a placeholder, not OPENAI_API_KEY."""
+    for name in ("OPENAI_BASE_URL", "OPENAI_API_BASE"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(f"GPTME_{name}", raising=False)
+    if own_key:
+        monkeypatch.setenv("OPENAI_API_KEY", own_key)
+    text, _ = _message(monkeypatch, "local/m", _openai_401())
+    assert "placeholder key 'ollama' to http://127.0.0.1:11434/v1" in text
+    assert "Set OPENAI_BASE_URL" in text
+    assert "The key comes from" not in text
+    assert "No key is set" not in text
+    assert SECRET not in text
 
 
 def test_stored_key(monkeypatch: pytest.MonkeyPatch) -> None:

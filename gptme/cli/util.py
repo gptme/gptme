@@ -2251,6 +2251,11 @@ def models_test(model_name: str | None, as_json: bool):
             click.echo(json.dumps(result, indent=2))
         else:
             click.echo(f"   ❌ Request failed: {e}")
+            from ..llm.llm_openai import NotAChatReplyError  # fmt: skip
+
+            if isinstance(e, NotAChatReplyError):
+                # It says what is wrong: the generic list would point elsewhere.
+                sys.exit(1)
             click.echo()
             click.echo("Common causes:")
             click.echo("  • Invalid or expired API key")

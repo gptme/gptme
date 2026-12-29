@@ -1182,6 +1182,21 @@ def _is_proxy(client: OpenAI) -> bool:
     return str(client.base_url).rstrip("/") == proxy_url.rstrip("/")
 
 
+class NotAChatReplyError(ValueError):
+    """The server answered, but with something other than a chat reply."""
+
+
+def _describe_non_json_reply(provider: str, client: OpenAI, http_response) -> str:
+    """Explain a reply that the SDK could only read as text, such as a web page."""
+    content_type = http_response.headers.get("content-type", "").split(";")[0]
+    kind = "a web page" if "html" in content_type else "something that isn't JSON"
+    text = f"{provider} answered {http_response.url} with {kind}, not a chat reply."
+    base_url = str(client.base_url).rstrip("/")
+    if not base_url.endswith("/v1"):
+        text += f" Check the base URL ({base_url}): it usually ends in /v1."
+    return text
+
+
 def _handle_openai_transient_error(
     e, attempt, max_retries, base_delay, generation=None
 ):
@@ -1960,6 +1975,11 @@ def chat(
         else:
             raise
     response = raw_response.parse()
+    if isinstance(response, str):
+        # A body that isn't JSON, usually a web page at a base URL without /v1.
+        raise NotAChatReplyError(
+            _describe_non_json_reply(provider, client, raw_response.http_response)
+        )
     if _used_relaxed_fallback:
         _remember_openrouter_relaxed(f"{provider}:{model_meta.model}")
     _or_provider = (
@@ -2804,6 +2824,17 @@ def _stream_with_client(
                 _used_relaxed_fallback = True
             else:
                 raise
+
+        # A web page has no events, so the stream would end without a finish
+        # reason and be retried for minutes. Say what it is instead.
+        _stream_http = getattr(_stream_obj, "response", None)
+        if _stream_http is not None and "html" in str(
+            _stream_http.headers.get("content-type", "")
+        ):
+            _stream_obj.close()
+            raise NotAChatReplyError(
+                _describe_non_json_reply(provider, client, _stream_http)
+            )
 
         # Capture which subprovider OpenRouter actually used before consuming the
         # stream. The x-openrouter-provider header is available on the initial
