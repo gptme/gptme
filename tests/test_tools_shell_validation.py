@@ -2325,6 +2325,46 @@ class TestGHSAVariantFlags:
     def test_sort_temporary_directory(self):
         assert not is_allowlisted("sort -T /tmp/attacker big.txt")
 
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "tree -Lo 1 out.txt",
+            "tree -aLo 1 out.txt",
+            "tree -Po x out.txt",
+            "tree -Io x out.txt",
+            "tree -Ho x out.txt",
+            "tree -To x out.txt",
+            "tree -L1o out.txt",
+            # --hintro and --houtro take the next word, so -o is a flag here.
+            "tree --hintro -L -o out.txt",
+            "tree --houtro -aL -o out.txt",
+        ],
+    )
+    def test_tree_flag_after_a_value_flag_is_read_as_a_flag(self, cmd):
+        """``tree`` has no attached values: ``-Lo 1 FILE`` is ``-L 1 -o FILE``."""
+        assert not flags_permitted(cmd)
+        assert not is_allowlisted(cmd)
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "tree -R -L 1 .",
+            "tree -aRL 1 src",
+            "tree -L 1 -R src",
+            "tree -H . -R -L 1 src",
+        ],
+    )
+    def test_tree_recurse_flag_is_not_allowlisted(self, cmd):
+        """``tree -R`` writes index files, so it asks like ``-o``."""
+        assert not flags_permitted(cmd)
+        assert not is_allowlisted(cmd)
+
+    @pytest.mark.parametrize(
+        "cmd", ["tree -L 2", "tree -L2 src", "tree -aL 2 src", "tree -I build -L 1"]
+    )
+    def test_tree_with_a_depth_or_a_pattern_is_still_allowlisted(self, cmd):
+        assert is_allowlisted(cmd)
+
     def test_unknown_future_flag_requires_confirmation(self):
         """The point of the model: a flag we have never heard of prompts."""
         assert not is_allowlisted("ls --some-flag-invented-in-2030")
