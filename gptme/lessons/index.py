@@ -32,8 +32,9 @@ def _try_resolve_dir(dir_str: str, source: str) -> Path | None:
 
 
 # Module-level cache for parsed lessons
-# Key: lesson file path, Value: (mtime, parsed_lesson)
-_LESSON_CACHE: dict[Path, tuple[float, Lesson]] = {}
+# Key: lesson file path as a string (hashing a Path is slow, and a hook looks up
+# every lesson), Value: (mtime, parsed_lesson)
+_LESSON_CACHE: dict[str, tuple[float, Lesson]] = {}
 
 
 # Parsed lessons also persist on disk, so short-lived processes (Claude Code
@@ -120,11 +121,10 @@ def _load_disk_cache() -> None:
     for lesson_path, entry in entries.items():
         try:
             mtime, size, device, inode, lesson_data = entry
-            key = Path(lesson_path)
-            if key.is_absolute() and key not in _LESSON_CACHE:
+            if os.path.isabs(lesson_path) and lesson_path not in _LESSON_CACHE:
                 lesson = _lesson_from_json(lesson_data)
-                _FILE_SIGNATURES[key] = (size, device, inode)
-                _LESSON_CACHE[key] = (mtime, lesson)
+                _FILE_SIGNATURES[lesson_path] = (size, device, inode)
+                _LESSON_CACHE[lesson_path] = (mtime, lesson)
         except Exception:
             continue
 
@@ -136,12 +136,12 @@ def _save_disk_cache() -> None:
         return
     entries = {}
     for lesson_path, (mtime, lesson) in _LESSON_CACHE.items():
-        if not lesson_path.is_absolute():
+        if not os.path.isabs(lesson_path):
             continue  # relative keys could collide across workspaces
         signature = _FILE_SIGNATURES.get(lesson_path)
         if signature is None:
             continue
-        entries[str(lesson_path)] = [mtime, *signature, _lesson_to_json(lesson)]
+        entries[lesson_path] = [mtime, *signature, _lesson_to_json(lesson)]
     tmp: Path | None = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -153,7 +153,8 @@ def _save_disk_cache() -> None:
         )
         tmp = Path(tmp_name)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"key": _disk_cache_key(), "entries": entries}, f)
+            # dumps, not dump: only dumps uses the fast C encoder
+            f.write(json.dumps({"key": _disk_cache_key(), "entries": entries}))
         os.replace(tmp, path)
         _disk_cache_dirty = False
     except Exception as e:  # cache is best-effort
@@ -169,7 +170,7 @@ def _save_disk_cache() -> None:
 # from disk. Preserve them on save: a fresh stat could bless stale content. Device
 # and inode distinguish symlink targets even with identical mtimes and sizes,
 # without adding per-file realpath work to the hook's hot path.
-_FILE_SIGNATURES: dict[Path, tuple[int, int, int]] = {}
+_FILE_SIGNATURES: dict[str, tuple[int, int, int]] = {}
 
 
 @functools.lru_cache(maxsize=1024)
@@ -274,15 +275,16 @@ def _get_cached_lesson(path: Path) -> Lesson | None:
         Cached lesson if valid, None otherwise
     """
     _load_disk_cache()
-    if path not in _LESSON_CACHE:
+    key = os.fspath(path)
+    if key not in _LESSON_CACHE:
         return None
 
-    cached_mtime, cached_lesson = _LESSON_CACHE[path]
+    cached_mtime, cached_lesson = _LESSON_CACHE[key]
 
     try:
-        st = path.stat()
+        st = os.stat(key)
         current_mtime = st.st_mtime
-        expected_signature = _FILE_SIGNATURES.get(path)
+        expected_signature = _FILE_SIGNATURES.get(key)
         if current_mtime == cached_mtime and expected_signature == (
             st.st_size,
             st.st_dev,
@@ -294,7 +296,7 @@ def _get_cached_lesson(path: Path) -> Lesson | None:
     except FileNotFoundError:
         # File was deleted, remove from cache
         logger.debug(f"Cache invalidated (file deleted): {path.name}")
-        del _LESSON_CACHE[path]
+        del _LESSON_CACHE[key]
 
     return None
 
@@ -315,8 +317,9 @@ def _cache_lesson(path: Path, lesson: Lesson) -> None:
         # edit. Parse it again next time rather than cache it.
         if st.st_mtime_ns > time.time_ns() - _RACY_WINDOW_NS:
             return
-        _LESSON_CACHE[path] = (st.st_mtime, lesson)
-        _FILE_SIGNATURES[path] = (st.st_size, st.st_dev, st.st_ino)
+        key = os.fspath(path)
+        _LESSON_CACHE[key] = (st.st_mtime, lesson)
+        _FILE_SIGNATURES[key] = (st.st_size, st.st_dev, st.st_ino)
         _disk_cache_dirty = True
         logger.debug(f"Cached lesson: {path.name}")
     except FileNotFoundError:
@@ -1119,7 +1122,9 @@ def active_matches(index: "LessonIndex", matches: list) -> list:
     dedup, truncation, dropout logging and budgets, so an archived or
     deprecated skill neither takes a slot nor is recorded as injected.
     """
-    for match in matches:
-        if match.lesson.is_stub:
-            match.lesson = index.materialize_lesson(match.lesson)
+    stubs = [match for match in matches if match.lesson.is_stub]
+    for match in stubs:
+        match.lesson = index.materialize_lesson(match.lesson, persist=False)
+    if stubs:
+        _save_disk_cache()  # once: each save rewrites the whole cache
     return [m for m in matches if m.lesson.metadata.status == "active"]

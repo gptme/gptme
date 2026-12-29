@@ -264,6 +264,10 @@ Content for {marker}.
 
         assert len(index.lessons) == 1
         assert index.lessons[0].metadata.name == "deploy-helper"
+        # The copy in the directory that is listed first wins, not the last one.
+        with os.scandir(skills_dir) as entries:
+            first_dir = next(entries).name
+        assert index.lessons[0].path.parent.parent.name == first_dir
 
     def test_distinct_skill_names_not_deduplicated(self, tmp_path: Path):
         """Different skill names under the same root stay distinct."""
