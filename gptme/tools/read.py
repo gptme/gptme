@@ -23,7 +23,7 @@ from ..util.documents import (
     is_document,
 )
 from ..util.output_storage import save_large_output
-from ..util.text_encoding import encoding_note, guess_text
+from ..util.text_encoding import ENCODING_NAMES, encoding_note, guess_text
 from ..util.tokens import len_tokens
 from ..util.workspace import current_workspace, resolve_in_workspace
 from .base import (
@@ -179,6 +179,17 @@ def _cap_lines(lines: list[str], start_idx: int) -> tuple[list[str], bool]:
     return lines, False
 
 
+def _mark_invalid(error: UnicodeError) -> tuple[str, int]:
+    """Decode what is no character to the first of the escapes for single bytes."""
+    if not isinstance(error, UnicodeDecodeError):
+        raise error
+    return "\udc80", error.end
+
+
+_MARK_INVALID = "gptme.mark_invalid"
+codecs.register_error(_MARK_INVALID, _mark_invalid)
+
+
 def _read_line_range(
     path: Path, start_idx: int, end_line: int | None, codec: str = "utf-8"
 ) -> tuple[list[str], int, bool, bool, bool]:
@@ -187,7 +198,7 @@ def _read_line_range(
     Line boundaries match ``str.splitlines()`` on the full content. Reading
     stops as soon as ``end_line`` or the output byte cap is reached, so neither
     a huge physical line nor the unselected remainder is buffered. The byte cap
-    includes rendered line-number prefixes and separators. Invalid UTF-8 bytes
+    includes rendered line-number prefixes and separators. Invalid bytes
     inside selected lines are shown as U+FFFD and reported.
     Returns (selected, total, truncated, total_exact, has_invalid_utf8).
     """
@@ -266,8 +277,8 @@ def _read_line_range(
                 pending_bytes += char_bytes
         return False, False
 
-    # UTF-16 can't be decoded with escapes, and has no byte that needs them.
-    errors = "replace" if codec == "utf-16" else "surrogateescape"
+    # In UTF-16, not every byte that can't be decoded has an escape.
+    errors = _MARK_INVALID if codec == "utf-16" else "surrogateescape"
     decoder = codecs.getincrementaldecoder(codec)(errors=errors)
     with path.open("rb") as f:
         while chunk := f.read(_READ_CHUNK_BYTES):
@@ -375,6 +386,7 @@ def _read_one(
         return
 
     document_note = ""
+    codec = "utf-8"
     document_text: str | None = None
     if is_document(path):
         try:
@@ -444,7 +456,6 @@ def _read_one(
             # A file above the limit is judged by its start.
             with path.open("rb") as f:
                 data = f.read(_MAX_READ_BYTES + 1)
-            codec = "utf-8"
             if len(data) > _MAX_READ_BYTES and (
                 guessed := guess_text(data, complete=False)
             ):
@@ -591,9 +602,8 @@ def _read_one(
             f"continue with start_line={end_idx + 1}."
         )
     if has_invalid_utf8:
-        invalid_as = "Windows-1252" if document_note else "UTF-8"
         body += (
-            f"\n\nWarning: the selected range contains invalid {invalid_as} bytes "
+            f"\n\nWarning: the selected range contains invalid {ENCODING_NAMES[codec]} bytes "
             "(shown as \N{REPLACEMENT CHARACTER}). "
             "The displayed content does not exactly match the file."
         )

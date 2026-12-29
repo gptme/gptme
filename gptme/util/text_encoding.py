@@ -11,7 +11,7 @@ _NOT_TEXT = re.compile(r"[\x00-\x08\x0e-\x1a\x1c-\x1f\x7f-\x9f\ufeff\ufffe\uffff
 
 _PLAIN = re.compile(r"[0-9A-Za-z]")
 
-_NAMES = {"utf-16": "UTF-16", "cp1252": "Windows-1252"}
+ENCODING_NAMES = {"utf-8": "UTF-8", "utf-16": "UTF-16", "cp1252": "Windows-1252"}
 
 
 def _special(text: str) -> int:
@@ -88,7 +88,9 @@ def guess_text(data: bytes, *, complete: bool = True) -> tuple[str, str] | None:
 
 def encoding_note(codec: str, what: str = "file") -> str:
     """What the model has to know about text read with `guess_text`."""
-    note = f"This {what} is not UTF-8. It is shown as {_NAMES.get(codec, codec)}"
+    note = (
+        f"This {what} is not UTF-8. It is shown as {ENCODING_NAMES.get(codec, codec)}"
+    )
     if codec != "utf-16":
         note += ", which is a guess: if letters look wrong, it is another encoding"
     if what == "file":

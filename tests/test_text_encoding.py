@@ -119,6 +119,30 @@ def test_range_of_a_file_above_the_read_limit(
     assert "Warning" not in content
 
 
+@pytest.mark.parametrize(
+    ("codec", "damage", "name"),
+    [
+        ("cp1252", b"\x81", "Windows-1252"),
+        pytest.param("utf-16", b"\x00\xd8", "UTF-16", id="half-a-pair"),
+        pytest.param("utf-16", b"a", "UTF-16", id="half-a-character"),
+    ],
+)
+def test_damage_far_down_in_a_large_file_is_reported(
+    tmp_path: Path,
+    codec: str,
+    damage: bytes,
+    name: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("gptme.tools.read._MAX_READ_BYTES", 1001)
+    path = tmp_path / "bank.csv"
+    path.write_bytes((BANK * 100).encode(codec) + damage)
+    lines = {"path": str(path), "start_line": "300"}
+    content = next(iter(execute_read(None, None, lines))).content
+    assert "300\tCafé Köln;-12,00 €\n301\t\N{REPLACEMENT CHARACTER}\n" in content
+    assert f"contains invalid {name} bytes" in content
+
+
 @pytest.mark.parametrize("codec", ["cp1252", "utf-16"])
 def test_long_attached_file_keeps_both_notes(
     tmp_path: Path, codec: str, monkeypatch: pytest.MonkeyPatch
