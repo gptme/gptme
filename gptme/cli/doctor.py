@@ -2422,7 +2422,7 @@ def _check_plugins(verbose: bool = False) -> list[CheckResult]:
                                 "budget, so its source was not fully inspected; "
                                 "there is no setting to raise the budget. The "
                                 "budget is shared across the package's files, so "
-                                "reduce its repetitive code overall (run with "
+                                "reduce its overall size or repetitive code (run with "
                                 "--verbose to see where the budget ran out), or "
                                 "remove it"
                             )
