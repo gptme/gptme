@@ -1,8 +1,10 @@
 """Configuration schema for context selector."""
 
-import math
+import logging
 from dataclasses import dataclass, field
 from typing import Any, Literal
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -10,7 +12,7 @@ class ContextSelectorConfig:
     """Configuration for context selection behavior.
 
     This configuration controls which selection strategy is used,
-    cost limits, and strategy-specific parameters.
+    request limits, and strategy-specific parameters.
     """
 
     enabled: bool = True
@@ -18,7 +20,6 @@ class ContextSelectorConfig:
     llm_model: str = "openai/gpt-6-luna"
     max_candidates: int = 20  # Pre-filter size for hybrid
     max_selected: int = 5  # Final selection size
-    cost_limit_daily: float = 0.30  # Daily cost limit in USD ($9/month)
     max_tokens: int | None = (
         # Output cap for the selection call. The answer is short, but a reasoning
         # model's thinking counts too: with too little room it returns nothing.
@@ -34,10 +35,6 @@ class ContextSelectorConfig:
     lesson_priority_boost: dict[str, float] = field(
         default_factory=lambda: {"high": 2.0, "critical": 3.0}
     )
-
-    # File-specific configuration
-    file_mention_weight: float = 2.0
-    file_recency_weight: float = 1.0
 
     def __post_init__(self) -> None:
         """Reject values that would bypass a cap or crash at selection time.
@@ -67,16 +64,6 @@ class ContextSelectorConfig:
             value = getattr(self, key)
             if value is not None and (type(value) is not int or value <= 0):
                 fail(key, "a positive integer")
-        if (
-            type(self.cost_limit_daily) not in (int, float)
-            or not math.isfinite(self.cost_limit_daily)
-            or self.cost_limit_daily < 0
-        ):
-            fail("cost_limit_daily", "a non-negative number")
-        for key in ("file_mention_weight", "file_recency_weight"):
-            value = getattr(self, key)
-            if type(value) not in (int, float) or not math.isfinite(value):
-                fail(key, "a finite number")
         boost = self.lesson_priority_boost
         if not isinstance(boost, dict) or not all(
             type(value) in (int, float) for value in boost.values()
@@ -99,6 +86,7 @@ class ContextSelectorConfig:
     @classmethod
     def from_dict(cls, config_dict: dict[str, Any]) -> "ContextSelectorConfig":
         """Create config from dictionary (typically from gptme.toml)."""
-        return cls(
-            **{k: v for k, v in config_dict.items() if k in cls.__dataclass_fields__}
-        )
+        known = {k: v for k, v in config_dict.items() if k in cls.__dataclass_fields__}
+        if unknown := sorted(config_dict.keys() - known.keys()):
+            logger.warning(f"Unknown keys in context.selector: {unknown} (ignored)")
+        return cls(**known)
