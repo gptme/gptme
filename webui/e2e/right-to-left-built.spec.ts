@@ -7,21 +7,6 @@ import path from 'path';
 // minify CSS. The build did, and turned the :dir(rtl) rules into :lang(...)
 // rules that never matched on the <html lang="en"> page (#7666). So this file
 // runs the built app.
-let dist: string;
-
-// Build here rather than in a webServer, so only runs that select these tests
-// pay for it and they never pick up a stale bundle. One worker, one build.
-test.describe.configure({ mode: 'default' });
-test.beforeAll(() => {
-  test.setTimeout(180_000);
-  const { config, workerIndex } = test.info();
-  const webui = path.dirname(config.configFile!);
-  dist = path.join(webui, 'node_modules/.cache', `dist-rtl-${workerIndex}`);
-  execFileSync('npx', ['vite', 'build', '--outDir', dist, '--emptyOutDir'], {
-    cwd: webui,
-    stdio: ['ignore', 'ignore', 'inherit'],
-  });
-});
 
 test.afterEach(async ({ page }) => {
   await page.unrouteAll({ behavior: 'ignoreErrors' });
@@ -36,7 +21,7 @@ const reply = [
   'Das ist ein deutscher Satz.',
 ].join('\n\n');
 
-async function serveBuiltApp(page: Page) {
+async function serveBuiltApp(page: Page, dist: string) {
   await page.route('http://127.0.0.1:5700/**', (route) => route.abort());
   await page.route(`${origin}/**`, async (route) => {
     const { pathname } = new URL(route.request().url());
@@ -98,26 +83,55 @@ const maskImage = (locator: Locator) =>
     return style.maskImage || style.getPropertyValue('-webkit-mask-image');
   });
 
-test('@dev-only the built app lays out right-to-left tables and titles', async ({ page }) => {
-  await serveBuiltApp(page);
-  await page.goto(`${origin}/chat/${id}`);
+// Exercise the real build with deployment settings present in its inherited
+// environment as well as the default. Neither may change this root-web-app test.
+const buildEnvironments: Record<string, NodeJS.ProcessEnv> = {
+  default: {},
+  'sub-path': { VITE_BASE_PATH: '/chat/' },
+  extension: { VITE_EXTENSION_BUILD: '1' },
+};
 
-  const message = page.locator('.chat-message').filter({ hasText: 'افتح الملف' });
-  const paragraph = message.locator('p', { hasText: 'افتح الملف' });
-  await expect(paragraph).toBeVisible();
-  const table = message.locator('table');
-  expect(await table.evaluate((el) => el.matches(':dir(rtl)'))).toBe(true);
-  // A narrow right-to-left table ends where the right-to-left paragraph does.
-  const tableBox = (await table.boundingBox())!;
-  const paragraphBox = (await paragraph.boundingBox())!;
-  expect(tableBox.width).toBeLessThan(paragraphBox.width / 2);
-  expect(tableBox.x + tableBox.width).toBeCloseTo(paragraphBox.x + paragraphBox.width, 0);
+for (const [name, inheritedEnv] of Object.entries(buildEnvironments)) {
+  test.describe(name, () => {
+    let dist: string;
+    // Build here rather than in a webServer, so only runs that select these tests
+    // pay for it and they never pick up a stale bundle. One build per environment.
+    test.describe.configure({ mode: 'default' });
+    test.beforeAll(() => {
+      test.setTimeout(180_000);
+      const { config, workerIndex } = test.info();
+      const webui = path.dirname(config.configFile!);
+      dist = path.join(webui, 'node_modules/.cache', `dist-rtl-${name}-${workerIndex}`);
+      execFileSync('npx', ['vite', 'build', '--outDir', dist, '--emptyOutDir'], {
+        cwd: webui,
+        // This fixture serves a root-mounted web app, not an extension panel.
+        env: { ...process.env, ...inheritedEnv, VITE_BASE_PATH: '/', VITE_EXTENSION_BUILD: '0' },
+        stdio: ['ignore', 'ignore', 'inherit'],
+      });
+    });
 
-  // A long title fades at its end, which is on the left in a right-to-left one.
-  const rightToLeft = page.getByTestId('conversation-title').filter({ hasText: title });
-  const leftToRight = page.getByTestId('conversation-title').filter({ hasText: 'milk, bread' });
-  await expect(rightToLeft).toBeVisible();
-  await expect(leftToRight).toBeVisible();
-  expect(await maskImage(leftToRight)).toMatch(/linear-gradient\((to right|90deg),/);
-  expect(await maskImage(rightToLeft)).toMatch(/linear-gradient\((to left|270deg),/);
-});
+    test('@dev-only the built app lays out right-to-left tables and titles', async ({ page }) => {
+      await serveBuiltApp(page, dist);
+      await page.goto(`${origin}/chat/${id}`);
+
+      const message = page.locator('.chat-message').filter({ hasText: 'افتح الملف' });
+      const paragraph = message.locator('p', { hasText: 'افتح الملف' });
+      await expect(paragraph).toBeVisible();
+      const table = message.locator('table');
+      expect(await table.evaluate((el) => el.matches(':dir(rtl)'))).toBe(true);
+      // A narrow right-to-left table ends where the right-to-left paragraph does.
+      const tableBox = (await table.boundingBox())!;
+      const paragraphBox = (await paragraph.boundingBox())!;
+      expect(tableBox.width).toBeLessThan(paragraphBox.width / 2);
+      expect(tableBox.x + tableBox.width).toBeCloseTo(paragraphBox.x + paragraphBox.width, 0);
+
+      // A long title fades at its end, which is on the left in a right-to-left one.
+      const rightToLeft = page.getByTestId('conversation-title').filter({ hasText: title });
+      const leftToRight = page.getByTestId('conversation-title').filter({ hasText: 'milk, bread' });
+      await expect(rightToLeft).toBeVisible();
+      await expect(leftToRight).toBeVisible();
+      expect(await maskImage(leftToRight)).toMatch(/linear-gradient\((to right|90deg),/);
+      expect(await maskImage(rightToLeft)).toMatch(/linear-gradient\((to left|270deg),/);
+    });
+  });
+}
