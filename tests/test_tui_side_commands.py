@@ -10,6 +10,8 @@ import pytest
 
 pytest.importorskip("textual")
 
+from textual.widgets import Static
+
 from gptme.commands.side import SIDE_COMMANDS, run_side_command
 from gptme.llm.models import get_model
 from gptme.logmanager import LogManager
@@ -84,6 +86,12 @@ async def test_command_runs_while_generating(tmp_path, manager, command, expecte
         assert app.generating  # the turn goes on
         assert app.state == state
         assert app._flow_prev == "step"
+        # the next step is below the output: it shows the agent's name again
+        after, later = Static(), Static()
+        app._place_in_turn(after, "step")
+        app._place_in_turn(later, "step")
+        assert not after.has_class("turn-step")
+        assert later.has_class("turn-step")
         assert not app.prompt_queue
         assert len(manager.log) == len(LOG)
 

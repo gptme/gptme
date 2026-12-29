@@ -3890,6 +3890,7 @@ class GptmeApp(App):
         ) = None
         # Threads of commands that run beside the turn; they open no dialogs.
         self._side_threads: set[int] = set()
+        self._side_output_shown = False  # since the agent's last step
         self._parent_visibility: list[tuple[Widget, bool]] = []
         self._parent_scroll: tuple[float, float, bool, bool] | None = None
         # Opened transcripts belong to this TUI, not the model delivery queues.
@@ -4694,6 +4695,8 @@ class GptmeApp(App):
         prev, self._flow_prev = self._flow_prev, kind
         if kind == "step":
             self._turn_step = widget
+            if self._side_output_shown:  # it is above: show the agent's name again
+                self._side_output_shown, prev = False, "other"
         if not self.group_turns or prev not in ("step", "result"):
             if kind == "result":
                 # shown on its own (e.g. after hook output): the block is
@@ -5336,11 +5339,12 @@ class GptmeApp(App):
         )
 
     def _show_beside_turn(self, text: str, error: bool) -> None:
-        """Show a side command's output without ending the turn's current group:
-        a tool's result still goes under its call."""
+        """Show a side command's output. A tool's result still goes under its
+        call; the agent's next step starts a new block, with its name."""
         flow = self._flow_prev
         self._show_info(text, error)
         self._flow_prev = flow
+        self._side_output_shown = True
 
     def _start_side_command(self, text: str, cmd: str) -> None:
         """Run a read-only command beside the running turn, and show its output."""
