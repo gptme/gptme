@@ -47,7 +47,7 @@ def test_a_read_of_a_quoted_endpoint_is_allowed(command: str) -> None:
         'bash -c "gh api "repos/o/r/issues/$N" -q x"',
         'bash -c "true; gh api "repos/o/r/issues/$N" -q x"',
         # Quotes that are not quotes: a comment, a heredoc, a case pattern.
-        'true # it\'s\nbash -c "; gh api "repos/$N" \' "',
+        'true # "\nbash -c "; gh api "repos/$N" -q x" # "',
         'cat <<E\n"\nE\nbash -c "; gh api "repos/$N" -q x"',
         '"$(case a in a) bash -c "; gh api "repos/$N" -q x";; esac)"',
         '"$(ca\\\nse a in a) bash -c "; gh api "repos/$N" -q x";; esac)"',
