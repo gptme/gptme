@@ -83,15 +83,21 @@ def _apply_edits(full: bytes, start: int, edits: list[tuple[int, int, bytes]]) -
 
 
 _ASSIGNED = re.compile(rb"[A-Za-z_]\w*=")
+# Commands that print one name or path whatever their literal arguments are.
+_ONE_WORD_OUTPUT = re.compile(
+    rb"(?:\$\(|`)\s*(?:mktemp(?:[ \t]+[\w./=-]+)*|pwd(?:[ \t]+-[LP])?|nproc"
+    rb"|git[ \t]+rev-parse[ \t]+(?:--show-toplevel|(?:--short[ \t]+)?HEAD))\s*[)`]"
+)
 
 
 def _assigned_substitutions(arguments: "list[Node]") -> list[tuple[int, int]]:
-    """Spans of unquoted `$(...)` in the value of `NAME=value` arguments.
+    """Spans of unquoted `$(mktemp -d)` and the like in `NAME=value` arguments.
 
     shlex would split `HOME=$(mktemp -d)` at the space, and `env` would then seem
-    to have an option `-d)` and no command. Bash keeps it one word, unless the
-    output has spaces, and that is unknown for `HOME=$X` too. The commands inside
-    are checked on their own, as nodes of the same tree.
+    to have an option `-d)` and no command. Only commands that print one name
+    or path qualify: other output could split into a program for `env`, or be code
+    for `eval`. The commands inside are checked on their own, as nodes of the
+    same tree.
     """
     return [
         (part.start_byte, part.end_byte)
@@ -99,6 +105,7 @@ def _assigned_substitutions(arguments: "list[Node]") -> list[tuple[int, int]]:
         if argument.type == "concatenation" and _ASSIGNED.match(argument.text or b"")
         for part in argument.children
         if part.type == "command_substitution"
+        and _ONE_WORD_OUTPUT.fullmatch(part.text or b"")
     ]
 
 

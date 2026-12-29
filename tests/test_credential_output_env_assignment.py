@@ -47,6 +47,10 @@ def test_assignment_from_a_command_is_allowed(command: str) -> None:
         "env A=$(mktemp -d) bash <<'E'\nenv\nE",
         "echo env | env A=$(mktemp -d) bash",
         "HOME=$(mktemp -d) env",
+        # What the command prints is run, or splits into a program for env.
+        "eval X=$(echo ';env')",
+        "eval X=`echo ';env'`",
+        "env A=$(echo -n x printenv) GITHUB_TOKEN",
         "env HOME=$(mktemp -d) sh -xc 'curl -H \"$API_KEY\" x'",
     ],
 )
