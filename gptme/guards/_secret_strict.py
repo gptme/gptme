@@ -127,6 +127,13 @@ def _raw_word(word: Word) -> str:
     )
 
 
+def _is_list(word: Word) -> bool:
+    """Whether the shell may turn *word* into several."""
+    return word.globs or any(
+        f.kind == "unquoted" and "{" in f.text for f in word.fragments
+    )
+
+
 def _operand_paths(word: Word, cwd: str | None, budget: _Budget) -> list[str]:
     if any(f.kind == "unquoted" and "{" in f.text for f in word.fragments):
         raise _Unresolved
@@ -352,9 +359,15 @@ def _segment_reason(
                 "[" in pattern and "\\" in pattern
             ):
                 raise _Unresolved
-        # A shell glob in pattern position can generate extra file operands.
+        # A shell glob or brace list as a pattern or an option's value can generate
+        # extra file operands. An attached value (--exclude=*.log) stays one option.
         by_raw = {_raw_word(w): w for w in args}
-        if any(by_raw[raw].globs for raw in search.raw_patterns if raw in by_raw):
+        if any(
+            _is_list(w)
+            for raw, w in by_raw.items()
+            if raw in search.raw_patterns
+            or not (raw in search.raw_files or w.value.startswith("-"))
+        ):
             raise _Unresolved
         if search.strict_value_free:
             return None
