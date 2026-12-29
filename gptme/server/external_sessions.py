@@ -383,8 +383,10 @@ if os.getppid() == int(sys.argv[1]):  # else the server died before prctl
 
 def _tied_to_server(cmd: list[str]) -> list[str]:
     """Wrap *cmd* so that it does not outlive this process (Linux only)."""
-    if sys.platform != "linux" or getattr(sys, "frozen", False):
-        return cmd  # no prctl, or sys.executable is gptme itself
+    if not sys.executable or sys.platform != "linux" or getattr(sys, "frozen", False):
+        # No interpreter to wrap with (embedded hosts report "" or None), no
+        # prctl, or sys.executable is gptme itself.
+        return cmd
     if shutil.which(cmd[0]) is None:
         return cmd  # let the caller see FileNotFoundError
     wrapper = [sys.executable, "-I", "-S", "-c", _RUN_TIED_TO_PARENT]
