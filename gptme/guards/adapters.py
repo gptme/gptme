@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import ALLOW, Decision, check, rule_names, verify_pipe
+from . import ALLOW, Decision, check, rule_names
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -118,7 +118,7 @@ def respond(
         skip=() if only is None else _AllBut(only),
         secret_policy=secret_policy,
     )
-    if rewrite and fmt == "claude" and decision.rule == verify_pipe.RULE:
+    if rewrite and fmt == "claude" and decision.rule == "verify-pipe":
         fixed = _claude_rewrite(payload["tool_input"], cwd, only, secret_policy)
         if fixed is not None:
             return fixed
@@ -137,6 +137,8 @@ def _claude_rewrite(
     checks its permission rules against the new input and still asks as it would have.
     """
     try:
+        from . import verify_pipe
+
         command = verify_pipe.rewrite(tool_input["command"])
     except Exception:
         command = None  # a crashed hook would let the command run

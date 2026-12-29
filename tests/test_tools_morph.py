@@ -399,7 +399,7 @@ class TestExecuteMorph:
 
         assert f.read_bytes() == (concurrent if concurrent_edit else original)
         expected_message = (
-            "has been modified" if concurrent_edit else "Operation skipped"
+            "has been modified" if concurrent_edit else "declined by user"
         )
         assert any(expected_message in msg.content for msg in msgs)
 
