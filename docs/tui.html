@@ -926,8 +926,11 @@ until you have answered.</p>
 <p>The TUI supports the same <a class="reference internal" href="commands.html"><span class="doc">slash-commands</span></a> as the CLI
 (<code class="docutils literal notranslate"><span class="pre">/model</span></code>, <code class="docutils literal notranslate"><span class="pre">/undo</span></code>, <code class="docutils literal notranslate"><span class="pre">/tokens</span></code>, …), with the same Tab completion,
 by routing them through the shared command registry. Command output is
-shown inline in the conversation. <code class="docutils literal notranslate"><span class="pre">/quit</span></code> is a TUI-local alias for
-<code class="docutils literal notranslate"><span class="pre">/exit</span></code>, and <code class="docutils literal notranslate"><span class="pre">/display</span></code> (see <a class="reference internal" href="#display-settings">Display settings</a>) is TUI-only.</p>
+shown inline in the conversation. <code class="docutils literal notranslate"><span class="pre">/exit</span></code> closes the app first and then
+ends the session, so what ending it says (such as which background shell jobs
+it stopped) is printed in the terminal, as with Ctrl+D. <code class="docutils literal notranslate"><span class="pre">/quit</span></code> is a
+TUI-local alias for <code class="docutils literal notranslate"><span class="pre">/exit</span></code>, and <code class="docutils literal notranslate"><span class="pre">/display</span></code> (see <a class="reference internal" href="#display-settings">Display settings</a>) is
+TUI-only.</p>
 <p>Outside commands, Tab completes the last word as a file path, adding a
 trailing <code class="docutils literal notranslate"><span class="pre">/</span></code> to directories. Prefix a path with <code class="docutils literal notranslate"><span class="pre">&#64;</span></code> to attach it:
 <code class="docutils literal notranslate"><span class="pre">&#64;journal/</span></code>, <code class="docutils literal notranslate"><span class="pre">&#64;./notes.md</span></code>, or <code class="docutils literal notranslate"><span class="pre">&#64;README.md</span></code>. Completion preserves that
