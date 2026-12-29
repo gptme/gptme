@@ -33,6 +33,7 @@ def _stub(path: Path, body: str) -> None:
         "no-dmg",
         "two-dmgs",
         "rejected",
+        "timeout",
         "submit-error",
         "staple",
         "spctl",
@@ -61,6 +62,7 @@ def test_release_macos_notarizes_dmg_before_upload(
     )
     accepted = json.dumps({"id": "sub-1", "status": "Accepted"})
     rejected = json.dumps({"id": "sub-1", "status": "Invalid"})
+    in_progress = json.dumps({"id": "sub-1", "status": "In Progress"})
     _stub(
         bin_dir / "xcrun",
         'echo "$*" >> "$LEDGER"\n'
@@ -71,8 +73,9 @@ def test_release_macos_notarizes_dmg_before_upload(
         '  [[ " $* " == *" --wait "* ]]\n'
         '  if [[ "$FAILURE" == submit-error ]]; then echo boom >&2; exit 1; fi\n'
         f"  if [[ \"$FAILURE\" == rejected ]]; then echo '{rejected}'; exit 0; fi\n"
+        f"  if [[ \"$FAILURE\" == timeout ]]; then echo '{in_progress}'; exit 1; fi\n"
         f"  echo '{accepted}' ;;\n"
-        '"notarytool log") ;;\n'
+        '"notarytool log") [[ "$3" == sub-1 ]] ;;\n'
         '"stapler staple")\n'
         '  [[ "$FAILURE" != staple ]]\n'
         '  printf stapled >> "$3" ;;\n'
@@ -130,6 +133,8 @@ def test_release_macos_notarizes_dmg_before_upload(
         "two-dmgs": [build],
         # A rejected submission fetches the log and never staples.
         "rejected": [build, ["notarytool", "submit"], ["notarytool", "log"]],
+        # --wait --timeout leaves the multi-word status "In Progress".
+        "timeout": [build, ["notarytool", "submit"], ["notarytool", "log"]],
         "submit-error": [build, ["notarytool", "submit"]],
         "staple": full[:3],
         "spctl": full,

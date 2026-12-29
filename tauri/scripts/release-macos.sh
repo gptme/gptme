@@ -48,13 +48,14 @@ xcrun notarytool submit "$dmg" \
     --team-id "$APPLE_TEAM_ID" \
     --wait --timeout 20m \
     --output-format json > "$result" || true
-read -r status submission_id < <(python3 -c '
+# Tab-separated: a status can hold a space ("In Progress" after --timeout).
+IFS=$'\t' read -r submission_id status < <(python3 -c '
 import json, sys
 try:
     data = json.load(open(sys.argv[1]))
 except ValueError:
     data = {}
-print(data.get("status") or "none", data.get("id") or "none")
+print(data.get("id") or "none", data.get("status") or "none", sep="\t")
 ' "$result")
 if [[ "$status" != Accepted ]]; then
     echo "::error::Notarization of $dmg ended with status $status" >&2
