@@ -161,8 +161,12 @@ def _linked_secret_dirs() -> list[str]:
         path = _normalize_path_token(secret_dir)
         real = os.path.realpath(path)
         # A link to the home directory or above it would make everything secret.
-        if real != path and not _path_has_prefix(home, real):
-            dirs.append(real)
+        if real == path or _path_has_prefix(home, real):
+            continue
+        # ``~/.pgpass`` linked to /dev/null turns the file off; no login is there.
+        if os.path.exists(real) and not (os.path.isfile(real) or os.path.isdir(real)):
+            continue
+        dirs.append(real)
     return dirs
 
 

@@ -49,6 +49,7 @@ def _action(command: str, cwd: Path) -> str:
         "ln --symbolic --target-directory=a ../../.ssh",
         "ln --sym --target a ../../.ssh",
         "ln -s -S .bak ../../.ssh a/k",
+        "ln -s ../../../.ssh a/b/k --suf .bak",
         "ln -s -- ../../.ssh a/k",
         "ln ../../.ssh a/k -s",
         "ln -s ../../.ssh ~/work/a/k",
@@ -109,6 +110,13 @@ def test_folder_linked_to_home_does_not_make_everything_secret(
     (work.parent / ".aws").symlink_to(target)
     (work / "notes").write_text("x\n", encoding="utf-8")
     assert _action("cat notes ~/work/notes", work) == "allow"
+
+
+def test_login_file_linked_to_dev_null_does_not_make_it_secret(work: Path) -> None:
+    (work.parent / ".pgpass").symlink_to("/dev/null")
+    (work / "notes").write_text("x\n", encoding="utf-8")
+    assert _action("cat notes 2>/dev/null >/dev/null", work) == "allow"
+    assert _action("cat ~/.pgpass", work) == "deny"
 
 
 def test_linked_folders_are_looked_up_once_per_check(

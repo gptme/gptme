@@ -1124,7 +1124,7 @@ def _link_targets(args: list[str]) -> Iterator[tuple[str, str]]:
                 symbolic = True
             elif len(name) > 2 and "--target-directory".startswith(name):
                 folder = value if has_value else next(words, "")
-            elif name == "--suffix" and not has_value:
+            elif len(name) > 3 and "--suffix".startswith(name) and not has_value:
                 next(words, None)
         elif word.startswith("-") and word != "-":
             for index, letter in enumerate(word[1:], start=2):
