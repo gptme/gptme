@@ -299,21 +299,38 @@ def _read_by_an_old_version(
                 return msg.content.startswith(list_prefixes)
         elif provenance == call_index:
             return msg.content.startswith(list_prefixes)
-        results.append(msg)
+        # Old logs may retain the tool name even without a call occurrence.
+        tool = (msg.metadata or {}).get("tool")
+        if tool == "todo" or (
+            tool is None
+            and (
+                msg.content.startswith(list_prefixes)
+                or re.match(
+                    r"(?:Added todo \d+:|Updated todo \d+ (?:state|text) to:|"
+                    r"Removed todo \d+:|Cleared \d+ (?:completed )?todos(?:\n|$)|"
+                    r"Error: (?:Todo \d+ not found|(?:add|update|remove) requires |"
+                    r"Missing operation\.|Unknown (?:operation|subcommand|todo command)|"
+                    r"todo (?:read|write) ))",
+                    msg.content,
+                )
+            )
+        ):
+            results.append(msg)
 
-    # Legacy todo calls each yield one result, in call order. Only use that
-    # order when every call is todo and every result lacks provenance; another
-    # tool can yield multiple messages. Never borrow a neighbouring read's list.
+    # Each todo call yields one result. Match only todo-shaped legacy outputs,
+    # in todo-call order, so unrelated tools can emit any number of messages.
+    # An ambiguous count is not evidence that this write ran as a read.
+    todo_calls = [tooluse for tooluse in calls if tooluse.tool == "todo"]
     if (
         not call.call_id
-        and all(tooluse.tool == "todo" for tooluse in calls)
-        and len(results) == len(calls)
+        and len(results) == len(todo_calls)
         and all(
             not msg.call_id and (msg.metadata or {}).get("tool_call") is None
             for msg in results
         )
     ):
-        return results[call_index].content.startswith(list_prefixes)
+        todo_index = sum(tooluse.tool == "todo" for tooluse in calls[:call_index])
+        return results[todo_index].content.startswith(list_prefixes)
     return False
 
 

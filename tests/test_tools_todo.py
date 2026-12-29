@@ -613,6 +613,43 @@ def test_replay_skips_old_bare_read_beside_another_read(read_first, provenance):
     ]
 
 
+@pytest.mark.parametrize("shell_first", [False, True])
+@pytest.mark.parametrize("extra_shell_result", [False, True])
+@pytest.mark.parametrize("bare_wrote", [False, True])
+def test_replay_attributes_legacy_bare_result_in_mixed_tool_turn(
+    shell_first, extra_shell_result, bare_wrote
+):
+    from gptme.message import Message
+
+    bare = '```todo\nwrite add "x"\n```'
+    shell = "```shell\nprintf hello\n```"
+    todo_results = [
+        Message("system", "Added todo 1: x" if bare_wrote else "📝 Todo list is empty")
+    ]
+    shell_results = [Message("system", "Ran command: `printf hello`\n\nhello")]
+    if extra_shell_result:
+        shell_results.append(Message("system", "Process exited with code 0"))
+    log = [
+        Message("user", "hi"),
+        Message(
+            "assistant", "\n\n".join([shell, bare] if shell_first else [bare, shell])
+        ),
+        *(
+            shell_results + todo_results
+            if shell_first
+            else todo_results + shell_results
+        ),
+        Message("assistant", '```todo write\nadd "y"\n```'),
+        Message("system", f"Added todo {2 if bare_wrote else 1}: y"),
+        Message("assistant", "```todo write\nupdate 1 completed\n```"),
+    ]
+    list(replay_todos(log))
+    expected = (
+        [("x", "completed"), ("y", "pending")] if bare_wrote else [("y", "completed")]
+    )
+    assert [(t["text"], t["state"]) for t in _get_todos().values()] == expected
+
+
 def test_execute_todo_positional_args_still_work():
     """Markdown-style calls set args positionally and keep working."""
     result = _execute(code='add "Legacy call"', args=["write"])
