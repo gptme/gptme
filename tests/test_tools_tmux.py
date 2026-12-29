@@ -88,6 +88,37 @@ def test_send_keys_escapes_trailing_semicolon(monkeypatch):
     assert calls[0][5:] == ["x", "\\;", "run-shell", "printenv", "a\\;"]
 
 
+class TestInspectPane:
+    """Tests for inspect_pane error handling."""
+
+    pytestmark: list[pytest.MarkDecorator] = []  # clear module-level skipif
+
+    @pytest.mark.skipif(False, reason="")  # override module-level skipif
+    def test_inspect_pane_missing_session_returns_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Missing session must return an error, not empty pane content."""
+        from gptme.tools import tmux
+
+        calls: list[list[str]] = []
+
+        def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess:
+            calls.append(cmd)
+            return subprocess.CompletedProcess(
+                cmd, 1, stdout="", stderr="can't find session: gptme_1\n"
+            )
+
+        monkeypatch.setattr(tmux.subprocess, "run", fake_run)
+        monkeypatch.delenv("GPTME_SANDBOX", raising=False)
+
+        msg = tmux.inspect_pane("gptme_1")
+
+        assert calls[0][-2:] == ["-t", "=gptme_1:"]
+        assert "Failed to inspect tmux pane" in msg.content
+        assert "can't find session: gptme_1" in msg.content
+        assert "Pane content:" not in msg.content
+
+
 class TestNewSessionRetries:
     """Tests for retry behavior when a new tmux session is not ready yet."""
 

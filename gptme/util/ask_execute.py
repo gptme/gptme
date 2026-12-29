@@ -9,6 +9,7 @@ confirmation questions.
 import os
 from collections.abc import Callable, Generator
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from rich import print
 from rich.console import Console
@@ -18,6 +19,9 @@ from rich.text import Text
 from ..message import Message
 from .clipboard import set_copytext
 from .terminal import show_terminal_controls
+
+if TYPE_CHECKING:
+    from ..hooks.confirm import ConfirmationResult
 
 console = Console(log_path=False)
 
@@ -82,6 +86,18 @@ def print_preview(
     # controls visible: they could move the cursor and rewrite what is shown
     print(Syntax(show_terminal_controls(code.strip("\n")), lang, word_wrap=True))
     print()
+
+
+def _denied_skip_message(result: "ConfirmationResult") -> Message:
+    """Return a denied system message for a skipped confirmation."""
+    from ..constants import DECLINED_CONTENT
+    from ..hooks.confirm import skip_reason
+
+    return Message(
+        "system",
+        skip_reason(result) or DECLINED_CONTENT,
+        metadata={"tool_status": "denied"},
+    )
 
 
 def _execution_error(e: Exception) -> Message:
@@ -154,10 +170,9 @@ def execute_with_confirmation(
         )
 
         if result.action == ConfirmAction.SKIP:
-            msg = result.message or "Operation aborted: user chose not to run."
             # Declined or blocked by a confirmation hook (e.g. a guardrail): the
             # call did not run, which clients read from the structured status.
-            yield Message("system", msg, metadata={"tool_status": "denied"})
+            yield _denied_skip_message(result)
             return
 
         # Handle edited content from confirmation result.  An edit is a new
@@ -192,6 +207,9 @@ def execute_with_confirmation(
                     workspace=confirmation_workspace,
                     default_confirm=True,
                 )
+                if edited_result.action == ConfirmAction.SKIP:
+                    yield _denied_skip_message(edited_result)
+                    return
                 if edited_result.action != ConfirmAction.CONFIRM:
                     msg = (
                         edited_result.message
