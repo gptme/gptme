@@ -2874,21 +2874,38 @@ def step(
                 raise InterruptedError("Step no longer owns generation")
 
         # The gate ends a retry backoff on Stop, before another paid request.
-        with (
-            recovery_notifications(notify_retry, adapter_retries=True),
-            generation_gate(stop_retrying),
-            recovery_scope(),
-            # An empty reply is reported at once: asking again rarely helps.
-            empty_reply_ends_turn(),
-        ):
-            msg = recover_reply(
-                manager,
-                msgs,
-                model_meta.full,
-                generate,
-                lambda messages: prepare_messages(messages, logdir=manager.logdir),
-                retry_guard=overflow_guard,
-            )
+        ended_empty = False
+        try:
+            with (
+                recovery_notifications(notify_retry, adapter_retries=True),
+                generation_gate(stop_retrying),
+                recovery_scope(),
+                # An empty reply is reported at once: asking again rarely helps.
+                empty_reply_ends_turn(),
+            ):
+                msg = recover_reply(
+                    manager,
+                    msgs,
+                    model_meta.full,
+                    generate,
+                    lambda messages: prepare_messages(messages, logdir=manager.logdir),
+                    retry_guard=overflow_guard,
+                )
+        except EmptyStreamError as exc:
+            from ..chat import _empty_reply_ends_turn  # fmt: skip
+            from ..tools.complete import empty_reply_marker  # fmt: skip
+
+            if not (
+                exc.empty_message
+                and exc.normal_finish
+                and _empty_reply_ends_turn(manager.log.messages, arrived=True)
+            ):
+                raise
+            # The model's last message arrived and is empty: it has nothing to add
+            # to what the tools did. The turn ends like after a text reply, but
+            # only a hidden marker is kept, no empty reply (#4222).
+            msg = empty_reply_marker(headless=False)
+            ended_empty = True
 
         # A successful retry can race an interrupt or replacement step: the last
         # overflow_guard check finished before this point, so re-verify ownership
@@ -2919,10 +2936,12 @@ def step(
         # Trigger GENERATION_POST hooks (as the CLI loop does after `reply()`).
         # Like the CLI, yielded messages are only logged: the reply is already
         # committed, and hooks that need to act do so via side effects.
-        if generation_post_msgs := trigger_hook(
-            HookType.GENERATION_POST,
-            message=msg,
-            workspace=workspace,
+        if not ended_empty and (
+            generation_post_msgs := trigger_hook(
+                HookType.GENERATION_POST,
+                message=msg,
+                workspace=workspace,
+            )
         ):
             for generation_post_msg in generation_post_msgs:
                 logger.debug(f"Generation post hook yielded: {generation_post_msg}")
@@ -2975,13 +2994,14 @@ def step(
                 return
             manager.write(sync=True)
             logger.debug("Generation complete")
-            SessionManager.add_event(
-                conversation_id,
-                {
-                    "type": "generation_complete",
-                    "message": msg2dict(msg, manager.workspace, manager.logdir),
-                },
-            )
+            if not ended_empty:  # no reply to show: step_complete says it's over
+                SessionManager.add_event(
+                    conversation_id,
+                    {
+                        "type": "generation_complete",
+                        "message": msg2dict(msg, manager.workspace, manager.logdir),
+                    },
+                )
 
             if stopped:
                 session.checkpoint_needs_continuation = False
@@ -3109,7 +3129,9 @@ def step(
                 for tool_id in list(session._executing_tools)
             )
         ):
-            skill_outcome = "completed" if output.strip() else "abandoned"
+            skill_outcome = (
+                "completed" if ended_empty or output.strip() else "abandoned"
+            )
             turn_over = True
 
         # Start execution for only the first auto-confirm tool.
