@@ -351,6 +351,57 @@ class TestMemoryTypeGuidance:
         for kind in ("user", "feedback", "project", "reference"):
             assert kind in text
 
+    @pytest.mark.parametrize(
+        "guidance",
+        [
+            "same name and scope",
+            "never patch/edit the note file: memory.md keeps the old line",
+            "memory delete",
+        ],
+    )
+    def test_instructions_say_how_to_take_one_fact_out(self, guidance):
+        """Patching the note alone leaves the fact in MEMORY.md (#7665)."""
+        text = " ".join(tool.instructions.lower().split())
+        assert guidance in text
+
+    @pytest.mark.parametrize("scope", ["project", "cc", "user"])
+    @pytest.mark.parametrize("native", [False, True])
+    def test_saving_again_under_the_same_name_updates_the_index_line(
+        self, tmp_path, monkeypatch, scope, native
+    ):
+        import gptme.tools.memory as mem_module
+        from gptme.memory import MemoryStore
+
+        (tmp_path / "memory").mkdir()
+        monkeypatch.setattr(mem_module, "get_workspace", lambda: tmp_path)
+        store = MemoryStore.from_workspace(tmp_path)
+        root = store.root(scope).path
+
+        def save(content):
+            if native:
+                messages = list(
+                    execute_memory(
+                        None,
+                        None,
+                        {"name": "diet", "content": content, "scope": scope},
+                    )
+                )
+            else:
+                messages = list(execute_memory(content, ["diet", "--scope", scope]))
+            assert "saved" in messages[-1].content.lower()
+
+        save("User is vegetarian and allergic to walnuts\nCooks for three.")
+        assert "walnut" in (root / "MEMORY.md").read_text()
+
+        save("User is vegetarian\nCooks for three.")
+        assert "walnut" not in (root / "MEMORY.md").read_text()
+        assert "walnut" not in (root / "diet.md").read_text()
+        assert "Cooks for three." in (root / "diet.md").read_text()
+        assert (root / "MEMORY.md").read_text().count("diet.md") == 1
+        for other in store.roots:
+            if other.path != root:
+                assert not (other.path / "diet.md").exists()
+
 
 class TestConfirmationText:
     @pytest.mark.parametrize(

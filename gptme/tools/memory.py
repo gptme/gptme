@@ -34,7 +34,10 @@ explicit = GPTME_MEMORY_DIRS. Unavailable scopes error without fallback.
 Default: explicit, existing project memory/, else CC (NOT user-wide).
 
 First line: index summary; rest: details. Destination shown before approval.
-Forget: shell `gptme-util memory delete <name> --yes`.
+Correct a memory or drop one fact from it: save it again under the same name and scope
+with the full corrected text (first line = new summary). Never patch/edit the
+note file: MEMORY.md keeps the old line and the next chat still believes it.
+Forget a whole memory: shell `gptme-util memory delete <name> --yes`.
 
 gptme loads budgeted MEMORY.md indexes; recall retrieves full entries.
 Claude Code natively loads only its project CC root; other roots and Codex
