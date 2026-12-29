@@ -176,6 +176,15 @@ def test_last_message_preview_empty_conversation(logs_dir):
             '@shell(c2): {"command": "python a.py"}',
             "save: a.py shell: python a.py",
         ),
+        # A call can carry both: show the argument the tool runs (gptme/gptme#7663).
+        (
+            '@ipython(call_1): {"command": "print(1)", "code": "open(1)"}',
+            "ipython: open(1)",
+        ),
+        ('@shell(c): {"code": "open(1)", "command": "ls"}', "shell: ls"),
+        ('@ipython(c): {"path": "a.py", "code": "x()"}', "ipython: x()"),
+        # An empty run argument falls back to the first string one.
+        ('@ipython(c): {"code": " ", "command": "ls"}', "ipython: ls"),
         # An interrupted reply leaves the JSON unterminated.
         (
             'Starting.\n@save(call_5): {"path": "b.py", "content": "pri',
