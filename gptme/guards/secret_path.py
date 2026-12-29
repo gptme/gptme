@@ -287,7 +287,10 @@ def _is_plain_source(source: str, cwd: Path | None) -> bool:
     expanded = os.path.expandvars(os.path.expanduser(source))
     if glob.has_magic(source) or expanded.startswith("~"):
         return False
-    base = str(cwd if cwd is not None else _default_workspace())
+    try:
+        base = str(cwd if cwd is not None else _default_workspace())
+    except OSError:
+        return False  # the process cwd was removed
     files = [
         path
         for path in {os.path.join(base, source), os.path.join(base, expanded)}

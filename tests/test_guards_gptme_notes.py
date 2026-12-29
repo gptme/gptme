@@ -391,3 +391,17 @@ def test_followed_link_to_a_secret_folder(config_dir: Path) -> None:
         "grep -R sk- d",
     ):
         assert not _denied(command), command
+
+
+def test_a_removed_process_cwd_does_not_deny_every_copy(
+    config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def gone() -> str:
+        raise FileNotFoundError("cwd removed")
+
+    monkeypatch.setattr("os.getcwd", gone)
+    for command in ("cp a b", "mv a b"):
+        assert check(command, env={}).action == "allow", command
+        assert not reads_secret(command), command
+    copy = check(f"cp {config_dir}/memory/link.md b", env={})
+    assert (copy.action, copy.rule) == ("deny", "secret-path")
