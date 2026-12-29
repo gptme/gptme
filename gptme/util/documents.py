@@ -965,15 +965,18 @@ def _docx_paragraph(p: ET.Element, styles: dict[str, str]) -> DocxParagraph:
 
 # --- Excel -------------------------------------------------------------------
 
-# Built-in number formats that show a date or time.
-_DATE_FMT_IDS = {14, 15, 16, 17, 18, 19, 20, 21, 22, 45, 47}
+# Built-in number formats that show a date or time. The file has no code for them.
+# 27 to 36 and 50 to 58 belong to the Chinese, Japanese and Korean versions of Excel.
+_DATE_FMT_IDS = {*range(14, 23), *range(27, 37), 45, 47, *range(50, 59)}
 
 
 def _date_kind(code: str) -> str:
     """ "date" for dates and times of day, "duration" for elapsed time ([h]:mm)."""
     if re.search(r"\[(h+|m+|s+)\]", code, re.IGNORECASE):
         return "duration"
-    code = re.sub(r'"[^"]*"|\[[^\]]*\]|\\.', "", code).lower()
+    # "_x" is a gap as wide as x and "*x" fills the cell with it. An amount can have
+    # its currency in such gaps: "#,##0.00\ _D_M_-".
+    code = re.sub(r'"[^"]*"|\[[^\]]*\]|[\\_*].', "", code).lower()
     return "date" if re.search(r"[dmyhs]", code) and "general" not in code else ""
 
 
