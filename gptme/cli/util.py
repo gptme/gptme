@@ -482,10 +482,10 @@ def providers_test(provider_name: str):
     click.echo()
 
     # Try to connect and list models
+    from ..llm.credential_errors import redact_keys  # fmt: skip
+
     try:
         from openai import NotFoundError, OpenAI  # fmt: skip
-
-        from ..llm.credential_errors import redact_keys  # fmt: skip
 
         client = OpenAI(api_key=api_key, base_url=provider_cfg.base_url, timeout=10)
 
@@ -2271,10 +2271,12 @@ def models_test(model_name: str | None, as_json: bool):
         click.echo("   Sending test message...")
 
     # Make a minimal API call
+    # Imported out here: init_llm raises too, and the handler needs it.
+    from ..llm.credential_errors import without_sent_key  # fmt: skip
+
     try:
         init_llm(provider)
         from ..llm import _chat_complete  # fmt: skip
-        from ..llm.credential_errors import without_sent_key  # fmt: skip
         from ..llm.retry_policy import limit_attempts  # fmt: skip
         from ..llm.sent_keys import capture_sent_keys  # fmt: skip
 

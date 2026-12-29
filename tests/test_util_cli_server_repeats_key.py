@@ -61,6 +61,22 @@ def test_models_test(server, monkeypatch, flags):
     assert KEY not in result.output + result.stderr
 
 
+@pytest.mark.parametrize("flags", [[], ["--json"]])
+def test_models_test_says_why_the_setup_failed(monkeypatch, flags):
+    """No request was sent, for example because the provider's key is unset."""
+
+    def fail(provider):
+        raise KeyError("Missing environment variable MINE_API_KEY")
+
+    monkeypatch.setattr("gptme.llm.init_llm", fail)
+
+    result = CliRunner().invoke(main, ["models", "test", "local/m", *flags])
+
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert result.exit_code == 1
+    assert "Missing environment variable MINE_API_KEY" in result.output
+
+
 @pytest.mark.parametrize("status", [401, 404])
 def test_providers_test(server, monkeypatch, status):
     url, handler = server
