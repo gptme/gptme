@@ -2773,6 +2773,8 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
         answers = {"y": self.action_confirm, "n": self.action_skip}
         if self.confirmation_default:
             answers["a"] = self.action_auto
+            if self.offer:
+                answers["p"] = self.action_remember
         return answers
 
     async def on_key(self, event: events.Key) -> None:
