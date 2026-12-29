@@ -145,3 +145,41 @@ Agent-specific policy belongs in your own package. Register a rule through the
 
 A rule that raises denies the command. A plugin that fails to load is logged and
 skipped. Keep rules import-light: they run on every shell command.
+
+Verification policy plugins
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``gptme.guards.verify_pipe.Policy`` lets an agent add publication helper names
+and coordination claims while reusing the shared parser, pipefail proof and
+Bash correction. Its ``publication(stage)`` and ``claim(stage)`` callbacks take
+a tuple of parsed ``Word`` objects. They add protections; built-in publications
+remain protected. A claim's failure gates any later command, even when that
+command does not publish. A standalone piped claim has no later work to gate.
+
+The ``relevant(command)`` callback is a conservative text screen for the agent's
+names. When it matches unread syntax containing a pipe, evaluation denies and
+correction abstains. Keep literal data out of this screen where possible;
+a broad screen can refuse harmless quoted text in unsupported syntax.
+
+.. code-block:: python
+
+   from gptme.guards import Decision, verify_pipe
+
+   policy = verify_pipe.Policy(
+       publication=lambda stage: stage[0].value == "publish-result",
+       claim=lambda stage: stage[0].value == "claim-work",
+       relevant=lambda text: "publish-result" in text or "claim-work" in text,
+   )
+
+   def verification_policy(command, cwd, env):
+       reason = verify_pipe.evaluate(command, policy=policy)
+       if reason:
+           return Decision("deny", reason, "agent-verification")
+       return None
+
+Register that function through ``gptme.guards`` as above. It denies in every
+adapter. The standard Claude adapter's ``--rewrite`` handles the built-in
+``verify-pipe`` rule only. A custom Bash adapter may call
+``verify_pipe.rewrite(command, policy=policy)`` under the same Bash/Monitor and
+``lastpipe`` restrictions described above. A ``None`` result preserves the
+denial. Always pass the same policy to evaluation and correction.
