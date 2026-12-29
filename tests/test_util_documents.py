@@ -186,6 +186,53 @@ def test_pptx_speaker_notes_follow_their_slide(tmp_path):
     )
 
 
+def test_pptx_smartart_reads_in_the_order_shown(tmp_path):
+    def point(name, text="", kind="node"):
+        return f"<d:pt modelId='{name}' type='{kind}'><d:t><a:p><a:r><a:t>{text}</a:t></a:r></a:p></d:t></d:pt>"
+
+    def link(above, below, order, arrow=""):
+        return f"<d:cxn srcId='{above}' destId='{below}' srcOrd='{order}' sibTransId='{arrow}'/>"
+
+    points = (
+        point("all", kind="doc")
+        + point("c", "Ship")
+        + point("b1", "by hand")
+        + point("a", "Pick")
+        + point("b", "Pack")
+        + point("ab", "then", "sibTrans")
+        + point("view", "a copy for the layout", "pres")
+    )
+    links = (
+        link("all", "c", 10)
+        + link("all", "b", 2)
+        + link("all", "a", 0, arrow="ab")
+        + link("b", "b1", 0)
+        # A broken file can go in circles.
+        + link("b1", "b", 0)
+        + "<d:cxn type='presOf' srcId='a' destId='view' srcOrd='0'/>"
+    )
+    diagram = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+    kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData"
+    path = _zip(
+        tmp_path / "steps.pptx",
+        {
+            "ppt/slides/slide1.xml": f"<p:sld {A} {R} xmlns:p='x' xmlns:d='{diagram}'>"
+            "<a:p><a:r><a:t>How it works</a:t></a:r></a:p>"
+            "<p:graphicFrame><a:graphic><a:graphicData><d:relIds r:dm='rId4' r:lo='rId5'/>"
+            "</a:graphicData></a:graphic></p:graphicFrame>"
+            "<a:p><a:r><a:t>Any questions?</a:t></a:r></a:p></p:sld>",
+            "ppt/slides/_rels/slide1.xml.rels": "<Relationships>"
+            f"<Relationship Id='rId4' Type='{kind}' Target='../diagrams/data3.xml'/></Relationships>",
+            "ppt/diagrams/data3.xml": f"<d:dataModel {A} xmlns:d='{diagram}'>"
+            f"<d:ptLst>{points}</d:ptLst><d:cxnLst>{links}</d:cxnLst></d:dataModel>",
+        },
+    )
+    assert document_to_text(path).text == (
+        "--- Slide 1 of 1 ---\nHow it works\nPick\nthen\nPack\nby hand\nShip\n"
+        "Any questions?\n"
+    )
+
+
 def test_pdf_text_by_page(tmp_path):
     doc = document_to_text(_minimal_pdf(tmp_path / "invoice.pdf", "Total 99 EUR"))
     assert "--- Page 1 of 1 ---" in doc.text

@@ -1158,7 +1158,7 @@ def _pptx_slide_order(r: _ZipReader) -> list[str] | None:
     return [n for n in order if r.has(n)] or None
 
 
-def _pptx_shapes(el: ET.Element, out: _Out) -> None:
+def _pptx_shapes(el: ET.Element, out: _Out, smartart: dict[str, ET.Element]) -> None:
     for child in el:
         tag = _local(child.tag)
         if tag == "p":
@@ -1167,8 +1167,34 @@ def _pptx_shapes(el: ET.Element, out: _Out) -> None:
         elif tag == "tbl":
             for row in _ooxml_table_rows(child):
                 out.add_row(row)
+        elif tag == "relIds":
+            if (graphic := smartart.get(_attr(child, "dm") or "")) is not None:
+                for point in _smartart_points(graphic):
+                    _pptx_shapes(point, out, {})
         elif tag != "Fallback":
-            _pptx_shapes(child, out)
+            _pptx_shapes(child, out, smartart)
+
+
+def _smartart_points(root: ET.Element) -> Iterator[ET.Element]:
+    """The points of a SmartArt graphic, which hold its text, in the order shown."""
+    points = {e.get("modelId", ""): e for e in root.iter() if _local(e.tag) == "pt"}
+    below: dict[str, list[tuple[int, list[str]]]] = {}
+    for e in root.iter():
+        if _local(e.tag) == "cxn" and e.get("type", "parOf") == "parOf":
+            order = e.get("srcOrd", "")
+            # What an arrow says is before or after the point that it belongs to.
+            ids = [e.get(name, "") for name in ("parTransId", "destId", "sibTransId")]
+            below.setdefault(e.get("srcId", ""), []).append(
+                (int(order) if order.isdecimal() else 0, ids)
+            )
+    todo = [i for i, e in points.items() if e.get("type") == "doc"]
+    while todo:
+        i = todo.pop()
+        # Taken out, so that a graphic that contains itself comes to an end.
+        if (point := points.pop(i, None)) is not None:
+            yield point
+            for _, ids in sorted(below.get(i, []), reverse=True):
+                todo.extend(reversed(ids))
 
 
 # What a notes page repeats besides the notes themselves: the picture of the slide
@@ -1176,15 +1202,10 @@ def _pptx_shapes(el: ET.Element, out: _Out) -> None:
 _PPTX_PAGE_PARTS = {"sldImg", "hdr", "dt", "ftr", "sldNum"}
 
 
-def _pptx_notes(r: _ZipReader, slide: str) -> ET.Element | None:
+def _pptx_notes(r: _ZipReader, rels: dict[str, tuple[str, str]]) -> ET.Element | None:
     """The speaker notes of a slide, which are in a part of their own, if any."""
     part = next(
-        (
-            target
-            for kind, target in _docx_rels(r, slide).values()
-            if kind == "notesSlide"
-        ),
-        None,
+        (target for kind, target in rels.values() if kind == "notesSlide"), None
     )
     if part is None:
         return None
@@ -1210,10 +1231,14 @@ def _pptx(r: _ZipReader) -> DocumentText:
     out = _Out()
     for i, name in enumerate(slides, 1):
         out.add(f"--- Slide {i} of {len(slides)} ---")
-        _pptx_shapes(r.xml(name), out)
-        if (notes := _pptx_notes(r, name)) is not None:
+        rels = _docx_rels(r, name)
+        smartart = {
+            i: r.xml(t) for i, (kind, t) in rels.items() if kind == "diagramData"
+        }
+        _pptx_shapes(r.xml(name), out, smartart)
+        if (notes := _pptx_notes(r, rels)) is not None:
             out.add("[Speaker notes]")
-            _pptx_shapes(notes, out)
+            _pptx_shapes(notes, out, {})
         out.add("")
         if out.truncated:
             break
