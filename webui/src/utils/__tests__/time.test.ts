@@ -160,10 +160,15 @@ describe('getRelativeTimeString', () => {
     expect(getRelativeTimeString(new Date(at))).toBe(label);
   });
 
-  it('never says yesterday for a chat listed under another day', () => {
-    for (let hours = 24; hours < 96; hours++) {
-      const at = new Date(Date.now() - hours * 3_600_000);
-      expect(getRelativeTimeString(at) === 'yesterday').toBe(getDateGroup(at) === 'Yesterday');
+  // The second evening ends a day of 25 hours in Europe, the third one in the US.
+  it.each(['2026-12-29T07:45:00', '2026-10-25T23:50:00', '2026-11-01T23:50:00'])(
+    'never says yesterday for a chat listed under another day, at %s',
+    (now) => {
+      jest.setSystemTime(new Date(now));
+      for (let minutes = 24 * 60; minutes < 96 * 60; minutes += 10) {
+        const at = new Date(Date.now() - minutes * 60_000);
+        expect(getRelativeTimeString(at) === 'yesterday').toBe(getDateGroup(at) === 'Yesterday');
+      }
     }
-  });
+  );
 });
