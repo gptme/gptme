@@ -991,6 +991,8 @@ def _read_pdf_url(
 # Far more than fits into a prompt, but a PR's diff can be much larger still
 _MAX_PR_DIFF_BYTES = 10_000_000
 _MAX_PR_DIFF_SECONDS = 30
+# Room for the marker of a cut, which can name a file
+_CUT_MARKER_RESERVE = 500
 
 
 def _read_body_start(response: "requests.Response") -> tuple[bytes, bool]:
@@ -1056,15 +1058,16 @@ def _read_public_pr_diff(url: str) -> str | None:
     return diff or None
 
 
-def read_pr_without_gh(url: str, bound_lone_page: bool = True) -> str:
+def read_pr_without_gh(url: str, bounded_by_caller: bool = False) -> str:
     """Read a GitHub PR when gh can't: its page, and its code if it is public.
 
     The page has the description and the conversation but not the code, and needs
     a browser. The diff needs neither browser nor login. Returns what could be read.
 
-    ``bound_lone_page=False`` leaves a page without a diff at full length, for a
-    caller that bounds the result itself: a second cut would remove the first
-    one's marker, and with it the path to the full text.
+    ``bounded_by_caller`` is for a caller that keeps only the start and end of a long
+    result. That cut would hit the middle, where the code begins, so the code is
+    shortened here to fit. A page without a diff stays whole: cutting it twice
+    would remove the first marker, and with it the path to the full text.
     """
 
     def read_page(limit: int | None) -> str:
@@ -1075,7 +1078,7 @@ def read_pr_without_gh(url: str, bound_lone_page: bool = True) -> str:
 
     diff = _read_public_pr_diff(url)
     if diff is None:
-        return read_page(limit if bound_lone_page else None)
+        return read_page(None if bounded_by_caller else limit)
 
     page = ""
     try:
@@ -1087,8 +1090,14 @@ def read_pr_without_gh(url: str, bound_lone_page: bool = True) -> str:
         "The PR's page could not be read, so its title, description, comments and "
         "checks are missing here."
     )
+    start = f"{about}\n\n## Code changes of this PR\n\n"
     code = strip_terminal_controls(diff)
-    return f"{about}\n\n## Code changes of this PR\n\n{code}"
+    if bounded_by_caller and len(start) + len(code) > limit:
+        # With a very small limit there is no room left; then the caller's cut decides
+        room = limit - len(start) - _CUT_MARKER_RESERVE
+        if room > 0:
+            code = _bound_browser_result(code, "read_url", room)
+    return start + code
 
 
 def read_url(url: str, max_pages: int | None = None) -> str:
@@ -1110,7 +1119,7 @@ def read_url(url: str, max_pages: int | None = None) -> str:
             content = get_github_pr_content(url)
             if content:
                 return f"<!-- Source: gh pr view (GitHub CLI) -->\n\n{content}"
-            return read_pr_without_gh(url, bound_lone_page=False)
+            return read_pr_without_gh(url, bounded_by_caller=True)
         content = get_github_issue_content(
             github_info["owner"], github_info["repo"], github_info["number"]
         )

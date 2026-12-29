@@ -2907,6 +2907,28 @@ class TestPrWithoutGh:
         assert f"[... {omitted} characters omitted" in result
         assert result.count("characters omitted") == (2 if status == 200 else 1)
 
+    @pytest.mark.parametrize("page_length", [20, 50_000], ids=["short", "long"])
+    def test_the_first_files_of_a_long_diff_stay(self, _, __, page_length, monkeypatch):
+        """read_url keeps the start and end of a result; the code begins between."""
+        monkeypatch.setenv("GPTME_BROWSER_MAX_OUTPUT_CHARS", "10000")
+        diff = "diff --git a/first.py b/first.py\n" + "+a line\n" * 5000 + "+the end"
+        with (
+            patch(
+                "gptme.tools.browser._request_allowlisted",
+                return_value=_response(body=diff),
+            ),
+            patch(
+                "gptme.tools.browser._read_url_with_browser",
+                return_value="x" * page_length,
+            ),
+        ):
+            result = read_url(_PR_URL)
+        assert "## Code changes of this PR\n\ndiff --git a/first.py" in result
+        assert result.endswith("+the end")
+        assert len(result) <= 10_000
+        cuts = 2 if page_length == 50_000 else 1
+        assert result.count("characters omitted") == cuts
+
     def test_a_redirect_to_a_host_that_is_not_allowed_is_not_followed(
         self, _, __, caplog
     ):
