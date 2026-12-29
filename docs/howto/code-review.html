@@ -668,10 +668,8 @@
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>gptme<span class="w"> </span><span class="s1">'review this PR for correctness and suggest improvements'</span><span class="w"> </span>https://github.com/owner/repo/pull/42
 </pre></div>
 </div>
-<p>Or let gptme fetch the PR URL itself:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>gptme<span class="w"> </span><span class="s1">'review this PR'</span><span class="w"> </span>https://github.com/owner/repo/pull/42
-</pre></div>
-</div>
+<p>With the browser tool on, gptme sees the code changes of a public PR without a GitHub login; a very large one is cut. The one-line installer includes what the browser tool needs. After a plain <code class="docutils literal notranslate"><span class="pre">pip</span> <span class="pre">install</span> <span class="pre">gptme</span></code>, add it with <code class="docutils literal notranslate"><span class="pre">pip</span> <span class="pre">install</span> <span class="pre">'gptme[browser]'</span></code>.</p>
+<p>With the <a class="reference external" href="https://cli.github.com/">GitHub CLI</a> installed and signed in (<code class="docutils literal notranslate"><span class="pre">gh</span> <span class="pre">auth</span> <span class="pre">login</span></code>), it gets the description, comments, reviews and checks instead, fetches the code with <code class="docutils literal notranslate"><span class="pre">gh</span> <span class="pre">pr</span> <span class="pre">diff</span></code>, and can read your private repositories.</p>
 </section>
 <section id="review-a-single-file-for-issues">
 <h2>Review a single file for issues<a class="headerlink" href="#review-a-single-file-for-issues" title="Link to this heading">#</a></h2>
