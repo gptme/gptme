@@ -11,11 +11,12 @@ from pathlib import Path
 
 from ..dirs import get_workspace
 from ..memory import MemoryEntry, MemoryRoot, MemoryStore, slugify, update_index_line
-from ..memory.roots import SCOPES
+from ..memory.roots import SCOPES, MemoryLookupError, is_chat_folder
 from ..memory.schema import DISGUISED_NAME_RE, TYPE_ORDER, MemoryParseError
 from ..memory.schema import printable as _show
 from ..message import Message
 from ..util.ask_execute import execute_with_confirmation
+from ..util.workspace import get_session_workspace
 from .base import Parameter, ToolSpec, ToolUse, get_current_tool_use
 
 instructions = """
@@ -253,18 +254,33 @@ def execute_memory(
         yield Message("system", str(e))
         return
 
+    # On the server get_workspace() is where the server was started.
+    workspace = get_session_workspace() or get_workspace()
     try:
         # Resolve once: environment/workspace changes during confirmation must not
         # redirect the approved write to another root.
         if current_call and current_call._memory_root is not None:
             root = MemoryRoot(*current_call._memory_root)
         else:
-            selected = MemoryStore.from_workspace(get_workspace()).root(scope)
+            selected = MemoryStore.from_workspace(workspace).root(scope)
             root = MemoryRoot(selected.scope, selected.path.resolve())
         # The file a legacy name already lives in, not the one it would get now.
         target_path = MemoryStore([root]).destination(name, root.scope)
     except (KeyError, OSError, RuntimeError, ValueError) as e:
-        yield Message("system", _printable(f"Error selecting memory scope: {e}"))
+        error = f"Error selecting memory scope: {e}"
+        scopes = (
+            {r.scope for r in MemoryStore.from_workspace(workspace).roots}
+            if isinstance(e, MemoryLookupError) and is_chat_folder(workspace)
+            else set()
+        )
+        # GPTME_MEMORY_DIRS offers no user scope, autoMemoryDirectory keeps cc
+        if "user" in scopes and "cc" not in scopes:
+            error += (
+                ". This chat has no project folder: its workspace is a folder of its "
+                "own that no new chat reads, so a file there is not remembered "
+                "either. Save with scope user and name the project in the text."
+            )
+        yield Message("system", _printable(error))
         return
 
     def _get_path(
