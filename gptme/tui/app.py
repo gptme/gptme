@@ -74,6 +74,7 @@ from ..chat import (
     step,
 )
 from ..commands import execute_cmd, get_command_completer, get_user_commands
+from ..commands.side import SIDE_COMMANDS, run_side_command
 from ..config import ChatConfig, get_config
 from ..constants import (
     DECLINED_CONTENT,
@@ -3114,6 +3115,17 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
         self.dismiss(ElicitationResponse.cancel())
 
 
+def _plain_output(printed: str) -> str:
+    """What a command printed, as plain text.
+
+    The shared rich console chose its colours when stdout was the terminal and
+    keeps using them: `/tokens` showed their codes as text. It also pads its
+    lines to the width of the terminal, which wrapped each of them.
+    """
+    plain = Text.from_ansi(printed).plain
+    return "\n".join(line.rstrip() for line in plain.splitlines()).strip("\n")
+
+
 @dataclass
 class _CommandResult:
     """Outcome of a registry command, handed back to the UI thread."""
@@ -5263,17 +5275,22 @@ class GptmeApp(App):
                 "TUI; switch to the CLI with /restart cli to use it."
             )
             return
-        if self.generating:
-            self._show_info(
-                "Commands can't run while the agent is working; retry when idle."
-            )
-            return
         if cmd == "exit":
             # The shared command runs the session-end hooks while the app is on
             # screen, where nothing they say is shown: closing the shell there
             # left end_session() no background jobs to name. Exit instead, and
             # let end_session() run them once, after the app has closed.
             self._request_exit()
+            return
+        if self.generating:
+            if cmd in SIDE_COMMANDS:
+                self._start_side_command(text, cmd)
+                return
+            allowed = ", ".join(f"/{c}" for c in sorted(SIDE_COMMANDS))
+            self._show_info(
+                f"/{cmd} can't run while the agent is working; retry when idle. "
+                f"These can: {allowed}, /display, /log, /exit."
+            )
             return
         if cmd == "restart":
             # The shared command prompts on stdin and execs in place, which
@@ -5315,6 +5332,34 @@ class GptmeApp(App):
             thread=True,
             group="command",
         )
+
+    def _start_side_command(self, text: str, cmd: str) -> None:
+        """Run a read-only command beside the running turn, and show its output."""
+        if cmd == "btw":
+            self.notify("Answering your side question…")
+
+        def work() -> None:
+            try:
+                output, error = run_side_command(text, self.manager), False
+            except Exception as e:
+                logger.exception("Side command failed")
+                output, error = f"Command failed: {e}", True
+            if self._quitting:
+                return
+            # It appears amid the agent's output: say what it answers.
+            shown = f"{text}\n\n{_plain_output(output)}"
+            # The app can close between the check above and this call.
+            with contextlib.suppress(RuntimeError):
+                self.call_from_thread(self._show_info, shown, error)
+
+        # A copy of the chat context: the turn is inside the context itself.
+        # A daemon thread, so that quitting does not wait for the model.
+        threading.Thread(
+            target=self._chat_ctx.copy().run,
+            args=(work,),
+            name=f"side-{cmd}",
+            daemon=True,
+        ).start()
 
     def _command_worker(
         self,
@@ -5408,12 +5453,7 @@ class GptmeApp(App):
             return _CommandResult(error=f"Command failed: {e}")
         finally:
             sys.stdin = real_stdin
-        # The shared rich console chose its colours when stdout was the terminal
-        # and keeps using them here: `/tokens` showed their codes as text. It also
-        # pads its lines to the width of the terminal, which wrapped each of them.
-        plain = Text.from_ansi(buf.getvalue()).plain
-        output = "\n".join(line.rstrip() for line in plain.splitlines())
-        return _CommandResult(handled=handled, output=output.strip("\n"))
+        return _CommandResult(handled=handled, output=_plain_output(buf.getvalue()))
 
     def _finish_command(
         self, cmd: str, before: list[Message], result: _CommandResult
@@ -5764,7 +5804,9 @@ class GptmeApp(App):
             self._tool_placeholder.set_running(text)
 
     def _after_confirm(self) -> None:
-        if (running := self._running_tool) is not None:
+        if not self.generating:  # /feedback was answered after the turn ended
+            self._set_state("idle")
+        elif (running := self._running_tool) is not None:
             running.started = time.monotonic()  # time running, not awaiting you
             self._set_state(f"running {running.tool}")
             self._tick_running_tool()
