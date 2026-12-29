@@ -86,6 +86,27 @@ def _resets_in_seconds(body: Any) -> float | None:
     return None
 
 
+def _error_codes(body: Any) -> set[str]:
+    """The ``code`` and ``type`` values in a provider's JSON error body."""
+    if not isinstance(body, dict):
+        return set()
+    return {
+        value
+        for payload in (body, body.get("error"))
+        if isinstance(payload, dict)
+        for key in ("code", "type")
+        if isinstance(value := payload.get(key), str)
+    }
+
+
+def is_out_of_credits(error: BaseException) -> bool:
+    """Whether the provider account itself is out of credits, so waiting won't help.
+
+    Narrower than ``is_quota_exhausted``: a plan cap that resets is not included.
+    """
+    return bool(_error_codes(_error_body(error)) & _PERMANENT_QUOTA_CODES)
+
+
 def is_quota_exhausted(error: BaseException) -> bool:
     """Check the provider error body for a permanent quota error.
 
@@ -94,15 +115,7 @@ def is_quota_exhausted(error: BaseException) -> bool:
     ``MAX_RETRY_DELAY``, so an imminent rolling-window reset can still retry.
     """
     body = _error_body(error)
-    if not isinstance(body, dict):
-        return False
-    codes = {
-        value
-        for payload in (body, body.get("error"))
-        if isinstance(payload, dict)
-        for key in ("code", "type")
-        if isinstance(value := payload.get(key), str)
-    }
+    codes = _error_codes(body)
     if codes & _PERMANENT_QUOTA_CODES:
         return True
     if codes & _RESETTABLE_QUOTA_CODES:

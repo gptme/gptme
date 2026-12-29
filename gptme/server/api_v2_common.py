@@ -875,9 +875,14 @@ class InterruptedEvent(BaseEvent):
 
 
 class ErrorEvent(BaseEvent):
-    """Sent when an error occurs."""
+    """Sent when an error occurs.
+
+    ``code`` is ``insufficient_quota`` when the provider account is out of
+    credits; ``error`` is text for people and doesn't always say so.
+    """
 
     error: str
+    code: NotRequired[str]
 
 
 class ConfigChangedEvent(BaseEvent):

@@ -230,6 +230,57 @@ def test_step_returns_402_when_provider_refuses_for_credits(
     assert body["session_id"] == session_id
 
 
+def _openai_429(code: str) -> Exception:
+    """What the real SDK raises for a 429 with this body."""
+    httpx = pytest.importorskip("httpx")
+    openai = pytest.importorskip("openai")
+    body = {"error": {"message": "You hit a limit.", "type": code, "code": code}}
+    transport = httpx.MockTransport(lambda _: httpx.Response(429, json=body))
+    client = openai.OpenAI(
+        api_key="sk-x", max_retries=0, http_client=httpx.Client(transport=transport)
+    )
+    with pytest.raises(openai.RateLimitError) as exc:
+        client.chat.completions.create(model="m", messages=[])
+    return exc.value
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(30)
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [
+        # Waiting doesn't help and the caller can't fix it: not a rate limit.
+        ("insufficient_quota", 500),
+        ("rate_limit_exceeded", 429),
+        ("usage_limit_reached", 429),
+    ],
+)
+def test_step_tells_an_exhausted_quota_from_a_rate_limit(
+    setup_conversation, event_listener, wait_for_event, auth_headers, code, status
+):
+    """The code is only in the exception's body, not in the text shown to the user."""
+    port, conversation_id, session_id = setup_conversation
+
+    requests.post(
+        f"http://localhost:{port}/api/v2/conversations/{conversation_id}",
+        json={"role": "user", "content": "Say hello"},
+        headers=auth_headers,
+    )
+
+    with unittest.mock.patch(
+        "gptme.server.session_step._stream", side_effect=_openai_429(code)
+    ):
+        response = requests.post(
+            f"http://localhost:{port}/api/v2/conversations/{conversation_id}/step",
+            json={"session_id": session_id, "model": "openai/mock-model"},
+            headers=auth_headers,
+        )
+        assert wait_for_event(event_listener, "error")
+
+    assert response.json()["error"] == "Error code: 429 - You hit a limit."
+    assert response.status_code == status
+
+
 @pytest.mark.slow
 @pytest.mark.timeout(30)
 def test_generation_error_persists_system_message(
