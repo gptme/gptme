@@ -441,3 +441,35 @@ def test_exclusion_held_in_a_variable_proves_nothing(
 
 def test_quoted_dollar_in_an_exclusion_is_literal(workspace: Path) -> None:
     assert judge("grep -r '--exclude=$X' ordinary clean", workspace) == "allow"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rg -e '' -r .e*",
+        "rg -e '' -r {x,.env}",
+        "rg -e '' -A [1.]*",
+        "grep -e '' -m .e*",
+        "grep -e '' -A {1,.env}",
+    ],
+)
+def test_list_in_an_option_value_can_add_operands(
+    command: str, workspace: Path
+) -> None:
+    (workspace / ".env.local").write_text("SECOND=synthetic\n")
+    # Only the generated operand may be what gets refused.
+    (workspace / "sub" / "nested" / "config.local.toml").unlink()
+    assert judge(command, workspace) == "deny"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "grep -r --exclude=*.log ordinary clean",
+        "rg -e '' -r '.e*' clean/file.txt",
+        "rg -g '!*.log' ordinary clean",
+        "grep -e ordinary clean/*.txt",
+    ],
+)
+def test_quoted_or_attached_lists_stay_allowed(command: str, workspace: Path) -> None:
+    assert judge(command, workspace) == "allow"
