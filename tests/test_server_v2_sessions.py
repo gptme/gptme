@@ -2666,6 +2666,18 @@ class TestToolConfirmEndpoint:
         finally:
             session.pending_tools.pop(tool_id, None)
 
+    def test_tool_confirm_openapi_description_matches_editable_allowlist(self):
+        """OpenAPI docs for ToolConfirmRequest.content name the exact editable allowlist."""
+        from gptme.server.api_v2_common import _CONTENT_EDITABLE_TOOLS
+        from gptme.server.openapi_docs import ToolConfirmRequest
+
+        description = ToolConfirmRequest.model_fields["content"].description or ""
+        assert "tools that run args rather than content" not in description
+        for tool in sorted(_CONTENT_EDITABLE_TOOLS):
+            assert tool in description
+        assert "native tool calls" in description
+        assert "all other tools" in description
+
     @pytest.mark.parametrize(
         ("tooluse", "edited"),
         [
