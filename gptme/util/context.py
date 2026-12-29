@@ -1763,15 +1763,19 @@ def _resource_to_codeblock(
         # If GitHub handling failed or not a GitHub issue/PR, fall back to browser
         if not content and has_tool("browser"):
             try:
-                from ..tools.browser import (
-                    read_url,  # deferred to avoid circular import
+                from ..tools.browser import (  # deferred to avoid circular import
+                    read_pr_without_gh,
+                    read_url,
                 )
 
                 # Transform GitHub blob URLs to raw URLs
                 transformed_url = transform_github_url(url)
                 if transformed_url != url:
                     logger.debug(f"Transformed GitHub URL: {url} -> {transformed_url}")
-                content = read_url(transformed_url)
+                if github_info and github_info["type"] == "pull":
+                    content = read_pr_without_gh(url)
+                else:
+                    content = read_url(transformed_url)
             except Exception as e:
                 logger.warning(f"Failed to read URL {url}: {e}")
         elif not content and not has_tool("browser"):
