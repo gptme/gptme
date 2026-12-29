@@ -18,6 +18,13 @@ def judge(command: str, cwd: Path, *, policy: str = "contrib") -> str:
     ).action
 
 
+@pytest.fixture(autouse=True)
+def clean_reader_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Environment-specific cases set the judged settings explicitly.
+    monkeypatch.delenv("POSIXLY_CORRECT", raising=False)
+    monkeypatch.delenv("RIPGREP_CONFIG_PATH", raising=False)
+
+
 @pytest.fixture
 def workspace(tmp_path: Path) -> Path:
     (tmp_path / ".env").write_text("FIRST=synthetic\n")
@@ -556,3 +563,26 @@ def test_adapter_retains_recursive_reader_and_separator_denials(
         assert response["decision"] == "deny"
     else:
         assert response["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+@pytest.mark.parametrize(
+    ("command", "supported"),
+    [
+        (
+            "grep -r --exclude-dir=sub KEY sub",
+            "grep -r --exclude-dir=sub KEY .",
+        ),
+        (
+            "rg --hidden -g '!sub/**' KEY .",
+            "rg --hidden -g '!config.local.toml' KEY .",
+        ),
+    ],
+)
+def test_conservative_exclusion_boundary(
+    command: str, supported: str, tmp_path: Path
+) -> None:
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "config.local.toml").write_text("name = 'fixture'\n")
+    assert judge(command, tmp_path) == "deny"
+    assert judge(supported, tmp_path) == "allow"
+    assert judge(command, tmp_path, policy="default") == "allow"
