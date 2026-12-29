@@ -14,6 +14,7 @@ from gptme.guards.secret_path import (
 from gptme.hooks.guardrails import (
     _file_tool_secret_path_reason,
     _ipython_secret_path_reason,
+    _rag_index_secret_path_reason,
     _read_secret_path_reason,
 )
 from gptme.tools.base import ToolUse
@@ -286,6 +287,16 @@ def test_python_stays_strict(config_dir: Path) -> None:
     """``Path(...).parent`` leads out in ways the guard does not follow."""
     code = f"from pathlib import Path\nprint((Path('{config_dir}/memory').parent / 'config.toml').read_text())"
     assert _ipython_secret_path_reason(code)
+
+
+def test_indexing_stays_strict(config_dir: Path) -> None:
+    """The indexer reads what a link in the folder points to, here ``config.toml``."""
+    code = f"rag_index('{config_dir}/memory')"
+    assert _rag_index_secret_path_reason(ToolUse("rag", [], code))
+    native = ToolUse("rag.rag_index", [f"{config_dir}/memory"], None)
+    assert _rag_index_secret_path_reason(native)
+    notes = ToolUse("rag", [], "rag_index('notes')")
+    assert _rag_index_secret_path_reason(notes) is None
 
 
 @pytest.mark.parametrize("link", ["..", "../config.toml", "../oauth"])

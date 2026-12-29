@@ -417,6 +417,8 @@ def _rag_index_paths(
     return paths, unverifiable
 
 
+# The indexer follows links inside a folder, so gptme's note folders count as secret.
+@note_dirs_secret()
 def _rag_index_secret_path_reason(
     tool_use: "ToolUse", preview: str | None = None
 ) -> str | None:

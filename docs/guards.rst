@@ -37,7 +37,7 @@ warning, unless you set ``GPTME_GUARDRAILS=enforce`` (see `Inside gptme`_).
        value from such a file. The ``memory``, ``lessons`` and ``skills`` folders
        in ``~/.config/gptme`` are allowed for the file tools and for plain commands
        such as ``cat``, ``ls``, ``grep``, ``echo`` and simple ``sed`` edits. Python
-       code, any other command, and one with ``..``, ``$`` (except ``$HOME`` and
+       code, ``rag_index``, any other command, and one with ``..``, ``$`` (except ``$HOME`` and
        ``$XDG_CONFIG_HOME``), brackets, a backtick or a backslash are still denied
        there, because they could lead to the logins beside them.
    * - ``credential-output``
