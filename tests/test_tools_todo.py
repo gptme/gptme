@@ -549,6 +549,70 @@ def test_replay_keeps_a_bare_write_block_beside_a_read_of_another_call():
     assert [t["text"] for t in _get_todos().values()] == ["x"]
 
 
+@pytest.mark.parametrize("read_first", [False, True])
+@pytest.mark.parametrize("provenance", [False, True])
+def test_replay_preserves_bare_write_with_read_after_serialization(
+    read_first, provenance
+):
+    """Resume the actual mixed-call results, including old logs without metadata."""
+    from gptme.message import Message, msgs_to_toml, toml_to_msgs
+    from gptme.tools import init_tools
+    from gptme.tools.base import ToolUse
+
+    init_tools(["todo"])
+    write = '```todo\nwrite add "x"\n```'
+    read = "```todo read\n```"
+    content = "\n\n".join([read, write] if read_first else [write, read])
+    assistant = Message("assistant", content, metadata={"tool_format": "markdown"})
+    calls = list(ToolUse.iter_from_content(content, tool_format_override="markdown"))
+    results = [
+        result
+        for index, call in enumerate(calls)
+        for result in call.execute(call_index=index)
+    ]
+    assert [t["text"] for t in _get_todos().values()] == ["x"]
+    if not provenance:
+        results = [result.replace(metadata=None) for result in results]
+    log = [Message("user", "hi"), assistant, *results]
+    log.append(Message("assistant", "```todo write\nupdate 1 completed\n```"))
+    _get_todos().clear()
+    list(replay_todos(toml_to_msgs(msgs_to_toml(log))))
+    assert [(t["text"], t["state"]) for t in _get_todos().values()] == [
+        ("x", "completed")
+    ]
+
+
+@pytest.mark.parametrize("read_first", [False, True])
+@pytest.mark.parametrize("provenance", [False, True])
+def test_replay_skips_old_bare_read_beside_another_read(read_first, provenance):
+    """Old bare writes still add nothing when another read shares the turn."""
+    from gptme.message import Message
+
+    write = '```todo\nwrite add "x"\n```'
+    read = "```todo read\n```"
+    log = [
+        Message("user", "hi"),
+        Message(
+            "assistant", "\n\n".join([read, write] if read_first else [write, read])
+        ),
+        *[
+            Message(
+                "system",
+                "📝 Todo list is empty",
+                metadata={"tool_call": index} if provenance else None,
+            )
+            for index in range(2)
+        ],
+        Message("assistant", '```todo write\nadd "x"\n```'),
+        Message("system", "Added todo 1: x"),
+        Message("assistant", "```todo write\nupdate 1 completed\n```"),
+    ]
+    list(replay_todos(log))
+    assert [(t["text"], t["state"]) for t in _get_todos().values()] == [
+        ("x", "completed")
+    ]
+
+
 def test_execute_todo_positional_args_still_work():
     """Markdown-style calls set args positionally and keep working."""
     result = _execute(code='add "Legacy call"', args=["write"])

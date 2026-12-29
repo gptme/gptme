@@ -271,7 +271,11 @@ def _is_bare_write_body(call: ToolUse) -> bool:
 
 
 def _read_by_an_old_version(
-    call: ToolUse, messages: list[Message], index: int, call_index: int
+    call: ToolUse,
+    messages: list[Message],
+    index: int,
+    call_index: int,
+    calls: list[ToolUse],
 ) -> bool:
     """Did a bare ``write ...`` block in ``messages[index]`` run as a read?
 
@@ -282,18 +286,34 @@ def _read_by_an_old_version(
     """
     if not _is_bare_write_body(call):
         return False
+    results = []
+    list_prefixes = ("Todo List:", "📝 Todo list is empty")
     for msg in messages[index + 1 :]:
         if msg.role == "assistant":
-            return False
-        if call.call_id and msg.call_id and msg.call_id != call.call_id:
+            break
+        if msg.role != "system":
             continue
         provenance = (msg.metadata or {}).get("tool_call")
-        if provenance is not None and provenance != call_index:
-            continue
-        if msg.role == "system" and msg.content.startswith(
-            ("Todo List:", "📝 Todo list is empty")
-        ):
-            return True
+        if call.call_id:
+            if msg.call_id == call.call_id:
+                return msg.content.startswith(list_prefixes)
+        elif provenance == call_index:
+            return msg.content.startswith(list_prefixes)
+        results.append(msg)
+
+    # Legacy todo calls each yield one result, in call order. Only use that
+    # order when every call is todo and every result lacks provenance; another
+    # tool can yield multiple messages. Never borrow a neighbouring read's list.
+    if (
+        not call.call_id
+        and all(tooluse.tool == "todo" for tooluse in calls)
+        and len(results) == len(calls)
+        and all(
+            not msg.call_id and (msg.metadata or {}).get("tool_call") is None
+            for msg in results
+        )
+    ):
+        return results[call_index].content.startswith(list_prefixes)
     return False
 
 
@@ -407,7 +427,7 @@ def _restore_todos(
                 return todos, restored
             if tooluse.tool != "todo":
                 continue
-            if _read_by_an_old_version(tooluse, messages, index, call_index):
+            if _read_by_an_old_version(tooluse, messages, index, call_index, calls):
                 continue
             refused = _refused_repeated_write(
                 tooluse, messages, index, call_index, todos
