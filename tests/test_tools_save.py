@@ -13,6 +13,7 @@ from gptme.message import Message
 from gptme.tools import save as save_tool
 from gptme.tools.base import ToolUse, detect_newline
 from gptme.tools.save import (
+    _READ_CHUNK_BYTES,
     _get_preview_lang,
     _inspect_line_endings,
     _read_text_safe,
@@ -630,6 +631,49 @@ def test_append_to_non_utf8_file_separates_and_preserves_line_endings(
     assert len(messages) == 1
     assert "Appended to" in messages[0].content
     assert path.read_bytes() == expected
+
+
+@pytest.mark.parametrize(
+    ("original", "content", "reason"),
+    [
+        ("Empfänger;Betrag\r\n".encode("cp1252"), "Bäckerei;-7,40", "not valid UTF-8"),
+        ("Получатель\n".encode("cp1251"), "Кафе", "not valid UTF-8"),
+        (b"\xff\xfe" + "Empfänger\r\n".encode("utf-16-le"), "Bäckerei", "utf-16-le"),
+        (b"\xfe\xff" + "plain\r\n".encode("utf-16-be"), "plain", "utf-16-be"),
+        (b"\xff\xfe\0\0" + "plain\n".encode("utf-32-le"), "plain", "utf-32-le"),
+        (b"\0\0\xfe\xff" + "plain\n".encode("utf-32-be"), "plain", "utf-32-be"),
+        # The byte that isn't UTF-8 comes late, behind a character cut by a chunk.
+        (b"x" + "ä".encode() * _READ_CHUNK_BYTES + b"\xe4\n", "ä", "not valid UTF-8"),
+    ],
+)
+def test_append_does_not_mix_encodings(
+    tmp_path: Path, original: bytes, content: str, reason: str
+) -> None:
+    """UTF-8 text at the end of a file in another encoding is garbled for its reader."""
+    path = tmp_path / "bank.csv"
+    path.write_bytes(original)
+
+    messages = list(execute_append(content, [str(path)], None))
+
+    assert path.read_bytes() == original
+    assert len(messages) == 1
+    assert "Append aborted" in messages[0].content
+    assert reason in messages[0].content
+    assert messages[0].metadata is not None
+    assert messages[0].metadata["tool_status"] == "failed"
+
+
+def test_append_to_large_utf8_file_with_characters_across_chunks(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "log.txt"
+    original = b"x" + "ä".encode() * _READ_CHUNK_BYTES + b"\n"
+    path.write_bytes(original)
+
+    messages = list(execute_append("ö", [str(path)], None))
+
+    assert "Appended to" in messages[0].content
+    assert path.read_bytes() == original + "ö\n".encode()
 
 
 @pytest.mark.parametrize("original", [b"old", b"first\r\nold"])
