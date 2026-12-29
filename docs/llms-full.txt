@@ -17117,6 +17117,17 @@ Agent-specific policy belongs in your own package. Register a rule through the
 A rule that raises denies the command. A plugin that fails to load is logged and
 skipped. Keep rules import-light: they run on every shell command.
 
+Built-in rule implementations load when they are first evaluated. A hook using
+``--only`` avoids importing the other implementations, except shared helpers
+its selected rules need. Plugin discovery and loading still run, including for
+``--only`` calls; a plugin's imports therefore contribute to hook startup cost.
+Accessing a built-in module through the package (for example,
+``guards.verify_pipe``) also loads it lazily. For ordinary wheel installs, only
+distributions declaring guard entry points are parsed. Duplicate distribution
+names and legacy metadata use importlib's full discovery path when a guard
+plugin is declared; otherwise the scan skips importing metadata. Archives and
+custom distribution finders always use the full discovery path.
+
 Verification policy plugins
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -23687,7 +23698,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 406,347 source lines · 634,327 test lines · generated 2026-12-29T20:17:02+00:00
+Profile: **monorepo** · 406,418 source lines · 634,553 test lines · generated 2026-12-29T20:23:15+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23740,7 +23751,7 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 154,100 | 12,069 | 7% | 2026-12-29 |
+| Core | 154,171 | 12,069 | 7% | 2026-12-29 |
 | Tools | 72,129 | 0 | 0% | 2026-12-29 |
 | Web UI | 69,517 | 80,953 | 54% | 2026-12-29 |
 | Server | 34,521 | 0 | 0% | 2026-12-29 |
@@ -23751,7 +23762,7 @@ Counts exclude prose and configuration files.
 | site | 3,437 | 353 | 9% | 2026-12-26 |
 | docs | 732 | 0 | 0% | 2026-12-29 |
 | .github | 88 | 0 | 0% | 2026-12-29 |
-| Tests | 0 | 540,532 | 100% | 2026-12-29 |
+| Tests | 0 | 540,758 | 100% | 2026-12-29 |
 
 # Trend (weekly git samples)
 
@@ -23764,7 +23775,7 @@ Counts exclude prose and configuration files.
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
 | 2026-W52 | 38b893ea56 | 401,373 | 622,740 | `gptme/server/api_v2.py` (6,983) |
-| 2026-W53 | ff2cf2ab9c | 406,347 | 634,327 | `gptme/server/api_v2.py` (7,054) |
+| 2026-W53 | c547c2bcc2 | 406,418 | 634,553 | `gptme/server/api_v2.py` (7,054) |
 
 
    :parser: myst_parser.parsers.docutils_

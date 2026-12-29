@@ -784,6 +784,16 @@ sent as <code class="docutils literal notranslate"><span class="pre">deny</span>
 </div>
 <p>A rule that raises denies the command. A plugin that fails to load is logged and
 skipped. Keep rules import-light: they run on every shell command.</p>
+<p>Built-in rule implementations load when they are first evaluated. A hook using
+<code class="docutils literal notranslate"><span class="pre">--only</span></code> avoids importing the other implementations, except shared helpers
+its selected rules need. Plugin discovery and loading still run, including for
+<code class="docutils literal notranslate"><span class="pre">--only</span></code> calls; a plugin’s imports therefore contribute to hook startup cost.
+Accessing a built-in module through the package (for example,
+<code class="docutils literal notranslate"><span class="pre">guards.verify_pipe</span></code>) also loads it lazily. For ordinary wheel installs, only
+distributions declaring guard entry points are parsed. Duplicate distribution
+names and legacy metadata use importlib’s full discovery path when a guard
+plugin is declared; otherwise the scan skips importing metadata. Archives and
+custom distribution finders always use the full discovery path.</p>
 <section id="verification-policy-plugins">
 <h3>Verification policy plugins<a class="headerlink" href="#verification-policy-plugins" title="Link to this heading">#</a></h3>
 <p><code class="docutils literal notranslate"><span class="pre">gptme.guards.verify_pipe.Policy</span></code> lets an agent add publication helper names
