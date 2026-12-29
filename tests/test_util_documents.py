@@ -559,6 +559,19 @@ def test_docx_form_field_with_its_result_as_text(tmp_path):
     )
 
 
+@pytest.mark.timeout(20)
+def test_docx_many_open_form_fields(tmp_path):
+    """Fields without an end must not cost a look at all of them for every text."""
+    n = 60_000
+    begin = '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+    separate = '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+    path = _word(
+        tmp_path / "open.docx",
+        f"<w:p>{(begin + separate) * n}{'<w:r><w:t>a</w:t></w:r>' * n}</w:p>",
+    )
+    assert document_to_text(path).text == "a" * n + "\n"
+
+
 def test_docx_translated_heading_style(tmp_path):
     styles = f'<w:styles {W}><w:style w:styleId="berschrift1"><w:name w:val="heading 1"/></w:style></w:styles>'
     path = _word(

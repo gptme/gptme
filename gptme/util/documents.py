@@ -910,21 +910,24 @@ def _docx_form_field(field: ET.Element) -> str:
 
 def _docx_clear_fields_with_text(root: ET.Element) -> None:
     """Empty the form fields that have a saved result, which is read as text."""
-    open_fields: list[tuple[ET.Element, bool]] = []
+    open_fields: list[ET.Element] = []
+    without_text: list[ET.Element] = []  # the open ones with an empty result so far
     for e in _docx_live(root):
         tag = _local(e.tag)
         if tag == "fldChar":
             kind = _attr(e, "fldCharType")
             if kind == "begin":
-                open_fields.append((e, False))
+                open_fields.append(e)
             elif open_fields and kind == "separate":
-                open_fields[-1] = (open_fields[-1][0], True)
+                without_text.append(open_fields[-1])
             elif open_fields and kind == "end":
-                open_fields.pop()
-        elif open_fields and tag == "t" and (e.text or "").strip():
-            for field, in_result in open_fields:
-                if in_result:
-                    field.clear()
+                field = open_fields.pop()
+                while without_text and without_text[-1] is field:
+                    without_text.pop()
+        elif without_text and tag == "t" and (e.text or "").strip():
+            for field in without_text:
+                field.clear()
+            without_text.clear()
 
 
 def _docx_int(el: ET.Element | None, cap: int = 64) -> int:
