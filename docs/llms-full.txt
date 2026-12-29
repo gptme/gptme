@@ -17113,6 +17113,44 @@ Agent-specific policy belongs in your own package. Register a rule through the
 A rule that raises denies the command. A plugin that fails to load is logged and
 skipped. Keep rules import-light: they run on every shell command.
 
+Verification policy plugins
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``gptme.guards.verify_pipe.Policy`` lets an agent add publication helper names
+and coordination claims while reusing the shared parser, pipefail proof and
+Bash correction. Its ``publication(stage)`` and ``claim(stage)`` callbacks take
+a tuple of parsed ``Word`` objects. They add protections; built-in publications
+remain protected. A claim's failure gates any later command, even when that
+command does not publish. A standalone piped claim has no later work to gate.
+
+The ``relevant(command)`` callback is a conservative text screen for the agent's
+names. When it matches unread syntax containing a pipe, evaluation denies and
+correction abstains. Keep literal data out of this screen where possible;
+a broad screen can refuse harmless quoted text in unsupported syntax.
+
+.. code-block:: python
+
+   from gptme.guards import Decision, verify_pipe
+
+   policy = verify_pipe.Policy(
+       publication=lambda stage: stage[0].value == "publish-result",
+       claim=lambda stage: stage[0].value == "claim-work",
+       relevant=lambda text: "publish-result" in text or "claim-work" in text,
+   )
+
+   def verification_policy(command, cwd, env):
+       reason = verify_pipe.evaluate(command, policy=policy)
+       if reason:
+           return Decision("deny", reason, "agent-verification")
+       return None
+
+Register that function through ``gptme.guards`` as above. It denies in every
+adapter. The standard Claude adapter's ``--rewrite`` handles the built-in
+``verify-pipe`` rule only. A custom Bash adapter may call
+``verify_pipe.rewrite(command, policy=policy)`` under the same Bash/Monitor and
+``lastpipe`` restrictions described above. A ``None`` result preserves the
+denial. Always pass the same policy to evaluation and correction.
+
 
 :audience: power-user
 
@@ -23645,7 +23683,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 405,384 source lines · 632,476 test lines · generated 2026-12-29T17:18:22+00:00
+Profile: **monorepo** · 405,429 source lines · 632,590 test lines · generated 2026-12-29T17:22:10+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23698,7 +23736,7 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 153,567 | 12,069 | 7% | 2026-12-29 |
+| Core | 153,612 | 12,069 | 7% | 2026-12-29 |
 | Tools | 72,039 | 0 | 0% | 2026-12-29 |
 | Web UI | 69,471 | 80,822 | 54% | 2026-12-29 |
 | Server | 34,434 | 0 | 0% | 2026-12-29 |
@@ -23709,7 +23747,7 @@ Counts exclude prose and configuration files.
 | site | 3,437 | 353 | 9% | 2026-12-26 |
 | docs | 732 | 0 | 0% | 2026-12-29 |
 | .github | 88 | 0 | 0% | 2026-12-29 |
-| Tests | 0 | 538,812 | 100% | 2026-12-29 |
+| Tests | 0 | 538,926 | 100% | 2026-12-29 |
 
 # Trend (weekly git samples)
 
@@ -23722,7 +23760,7 @@ Counts exclude prose and configuration files.
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
 | 2026-W52 | 38b893ea56 | 401,373 | 622,740 | `gptme/server/api_v2.py` (6,983) |
-| 2026-W53 | 5ec4f36d1d | 405,384 | 632,476 | `gptme/server/api_v2.py` (7,054) |
+| 2026-W53 | f2b50111b2 | 405,429 | 632,590 | `gptme/server/api_v2.py` (7,054) |
 
 
    :parser: myst_parser.parsers.docutils_

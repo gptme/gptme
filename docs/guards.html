@@ -627,7 +627,10 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#rules">Rules</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#inside-gptme">Inside gptme</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#other-harnesses">Other harnesses</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#adding-rules">Adding rules</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#adding-rules">Adding rules</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#verification-policy-plugins">Verification policy plugins</a></li>
+</ul>
+</li>
 </ul>
             </nav>
         </div>
@@ -777,6 +780,40 @@ sent as <code class="docutils literal notranslate"><span class="pre">deny</span>
 </div>
 <p>A rule that raises denies the command. A plugin that fails to load is logged and
 skipped. Keep rules import-light: they run on every shell command.</p>
+<section id="verification-policy-plugins">
+<h3>Verification policy plugins<a class="headerlink" href="#verification-policy-plugins" title="Link to this heading">#</a></h3>
+<p><code class="docutils literal notranslate"><span class="pre">gptme.guards.verify_pipe.Policy</span></code> lets an agent add publication helper names
+and coordination claims while reusing the shared parser, pipefail proof and
+Bash correction. Its <code class="docutils literal notranslate"><span class="pre">publication(stage)</span></code> and <code class="docutils literal notranslate"><span class="pre">claim(stage)</span></code> callbacks take
+a tuple of parsed <code class="docutils literal notranslate"><span class="pre">Word</span></code> objects. They add protections; built-in publications
+remain protected. A claim’s failure gates any later command, even when that
+command does not publish. A standalone piped claim has no later work to gate.</p>
+<p>The <code class="docutils literal notranslate"><span class="pre">relevant(command)</span></code> callback is a conservative text screen for the agent’s
+names. When it matches unread syntax containing a pipe, evaluation denies and
+correction abstains. Keep literal data out of this screen where possible;
+a broad screen can refuse harmless quoted text in unsupported syntax.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">gptme.guards</span><span class="w"> </span><span class="kn">import</span> <span class="n">Decision</span><span class="p">,</span> <span class="n">verify_pipe</span>
+
+<span class="n">policy</span> <span class="o">=</span> <span class="n">verify_pipe</span><span class="o">.</span><span class="n">Policy</span><span class="p">(</span>
+    <span class="n">publication</span><span class="o">=</span><span class="k">lambda</span> <span class="n">stage</span><span class="p">:</span> <span class="n">stage</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">value</span> <span class="o">==</span> <span class="s2">"publish-result"</span><span class="p">,</span>
+    <span class="n">claim</span><span class="o">=</span><span class="k">lambda</span> <span class="n">stage</span><span class="p">:</span> <span class="n">stage</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">value</span> <span class="o">==</span> <span class="s2">"claim-work"</span><span class="p">,</span>
+    <span class="n">relevant</span><span class="o">=</span><span class="k">lambda</span> <span class="n">text</span><span class="p">:</span> <span class="s2">"publish-result"</span> <span class="ow">in</span> <span class="n">text</span> <span class="ow">or</span> <span class="s2">"claim-work"</span> <span class="ow">in</span> <span class="n">text</span><span class="p">,</span>
+<span class="p">)</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">verification_policy</span><span class="p">(</span><span class="n">command</span><span class="p">,</span> <span class="n">cwd</span><span class="p">,</span> <span class="n">env</span><span class="p">):</span>
+    <span class="n">reason</span> <span class="o">=</span> <span class="n">verify_pipe</span><span class="o">.</span><span class="n">evaluate</span><span class="p">(</span><span class="n">command</span><span class="p">,</span> <span class="n">policy</span><span class="o">=</span><span class="n">policy</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">reason</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">Decision</span><span class="p">(</span><span class="s2">"deny"</span><span class="p">,</span> <span class="n">reason</span><span class="p">,</span> <span class="s2">"agent-verification"</span><span class="p">)</span>
+    <span class="k">return</span> <span class="kc">None</span>
+</pre></div>
+</div>
+<p>Register that function through <code class="docutils literal notranslate"><span class="pre">gptme.guards</span></code> as above. It denies in every
+adapter. The standard Claude adapter’s <code class="docutils literal notranslate"><span class="pre">--rewrite</span></code> handles the built-in
+<code class="docutils literal notranslate"><span class="pre">verify-pipe</span></code> rule only. A custom Bash adapter may call
+<code class="docutils literal notranslate"><span class="pre">verify_pipe.rewrite(command,</span> <span class="pre">policy=policy)</span></code> under the same Bash/Monitor and
+<code class="docutils literal notranslate"><span class="pre">lastpipe</span></code> restrictions described above. A <code class="docutils literal notranslate"><span class="pre">None</span></code> result preserves the
+denial. Always pass the same policy to evaluation and correction.</p>
+</section>
 </section>
 </section>
 
@@ -830,7 +867,10 @@ skipped. Keep rules import-light: they run on every shell command.</p>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#rules">Rules</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#inside-gptme">Inside gptme</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#other-harnesses">Other harnesses</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#adding-rules">Adding rules</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#adding-rules">Adding rules</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#verification-policy-plugins">Verification policy plugins</a></li>
+</ul>
+</li>
 </ul>
   </nav></div>
 
