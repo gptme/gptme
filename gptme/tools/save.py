@@ -209,6 +209,29 @@ def preview_save(content: str, path: Path | None) -> str | None:
     return content
 
 
+# A longer file gets no diff on the web approval card: computing one could hold up
+# the reply, and the card still shows the full new content.
+_PENDING_DIFF_MAX_BYTES = 100_000
+
+
+def preview_pending_save(call: ToolUse, path: Path) -> str | None:
+    """What a ``save`` waiting for approval changes in the file at ``path``.
+
+    The terminal shows this diff before it asks (see ``preview_save``). A
+    server registers the call before running it, so it asks for the diff here.
+    None when there is nothing to compare: a new file, content that is missing or
+    not text, or a file too large to diff quickly.
+    """
+    content = (call.kwargs or {}).get("content", call.content)
+    if not isinstance(content, str) or len(content) > _PENDING_DIFF_MAX_BYTES:
+        return None
+    if not path.is_file() or path.stat().st_size > _PENDING_DIFF_MAX_BYTES:
+        return None
+    if _read_text_safe(path) is None:
+        return None
+    return preview_save(content, path)
+
+
 def preview_append(content: str, path: Path | None) -> str | None:
     """Prepare preview content for append operation."""
     assert path

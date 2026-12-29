@@ -102,6 +102,8 @@ export interface ToolUse {
   editable?: boolean;
   // Why the guardrail warns about this call, in words for the user
   guardrail_warning?: string | null;
+  // What a save changes in the file that is there now; absent for a new file
+  diff?: string;
 }
 
 export interface ConversationSummary {
