@@ -300,7 +300,7 @@ _QUOTED_ENDPOINT_CALL = re.compile(
     r"(\"[A-Za-z/](?:[\w/.?=&%:,+~{}<>-]|\$[A-Za-z_]\w*|\$\d|\$\{[A-Za-z_]\w*\})*\")"
     r"(?=[\s;|&)]|$)"
 )
-_CASE_WORD = re.compile(r"\bcase\b")
+_CASE_WORD = re.compile(r"(?<![\w./~-])case(?=\s)")
 
 
 def _settle_quoted_endpoints(command: str) -> str:
@@ -311,6 +311,8 @@ def _settle_quoted_endpoints(command: str) -> str:
     argument. Quotes are followed from the start of the command; syntax that
     this does not follow leaves the command as it is, which is the strict answer.
     """
+    if re.search(r"\w\\\n\w", command):  # a keyword can span two lines
+        return command
     out: list[str] = []
     quoted = [False]  # one entry per open `(`; True inside double quotes
     i, starts = 0, True  # whether a program can start here

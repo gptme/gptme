@@ -15,6 +15,7 @@ from gptme.guards import gh
         'for n in 1 2; do gh api "repos/o/r/pulls/$n" --jq .state; done',
         'H=$(gh api "repos/o/r/pulls/$N" --jq .head.sha); echo "$H"',
         'gh api -H "Accept: application/json" "search/issues?q=created:>=$D"',
+        'cd ~/src/use-case && gh api "repos/o/r/pulls/$N" --jq .case',
         'cd /tmp && timeout 20 gh api --paginate "repos/o/r/issues/$1/comments"',
         "echo 'it is'; if gh api \"repos/o/r/pulls/$N\" >/dev/null; then echo y; fi",
         'echo "head: $(gh api "repos/o/r/pulls/$N" --jq .head.sha)"',
@@ -48,7 +49,8 @@ def test_a_read_of_a_quoted_endpoint_is_allowed(command: str) -> None:
         # Quotes that are not quotes: a comment, a heredoc, a case pattern.
         'true # it\'s\nbash -c "; gh api "repos/$N" \' "',
         'cat <<E\n"\nE\nbash -c "; gh api "repos/$N" -q x"',
-        'x=$(case a in a) bash -c "; gh api "repos/$N" -q x";; esac)',
+        '"$(case a in a) bash -c "; gh api "repos/$N" -q x";; esac)"',
+        '"$(ca\\\nse a in a) bash -c "; gh api "repos/$N" -q x";; esac)"',
     ],
 )
 def test_an_endpoint_that_can_hide_options_is_still_refused(command: str) -> None:
