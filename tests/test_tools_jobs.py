@@ -854,6 +854,20 @@ def test_subshell_recovery_budget_covers_both_readings():
         assert "too much parsing work" in (shell_selfkill.find_self_kill(script) or "")
 
 
+def test_text_shared_by_both_readings_is_not_scanned_again():
+    from gptme.tools import shell_selfkill
+
+    def scans(script: str) -> int:
+        with patch.object(
+            shell_selfkill, "_split_subshells", wraps=shell_selfkill._split_subshells
+        ) as split:
+            assert shell_selfkill.find_self_kill(script) is None
+        return [c.args[0] for c in split.call_args_list].count("{echo,b}; ((1+2))")
+
+    rest = "; {echo,ok} $({echo,b}; ((1+2)))"
+    assert scans("echo kill >&-" + rest) == scans("echo kill" + rest) > 0
+
+
 def test_deeply_nested_substitution_is_refused_not_a_traceback():
     from gptme.tools.shell_selfkill import find_self_kill
 
