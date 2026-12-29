@@ -111,11 +111,11 @@ describe('durable message queue', () => {
     expect(withFile.options.pendingFiles![0]).toBe(file);
   });
 
-  it('follows storage when another tab sent, edited or began sending a message meanwhile', () => {
+  it('follows storage when another tab sent, edited or tried to send a message meanwhile', () => {
     const first = renderHook(() => useMessageQueue('owner-a'));
     act(() =>
       first.result.current[1](
-        ['sent', 'edited', 'sending'].map((id) => ({ id, text: id, options: {} }))
+        ['sent', 'edited', 'sending', 'failed'].map((id) => ({ id, text: id, options: {} }))
       )
     );
     first.unmount();
@@ -124,12 +124,14 @@ describe('durable message queue', () => {
       JSON.stringify([
         { id: 'edited', text: 'new text', options: {} },
         { id: 'sending', text: 'sending', sending: true, options: {} },
+        { id: 'failed', text: 'failed', sending: false, uploadFailed: true, options: {} },
       ])
     );
     const items = renderHook(() => useMessageQueue('owner-a')).result.current[0];
     expect(items).toMatchObject([
       { text: 'new text', uploadFailed: true },
       { text: 'sending', uploadFailed: true, saveUnknown: true },
+      { text: 'failed', uploadFailed: true },
     ]);
   });
 });

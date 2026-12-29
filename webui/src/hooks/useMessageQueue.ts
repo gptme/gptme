@@ -55,7 +55,10 @@ function readQueue(key: string): QueuedMessage[] {
       )
       .map((item) => {
         const mine = known.get(item.id);
-        if (mine && !mine.sending && !item.sending && !item.saveUnknown && mine.text === item.text)
+        // Stored prompts with files always count as failed: no other page has the files.
+        const triedElsewhere =
+          item.sending || item.saveUnknown || (item.uploadFailed && !item.missingFiles?.length);
+        if (mine && !mine.sending && !triedElsewhere && mine.text === item.text)
           return {
             ...item,
             options: mine.options,
