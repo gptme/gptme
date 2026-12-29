@@ -93,15 +93,34 @@ def test_range_with_too_large_a_number_is_left_alone(word: str) -> None:
     assert expand_word(word) == [word]
 
 
-def test_widest_range_is_judged_by_its_ends() -> None:
-    ends = [str(-(2**63)), str(2**63 - 1)]
-    assert expand_word("{" + "..".join(ends) + "}") == ends
+def test_widest_range_is_too_many_words() -> None:
+    with pytest.raises(TooManyWords):
+        expand_word(f"{{{-(2**63)}..{2**63 - 1}}}")
+
+
+def test_no_value_of_a_range_is_left_out(folder: Path) -> None:
+    assert expand_word("{1..1024}") == [str(n) for n in range(1, 1025)]
+    (folder / "notes50").symlink_to(folder / "sub" / "prod.env")
+    (folder / "pkg50").mkdir()
+    (folder / "pkg50" / "prod.env").write_text("client_secret=synthetic\n")
+    for values in ("{1..99}", "{1..5000}"):
+        assert reads_secret(f"cat notes{values}", folder)
+        assert reads_secret(f"grep -r client pkg{values}", folder)
+    assert not reads_secret("cat other{1..99}", folder)
+    assert not reads_secret("echo {1..5000}", folder)
+
+
+def test_braces_nested_too_deep_are_not_judged(folder: Path) -> None:
+    command = "cat sub/prod.{env,x}"
+    for name in "abcdef":
+        command = f"echo {{{name},$({command})}}"
+        assert reads_secret(command, folder)
 
 
 def test_number_of_words_is_bounded() -> None:
-    assert expand_word("{1..99999}") == ["1", "99999"]
-    with pytest.raises(TooManyWords):
-        expand_word("{a..z}" * 3)
+    for word in ("{1..1025}", "{1..99999}", "{a..z}" * 3):
+        with pytest.raises(TooManyWords):
+            expand_word(word)
     many = b"echo " + b"{a..z}" * 3
     assert expand_braces(many + b"; cat {c,d}") == (many + b"; cat c d", {many})
     nested = b"echo " + b"{a," * 5000 + b"b" + b"}" * 5000

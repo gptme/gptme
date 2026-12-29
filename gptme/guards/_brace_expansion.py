@@ -15,8 +15,6 @@ from ._credential_captured_stdin import hoisted_operands
 
 # Words that the braces of one script may add. A command beyond that is not expanded.
 _WORD_LIMIT = 1024
-# A longer range is judged by its two ends: `{1..5000}` names no secret by itself.
-_RANGE_LIMIT = 64
 # Braces inside a substitution inside braces need another pass.
 _PASSES = 3
 _RANGE = re.compile(r"(-?\d+|[A-Za-z])\.\.(-?\d+|[A-Za-z])(?:\.\.(-?\d+))?", re.ASCII)
@@ -87,14 +85,15 @@ def _range(body: str) -> list[str] | None:
     values = (
         range(first, last + 1, step) if first <= last else range(first, last - 1, -step)
     )
+    # Any of them can be a link to a secret file, so none is left out.
     # Not len(values), which fails for more than 2**63 values.
-    few = abs(last - first) // step < _RANGE_LIMIT
-    chosen = list(values) if few else [values[0], values[-1]]
+    if abs(last - first) // step >= _WORD_LIMIT:
+        raise TooManyWords
     if letters:
-        return [chr(v) for v in chosen]
+        return [chr(v) for v in values]
     padded = any(re.match(r"-?0\d", v) for v in match.group(1, 2))
     width = max(map(len, match.group(1, 2))) if padded else 0
-    return [f"{v:0{width}d}" for v in chosen]
+    return [f"{v:0{width}d}" for v in values]
 
 
 def _alternatives(pieces: list[str], start: int) -> tuple[list[str], int] | None:
@@ -232,10 +231,10 @@ def expand_braces(source: bytes) -> tuple[bytes, set[bytes]]:
     """*source* with the braces in its commands' words expanded.
 
     Also returns the text of every command and redirect left as written, because
-    its braces expand to more words than are judged.
+    its braces expand to more words than are judged or are nested too deep.
     """
     unjudged: set[bytes] = set()
-    for _ in range(_PASSES):
+    for left in range(_PASSES, -1, -1):
         if b"{" not in source:
             break
         edits: dict[int, tuple[int, list[str]]] = {}
@@ -246,6 +245,9 @@ def expand_braces(source: bytes) -> tuple[bytes, set[bytes]]:
                 try:
                     changed = _expand_words(source, words)
                 except (TooManyWords, RecursionError):
+                    unjudged.add(node.text or b"")
+                    continue
+                if changed and not left:
                     unjudged.add(node.text or b"")
                     continue
                 added = sum(len(w) for at, (_, w) in changed.items() if at not in edits)
