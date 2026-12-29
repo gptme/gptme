@@ -473,3 +473,20 @@ def test_list_in_an_option_value_can_add_operands(
 )
 def test_quoted_or_attached_lists_stay_allowed(command: str, workspace: Path) -> None:
     assert judge(command, workspace) == "allow"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "grep --exclude=.env -f .env clean/file.txt",
+        "grep --exclude=.env --file=.env clean/file.txt",
+        "grep --exclude=settings -f settings clean/file.txt",
+    ],
+)
+def test_exclusion_does_not_cover_a_pattern_file(command: str, workspace: Path) -> None:
+    assert judge(command, workspace) == "deny"
+
+
+def test_exclusion_still_covers_a_searched_file(workspace: Path) -> None:
+    command = "grep --exclude=.env FIRST .env clean/file.txt"
+    assert judge(command, workspace) == "allow"

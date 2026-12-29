@@ -376,8 +376,12 @@ def _segment_reason(
         operands = [by_raw[raw] for raw in search.raw_files]
         if not operands and recursive:
             operands = [Word((Fragment("unquoted", "."),))]
+    searched = len(operands)
+    if search is not None:
+        # Read as patterns whatever --exclude says about the searched files.
         operands.extend(split_commands(raw)[0][0] for raw in search.raw_pattern_files)
-    for word in operands:
+    for index, word in enumerate(operands):
+        filtered = search is not None and not search.ripgrep and index < searched
         if word.expands:
             if recursive:
                 raise _Unresolved
@@ -387,7 +391,7 @@ def _segment_reason(
         # A direct named credential remains a credential if it is absent.
         excluded = (
             search is not None
-            and not search.ripgrep
+            and filtered
             and not _selected(search, word.value, os.path.dirname(word.value) or ".")
         )
         if _is_cred_path(word.value) and not excluded:
@@ -401,7 +405,7 @@ def _segment_reason(
         for path in _operand_paths(word, cwd, budget):
             selected = (
                 search is None
-                or search.ripgrep
+                or not filtered
                 or _selected(search, path, os.path.dirname(path))
             )
             if selected and (_is_cred_path(path) or _links_to_cred(path)):
