@@ -1200,7 +1200,9 @@ def _describe_non_json_reply(provider: str, client: OpenAI, http_response) -> st
     url = urlsplit(str(http_response.url))
     server = f"{url.scheme}://{_netloc(url.hostname or '', url.port)}"
     text = f"{provider} answered {server} with {kind}, not a chat reply."
-    if not urlsplit(str(client.base_url)).path.rstrip("/").endswith("/v1"):
+    if (provider == "local" or is_custom_provider(provider)) and not urlsplit(
+        str(client.base_url)
+    ).path.rstrip("/").endswith("/v1"):
         text += " Check the base URL: it usually ends in /v1."
     return text
 
