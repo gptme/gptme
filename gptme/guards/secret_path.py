@@ -86,16 +86,20 @@ _AGENT_CREDENTIAL_ENV: tuple[tuple[str, str], ...] = (
 _credential_files_scan: ContextVar[list[str] | None] = ContextVar(
     "_credential_files_scan", default=None
 )
+# The same for ``_linked_secret_dirs``.
+_linked_dirs_scan: ContextVar[list[str] | None] = ContextVar(
+    "_linked_dirs_scan", default=None
+)
 
 _F = TypeVar("_F", bound=Callable[..., object])
 
 
 def _credential_files_scoped(func: _F) -> _F:
-    """Compute ``_agent_credential_files`` once per call of ``func``.
+    """Look up the locations that depend on the environment once per call of ``func``.
 
     A scan checks thousands of spellings, and each lookup costs a ``realpath``
-    per file. The list is not kept past the call: the environment, the cwd and
-    the symlinks it resolves can all change between two tool calls.
+    per file. The lists are not kept past the call: the environment, the cwd and
+    the symlinks they resolve can all change between two tool calls.
     """
 
     @functools.wraps(func)
@@ -103,9 +107,11 @@ def _credential_files_scoped(func: _F) -> _F:
         if _credential_files_scan.get() is not None:
             return func(*args, **kwargs)
         token = _credential_files_scan.set(_agent_credential_files())
+        linked_token = _linked_dirs_scan.set(_linked_secret_dirs())
         try:
             return func(*args, **kwargs)
         finally:
+            _linked_dirs_scan.reset(linked_token)
             _credential_files_scan.reset(token)
 
     return wrapper  # type: ignore[return-value]
@@ -142,6 +148,22 @@ def _agent_credential_files() -> list[str]:
                 if spelling not in files:
                     files.append(spelling)
     return files
+
+
+def _linked_secret_dirs() -> list[str]:
+    """Where entries of ``_SECRET_HOME_DIRS`` that are links (dotfiles) really are."""
+    scanned = _linked_dirs_scan.get()
+    if scanned is not None:
+        return scanned
+    dirs: list[str] = []
+    home = os.path.realpath(Path.home())
+    for secret_dir in _SECRET_HOME_DIRS:
+        path = _normalize_path_token(secret_dir)
+        real = os.path.realpath(path)
+        # A link to the home directory or above it would make everything secret.
+        if real != path and not _path_has_prefix(home, real):
+            dirs.append(real)
+    return dirs
 
 
 # Absolute path prefixes that are always sensitive.
@@ -326,7 +348,7 @@ def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
     for secret_dir in _SECRET_HOME_DIRS:
         if _path_has_prefix(expanded, _normalize_path_token(secret_dir)):
             return True
-    for secret_file in _agent_credential_files():
+    for secret_file in (*_agent_credential_files(), *_linked_secret_dirs()):
         if _path_has_prefix(expanded, secret_file):
             return True
 

@@ -1105,6 +1105,52 @@ def _check_reader_path(
     return None
 
 
+def _link_targets(args: list[str]) -> Iterator[tuple[str, str]]:
+    """Yield ``(target, folder)`` for each symlink that ``ln`` with ``args`` makes.
+
+    A relative target is read from the folder the link is in. The destination can
+    be that folder or the link itself, and it may not exist yet, so both are given.
+    """
+    symbolic = False
+    folder: str | None = None
+    operands: list[str] = []
+    words = iter(args)
+    for word in words:
+        if word == "--":
+            operands.extend(words)
+        elif word.startswith("--"):
+            name, has_value, value = word.partition("=")
+            if len(name) > 3 and "--symbolic".startswith(name):
+                symbolic = True
+            elif len(name) > 2 and "--target-directory".startswith(name):
+                folder = value if has_value else next(words, "")
+            elif name == "--suffix" and not has_value:
+                next(words, None)
+        elif word.startswith("-") and word != "-":
+            for index, letter in enumerate(word[1:], start=2):
+                if letter == "s":
+                    symbolic = True
+                elif letter in "tS":
+                    value = word[index:] or next(words, "")
+                    if letter == "t":
+                        folder = value
+                    break
+        else:
+            operands.append(word)
+    if not symbolic:
+        return
+    if folder is not None:
+        folders = [folder]
+    elif len(operands) > 1:
+        destination = operands.pop()
+        folders = [destination, os.path.dirname(destination.rstrip("/"))]
+    else:
+        return  # made in the cwd, where the target is judged like any other word
+    for target in operands:
+        for parent in folders:
+            yield target, parent
+
+
 def find_secret_reach(
     command: str,
     is_secret: Callable[[str], bool],
@@ -1193,6 +1239,14 @@ def _find_reach(
             # Each nested script is shorter than its parent, so this ends.
             if script := _command_string(words[1:], wrapper=name):
                 pending.extend((root, {}) for root in parse_readings(script.encode()))
+            continue
+        if name == "ln":
+            # The link doesn't exist yet, so what a later command in the same
+            # line reads through it can only be judged here.
+            for linked, folder in _link_targets(words[1:]):
+                path = os.path.join(normalize(folder), normalize(linked))
+                if is_secret(path) or links_to_secret(path):
+                    return linked
             continue
         if name not in _READERS:
             continue

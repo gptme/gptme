@@ -1,0 +1,107 @@
+"""Where a link leads: one the command is about to make, and a linked config folder."""
+
+import os
+from pathlib import Path
+
+import pytest
+
+from gptme.guards import check
+from gptme.hooks.guardrails import _file_tool_secret_path_reason
+from gptme.tools.base import ToolUse
+
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX paths")
+
+
+@pytest.fixture
+def work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = tmp_path / "home"
+    work = home / "work"
+    work.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    for var in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.chdir(work)
+    return work
+
+
+def _action(command: str, cwd: Path) -> str:
+    return check(command, cwd=cwd, env={}).action
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "mkdir a && ln -s ../../.config/gptme a/cfg && grep -R key a",
+        "mkdir a\nln -s ../../.ssh a/k\ngrep -R key a",
+        "mkdir a && ln -s ../../.ssh a",
+        "ln -s ../../.ssh a/",
+        "ln -sfn ../../.ssh a/k",
+        "ln -s notes ../../.ssh a",
+        "cd a && ln -s ../../.ssh k",
+        "cd a && ln -s ../../../.ssh b/k",
+        "ln -s -t a ../../.ssh",
+        "ln -st a ../../.ssh",
+        "ln -sta ../../.ssh",
+        "ln --symbolic --target-directory=a ../../.ssh",
+        "ln --sym --target a ../../.ssh",
+        "ln -s -S .bak ../../.ssh a/k",
+        "ln -s -- ../../.ssh a/k",
+        "ln ../../.ssh a/k -s",
+        "ln -s ../../.ssh ~/work/a/k",
+        "/bin/ln -s ../../.ssh a/k",
+        "sudo ln -s ../../.ssh a/k",
+        "bash -c 'ln -s ../../.ssh a/k'",
+        "(ln -s ../../.ssh a/k)",
+    ],
+)
+def test_target_is_read_from_the_folder_of_the_link(command: str, work: Path) -> None:
+    assert _action(command, work) == "deny"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ln -s ../src/lib a/lib",
+        "cd a && ln -s ../../src/lib b/lib",
+        "ln -s ../../.venv a/.venv",
+        "ln -sfn ../other/node_modules web/node_modules",
+        "ln -s ~/work/lib a/lib",
+        "ln -s lib",
+        "ln -s",
+        "ln -s -t",
+        "ln notes a/b",
+        "echo ln -s ../../.ssh a/k",
+    ],
+)
+def test_ordinary_links_stay_allowed(command: str, work: Path) -> None:
+    assert _action(command, work) == "allow"
+
+
+@pytest.mark.parametrize("name", [".ssh", ".config/gptme"])
+def test_linked_folder_is_secret_where_it_really_is(name: str, work: Path) -> None:
+    real = work.parent / "dotfiles" / "folder"
+    real.mkdir(parents=True)
+    (real / "settings").write_text("key\n", encoding="utf-8")
+    (real.parent / "vimrc").write_text("x\n", encoding="utf-8")
+    link = work.parent / name
+    link.parent.mkdir(exist_ok=True)
+    link.symlink_to(real)
+    (work / "notes").symlink_to(real / "settings")
+    (work / "folder").symlink_to("../dotfiles/folder")
+
+    for path in ("notes", "folder/settings", "~/dotfiles/folder/settings"):
+        assert _action(f"cat {path}", work) == "deny", path
+        assert _file_tool_secret_path_reason(ToolUse("patch", [path], "x")), path
+    assert _action("cat ~/dotfiles/vimrc", work) == "allow"
+    assert not _file_tool_secret_path_reason(
+        ToolUse("patch", ["~/dotfiles/vimrc"], "x")
+    )
+
+
+@pytest.mark.parametrize("target", [".", "/"])
+def test_folder_linked_to_home_does_not_make_everything_secret(
+    target: str, work: Path
+) -> None:
+    (work.parent / ".aws").symlink_to(target)
+    (work / "notes").write_text("x\n", encoding="utf-8")
+    assert _action("cat notes ~/work/notes", work) == "allow"
