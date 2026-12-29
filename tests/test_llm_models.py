@@ -874,6 +874,20 @@ class TestClosestModelMatch:
         assert caplog.text.count("Unknown local model llama-3-not-listed") == 1
         assert caplog.text.count("Unknown local model other-not-listed") == 1
 
+    def test_local_fallback_logs_after_debug_enabled(self, caplog):
+        """A lookup while DEBUG is off must not consume the dedup key for later DEBUG runs."""
+        from gptme.llm.models.resolution import _logged_warnings
+
+        _logged_warnings.clear()
+        with caplog.at_level(logging.WARNING, logger="gptme.llm.models.resolution"):
+            get_model("local/llama-3-not-listed")
+        assert "Unknown local model llama-3-not-listed" not in caplog.text
+
+        with caplog.at_level(logging.DEBUG, logger="gptme.llm.models.resolution"):
+            get_model("local/llama-3-not-listed")
+            get_model("local/llama-3-not-listed")
+        assert caplog.text.count("Unknown local model llama-3-not-listed") == 1
+
     @patch(
         "gptme.llm.models.listing._get_models_for_provider",
         side_effect=Exception("offline"),

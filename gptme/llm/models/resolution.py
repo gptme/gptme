@@ -280,6 +280,8 @@ def log_warn_once(msg: str):
 
 def log_debug_once(msg: str, *args: object):
     """Like `log_warn_once`, but at debug level; dedups on the formatted message."""
+    if not logger.isEnabledFor(logging.DEBUG):
+        return
     key = "debug:" + (msg % args if args else msg)
     with _logged_warnings_lock:
         if key in _logged_warnings:
