@@ -10378,9 +10378,12 @@ What you get
   with the same tools as a local install.
 - **Model access through your account**, billed with usage-based credits, so you
   don't need keys from individual model providers.
-- **Public Git repositories** can be cloned as on any machine. Giving an instance
-  access to your private GitHub repositories is not available yet; until then,
-  pushing needs credentials you set up in the instance yourself.
+- **Public Git repositories** can be cloned as on any machine. A managed GitHub
+  connection (an app or OAuth sign-in that gives an instance access to your
+  private repositories) is not available yet. Until then, cloning private
+  repositories and pushing need credentials you set up in the instance yourself.
+  Use a fine-grained token limited to the repositories you need, since anything
+  in the instance can use it.
 
 Ways to connect
 ---------------
@@ -23631,7 +23634,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 404,337 source lines · 629,743 test lines · generated 2026-12-29T08:08:15+00:00
+Profile: **monorepo** · 404,337 source lines · 629,743 test lines · generated 2026-12-29T08:15:38+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23708,7 +23711,7 @@ Counts exclude prose and configuration files.
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
 | 2026-W52 | 38b893ea56 | 401,373 | 622,740 | `gptme/server/api_v2.py` (6,983) |
-| 2026-W53 | 615e6e511c | 404,337 | 629,743 | `gptme/server/api_v2.py` (7,039) |
+| 2026-W53 | 1811d8a7a6 | 404,337 | 629,743 | `gptme/server/api_v2.py` (7,039) |
 
 
    :parser: myst_parser.parsers.docutils_
