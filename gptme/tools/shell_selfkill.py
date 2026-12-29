@@ -1197,7 +1197,8 @@ def _is_arithmetic(span: str) -> bool:
     return inner_end == len(span) - 1 and span[-1] == ")"
 
 
-# Bound the cumulative suffix sizes copied and scanned during error recovery.
+# Bound the cumulative suffix sizes copied and scanned during error recovery,
+# over all the texts one script is checked as.
 _SUBSHELL_SCAN_MAX = 1_000_000
 
 
@@ -1205,7 +1206,20 @@ class _SubshellOverflow(Exception):
     pass
 
 
-def _split_subshells(cmd: str) -> str:
+class _ScanBudget:
+    """Scan work spent so far. Each nesting level and each brace-expanded copy
+    is scanned again, so a limit per call would multiply with the nesting."""
+
+    def __init__(self) -> None:
+        self.work = 0
+
+    def charge(self, size: int) -> None:
+        self.work += size
+        if self.work > _SUBSHELL_SCAN_MAX:
+            raise _SubshellOverflow
+
+
+def _split_subshells(cmd: str, budget: _ScanBudget) -> str:
     """``cmd`` with ``( (`` for each ``((`` that bash reads as two subshells.
 
     bash takes ``((`` as arithmetic only if it closes with ``))``; tree-sitter
@@ -1213,11 +1227,8 @@ def _split_subshells(cmd: str) -> str:
     a space more in quoted text does not add or hide a command.
     """
     out, done = [], 0
-    work = 0
     for match in re.finditer(r"(?<!\$)\((?=\()", cmd):
-        work += len(cmd) - match.start()
-        if work > _SUBSHELL_SCAN_MAX:
-            raise _SubshellOverflow
+        budget.charge(len(cmd) - match.start())
         nested = "$" + cmd[match.start() :]
         if not _is_arithmetic(nested[: _skip_quoted(nested, 0)]):
             out.append(cmd[done : match.end()])
@@ -1338,6 +1349,7 @@ def _find_self_kill_in(
     depth: int = 0,
     skip_substitutions: bool = False,
     seen: set[tuple[str, int, bool]] | None = None,
+    budget: _ScanBudget | None = None,
 ) -> str | None:
     """``cmd``'s self-kill refusal, or ``None``.
 
@@ -1356,13 +1368,14 @@ def _find_self_kill_in(
     # The same substitution is reached through the tree and through the raw text.
     # Checking each text once keeps nesting linear.
     seen = set() if seen is None else seen
+    budget = _ScanBudget() if budget is None else budget
     if (cmd, depth, skip_substitutions) in seen:
         return None
     seen.add((cmd, depth, skip_substitutions))
 
     src = cmd.encode(errors="surrogateescape")
     root = _parse_bash(src)
-    split = _split_subshells(cmd) if root.has_error else cmd
+    split = _split_subshells(cmd, budget) if root.has_error else cmd
     # bash 5.2 forgets that a heredoc delimiter was quoted when it reads a `((`
     # again as subshells.
     quoting_lost = split != cmd
@@ -1377,7 +1390,9 @@ def _find_self_kill_in(
         # below visits their substitutions.
         text = _without_heredoc_bodies(root, src).decode(errors="surrogateescape")
         for inner in _error_substitution_bodies(text):
-            if found := _find_self_kill_in(inner, protected, depth, seen=seen):
+            if found := _find_self_kill_in(
+                inner, protected, depth, seen=seen, budget=budget
+            ):
                 return found
     stack = [root]
     # `kill 2>/dev/null PID` parses as `kill` and a redirect that holds the PID.
@@ -1419,14 +1434,21 @@ def _find_self_kill_in(
                     bodies += _error_substitution_bodies(text, in_double=True)
                 for inner in bodies:
                     if len(inner) < len(cmd) and (
-                        found := _find_self_kill_in(inner, protected, depth, seen=seen)
+                        found := _find_self_kill_in(
+                            inner, protected, depth, seen=seen, budget=budget
+                        )
                     ):
                         return found
             if depth < _BRACE_DEPTH_MAX and "{" in text:
                 expanded = _expand_braces(text, protected)
                 if expanded != text and (
                     found := _find_self_kill_in(
-                        expanded, protected, depth + 1, node.type == "command", seen
+                        expanded,
+                        protected,
+                        depth + 1,
+                        node.type == "command",
+                        seen,
+                        budget,
                     )
                 ):
                     return found
@@ -1491,7 +1513,9 @@ def _find_self_kill_in(
                 text, in_double=node.type != "expansion"
             ):
                 if len(inner) < len(cmd) and (
-                    found := _find_self_kill_in(inner, protected, depth, seen=seen)
+                    found := _find_self_kill_in(
+                        inner, protected, depth, seen=seen, budget=budget
+                    )
                 ):
                     return found
         stack.extend(reversed(node.children))

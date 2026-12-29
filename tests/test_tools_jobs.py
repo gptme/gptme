@@ -730,9 +730,16 @@ def test_subshell_recovery_budget_refuses_before_execution(_shellcheck, scans):
         ) as arithmetic:
             if scans < len(costs):
                 with pytest.raises(shell_selfkill._SubshellOverflow):
-                    shell_selfkill._split_subshells(script)
+                    shell_selfkill._split_subshells(
+                        script, shell_selfkill._ScanBudget()
+                    )
             else:
-                assert shell_selfkill._split_subshells(script) == script
+                assert (
+                    shell_selfkill._split_subshells(
+                        script, shell_selfkill._ScanBudget()
+                    )
+                    == script
+                )
             assert arithmetic.call_count == scans
         messages, bash = _run_shell(script)
     if scans < len(costs):
@@ -813,6 +820,23 @@ def test_subshell_recovery_default_budget():
     messages, bash = _run_shell(script)
     assert any("too much parsing work" in m.content for m in messages)
     bash.assert_not_called()
+
+
+@pytest.mark.timeout(10)
+def test_subshell_recovery_budget_covers_all_nesting_levels():
+    """Every level is under the budget; scanned level by level they are far over it."""
+    import re
+
+    from gptme.tools import shell_selfkill
+
+    script = "echo kill\n" + "echo aaaaaaaaaaaaaaaa\n" * 800
+    for _ in range(20):
+        script = f"((( x + $({{echo,b}}; {script}\n))))\n"
+    cost = sum(len(script) - m.start() for m in re.finditer(r"\((?=\()", script))
+    assert cost < shell_selfkill._SUBSHELL_SCAN_MAX
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={2}):
+        refusal = shell_selfkill.find_self_kill(script)
+    assert "too much parsing work" in (refusal or "")
 
 
 def test_deeply_nested_substitution_is_refused_not_a_traceback():
