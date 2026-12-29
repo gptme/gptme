@@ -283,13 +283,47 @@ def _drop_message_options(text: str) -> str:
     return _DATA_OPTION_TEXT_RE.sub(strip, text)
 
 
+def _drop_clobber_bars(text: str) -> str:
+    """Remove the ``|`` of each ``>|`` or ``N>|`` redirection.
+
+    It writes a file even under ``noclobber`` and is not a pipe. Only a ``>``
+    outside quotes and not escaped counts: ``\\>| cat`` pipes a ``>`` to cat.
+    ``>>|`` and ``&>|`` are syntax errors in bash and keep their bar.
+    """
+    if ">|" not in text:
+        return text
+    quote_at = _quote_state_at(text)
+    kept: list[str] = []
+    escaped = False
+    redirect = False  # the previous character is an operator `>` that may clobber
+    for i, ch in enumerate(text):
+        if ch == "|" and redirect:
+            redirect = False
+            continue
+        redirect = (
+            ch == ">"
+            and not escaped
+            and not quote_at[i]
+            and (i == 0 or text[i - 1] not in "<>&")
+        )
+        if escaped:
+            escaped = False
+        elif ch == "\\" and quote_at[i] != "'":
+            escaped = True
+        kept.append(ch)
+    return "".join(kept)
+
+
 def _live_text(command: str) -> str:
     """*command* without text that is plainly data.
 
     Quoted heredoc bodies and message text given to a data option are not a
-    pipeline: ``-m 'a | b'`` or a PR body table must not trip the guard.
+    pipeline: ``-m 'a | b'`` or a PR body table must not trip the guard. Nor is
+    the bar of a ``>|`` redirection.
     """
-    return _drop_message_options(_drop_heredocs(command, _is_message_heredoc))
+    return _drop_clobber_bars(
+        _drop_message_options(_drop_heredocs(command, _is_message_heredoc))
+    )
 
 
 _PIPE_RE = re.compile(r"(?<!\|)\|(?!\|)")
