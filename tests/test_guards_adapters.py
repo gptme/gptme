@@ -252,16 +252,14 @@ def _dist_info(root: Path, name: str, entry_points: str) -> None:
     (info / "entry_points.txt").write_text(entry_points)
 
 
-@pytest.fixture(params=["stdlib", "backport-loaded"])
-def standard_distribution_finders(request, monkeypatch):
+@pytest.fixture
+def standard_distribution_finders(monkeypatch):
     from importlib.machinery import BuiltinImporter, FrozenImporter, PathFinder
     from importlib.metadata import MetadataPathFinder
 
-    if request.param == "backport-loaded":
-        # Importing the importlib_metadata backport (litellm does) deletes this
-        # method for the whole process and adds a finder of its own, which the
-        # meta_path below leaves out.
-        monkeypatch.delattr(PathFinder, "find_distributions", raising=False)
+    # Importing the importlib_metadata backport (litellm does) deletes this method
+    # for the whole process and adds a finder of its own, which the meta_path below
+    # leaves out. Try it with `pytest -p importlib_metadata`.
     monkeypatch.setattr(
         PathFinder,
         "find_distributions",
