@@ -1084,6 +1084,10 @@ def _spawn_subagent(
         raise ValueError(
             "ACP cannot enforce the parent tool allowlist; use thread or subprocess mode."
         )
+    if use_acp and parent_allow_hosts is not None:
+        raise ValueError(
+            "ACP cannot enforce the parent host allowlist; use thread or subprocess mode."
+        )
     tools_arg = (
         _exec._capture_subprocess_tools(profile, parent_tool_allowlist)
         if use_subprocess and not use_acp
@@ -2426,6 +2430,10 @@ def subagent_continue(
     if sa.use_acp and parent_tool_allowlist is not None:
         raise ValueError(
             "ACP cannot enforce the parent tool allowlist; use thread or subprocess mode."
+        )
+    if sa.use_acp and parent_allow_hosts is not None:
+        raise ValueError(
+            "ACP cannot enforce the parent host allowlist; use thread or subprocess mode."
         )
     # Tool selection may raise; do it before taking ownership of the writer lease.
     tools_arg = (
