@@ -75,6 +75,9 @@ _PLAIN_SED_SCRIPT = re.compile(
 _HEREDOC = re.compile(
     r"(?<!<)<<(-)?[ \t]*(['\"]?)(\w+)\2(?=[\s;&|>])([^\n]*)\n(?:.*\n)*?(?(1)\t*)\3(?=\n|\Z)"
 )
+_MAX_GLOB_CANDIDATES = 2000
+# Silences errors at the very end of a command; its ``2`` is no operand.
+_STDERR_AT_END = re.compile(r"[ \t]2>(?:/dev/null|&1)\s*\Z")
 _REDIRECTIONS = frozenset({">", ">>", "<", ">&", "<&", "&>", "&>>", ">|", "<<<"})
 
 # Sensitive home-relative directory prefixes (resolved against "~").
@@ -226,6 +229,9 @@ def _only_note_commands(cmd: str, cwd: Path | None = None) -> bool:
             _shell_tokens(cmd[: heredoc.start()])
             _shell_tokens(heredoc[4])
             cmd = cmd[: heredoc.start()] + heredoc[4] + cmd[heredoc.end() :]
+        while stderr := _STDERR_AT_END.search(cmd):
+            _shell_tokens(cmd[: stderr.start()])  # raises if it is in quotes
+            cmd = cmd[: stderr.start()]
         if re.search(r"(?:^|[\s;&|<>])#", cmd):
             return False  # quotes in a comment would hide the lines after it
         if re.search(r"(['\"])[;&|<>\n]*\1", cmd):
@@ -270,9 +276,13 @@ def _is_note_command(words: list[str], cwd: Path | None = None) -> bool:
     if leaving and any(map(leaving.match, args)):
         return False
     if name in ("cp", "mv"):
-        end = args.index("--") if "--" in args else len(args)
-        operands = [arg for arg in args[:end] if arg == "-" or arg[:1] != "-"]
-        operands += args[end + 1 :]  # after ``--`` also names like ``-up``
+        # After ``--`` a word like ``-up`` is a file, and with POSIXLY_CORRECT set
+        # also after the first file.
+        operands = args
+        while operands and operands[0][:1] == "-" and operands[0] not in ("-", "--"):
+            operands = operands[1:]
+        if operands[:1] == ["--"]:
+            operands = operands[1:]
         return all(_is_plain_source(source, cwd) for source in operands[:-1])
     return True
 
@@ -301,6 +311,34 @@ def _is_plain_source(source: str, cwd: Path | None) -> bool:
     )
 
 
+def _glob_candidates(pattern: str) -> list[str] | None:
+    """Every path the glob ``pattern`` could stand for; None if there are too many.
+
+    A part with a glob counts as matching the whole folder, hidden names too:
+    what it really matches depends on the shell's options.
+    """
+    paths = ["/"]
+    for part in Path(pattern).parts[1:]:
+        if part == "**":
+            return None  # any depth with ``globstar``
+        if not glob.has_magic(part):
+            paths = [os.path.join(path, part) for path in paths]
+            continue
+        found: list[str] = []
+        for path in paths:
+            try:
+                with os.scandir(path) as entries:
+                    found += (entry.path for entry in entries)
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except OSError:
+                return None
+            if len(found) > _MAX_GLOB_CANDIDATES:
+                return None
+        paths = found
+    return paths
+
+
 def _is_gptme_note(expanded: str, config_dir: str) -> bool:
     """Whether ``expanded`` is one of the user's notes in gptme's ``config_dir``.
 
@@ -312,6 +350,17 @@ def _is_gptme_note(expanded: str, config_dir: str) -> bool:
     folders = [os.path.join(config_dir, name) for name in _GPTME_NOTE_DIRS]
     if not any(_path_has_prefix(expanded, folder) for folder in folders):
         return False
+    paths = [expanded]
+    if glob.has_magic(expanded):
+        candidates = _glob_candidates(expanded)
+        if candidates is None:
+            return False
+        paths += candidates
+    return all(_is_note_target(path, config_dir) for path in paths)
+
+
+def _is_note_target(expanded: str, config_dir: str) -> bool:
+    """Whether a path in a note folder does not lead to a secret through a link."""
     try:
         resolved = os.path.realpath(expanded)
         if resolved == expanded:

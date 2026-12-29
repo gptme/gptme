@@ -405,3 +405,54 @@ def test_a_removed_process_cwd_does_not_deny_every_copy(
         assert not reads_secret(command), command
     copy = check(f"cp {config_dir}/memory/link.md b", env={})
     assert (copy.action, copy.rule) == ("deny", "secret-path")
+
+
+def test_writes_through_a_glob_do_not_follow_a_link(config_dir: Path) -> None:
+    Path("a.md").write_text("tea\n", encoding="utf-8")
+    memory = config_dir / "memory"
+    (memory / "u*").mkdir()  # a real name with a glob in it hides nothing
+    for command in (
+        f"echo x > {memory}/l*.md",
+        f"tee {memory}/u*/config.toml <<< x",
+        f"rm {memory}/u?/twitter.json",
+        f"touch {memory}/u*/new.toml",
+        f"cp a.md {memory}/l*.md",
+        f"rm {memory}/**/config.toml",
+        f"tr a b < {memory}/l*.md",
+        f"rm {config_dir}/memory/*/up/config.toml",
+    ):
+        assert _denied(command), command
+    (memory / "link.md").rename(memory / ".link.md")
+    assert _denied(f"echo x > {memory}/*.md")  # ``shopt -s dotglob``
+    (memory / ".link.md").unlink()
+    (memory / "up").unlink()
+    (memory / "b.md").symlink_to(memory / "a.md")
+    for command in (
+        f"rm {memory}/*.md",
+        f"rm {config_dir}/skills/*/old.md",
+        f"tr a b < {memory}/a*.md",
+    ):
+        assert not _denied(command), command
+
+
+def test_copying_a_note_with_errors_silenced(config_dir: Path) -> None:
+    Path("a.md").write_text("tea\n", encoding="utf-8")
+    Path("up").symlink_to(config_dir)
+    Path("a 2>&1").symlink_to(config_dir)
+    memory = config_dir / "memory"
+    for end in ("2>/dev/null", "2>&1", "2>/dev/null 2>&1\n"):
+        assert not _denied(f"cp a.md {memory}/ {end}"), end
+        assert _denied(f"cp up {memory}/ {end}"), end
+    assert _denied(f"mv 'a 2>&1' {memory}/")
+    assert _denied(f"mv -t {memory} 'a 2>&1'")
+
+
+def test_a_dash_name_after_the_first_file_is_a_file(config_dir: Path) -> None:
+    """With ``POSIXLY_CORRECT`` set, options end at the first file."""
+    Path("a.md").write_text("tea\n", encoding="utf-8")
+    Path("-up").symlink_to(config_dir)
+    memory = config_dir / "memory"
+    assert _denied(f"mv a.md -up {memory}/")
+    assert _denied(f"mv -- -up {memory}/")
+    assert not _denied(f"mv -f -- a.md {memory}/")
+    assert not _denied(f"cp -v a.md {memory}/")
