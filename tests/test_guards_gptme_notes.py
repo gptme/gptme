@@ -286,3 +286,71 @@ def test_python_stays_strict(config_dir: Path) -> None:
     """``Path(...).parent`` leads out in ways the guard does not follow."""
     code = f"from pathlib import Path\nprint((Path('{config_dir}/memory').parent / 'config.toml').read_text())"
     assert _ipython_secret_path_reason(code)
+
+
+@pytest.mark.parametrize("link", ["..", "../config.toml", "../oauth"])
+def test_no_link_is_moved_into_a_note_folder(config_dir: Path, link: str) -> None:
+    memory = config_dir / "memory"
+    Path("up").symlink_to(link)
+    Path("-up").symlink_to(link)
+    Path("folder").mkdir()
+    Path("folder/up").symlink_to(link)
+    Path("a.md").write_text("walnuts\n", encoding="utf-8")
+    for command in (
+        f"mv up {memory}/",
+        f"mv a.md up {memory}/",
+        f"mv * {memory}/",
+        f"mv -t {memory} up",
+        f"cp -P up {memory}/",
+        f"mv folder {memory}/",
+        f"cp -r folder {memory}/",
+        f"mv up x; mv x {memory}/",
+        f"mv -- -up {memory}/",
+        f"cp -P -- a.md -up {memory}/",
+    ):
+        assert _denied(command), command
+    assert not _denied(f"mv a.md {memory}/")
+    assert not _denied(f"mv -- a.md {memory}/")
+    assert not _denied(f"cp ~/work/a.md {memory}/b.md")
+
+
+def test_links_in_a_note_folder_are_not_followed(config_dir: Path) -> None:
+    memory = config_dir / "memory"
+    for command in (
+        f"grep -R sk- {memory}",
+        f"grep -inR sk- {memory}",
+        f"grep --dereference-recursive sk- {memory}",
+        f"rg -L sk- {memory}",
+        f"rg -nL sk- {memory}",
+        f"rg --follow sk- {memory}",
+        f"cp -rL {memory} m",
+        f"cp -r --dereference {memory} m",
+        f"cp {memory}/* .",
+        f"find -L {memory} -name '*.toml'",
+    ):
+        assert _denied(command), command
+    assert not _denied(f"grep -rn walnuts {memory}")
+    assert not _denied(f"cp {memory}/a.md .")
+
+
+def test_followed_link_to_a_secret_folder(config_dir: Path) -> None:
+    if config_dir.is_symlink():
+        pytest.skip("the link's target has a name no rule knows")
+    work = Path.cwd()
+    (work / "a" / "b").mkdir(parents=True)
+    (work / "a" / "b" / "cfg").symlink_to(config_dir)
+    (work / "c").mkdir()
+    (work / "c" / "cfg").symlink_to(config_dir)
+    (work / "d").mkdir()
+    (work / "d" / "docs").symlink_to(work)
+    for command in ("grep -R sk- a", "grep -R sk- c", "rg -L sk- c", "rg -L sk-"):
+        assert _denied(command), command
+        assert reads_secret(command, work), command
+    for command in (
+        "grep -r sk- c",
+        "rg sk- c",
+        "grep -Rl sk- c",
+        "grep -R --exclude-dir=cfg sk- c",
+        "grep -R sk- d",
+    ):
+        assert not _denied(command), command

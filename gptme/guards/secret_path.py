@@ -8,6 +8,7 @@ secret-path shell command checks without importing ``gptme.hooks`` or
 from __future__ import annotations
 
 import functools
+import glob
 import os
 import re
 import shlex
@@ -51,14 +52,19 @@ _NOTE_COMMANDS = frozenset(
     "cat cp cut echo egrep fgrep find grep head ls mkdir mv printf rg rm sed sort"
     " stat tail tee touch tr true uniq wc".split()
 )
-# Options of these that run a program, read file names from a file or set a variable.
+# Options of these that run a program, read file names from a file, set a variable
+# or follow links found inside a folder.
 _LEAVING_OPTION = {
-    "find": re.compile(r"-(?:exec|ok|files0-from)"),
+    "cp": re.compile(r"-[A-Za-z]*[LHt]|--(?:d|t)"),  # --dereference, --target-directory
+    "find": re.compile(r"-(?:exec|ok|files0-from|[LH]|follow)"),
+    "grep": re.compile(r"-[A-Za-z0-9]*R|--der"),  # --dereference-recursive
+    "mv": re.compile(r"-[A-Za-z]*t|--t"),  # --target-directory
     "printf": re.compile(r"-v"),  # sets a variable, also ``HOME``
-    "rg": re.compile(r"--(?:pre|hostname-bin)(?:=|$)"),
+    "rg": re.compile(r"-[A-Za-z0-9.]*L|--(?:(?:pre|hostname-bin)(?:=|$)|follow)"),
     "sort": re.compile(r"--[cf]"),  # --compress-program, --files0-from
     "wc": re.compile(r"--f"),  # --files0-from
 }
+_LEAVING_OPTION["egrep"] = _LEAVING_OPTION["fgrep"] = _LEAVING_OPTION["grep"]
 # ``sed`` can run programs too (``1e cmd``, ``s/a/b/e``), so only plain scripts.
 _PLAIN_SED_OPTION = re.compile(r"-[nEr]*(?:i\S*)?")
 _PLAIN_SED_SCRIPT = re.compile(
@@ -192,14 +198,14 @@ def note_dirs_secret(secret: bool = True) -> Iterator[None]:
         _note_dirs_secret.reset(token)
 
 
-def _command_may_leave_folder(cmd: str) -> bool:
+def _command_may_leave_folder(cmd: str, cwd: Path | None = None) -> bool:
     """Whether ``cmd`` could lead from a note folder to the logins next to it.
 
     Quotes are dropped first, because ``"."./config.toml`` is ``../config.toml``.
     """
     text = re.sub(r"\$(?:HOME|XDG_CONFIG_HOME)\b", "", re.sub(r"['\"]", "", cmd))
     text = re.sub(r"\$\{(?:HOME|XDG_CONFIG_HOME)\}", "", text)
-    return bool(_MAY_LEAVE_FOLDER.search(text)) or not _only_note_commands(cmd)
+    return bool(_MAY_LEAVE_FOLDER.search(text)) or not _only_note_commands(cmd, cwd)
 
 
 def _shell_tokens(text: str) -> list[str]:
@@ -211,7 +217,7 @@ def _shell_tokens(text: str) -> list[str]:
     return list(lexer)
 
 
-def _only_note_commands(cmd: str) -> bool:
+def _only_note_commands(cmd: str, cwd: Path | None = None) -> bool:
     """Whether ``cmd`` runs nothing but ``_NOTE_COMMANDS``; False if in doubt."""
     try:
         while heredoc := _HEREDOC.search(cmd):
@@ -234,7 +240,7 @@ def _only_note_commands(cmd: str) -> bool:
                 return False
             after_redirection = True
         elif not token.strip(";&|\n"):  # the end of a command
-            if words and not _is_note_command(words):
+            if words and not _is_note_command(words, cwd):
                 return False
             words, after_redirection = [], False
         elif token.strip(";&|<>\n") == "":
@@ -245,7 +251,7 @@ def _only_note_commands(cmd: str) -> bool:
     return True
 
 
-def _is_note_command(words: list[str]) -> bool:
+def _is_note_command(words: list[str], cwd: Path | None = None) -> bool:
     name, *args = words
     if name not in _NOTE_COMMANDS:
         return False
@@ -256,7 +262,34 @@ def _is_note_command(words: list[str]) -> bool:
             _PLAIN_SED_SCRIPT.fullmatch(script)
         )
     leaving = _LEAVING_OPTION.get(name)
-    return not (leaving and any(map(leaving.match, args)))
+    if leaving and any(map(leaving.match, args)):
+        return False
+    if name in ("cp", "mv"):
+        end = args.index("--") if "--" in args else len(args)
+        operands = [arg for arg in args[:end] if not arg.startswith("-")]
+        operands += args[end + 1 :]  # after ``--`` also names like ``-up``
+        return all(_is_plain_source(source, cwd) for source in operands[:-1])
+    return True
+
+
+def _is_plain_source(source: str, cwd: Path | None) -> bool:
+    """Whether ``source`` names only regular files, not links or folders.
+
+    A link moved into a note folder, or copied out of one, gives a login a name
+    the guard does not know. False too for a file that does not exist yet.
+    """
+    base = str(cwd if cwd is not None else _default_workspace())
+    spellings = {source, os.path.expandvars(os.path.expanduser(source))}
+    files = [
+        path
+        for spelling in spellings
+        for path in glob.glob(os.path.join(base, spelling))
+        + ([os.path.join(base, spelling)] if glob.has_magic(spelling) else [])
+        if os.path.lexists(path)
+    ]
+    return bool(files) and all(
+        os.path.isfile(path) and not os.path.islink(path) for path in files
+    )
 
 
 def _is_gptme_note(expanded: str, config_dir: str) -> bool:
@@ -1008,7 +1041,7 @@ def _find_secret_path_in_cmd(
     ``workspace`` anchors relative operands; ``exempt`` (default ``workspace``)
     is the directory exempted from broad system prefixes.
     """
-    with note_dirs_secret(_command_may_leave_folder(cmd)):
+    with note_dirs_secret(_command_may_leave_folder(cmd, workspace)):
         for reading in _command_readings(cmd):
             if secret := _scan_for_secret_path(reading, workspace, exempt):
                 return secret
@@ -1131,7 +1164,7 @@ def reads_secret(cmd: str, cwd: Path | None = None) -> bool:
     Narrower than :func:`detect`: a secret name that is only listed (``ls .env``)
     or searched for (``grep .env src``) does not count.
     """
-    with note_dirs_secret(_command_may_leave_folder(cmd)):
+    with note_dirs_secret(_command_may_leave_folder(cmd, cwd)):
         return any(
             find_secret_reach(
                 reading,
