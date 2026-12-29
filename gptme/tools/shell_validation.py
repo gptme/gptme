@@ -268,7 +268,9 @@ def _attached_option_value(name: str, token: str) -> str | None:
     return None
 
 
-def _split_search_args(name: str, args: list[str]) -> tuple[list[str], set[int]]:
+def _split_search_args(
+    name: str, args: list[str]
+) -> tuple[list[str], set[int], set[int]]:
     """Split a command's arguments into path operands and search-pattern slots.
 
     Reuse the permitted-flag grammar rather than guessing that every non-dash
@@ -277,11 +279,14 @@ def _split_search_args(name: str, args: list[str]) -> tuple[list[str], set[int]]
     match as a regex: the first operand, or the separate value of
     ``-e``/``--regexp``. They are positions, not spellings, so a file operand
     that repeats the pattern's text is not mistaken for it.
+    The third result marks grep's filename-filter arguments, which select
+    basenames rather than reading a file themselves.
     """
     spec = PERMITTED_FLAGS[name]
     operands: list[str] = []
     operand_indices: list[int] = []
     patterns: set[int] = set()
+    filename_filters: set[int] = set()
     pattern_option = False
     end_options = False
     index = 0
@@ -320,6 +325,15 @@ def _split_search_args(name: str, args: list[str]) -> tuple[list[str], set[int]]
                             is_regexp = char == "e"
                             break
             _permitted, consumes_next = _check_flag_token(token, spec)
+            if name == "grep" and option in (
+                "--include",
+                "--exclude",
+                "--exclude-dir",
+            ):
+                if "=" in token:
+                    filename_filters.add(index - 1)
+                elif consumes_next and index < len(args):
+                    filename_filters.add(index)
             if name == "ag" and consumes_next:
                 # ag's long context options accept only an attached value;
                 # short -A/-B/-C give a nonnumeric next word back as the regex.
@@ -348,7 +362,7 @@ def _split_search_args(name: str, args: list[str]) -> tuple[list[str], set[int]]
     if name in ("grep", "rg", "ag") and not pattern_option and operands:
         operands.pop(0)
         patterns.add(operand_indices[0])
-    return operands, patterns
+    return operands, patterns, filename_filters
 
 
 def _recursive_roots(name: str, args: list[str]) -> list[str]:
@@ -1015,9 +1029,20 @@ def _has_sensitive_args(cmd: str, cwd: Path | None = None) -> bool:
         name, args = segment[0], segment[1:]
         candidates: list[tuple[str, bool, bool]] = []
         patterns: set[int] = set()
+        filename_filters: set[int] = set()
         if name in ("grep", "rg", "ag"):
-            patterns = _split_search_args(name, args)[1]
+            _, patterns, filename_filters = _split_search_args(name, args)
         for arg_index, token in enumerate(args):
+            # Attached filters remain option words even if the shell globs
+            # them; a separate unquoted glob can become file operands, so it
+            # still needs the ordinary path check. reads_secret() below
+            # checks the files selected by these filters.
+            if arg_index in filename_filters and (
+                quoted[arg_index + 1]
+                or token.startswith(("--include=", "--exclude=", "--exclude-dir="))
+                or not any(char in token for char in "*?[{")
+            ):
+                continue
             # find's name patterns are matched by find, not read as files.
             # A quoted '*.py' must not become a cwd-wide credential glob.
             if (
