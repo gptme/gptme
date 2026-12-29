@@ -46,6 +46,7 @@ from ..llm.recovery import (
     recovery_notifications,
     recovery_scope,
 )
+from ..llm.retry_policy import is_out_of_credits
 from ..logmanager import LogManager, prepare_messages
 from ..logmanager.locking import held_by_another_process, hold_conversation
 from ..message import Message, MessageMetadata
@@ -1070,18 +1071,21 @@ _CALLER_ACTIONABLE_STATUSES = frozenset({402, 429})
 _OPERATOR_QUOTA_CODE = "insufficient_quota"
 
 
-def _early_error_status(error: object) -> int:
+def _early_error_status(error: object, code: object = None) -> int:
     """HTTP status for an error event the step endpoint sees while a step starts.
 
     The provider's status survives only as an ``Error code: 402 - ...`` label
     in the error text; a quota refusal returned as 500 reads as a server fault.
+    *code* is the event's own ``code``: the text shown to people drops it.
     """
     text = str(error).strip()
     match = _STATUS_LABEL_RE.match(text)
     if match and int(match.group(1)) in _CALLER_ACTIONABLE_STATUSES:
         status = int(match.group(1))
         # Only a 429 is rewritten: a 402 stays the caller's own payment refusal.
-        if status == 429 and _OPERATOR_QUOTA_CODE in text:
+        if status == 429 and (
+            code == _OPERATOR_QUOTA_CODE or _OPERATOR_QUOTA_CODE in text
+        ):
             return 500
         return status
     return 500
@@ -3213,9 +3217,10 @@ def step(
                     _persist_generation_error(manager, session, error_message)
             except Exception:
                 logger.exception("Failed to persist generation error message")
-            SessionManager.add_event(
-                conversation_id, {"type": "error", "error": error_message}
-            )
+            failure_event: ErrorEvent = {"type": "error", "error": error_message}
+            if is_out_of_credits(e):
+                failure_event["code"] = _OPERATOR_QUOTA_CODE
+            SessionManager.add_event(conversation_id, failure_event)
     finally:
         # Only release generating if this step still owns the reservation.
         # A fast tool may finish, increment step_seq, set generating=True for
