@@ -132,9 +132,12 @@ def _owes_model_response(messages: list[Message]) -> bool:
     from ..complete import is_turn_end_marker  # fmt: skip
 
     since = messages[last_assistant_idx + 1 :]
-    # An empty reply answered the results: the turn is over.
-    if any(is_turn_end_marker(msg) for msg in since):
-        return False
+    # An empty reply answered the results: the turn is over, until a new prompt.
+    for msg in reversed(since):
+        if msg.role == "user":
+            break
+        if is_turn_end_marker(msg):
+            return False
     return any(msg.role == "system" and not msg.ui_only for msg in since)
 
 

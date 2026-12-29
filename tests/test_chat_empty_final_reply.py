@@ -622,6 +622,9 @@ def test_compaction_does_not_resume_a_turn_that_ended_empty():
 
     assert _owes_model_response(AFTER_TOOL)
     assert not _owes_model_response(AFTER_TOOL + [MARKER])
+    # A prompt after the empty reply is owed an answer again.
+    newer = [Message("user", "and now?"), Message("system", "context from a hook")]
+    assert _owes_model_response(AFTER_TOOL + [MARKER, *newer])
 
 
 @pytest.mark.parametrize("headless", [True, False])
