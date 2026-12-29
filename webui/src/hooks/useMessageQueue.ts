@@ -16,12 +16,32 @@ export interface QueuedMessage {
 }
 
 const queues = new Map<string, QueuedMessage[]>();
+/** Queues of chats no composer shows right now, as this page last knew them. */
+const parked = new Map<string, QueuedMessage[]>();
 const listeners = new Set<() => void>();
 const empty: QueuedMessage[] = [];
 const newId = () =>
   globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
+function parkQueues() {
+  queues.forEach((items, key) => parked.set(key, items));
+  queues.clear();
+}
+
+/** What a page reload does: only localStorage is left. For tests. */
+export function forgetQueueMemory() {
+  queues.clear();
+  parked.clear();
+}
+
+/**
+ * Storage decides which messages are still queued, since another tab may have sent
+ * or edited them. A message this page queued itself and never started to send keeps
+ * its files and may still go out on its own; after a reload it needs a Retry.
+ */
 function readQueue(key: string): QueuedMessage[] {
+  const known = new Map(parked.get(key)?.map((item) => [item.id, item]));
+  parked.delete(key);
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(`${key}:queue`) || '[]');
     if (!Array.isArray(saved)) return [];
@@ -33,14 +53,24 @@ function readQueue(key: string): QueuedMessage[] {
           !!item.options &&
           typeof item.options === 'object'
       )
-      .map((item) => ({
-        ...item,
-        id: item.id || newId(),
-        sending: false,
-        uploadFailed: true,
-        // A send interrupted by reload has the same ambiguous outcome as a lost response.
-        ...(item.sending || item.saveUnknown ? { saveUnknown: true } : {}),
-      }));
+      .map((item) => {
+        const mine = known.get(item.id);
+        if (mine && !mine.sending && !item.sending && !item.saveUnknown && mine.text === item.text)
+          return {
+            ...item,
+            options: mine.options,
+            uploadFailed: mine.uploadFailed,
+            missingFiles: mine.missingFiles,
+          };
+        return {
+          ...item,
+          id: item.id || newId(),
+          sending: false,
+          uploadFailed: true,
+          // A send interrupted by reload has the same ambiguous outcome as a lost response.
+          ...(item.sending || item.saveUnknown ? { saveUnknown: true } : {}),
+        };
+      });
   } catch {
     return [];
   }
@@ -57,7 +87,7 @@ export function useMessageQueue(key: string | null) {
     listeners.add(listener);
     return () => {
       listeners.delete(listener);
-      if (!listeners.size) queues.clear();
+      if (!listeners.size) parkQueues();
     };
   }, []);
   const items = useSyncExternalStore(subscribe, snapshot, snapshot);
@@ -65,7 +95,7 @@ export function useMessageQueue(key: string | null) {
   const setQueue = useCallback(
     (update: SetStateAction<QueuedMessage[]>, opts?: { memoryFallback?: boolean }) => {
       if (!key) return false;
-      // The cache is cleared when the last composer unmounts; a pending send's
+      // The cache is parked when the last composer unmounts; a pending send's
       // captured setter must then start from storage, not an empty queue.
       const previous = queues.get(key) ?? readQueue(key);
       const next = (typeof update === 'function' ? update(previous) : update).map((item) => ({
@@ -100,6 +130,7 @@ export function useMessageQueue(key: string | null) {
         return false;
       }
       queues.set(key, next);
+      if (!listeners.size) parkQueues();
       listeners.forEach((listener) => listener());
       return true;
     },
