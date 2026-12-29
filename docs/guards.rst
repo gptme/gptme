@@ -144,13 +144,15 @@ The compatibility policy refuses a known printing reader that reaches an
 Recursive searches use a bounded deep walk that retains the legacy exclusions
 for ``.git``, ``node_modules``, ``.venv``, ``__pycache__`` and ``.mypy_cache``.
 These directories are outside recursive inspection; naming a credential file
-directly still checks it. Within the inspected tree, unresolved roots, reader settings,
-unsupported search options and unmodeled syntax retain the old hook's
-conservative refusals. Names/counts/status operations, loading with ``source``,
+directly still checks it. Unresolved roots, reader settings and unmodeled
+syntax retain the old hook's conservative refusals. So do ``grep`` and ``rg``
+long options it does not read, such as ``--color``, ``--include`` or
+``--type``, even when the search names only ordinary files. Names/counts/status operations, loading with ``source``,
 explicit exclusions and a command-scoped ``AGENT_ALLOW_CREDENTIAL_READ=1`` or
 ``BOB_ALLOW_CREDENTIAL_READ=1`` remain supported. An override affects this
-rule and simple command only, and cannot exempt other rules. Creating and
-reading a credential alias in one command is now refused too.
+rule and simple command only, and cannot exempt other rules. Creating a
+symbolic link to a credential file is allowed, but not in one command with
+anything that could read it.
 
 Standard repository ignore-file negations are treated conservatively as
 possibly selecting hidden files, including inherited and nested settings.

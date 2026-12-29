@@ -79,9 +79,10 @@ UNSUPPORTED_REASON = (
     "as simple commands, or prefix AGENT_ALLOW_CREDENTIAL_READ=1."
 )
 UNRESOLVED_REASON = (
-    "Blocked: a recursive search could reach a credential file and the "
-    "directory is unresolvable or too large to check. Name the directory "
-    "literally, exclude the credential files, or prefix "
+    "Blocked: this guard cannot tell whether the search reaches a credential "
+    "file: a path or directory is unresolvable or too large to check, or an "
+    "option is not one it reads. Name the directory literally, use short "
+    "options, exclude the credential files, or prefix "
     "AGENT_ALLOW_CREDENTIAL_READ=1."
 )
 
@@ -228,6 +229,57 @@ def _walk_reaches(root: str, search: _Grep, budget: _Budget) -> bool:
     return False
 
 
+def _simple_command(words: tuple[Word, ...]) -> tuple[Word, ...] | None:
+    """*words* from the command name on; None if a read is approved or no name."""
+    while words and words[0].value in _KEYWORDS and len(words[0].fragments) == 1:
+        words = words[1:]
+    while words and _ASSIGNMENT_RE.match(words[0].value):
+        if _OVERRIDE_RE.fullmatch(words[0].value):
+            return None
+        words = words[1:]
+    return words or None
+
+
+def _links_credential(words: tuple[Word, ...]) -> bool:
+    """Whether this is ``ln`` making a symbolic link that names a credential."""
+    if _basename(words[0]) != "ln" or not any(
+        _CRED_MENTION_RE.search(w.value) for w in words[1:]
+    ):
+        return False
+    for word in words[1:]:
+        value = word.value
+        if value == "--":
+            return False
+        if value.startswith("--"):
+            # getopt_long takes any unique start; "--s" is also --suffix.
+            if value.startswith("--sy") and "--symbolic".startswith(value):
+                return True
+        # -S and -t take the rest of the cluster as their value.
+        elif value.startswith("-") and "s" in re.split("[St]", value)[0]:
+            return True
+    return False
+
+
+def _may_read(words: tuple[Word, ...]) -> bool:
+    name = _basename(words[0])
+    return (
+        words[0].dynamic
+        or name in _READERS
+        or name in _WRAPPERS
+        or bool(_INTERPRETER_RE.fullmatch(name))
+    )
+
+
+def _reads_new_alias(commands: list[tuple[Word, ...]]) -> bool:
+    """A credential link and a possible reader in one command, in any order.
+
+    The link does not exist yet, so its reader looks like it opens a plain file.
+    A loop can put the reader first. Creating the link alone prints nothing.
+    """
+    simple = [words for c in commands if (words := _simple_command(c))]
+    return any(map(_links_credential, simple)) and any(map(_may_read, simple))
+
+
 def _segment_reason(
     words: tuple[Word, ...], cwd: str | None, reader_env: set[str]
 ) -> str | None:
@@ -253,8 +305,6 @@ def _segment_reason(
             if mentioned or any(_basename(w) in _READERS for w in args)
             else None
         )
-    if name == "ln" and mentioned and any(w.value.startswith("-s") for w in args):
-        return READ_REASON  # deliberately extend the old snapshot-only boundary
     if name not in _READERS:
         return None
     if (name in _GREPS - {"rg"} and "POSIXLY_CORRECT" in reader_env) or (
@@ -369,6 +419,8 @@ def detect(command: str, cwd: Path | None, env: Mapping[str, str]) -> str | None
         for key in ("POSIXLY_CORRECT", "RIPGREP_CONFIG_PATH")
         if key in env and (key == "POSIXLY_CORRECT" or env[key])
     }
+    if _reads_new_alias(commands):
+        return READ_REASON  # deliberately extend the old snapshot-only boundary
     try:
         for words in commands:
             for key in ("POSIXLY_CORRECT", "RIPGREP_CONFIG_PATH"):

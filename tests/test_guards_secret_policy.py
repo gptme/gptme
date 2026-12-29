@@ -348,3 +348,71 @@ def test_pattern_file_does_not_replace_implicit_search_root(
 ) -> None:
     (workspace / "patterns.txt").write_text("ordinary\n")
     assert judge(command, workspace) == "deny"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ln -s .env x && cat x",
+        "ln -fs .env x && cat x",
+        "ln -nfs .env x; cat x",
+        "ln -vs .env x; head x",
+        "ln -s -f .env x; cat x",
+        "ln --symbolic .env x; cat x",
+        "ln --sym .env x; cat x",
+        "ln .env x -s; cat x",
+        "ln -sS .bak .env x; cat x",
+        "ln -t . -s sub/nested/config.local.toml; cat config*",
+        "ln -nfs .env x; bash -c 'cat x'",
+        "ln -nfs .env x; $READER x",
+        "for i in 1 2; do cat x; ln -nfs .env x; done",
+    ],
+)
+def test_creating_and_reading_a_credential_alias_is_denied(
+    command: str, workspace: Path
+) -> None:
+    assert judge(command, workspace) == "deny"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Creating the link prints nothing; worktree setups do this.
+        "ln -s ../main/.env .env",
+        "ln --symbolic ../main/.env .env; git status",
+        "ln -sf .env.local .env && npm run dev",
+        "ln -s .env x; AGENT_ALLOW_CREDENTIAL_READ=1 cat x",
+        "ln -s clean/file.txt x; cat x",
+        # Not symbolic: "s" belongs to an option value or an operand.
+        "ln -S s .env x; cat clean/file.txt",
+        "ln -Ss .env x; cat clean/file.txt",
+        "ln --suffix=s .env x; cat clean/file.txt",
+        "ln -f -- .env -s; cat clean/file.txt",
+    ],
+)
+def test_credential_link_without_an_unapproved_read_is_allowed(
+    command: str, workspace: Path
+) -> None:
+    assert judge(command, workspace) == "allow"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "grep --color=auto ordinary clean/file.txt",
+        "grep -rn --include=*.txt ordinary clean",
+        "rg --type py ordinary clean",
+    ],
+)
+def test_unsupported_search_option_refusal_names_the_option_as_a_cause(
+    command: str, workspace: Path
+) -> None:
+    # The contrib hook refuses unknown long options wherever they point.
+    decision = check(
+        command,
+        cwd=workspace,
+        secret_policy="contrib",
+        skip=set(rule_names()) - {"secret-path"},
+    )
+    assert decision.action == "deny"
+    assert "option" in decision.reason
