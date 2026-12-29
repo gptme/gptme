@@ -8,6 +8,8 @@ from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
+pytest.importorskip("playwright")
+
 from gptme.tools import (
     _browser_lynx,
 )
