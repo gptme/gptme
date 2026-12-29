@@ -549,6 +549,89 @@ def test_replay_ignores_the_refusal_quoted_by_another_call(native_tool_format):
     assert [t["text"] for t in _get_todos().values()] == ["One", "Two"]
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize("tool_format", ["markdown", "xml"])
+@pytest.mark.parametrize("shell_first", [False, True])
+def test_replay_matches_results_to_the_call(tool_format, shell_first):
+    """A different tool's quoted refusal must not undo a successful todo write."""
+    from gptme.message import Message
+    from gptme.tools import init_tools
+    from gptme.tools.base import ToolUse
+
+    init_tools(["todo", "shell"])
+    todo = ToolUse("todo", ["write"], 'add "One"\nwrite add "Two"')
+    shell = ToolUse("shell", [], "printf \"Error: Unknown operation 'write'.\\n\"")
+    calls = [shell, todo] if shell_first else [todo, shell]
+    content = "\n".join(call.to_output(tool_format) for call in calls)
+    assistant = Message("assistant", content, metadata={"tool_format": tool_format})
+    parsed = list(ToolUse.iter_from_content(content, tool_format_override=tool_format))
+    results = [
+        result
+        for index, call in enumerate(parsed)
+        for result in call.execute(call_index=index)
+    ]
+    assert [t["text"] for t in _get_todos().values()] == ["One", "Two"]
+    log = [Message("user", "hi"), assistant, *results]
+    # Resume from serialized messages, not the execution-time store.
+    _get_todos().clear()
+    from gptme.message import msgs_to_toml, toml_to_msgs
+
+    list(replay_todos(toml_to_msgs(msgs_to_toml(log))))
+    assert [t["text"] for t in _get_todos().values()] == ["One", "Two"]
+
+
+@pytest.mark.parametrize("tool_format", ["markdown", "xml"])
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("provenance", [False, True])
+def test_replay_preserves_actual_ids(tool_format, legacy, provenance):
+    """Use result identity when present, or the whole old result when absent."""
+    from gptme.message import Message
+    from gptme.tools.base import ToolUse
+
+    todo = ToolUse("todo", ["write"], 'add "One"\nwrite add "Two"')
+    shell = ToolUse("shell", [], "grep Error old.log")
+    refused = "Error: Unknown operation 'write'. Use: add, update, remove, clear"
+    log = [
+        Message("user", "hi"),
+        Message(
+            "assistant",
+            "\n".join(call.to_output(tool_format) for call in [todo, shell]),
+            metadata={"tool_format": tool_format},
+        ),
+        Message(
+            "system",
+            f"Added todo 1: One\n{refused if legacy else 'Added todo 2: Two'}",
+            metadata={"tool_call": 0} if provenance else None,
+        ),
+        Message(
+            "system",
+            # With identity, even an exact copy of the old todo result is ignored.
+            f"{'Added todo 1: One' if provenance else 'Ran command: grep Error old.log'}\n{refused}",
+            metadata={"tool_call": 1} if provenance else None,
+        ),
+    ]
+    if legacy:
+        log.append(
+            Message(
+                "assistant",
+                ToolUse("todo", ["write"], 'add "Two"').to_output(tool_format),
+                metadata={"tool_format": tool_format},
+            )
+        )
+    log.append(
+        Message(
+            "assistant",
+            ToolUse("todo", ["write"], "update 2 completed").to_output(tool_format),
+            metadata={"tool_format": tool_format},
+        )
+    )
+    list(replay_todos(log))
+    assert [(t["text"], t["state"]) for t in _get_todos().values()] == [
+        ("One", "pending"),
+        ("Two", "completed"),
+    ]
+
+
 def test_replay_restores_native_bare_write_operation(native_tool_format):
     """A native write operation without the 'write' subcommand replays too."""
     from gptme.message import Message

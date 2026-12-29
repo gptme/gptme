@@ -215,22 +215,47 @@ def _replay_lines(tooluse: ToolUse) -> list[str]:
     return _write_operations(tooluse)
 
 
-def _refused_repeated_write(call: ToolUse, messages: list[Message], index: int) -> bool:
+def _refused_repeated_write(
+    call: ToolUse,
+    messages: list[Message],
+    index: int,
+    call_index: int,
+    todos: dict[str, dict],
+) -> bool:
     """Did ``call`` in ``messages[index]`` run before a repeated ``write`` worked?
 
     Only those versions wrote this error (see ``_todowrite``). The refused lines
     added nothing, so replaying them now would shift the IDs that later calls
     refer to.
     """
+    legacy_output: str | None = None
     for msg in messages[index + 1 :]:
         if msg.role == "assistant":
             return False
         if call.call_id and msg.call_id and msg.call_id != call.call_id:
             continue  # another call's output, which may quote the error
-        if msg.role == "system" and any(
+        provenance = (msg.metadata or {}).get("tool_call")
+        if provenance is not None and provenance != call_index:
+            continue
+        if msg.role != "system" or not any(
             line.startswith("Error: Unknown operation 'write'")
             for line in msg.content.splitlines()
         ):
+            continue
+        # Old markdown/XML results have neither an ID nor tool provenance.
+        # Match the entire old result, not an error quoted in shell output.
+        if legacy_output is None:
+            old_todos = {key: dict(value) for key, value in todos.items()}
+            results = []
+            for line in _write_operations(call):
+                try:
+                    parts = shlex.split(line)
+                except ValueError:
+                    return False  # execution raised before yielding any result
+                if parts:
+                    results.append(_apply_write(old_todos, parts[0], *parts[1:]))
+            legacy_output = "\n".join(results)
+        if msg.content == legacy_output:
             return True
     return False
 
@@ -325,7 +350,7 @@ def _restore_todos(
             )
         else:
             calls = native_calls
-        for tooluse in calls:
+        for call_index, tooluse in enumerate(calls):
             if (
                 stop_before is not None
                 and stop_before._source_content is msg.content
@@ -345,7 +370,9 @@ def _restore_todos(
                 return todos, restored
             if tooluse.tool != "todo":
                 continue
-            refused = _refused_repeated_write(tooluse, messages, index)
+            refused = _refused_repeated_write(
+                tooluse, messages, index, call_index, todos
+            )
             for line in _write_operations(tooluse):
                 try:
                     parts = shlex.split(line)
