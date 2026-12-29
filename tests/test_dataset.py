@@ -881,9 +881,13 @@ def test_extract_environments_accepts_repo_subdirectory(tmp_path):
     assert envs[0].session_id == f"2026-01-01_topic_{session_id}"
 
 
-def test_extract_environments_accepts_nonhex_conversation_id(tmp_path):
+@pytest.mark.parametrize(
+    "session_id", ["2026-01-01-fix-utils", "release[2]", "draft[notes"]
+)
+def test_extract_environments_accepts_nonhex_conversation_id(
+    tmp_path: Path, session_id: str
+) -> None:
     # A real non-hex session ID: the conv directory name IS the full session ID.
-    session_id = "2026-01-01-fix-utils"
     repo = make_repo(tmp_path)
     add_commit(
         repo,
