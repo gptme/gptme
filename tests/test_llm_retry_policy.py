@@ -466,8 +466,43 @@ def test_is_quota_exhausted_reads_requests_response_body():
         resp._content = text.encode()
         return requests.HTTPError("Codex API error 429", response=resp)
 
+    # Hours-away or unknown reset is permanent quota exhaustion.
     assert is_quota_exhausted(
-        http_error('{"error": {"type": "usage_limit_reached", "resets_in_seconds": 1}}')
+        http_error(
+            '{"error": {"type": "usage_limit_reached", "resets_in_seconds": 3600}}'
+        )
+    )
+    assert is_quota_exhausted(http_error('{"error": {"type": "usage_limit_reached"}}'))
+    # Imminent reset within MAX_RETRY_DELAY is retryable and honored as Retry-After.
+    imminent = http_error(
+        '{"error": {"type": "usage_limit_reached", "resets_in_seconds": 15}}'
+    )
+    assert not is_quota_exhausted(imminent)
+    assert retry_delay_for_error(imminent, attempt=0) == 15
+    assert not is_quota_exhausted(
+        http_error(
+            '{"error": {"type": "usage_limit_reached", "resets_in_seconds": 60}}'
+        )
+    )
+    assert is_quota_exhausted(
+        http_error(
+            '{"error": {"type": "usage_limit_reached", "resets_in_seconds": 61}}'
+        )
+    )
+    # Invalid resets_in_seconds (bool, negative, string) stays permanent.
+    assert is_quota_exhausted(
+        http_error(
+            '{"error": {"type": "usage_limit_reached", "resets_in_seconds": true}}'
+        )
+    )
+    assert is_quota_exhausted(
+        http_error(
+            '{"error": {"type": "usage_limit_reached", "resets_in_seconds": -5}}'
+        )
+    )
+    # Billing exhaustion is always permanent regardless of resets_in_seconds.
+    assert is_quota_exhausted(
+        http_error('{"error": {"code": "insufficient_quota", "resets_in_seconds": 1}}')
     )
     assert not is_quota_exhausted(
         http_error('{"error": {"type": "rate_limit_exceeded"}}')
