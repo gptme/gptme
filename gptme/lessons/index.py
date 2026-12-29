@@ -80,15 +80,15 @@ def _lesson_to_json(lesson: Lesson) -> dict:
     return data
 
 
+_META_FIELDS = {f.name for f in dataclasses.fields(LessonMetadata)}
+_LESSON_FIELDS = {f.name for f in dataclasses.fields(Lesson)} - {"path", "metadata"}
+
+
 def _lesson_from_json(data: dict) -> Lesson:
-    meta_fields = {f.name for f in dataclasses.fields(LessonMetadata)}
-    lesson_fields = {f.name for f in dataclasses.fields(Lesson)}
     metadata = LessonMetadata(
-        **{k: v for k, v in data["metadata"].items() if k in meta_fields}
+        **{k: v for k, v in data["metadata"].items() if k in _META_FIELDS}
     )
-    kwargs = {
-        k: v for k, v in data.items() if k in lesson_fields - {"path", "metadata"}
-    }
+    kwargs = {k: v for k, v in data.items() if k in _LESSON_FIELDS}
     return Lesson(path=Path(data["path"]), metadata=metadata, **kwargs)
 
 
@@ -177,18 +177,41 @@ def _realpath_dir(directory: str) -> str:
     return os.path.realpath(directory)
 
 
+@functools.cache
 def _realpath(path: Path) -> str:
     """``os.path.realpath`` for a file, resolving its directory once per scan.
 
     A file that is not itself a symlink resolves to its parent's real path plus
     its name; indexing calls this for every lesson, and full per-file resolution
-    was a large share of a hook's runtime. The directory cache is cleared at the
-    start of every index scan, so re-pointed directory symlinks are picked up.
+    was a large share of a hook's runtime. Both caches are cleared at the start of
+    every index scan, so re-pointed symlinks are picked up.
     """
     if os.path.islink(path):
         return os.path.realpath(path)
     head, tail = os.path.split(os.fspath(path))
     return os.path.join(_realpath_dir(head), tail)
+
+
+def _find_lesson_files(directory: Path) -> list[Path]:
+    """Every ``.md`` file below *directory*, then every ``.mdc`` file.
+
+    Does not enter hidden directories (``.git``; a ``.trash`` copy must not win
+    over the live one) or worktrees, which often hold copied lessons. That is
+    about directories below the root: ``~/.claude/skills`` itself is searched.
+    """
+    md: list[Path] = []
+    mdc: list[Path] = []
+    for root, dirs, files in os.walk(directory):
+        dirs[:] = [
+            d for d in dirs if not d.startswith(".") and not d.endswith("worktree")
+        ]
+        for name in files:
+            normalized = os.path.normcase(name)
+            if normalized.endswith(".md"):
+                md.append(Path(root, name))
+            elif normalized.endswith(".mdc"):
+                mdc.append(Path(root, name))
+    return md + mdc
 
 
 def _is_within(real_path: str, real_root: str) -> bool:
@@ -562,6 +585,7 @@ class LessonIndex:
         """
         self.lessons = []
         _realpath_dir.cache_clear()
+        _realpath.cache_clear()
         cache_hits = 0
         cache_misses = 0
         skipped_duplicates = 0
@@ -699,14 +723,7 @@ class LessonIndex:
             seen_skill_names.add(stub_skill_name)
             self.lessons.append(lesson)
 
-        # Find both .md and .mdc files
-        lesson_files = list(directory.rglob("*.md")) + list(directory.rglob("*.mdc"))
-
-        # Exclusion patterns for directories that shouldn't be indexed
-        # Worktrees often contain symlinked/copied lesson directories
-        excluded_patterns = ["worktree/", "/.git/"]
-
-        for lesson_file in lesson_files:
+        for lesson_file in _find_lesson_files(directory):
             if lesson_file in manifest_skill_paths:
                 continue
 
@@ -714,22 +731,6 @@ class LessonIndex:
             if lesson_file.name.lower() in ("readme.md", "todo.md"):
                 continue
             if "template" in lesson_file.name.lower():
-                continue
-
-            # Skip files in excluded directories (worktrees, .git, etc.) below
-            # the scan root. Test the path relative to the root: a root that
-            # itself lives under e.g. ~/src/gptme-worktree/ must still index.
-            rel_path_str = "/" + (_rel_posix(lesson_file, directory) or "")
-            if any(pattern in rel_path_str for pattern in excluded_patterns):
-                logger.debug(f"Skipping lesson in excluded directory: {lesson_file}")
-                continue
-
-            # Skip files in hidden subdirectories below the scan root.
-            # E.g. ~/.claude/skills/.trash/<snap>/<skill>/SKILL.md should not win
-            # over the live copy. The scan root itself may be hidden (e.g.
-            # ~/.claude/skills) — only sub-components are checked.
-            if self._is_in_hidden_subdir(directory, lesson_file):
-                logger.debug(f"Skipping lesson in hidden subdirectory: {lesson_file}")
                 continue
 
             if _escapes(lesson_file):

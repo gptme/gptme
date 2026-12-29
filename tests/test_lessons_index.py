@@ -1289,3 +1289,28 @@ class TestRacyCacheWindow:
         os.utime(path, ns=(old, old))
         LessonIndex([tmp_path])
         assert get_cache_stats()["cached_lessons"] == 1
+
+
+def test_find_lesson_files_skips_hidden_and_worktree_directories(tmp_path):
+    """Only directories below the root are skipped, never the root itself."""
+    from gptme.lessons.index import _find_lesson_files
+
+    root = tmp_path / ".hidden-worktree"
+    for name in (
+        "a.mdc",
+        "b.md",
+        "sub/c.md",
+        "sub/notes.txt",
+        ".trash/d.md",
+        "sub/.git/e.md",
+        "my-worktree/f.md",
+        "worktrees/g.md",
+    ):
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("# Lesson\n")
+    (root / "folder.md").mkdir()
+
+    found = [p.relative_to(root).as_posix() for p in _find_lesson_files(root)]
+    assert sorted(found) == ["a.mdc", "b.md", "sub/c.md", "worktrees/g.md"]
+    assert found[-1] == "a.mdc"  # .mdc files come after every .md file
