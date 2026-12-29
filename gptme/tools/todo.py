@@ -212,14 +212,15 @@ def _write_operations(tooluse: ToolUse) -> list[str]:
 
 def _replay_lines(tooluse: ToolUse) -> list[str]:
     """Operation lines to replay for a todo call (any invocation format)."""
-    return [_drop_repeated_write(line) for line in _write_operations(tooluse)]
+    return _write_operations(tooluse)
 
 
 def _refused_repeated_write(messages: list[Message], index: int) -> bool:
     """Did the calls in ``messages[index]`` run before a repeated ``write`` worked?
 
-    Those lines added nothing then. Replaying them now would shift the IDs that
-    later calls in the conversation refer to.
+    Only those versions wrote this error (see ``_todowrite``). The refused lines
+    added nothing, so replaying them now would shift the IDs that later calls
+    refer to.
     """
     for msg in messages[index + 1 :]:
         if msg.role == "assistant":
@@ -342,12 +343,12 @@ def _restore_todos(
                 return todos, restored
             if tooluse.tool != "todo":
                 continue
-            lines = _write_operations(tooluse)
-            if not _refused_repeated_write(messages, index):
-                lines = [_drop_repeated_write(line) for line in lines]
-            for line in lines:
+            refused = _refused_repeated_write(messages, index)
+            for line in _write_operations(tooluse):
                 try:
                     parts = shlex.split(line)
+                    if not refused:
+                        parts = _drop_repeated_write(parts)
                     if parts:
                         _apply_write(todos, parts[0], *parts[1:])
                         restored = True
@@ -483,12 +484,25 @@ def _todoread() -> str:
     return _format_todo_list()
 
 
+def _drop_repeated_write(parts: list[str]) -> list[str]:
+    """Drop the subcommand from the front of a parsed operation line.
+
+    Models often repeat it on every line: ``write add "a"``, ``write add "b"``.
+    """
+    while parts and parts[0].lower() == "write":
+        parts = parts[1:]
+    return parts
+
+
 def _todowrite(operation: str, *args: str) -> str:
     """Helper function for todo write - used by tests and execute function."""
     if LogManager.get_current_log() is None:
         raise RuntimeError("Todo writes require an active conversation")
+    parts = _drop_repeated_write([operation, *args])
+    if not parts:
+        return "Error: Missing operation. Use: add, update, remove, clear"
     with _todo_lock:
-        return _apply_write(_get_todos(), operation, *args)
+        return _apply_write(_get_todos(), *parts)
 
 
 def _apply_write(todos: dict[str, dict], operation: str, *args: str) -> str:
@@ -575,15 +589,6 @@ def _split_command(command: str) -> tuple[str, str]:
     return parts[0].lower(), parts[1] if len(parts) > 1 else ""
 
 
-def _drop_repeated_write(line: str) -> str:
-    """Drop the subcommand from an operation line.
-
-    Models often repeat it on every line: ``write add "a"``, ``write add "b"``.
-    """
-    subcommand, operation = _split_command(line)
-    return operation if subcommand == "write" else line
-
-
 def execute_todo(
     code: str | None,
     args: list[str] | None,
@@ -646,7 +651,7 @@ def execute_todo(
 
         # Process each line as a separate operation
         for line in lines:
-            parts = shlex.split(_drop_repeated_write(line))
+            parts = shlex.split(line)
             if not parts:
                 continue
 

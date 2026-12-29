@@ -433,6 +433,14 @@ def test_execute_todo_write_repeated_on_every_line():
     ]
 
 
+@pytest.mark.parametrize("line", ["write write", '"write"', "write write bogus"])
+def test_a_repeated_write_never_reads_as_a_refusal_by_an_old_version(line):
+    """Replay takes "Unknown operation 'write'" as the mark of an old log."""
+    result = _execute(kwargs={"command": f'write add "One"\n{line}'})
+    assert "Error" in result[0]
+    assert "Unknown operation 'write'" not in result[0]
+
+
 def test_execute_todo_command_kwarg_write_operation_without_subcommand():
     """A write operation sent without the 'write' subcommand still works."""
     result = _execute(kwargs={"command": 'add "Bare operation"'})
