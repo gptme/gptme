@@ -586,9 +586,24 @@ def _quoted_words(piece: str, count: int) -> list[bool]:
     ]
 
 
+def _tilde_expanded_words(piece: str, count: int) -> list[bool]:
+    """Per word of ``piece``: whether the shell reads its leading ``~`` as a home.
+
+    That is so only when the word starts with a bare ``~``. If the lexing is not
+    understood, nothing counts as expanded, so every ``~`` stays a possible name.
+    """
+    lexer = shlex.shlex(piece, posix=False, punctuation_chars="><")
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    raw = list(lexer)
+    if len(raw) != count:
+        return [False] * count
+    return [word.startswith("~") for word in raw]
+
+
 def _command_segments(
     cmd: str,
-) -> list[tuple[list[str], list[str], list[bool]]]:
+) -> list[tuple[list[str], list[str], list[bool], list[bool]]]:
     """Split a command into simple-command token lists.
 
     Lines are split first (``shlex`` treats a newline as plain whitespace, so
@@ -596,9 +611,10 @@ def _command_segments(
     each line on list and pipeline operators. Input redirection targets are
     returned separately: they are reads, but not program arguments. The third
     element flags each token that was one fully quoted word: the shell does not
-    glob-expand it, so it reaches the program as written.
+    glob-expand it, so it reaches the program as written. The fourth flags each
+    token whose leading ``~`` the shell turns into a home folder.
     """
-    segments: list[tuple[list[str], list[str], list[bool]]] = []
+    segments: list[tuple[list[str], list[str], list[bool], list[bool]]] = []
     for line in _split_lines(strip_transparent_wrappers(cmd)):
         # Split before unquoting. shlex loses the distinction between a shell
         # operator and quoted/escaped data such as the filename '()'.
@@ -626,13 +642,16 @@ def _command_segments(
                 tokens = piece.split()
                 targets = []
                 quoted = [False] * len(tokens)
+                homes = [False] * len(tokens)
             else:
                 try:
                     quoted = _quoted_words(piece, len(tokens))
+                    homes = _tilde_expanded_words(piece, len(tokens))
                 except ValueError:  # e.g. ``"\""``: only POSIX lexing accepts it
                     quoted = [False] * len(tokens)
+                    homes = [False] * len(tokens)
             if tokens or targets:
-                segments.append((tokens, targets, quoted))
+                segments.append((tokens, targets, quoted, homes))
     return segments
 
 
@@ -983,7 +1002,7 @@ def _has_sensitive_args(cmd: str, cwd: Path | None = None) -> bool:
     # so checking all of them never under-approximates.
     cwds: list[Path | None] = [cwd]
     star_reaches_secret: bool | None = None  # listed at most once per command
-    for index, (segment, targets, quoted) in enumerate(segments):
+    for index, (segment, targets, quoted, homes) in enumerate(segments):
         if any(
             _UNKNOWN_VALUE in target or _token_is_sensitive(target, base)
             for target in targets
@@ -1023,7 +1042,7 @@ def _has_sensitive_args(cmd: str, cwd: Path | None = None) -> bool:
                     token,
                     arg_index in patterns
                     and (quoted[arg_index + 1] or not any(c in token for c in "*?[{")),
-                    quoted[arg_index + 1],
+                    not homes[arg_index + 1],
                 )
             )
             if (value := _attached_option_value(name, token)) is not None:

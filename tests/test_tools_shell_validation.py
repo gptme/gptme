@@ -2111,6 +2111,8 @@ class TestSensitiveArgs:
         for command in ("cat ~/README.md", "ls ~", "ls ~/projects"):
             assert is_allowlisted(command, tmp_path), command
         assert not is_allowlisted("cat '~/README.md'", tmp_path)
+        # Where the quotes cannot be read apart, the `~` may be a name: ask.
+        assert not is_allowlisted('cat "\\"" ~/README.md', tmp_path)
 
 
 # ── P2: Unquoted backtick detection ─────────────────────────────────────────
