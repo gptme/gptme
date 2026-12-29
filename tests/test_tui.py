@@ -3942,11 +3942,6 @@ async def test_interrupt_during_command_returns_queued_input(tmp_path, monkeypat
 @pytest.mark.asyncio
 async def test_exit_command_does_not_submit_queued_prompt(tmp_path, monkeypatch):
     """A prompt queued behind /exit must not be sent while the app shuts down."""
-
-    def exit_cmd(msg, manager, **kwargs):
-        raise SystemExit
-
-    monkeypatch.setattr("gptme.tui.app.execute_cmd", exit_cmd)
     app = GptmeApp(
         make_manager(tmp_path), workspace=tmp_path, initial_prompts=["/exit", "hello"]
     )
@@ -3954,12 +3949,52 @@ async def test_exit_command_does_not_submit_queued_prompt(tmp_path, monkeypatch)
     monkeypatch.setattr(app, "_start_generation", lambda: started.append(True))
     async with app.run_test() as pilot:
         await pilot.pause()
-        # Exiting cancels the worker that ran /exit if it hasn't returned yet.
-        with contextlib.suppress(WorkerCancelled):
-            await app.workers.wait_for_complete()
-        await pilot.pause()
+        assert not app.is_running
+    assert app._quitting is True
+    assert app.prompt_queue == ["hello"]
     assert started == []
-    assert [m.content for m in app.manager.log if m.role == "user"] == ["/exit"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs sleep")
+@pytest.mark.asyncio
+async def test_exit_command_names_the_background_jobs_it_stops(
+    tmp_path, capsys, monkeypatch
+):
+    """/exit prints the stopped jobs once, as Ctrl+D does (gptme/gptme#7667)."""
+    from gptme.hooks import (
+        HookType,
+        current_conversation_id,
+        register_hook,
+        unregister_hook,
+    )
+    from gptme.tools.shell import _session_end_shell_cleanup
+    from gptme.tools.shell_background import (
+        reset_background_jobs,
+        start_background_job,
+    )
+
+    # gptme-tui keeps the log's own printing quiet; only end_session() prints.
+    monkeypatch.setattr("gptme.logmanager.manager.print_msg", lambda *a, **k: None)
+    manager = make_manager(tmp_path)
+    register_hook("test.shell_end", HookType.SESSION_END, _session_end_shell_cleanup)
+    token = current_conversation_id.set(manager.logdir.name)
+    try:
+        job = start_background_job("sleep 60")
+        app = GptmeApp(manager, workspace=tmp_path, initial_prompts=["/exit"])
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            with contextlib.suppress(WorkerCancelled):
+                await app.workers.wait_for_complete()
+            await pilot.pause()
+        app.end_session()  # what gptme-tui's main() does once the app has closed
+    finally:
+        current_conversation_id.reset(token)
+        unregister_hook("test.shell_end", HookType.SESSION_END)
+        reset_background_jobs()
+    assert not job.is_running()
+    assert capsys.readouterr().out.count("- #1: sleep 60") == 1
+    notes = [m for m in app.manager.log if "- #1: sleep 60" in m.content]
+    assert len(notes) == 1
 
 
 @pytest.mark.slow
