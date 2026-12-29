@@ -4,6 +4,8 @@ import json
 import sys
 import threading
 from collections import OrderedDict
+from pathlib import Path
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
@@ -16,7 +18,18 @@ from gptme.commands.side import SIDE_COMMANDS, run_side_command
 from gptme.llm.models import get_model
 from gptme.logmanager import LogManager
 from gptme.message import Message
-from gptme.tui.app import ChatInput, GptmeApp, InfoMessage
+from gptme.tools.base import ToolUse
+from gptme.tui.app import (
+    AssistantMessage,
+    ChatInput,
+    GptmeApp,
+    InfoMessage,
+    SystemMessage,
+    _RunningTool,
+)
+
+if TYPE_CHECKING:
+    from textual.widget import Widget
 
 LOG = [
     Message("system", "You are a helpful assistant."),
@@ -94,6 +107,53 @@ async def test_command_runs_while_generating(tmp_path, manager, command, expecte
         assert later.has_class("turn-step")
         assert not app.prompt_queue
         assert len(manager.log) == len(LOG)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["placeholder", "unmatched_result"])
+async def test_new_tool_line_after_side_answer_is_separate(
+    tmp_path: Path, manager: LogManager, kind: str
+) -> None:
+    app = GptmeApp(manager, workspace=tmp_path, tool_format="tool")
+    async with app.run_test() as pilot:
+        await app.wait_rendered()
+        app._begin_stream()
+        app._on_stream_token('Working.\n@shell(next): {"command": "echo next"}')
+        app._show_beside_turn("/btw why?\n\nHere is why.", False)
+        app._on_tool_start(
+            _RunningTool.from_tool_use(ToolUse("shell", [], "echo next"))
+        )
+        line: Widget | None
+        if kind == "placeholder":
+            line = app._tool_placeholder
+        else:
+            app._show_message(
+                Message("system", "Unmatched result", metadata={"tool_call": 9})
+            )
+            line = app.query(SystemMessage).last()
+        await app.wait_rendered()
+        await pilot.pause()
+        assert line is not None
+        assert line.parent is app.query_one("#chat")
+        assert not line.has_class("turn-result")
+        if kind == "placeholder":
+            assert line.query_one(".role").display
+        assert line.region.y >= app.query(InfoMessage).last().region.bottom
+
+        # A real result still belongs to the call above the side answer.
+        step = app.query(AssistantMessage).last()
+        app._show_message(Message("system", "Matched result", call_id="next"))
+        await app.wait_rendered()
+        result = next(
+            result
+            for result in app.query(SystemMessage)
+            if result.content == "Matched result"
+        )
+        assert result.parent is step.result_slots[0]
+        assert result.has_class("turn-result")
+        app._begin_stream()
+        assert app._stream_widget is not None
+        assert not app._stream_widget.has_class("turn-step")
 
 
 @pytest.mark.asyncio

@@ -4706,13 +4706,18 @@ class GptmeApp(App):
         if kind == "step":
             widget.add_class("turn-step")
         elif kind == "result":
-            widget.add_class("turn-result")
             step = self._turn_step
             if isinstance(step, AssistantMessage) and msg is not None:
                 call, call_id = _call_index(msg), msg.call_id
                 if slot := step.call_slot(call, call_id, self.tool_format):
+                    widget.add_class("turn-result")
                     step.results.append((step.result_slots.index(slot), msg))
                     return slot
+            if self._side_output_shown:
+                # This line mounts below the side answer, away from its step.
+                # Matched results above still go under their own tool calls.
+                return None
+            widget.add_class("turn-result")
             # e.g. the running tool's line: under the step
             if color := _role_color_hex("assistant"):
                 widget.styles.border_left = ("thick", color)
