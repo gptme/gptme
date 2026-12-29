@@ -318,10 +318,21 @@ def _segment_reason(
         name == "rg" and "RIPGREP_CONFIG_PATH" in reader_env
     ):
         return UNRESOLVED_REASON
+    if name in {"ag", "ack"}:
+        return (
+            f"{name} search options are not modelled by the contrib policy. "
+            "Use grep/rg or a command-scoped AGENT_ALLOW_CREDENTIAL_READ=1 override."
+        )
     budget = _Budget(remaining=_WALK_MAX_ENTRIES)
     search = None
     recursive = False
-    operands = [w for w in args if not w.value.startswith("-")]
+    operands = []
+    options = True
+    for word in args:
+        if options and word.value == "--":
+            options = False
+        elif not options or not word.value.startswith("-"):
+            operands.append(word)
     # Preserve the quoting on option-carried paths (dd if=PATH, diff --from-file=PATH).
     for word in args:
         if "=" in word.value:

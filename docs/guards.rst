@@ -158,6 +158,11 @@ rule and simple command only, and cannot exempt other rules. Creating a
 symbolic link to a credential file is allowed, but not in one command with
 anything that could read it.
 
+The contrib selection refuses ``ag`` and ``ack`` because it does not model
+their recursive search options. This is a conservative difference from the
+legacy hook, not a change to the default policy. Use ``grep`` or ``rg``, or
+the command-scoped override, for these commands.
+
 Standard repository ignore-file negations are treated conservatively as
 possibly selecting hidden files, including inherited and nested settings.
 The compatibility boundary still excludes resolving paths held in variables,

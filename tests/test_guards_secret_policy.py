@@ -490,3 +490,69 @@ def test_exclusion_does_not_cover_a_pattern_file(command: str, workspace: Path) 
 def test_exclusion_still_covers_a_searched_file(workspace: Path) -> None:
     command = "grep --exclude=.env FIRST .env clean/file.txt"
     assert judge(command, workspace) == "allow"
+
+
+@pytest.mark.parametrize("reader", ["ag", "ack"])
+@pytest.mark.parametrize(
+    "arguments", ["TOKEN", "-u TOKEN", "--hidden TOKEN", "TOKEN clean"]
+)
+def test_unmodelled_recursive_readers_fail_closed(
+    reader: str, arguments: str, workspace: Path
+) -> None:
+    # Judge the actual reader invocation; never execute the printing command.
+    command = f"{reader} {arguments}"
+    decision = check(
+        command,
+        cwd=workspace,
+        secret_policy="contrib",
+        skip=set(rule_names()) - {"secret-path"},
+    )
+    assert decision.action == "deny"
+    assert "not modelled" in decision.reason
+    assert judge(command, workspace, policy="default") == "allow"
+    assert judge(f"AGENT_ALLOW_CREDENTIAL_READ=1 {command}", workspace) == "allow"
+
+
+@pytest.mark.parametrize("reader", ["cat", "head", "tail", "sed", "awk", "bat"])
+def test_generic_reader_preserves_operands_after_separator(
+    reader: str, workspace: Path
+) -> None:
+    directory = workspace / "-data"
+    directory.mkdir()
+    (directory / ".env").write_text("FIRST=synthetic\n")
+    (directory / "ordinary.txt").write_text("ordinary\n")
+    prefix = {"sed": "sed -n 1p", "awk": "awk '{print}'"}.get(reader, reader)
+    assert judge(f"{prefix} -- -data/.env", workspace) == "deny"
+    assert judge(f"{prefix} -- -data/ordinary.txt", workspace) == "allow"
+
+
+@pytest.mark.parametrize("fmt", ["claude", "codex", "agy"])
+@pytest.mark.parametrize("command", ["ag TOKEN", "ack TOKEN", "cat -- -data/.env"])
+def test_adapter_retains_recursive_reader_and_separator_denials(
+    fmt: str, command: str, workspace: Path
+) -> None:
+    payload = (
+        {
+            "toolCall": {
+                "name": "run_command",
+                "args": {
+                    "CommandLine": command,
+                    "Cwd": str(workspace),
+                },
+            }
+        }
+        if fmt == "agy"
+        else {
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+            "cwd": str(workspace),
+        }
+    )
+    response = adapters.respond(
+        fmt, payload, only=frozenset({"secret-path"}), secret_policy="contrib"
+    )
+    assert response is not None
+    if fmt == "agy":
+        assert response["decision"] == "deny"
+    else:
+        assert response["hookSpecificOutput"]["permissionDecision"] == "deny"
