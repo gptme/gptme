@@ -670,20 +670,20 @@ This is a major goal of the project, and it is important to keep in mind that th
 make[2]: Entering directory '/home/runner/work/gptme/gptme'
 Benchmarking import time for gptme
 time uv run python -X importtime -m gptme --model openai --non-interactive 2&gt;&amp;1 | grep "import time" | cut -d'|' -f 2- | sort -n | tail -n 10
-      34209 |     httpx._api
-      43060 |   gptme.commands
-      49791 | gptme.cli.main
-      52565 |   httpx
-     204123 |           gptme.util.interrupt
-     228676 |         gptme.tools
-     236397 |       gptme.llm
-     248469 |     gptme.cli.setup
-     259199 |   gptme.init
-     463051 | gptme.chat
+      35345 |         gptme.tools
+      45805 |       httpx._client
+      46618 |       gptme.llm
+      47029 |     httpx._api
+      63418 |     gptme.cli.setup
+      63485 |   gptme.commands
+      69251 |   httpx
+      72700 | gptme.cli.main
+      78329 |   gptme.init
+     345137 | gptme.chat
 
-real	0m0.764s
-user	0m0.478s
-sys	0m0.070s
+real	0m0.675s
+user	0m0.578s
+sys	0m0.106s
 make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </pre></div>
 </div>
@@ -691,28 +691,28 @@ make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 make[2]: Entering directory '/home/runner/work/gptme/gptme'
 Benchmarking startup time for gptme
 Benchmark 1: import gptme.cli.main
-  Time (mean ± σ):      58.3 ms ±   0.5 ms    [User: 47.3 ms, System: 10.9 ms]
-  Range (min … max):    57.6 ms …  59.0 ms    10 runs
+  Time (mean ± σ):      81.8 ms ±   1.2 ms    [User: 66.9 ms, System: 14.8 ms]
+  Range (min … max):    80.8 ms …  83.9 ms    10 runs
  
 Benchmark 2: gptme --help
-  Time (mean ± σ):     310.5 ms ±   5.6 ms    [User: 274.7 ms, System: 35.8 ms]
-  Range (min … max):   298.7 ms … 316.2 ms    10 runs
+  Time (mean ± σ):     438.5 ms ±   9.0 ms    [User: 394.2 ms, System: 44.2 ms]
+  Range (min … max):   427.8 ms … 453.6 ms    10 runs
  
 Benchmark 3: full start/exit cycle
-  Time (mean ± σ):     443.7 ms ±   2.9 ms    [User: 361.5 ms, System: 88.3 ms]
-  Range (min … max):   440.2 ms … 449.0 ms    10 runs
+  Time (mean ± σ):     635.0 ms ±   4.7 ms    [User: 528.3 ms, System: 115.2 ms]
+  Range (min … max):   627.6 ms … 643.2 ms    10 runs
  
 Summary
   import gptme.cli.main ran
-    5.33 ± 0.10 times faster than gptme --help
-    7.61 ± 0.08 times faster than full start/exit cycle
+    5.36 ± 0.13 times faster than gptme --help
+    7.77 ± 0.12 times faster than full start/exit cycle
 make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </pre></div>
 </div>
 </section>
 <section id="code-size">
 <h2>Code size<a class="headerlink" href="#code-size" title="Link to this heading">#</a></h2>
-<p>Profile: <strong>monorepo</strong> · 404,175 source lines · 629,091 test lines · generated 2026-12-29T03:48:41+00:00</p>
+<p>Profile: <strong>monorepo</strong> · 404,175 source lines · 629,091 test lines · generated 2026-12-29T04:27:37+00:00</p>
 <p>Counts exclude prose and configuration files.</p>
 <section id="largest-source-files">
 <h3>Largest source files<a class="headerlink" href="#largest-source-files" title="Link to this heading">#</a></h3>
@@ -1044,7 +1044,7 @@ make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 <td><p><code class="docutils literal notranslate"><span class="pre">gptme/server/api_v2.py</span></code> (6,983)</p></td>
 </tr>
 <tr class="row-odd"><td><p>2026-W53</p></td>
-<td><p>1ae9780aa5</p></td>
+<td><p>62387db3eb</p></td>
 <td class="text-right"><p>404,175</p></td>
 <td class="text-right"><p>629,091</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">gptme/server/api_v2.py</span></code> (7,035)</p></td>
@@ -3046,7 +3046,7 @@ Clone found (python)
 │ Total:     │ 760            │ 357448      │ 1915489      │ 238          │ 3013 (0.84%)     │ 16571 (0.87%)     │
 └────────────┴────────────────┴─────────────┴──────────────┴──────────────┴──────────────────┴───────────────────┘
 Found 238 clones.
-time: 312.023ms
+time: 495.166ms
 make[3]: Leaving directory '/home/runner/work/gptme/gptme'
 make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </pre></div>
