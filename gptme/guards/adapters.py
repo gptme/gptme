@@ -127,9 +127,9 @@ def _claude_rewrite(
     No ``permissionDecision``: Claude Code documents ``updatedInput`` without one,
     checks its permission rules against the new input and still asks as it would have.
     """
-    from . import verify_pipe
-
     try:
+        from . import verify_pipe
+
         command = verify_pipe.rewrite(tool_input["command"])
     except Exception:
         command = None  # a crashed hook would let the command run

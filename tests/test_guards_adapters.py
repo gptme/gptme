@@ -252,6 +252,13 @@ def _dist_info(root: Path, name: str, entry_points: str) -> None:
     (info / "entry_points.txt").write_text(entry_points)
 
 
+@pytest.fixture
+def standard_distribution_finders(monkeypatch):
+    from importlib.machinery import BuiltinImporter, FrozenImporter, PathFinder
+
+    monkeypatch.setattr(sys, "meta_path", [BuiltinImporter, FrozenImporter, PathFinder])
+
+
 def test_plugin_scan_finds_a_declared_group_through_importlib(monkeypatch, tmp_path):
     _dist_info(tmp_path, "other", "[console_scripts]\nx = y:z\n")
     _dist_info(tmp_path, "mine", f"[{guards.ENTRYPOINT_GROUP}]\nmine = mod:rule\n")
@@ -259,7 +266,9 @@ def test_plugin_scan_finds_a_declared_group_through_importlib(monkeypatch, tmp_p
     assert [ep.name for ep in guards._plugin_entry_points()] == ["mine"]
 
 
-def test_plugin_scan_reads_only_distributions_declaring_guards(monkeypatch, tmp_path):
+def test_plugin_scan_reads_only_distributions_declaring_guards(
+    monkeypatch, tmp_path, standard_distribution_finders
+):
     from importlib.metadata import entry_points
 
     _dist_info(tmp_path, "other", "[console_scripts]\nx = y:z\n")
@@ -284,7 +293,7 @@ def test_plugin_scan_reads_only_distributions_declaring_guards(monkeypatch, tmp_
 
 @pytest.mark.parametrize("first_declares", [False, True])
 def test_plugin_scan_preserves_distribution_precedence(
-    monkeypatch, tmp_path, first_declares
+    monkeypatch, tmp_path, first_declares, standard_distribution_finders
 ):
     first, second = tmp_path / "first", tmp_path / "second"
     group = f"[{guards.ENTRYPOINT_GROUP}]\nmine = mod:rule\n"
@@ -302,7 +311,7 @@ def test_plugin_scan_preserves_distribution_precedence(
 
 @pytest.mark.parametrize("metadata_name", ["legacy.egg-info", "nonstandard.dist-info"])
 def test_plugin_scan_defers_nonstandard_metadata_to_importlib(
-    monkeypatch, tmp_path, metadata_name
+    monkeypatch, tmp_path, metadata_name, standard_distribution_finders
 ):
     (tmp_path / metadata_name).mkdir()
     monkeypatch.setattr(sys, "path", [str(tmp_path)])

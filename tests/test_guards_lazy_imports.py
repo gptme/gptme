@@ -35,13 +35,15 @@ def test_registry_import_does_not_load_rule_implementations():
 @pytest.mark.parametrize("rewrite", [False, True])
 @pytest.mark.parametrize("selected", RULE_MODULES)
 def test_selected_cli_only_imports_its_rule(selected: str, rewrite: bool):
-    # Exercise the actual CLI parser, including --only validation and plugin
-    # discovery, in a new interpreter for every case. No shell text executes.
+    # Exercise the actual CLI parser and --only validation in a new interpreter.
+    # Installed plugins may import arbitrary modules; discovery has its own tests.
     args = ["--format", "claude", "--only", selected]
     if rewrite:
         args.append("--rewrite")
     modules = _modules(
         "import io, json, sys\n"
+        "from gptme import guards\n"
+        "guards._plugin_entry_points = lambda: ()\n"
         "from gptme.guards.adapters import main\n"
         'sys.stdin = io.StringIO(json.dumps({"tool_name": "Bash", '
         '"tool_input": {"command": "true"}}))\n'
@@ -65,6 +67,7 @@ def test_selected_rule_import_failure_denies():
             "-c",
             "import sys\n"
             "from gptme import guards\n"
+            "guards._plugin_entry_points = lambda: ()\n"
             "class BrokenRule:\n"
             "    def find_spec(self, fullname, path, target=None):\n"
             "        if fullname == 'gptme.guards.tmux':\n"
@@ -79,3 +82,31 @@ def test_selected_rule_import_failure_denies():
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_rewrite_preserves_selected_rule_import_failure_denial():
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import io, json, sys\n"
+            "from gptme import guards\n"
+            "from gptme.guards.adapters import main\n"
+            "guards._plugin_entry_points = lambda: ()\n"
+            "class BrokenRule:\n"
+            "    def find_spec(self, fullname, path, target=None):\n"
+            "        if fullname == 'gptme.guards.verify_pipe':\n"
+            "            raise ImportError('synthetic rule import failure')\n"
+            "sys.meta_path.insert(0, BrokenRule())\n"
+            'sys.stdin = io.StringIO(json.dumps({"tool_name": "Bash", '
+            '"tool_input": {"command": "true"}}))\n'
+            "assert main(['--format', 'claude', '--only', 'verify-pipe', '--rewrite']) == 0\n",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    output = json.loads(result.stdout)["hookSpecificOutput"]
+    assert output["permissionDecision"] == "deny"
+    assert "[rule: verify-pipe]" in output["permissionDecisionReason"]
