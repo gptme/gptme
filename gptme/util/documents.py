@@ -1168,6 +1168,35 @@ def _pptx_shapes(el: ET.Element, out: _Out) -> None:
             _pptx_shapes(child, out)
 
 
+# What a notes page repeats besides the notes themselves: the picture of the slide
+# and the header, date, footer and number of the page.
+_PPTX_PAGE_PARTS = {"sldImg", "hdr", "dt", "ftr", "sldNum"}
+
+
+def _pptx_notes(r: _ZipReader, slide: str) -> ET.Element | None:
+    """The speaker notes of a slide, which are in a part of their own, if any."""
+    part = next(
+        (
+            target
+            for kind, target in _docx_rels(r, slide).values()
+            if kind == "notesSlide"
+        ),
+        None,
+    )
+    if part is None:
+        return None
+    root = r.xml(part)
+    for parent in list(root.iter()):
+        for shape in list(parent):
+            if _local(shape.tag) == "sp" and any(
+                _attr(e, "type") in _PPTX_PAGE_PARTS
+                for e in shape.iter()
+                if _local(e.tag) == "ph"
+            ):
+                parent.remove(shape)
+    return root if _texts(root).strip() else None
+
+
 def _pptx(r: _ZipReader) -> DocumentText:
     # Part numbers don't follow moved or deleted slides; the presentation's own
     # list does, and leaves out orphaned parts.
@@ -1179,6 +1208,9 @@ def _pptx(r: _ZipReader) -> DocumentText:
     for i, name in enumerate(slides, 1):
         out.add(f"--- Slide {i} of {len(slides)} ---")
         _pptx_shapes(r.xml(name), out)
+        if (notes := _pptx_notes(r, name)) is not None:
+            out.add("[Speaker notes]")
+            _pptx_shapes(notes, out)
         out.add("")
         if out.truncated:
             break
@@ -1381,6 +1413,9 @@ def _odf(r: _ZipReader) -> DocumentText:
             elif tag == "page":
                 slides += 1
                 out.add(f"--- Slide {slides} ---")
+                walk(child)
+            elif tag == "notes" and _odf_text(child).strip():
+                out.add("[Speaker notes]")
                 walk(child)
             else:
                 walk(child)

@@ -151,6 +151,41 @@ def test_pptx_follows_the_presentation_order(tmp_path):
     assert "--- Slide 2 of 2 ---" in doc.text
 
 
+def test_pptx_speaker_notes_follow_their_slide(tmp_path):
+    def shape(kind, t):
+        return f"<p:sp><p:nvPr><p:ph type='{kind}'/></p:nvPr><a:p><a:r><a:t>{t}</a:t></a:r></a:p></p:sp>"
+
+    def notes_page(t):
+        parts = shape("sldImg", "") + shape("body", t) + shape("sldNum", "7")
+        return f"<p:notes {A} xmlns:p='x'><p:spTree>{parts}</p:spTree></p:notes>"
+
+    def rels(number):
+        kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide"
+        target = f"../notesSlides/notesSlide{number}.xml"
+        return f"<Relationships><Relationship Id='rId2' Type='{kind}' Target='{target}'/></Relationships>"
+
+    slides = {
+        f"ppt/slides/slide{i}.xml": f"<p:sld {A} xmlns:p='x'>{shape('title', t)}</p:sld>"
+        for i, t in enumerate(["Results", "No notes", "Empty notes"], 1)
+    }
+    # The numbers of the notes don't have to be those of the slides.
+    path = _zip(
+        tmp_path / "talk.pptx",
+        {
+            **slides,
+            "ppt/slides/_rels/slide1.xml.rels": rels(9),
+            "ppt/slides/_rels/slide3.xml.rels": rels(8),
+            "ppt/notesSlides/notesSlide8.xml": notes_page(" "),
+            "ppt/notesSlides/notesSlide9.xml": notes_page("Mention the one-off sale"),
+        },
+    )
+    assert document_to_text(path).text == (
+        "--- Slide 1 of 3 ---\nResults\n[Speaker notes]\nMention the one-off sale\n\n"
+        "--- Slide 2 of 3 ---\nNo notes\n\n"
+        "--- Slide 3 of 3 ---\nEmpty notes\n"
+    )
+
+
 def test_pdf_text_by_page(tmp_path):
     doc = document_to_text(_minimal_pdf(tmp_path / "invoice.pdf", "Total 99 EUR"))
     assert "--- Page 1 of 1 ---" in doc.text
@@ -750,6 +785,23 @@ def test_ods_keeps_the_grid(tmp_path):
     lines = document_to_text(path).text.splitlines()[2:]
     assert lines[0].count("|") == 64
     assert lines[1:] == ["| 5 | 5 |"] * 3
+
+
+def test_odp_speaker_notes_are_told_apart_from_the_slide(tmp_path):
+    def page(text, notes):
+        box = "<d:frame><d:text-box><x:p>{}</x:p></d:text-box></d:frame>"
+        return (
+            f"<d:page>{box.format(text)}<n:notes>{box.format(notes)}</n:notes></d:page>"
+        )
+
+    path = _odf(
+        tmp_path / "a.odp",
+        "<o:presentation xmlns:d='d' xmlns:n='n'>"
+        f"{page('Results', 'Slow down')}{page('Next', '')}</o:presentation>",
+    )
+    assert document_to_text(path).text == (
+        "--- Slide 1 ---\nResults\n[Speaker notes]\nSlow down\n--- Slide 2 ---\nNext\n"
+    )
 
 
 def test_odt_spaces_breaks_and_deleted_text(tmp_path):
