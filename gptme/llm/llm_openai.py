@@ -3953,7 +3953,15 @@ def _get_openai_compatible_models(
 
 
 def _positive_int(value: object) -> int | None:
-    """Listings are untrusted: accept only a positive int (bool is an int subclass)."""
+    """Read a positive whole number from an untrusted model listing, else None.
+
+    Some OpenAI-compatible servers send ``32768.0`` or ``"32768"``. Those name a real
+    limit, so they are converted. Bools (an int subclass) are not numbers here.
+    """
+    if (isinstance(value, float) and value.is_integer()) or (
+        isinstance(value, str) and re.fullmatch(r"[0-9]{1,18}", value)
+    ):
+        value = int(value)
     if isinstance(value, int) and not isinstance(value, bool) and value > 0:
         return value
     return None
