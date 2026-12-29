@@ -706,13 +706,24 @@ async def test_running_background_job_is_in_indicator_and_overview(
             await pilot.pause()
             overview = app.screen
             assert isinstance(overview, WorkOverviewScreen)
-            await overview._refresh_off_loop()
-            text = str(overview.query_one("#work-overview-monitors", Static).render())
+            monitors = overview.query_one("#work-overview-monitors", Static)
+            # The screen refreshes itself too, and a refresh returns at once while
+            # another read is in flight, so poll instead of trusting one call.
+            for _ in range(100):
+                await overview._refresh_off_loop()
+                text = str(monitors.render())
+                if "Job #3 [running]" in text:
+                    break
+                await pilot.pause(0.05)
             assert "Job #3 [running]" in text
             assert "npm run dev" in text
             running = False
-            await overview._refresh_off_loop()
-            assert not overview.query_one("#work-overview-monitors", Static).display
+            for _ in range(100):
+                await overview._refresh_off_loop()
+                if not monitors.display:
+                    break
+                await pilot.pause(0.05)
+            assert not monitors.display
             await pilot.press("escape")
             await app._update_work_indicator()
             assert not indicator.display
