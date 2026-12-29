@@ -502,6 +502,38 @@ def test_calculate_llm_cost_subscription_with_cache_price(monkeypatch):
     )
 
 
+def test_calculate_llm_cost_overflow_returns_zero(monkeypatch):
+    """A finite per-million catalog price that overflows on token multiplication returns 0.0."""
+    import math
+
+    from gptme.llm.llm_openai import _per_million
+    from gptme.llm.models import ModelMeta
+    from gptme.telemetry import _calculate_llm_cost
+
+    # 1e302 per token passes _per_million as 1e308 (finite), but multiplying by
+    # a realistic token count overflows float64 to inf.
+    per_million = _per_million("1e302")
+    assert math.isfinite(per_million)
+    meta = ModelMeta(
+        provider="openrouter",
+        model="test/overflow",
+        context=1_000_000,
+        price_input=per_million,
+        price_output=per_million,
+    )
+    monkeypatch.setattr("gptme.llm.models.get_model", lambda _: meta)
+    monkeypatch.setattr("gptme.llm.get_available_models", lambda _: [meta])
+
+    cost = _calculate_llm_cost(
+        provider="openrouter",
+        model="test/overflow",
+        input_tokens=2_000_000,
+        output_tokens=1_000,
+    )
+    assert cost == 0.0
+    assert math.isfinite(cost)
+
+
 @pytest.mark.skipif(
     not _has_telemetry_deps(),
     reason="Requires telemetry dependencies (opentelemetry, prometheus_client)",

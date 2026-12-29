@@ -12,6 +12,7 @@ Heavy OpenTelemetry imports are lazy-loaded from _telemetry module.
 
 import functools
 import logging
+import math
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, TypeVar, cast
@@ -440,7 +441,16 @@ def _calculate_llm_cost(
         price_cache_read = tier_cache_read / 1e6
     caching_cost += price_cache_read * (cache_read_tokens or 0)
 
-    return cost + caching_cost
+    total_cost = cost + caching_cost
+    if not math.isfinite(total_cost):
+        logger.warning(
+            "Non-finite LLM cost (%s) for %s/%s; reporting 0.0",
+            total_cost,
+            provider,
+            model,
+        )
+        return 0.0
+    return total_cost
 
 
 def record_llm_request(
