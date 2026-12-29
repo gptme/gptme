@@ -265,3 +265,54 @@ def test_alias_chain_and_directory_control(workspace: Path) -> None:
 def test_literal_file_word_keeps_its_own_quoting(workspace: Path) -> None:
     assert judge("grep '*' *", workspace / "clean") == "allow"
     assert judge("grep -n * 'literal*'", workspace) == "deny"
+
+
+@pytest.mark.parametrize(
+    "ignore_file", [".ignore", ".rgignore", ".gitignore", ".git/info/exclude"]
+)
+@pytest.mark.parametrize("folder", [".", "sub", "sub/nested"])
+def test_repository_search_options_preserve_strict_reach(
+    workspace: Path, ignore_file: str, folder: str
+) -> None:
+    workspace = workspace / "clean"
+    policy_file = workspace / ignore_file
+    policy_file.parent.mkdir(parents=True, exist_ok=True)
+    policy_file.write_text("!.env\n")
+    target = workspace / folder
+    target.mkdir(parents=True, exist_ok=True)
+    (target / ".env").write_text("FIXTURE=stand-in\n")
+    assert judge("rg DOES_NOT_MATCH .", workspace) == "deny"
+    assert judge("rg -c DOES_NOT_MATCH .", workspace) == "allow"
+
+
+def test_child_and_ancestor_search_options(workspace: Path) -> None:
+    workspace = workspace / "clean"
+    clean = workspace / "child"
+    clean.mkdir()
+    (clean / ".ignore").write_text("!.env\n")
+    (clean / ".env").write_text("FIXTURE=stand-in\n")
+    assert judge("rg DOES_NOT_MATCH child", workspace) == "deny"
+    assert judge("rg DOES_NOT_MATCH .", workspace) == "deny"
+    assert judge("rg DOES_NOT_MATCH .", clean) == "deny"
+
+
+def test_unread_search_options_fail_closed(workspace: Path) -> None:
+    config = workspace / ".rgignore"
+    config.write_text("ordinary\n" * 10000)
+    assert judge("rg DOES_NOT_MATCH clean", workspace) == "deny"
+
+
+def test_ordinary_ignore_file_keeps_hidden_file_permit(workspace: Path) -> None:
+    (workspace / ".rgignore").write_text(".env\n# a comment\n")
+    # The visible config file under sub is excluded from this search root.
+    assert judge("rg DOES_NOT_MATCH clean", workspace) == "allow"
+
+
+def test_nonrecursive_expansions_keep_the_legacy_boundary(workspace: Path) -> None:
+    assert judge('ITEM=ordinary; cat "$ITEM"', workspace) == "allow"
+
+
+def test_linked_worktree_marker_keeps_normal_search_permit(workspace: Path) -> None:
+    clean = workspace / "clean"
+    (clean / ".git").write_text("gitdir: ../metadata\n")
+    assert judge("rg DOES_NOT_MATCH .", clean) == "allow"

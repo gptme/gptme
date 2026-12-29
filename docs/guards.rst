@@ -149,6 +149,12 @@ explicit exclusions and a command-scoped ``AGENT_ALLOW_CREDENTIAL_READ=1`` or
 rule and simple command only, and cannot exempt other rules. Creating and
 reading a credential alias in one command is now refused too.
 
+Standard repository ignore-file negations are treated conservatively as
+possibly selecting hidden files, including inherited and nested settings.
+The compatibility boundary still excludes resolving paths held in variables,
+evaluating nested programs, hard links and copies; it is a mistake guard.
+Custom Git include/exclude-file routing is not interpreted.
+
 This policy uses the shared shell and search helpers. It does not evaluate
 shell programs or simulate filesystem mutations. Unknown policy names exit 1
 before stdin is read, allowing a migration wrapper to retain its old checker

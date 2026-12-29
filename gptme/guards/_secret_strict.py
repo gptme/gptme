@@ -12,6 +12,7 @@ import fnmatch
 import os
 import re
 import shlex
+import stat
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -151,20 +152,59 @@ def _operand_paths(word: Word, cwd: str | None, budget: _Budget) -> list[str]:
     return paths
 
 
+def _ignore_whitelists(directory: Path) -> bool:
+    """Treat standard ignore-file negations as possibly selecting hidden files.
+
+    This is only an additional refusal screen, not an ignore-pattern evaluator.
+    A bounded read cannot prove anything about an unread tail or special file.
+    """
+    for name in (".ignore", ".rgignore", ".gitignore", ".git/info/exclude"):
+        try:
+            fd = os.open(directory / name, os.O_RDONLY | os.O_NONBLOCK)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as error:
+            raise _Unresolved from error
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise _Unresolved
+            text = stream.read(65537)
+        if len(text) > 65536:
+            raise _Unresolved
+        if any(line.startswith(b"!") for line in text.splitlines()):
+            return True
+    return False
+
+
 def _walk_reaches(root: str, search: _Grep, budget: _Budget) -> bool:
     # The same glob/entry budget as other reach checks bounds this deep walk.
     deadline = time.monotonic() + _WALK_MAX_SECONDS
+    hidden_options: dict[Path, bool] = {}
+
+    def includes_hidden(directory: str) -> bool:
+        if not search.ripgrep or search.searches_hidden:
+            return True
+        current = Path(os.path.abspath(directory))
+        inherited = False
+        for folder in reversed((current, *current.parents)):
+            if time.monotonic() > deadline:
+                raise _Unresolved
+            if folder not in hidden_options:
+                hidden_options[folder] = inherited or _ignore_whitelists(folder)
+            inherited = hidden_options[folder]
+        return inherited
 
     def failed(error: OSError) -> None:
         raise _Unresolved from error
 
     for directory, dirs, files in os.walk(root, followlinks=False, onerror=failed):
+        hidden = includes_hidden(directory)
         dirs[:] = [
             d
             for d in dirs
             if d not in _WALK_SKIP
             and not any(fnmatch.fnmatchcase(d, p) for p in search.exclude_dirs)
-            and (not search.ripgrep or search.searches_hidden or not d.startswith("."))
+            and (hidden or not d.startswith("."))
         ]
         if search.dereference and any(
             os.path.islink(os.path.join(directory, d)) for d in dirs
@@ -177,7 +217,7 @@ def _walk_reaches(root: str, search: _Grep, budget: _Budget) -> bool:
             if time.monotonic() > deadline:
                 raise _Unresolved
             path = os.path.join(directory, name)
-            if search.ripgrep and not search.searches_hidden and name.startswith("."):
+            if not hidden and name.startswith("."):
                 continue
             if (
                 _is_cred_path(path) or (search.dereference and _links_to_cred(path))
