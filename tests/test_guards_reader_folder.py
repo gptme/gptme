@@ -1,5 +1,6 @@
 """Which folder and which options a reader in a shell command really has."""
 
+import os
 import time
 from pathlib import Path
 
@@ -48,6 +49,17 @@ def _denied(command: str) -> bool:
         "cd -; cd ~ && cat .ssh/deploy",
         'cd "$NO_SUCH"; cd ~ && cat .ssh/deploy',
         "cd $NO_SUCH/x; cd src; cd ~ && cat .ssh/deploy",
+        "cd ~ || exit; cat .ssh/deploy",
+        "{ cd ~; cat .ssh/deploy; }",
+        "if true; then cd ~; cat .ssh/deploy; fi",
+        "for i in 1; do cd ~; cat .ssh/deploy; done",
+        "if cd ~; then cat .ssh/deploy; fi",
+        "cd ~ 2>/dev/null && cat .ssh/deploy",
+        "cd ~ >/dev/null 2>&1 && cat .ssh/deploy",
+        "cd 2>/dev/null; cat .ssh/deploy",
+        "cd -P ~ && cat .ssh/deploy",
+        "cd -L -- ~ && cat .ssh/deploy",
+        "command cd ~; cat .ssh/deploy",
         "cd .; " * 16 + "cd ~ && cat .ssh/deploy",
         "cd .; " * 63 + "cd ~ && cat .ssh/deploy",
         "cd .; " * 100 + "cd ~ && cat .ssh/deploy",
@@ -78,6 +90,8 @@ def test_many_cds_are_judged_quickly(home: Path) -> None:
     start = time.monotonic()
     assert _denied("cd a; " * 5000)
     assert not _denied("cd a; " * 64)
+    for text in ("then " * 5000, "cd " + "2>&1 " * 5000, "cd" + " -P" * 5000):
+        _denied(text + "|")
     assert time.monotonic() - start < 10
 
 
@@ -104,3 +118,29 @@ def test_unreadable_ripgrep_config_file(
     assert not _denied("rg x ~/notes")
     monkeypatch.setenv("RIPGREP_CONFIG_PATH", str(home))
     assert not _denied("rg x ~/notes")
+
+
+@pytest.mark.parametrize("option", ["--count", "-l", "-q", "--files"])
+def test_a_quieter_ripgrep_config_file_excuses_nothing(
+    home: Path, monkeypatch: pytest.MonkeyPatch, option: str
+) -> None:
+    config = home / "ripgreprc"
+    config.write_text(f"{option}\n", encoding="utf-8")
+    monkeypatch.setenv("RIPGREP_CONFIG_PATH", str(config))
+    for command in (
+        "rg --hidden x ~",
+        "rg --hidden x ~ --no-config",
+        "RIPGREP_CONFIG_PATH=/dev/null rg --hidden x ~",
+        "env -u RIPGREP_CONFIG_PATH rg --hidden x ~",
+    ):
+        assert _denied(command), command
+
+
+@pytest.mark.timeout(20)
+def test_a_pipe_as_ripgrep_config_file_does_not_block(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    os.mkfifo(home / "ripgreprc")
+    monkeypatch.setenv("RIPGREP_CONFIG_PATH", str(home / "ripgreprc"))
+    assert not _denied("rg x ~/notes")
+    assert _denied("rg --hidden x ~")

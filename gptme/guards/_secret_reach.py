@@ -10,6 +10,7 @@ import glob
 import os
 import re
 import shlex
+import stat
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from functools import partial
@@ -128,17 +129,18 @@ class _Grep:
         return self.ripgrep and ("." in self.flags or self.flags.count("u") >= 2)
 
 
-def _ripgrep_config_args(words: list[str]) -> list[str]:
-    """Options from the user's ripgrep config file, which rg puts before its own.
-
-    ``--no-config`` is believed only as the first argument: further on it can also
-    be a pattern (``-e --no-config``) or a path (``-- --no-config``).
-    """
+def _ripgrep_config() -> list[str]:
+    """Options from the user's ripgrep config file, which rg puts before its own."""
     path = os.environ.get("RIPGREP_CONFIG_PATH")
-    if not path or words[1:2] == ["--no-config"]:
+    if not path:
         return []
     try:
-        with open(path, encoding="utf-8", errors="replace") as file:
+        # O_NONBLOCK avoids blocking if the file is a FIFO.
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            return []
+        with open(fd, encoding="utf-8", errors="replace") as file:
             lines = [line.strip() for line in file.read(_CONFIG_LIMIT).splitlines()]
     except (OSError, ValueError):
         return []
@@ -1108,7 +1110,34 @@ def find_secret_reach(
     links_to_secret: Callable[[str], bool] = lambda _path: False,
     workspace: Path | None = None,
 ) -> str | None:
-    """Find a literal reader's direct, glob or shallow recursive secret operand."""
+    """Find a literal reader's direct, glob or shallow recursive secret operand.
+
+    With a ripgrep config file, commands are judged both without and with it: it
+    can make rg print less (``--count``), and a command can turn it off.
+    """
+    find = partial(
+        _find_reach,
+        command,
+        is_secret,
+        normalize,
+        links_to_secret=links_to_secret,
+        workspace=workspace,
+    )
+    if found := find(rg_config=[]):
+        return found
+    config = _ripgrep_config() if "rg" in command else []
+    return find(rg_config=config) if config else None
+
+
+def _find_reach(
+    command: str,
+    is_secret: Callable[[str], bool],
+    normalize: Callable[[str], str],
+    *,
+    links_to_secret: Callable[[str], bool],
+    workspace: Path | None,
+    rg_config: list[str],
+) -> str | None:
     from ._bash_parse import parse_readings
 
     def anchor(path: str) -> str:
@@ -1164,9 +1193,12 @@ def find_secret_reach(
             continue
         if name not in _READERS:
             continue
+        # ``--no-config`` is believed only as the first argument: further on it can
+        # also be a pattern (``-e --no-config``) or a path (``-- --no-config``).
+        configured = name == "rg" and words[1:2] != ["--no-config"]
         grep = (
             _parse_grep(
-                [*(_ripgrep_config_args(words) if name == "rg" else []), *words[1:]],
+                [*(rg_config if configured else []), *words[1:]],
                 ripgrep=name == "rg",
                 node=node,
                 extra_args=extra_arg_nodes,  # type: ignore[arg-type]

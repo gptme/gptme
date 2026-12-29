@@ -848,8 +848,11 @@ def _command_readings(cmd: str) -> list[str]:
 
 # A literal ``cd`` that starts a command, up to the separator after it.
 _CD = re.compile(
-    r"(?:^|(?<=[;&|(\n]))[ \t]*cd(?:[ \t]+--)?"
-    r"(?:[ \t]+('[^'\n]*'|\"[^\"\n]*\"|[^\s;&|<>()'\"]+))?[ \t]*(?:&&|;|\n)"
+    r"(?:^|(?<=[;&|(\n]))[ \t]*"
+    r"(?:(?:[{!]|then|do|else|if|elif|while|until|builtin|command)[ \t]+)*"
+    r"cd(?:[ \t]+-[LPe@]+)*(?:[ \t]+--)?"
+    r"(?:[ \t]+('[^'\n]*'|\"[^\"\n]*\"|[^\s;&|<>()'\"]+))??"
+    r"(?:[ \t]*[\d&]?>{1,2}&?[ \t]*[^\s;&|<>()]+)*[ \t]*(?:&&|\|\||;|\n)"
 )
 _CD_LIMIT = 64  # followed in one command; one with more is refused
 
