@@ -200,7 +200,7 @@ def _write_operations(tooluse: ToolUse) -> list[str]:
             return []
         if not command.strip():
             command = tooluse.content or ""
-            if _split_command(command)[0] not in _WRITE_OPS:
+            if _split_command(command)[0] not in (*_WRITE_OPS, "write"):
                 return []
         subcommand, body = _split_command(command)
         if subcommand != "write":
@@ -641,11 +641,25 @@ def execute_todo(
             args = [subcommand]
             code = body
 
-    if not args and code:
-        # A markdown block without a subcommand (```todo) whose body holds
-        # write operations: treat it as `todo write`, as for structured calls.
-        if _split_command(code)[0] in _WRITE_OPS:
+    if not args and code and code.strip():
+        # A markdown block without a subcommand (```todo): its body is the
+        # command, as for structured calls. Write operations imply `write`;
+        # a leading `write` or `read` names the subcommand.
+        first, rest = _split_command(code)
+        if first in _WRITE_OPS:
             args = ["write"]
+        elif first == "write":
+            args, code = ["write"], rest
+        elif first == "read":
+            args = ["read"]
+        else:
+            # Showing the list here would let the caller believe it was saved.
+            yield Message(
+                "system",
+                f"Error: Unknown todo command '{first}'. Use: read | "
+                'write add "todo text" | update ID state | remove ID | clear',
+            )
+            return
 
     if not args:
         # Default to read if no subcommand

@@ -454,8 +454,48 @@ def test_execute_todo_markdown_block_without_subcommand_writes():
 
 
 @pytest.mark.parametrize(
+    "body",
+    [
+        'write add "First"\nadd "Second"',
+        'write\nadd "First"\nadd "Second"',
+        'write add "First"\nwrite add "Second"',
+        'WRITE add "First"\nadd "Second"',
+    ],
+)
+def test_execute_todo_markdown_block_with_write_in_body(body):
+    """A bare ```todo block whose body starts with 'write' stores the items."""
+    result = _execute(code=body, args=[])
+    assert result == ["Added todo 1: First\nAdded todo 2: Second"]
+    assert [todo["text"] for todo in _get_todos().values()] == ["First", "Second"]
+
+
+def test_execute_todo_markdown_block_with_read_in_body():
+    _todowrite("add", "Existing")
+    result = _execute(code="read", args=[])
+    assert "Existing" in result[0]
+
+
+@pytest.mark.parametrize("body", ['save "x"', "list", 'writeadd "x"'])
+def test_execute_todo_markdown_block_with_unknown_command_errors(body):
+    """Other text gets an error, not the list, which reads like a success."""
+    _todowrite("add", "Existing")
+    result = _execute(code=body, args=[])
+    assert len(result) == 1
+    assert result[0].startswith("Error: Unknown todo command")
+    assert "Existing" not in result[0]
+    assert [todo["text"] for todo in _get_todos().values()] == ["Existing"]
+
+
+@pytest.mark.parametrize(
     ("body", "restored"),
-    [('add "write report"\nadd "open PR"', ["write report", "open PR"]), ("read", [])],
+    [
+        ('add "write report"\nadd "open PR"', ["write report", "open PR"]),
+        ("read", []),
+        ('write add "write report"\nadd "open PR"', ["write report", "open PR"]),
+        ('write\nadd "write report"\nadd "open PR"', ["write report", "open PR"]),
+        ('write add "a"\nwrite add "b"', ["a", "b"]),
+        ('save "x"', []),
+    ],
 )
 def test_replay_matches_a_markdown_block_without_subcommand(body, restored):
     """Resuming a conversation restores what the bare ```todo block did."""
