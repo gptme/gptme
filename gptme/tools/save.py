@@ -133,19 +133,27 @@ def _inspect_line_endings(path: Path) -> tuple[str, bool]:
     return ("\r\n" if crlf and crlf >= lf - crlf else "\n"), last == b"\n"
 
 
+# UTF-32-LE starts with the mark of UTF-16-LE, so it has to come first.
+_WIDE_ENCODINGS = (
+    (codecs.BOM_UTF32_LE, "utf-32-le"),
+    (codecs.BOM_UTF32_BE, "utf-32-be"),
+    (codecs.BOM_UTF16_LE, "utf-16-le"),
+    (codecs.BOM_UTF16_BE, "utf-16-be"),
+)
+
+
 def _encoding_conflict(path: Path, content: str) -> str | None:
     """Why ``content``, written as UTF-8, would garble the end of this file.
 
     A CSV from a bank or from Excel is often Windows-1252: a UTF-8 "ä" added to it
     shows up as "Ã¤" in every program that opens the file. Plain ASCII is the same
-    in both, so it can still be added. In UTF-16 no text is.
+    in both, so it can still be added. In UTF-16 and UTF-32 no text is.
     """
     with path.open("rb") as f:
-        bom = f.read(2)
-        if bom == codecs.BOM_UTF16_LE:
-            return "is UTF-16 text (utf-16-le)"
-        if bom == codecs.BOM_UTF16_BE:
-            return "is UTF-16 text (utf-16-be)"
+        start = f.read(4)
+        for bom, codec in _WIDE_ENCODINGS:
+            if start.startswith(bom):
+                return f"is {codec.upper()} text (encoding='{codec}')"
         if content.isascii():
             return None
         f.seek(0)

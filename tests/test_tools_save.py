@@ -640,6 +640,8 @@ def test_append_to_non_utf8_file_separates_and_preserves_line_endings(
         ("Получатель\n".encode("cp1251"), "Кафе", "not valid UTF-8"),
         (b"\xff\xfe" + "Empfänger\r\n".encode("utf-16-le"), "Bäckerei", "utf-16-le"),
         (b"\xfe\xff" + "plain\r\n".encode("utf-16-be"), "plain", "utf-16-be"),
+        (b"\xff\xfe\0\0" + "plain\n".encode("utf-32-le"), "plain", "utf-32-le"),
+        (b"\0\0\xfe\xff" + "plain\n".encode("utf-32-be"), "plain", "utf-32-be"),
         # The byte that isn't UTF-8 comes late, behind a character cut by a chunk.
         (b"x" + "ä".encode() * _READ_CHUNK_BYTES + b"\xe4\n", "ä", "not valid UTF-8"),
     ],
