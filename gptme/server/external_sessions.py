@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import hashlib
+import heapq
 import inspect
 import json
 import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -168,6 +171,72 @@ def _raise_if_no_transcript_readable(
         )
 
 
+def _latest_possible_activity(path: str) -> float:
+    """A bound on a transcript's last activity that needs no reading.
+
+    A transcript file is written after the events in it. A session directory
+    gives no bound: appending to a file inside leaves its time unchanged.
+    """
+    try:
+        info = os.stat(path)
+    except OSError:
+        return float("inf")
+    return info.st_mtime if stat.S_ISREG(info.st_mode) else float("inf")
+
+
+def _read_newest(
+    paths: list[str],
+    read: Callable[[str], dict | None],
+    limit: int,
+    workers: int = 1,
+) -> tuple[list[ExternalSessionCatalogItem], bool]:
+    """Read transcripts until no unread one can be among the ``limit`` newest.
+
+    Returns the items read and whether paths were left unread. ``paths`` should
+    be newest first; the result is right in any order, only slower.
+    """
+
+    def item(path: str) -> ExternalSessionCatalogItem | None:
+        try:
+            transcript = read(path)
+            if transcript is None:
+                return None
+            # Canonicalize to the discovered path: get_session() derives the ID
+            # from this exact string, while the transcript may report a
+            # differently-normalized trajectory_path (unresolved symlinks,
+            # session dir vs file). Any mismatch makes listed sessions 404 on
+            # detail lookup.
+            transcript["trajectory_path"] = path
+            return ExternalSessionCatalogItem.from_transcript_dict(transcript)
+        except Exception:
+            logger.debug(
+                "Skipping unreadable external session transcript during catalog listing: %s",
+                path,
+            )
+            return None
+
+    limit = max(limit, 1)  # read one, so that "none readable" stays detectable
+    # newest_unread[i]: the latest activity that any of paths[i:] can have.
+    newest_unread = [_latest_possible_activity(path) for path in paths]
+    for i in range(len(paths) - 2, -1, -1):
+        newest_unread[i] = max(newest_unread[i], newest_unread[i + 1])
+
+    items: list[ExternalSessionCatalogItem] = []
+    newest: list[float] = []  # min-heap of the ``limit`` latest activities
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for start in range(0, len(paths), workers):
+            if len(newest) == limit and newest[0] >= newest_unread[start]:
+                return items, True
+            for found in pool.map(item, paths[start : start + workers]):
+                if found is None:
+                    continue
+                items.append(found)
+                heapq.heappush(newest, found.activity_timestamp)
+                if len(newest) > limit:
+                    heapq.heappop(newest)
+    return items, False
+
+
 class ExternalSessionProvider:
     """Optional provider backed by ``gptme-sessions`` discovery/transcript APIs.
 
@@ -299,24 +368,13 @@ class ExternalSessionProvider:
         paths.sort(key=self._mtime, reverse=True)
         items.truncated = len(paths) > max_paths
         candidates = paths[:max_paths]
-        for path in candidates:
-            try:
-                transcript = self._read_transcript(path).to_dict()
-                # Canonicalize to the discovered path: get_session() derives the
-                # ID from this exact string, while the transcript may report a
-                # differently-normalized trajectory_path (unresolved symlinks,
-                # session dir vs file). Any mismatch makes listed sessions 404
-                # on detail lookup.
-                transcript["trajectory_path"] = str(path)
-                items.append(
-                    ExternalSessionCatalogItem.from_transcript_dict(transcript)
-                )
-            except Exception:
-                logger.debug(
-                    "Skipping unreadable external session transcript during catalog listing: %s",
-                    path,
-                )
-
+        found, unread = _read_newest(
+            [str(path) for path in candidates],
+            lambda path: self._read_transcript(Path(path)).to_dict(),
+            limit,
+        )
+        items.extend(found)
+        items.truncated |= unread
         _raise_if_no_transcript_readable(len(candidates), items)
         items.sort(key=lambda item: item.activity_timestamp, reverse=True)
         items.truncated |= len(items) > limit
@@ -365,6 +423,8 @@ class ExternalSessionProvider:
 # same order of time the in-process provider takes, while still bounding a
 # hung CLI.
 _CLI_DISCOVER_TIMEOUT_SECONDS = 600
+# Transcripts read at the same time through the gptme-sessions command.
+_CLI_READERS = 4
 # How long a failed ``discover --help`` is remembered before it is tried again.
 _CLI_HELP_RETRY_SECONDS = 300.0
 
@@ -549,36 +609,18 @@ class CLIExternalSessionProvider:
         sessions.sort(key=self._cli_mtime, reverse=True)
         items.truncated = len(sessions) > max_paths
         candidates = sessions[:max_paths]
-        attempted_paths = 0
-        for session in candidates:
-            path = session.get("path")
-            if not path:
-                continue
-            attempted_paths += 1
-            try:
-                transcript = self._read_transcript_cli(path)
-                if transcript is None:
-                    continue
-                # Canonicalize to the discovered path: get_session() derives
-                # the ID from this exact string, while the transcript may
-                # report a differently-normalized trajectory_path (e.g.
-                # symlinks resolved: ~/.claude -> ~/dotfiles/home/.claude).
-                # Any mismatch makes every listed session 404 on detail lookup.
-                transcript["trajectory_path"] = str(path)
-                items.append(
-                    ExternalSessionCatalogItem.from_transcript_dict(transcript)
-                )
-            except Exception:
-                logger.debug(
-                    "Skipping unreadable external session transcript (CLI) during catalog listing: %s",
-                    path,
-                )
-
-        if candidates and not attempted_paths:
+        paths = [str(s["path"]) for s in candidates if s.get("path")]
+        if candidates and not paths:
             raise ExternalSessionScanError(
                 "External session discovery returned no transcript paths"
             )
-        _raise_if_no_transcript_readable(attempted_paths, items)
+        # Each read is a process of its own, so a few run side by side.
+        found, unread = _read_newest(
+            paths, self._read_transcript_cli, limit, workers=_CLI_READERS
+        )
+        items.extend(found)
+        items.truncated |= unread
+        _raise_if_no_transcript_readable(len(paths), items)
         items.sort(key=lambda item: item.activity_timestamp, reverse=True)
         items.truncated |= len(items) > limit
         del items[limit:]
