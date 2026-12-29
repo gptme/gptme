@@ -851,27 +851,33 @@ _CD = re.compile(
     r"(?:^|(?<=[;&|(\n]))[ \t]*cd(?:[ \t]+--)?"
     r"(?:[ \t]+('[^'\n]*'|\"[^\"\n]*\"|[^\s;&|<>()'\"]+))?[ \t]*(?:&&|;|\n)"
 )
-_CD_LIMIT = 16  # folders followed in one command
+_CD_LIMIT = 64  # followed in one command; one with more is refused
 
 
 def _parts_after_cd(cmd: str, base: Path) -> Iterator[tuple[str, Path]]:
     """What follows each literal ``cd`` in ``cmd``, with the folder it runs in.
 
-    Each part ends after the next ``cd``, whose own target is relative too. A folder
-    only the shell knows (``cd "$dir"``, ``cd -``) ends the walk.
+    Each part ends after the next ``cd``, whose own target is relative too. After a
+    ``cd`` to a folder only the shell knows (``cd "$dir"``, ``cd -``), parts are left
+    out until one names a whole path again.
     """
-    moves = list(itertools.islice(_CD.finditer(cmd), _CD_LIMIT + 1))
-    for move, following in itertools.zip_longest(moves[:_CD_LIMIT], moves[1:]):
+    folder: Path | None = base
+    moves = list(_CD.finditer(cmd))
+    for move, following in itertools.zip_longest(moves, moves[1:]):
         word = move[1] or "~"
         target = word.strip("'\"")
         if word[0] != "'":
             target = os.path.expandvars(target)
         if word[0] not in "'\"":
             target = os.path.expanduser(target)
-        if target == "-" or "$" in target or "`" in target:
-            return
-        base = Path(os.path.normpath(base / target))
-        yield cmd[move.end() : following.end() if following else None], base
+        if os.path.isabs(target) and "$" not in target and "`" not in target:
+            folder = Path(os.path.normpath(target))
+        elif target == "-" or "$" in target or "`" in target:
+            folder = None
+        elif folder is not None:
+            folder = Path(os.path.normpath(folder / target))
+        if folder is not None:
+            yield cmd[move.end() : following.end() if following else None], folder
 
 
 @_credential_files_scoped
@@ -890,6 +896,10 @@ def _find_secret_path_in_cmd(
             base = workspace if workspace is not None else _default_workspace()
         except OSError:
             continue  # the process cwd was removed
+        if sum(1 for _ in itertools.islice(_CD.finditer(reading), _CD_LIMIT + 1)) > (
+            _CD_LIMIT
+        ):
+            return f"more than {_CD_LIMIT} cd commands"
         for part, folder in _parts_after_cd(reading, base):
             if secret := _scan_for_secret_path(part, folder, exempt or base):
                 return secret

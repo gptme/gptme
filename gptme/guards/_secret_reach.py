@@ -128,10 +128,14 @@ class _Grep:
         return self.ripgrep and ("." in self.flags or self.flags.count("u") >= 2)
 
 
-def _ripgrep_config_args(args: list[str]) -> list[str]:
-    """Options from the user's ripgrep config file, which rg puts before its own."""
+def _ripgrep_config_args(words: list[str]) -> list[str]:
+    """Options from the user's ripgrep config file, which rg puts before its own.
+
+    ``--no-config`` is believed only as the first argument: further on it can also
+    be a pattern (``-e --no-config``) or a path (``-- --no-config``).
+    """
     path = os.environ.get("RIPGREP_CONFIG_PATH")
-    if not path or "--no-config" in args:
+    if not path or words[1:2] == ["--no-config"]:
         return []
     try:
         with open(path, encoding="utf-8", errors="replace") as file:

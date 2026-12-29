@@ -13,7 +13,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home = tmp_path / "home"
     for folder in (".ssh", "work/src", "notes"):
         (home / folder).mkdir(parents=True)
-    (home / ".ssh" / "deploy").write_text("x\n", encoding="utf-8")
+    (home / ".ssh" / "deploy").write_text("x --no-config\n", encoding="utf-8")
     (home / "notes" / "a.md").write_text("x\n", encoding="utf-8")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("RIPGREP_CONFIG_PATH", raising=False)
@@ -45,6 +45,12 @@ def _denied(command: str) -> bool:
         "cd src; cd ../..; cd .ssh; ls",
         "cd ~ && head -1 < .ssh/deploy",
         "cd ~ && rg --hidden x",
+        "cd -; cd ~ && cat .ssh/deploy",
+        'cd "$NO_SUCH"; cd ~ && cat .ssh/deploy',
+        "cd $NO_SUCH/x; cd src; cd ~ && cat .ssh/deploy",
+        "cd .; " * 16 + "cd ~ && cat .ssh/deploy",
+        "cd .; " * 63 + "cd ~ && cat .ssh/deploy",
+        "cd .; " * 100 + "cd ~ && cat .ssh/deploy",
     ],
 )
 def test_a_command_after_cd_is_judged_there(home: Path, command: str) -> None:
@@ -60,6 +66,7 @@ def test_a_command_after_cd_is_judged_there(home: Path, command: str) -> None:
         "cd ~/notes && grep -rn x .",
         "cd '~' && cat .ssh/deploy",
         "cd - && cat .ssh/deploy",
+        "cd .; " * 64 + "cat .ssh/deploy",
         "abcd ~ && cat .ssh/deploy",
     ],
 )
@@ -67,9 +74,10 @@ def test_other_folders_stay_readable(home: Path, command: str) -> None:
     assert not _denied(command)
 
 
-def test_many_cds_take_linear_time(home: Path) -> None:
+def test_many_cds_are_judged_quickly(home: Path) -> None:
     start = time.monotonic()
-    check("cd a; " * 5000, cwd=Path.cwd(), env={})
+    assert _denied("cd a; " * 5000)
+    assert not _denied("cd a; " * 64)
     assert time.monotonic() - start < 10
 
 
@@ -83,6 +91,8 @@ def test_ripgrep_config_file_counts(
     monkeypatch.setenv("RIPGREP_CONFIG_PATH", str(config))
     assert _denied("rg x ~")
     assert not _denied("rg --no-config x ~")
+    assert _denied("rg -e x -e --no-config ~")
+    assert _denied("rg -- --no-config ~")
     assert not _denied("rg x ~/notes")
     assert not _denied("grep x ~/notes/a.md")
 
