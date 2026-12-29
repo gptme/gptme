@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from gptme import guards
-from gptme.guards import adapters, shell, verify_pipe
+from gptme.guards import adapters, shell
 from gptme.guards.shell import Op
 
 # 2026-12-08 incident and variants: all must be denied by the tmux rule.
@@ -128,7 +128,7 @@ def test_claude_denies_when_the_correction_fails(monkeypatch, tmp_path):
     def boom(command):
         raise RuntimeError
 
-    monkeypatch.setattr(verify_pipe, "rewrite", boom)
+    monkeypatch.setattr(guards.verify_pipe, "rewrite", boom)
     output = _claude("pytest | tail -1; git push", tmp_path)
     assert output["permissionDecision"] == "deny"
 
@@ -313,7 +313,11 @@ def test_plugin_scan_preserves_distribution_precedence(
 def test_plugin_scan_defers_nonstandard_metadata_to_importlib(
     monkeypatch, tmp_path, metadata_name, standard_distribution_finders
 ):
-    (tmp_path / metadata_name).mkdir()
+    info = tmp_path / metadata_name
+    info.mkdir()
+    (info / "entry_points.txt").write_text(
+        f"[{guards.ENTRYPOINT_GROUP}]\nmine = mod:rule\n"
+    )
     monkeypatch.setattr(sys, "path", [str(tmp_path)])
     seen = []
 
@@ -326,16 +330,38 @@ def test_plugin_scan_defers_nonstandard_metadata_to_importlib(
     assert seen == [guards.ENTRYPOINT_GROUP]
 
 
+@pytest.mark.parametrize(
+    "layout",
+    ["regular", "duplicate-name", "duplicate-path", "egg-info", "egg-info-file"],
+)
 def test_plugin_scan_skips_importlib_metadata_when_nothing_declares_the_group(
     tmp_path,
+    layout,
 ):
     """Importing importlib.metadata and reading every distribution is ~45 ms."""
     _dist_info(tmp_path, "other", "[console_scripts]\nx = y:z\n")
+    paths = [str(tmp_path)]
+    if layout == "duplicate-name":
+        _dist_info(tmp_path, "some_project", "")
+        _dist_info(tmp_path, "Some.Project", "[console_scripts]\nx = y:z\n")
+    elif layout == "duplicate-path":
+        paths.append(str(tmp_path))
+    elif layout == "egg-info":
+        info = tmp_path / "legacy.egg-info"
+        info.mkdir()
+        (info / "entry_points.txt").write_text("[console_scripts]\nx = y:z\n")
+    elif layout == "egg-info-file":
+        (tmp_path / "legacy.egg-info").write_text("Name: legacy\nVersion: 1.0\n")
     code = (
         "import sys\n"
         "import gptme.guards as g\n"
-        f"sys.path[:] = [{str(tmp_path)!r}]\n"
+        "class NoMetadataImport:\n"
+        "    def find_spec(self, fullname, path, target=None):\n"
+        "        assert fullname != 'importlib.metadata', 'unnecessary metadata import'\n"
+        "sys.meta_path.insert(0, NoMetadataImport())\n"
+        f"sys.path[:] = {paths!r}\n"
         "assert list(g._plugin_entry_points()) == []\n"
+        "assert 'tmux-server' in g.rule_names()\n"
         "assert 'importlib.metadata' not in sys.modules\n"
     )
     result = subprocess.run(

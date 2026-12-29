@@ -32,6 +32,27 @@ def test_registry_import_does_not_load_rule_implementations():
     assert not {f"gptme.guards.{name}" for name in RULE_MODULES.values()} & modules
 
 
+@pytest.mark.parametrize("module", RULE_MODULES.values())
+def test_package_rule_attributes_load_lazily(module: str):
+    modules = _modules(
+        "import importlib, json, sys\n"
+        "from gptme import guards\n"
+        f"rule = guards.{module}\n"
+        f"assert rule is importlib.import_module('gptme.guards.{module}')\n"
+        f"assert guards.{module} is rule\n"
+        "try:\n"
+        "    guards.no_such_rule\n"
+        "except AttributeError:\n"
+        "    pass\n"
+        "else:\n"
+        "    raise AssertionError('unknown attribute must raise AttributeError')\n"
+        "print(json.dumps(list(sys.modules)))"
+    )
+    assert f"gptme.guards.{module}" in modules
+    assert "gptme.guards.tmux" not in modules or module == "tmux"
+    assert "gptme.guards.verify_pipe" not in modules or module == "verify_pipe"
+
+
 @pytest.mark.parametrize("rewrite", [False, True])
 @pytest.mark.parametrize("selected", RULE_MODULES)
 def test_selected_cli_only_imports_its_rule(selected: str, rewrite: bool):
