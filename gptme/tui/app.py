@@ -5268,6 +5268,13 @@ class GptmeApp(App):
                 "Commands can't run while the agent is working; retry when idle."
             )
             return
+        if cmd == "exit":
+            # The shared command runs the session-end hooks while the app is on
+            # screen, where nothing they say is shown: closing the shell there
+            # left end_session() no background jobs to name. Exit instead, and
+            # let end_session() run them once, after the app has closed.
+            self._request_exit()
+            return
         if cmd == "restart":
             # The shared command prompts on stdin and execs in place, which
             # can't work under Textual: exit cleanly, main() re-execs (or
