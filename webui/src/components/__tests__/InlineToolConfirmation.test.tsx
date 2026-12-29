@@ -810,9 +810,42 @@ describe('InlineToolConfirmation — stale request ownership (gptme#6887)', () =
   });
 });
 
+describe("InlineToolConfirmation — don't ask again", () => {
+  const button = () => screen.queryByRole('button', { name: /don't ask again for `pytest` here/i });
+
+  it('keeps the answer for this very call, once', async () => {
+    const onRemember = jest.fn().mockResolvedValue(undefined);
+    const { onConfirm } = renderConfirmation({
+      onRemember,
+      pendingTool: makePendingTool({ content: 'pytest -q', remember: '`pytest`' }),
+    });
+    fireEvent.click(button()!);
+    fireEvent.click(button()!);
+    await waitFor(() => expect(onRemember).toHaveBeenCalledWith('tool-1', '`pytest`'));
+    expect(onRemember).toHaveBeenCalledTimes(1);
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it('is not shown when the server does not offer it', () => {
+    renderConfirmation({ onRemember: jest.fn() });
+    expect(button()).toBeNull();
+  });
+
+  it('says why it could not be kept and lets the user answer again', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    renderConfirmation({
+      onRemember: jest.fn().mockRejectedValue(new Error('disk full')),
+      pendingTool: makePendingTool({ remember: '`pytest`' }),
+    });
+    fireEvent.click(button()!);
+    await waitFor(() => expect(button()).toBeEnabled());
+    expect(screen.getByRole('alert')).toHaveTextContent('disk full');
+  });
+});
+
 describe('InlineToolConfirmation — focus after an answer', () => {
   const setup = () => {
-    const pendingTool$ = observable<PendingTool | null>(makePendingTool());
+    const pendingTool$ = observable<PendingTool | null>(makePendingTool({ remember: '`pytest`' }));
     render(
       <main data-conversation-pane>
         <InlineToolConfirmation
@@ -821,6 +854,7 @@ describe('InlineToolConfirmation — focus after an answer', () => {
           onEdit={jest.fn()}
           onSkip={jest.fn().mockResolvedValue(undefined)}
           onAuto={jest.fn().mockResolvedValue(undefined)}
+          onRemember={jest.fn().mockResolvedValue(undefined)}
         />
         <textarea data-chat-composer aria-label="Chat message" />
       </main>
@@ -829,14 +863,17 @@ describe('InlineToolConfirmation — focus after an answer', () => {
   };
   const composer = () => screen.getByRole('textbox', { name: 'Chat message' });
 
-  it.each(['Execute', 'Skip'])('goes to the message field after %s by keyboard', async (name) => {
-    const user = setup();
-    // Tab, not focus(): only a keyboard focus counts.
-    while (document.activeElement !== screen.getByRole('button', { name })) await user.tab();
-    await user.keyboard('{Enter}');
-    expect(composer()).toHaveFocus();
-    expect(composer()).toHaveValue('');
-  });
+  it.each(['Execute', 'Skip', "Don't ask again for `pytest` here"])(
+    'goes to the message field after %s by keyboard',
+    async (name) => {
+      const user = setup();
+      // Tab, not focus(): only a keyboard focus counts.
+      while (document.activeElement !== screen.getByRole('button', { name })) await user.tab();
+      await user.keyboard('{Enter}');
+      expect(composer()).toHaveFocus();
+      expect(composer()).toHaveValue('');
+    }
+  );
 
   it('goes there after a choice from the menu by keyboard', async () => {
     const user = setup();
@@ -887,38 +924,5 @@ describe('InlineToolConfirmation — focus after an answer', () => {
     } finally {
       spy.mockRestore();
     }
-  });
-});
-
-describe("InlineToolConfirmation — don't ask again", () => {
-  const button = () => screen.queryByRole('button', { name: /don't ask again for `pytest` here/i });
-
-  it('keeps the answer for this very call, once', async () => {
-    const onRemember = jest.fn().mockResolvedValue(undefined);
-    const { onConfirm } = renderConfirmation({
-      onRemember,
-      pendingTool: makePendingTool({ content: 'pytest -q', remember: '`pytest`' }),
-    });
-    fireEvent.click(button()!);
-    fireEvent.click(button()!);
-    await waitFor(() => expect(onRemember).toHaveBeenCalledWith('tool-1', '`pytest`'));
-    expect(onRemember).toHaveBeenCalledTimes(1);
-    expect(onConfirm).not.toHaveBeenCalled();
-  });
-
-  it('is not shown when the server does not offer it', () => {
-    renderConfirmation({ onRemember: jest.fn() });
-    expect(button()).toBeNull();
-  });
-
-  it('says why it could not be kept and lets the user answer again', async () => {
-    jest.spyOn(console, 'error').mockImplementation(() => {});
-    renderConfirmation({
-      onRemember: jest.fn().mockRejectedValue(new Error('disk full')),
-      pendingTool: makePendingTool({ remember: '`pytest`' }),
-    });
-    fireEvent.click(button()!);
-    await waitFor(() => expect(button()).toBeEnabled());
-    expect(screen.getByRole('alert')).toHaveTextContent('disk full');
   });
 });

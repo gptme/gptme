@@ -331,7 +331,7 @@ export function InlineToolConfirmation({
     isConfirmingRef.current = true;
     confirmedToolId.current = pendingTool.id;
     const token = ++lockTokenRef.current;
-    setConfirmLoading(true);
+    lockCard();
     setRememberError({ toolId: '', text: '' });
     try {
       await onRemember(pendingTool.id, label);

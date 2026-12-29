@@ -2773,7 +2773,7 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
         answers = {"y": self.action_confirm, "n": self.action_skip}
         if self.confirmation_default:
             answers["a"] = self.action_auto
-            if self.offer:
+            if self.offer and self.root:
                 answers["p"] = self.action_remember
         return answers
 
