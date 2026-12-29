@@ -29,10 +29,12 @@ Narrow sets would mean constant prompting, which is how safety features get
 turned off.
 """
 
+import re
 import shlex
 from dataclasses import dataclass, field
 
 from ..guards._bash_parse import _split_lines as _split_lines
+from ..guards._secret_reach import AG_NUMBER, ag_number_too_big
 from .shell_heredoc import (
     _ANSI_C,
     _COMMENT,
@@ -166,24 +168,32 @@ _RG_LONG_VALUE = _fs(
 
 # ── the silver searcher (ag) ─────────────────────────────────────────
 # Deliberately EXCLUDED: --pager (execs the pager program),
+# -D/--debug (prints every line of the file given to -p),
 # -z/--search-zip (decompression), --print-long-lines is fine but
 # anything spawning a process is not.
+# after, before and context take a value only with `=`, never the next word.
+_AG_NUMBER_OPTION = re.compile(
+    r"-[^-ABCGgmp]*[ABCm]"
+    r"|--(?:after|before|context)="
+    r"|--(?:depth|max-count|workers)(?:=|$)"
+)
 _AG_LONG = _fs(
     """
-    ackmate affinity all-text all-types break color color-line-number
-    color-match color-path column count filename filename-only files-with-matches
-    files-without-matches follow group heading help hidden ignore-case invert-match
-    literal no-numbers no-recurse nobreak nocolor nofilename nofollow nogroup
-    noheading nonumbers nopager norecurse null numbers one-device only-matching
-    parallel passthrough passthru print-all-files print-long-lines print0
-    recurse search-binary search-files silent skip-vcs-ignores smart-case stats
-    stats-only unrestricted version vimgrep word-regexp case-sensitive
+    ackmate affinity after all-text all-types before break color color-line-number
+    color-match color-path column context count filename filename-only
+    files-with-matches files-without-matches follow group heading help hidden
+    ignore-case invert-match literal no-numbers no-recurse nobreak nocolor
+    nofilename nofollow nogroup noheading nonumbers nopager norecurse null numbers
+    one-device only-matching parallel passthrough passthru print-all-files
+    print-long-lines print0 recurse search-binary search-files silent
+    skip-vcs-ignores smart-case stats stats-only unrestricted version vimgrep
+    word-regexp case-sensitive
     """
 )
 _AG_LONG_VALUE = _fs(
     """
-    after before context depth file-search-regex ignore ignore-dir max-count
-    path-to-ignore workers width
+    depth file-search-regex ignore ignore-dir max-count path-to-ignore workers
+    width
     """
 )
 
@@ -252,7 +262,7 @@ PERMITTED_FLAGS: dict[str, FlagSpec] = {
         long_value=_RG_LONG_VALUE,
     ),
     "ag": FlagSpec(
-        short="acDfHiLlnoQrsStuVvw0",
+        short="acfHiLlnoQrsStuVvw0",
         short_value="ABCGgmp",
         long=_AG_LONG,
         long_value=_AG_LONG_VALUE,
@@ -613,10 +623,20 @@ def _check_segment(segment: list[str]) -> bool:
         permitted, consumes_next = _check_flag_token(token, spec)
         if not permitted:
             return False
+        if binary == "ag" and (match := _AG_NUMBER_OPTION.match(token)):
+            following = segment[index] if consumes_next and index < len(segment) else ""
+            if ag_number_too_big(token[match.end() :] or following):
+                return False
         if consumes_next:
             if index >= len(segment):
                 return False
             value = segment[index]
+            if (
+                binary == "ag"
+                and re.fullmatch(r"-[^-ABCGgmp]*[ABC]", token)
+                and not AG_NUMBER.fullmatch(value)
+            ):
+                continue  # ag gives the word back: check it like any other
             # Values may legitimately start with a dash (grep patterns and
             # negative find durations), but a *forbidden long option* here
             # could otherwise be swallowed by a value-taking flag (for

@@ -14,6 +14,7 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..guards._secret_reach import AG_NUMBER
 from ..guards.denylist import (
     _HINT_EXPANDED_PATH as _HINT_EXPANDED_PATH,
 )
@@ -321,7 +322,8 @@ def _split_search_args(
                 elif not token.startswith("--"):
                     for char in token[1:]:
                         if char in spec.short_value:
-                            pattern_option |= char in "ef"
+                            # ag -g replaces the search pattern: all operands are paths.
+                            pattern_option |= char in ("g" if name == "ag" else "ef")
                             is_regexp = char == "e"
                             break
             _permitted, consumes_next = _check_flag_token(token, spec)
@@ -335,20 +337,14 @@ def _split_search_args(
                 elif consumes_next and index < len(args):
                     filename_filters.add(index)
             if name == "ag" and consumes_next:
-                # ag's long context options accept only an attached value;
-                # short -A/-B/-C give a nonnumeric next word back as the regex.
-                if token.startswith("--"):
-                    if option in ("--after", "--before", "--context"):
-                        consumes_next = False
-                else:
+                # -A/-B/-C give a nonnumeric next word back as the regex.
+                if not token.startswith("--"):
                     value_flag = next(
                         (char for char in token[1:] if char in spec.short_value), ""
                     )
                     if value_flag in ("A", "B", "C"):
-                        consumes_next = (
-                            index < len(args)
-                            and args[index].isascii()
-                            and args[index].isdigit()
+                        consumes_next = index < len(args) and bool(
+                            AG_NUMBER.fullmatch(args[index])
                         )
             if is_regexp and consumes_next and index < len(args):
                 patterns.add(index)

@@ -1,0 +1,284 @@
+"""Which files the silver searcher (``ag``) prints, as checked against ag 2.2.0."""
+
+from pathlib import Path
+
+import pytest
+
+from gptme.guards.secret_path import reads_secret
+from gptme.tools.shell_flags import flags_permitted
+from gptme.tools.shell_validation import is_allowlisted
+
+
+@pytest.fixture
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("# API note\nAPI_KEY=synthetic\n")
+    (tmp_path / "prod.env").write_text("client_secret=synthetic\n")
+    (tmp_path / "notes.txt").write_text("a token is needed\n")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.py").write_text("api_key = load()\n")
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "x.env").write_text("TOKEN=synthetic\nN=éSECRET=synthetic\n")
+    (tmp_path / "link.txt").symlink_to(".env")
+    return tmp_path
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Without a path, and in subfolders.
+        "ag client_secret",
+        "ag TOKEN",
+        "ag token .",  # smart case is the default
+        "ag -s -i Client_Secret",
+        # Hidden files need one of these; a single -u is enough.
+        "ag --hidden api_key",
+        "ag -u api_key",
+        "ag -iu API_key",
+        # -f follows links to files.
+        "ag -f api_key",
+        # Context prints the lines around a harmless match.
+        "ag -C 'API note' .env",
+        "ag -A 1 'API note' .env",
+        "ag --context 'API note' .env",
+        # The value of an option is not the search pattern.
+        "ag -G env client_secret",
+        "ag -m 1 client_secret",
+        "ag --color-match 30 client_secret",
+        "ag --context 2 -v",
+        # Unlike grep -w, a word boundary is enough.
+        "ag -w = prod.env",
+        "ag -w SECRET sub",
+        # -g lists a folder, but prints a file it is given, also from stdin.
+        "ag -g x prod.env",
+        "ag -g x < prod.env",
+        "ag -l --passthrough zzz < prod.env",
+        # These search the folder although something is piped in.
+        "echo x | ag --vimgrep client_secret",
+        "echo x | ag --search-files client_secret",
+        "printf '' | xargs ag client_secret",
+    ],
+)
+def test_ag_that_prints_a_secret_asks(project: Path, command: str) -> None:
+    assert reads_secret(command, project)
+    assert not is_allowlisted(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ag load",
+        "ag api_key",  # .env is hidden, link.txt is a link
+        "ag -a api_key",  # -a does not search hidden files
+        "ag --hidden load",
+        "ag -s API_key --hidden",
+        "ag client_secret src",
+        "ag --hidden -w KEY",
+        "ag -f --nofollow api_key",
+        "ag --passthrough load",
+        # Names and counts only.
+        "ag -l client_secret",
+        "ag -L client_secret",
+        "ag -c client_secret",
+        "ag --stats-only client_secret",
+        "ag -g env",
+        "ag -g env sub",
+        # Only the comment in .env matches, and only that line is printed.
+        "ag -C 0 'API note' .env",
+        "echo x | ag client_secret",
+        "echo x | env ag client_secret",
+    ],
+)
+def test_ag_that_prints_no_secret_is_not_a_read(project: Path, command: str) -> None:
+    assert not reads_secret(command, project)
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["ag load", "ag api_key", "ag --hidden load", "ag -l client_secret", "ag -g env"],
+)
+def test_ordinary_ag_still_runs_unasked(project: Path, command: str) -> None:
+    assert is_allowlisted(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ag --hid api_key",
+        "ag --unres api_key",
+        "ag --foll api_key",
+        "ag --cont 'API note' .env",
+        "ag --max 1 client_secret",
+        "ag --file-s env client_secret",
+        "ag --filename-p x prod.env",
+        # Two names for one option are not ambiguous.
+        "ag --pass zzz < prod.env",
+        "ag --passthru zzz < prod.env",
+        "echo x | ag --vimg client_secret",
+    ],
+)
+def test_ag_accepts_any_unique_start_of_a_long_option(
+    project: Path, command: str
+) -> None:
+    assert reads_secret(command, project)
+    assert not is_allowlisted(command)
+
+
+def test_ag_shortened_option_that_prints_no_secret(project: Path) -> None:
+    assert not reads_secret("ag --files-witho client_secret", project)
+    assert not reads_secret("ag --cou client_secret", project)
+    # Ambiguous (--heading, --help, --hidden): ag refuses it.
+    assert not reads_secret("ag --h api_key", project)
+
+
+def test_ag_debug_output_asks(project: Path) -> None:
+    """It prints every line of the ignore file, here through a glob."""
+    assert not is_allowlisted("ag -D -p pr* load")
+    assert not is_allowlisted("ag -Dp pr* load")
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        "-D -p prod.env",
+        "-Dp prod.env",
+        "-Dpprod.env",
+        "-p prod.env -D",
+        "-p 'prod.env' -l -D",
+        "-p notes.txt -p prod.env -D",
+        "-D -p pr*.env",
+        "--debug --path-to-ignore prod.env",
+        "--debug --path-to-ignore=prod.env",
+        "--deb --path='prod.env'",
+        # Without -p too: .ignore, .gitignore and core.excludesfile can lead to a secret.
+        "-D",
+        "-Dl",
+        "-uD",
+        "--debug",
+    ],
+)
+def test_ag_debug_prints_ignore_files(project: Path, options: str) -> None:
+    # The word is in no file: ignore files are printed whatever the pattern is.
+    assert reads_secret(f"ag {options} nowhere", project)
+
+
+@pytest.mark.parametrize("options", ["-p prod.env", "--path-to-ignore=prod.env"])
+def test_ag_ignore_file_is_printed_only_with_debug(project: Path, options: str) -> None:
+    assert not reads_secret(f"ag {options} nowhere", project)
+
+
+@pytest.mark.parametrize("context", ["-A", "-B", "-C", "-iC"])
+def test_ag_option_after_a_context_option_is_checked(
+    project: Path, context: str
+) -> None:
+    """ag takes only a number as the value, and reads any other word as usual."""
+    assert not is_allowlisted(f"ag {context} -D -p pr* load")
+    assert not is_allowlisted(f"ag {context} -z TODO")
+    assert is_allowlisted(f"ag {context} 2 TODO")
+    assert is_allowlisted(f"ag {context} TODO")
+    assert is_allowlisted(f"ag {context} -i TODO")
+
+
+@pytest.mark.parametrize("context", ["-C", "-uC", "--after", "--before", "--context"])
+@pytest.mark.parametrize("option", ["-D -p pr*", "-uD -p pr*", "-z"])
+def test_ag_option_after_any_context_option_asks(
+    project: Path, context: str, option: str
+) -> None:
+    # The word is in no file, so only the option itself can be the reason to ask.
+    assert not is_allowlisted(f"ag {context} {option} nowhere")
+
+
+@pytest.mark.parametrize("context", ["--after", "--before", "--context"])
+def test_ag_long_context_option_takes_only_an_attached_value(
+    project: Path, context: str
+) -> None:
+    assert not is_allowlisted(f"ag -C {context} -D -p pr* nowhere")
+    assert is_allowlisted(f"ag {context} TODO")
+    assert is_allowlisted(f"ag {context}=2 TODO")
+    assert is_allowlisted(f"ag {context} -i TODO")
+    assert is_allowlisted(f"ag TODO {context}")
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        "-C 99999999999999999999",
+        "-A 9223372036854775808",
+        "-B +9223372036854775808",
+        "-C -9223372036854775809",
+        "-uC 99999999999999999999",
+        "-C99999999999999999999",
+        "--context=99999999999999999999",
+        # ag gives back every later value too, also after a word that only starts
+        # with such a number.
+        "-A 99999999999999999999 -C 2",
+        "-C 2 -A 99999999999999999999",
+        "-A 99999999999999999999x -C 2",
+        # The other options that take a number have the same effect.
+        "-m 99999999999999999999 -C 1",
+        "-m99999999999999999999 -C 1",
+        "-um 99999999999999999999 -C 1",
+        "-m -99999999999999999999 -C 1",
+        "-m 99999999999999999999x -C 1",
+        "--max-count=99999999999999999999 -A 1",
+        "--max-count 99999999999999999999 -A 1",
+        "--depth=99999999999999999999 -B 1",
+        "--depth 99999999999999999999 -B 1",
+        "--workers=99999999999999999999 -C 1",
+        "--workers 99999999999999999999 -C 1",
+        # int() refuses this many digits.
+        pytest.param(f"-C {'9' * 5000}", id="5000 digits"),
+    ],
+)
+def test_ag_context_number_too_big_asks(project: Path, options: str) -> None:
+    """ag takes the number as the pattern, and the next word as a file."""
+    command = f"ag -v {options} prod.env notes.txt"
+    assert reads_secret(command, project)
+    assert not flags_permitted(command)
+    assert not is_allowlisted(command)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        "-C 9223372036854775807 load",
+        "-C -9223372036854775808 load",
+        "-C 000000000000000000000002 load",
+        "-m 9223372036854775807 -C 2 load",
+        "-m 5 --depth 3 --workers=2 -C 2 load",
+        "--ignore 99999999999999999999 -C 2 load",
+        "-C 2 99999999999999999999",
+        "--context 99999999999999999999",
+        "99999999999999999999 src",
+    ],
+)
+def test_ag_number_that_fits_or_is_the_pattern(project: Path, arguments: str) -> None:
+    assert not reads_secret(f"ag {arguments}", project)
+    assert is_allowlisted(f"ag {arguments}")
+
+
+def test_ag_file_name_search_of_home_asks(project: Path) -> None:
+    """After ``-g NAME`` the first operand is a path already, not the pattern."""
+    assert not is_allowlisted(f"ag -g . {Path.home()}")
+    assert is_allowlisted("ag -g . src")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # The control characters themselves, as `$'[\t-\r]'` passes them to ag.
+        "ag '1[\x01-~]client' two.env",
+        "ag '1[\t-\r]client' two.env",
+        "ag '1[\t-\r]client_secret=synthetic$' two.env",
+        "ag 'note[\t-\r]API' .env",  # from a comment into the value
+    ],
+)
+def test_ag_match_across_lines_prints_all_of_them(project: Path, command: str) -> None:
+    (project / "two.env").write_text("A=1\nclient_secret=synthetic\n")
+    assert reads_secret(command, project)
+
+
+def test_ag_range_without_a_match_across_lines(project: Path) -> None:
+    (project / "two.env").write_text("A=1\nclient_secret=synthetic\n")
+    assert not reads_secret("ag '2[\t-\r]client' two.env", project)
+    assert not reads_secret("ag '[Nn]ote' .env", project)
