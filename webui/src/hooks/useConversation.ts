@@ -28,6 +28,7 @@ import {
   setToolComplete,
   addMessage,
   setMessageStatus,
+  removeEmptyPlaceholder,
   removeMessage,
   replaceLog,
   updateBranches,
@@ -632,6 +633,7 @@ export function useConversation(conversationId: string, serverId?: string) {
                 // clearing it here is safe.  For non-auto-confirm tools,
                 // onToolPending already cleared generating, making this a no-op.
                 setGenerating(conversationId, false);
+                removeEmptyPlaceholder(conversationId);
               }
               // Fire any step that was deferred because the retry window exhausted
               // while the server was still busy.  step_complete is the authoritative
@@ -702,6 +704,8 @@ export function useConversation(conversationId: string, serverId?: string) {
               ) {
                 return;
               }
+              // Now, not at step_complete: a queued steer goes on with a new step.
+              if (message.metadata?.empty_reply) removeEmptyPlaceholder(conversationId);
               addMessage(conversationId, message);
               if (message.role === 'assistant') clearUnconfirmedStepFailure(conversationId);
             },

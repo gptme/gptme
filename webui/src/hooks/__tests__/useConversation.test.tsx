@@ -3219,6 +3219,52 @@ describe('useConversation', () => {
     }
   });
 
+  it('leaves no thinking bubble when a step ends without a reply', async () => {
+    const conv$ = conversations$.get('chat-placeholder')!;
+    conv$.needsInitialStep.set(false);
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    await act(async () => {
+      await result.current.sendMessage({ message: 'Run ls and nothing else' });
+    });
+    act(() => eventHandlers!.onMessageStart!());
+    expect(conv$.data.log.get().at(-1)).toMatchObject({ role: 'assistant', content: '' });
+
+    act(() => eventHandlers!.onStepComplete!());
+
+    expect(conv$.data.log.get().at(-1)?.content).toBe('Run ls and nothing else');
+    expect(conv$.isGenerating.get()).toBe(false);
+  });
+
+  it('leaves no thinking bubble when a steer follows an empty reply', async () => {
+    const conv$ = conversations$.get('chat-placeholder')!;
+    conv$.needsInitialStep.set(false);
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    await act(async () => {
+      await result.current.sendMessage({ message: 'Run ls and nothing else' });
+    });
+    const at = (second: number) => `2030-01-01T00:00:0${second}.000Z`;
+    act(() => {
+      eventHandlers!.onMessageStart!();
+      eventHandlers!.onMessageAdded!({
+        role: 'system',
+        content: 'Model ended the turn with an empty reply.',
+        timestamp: at(1),
+        hide: true,
+        metadata: { empty_reply: true },
+      });
+      // No step_complete: the queued steer goes on with a step of its own.
+      eventHandlers!.onMessageAdded!({ role: 'user', content: 'And pwd', timestamp: at(2) });
+      eventHandlers!.onMessageStart!();
+      eventHandlers!.onMessageComplete!({ role: 'assistant', content: 'Done', timestamp: at(3) });
+      eventHandlers!.onStepComplete!();
+    });
+
+    const replies = conv$.data.log.get().filter((message) => message.role === 'assistant');
+    expect(replies.map((message) => message.content)).toEqual(['Done']);
+  });
+
   it('releases a skipped tool turn before its confirmation HTTP response', async () => {
     conversations$.get('chat-placeholder')!.needsInitialStep.set(false);
     const { result } = renderHook(() => useConversation('chat-placeholder'));
