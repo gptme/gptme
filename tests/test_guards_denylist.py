@@ -80,10 +80,22 @@ def test_line_continuation_after_harmless_pipe_is_allowed(command: str) -> None:
         "git reset \\\n--hard",
         "rm -rf \\\n/",
         "chm\\\nod 777 x",
+        "echo a # note \\\ngit add -A",
+        "# note \\\ngit reset --hard",
+        "cat <<E\nit's\nE\nchm\\\nod 777 x",
     ],
 )
 def test_a_denied_command_split_over_two_lines_is_denied(command: str) -> None:
     assert denylist.detect(command)
+
+
+@pytest.mark.parametrize(
+    "opener",
+    ["cat <<'E'\\\n", "cat <\\\n<'E'", "cat << \\\n'E'", "ls \\\n-l\ncat <<\\\n'E'"],
+)
+def test_a_split_heredoc_start_does_not_hide_the_command_after_it(opener: str) -> None:
+    assert denylist.detect(f"{opener}\nfoo\\\nE\ngit add -A\nE\n")
+    assert denylist.detect(f"{opener}\nfoo\\\ngit add -A\nE\nls\n") is None
 
 
 def test_a_continued_harmless_command_is_allowed() -> None:

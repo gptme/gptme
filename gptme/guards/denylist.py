@@ -15,6 +15,7 @@ from ._shell_heredoc import (
     _DOUBLE,
     _SINGLE,
     _UNQUOTED,
+    _blank_heredoc_bodies,
     _find_heredoc_regions,
     _find_quotes,
     _is_in_quoted_region,
@@ -353,20 +354,45 @@ def _script_path_problem(arg: str) -> str | None:
     return None if _is_plain_path(arg) else _HINT_EXPANDED_PATH.format(arg)
 
 
-def _join_continued_lines(cmd: str, safe_regions: list[tuple[int, int]]) -> str:
+# A heredoc whose operator or delimiter is split over two lines.
+_SPLIT_HEREDOC_RE = re.compile(
+    r"""<(?:\\\n|<-?[ \t]*(?:'[^'\n]*'|"[^"\n]*"|\\[^\n]|[^\s;&|<>()'"\\])*\\\n)"""
+)
+
+
+def _join_continued_lines(cmd: str) -> str:
     """Drop each backslash-newline, as bash does before it splits words.
 
     Not in quotes and heredocs: there it can be text, and joining the lines could
-    hide the end of a heredoc.
+    hide the end of a heredoc. Not in comments either: they end at the newline.
     """
+    while True:
+        # The body of a split heredoc is only found once its first line is whole,
+        # so join one command line at a time until no such heredoc is left.
+        one_line = _SPLIT_HEREDOC_RE.search(cmd) is not None
+        joined = _join_pass(cmd, one_line)
+        if not one_line or joined == cmd:
+            return joined
+        cmd = joined
 
-    def keep(match: re.Match[str]) -> str:
-        joined = match[0] == "\\\n" and not _is_in_quoted_region(
-            match.start(), safe_regions
-        )
-        return "" if joined else match[0]
 
-    return re.sub(r"\\.", keep, cmd, flags=re.DOTALL)
+def _join_pass(cmd: str, one_line: bool) -> str:
+    contexts = _shell_context(_blank_heredoc_bodies(cmd))
+    heredoc_regions = _find_heredoc_regions(cmd)
+    out: list[str] = []
+    end = 0
+    for match in re.finditer(r"\\.|\n", cmd, re.DOTALL):
+        start = match.start()
+        if (
+            match[0] == "\\\n"
+            and contexts[start] == _UNQUOTED
+            and not _is_in_quoted_region(start, heredoc_regions)
+        ):
+            out.append(cmd[end:start])
+            end = match.end()
+        elif one_line and out and match[0].endswith("\n"):
+            break
+    return "".join(out) + cmd[end:]
 
 
 def is_denylisted(cmd: str) -> tuple[bool, str | None, str | None]:
@@ -377,17 +403,12 @@ def is_denylisted(cmd: str) -> tuple[bool, str | None, str | None]:
     Returns:
         tuple[bool, str | None, str | None]: (is_denied, reason_if_denied, matched_command)
     """
-    # Find both quoted regions and heredoc regions in the original command
-    # (heredocs require newlines to be detected properly)
-    quoted_regions = _find_quotes(cmd)
-    heredoc_regions = _find_heredoc_regions(cmd)
-
-    # Combine all safe regions
-    safe_regions = quoted_regions + heredoc_regions
-
     if "\\\n" in cmd:
-        cmd = _join_continued_lines(cmd, safe_regions)
-        safe_regions = _find_quotes(cmd) + _find_heredoc_regions(cmd)
+        cmd = _join_continued_lines(cmd)
+
+    # Find both quoted regions and heredoc regions (heredocs require newlines
+    # to be detected properly)
+    safe_regions = _find_quotes(cmd) + _find_heredoc_regions(cmd)
 
     # Apart from joined lines the command is checked as written: normalizing it
     # further would break heredoc detection.
