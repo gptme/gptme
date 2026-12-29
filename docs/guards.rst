@@ -146,6 +146,11 @@ Agent-specific policy belongs in your own package. Register a rule through the
 A rule that raises denies the command. A plugin that fails to load is logged and
 skipped. Keep rules import-light: they run on every shell command.
 
+Built-in rule implementations load when they are first evaluated. A hook using
+``--only`` avoids importing the other implementations, except shared helpers
+its selected rules need. Plugin discovery and loading still run, including for
+``--only`` calls; a plugin's imports therefore contribute to hook startup cost.
+
 Verification policy plugins
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

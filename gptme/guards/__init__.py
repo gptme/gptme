@@ -25,15 +25,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from . import (
-    _credential_output,
-    denylist,
-    gh,
-    secret_path,
-    tmux,
-    verify_pipe,
-)
-
 if TYPE_CHECKING:
     from importlib.metadata import EntryPoint
 
@@ -82,6 +73,8 @@ def register_rule(name: str, rule: Rule) -> None:
 
 
 def _denylist_rule(command: str, cwd: Path, env: Mapping[str, str]) -> Decision | None:
+    from . import denylist
+
     reason = denylist.detect(command)
     return Decision("deny", reason, denylist.RULE) if reason else None
 
@@ -89,6 +82,8 @@ def _denylist_rule(command: str, cwd: Path, env: Mapping[str, str]) -> Decision 
 def _credential_output_rule(
     command: str, cwd: Path, env: Mapping[str, str]
 ) -> Decision | None:
+    from . import _credential_output
+
     reason = _credential_output.credential_output_reason(command)
     return Decision("deny", reason, "credential-output") if reason else None
 
@@ -96,16 +91,22 @@ def _credential_output_rule(
 def _secret_path_rule(
     command: str, cwd: Path, env: Mapping[str, str]
 ) -> Decision | None:
+    from . import secret_path
+
     reason = secret_path.detect(command, cwd, exempt=_workspace.get())
     return Decision("deny", reason, secret_path.RULE) if reason else None
 
 
 def _tmux_rule(command: str, cwd: Path, env: Mapping[str, str]) -> Decision | None:
+    from . import tmux
+
     reason = tmux.detect(command, env.get("TMUX"))
     return Decision("deny", reason, tmux.RULE) if reason else None
 
 
 def _gh_rule(command: str, cwd: Path, env: Mapping[str, str]) -> Decision | None:
+    from . import gh
+
     reason = gh.evaluate(command)
     return Decision("deny", reason, "gh-body-quoting") if reason else None
 
@@ -113,6 +114,8 @@ def _gh_rule(command: str, cwd: Path, env: Mapping[str, str]) -> Decision | None
 def _verify_pipe_rule(
     command: str, cwd: Path, env: Mapping[str, str]
 ) -> Decision | None:
+    from . import verify_pipe
+
     reason = verify_pipe.evaluate(command)
     return Decision("deny", reason, verify_pipe.RULE) if reason else None
 

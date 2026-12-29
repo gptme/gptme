@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from gptme import guards
-from gptme.guards import adapters, shell
+from gptme.guards import adapters, shell, verify_pipe
 from gptme.guards.shell import Op
 
 # 2026-12-08 incident and variants: all must be denied by the tmux rule.
@@ -128,7 +128,7 @@ def test_claude_denies_when_the_correction_fails(monkeypatch, tmp_path):
     def boom(command):
         raise RuntimeError
 
-    monkeypatch.setattr(guards.verify_pipe, "rewrite", boom)
+    monkeypatch.setattr(verify_pipe, "rewrite", boom)
     output = _claude("pytest | tail -1; git push", tmp_path)
     assert output["permissionDecision"] == "deny"
 
