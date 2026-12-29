@@ -394,6 +394,24 @@ def test_several_matches_keep_the_filters_the_shell_did_not_touch(
     assert reads_secret("grep -r --exclude *.py TODO .", project)
 
 
+def test_a_word_that_moved_to_the_files_replaces_the_current_folder(
+    project: Path,
+) -> None:
+    for name in ("a.py", "b.py"):
+        (project / name).write_text("TODO\n")
+    # rg gets `-g a.py b.py TODO` and searches a path named TODO, nothing else.
+    commands = ("rg -g *.py TODO", "ag -G *.py TODO", "grep -r --exclude *.py TODO")
+    for command in commands:
+        assert not reads_secret(command, project)
+        assert reads_secret(f"{command} .", project)
+    # `--exclude a.py b.py`: the second match is the pattern, so no file is named.
+    assert reads_secret("grep -rv --exclude *.py", project)
+    # A match that is an option names no file either.
+    (project / "-i.py").write_text("x\n")
+    for command in commands:
+        assert reads_secret(command, project)
+
+
 @pytest.mark.parametrize(
     ("command", "secret"),
     [

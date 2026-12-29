@@ -1513,7 +1513,8 @@ def find_secret_reach(
             and bool(raw_words)
             and not any(Path(word).name == "xargs" for word in prefix)
         )
-        if recursive and not files and not inherits_pipe:
+        implicit_root = recursive and not files and not inherits_pipe
+        if implicit_root:
             files = ["."]
         if grep:
             # Pattern files are read too, but do not replace an implicit search root.
@@ -1556,6 +1557,18 @@ def find_secret_reach(
                 if cut_short_glob or max(map(len, matches_by_place)) > 1:
                     # After an option's value the words move up: a match is the
                     # pattern, and what looked like the pattern is a file.
+                    options = any(
+                        part.startswith("-") for m in names for part in Path(m).parts
+                    )
+                    if (
+                        implicit_root
+                        and grep.patterns
+                        and not (cut_short_glob or options)
+                    ):
+                        # At least one word moved up to be a file, so the program
+                        # searches that and not the current folder.
+                        files.remove(".")
+                        implicit_root = False
                     files.extend([word, *grep.patterns])
                     grep.pattern_file = True
                 if names and (word in grep.patterns or word.startswith("-")):
