@@ -282,3 +282,65 @@ def test_ag_range_without_a_match_across_lines(project: Path) -> None:
     (project / "two.env").write_text("A=1\nclient_secret=synthetic\n")
     assert not reads_secret("ag '2[\t-\r]client' two.env", project)
     assert not reads_secret("ag '[Nn]ote' .env", project)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # The shell makes this `ag -g package.json prod.env`: prod.env is a file.
+        "ag -g p*",
+        "ag -ig p*",
+        "ag -m 1 -g 'p'*",
+        "ag -g p* .",
+        "timeout 5 ag -g p*",
+        "grep -v p*",
+        "grep -v -e p*",
+        "grep -v -m 1 p*",
+        # `ag -v -p notes.txt package.json .`: the dot is the folder to search.
+        "ag -v -p [np][oa]* .",
+        "grep -v --exclude p* *.txt *.env",
+    ],
+)
+def test_glob_in_place_of_the_pattern_reads_the_other_matches(
+    project: Path, command: str
+) -> None:
+    (project / "package.json").write_text("{}\n")
+    assert reads_secret(command, project)
+    assert not is_allowlisted(command, cwd=project)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ag -g 'p*'",  # quoted: ag gets the glob itself
+        r"ag -g p\*",
+        "ag -g pa*",  # one match: it is the pattern
+        "ag -g zzz*",  # no match: the shell leaves the word as it is
+        "ag -g n*",  # two matches, neither is a secret
+        "grep -v n*",
+        "grep -l p*",  # prints names only
+        "rg --files p*",
+    ],
+)
+def test_glob_in_place_of_the_pattern_that_prints_no_secret(
+    project: Path, command: str
+) -> None:
+    (project / "package.json").write_text("{}\n")
+    (project / "news.txt").write_text("nothing\n")
+    assert not reads_secret(command, project)
+    assert is_allowlisted(command, cwd=project)
+
+
+@pytest.mark.parametrize(
+    "option", ["--color-path", "--color-match", "--color-line-number"]
+)
+def test_ag_color_value_is_not_the_pattern(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, option: str
+) -> None:
+    # In the home folder a search of hidden files reaches ~/.config/gh.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "src").mkdir()
+    assert not is_allowlisted(f"ag --hidden {option} 30 oauth_token", cwd=tmp_path)
+    assert not is_allowlisted(f"ag --hidden {option}=30 oauth_token", cwd=tmp_path)
+    assert is_allowlisted(f"ag {option} 30 oauth_token src", cwd=tmp_path)

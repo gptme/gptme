@@ -1528,6 +1528,25 @@ def find_secret_reach(
                     )
                 except (ValueError, IndexError):
                     pass
+        if grep:
+            # The shell expands an unquoted glob before the program sees which word
+            # is the pattern or an option's value. Of `ag -g p*` only the first match
+            # takes that place, the others are files.
+            for word in [w for w in patterns if w not in files]:
+                globs = [p for p in patterns[word] if glob.has_magic(p)]
+                expanded = [
+                    path
+                    for p in globs
+                    for path in _expand(p, budget, workspace=workspace)
+                ]
+                if len(expanded) > 1 or (globs and budget.expansion_truncated):
+                    # After an option's value the words move up: a match is the
+                    # pattern, and what looked like the pattern is a file.
+                    files.extend([word, *grep.patterns])
+                    grep.pattern_file = True
+                    # `--exclude p*` excludes the first match only.
+                    grep.filters.clear()
+                    grep.exclude_dirs.clear()
         stdin_operands: set[str] = set()
         own_redirects = [c for c in node.named_children if c.type.endswith("_redirect")]
         for raw in _stdin_redirect_raws([*own_redirects, *hoisted]):
