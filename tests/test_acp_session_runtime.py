@@ -1289,8 +1289,13 @@ def test_without_env_var_default_remains_false(
 @pytest.mark.parametrize("hosts", [["docs.python.org"], []])
 @pytest.mark.parametrize(
     ("requested", "env_default", "sticky"),
-    [(True, False, False), (None, True, False), (None, False, True)],
-    ids=["requested", "server-default", "acp-session"],
+    [
+        (True, False, False),
+        (None, True, False),
+        (None, False, True),
+        (False, False, True),
+    ],
+    ids=["requested", "server-default", "acp-session", "acp-session-opt-out"],
 )
 def test_host_allowlist_never_runs_through_acp(
     monkeypatch, client: FlaskClient, hosts, requested, env_default, sticky
@@ -1319,21 +1324,29 @@ def test_host_allowlist_never_runs_through_acp(
     config.save()
     session = SessionManager.get_session(conv["session_id"])
     assert session is not None
+    closed: list[Any] = []
     if sticky:
+        # ACP was in use before the list was set.
         session.use_acp = True
+        session.acp_runtime = runtime = cast(Any, SimpleNamespace())
+        monkeypatch.setattr(
+            "gptme.server.api_v2_sessions.close_acp_runtime_bg", closed.append
+        )
 
     step = {"session_id": conv["session_id"], "model": "openai/gpt-4o"}
     if requested is not None:
         step["use_acp"] = requested
     resp = client.post(f"{url}/step", json=step)
 
-    if env_default:
-        # Only the server's default asked for ACP: run in the server instead.
-        assert resp.status_code in (200, 500)
-        assert session.use_acp is False
-    else:
+    if requested:
         assert resp.status_code == 403
         assert "host allowlist" in resp.get_json()["error"]
+    else:
+        # The client didn't insist on ACP: run in the server, which has the list.
+        assert resp.status_code in (200, 500)
+    assert session.use_acp is False
+    assert session.acp_runtime is None
+    assert closed == ([runtime] if sticky else [])
     assert not created
 
 
