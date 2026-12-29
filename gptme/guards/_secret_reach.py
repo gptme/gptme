@@ -111,6 +111,7 @@ class _Grep:
     files: list[str] = field(default_factory=list)
     filters: list[tuple[bool, str]] = field(default_factory=list)
     exclude_dirs: list[str] = field(default_factory=list)
+    implicit_root: bool = False  # no path given: exclude_dirs skip the cwd itself
     pattern_file: bool = False
     pattern_files: list[str] = field(default_factory=list)
     crlf: bool = False
@@ -1319,6 +1320,24 @@ def _selected(grep: _Grep, path: str, root: str) -> bool:
     return not any(fnmatch.fnmatchcase(d, p) for d in dirs for p in grep.exclude_dirs)
 
 
+def _named_file_selected(grep: _Grep, path: str) -> bool:
+    """`_selected` for a file named on the command line.
+
+    An include is compared with the path as given there, from any `/` on:
+    `--include='[!p]*' x ./prod.env` reads the file, because of the dot.
+    """
+    parts = Path(path).parts
+    tails = [os.path.join(*parts[i:]) for i in range(len(parts))]
+    names = [*tails, os.path.join(".", parts[-1])]
+    selected = not grep.filters or not grep.filters[0][0]
+    for include, pattern in grep.filters:
+        if any(
+            fnmatch.fnmatchcase(n, pattern) for n in (names if include else tails[-1:])
+        ):
+            selected = include
+    return selected
+
+
 def _stdin_from_pipeline(node: object) -> bool:
     """True when the command's stdin is the pipe from a preceding command.
 
@@ -1374,12 +1393,14 @@ def _check_reader_path(
         # given; --include/--exclude then do not apply.
         skip_name_filters = operand in stdin_operands and not recursive
         if grep is None or (
-            (skip_name_filters or _selected(grep, path, os.path.dirname(path)))
+            (skip_name_filters or _named_file_selected(grep, path))
             and _matches_values(grep, path)
         ):
             return path
     if recursive and grep:
-        if any(fnmatch.fnmatchcase(Path(path).name, p) for p in grep.exclude_dirs):
+        if not grep.implicit_root and any(
+            fnmatch.fnmatchcase(Path(path).name, p) for p in grep.exclude_dirs
+        ):
             return None
         for reached in _shallow_files(
             path,
@@ -1532,6 +1553,8 @@ def find_secret_reach(
         )
         if recursive and not files and not inherits_pipe:
             files = ["."]
+            if grep:
+                grep.implicit_root = True
         if grep:
             # Pattern files are read too, but do not replace an implicit search root.
             files = [*files, *grep.pattern_files]

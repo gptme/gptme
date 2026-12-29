@@ -135,6 +135,12 @@ def folder(tmp_path: Path) -> Path:
         # Not a brace: `^` negates in a filter as `!` does.
         "grep -r --include='[^n]*' client .",
         "grep -r --exclude-dir='[^s]*' client sub",
+        # The cwd is not excluded when no path is given.
+        "grep -r --exclude-dir='[^s]*' client",
+        "grep -r --exclude-dir='[!s]*' client",
+        # An include is compared with the whole path of a file named here.
+        "grep --include='[^p]*' client ./sub/prod.env",
+        "grep --include='s*' client sub/prod.env",
     ],
 )
 def test_braces_that_reach_a_secret_file(folder: Path, command: str) -> None:
@@ -153,6 +159,9 @@ def test_braces_that_reach_a_secret_file(folder: Path, command: str) -> None:
         "{ cat notes.txt; }",
         "grep -E 'a{1,2}' notes.txt",
         "grep -r --exclude='[^n]*' client .",
+        "grep -r --exclude-dir='s*' client",
+        "grep --exclude='p*' client sub/prod.env",
+        "grep --include='*.txt' client sub/prod.env notes.txt",
         "echo {a..z}{a..z}{a..z}",  # reads no file
         "echo {a..z}{a..z}{a..z}; grep client notes.txt",
         "bash -c 'echo {a..z}{a..z}{a..z}'; grep client notes.txt",
