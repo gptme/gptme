@@ -213,12 +213,12 @@ def _short_tool_calls(content: str) -> str:
             args = json.loads(content[json_start:json_end])
         short = match.group(1)
         if isinstance(args, dict):
-            # What runs comes first, as in the call's row and the approval question:
+            # Prefer what runs, but never fall back to the unused run argument:
             # ipython runs ``code`` even when the call also carries ``command``.
-            runs = ("command", "code")
-            if short.lower() not in _COMMAND_TOOLS:
-                runs = ("code", "command")
-            values = [args.get(key) for key in runs] + list(args.values())
+            run_key = "command" if short.lower() in _COMMAND_TOOLS else "code"
+            values = [args.get(run_key)] + [
+                v for k, v in args.items() if k not in ("code", "command")
+            ]
             first = next((v for v in values if isinstance(v, str) and v.strip()), None)
             if first:
                 short += ": " + first.strip().splitlines()[0]
