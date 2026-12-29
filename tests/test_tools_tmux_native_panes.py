@@ -298,4 +298,8 @@ def test_slow_tmux_does_not_replace_the_output_already_read(
 
     replies(timed_out())
     inspected = tmux.inspect_pane("gptme_1").content
-    assert inspected == "Failed to inspect tmux pane `gptme_1`: timed out"
+    assert inspected == "Failed to inspect tmux pane `gptme_1`: tmux timed out"
+
+    replies(timed_out())
+    unread = tmux.wait_for_output("gptme_1", timeout=0, stable_time=0).content
+    assert unread.endswith("(tmux timed out); nothing was read"), unread

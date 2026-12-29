@@ -297,7 +297,7 @@ def _capture_pane(pane_id: str) -> str:
         )
     except subprocess.TimeoutExpired as e:
         logger.warning(f"tmux capture-pane timed out for pane {pane_id}")
-        raise _PaneTimeout("timed out") from e
+        raise _PaneTimeout("tmux timed out") from e
     if result.returncode != 0:
         raise _PaneUnreadable(
             result.stderr.strip() or f"tmux exited with code {result.returncode}"
@@ -383,7 +383,7 @@ def new_session(command: str) -> Message:
         return Message(
             "system",
             f"Ran `{stripped_command}` in session {session_id}, "
-            f"but its output can't be read; the session may have ended: {e}",
+            f"but its output can't be read: {e}",
         )
     # Truncate output if too long
     truncated_output = _truncate_output(
@@ -523,8 +523,7 @@ def send_keys(pane_id: str, keys: str) -> Message:
     except _PaneUnreadable as e:
         return Message(
             "system",
-            f"Sent '{keys}' to pane `{pane_id}`, "
-            f"but its output can't be read; the pane may have closed: {e}",
+            f"Sent '{keys}' to pane `{pane_id}`, but its output can't be read: {e}",
         )
     # Truncate output if too long
     truncated_output = _truncate_output(
@@ -632,14 +631,31 @@ def wait_for_output(
         elapsed = time.time() - start_time
         try:
             current_output = _capture_pane(session_id)
-        except _PaneTimeout:
+        except _PaneTimeout as e:
             # Nothing was read, so this is neither new output nor a stable one.
             last_change_time = time.time()
             elapsed = last_change_time - start_time
             if elapsed < timeout:
                 sleep(poll_interval)
                 continue
-            current_output = last_output or ""
+            seen = (
+                "nothing was read"
+                if last_output is None
+                else "last output seen:\n"
+                + md_codeblock(
+                    "output",
+                    _truncate_output(
+                        last_output,
+                        context=f"wait {session_id} (timeout)",
+                        logdir=logdir,
+                    ),
+                )
+            )
+            return Message(
+                "system",
+                f"Failed to read tmux session `{session_id}` within {timeout}s "
+                f"({e}); {seen}",
+            )
         except _PaneUnreadable as e:
             if last_output is None:
                 return Message(
