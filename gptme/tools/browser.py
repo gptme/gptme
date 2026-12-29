@@ -1003,8 +1003,6 @@ def _read_pdf_url(
         max_pages = DEFAULT_PDF_MAX_PAGES
 
     try:
-        if data is None and body is not None:
-            data = body
         if data is None:
             if response is None:
                 # Download PDF content

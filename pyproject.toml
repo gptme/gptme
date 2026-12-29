@@ -33,6 +33,7 @@ dependencies = [
     "typing-extensions",
     "platformdirs>=4.11,<5",
     "requests>=2.34,<3",  # For HTTP requests in browser tool (PDF detection)
+    "urllib3>=2.3,<3",  # HTTPResponse.read1 for deadline-bounded plain browser reads
     "markdownify>=1.2,<2",  # web pages as Markdown, so that reading needs no extra
     "publicsuffixlist>=1.0,<2",  # Offline ICANN/private suffix checks for browser cookies
     "json-repair>=0.61.7,<0.65",

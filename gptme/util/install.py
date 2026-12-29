@@ -364,9 +364,12 @@ def setup_browser(dry_run: bool = False) -> bool:
     to show that it works. Returns whether it does.
     """
     from ..config import get_config
+    from ..tools._browser_thread import _parse_engine_env
 
-    engine = (get_config().get_env("BROWSER_ENGINE") or "").strip().lower()
-    engine = "firefox" if engine == "firefox" else "chromium"
+    raw_engine = (get_config().get_env("BROWSER_ENGINE") or "").strip()
+    engine, executable_path = (
+        _parse_engine_env(raw_engine) if raw_engine else ("chromium", None)
+    )
     browser = "firefox" if engine == "firefox" else "chromium-headless-shell"
     if detect_install_environment() == "uvx" and _runs_from_uv_cache():
         print("gptme runs from uvx, so there is nothing to install into. Instead:")
@@ -387,7 +390,9 @@ def setup_browser(dry_run: bool = False) -> bool:
         )
     ):
         return False
-    if not _run(get_browser_install_command(browser), dry_run):
+    if executable_path is None and not _run(
+        get_browser_install_command(browser), dry_run
+    ):
         return False
     if dry_run:
         return True

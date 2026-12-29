@@ -135,6 +135,18 @@ def test_the_configured_engine_is_downloaded(machine, monkeypatch):
     assert machine["shell"][0].endswith("-m playwright install firefox")
 
 
+def test_custom_firefox_executable_skips_download_and_uses_firefox_deps(
+    machine, monkeypatch
+):
+    monkeypatch.setenv("GPTME_BROWSER_ENGINE", "/usr/local/bin/camoufox")
+    machine["starts_on"] = 2
+    assert install.setup_browser()
+    assert not any("playwright install " in command for command in machine["shell"])
+    assert len(machine["shell"]) == 1
+    assert "install-deps firefox" in machine["shell"][0]
+    assert machine["checks"] == 2
+
+
 def test_the_check_starts_the_browser_that_gptme_is_set_to_use(monkeypatch):
     pytest.importorskip("playwright")
     monkeypatch.delenv("GPTME_BROWSER_CDP_URL", raising=False)
