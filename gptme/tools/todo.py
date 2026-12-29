@@ -215,8 +215,8 @@ def _replay_lines(tooluse: ToolUse) -> list[str]:
     return _write_operations(tooluse)
 
 
-def _refused_repeated_write(messages: list[Message], index: int) -> bool:
-    """Did the calls in ``messages[index]`` run before a repeated ``write`` worked?
+def _refused_repeated_write(call: ToolUse, messages: list[Message], index: int) -> bool:
+    """Did ``call`` in ``messages[index]`` run before a repeated ``write`` worked?
 
     Only those versions wrote this error (see ``_todowrite``). The refused lines
     added nothing, so replaying them now would shift the IDs that later calls
@@ -225,6 +225,8 @@ def _refused_repeated_write(messages: list[Message], index: int) -> bool:
     for msg in messages[index + 1 :]:
         if msg.role == "assistant":
             return False
+        if call.call_id and msg.call_id and msg.call_id != call.call_id:
+            continue  # another call's output, which may quote the error
         if msg.role == "system" and any(
             line.startswith("Error: Unknown operation 'write'")
             for line in msg.content.splitlines()
@@ -343,7 +345,7 @@ def _restore_todos(
                 return todos, restored
             if tooluse.tool != "todo":
                 continue
-            refused = _refused_repeated_write(messages, index)
+            refused = _refused_repeated_write(tooluse, messages, index)
             for line in _write_operations(tooluse):
                 try:
                     parts = shlex.split(line)

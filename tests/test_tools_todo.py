@@ -522,7 +522,7 @@ def test_replay_keeps_ids_of_a_log_that_refused_a_repeated_write(native_tool_for
     log = [
         Message("user", "hi"),
         call('write add "One"\nwrite add "Two"'),
-        Message("system", f"Added todo 1: One\n{refused}"),
+        Message("system", f"Added todo 1: One\n{refused}", call_id="call_1"),
         call('write add "Two"'),
         Message("system", "Added todo 2: Two"),
         call("write update 2 completed"),
@@ -532,6 +532,21 @@ def test_replay_keeps_ids_of_a_log_that_refused_a_repeated_write(native_tool_for
         ("One", "pending"),
         ("Two", "completed"),
     ]
+
+
+def test_replay_ignores_the_refusal_quoted_by_another_call(native_tool_format):
+    """A shell call in the same message can print the error from an old log."""
+    from gptme.message import Message
+
+    todo_call = json.dumps({"command": 'write add "One"\nwrite add "Two"'})
+    log = [
+        Message("user", "hi"),
+        Message("assistant", f"@todo(call_1): {todo_call}"),
+        Message("system", "Added todo 1: One\nAdded todo 2: Two", call_id="call_1"),
+        Message("system", "Error: Unknown operation 'write'.", call_id="call_2"),
+    ]
+    list(replay_todos(log))
+    assert [t["text"] for t in _get_todos().values()] == ["One", "Two"]
 
 
 def test_replay_restores_native_bare_write_operation(native_tool_format):
