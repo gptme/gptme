@@ -108,18 +108,18 @@ def test_failed_fork_logs_warning_when_cleanup_leaves_directory(
     client.get("/api/v2/conversations?limit=1")
     assert api_v2._conversations_listing or api_v2._conversations_cache
 
-    real_exists = Path.exists
+    real_lstat = Path.lstat
     cleanup_attempted = False
 
     def fail_cleanup(*args, **kwargs):
         nonlocal cleanup_attempted
         cleanup_attempted = True
 
-    def exists(path):
+    def lstat(path):
         if cleanup_attempted and probe_errno is not None:
             if path.parent == get_logs_dir() and path.name != _SRC:
                 raise OSError(probe_errno, "Cannot stat partial fork directory")
-        return real_exists(path)
+        return real_lstat(path)
 
     # Simulate shutil.rmtree failing to remove the partial fork directory
     # (e.g. open file handle on Windows or permission/I/O error).
@@ -129,7 +129,7 @@ def test_failed_fork_logs_warning_when_cleanup_leaves_directory(
     ):
         _fail_config_save(m)
         m.setattr(api_v2.shutil, "rmtree", fail_cleanup)
-        m.setattr(Path, "exists", exists)
+        m.setattr(Path, "lstat", lstat)
         r = client.post(f"/api/v2/conversations/{_SRC}/fork?after_message={n - 1}")
 
     assert r.status_code == 507, r.get_json()
