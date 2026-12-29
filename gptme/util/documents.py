@@ -1158,7 +1158,9 @@ def _pptx_slide_order(r: _ZipReader) -> list[str] | None:
     return [n for n in order if r.has(n)] or None
 
 
-def _pptx_shapes(el: ET.Element, out: _Out, smartart: dict[str, ET.Element]) -> None:
+def _pptx_shapes(
+    r: _ZipReader, el: ET.Element, out: _Out, smartart: dict[str, str]
+) -> None:
     for child in el:
         tag = _local(child.tag)
         if tag == "p":
@@ -1168,11 +1170,18 @@ def _pptx_shapes(el: ET.Element, out: _Out, smartart: dict[str, ET.Element]) -> 
             for row in _ooxml_table_rows(child):
                 out.add_row(row)
         elif tag == "relIds":
-            if (graphic := smartart.get(_attr(child, "dm") or "")) is not None:
-                for point in _smartart_points(graphic):
-                    _pptx_shapes(point, out, {})
+            # Taken out: a graphic is read once, however often the slide names it.
+            if (part := smartart.pop(_attr(child, "dm") or "", None)) is None:
+                continue
+            try:
+                graphic = r.xml(part)
+            except DocumentError:
+                out.add("[A SmartArt graphic could not be read]")
+                continue
+            for point in _smartart_points(graphic):
+                _pptx_shapes(r, point, out, {})
         elif tag != "Fallback":
-            _pptx_shapes(child, out, smartart)
+            _pptx_shapes(r, child, out, smartart)
 
 
 def _smartart_points(root: ET.Element) -> Iterator[ET.Element]:
@@ -1232,13 +1241,11 @@ def _pptx(r: _ZipReader) -> DocumentText:
     for i, name in enumerate(slides, 1):
         out.add(f"--- Slide {i} of {len(slides)} ---")
         rels = _docx_rels(r, name)
-        smartart = {
-            i: r.xml(t) for i, (kind, t) in rels.items() if kind == "diagramData"
-        }
-        _pptx_shapes(r.xml(name), out, smartart)
+        smartart = {i: t for i, (kind, t) in rels.items() if kind == "diagramData"}
+        _pptx_shapes(r, r.xml(name), out, smartart)
         if (notes := _pptx_notes(r, rels)) is not None:
             out.add("[Speaker notes]")
-            _pptx_shapes(notes, out, {})
+            _pptx_shapes(r, notes, out, {})
         out.add("")
         if out.truncated:
             break

@@ -233,6 +233,37 @@ def test_pptx_smartart_reads_in_the_order_shown(tmp_path):
     )
 
 
+def test_pptx_smartart_that_repeats_or_is_damaged(tmp_path):
+    diagram = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+    kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData"
+    parts = {"rId1": "good", "rId2": "cut", "rId3": "unused"}
+    named = ["rId1"] * 3 + ["rId2"]
+    path = _zip(
+        tmp_path / "steps.pptx",
+        {
+            "ppt/slides/slide1.xml": f"<p:sld {A} {R} xmlns:p='x' xmlns:d='{diagram}'>"
+            "<a:p><a:r><a:t>How it works</a:t></a:r></a:p>"
+            + "".join(f"<d:relIds r:dm='{i}'/>" for i in named)
+            + "<a:p><a:r><a:t>Any questions?</a:t></a:r></a:p></p:sld>",
+            "ppt/slides/_rels/slide1.xml.rels": "<Relationships>"
+            + "".join(
+                f"<Relationship Id='{i}' Type='{kind}' Target='../diagrams/{name}.xml'/>"
+                for i, name in parts.items()
+            )
+            + "</Relationships>",
+            "ppt/diagrams/good.xml": f"<d:dataModel {A} xmlns:d='{diagram}'><d:ptLst>"
+            "<d:pt modelId='all' type='doc'><d:t><a:p><a:r><a:t>Pick</a:t></a:r></a:p>"
+            "</d:t></d:pt></d:ptLst></d:dataModel>",
+            "ppt/diagrams/cut.xml": f"<d:dataModel xmlns:d='{diagram}'><d:ptLst>",
+            "ppt/diagrams/unused.xml": "not XML",
+        },
+    )
+    assert document_to_text(path).text == (
+        "--- Slide 1 of 1 ---\nHow it works\nPick\n"
+        "[A SmartArt graphic could not be read]\nAny questions?\n"
+    )
+
+
 def test_pdf_text_by_page(tmp_path):
     doc = document_to_text(_minimal_pdf(tmp_path / "invoice.pdf", "Total 99 EUR"))
     assert "--- Page 1 of 1 ---" in doc.text
