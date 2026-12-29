@@ -436,3 +436,32 @@ def test_broken_config_does_not_stop_a_provider_with_a_key(monkeypatch):
         validate.return_value = (ApiKeyValidationStatus.UNSUPPORTED, "")
         assert _test_provider("openai")[0]
     assert _get_default_model("openai").startswith("openai/")
+
+
+def test_check_counts_a_key_kept_only_in_home_dotenv(monkeypatch, tmp_path):
+    """gptme reads ~/.env, so --check must too (gptme/gptme#7672)."""
+    from click.testing import CliRunner
+
+    from gptme.cli.onboard import PROVIDER_ENV_VARS, main
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    # Would turn the load into a no-op and the test into a false pass.
+    monkeypatch.delenv("PYTHON_DOTENV_DISABLED", raising=False)
+    for env_var in PROVIDER_ENV_VARS.values():
+        # delenv records the unset state, so teardown also removes the
+        # variable the command loads from the file.
+        monkeypatch.delenv(env_var, raising=False)
+        monkeypatch.delenv(f"GPTME_{env_var}", raising=False)
+    # The test session points a local server at OPENAI_BASE_URL, which would
+    # count as a configured provider of its own.
+    for env_var in ("MODEL", "OPENAI_BASE_URL"):
+        monkeypatch.delenv(env_var, raising=False)
+        monkeypatch.delenv(f"GPTME_{env_var}", raising=False)
+    (tmp_path / ".env").write_text("OPENAI_API_KEY=sk-made-up\n", encoding="utf-8")
+
+    result = CliRunner().invoke(main, ["--check"])
+
+    assert "No provider configured" not in result.output
+    assert "1 provider(s) configured" in result.output
+    assert result.exit_code == 0

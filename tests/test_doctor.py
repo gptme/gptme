@@ -3,6 +3,7 @@
 import importlib
 import json
 import logging
+import os
 import subprocess
 import sys
 import time
@@ -4270,3 +4271,28 @@ class TestCheckFolderPlugins:
         warning = next(r for r in found if r.status == CheckStatus.WARNING)
         assert f"{tmp_path / shadowed / pkg} is not validated" in warning.message
         assert str(tmp_path / active / pkg) in warning.message
+
+
+def test_cli_loads_home_dotenv_before_diagnosing(monkeypatch, tmp_path):
+    """gptme reads ~/.env, so gptme-doctor must diagnose with it (gptme/gptme#7672)."""
+    import gptme.cli.doctor as doctor_module
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    # Would turn the load into a no-op and the test into a false pass.
+    monkeypatch.delenv("PYTHON_DOTENV_DISABLED", raising=False)
+    # delenv records the unset state, so teardown also removes the variable
+    # the command loads from the file.
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    (tmp_path / ".env").write_text("OPENAI_API_KEY=sk-made-up\n", encoding="utf-8")
+    seen: list[str | None] = []
+
+    def fake_doctor(verbose=False, output_json=False, fix=False):
+        seen.append(os.environ.get("OPENAI_API_KEY"))
+        return 0
+
+    monkeypatch.setattr(doctor_module, "doctor", fake_doctor)
+    result = CliRunner().invoke(main, [])
+
+    assert result.exit_code == 0
+    assert seen == ["sk-made-up"]
