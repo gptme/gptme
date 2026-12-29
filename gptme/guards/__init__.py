@@ -61,8 +61,16 @@ _plugins_loaded = False
 # Reentrant: a plugin that calls check() while loading must not deadlock.
 _plugins_lock = threading.RLock()
 _plugins_loading = False  # only touched while holding _plugins_lock
-# The session workspace of the running ``check()``, for rules that need it apart
-# from ``cwd`` (the secret-path rule exempts it from broad system prefixes).
+# Preserve unavailable cwd separately from the other rules' neutral root fallback.
+_unknown_cwd: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "gptme_unknown_cwd", default=False
+)
+
+_secret_policy: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "gptme_secret_policy", default="default"
+)
+
+# The session workspace, apart from cwd (for broad system-prefix exemptions).
 _workspace: contextvars.ContextVar[Path | None] = contextvars.ContextVar(
     "gptme_guards_workspace", default=None
 )
@@ -96,7 +104,13 @@ def _credential_output_rule(
 def _secret_path_rule(
     command: str, cwd: Path, env: Mapping[str, str]
 ) -> Decision | None:
-    reason = secret_path.detect(command, cwd, exempt=_workspace.get())
+    reason = secret_path.detect(
+        command,
+        None if _unknown_cwd.get() and _secret_policy.get() == "contrib" else cwd,
+        exempt=_workspace.get(),
+        policy=_secret_policy.get(),
+        env=env,
+    )
     return Decision("deny", reason, secret_path.RULE) if reason else None
 
 
@@ -216,12 +230,17 @@ def check(
     env: Mapping[str, str] | None = None,
     workspace: Path | None = None,
     skip: Container[str] = (),
+    secret_policy: str = "default",
 ) -> Decision:
     """Judge *command* as run from *cwd* with environment *env*.
 
     *workspace* is the session's fixed workspace when it differs from *cwd*
     (a persistent shell that has ``cd``-ed): the secret-path rule exempts it,
     not *cwd*, from broad system prefixes. It defaults to *cwd*.
+
+    *secret_policy* selects the default content-aware secret-path check or
+    the opt-in "contrib" reach-only compatibility policy. It affects no other
+    rule and is scoped to this call.
 
     *skip* names registered rules to leave out, for a caller that has already
     dealt with what they object to.
@@ -230,8 +249,11 @@ def check(
     A rule that raises, or returns anything but ``None`` or a ``Decision``,
     denies the command (fail closed).
     """
+    if secret_policy not in ("default", "contrib"):
+        raise ValueError("unknown secret-path policy")
     _load_plugins()
     environ = os.environ if env is None else env
+    unknown_cwd = False
     if cwd is None:
         try:
             cwd = Path(os.getcwd())
@@ -239,11 +261,16 @@ def check(
             # The process cwd was removed. That says nothing about the command,
             # so it must not make every rule fail closed.
             cwd = Path(os.sep)
+            unknown_cwd = True
     ws_token = _workspace.set(workspace)
+    policy_token = _secret_policy.set(secret_policy)
+    cwd_token = _unknown_cwd.set(unknown_cwd)
     try:
         return _run_rules(command, cwd, environ, skip)
     finally:
         _workspace.reset(ws_token)
+        _secret_policy.reset(policy_token)
+        _unknown_cwd.reset(cwd_token)
 
 
 def _run_rules(

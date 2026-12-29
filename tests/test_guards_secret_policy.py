@@ -1,0 +1,267 @@
+"""Contrib's explicit reach policy uses the shared secret-path rule."""
+
+import io
+import json
+from pathlib import Path
+
+import pytest
+
+from gptme.guards import adapters, check, rule_names
+
+
+def judge(command: str, cwd: Path, *, policy: str = "contrib") -> str:
+    return check(
+        command,
+        cwd=cwd,
+        secret_policy=policy,
+        skip=set(rule_names()) - {"secret-path"},
+    ).action
+
+
+@pytest.fixture
+def workspace(tmp_path: Path) -> Path:
+    (tmp_path / ".env").write_text("FIRST=synthetic\n")
+    (tmp_path / "sub" / "nested").mkdir(parents=True)
+    (tmp_path / "sub" / "nested" / "config.local.toml").write_text("name = 'fixture'\n")
+    (tmp_path / "clean").mkdir()
+    (tmp_path / "clean" / "file.txt").write_text("ordinary\n")
+    (tmp_path / "settings").symlink_to(".env")
+    return tmp_path
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "grep -rn DOES_NOT_MATCH .",
+        "rg --hidden DOES_NOT_MATCH .",
+        "bat config.local.toml",
+        "dd if=.env",
+        "env cat clean/file.txt",
+        "python3 script.py cat",
+        "cd clean && grep -rn ordinary .",
+        "grep -r ordinary missing",
+        "grep -R ordinary settings",
+        "grep -r ordinary sub",
+    ],
+)
+def test_contrib_policy_preserves_strict_reach(command: str, workspace: Path) -> None:
+    assert judge(command, workspace) == "deny"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "source .env && ./run.sh",
+        "test -f .env",
+        "ls -la .env",
+        "grep -c FIRST .env",
+        "rg -l FIRST .env",
+        "AGENT_ALLOW_CREDENTIAL_READ=1 cat .env",
+        "BOB_ALLOW_CREDENTIAL_READ=1 cat .env",
+        "grep -r ordinary clean",
+        "grep -r --exclude='.env*' --exclude-dir=sub ordinary .",
+        "rg --hidden -g '!.env*' -g '!config.local.toml' ordinary .",
+    ],
+)
+def test_contrib_policy_preserves_supported_permits(
+    command: str, workspace: Path
+) -> None:
+    assert judge(command, workspace) == "allow"
+
+
+def test_default_policy_remains_content_aware(workspace: Path) -> None:
+    assert judge("grep -r DOES_NOT_MATCH .", workspace, policy="default") == "allow"
+    assert judge("grep -r DOES_NOT_MATCH .", workspace) == "deny"
+    assert judge("grep -r DOES_NOT_MATCH .", workspace, policy="default") == "allow"
+
+
+def test_scoped_override_does_not_skip_other_rules(workspace: Path) -> None:
+    assert (
+        check(
+            "AGENT_ALLOW_CREDENTIAL_READ=1 cat .env; tmux kill-server",
+            cwd=workspace,
+            secret_policy="contrib",
+        ).action
+        == "deny"
+    )
+    assert (
+        judge("AGENT_ALLOW_CREDENTIAL_READ=1 cat .env; cat .env", workspace) == "deny"
+    )
+
+
+def test_unknown_policy_is_an_error(workspace: Path) -> None:
+    with pytest.raises(ValueError, match="policy"):
+        judge("true", workspace, policy="typo")
+
+
+@pytest.mark.parametrize("fmt", ["claude", "codex", "agy"])
+@pytest.mark.parametrize(
+    ("command", "denied"),
+    [("grep -r DOES_NOT_MATCH .", True), ("grep -c FIRST .env", False)],
+)
+def test_adapter_policy_selection(
+    fmt: str, command: str, denied: bool, workspace: Path
+) -> None:
+    payload = (
+        {
+            "toolCall": {
+                "name": "run_command",
+                "args": {"CommandLine": command, "Cwd": str(workspace)},
+            }
+        }
+        if fmt == "agy"
+        else {
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+            "cwd": str(workspace),
+        }
+    )
+    result = adapters.respond(
+        fmt, payload, only=frozenset({"secret-path"}), secret_policy="contrib"
+    )
+    if fmt == "agy":
+        assert result is not None
+        assert result["decision"] == ("deny" if denied else "allow")
+    else:
+        assert bool(result) == denied
+
+
+def test_cli_rejects_bad_policy_before_reading_input(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
+    assert adapters.main(["--format", "claude", "--secret-policy", "typo"]) == 1
+    assert "policy" in capsys.readouterr().err
+
+
+def test_cli_selects_policy(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    payload = {
+        "tool_name": "Bash",
+        "tool_input": {"command": "grep -r DOES_NOT_MATCH ."},
+        "cwd": str(workspace),
+    }
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+    assert (
+        adapters.main(
+            ["--format", "claude", "--secret-policy=contrib", "--only", "secret-path"]
+        )
+        == 0
+    )
+    assert (
+        json.loads(capsys.readouterr().out)["hookSpecificOutput"]["permissionDecision"]
+        == "deny"
+    )
+
+
+def test_deleted_cwd_is_not_treated_as_filesystem_root(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def gone() -> str:
+        raise FileNotFoundError("fixture cwd removed")
+
+    monkeypatch.setattr("os.getcwd", gone)
+    selected = set(rule_names()) - {"secret-path"}
+    assert check("cat .e*", secret_policy="contrib", skip=selected).action == "deny"
+    assert (
+        check("echo ordinary", secret_policy="contrib", skip=selected).action == "allow"
+    )
+
+
+def test_shared_parser_retains_literal_exclusion(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PATTERN", ".env")
+    assert judge("grep -r --exclude='$PATTERN' FIRST .", workspace) == "deny"
+
+
+def test_deep_walk_budget_fails_closed(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.guards import _secret_strict
+
+    monkeypatch.setattr(_secret_strict, "_WALK_MAX_ENTRIES", 0)
+    assert judge("grep -r ordinary clean", workspace) == "deny"
+
+
+def test_quoted_alias_screen_uses_shared_policy_predicate(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.guards import _secret_strict
+
+    expected = str(workspace / "report draft")
+    monkeypatch.setattr(_secret_strict, "_links_to_cred", lambda path: path == expected)
+    assert judge('echo "$(c"a"t "report draft")"', workspace) == "deny"
+
+
+def test_supplied_reader_environment_is_used(workspace: Path) -> None:
+    selected = set(rule_names()) - {"secret-path"}
+    assert (
+        check(
+            "grep -r ordinary clean",
+            cwd=workspace,
+            env={"POSIXLY_CORRECT": "1"},
+            secret_policy="contrib",
+            skip=selected,
+        ).action
+        == "deny"
+    )
+    assert (
+        check(
+            "rg ordinary clean",
+            cwd=workspace,
+            env={"RIPGREP_CONFIG_PATH": "fixture"},
+            secret_policy="contrib",
+            skip=selected,
+        ).action
+        == "deny"
+    )
+    assert (
+        check(
+            "rg ordinary clean",
+            cwd=workspace,
+            env={},
+            secret_policy="contrib",
+            skip=selected,
+        ).action
+        == "allow"
+    )
+
+
+def test_deep_walk_deadline_covers_last_link(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.guards import _secret_strict
+    from gptme.guards._secret_reach import _Budget, _parse_grep
+
+    now = [0.0]
+
+    def slow(path: str) -> bool:
+        now[0] += 3.0
+        return False
+
+    monkeypatch.setattr(_secret_strict.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(_secret_strict, "_links_to_cred", slow)
+    search = _parse_grep(["-R", "ordinary", "clean"], strict=True)
+    with pytest.raises(_secret_strict._Unresolved):
+        _secret_strict._walk_reaches(str(workspace / "clean"), search, _Budget())
+
+
+def test_glob_in_pattern_position_after_options_is_unresolved(workspace: Path) -> None:
+    assert judge("grep -n * .env.example", workspace) == "deny"
+
+
+def test_alias_chain_and_directory_control(workspace: Path) -> None:
+    (workspace / "values").write_text("FIXTURE=stand-in\n")
+    (workspace / ".env").unlink()
+    (workspace / ".env").symlink_to("values")
+    assert judge("cat settings", workspace) == "deny"
+    (workspace / "directory.env").mkdir()
+    (workspace / "dir-link").symlink_to("directory.env")
+    assert judge("grep -r ordinary dir-link", workspace) == "allow"
+
+
+def test_literal_file_word_keeps_its_own_quoting(workspace: Path) -> None:
+    assert judge("grep '*' *", workspace / "clean") == "allow"
+    assert judge("grep -n * 'literal*'", workspace) == "deny"

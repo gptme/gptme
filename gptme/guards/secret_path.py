@@ -12,7 +12,7 @@ import os
 import re
 import shlex
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
@@ -993,12 +993,24 @@ def detect(
     cwd: Path | None = None,
     subject: str = "shell command",
     exempt: Path | None = None,
+    *,
+    policy: str = "default",
+    env: Mapping[str, str] | None = None,
 ) -> str | None:
     """Return a denial reason if *cmd* references a secret path, else None.
+
+    With ``policy="contrib"``, use the strict credential-hook compatibility
+    scope instead; other values must be ``"default"``.
 
     Relative operands resolve against *cwd*. *exempt* (default *cwd*) is the
     workspace exempted from broad system prefixes such as ``/root``.
     """
+    if policy == "contrib":
+        from ._secret_strict import detect as strict_detect
+
+        return strict_detect(cmd, cwd, os.environ if env is None else env)
+    if policy != "default":
+        raise ValueError("unknown secret-path policy")
     secret = _find_secret_path_in_cmd(cmd, cwd, exempt)
     if not secret:
         return None

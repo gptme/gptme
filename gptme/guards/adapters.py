@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 FORMATS = ("claude", "codex", "agy")
 USAGE = (
     f"usage: gptme-util guard check --format {{{','.join(FORMATS)}}} "
-    "[--rewrite] [--only RULE[,RULE...]]"
+    "[--rewrite] [--only RULE[,RULE...]] [--secret-policy {default,contrib}]"
 )
 
 
@@ -100,6 +100,7 @@ def respond(
     payload: Any,
     rewrite: bool = False,
     only: frozenset[str] | None = None,
+    secret_policy: str = "default",
 ) -> dict[str, Any] | None:
     """The hook response for one PreToolUse *payload*, or None for no output.
 
@@ -111,16 +112,24 @@ def respond(
         return _render(fmt, ALLOW)
     command = call[0]
     cwd = Path(call[1]) if call[1] else None
-    decision = check(command, cwd=cwd, skip=() if only is None else _AllBut(only))
+    decision = check(
+        command,
+        cwd=cwd,
+        skip=() if only is None else _AllBut(only),
+        secret_policy=secret_policy,
+    )
     if rewrite and fmt == "claude" and decision.rule == verify_pipe.RULE:
-        fixed = _claude_rewrite(payload["tool_input"], cwd, only)
+        fixed = _claude_rewrite(payload["tool_input"], cwd, only, secret_policy)
         if fixed is not None:
             return fixed
     return _render(fmt, decision)
 
 
 def _claude_rewrite(
-    tool_input: dict[str, Any], cwd: Path | None, only: frozenset[str] | None = None
+    tool_input: dict[str, Any],
+    cwd: Path | None,
+    only: frozenset[str] | None = None,
+    secret_policy: str = "default",
 ) -> dict[str, Any] | None:
     """Run the masked check so that its failure stops the call, instead of denying.
 
@@ -137,7 +146,10 @@ def _claude_rewrite(
     skip = (
         (verify_pipe.RULE,) if only is None else _AllBut(only, also=(verify_pipe.RULE,))
     )
-    if check(command, cwd=cwd, skip=skip).action != "allow":
+    if (
+        check(command, cwd=cwd, skip=skip, secret_policy=secret_policy).action
+        != "allow"
+    ):
         return None
     return {
         "hookSpecificOutput": {
@@ -151,6 +163,17 @@ def _claude_rewrite(
 def main(argv: Sequence[str] | None = None) -> int:
     """Run ``guard check``; *argv* is what follows ``check``."""
     args = list(sys.argv[1:] if argv is None else argv)
+    secret_policy = "default"
+    for i, arg in enumerate(args):
+        if arg == "--secret-policy" and i + 1 < len(args):
+            secret_policy, args = args[i + 1], args[:i] + args[i + 2 :]
+            break
+        if arg.startswith("--secret-policy="):
+            secret_policy, args = arg.split("=", 1)[1], args[:i] + args[i + 1 :]
+            break
+    if secret_policy not in ("default", "contrib"):
+        print("guard check: unknown secret-path policy", file=sys.stderr)
+        return 1
     rewrite = "--rewrite" in args
     if rewrite:
         args.remove("--rewrite")
@@ -189,7 +212,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         payload = json.load(sys.stdin)
     except ValueError:
         payload = None  # never break the shell tool on malformed hook input
-    result = respond(args[1], payload, rewrite, only)
+    result = respond(args[1], payload, rewrite, only, secret_policy)
     if result is not None:
         json.dump(result, sys.stdout)
     return 0
