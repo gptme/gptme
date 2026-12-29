@@ -428,3 +428,18 @@ def test_a_server_chat_saves_in_its_own_workspace(tmp_path, monkeypatch):
     messages = copy_context().run(save)
     assert "available: explicit" in messages[-1].content
     assert "Save with scope user" not in messages[-1].content
+
+
+def test_chats_inside_a_repo_do_not_share_its_scope(tmp_path, monkeypatch):
+    """With ``~`` in git, every chat without a folder has it as project root."""
+    from gptme.memory.roots import resolve_roots
+
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
+    chat = tmp_path / "logs" / "a-chat" / "workspace"
+    project = tmp_path / "project"
+    for folder in (chat, project):
+        folder.mkdir(parents=True)
+    env = {"HOME": str(tmp_path)}
+    assert [r.scope for r in resolve_roots(chat, env=env)] == ["user"]
+    assert [r.scope for r in resolve_roots(project, env=env)] == ["cc", "user"]
