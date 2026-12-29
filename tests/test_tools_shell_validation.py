@@ -2117,6 +2117,11 @@ class TestSensitiveArgs:
         monkeypatch.setenv("HOME", str(tmp_path / "home"))
         (tmp_path / "~").symlink_to("/")
         assert not is_allowlisted("cat \"x \\\" 'y\" z '~/etc/hostname'", tmp_path)
+        # Shifted one way and back: same count, same words, other quote pairing.
+        shifted = (
+            'cat "\\" ~/etc/hostname \\"" \'~/etc/hostname\' "a\\" \'b" c e f \'d\''
+        )
+        assert not is_allowlisted(shifted, tmp_path)
 
     @pytest.mark.parametrize("command", ["cat ~?", "cat ~*/x", "cat ~[x]"])
     def test_glob_in_a_tilde_prefix_asks(self, tmp_path, command):

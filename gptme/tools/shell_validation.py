@@ -589,24 +589,16 @@ def _quoted_words(piece: str, count: int) -> list[bool]:
 def _tilde_expanded_words(piece: str, tokens: list[str]) -> list[bool]:
     """Per word of ``piece``: whether the shell reads its leading ``~`` as a home.
 
-    Only a word with no quote or escape in it counts, and only when lexing it
-    again without unquoting gives back the very token that was read. Equal counts
-    do not prove the words line up (``"x \\" 'y"`` splits differently in the two
-    lexings); equal words do. Anything else stays a possible name, so a ``~``
-    there is looked up in the folder.
+    Only in a piece with no quote or escape at all, where splitting on blanks is
+    all the lexing there is, so no word can be shifted against its token. A second
+    lexing is no proof: two lexings can agree on count and on words while the
+    quotes pair differently. Anything else stays a possible name, so a ``~`` there
+    is looked up in the folder. The prefix up to the first ``/`` must also be
+    free of ``$`` and backticks.
     """
-    lexer = shlex.shlex(piece, posix=False, punctuation_chars="><")
-    lexer.whitespace_split = True
-    lexer.commenters = ""
-    raw = list(lexer)
-    if len(raw) != len(tokens):
+    if any(char in piece for char in "'\"\\"):
         return [False] * len(tokens)
-    return [
-        word == token
-        and re.match(r"~[^/'\"\\$`]*(?:/|$)", word) is not None
-        and not any(char in word for char in "'\"\\")
-        for word, token in zip(raw, tokens)
-    ]
+    return [re.match(r"~[^/$`]*(?:/|$)", token) is not None for token in tokens]
 
 
 def _command_segments(
