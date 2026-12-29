@@ -1540,9 +1540,10 @@ def find_self_kill(cmd: str) -> str | None:
     unclosed = without_closes(cmd.encode(errors="surrogateescape")).decode(
         errors="surrogateescape"
     )
+    budget = _ScanBudget()
     try:
         for reading in dict.fromkeys([cmd, unclosed]):
-            if found := _find_self_kill_in(reading, protected):
+            if found := _find_self_kill_in(reading, protected, budget=budget):
                 return found
         return None
     except _SubshellOverflow:

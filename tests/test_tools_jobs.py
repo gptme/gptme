@@ -839,6 +839,21 @@ def test_subshell_recovery_budget_covers_all_nesting_levels():
     assert "too much parsing work" in (refusal or "")
 
 
+def test_subshell_recovery_budget_covers_both_readings():
+    """A closed descriptor makes the script be read twice, out of one budget."""
+    import re
+
+    from gptme.tools import shell_selfkill
+
+    script = "echo kill >&-; ((1+2)); {echo,ok}"
+    assert shell_selfkill.find_self_kill(script) is None
+    cost = sum(len(script) - m.start() for m in re.finditer(r"\(\(", script))
+    with patch.object(shell_selfkill, "_SUBSHELL_SCAN_MAX", cost):
+        # Enough for the first reading only.
+        assert shell_selfkill.find_self_kill(script.replace(" >&-", "    ")) is None
+        assert "too much parsing work" in (shell_selfkill.find_self_kill(script) or "")
+
+
 def test_deeply_nested_substitution_is_refused_not_a_traceback():
     from gptme.tools.shell_selfkill import find_self_kill
 
