@@ -2,6 +2,7 @@
 Gives the assistant the ability to save whole files, or append to them.
 """
 
+import codecs
 import os
 import re
 from collections.abc import Callable, Generator
@@ -130,6 +131,32 @@ def _inspect_line_endings(path: Path) -> tuple[str, bool]:
     if not last:
         return "", True
     return ("\r\n" if crlf and crlf >= lf - crlf else "\n"), last == b"\n"
+
+
+def _encoding_conflict(path: Path, content: str) -> str | None:
+    """Why ``content``, written as UTF-8, would garble the end of this file.
+
+    A CSV from a bank or from Excel is often Windows-1252: a UTF-8 "ä" added to it
+    shows up as "Ã¤" in every program that opens the file. Plain ASCII is the same
+    in both, so it can still be added. In UTF-16 no text is.
+    """
+    with path.open("rb") as f:
+        bom = f.read(2)
+        if bom == codecs.BOM_UTF16_LE:
+            return "is UTF-16 text (utf-16-le)"
+        if bom == codecs.BOM_UTF16_BE:
+            return "is UTF-16 text (utf-16-be)"
+        if content.isascii():
+            return None
+        f.seek(0)
+        decoder = codecs.getincrementaldecoder("utf-8")()
+        try:
+            while chunk := f.read(_READ_CHUNK_BYTES):
+                decoder.decode(chunk)
+            decoder.decode(b"", final=True)
+        except UnicodeDecodeError:
+            return "is not valid UTF-8 (older programs often write Windows-1252)"
+    return None
 
 
 def _is_non_regular(path: Path) -> bool:
@@ -475,10 +502,21 @@ def execute_append_impl(
         newline, ends_with_newline = (
             _inspect_line_endings(path) if path.exists() else ("", True)
         )
+        conflict = _encoding_conflict(path, content) if path.exists() else None
     except OSError as err:
         yield Message(
             "system",
             f"Append aborted: cannot inspect {path_display}: {err}",
+            metadata={"tool_status": "failed"},
+        )
+        return
+    if conflict:
+        yield Message(
+            "system",
+            f"Append aborted: {path_display} {conflict}, and append writes UTF-8, "
+            "which would garble the new text. The file is unchanged. Find out its "
+            "encoding and line endings and add the text with those instead, e.g. "
+            "with Python's open(path, 'a', encoding=..., newline='').",
             metadata={"tool_status": "failed"},
         )
         return
