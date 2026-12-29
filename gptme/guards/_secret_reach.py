@@ -1558,6 +1558,10 @@ def find_secret_reach(
                     # pattern, and what looked like the pattern is a file.
                     files.extend([word, *grep.patterns])
                     grep.pattern_file = True
+                if names and (word in grep.patterns or word.startswith("-")):
+                    # The program searches for the name of the match, not for the
+                    # glob: `grep -F API_K* .env` next to a file named API_KEY.
+                    grep.pattern_file = True
                 if cut_short_glob or names:
                     # `--exclude p*` excludes one name, not every name in p*: the
                     # only match, or one of several (none is relied on then). An

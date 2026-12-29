@@ -340,6 +340,26 @@ def test_glob_in_place_of_the_pattern_that_prints_no_secret(
     assert is_allowlisted(command, cwd=project)
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "grep -F API_K* .env",
+        "grep [!x]PI_KEY .env",
+        "grep -F -e API_K* .env",
+        "grep -F -eAPI_K* .env",
+        "rg -F API_K* .env",
+        "ag -Q API_K* .env",
+    ],
+)
+def test_one_match_is_the_pattern(project: Path, command: str) -> None:
+    (project / ".env").write_text("API_KEY=synthetic\n")
+    assert not reads_secret(command, project)  # no file: the glob stays as it is
+    (project / "API_KEY").touch()
+    (project / "-eAPI_KEY").touch()
+    assert reads_secret(command, project)
+    assert not is_allowlisted(command, cwd=project)
+
+
 def test_one_match_in_two_places_keeps_the_filters(project: Path) -> None:
     (project / "package.json").write_text("{}\n")
     command = "grep -r --exclude='*.env' --exclude pa* TODO pa* ."
