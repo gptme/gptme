@@ -20,6 +20,7 @@ def _isolated_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("GPTME_AGENT_WORKSPACE", raising=False)
     monkeypatch.setattr("gptme.dirs._warned_claude_config_dirs", set(), raising=False)
 
 
@@ -252,6 +253,11 @@ class TestGetCcMemoryDir:
         chosen.parent.mkdir()
         chosen.symlink_to(project)
         assert [r.scope for r in resolve_roots(chosen)] == ["cc", "user"]
+
+    def test_an_unusable_logs_home_does_not_break_memory(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("GPTME_MEMORY_DIRS", raising=False)
+        monkeypatch.setenv("GPTME_LOGS_HOME", "~no-such-user-here/logs")
+        assert [r.scope for r in resolve_roots(tmp_path)] == ["cc", "user"]
 
 
 class TestGetCcMemoryFile:
