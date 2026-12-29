@@ -26,6 +26,7 @@ from ..message import Message
 from ..prompt_queue import PromptQueueError, queue_prompt
 from ..prompts import get_prompt
 from ..tools import get_toolchain
+from ..util.clock import isoformat_with_offset
 from ..util.content import is_message_command
 from . import a2a_peers
 from .a2a_proxy import endpoint_url
@@ -735,7 +736,7 @@ def _task_from_conversation(
         "contextId": context_id,
         "status": {
             "state": state,
-            "timestamp": timestamp.isoformat(),
+            "timestamp": isoformat_with_offset(timestamp),
         },
         "metadata": {
             "conversationId": task_id,

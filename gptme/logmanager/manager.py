@@ -62,6 +62,7 @@ from ..message import (
     print_msg,
 )
 from ..tools import ToolUse
+from ..util.clock import isoformat_with_offset
 from ..util.content import is_message_command
 from ..util.context import enrich_messages_with_context
 from ..util.conversation_ids import conversation_id_error, validate_conversation_id
@@ -3215,20 +3216,23 @@ class LogManager:
         self.write()
 
     def to_dict(self, branches=False) -> dict:
-        """Returns a dict representation of the log."""
+        """Returns a dict representation of the log, for clients of the server."""
+
+        def rows(msgs: Iterable[Message]) -> list[dict]:
+            return [
+                {**msg.to_dict(), "timestamp": isoformat_with_offset(msg.timestamp)}
+                for msg in msgs
+            ]
+
         d: dict[str, Any] = {
             "id": self.chat_id,
             "name": self.name,
-            "log": [msg.to_dict() for msg in self.log],
+            "log": rows(self.log),
             "logfile": str(self.logfile),
         }
         if branches:
             d["branches"] = {
-                branch: (
-                    [msg.to_dict() for msg in self.log]
-                    if branch == self.current_branch
-                    else [msg.to_dict() for msg in msgs]
-                )
+                branch: rows(self.log if branch == self.current_branch else msgs)
                 for branch, msgs in self._branches.items()
             }
         return d
@@ -3828,7 +3832,9 @@ def _message_from_json_line(line: str, path: PathLike, file_mtime: datetime) -> 
     files = [parse_file_reference(f) for f in json_data.pop("files", [])]
     file_hashes = json_data.pop("file_hashes", {})
     if "timestamp" in json_data:
-        json_data["timestamp"] = _parse_iso_timestamp(json_data["timestamp"])
+        json_data["timestamp"] = _parse_iso_timestamp(json_data["timestamp"]).replace(
+            fold=json_data.pop("timestamp_fold", 0)
+        )
     else:
         # Old messages lack timestamps; use file mtime instead of
         # datetime.now() (the Message default) to avoid making old

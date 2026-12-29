@@ -103,6 +103,7 @@ def test_reconnect_identifies_latest_server_prompt(client: FlaskClient, v2_conv)
     """The browser may have missed a peer prompt while its stream was down."""
     from gptme.logmanager import LogManager
     from gptme.message import Message
+    from gptme.util.clock import isoformat_with_offset
 
     cid = v2_conv["conversation_id"]
     with LogManager.load(cid, lock=True) as manager:
@@ -119,7 +120,9 @@ def test_reconnect_identifies_latest_server_prompt(client: FlaskClient, v2_conv)
         event = json.loads(
             next(response.iter_encoded()).decode().removeprefix("data: ")
         )
-        assert event["latest_user_timestamp"] == peer_prompt.timestamp.isoformat()
+        assert event["latest_user_timestamp"] == isoformat_with_offset(
+            peer_prompt.timestamp
+        )
     finally:
         response.close()
 

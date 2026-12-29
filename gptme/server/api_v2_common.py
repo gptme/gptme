@@ -31,6 +31,7 @@ from ..dirs import get_logs_dir
 from ..logmanager import LogManager
 from ..logmanager.locking import held_by_another_process
 from ..message import Message
+from ..util.clock import isoformat_with_offset
 from ..util.conversation_ids import conversation_id_error
 from ..util.uri import URI, is_uri
 
@@ -346,7 +347,7 @@ def _latest_user_timestamp(conversation_id: str) -> str | None:
             (msg for msg in reversed(manager.log.messages) if msg.role == "user"),
             None,
         )
-        return latest_user.timestamp.isoformat() if latest_user else None
+        return isoformat_with_offset(latest_user.timestamp) if latest_user else None
 
     from ..logmanager.conversations import _read_tail_lines
     from ..logmanager.manager import _parse_jsonl_message
@@ -364,7 +365,7 @@ def _latest_user_timestamp(conversation_id: str) -> str | None:
             line = raw_line.decode("utf-8", errors="replace")
             msg = _parse_jsonl_message(line, logfile, file_mtime)
             if msg is not None and msg.role == "user":
-                return msg.timestamp.isoformat()
+                return isoformat_with_offset(msg.timestamp)
     return None
 
 
@@ -950,7 +951,7 @@ def msg2dict(msg: Message, workspace: Path, logdir: Path | None = None) -> Messa
     result: MessageDict = {
         "role": msg.role,
         "content": msg.content,
-        "timestamp": msg.timestamp.isoformat(),
+        "timestamp": isoformat_with_offset(msg.timestamp),
     }
     if msg.files:
         result["files"] = [
