@@ -530,6 +530,35 @@ def test_docx_check_boxes_and_drop_down_lists_of_an_older_form(tmp_path):
     )
 
 
+def test_docx_form_field_with_its_result_as_text(tmp_path):
+    """The text is what is shown, so the setting must not repeat it."""
+
+    def menu(result: str) -> str:
+        return (
+            '<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:ddList>'
+            '<w:result w:val="1"/><w:listEntry w:val="Oslo"/><w:listEntry w:val="Lund"/>'
+            "</w:ddList></w:ffData></w:fldChar></w:r>"
+            "<w:r><w:instrText> FORMDROPDOWN </w:instrText></w:r>"
+            f'<w:r><w:fldChar w:fldCharType="separate"/></w:r>{result}'
+            '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+        )
+
+    def run(text: str) -> str:
+        return f'<w:r><w:t xml:space="preserve">{text}</w:t></w:r>'
+
+    saved = menu(run("Lu") + run("nd"))
+    deleted = menu(f"<w:del>{run('Oslo')}</w:del>")
+    path = _word(
+        tmp_path / "form.docx",
+        f"<w:p>{run('To ')}{saved}</w:p>"
+        f"<w:p>{saved}{run('/')}{menu('')}{run('/')}{menu(run(' '))}{run('/')}{deleted}</w:p>"
+        f"<w:tbl><w:tr><w:tc><w:p>{run('To ')}{saved}</w:p></w:tc></w:tr></w:tbl>",
+    )
+    assert document_to_text(path).text == (
+        "To Lund\n\nLund/Lund/Lund /Lund\n\n| To Lund |\n| --- |\n"
+    )
+
+
 def test_docx_translated_heading_style(tmp_path):
     styles = f'<w:styles {W}><w:style w:styleId="berschrift1"><w:name w:val="heading 1"/></w:style></w:styles>'
     path = _word(

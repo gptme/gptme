@@ -628,6 +628,7 @@ def _docx_blocks(r: _ZipReader) -> Iterator[tuple[DocxParagraph | DocxTable, boo
 def _docx_content(
     el: ET.Element, styles: dict[str, str]
 ) -> Iterator[DocxParagraph | DocxTable]:
+    _docx_clear_fields_with_text(el)
     for child in _ooxml_children(el):
         tag = _local(child.tag)
         if tag == "p":
@@ -892,7 +893,7 @@ def _docx_prop(el: ET.Element, parent: str, name: str) -> ET.Element | None:
 def _docx_form_field(field: ET.Element) -> str:
     """What Word draws for a check box or drop-down list of an older form.
 
-    The file has only the setting, no text for it as in a newer form.
+    Word saves only the setting, no text for it as in a newer form.
     """
     box = _docx_prop(field, "ffData", "checkBox")
     if box is not None:
@@ -905,6 +906,25 @@ def _docx_form_field(field: ET.Element) -> str:
         choices = {_local(e.tag): _attr(e, "val") for e in menu}
         return _chosen_item(items, choices.get("result"), choices.get("default"))
     return ""
+
+
+def _docx_clear_fields_with_text(root: ET.Element) -> None:
+    """Empty the form fields that have a saved result, which is read as text."""
+    open_fields: list[tuple[ET.Element, bool]] = []
+    for e in _docx_live(root):
+        tag = _local(e.tag)
+        if tag == "fldChar":
+            kind = _attr(e, "fldCharType")
+            if kind == "begin":
+                open_fields.append((e, False))
+            elif open_fields and kind == "separate":
+                open_fields[-1] = (open_fields[-1][0], True)
+            elif open_fields and kind == "end":
+                open_fields.pop()
+        elif open_fields and tag == "t" and (e.text or "").strip():
+            for field, in_result in open_fields:
+                if in_result:
+                    field.clear()
 
 
 def _docx_int(el: ET.Element | None, cap: int = 64) -> int:
