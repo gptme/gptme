@@ -651,6 +651,7 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme.memory.MemoryStore.find_exact"><code class="docutils literal notranslate"><span class="pre">MemoryStore.find_exact()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme.memory.MemoryStore.get"><code class="docutils literal notranslate"><span class="pre">MemoryStore.get()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme.memory.MemoryStore.index_entries"><code class="docutils literal notranslate"><span class="pre">MemoryStore.index_entries()</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme.memory.MemoryStore.keyworded_entries"><code class="docutils literal notranslate"><span class="pre">MemoryStore.keyworded_entries()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme.memory.MemoryStore.render_index"><code class="docutils literal notranslate"><span class="pre">MemoryStore.render_index()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme.memory.MemoryStore.render_root_index"><code class="docutils literal notranslate"><span class="pre">MemoryStore.render_root_index()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme.memory.MemoryStore.save"><code class="docutils literal notranslate"><span class="pre">MemoryStore.save()</span></code></a></li>
@@ -830,6 +831,14 @@ would put later-directory filenames into the first directory’s
 file must appear even when two share the same <code class="docutils literal notranslate"><span class="pre">name</span></code> field
 (<code class="docutils literal notranslate"><span class="pre">deduplicate=False</span></code>).  Legacy roots keep the original deduplication
 behaviour to avoid emitting duplicate lines on upgrade.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="gptme.memory.MemoryStore.keyworded_entries">
+<span class="sig-name descname"><span class="pre">keyworded_entries</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><span class="pre">list</span></a><span class="p"><span class="pre">[</span></span><a class="reference internal" href="#gptme.memory.MemoryEntry" title="gptme.memory.schema.MemoryEntry"><span class="pre">MemoryEntry</span></a><span class="p"><span class="pre">]</span></span></span></span><a class="headerlink" href="#gptme.memory.MemoryStore.keyworded_entries" title="Link to this definition">#</a></dt>
+<dd><p>Living entries with keywords, same as filtering <code class="docutils literal notranslate"><span class="pre">entries()</span></code>.</p>
+<p>Runs on every prompt and tool call, where most entries have no keywords:
+those are recognised without parsing their YAML.</p>
 </dd></dl>
 
 <dl class="py method">
@@ -1027,6 +1036,7 @@ unselected pointers would bypass its byte-budget guarantee.</p>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme.memory.MemoryStore.find_exact"><code class="docutils literal notranslate"><span class="pre">MemoryStore.find_exact()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme.memory.MemoryStore.get"><code class="docutils literal notranslate"><span class="pre">MemoryStore.get()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme.memory.MemoryStore.index_entries"><code class="docutils literal notranslate"><span class="pre">MemoryStore.index_entries()</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme.memory.MemoryStore.keyworded_entries"><code class="docutils literal notranslate"><span class="pre">MemoryStore.keyworded_entries()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme.memory.MemoryStore.render_index"><code class="docutils literal notranslate"><span class="pre">MemoryStore.render_index()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme.memory.MemoryStore.render_root_index"><code class="docutils literal notranslate"><span class="pre">MemoryStore.render_root_index()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme.memory.MemoryStore.save"><code class="docutils literal notranslate"><span class="pre">MemoryStore.save()</span></code></a></li>
