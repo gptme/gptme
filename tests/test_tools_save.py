@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from gptme.constants import DECLINED_CONTENT
 from gptme.hooks import ConfirmationResult, HookType
 from gptme.message import Message
 from gptme.tools import save as save_tool
@@ -295,11 +296,13 @@ def test_empty_save_missing_parent(
     )
     prompts: list[str] = []
 
-    def confirm(prompt: str) -> bool:
-        prompts.append(prompt)
-        return approve_parent
+    def confirm(preview: str) -> ConfirmationResult:
+        prompts.append(preview)
+        if approve_parent:
+            return ConfirmationResult.confirm()
+        return ConfirmationResult.skip()
 
-    monkeypatch.setattr(save_tool, "confirm", confirm)
+    monkeypatch.setattr(save_tool, "get_confirmation", confirm)
     messages = list(execute_save(None, None, {"path": str(path), "content": ""}))
 
     assert len(prompts) == 1
@@ -308,7 +311,7 @@ def test_empty_save_missing_parent(
         assert "created missing folder" in messages[0].content
     else:
         assert not path.parent.exists()
-        assert "refused to create a missing folder" in messages[0].content
+        assert [m.content for m in messages] == [DECLINED_CONTENT]
 
 
 def test_save_tool_placeholders(tmp_path: Path):
@@ -735,11 +738,11 @@ def test_append_rechecks_target_after_create_confirmation(tmp_path: Path, monkey
     """A FIFO created during append's second confirmation is refused."""
     target = tmp_path / "pipe"
 
-    def create_fifo(_prompt: str) -> bool:
+    def create_fifo(preview: str) -> ConfirmationResult:
         os.mkfifo(target)
-        return True
+        return ConfirmationResult.confirm()
 
-    monkeypatch.setattr(save_tool, "confirm", create_fifo)
+    monkeypatch.setattr(save_tool, "get_confirmation", create_fifo)
     messages = list(execute_append_impl("hello\n", target))
     assert len(messages) == 1
     assert "not a regular file" in messages[0].content

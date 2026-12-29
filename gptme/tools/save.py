@@ -9,7 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from ..hooks import confirm
+from ..hooks import ConfirmAction, get_confirmation
+from ..hooks.confirm import declined_message
 from ..message import Message
 from ..util import file_history, path_with_tilde
 from ..util.ask_execute import execute_with_confirmation
@@ -317,10 +318,11 @@ def execute_save_impl(
     # Check if folder exists
     missing_parent_created = False
     if not path.parent.exists():
-        if not confirm(f"Folder {path_display.parent} doesn't exist, create it?"):
-            yield Message(
-                "system", "Save aborted: user refused to create a missing folder."
-            )
+        answer = get_confirmation(
+            preview=f"Folder {path_display.parent} doesn't exist, create it?"
+        )
+        if answer.action != ConfirmAction.CONFIRM:
+            yield declined_message(answer)
             return
         if baseline is not None:
             baseline.validate(path_display)
@@ -429,19 +431,20 @@ def execute_append_impl(
 
     # Check if folder exists first
     if not path.parent.exists():
-        if not confirm(f"Folder {path_display.parent} doesn't exist, create it?"):
-            yield Message(
-                "system", "Append aborted: user refused to create a missing folder."
-            )
+        answer = get_confirmation(
+            preview=f"Folder {path_display.parent} doesn't exist, create it?"
+        )
+        if answer.action != ConfirmAction.CONFIRM:
+            yield declined_message(answer)
             return
         path.parent.mkdir(parents=True)
 
     if created:
-        if not confirm(f"File {path_display} doesn't exist, create it?"):
-            yield Message(
-                "system",
-                "Append aborted: user refused to create the missing destination file.",
-            )
+        answer = get_confirmation(
+            preview=f"File {path_display} doesn't exist, create it?"
+        )
+        if answer.action != ConfirmAction.CONFIRM:
+            yield declined_message(answer)
             return
         # The target can appear while this second confirmation is pending.
         if _is_non_regular(path):
