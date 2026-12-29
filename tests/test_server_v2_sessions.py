@@ -4666,6 +4666,10 @@ def test_classify_generation_error_payment(raw):
         "Daily credit limit reached (500 credits). Your limit resets at midnight UTC.",
         "Daily allowance used, resets at midnight UTC",
         "Payment required: card declined",  # gptme/gptme#6854: a word beyond the status
+        # gptme/gptme#6857: numbers outside an HTTP version carry information.
+        "Payment required: $5.00",
+        "Payment Required 1005",
+        "Payment required 2026-12-31",
     ],
 )
 def test_classify_generation_error_keeps_the_payment_reason(reason):
