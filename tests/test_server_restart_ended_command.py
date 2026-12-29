@@ -145,6 +145,31 @@ def test_a_failed_repair_does_not_break_the_stream(client, ended, monkeypatch):
     assert len(_results(conversation_id)) == 1
 
 
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="needs a file it may not write"
+)
+@pytest.mark.parametrize("waiting", [True, False], ids=["approvals", "no approval"])
+def test_a_lock_file_of_another_user_does_not_break_the_stream(client, ended, waiting):
+    """`sudo gptme` leaves a lock file that the server can read but not write."""
+    conversation_id = _waiting(client) if waiting else ended()
+    if waiting:
+        _restart(conversation_id)
+    lockfile = LogManager.load(conversation_id, lock=False).logdir / ".lock"
+    lockfile.touch()
+    lockfile.chmod(0o444)
+    assert _open(client, conversation_id)[-1]["type"] == "connected"
+    assert _results(conversation_id) == []
+
+    # Once it can be checked, the next connection does what this one could not.
+    lockfile.chmod(0o644)
+    if waiting:
+        _restart(conversation_id)
+        assert len(_open(client, conversation_id)[-1]["pending_tools"]) == 2
+    else:
+        _open(client, conversation_id)
+        assert len(_results(conversation_id)) == 1
+
+
 @pytest.fixture
 def job(client, monkeypatch):
     """A background job that a server conversation started."""

@@ -991,11 +991,12 @@ def close_calls_of_ended_process(conversation_id: str) -> None:
             conversation_id,
             SessionManager.get_sessions_for_conversation(conversation_id),
         )
-        # A terminal that has the conversation open may be running the call.
-        or held_by_another_process(get_logs_dir() / conversation_id)
     ):
         return
     try:
+        # A terminal that has the conversation open may be running the call.
+        if held_by_another_process(get_logs_dir() / conversation_id):
+            return
         with hold_conversation(get_logs_dir() / conversation_id):
             if first_time:
                 messages = LogManager.load(

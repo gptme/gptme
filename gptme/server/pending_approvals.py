@@ -391,7 +391,12 @@ def restore_pending_approvals(
         return
     # A terminal that has the conversation open may answer these calls. The
     # record stays; the next viewer after it closes checks the log.
-    if held_by_another_process(get_logs_dir() / conversation_id):
+    try:
+        if held_by_another_process(get_logs_dir() / conversation_id):
+            return
+    except OSError:
+        # Another user's lock file: the conversation can still be viewed.
+        logger.warning("Could not check who has %s open", conversation_id)
         return
     restored = _read_record(
         conversation_id, partial(_restore_call, step_seq=session.step_seq)
