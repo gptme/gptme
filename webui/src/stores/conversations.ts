@@ -340,6 +340,17 @@ export function removeMessage(id: string, timestamp: string) {
   }
 }
 
+/**
+ * A step that ends without a reply (the model had nothing to add to a tool's
+ * result) would leave its placeholder saying "Thinking...".
+ */
+export function removeEmptyPlaceholder(id: string) {
+  const unanswered = [...(conversations$.get(id)?.data.log.peek() ?? [])]
+    .reverse()
+    .find((message) => 'isComplete' in message && !message.isComplete);
+  if (unanswered?.timestamp && unanswered.content === '') removeMessage(id, unanswered.timestamp);
+}
+
 /** Steering messages the server accepted but has not added to the log yet. */
 export function addPendingSteer(id: string, content: string, clientId: string) {
   const conv = conversations$.get(id);

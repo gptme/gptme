@@ -25,21 +25,48 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from . import (
-    _credential_output,
-    denylist,
-    gh,
-    secret_path,
-    tmux,
-    verify_pipe,
-)
-
 if TYPE_CHECKING:
     from importlib.metadata import EntryPoint
+    from types import ModuleType
+
+    from . import (
+        _credential_output as _credential_output,
+    )
+    from . import (
+        denylist as denylist,
+    )
+    from . import (
+        gh as gh,
+    )
+    from . import (
+        secret_path as secret_path,
+    )
+    from . import (
+        tmux as tmux,
+    )
+    from . import (
+        verify_pipe as verify_pipe,
+    )
 
 __all__ = ["ALLOW", "Decision", "Rule", "check", "register_rule"]
 
 ENTRYPOINT_GROUP = "gptme.guards"
+
+
+def __getattr__(name: str) -> ModuleType:
+    # Preserve the package attributes plugins used before rules became lazy.
+    if name in {
+        "_credential_output",
+        "denylist",
+        "gh",
+        "secret_path",
+        "tmux",
+        "verify_pipe",
+    }:
+        from importlib import import_module
+
+        return import_module(f".{name}", __name__)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 @dataclass(frozen=True)
@@ -82,6 +109,8 @@ def register_rule(name: str, rule: Rule) -> None:
 
 
 def _denylist_rule(command: str, cwd: Path, env: Mapping[str, str]) -> Decision | None:
+    from . import denylist
+
     reason = denylist.detect(command)
     return Decision("deny", reason, denylist.RULE) if reason else None
 
@@ -89,6 +118,8 @@ def _denylist_rule(command: str, cwd: Path, env: Mapping[str, str]) -> Decision 
 def _credential_output_rule(
     command: str, cwd: Path, env: Mapping[str, str]
 ) -> Decision | None:
+    from . import _credential_output
+
     reason = _credential_output.credential_output_reason(command)
     return Decision("deny", reason, "credential-output") if reason else None
 
@@ -96,16 +127,22 @@ def _credential_output_rule(
 def _secret_path_rule(
     command: str, cwd: Path, env: Mapping[str, str]
 ) -> Decision | None:
+    from . import secret_path
+
     reason = secret_path.detect(command, cwd, exempt=_workspace.get())
     return Decision("deny", reason, secret_path.RULE) if reason else None
 
 
 def _tmux_rule(command: str, cwd: Path, env: Mapping[str, str]) -> Decision | None:
+    from . import tmux
+
     reason = tmux.detect(command, env.get("TMUX"))
     return Decision("deny", reason, tmux.RULE) if reason else None
 
 
 def _gh_rule(command: str, cwd: Path, env: Mapping[str, str]) -> Decision | None:
+    from . import gh
+
     reason = gh.evaluate(command)
     return Decision("deny", reason, "gh-body-quoting") if reason else None
 
@@ -113,6 +150,8 @@ def _gh_rule(command: str, cwd: Path, env: Mapping[str, str]) -> Decision | None
 def _verify_pipe_rule(
     command: str, cwd: Path, env: Mapping[str, str]
 ) -> Decision | None:
+    from . import verify_pipe
+
     reason = verify_pipe.evaluate(command)
     return Decision("deny", reason, verify_pipe.RULE) if reason else None
 
@@ -131,29 +170,51 @@ def _plugin_entry_points() -> Iterable[EntryPoint]:
     ``importlib.metadata.entry_points`` reads every installed distribution
     (about 45 ms in a venv of 250), which would be most of the budget of a hook
     that runs once per tool call. Nearly nothing declares this group, so look for
-    it in the raw ``entry_points.txt`` files first. Whatever this scan cannot see
-    the way ``importlib.metadata`` does goes to ``importlib.metadata``: a path
-    entry that is not a directory (a zip), an ``.egg`` directory (or an unpacked egg on ``sys.path``), or a finder
-    other than the standard one that supplies distributions.
+    it in the raw ``entry_points.txt`` files first, then let importlib parse
+    only the matching distributions. Nonstandard layouts use full importlib
+    discovery. Readable legacy metadata and duplicate names require that scan
+    only when a candidate exists, to preserve discovery precedence.
     """
     from importlib.machinery import PathFinder
 
     marker = f"[{ENTRYPOINT_GROUP}]"
-    found = any(
+    unscannable = any(
         f is not PathFinder and hasattr(f, "find_distributions") for f in sys.meta_path
     )
-    for entry in () if found else sys.path:
+    fallback = False
+    candidates: list[str] = []
+    seen: set[str] = set()
+    for entry in () if unscannable else sys.path:
         try:
             with os.scandir(entry or ".") as listing:
                 for item in listing:
                     name = item.name.lower()
                     if name.endswith(".egg") or name == "egg-info":
-                        # An .egg directory next to us, or the EGG-INFO of an
-                        # unpacked egg that is itself on sys.path: let
-                        # importlib read it.
-                        found = True
+                        unscannable = True
                         break
-                    if not name.endswith((".dist-info", ".egg-info")):
+                    if name.endswith(".egg-info"):
+                        # Readable legacy metadata only needs precedence handling
+                        # when some distribution actually declares our group.
+                        fallback = True
+                    elif name.endswith(".dist-info"):
+                        stem = name.removesuffix(".dist-info")
+                        if not item.name.endswith(".dist-info") or stem.count("-") != 1:
+                            unscannable = True
+                            break
+                        project = stem.partition("-")[0]
+                        # PEP 503 normalization; repeated separators and dots
+                        # denote the same distribution name. A duplicate without
+                        # our group can still shadow a later plugin distribution.
+                        project = "_".join(
+                            filter(None, project.replace(".", "_").split("_"))
+                        )
+                        if not project:
+                            unscannable = True
+                            break
+                        if project in seen:
+                            fallback = True
+                        seen.add(project)
+                    else:
                         continue
                     try:
                         with open(
@@ -161,22 +222,30 @@ def _plugin_entry_points() -> Iterable[EntryPoint]:
                             encoding="utf-8",
                             errors="replace",
                         ) as f:
-                            found = marker in f.read()
+                            if marker in f.read():
+                                candidates.append(item.path)
                     except OSError:
                         continue
-                    if found:
-                        break
         except NotADirectoryError:
-            found = True
+            unscannable = True
         except OSError:
             continue
-        if found:
+        if unscannable:
             break
-    if not found:
-        return ()
-    from importlib.metadata import entry_points
+    if unscannable or (fallback and candidates):
+        from importlib.metadata import entry_points
 
-    return entry_points(group=ENTRYPOINT_GROUP)
+        return entry_points(group=ENTRYPOINT_GROUP)
+    if not candidates:
+        return ()
+    from importlib.metadata import Distribution
+
+    return (
+        ep
+        for path in candidates
+        for ep in Distribution.at(path).entry_points
+        if ep.group == ENTRYPOINT_GROUP
+    )
 
 
 def _load_plugins() -> None:

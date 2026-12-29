@@ -1291,7 +1291,7 @@ class TestRacyCacheWindow:
         assert get_cache_stats()["cached_lessons"] == 1
 
 
-def test_find_lesson_files_skips_hidden_and_worktree_directories(tmp_path):
+def test_find_lesson_files_skips_hidden_worktree_and_npm_directories(tmp_path):
     """Only directories below the root are skipped, never the root itself."""
     from gptme.lessons.index import _find_lesson_files
 
@@ -1305,6 +1305,7 @@ def test_find_lesson_files_skips_hidden_and_worktree_directories(tmp_path):
         "sub/.git/e.md",
         "my-worktree/f.md",
         "worktrees/g.md",
+        "sub/node_modules/package/SKILL.md",
     ):
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)

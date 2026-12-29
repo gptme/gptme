@@ -1,6 +1,7 @@
 """Tests for reading PDF, Word, Excel and PowerPoint files as text."""
 
 import zipfile
+import zlib
 from pathlib import Path
 
 import pytest
@@ -110,6 +111,36 @@ def test_xlsx_formulas_on_request(tmp_path):
     assert "10 (=SUM(B2:B2))" in document_to_text(path, formulas=True).text
 
 
+def test_xlsx_escaped_characters(tmp_path):
+    """``_x000D_`` is how Windows line breaks are saved, ``_x005F_`` an underscore."""
+    texts = [
+        "12 High Street_x000D_\nLeeds",
+        "one_x000D_two",
+        "bell_x0007_",
+        "5_x20AC_",
+        "half an emoji_xD83D_",
+        "log_x005F_x000D_.txt",
+        "a_x00_b_x000D",
+    ]
+    strings = "".join(f"<si><t>{text}</t></si>" for text in texts)
+    cells = "".join(f'<c t="s"><v>{i}</v></c>' for i in range(len(texts)))
+    cells += "<c t='inlineStr'><is><t>x_x000D_\ny</t></is></c>"
+    cells += "<c t='str'><f>A1</f><v>x_x000D_\nz</v></c>"
+    path = _zip(
+        tmp_path / "orders.xlsx",
+        {
+            "xl/workbook.xml": f'<workbook {S} {R}><sheets><sheet name="A" sheetId="1" r:id="r1"/></sheets></workbook>',
+            "xl/_rels/workbook.xml.rels": '<Relationships><Relationship Id="r1" Target="worksheets/sheet1.xml"/></Relationships>',
+            "xl/sharedStrings.xml": f"<sst {S}>{strings}</sst>",
+            "xl/worksheets/sheet1.xml": f"<worksheet {S}><sheetData><row>{cells}</row></sheetData></worksheet>",
+        },
+    )
+    assert (
+        "| 12 High Street Leeds | one two | bell | 5€ | half an emoji "
+        "| log_x000D_.txt | a_x00_b_x000D | x y | x z |\n"
+    ) in document_to_text(path).text
+
+
 def test_pptx_slides_in_order(tmp_path):
     def slide(t):
         return f"<p:sld {A} xmlns:p='x'><a:p><a:r><a:t>{t}</a:t></a:r></a:p></p:sld>"
@@ -184,6 +215,187 @@ def test_pptx_speaker_notes_follow_their_slide(tmp_path):
         "--- Slide 2 of 3 ---\nNo notes\n\n"
         "--- Slide 3 of 3 ---\nEmpty notes\n"
     )
+
+
+def test_pptx_smartart_reads_in_the_order_shown(tmp_path):
+    def point(name, text="", kind="node"):
+        return f"<d:pt modelId='{name}' type='{kind}'><d:t><a:p><a:r><a:t>{text}</a:t></a:r></a:p></d:t></d:pt>"
+
+    def link(above, below, order, arrow=""):
+        return f"<d:cxn srcId='{above}' destId='{below}' srcOrd='{order}' sibTransId='{arrow}'/>"
+
+    points = (
+        point("all", kind="doc")
+        + point("c", "Ship")
+        + point("b1", "by hand")
+        + point("a", "Pick")
+        + point("b", "Pack")
+        + point("ab", "then", "sibTrans")
+        + point("view", "a copy for the layout", "pres")
+    )
+    links = (
+        link("all", "c", 10)
+        + link("all", "b", 2)
+        + link("all", "a", 0, arrow="ab")
+        + link("b", "b1", 0)
+        # A broken file can go in circles.
+        + link("b1", "b", 0)
+        + "<d:cxn type='presOf' srcId='a' destId='view' srcOrd='0'/>"
+    )
+    diagram = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+    kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData"
+    path = _zip(
+        tmp_path / "steps.pptx",
+        {
+            "ppt/slides/slide1.xml": f"<p:sld {A} {R} xmlns:p='x' xmlns:d='{diagram}'>"
+            "<a:p><a:r><a:t>How it works</a:t></a:r></a:p>"
+            "<p:graphicFrame><a:graphic><a:graphicData><d:relIds r:dm='rId4' r:lo='rId5'/>"
+            "</a:graphicData></a:graphic></p:graphicFrame>"
+            "<a:p><a:r><a:t>Any questions?</a:t></a:r></a:p></p:sld>",
+            "ppt/slides/_rels/slide1.xml.rels": "<Relationships>"
+            f"<Relationship Id='rId4' Type='{kind}' Target='../diagrams/data3.xml'/></Relationships>",
+            "ppt/diagrams/data3.xml": f"<d:dataModel {A} xmlns:d='{diagram}'>"
+            f"<d:ptLst>{points}</d:ptLst><d:cxnLst>{links}</d:cxnLst></d:dataModel>",
+        },
+    )
+    assert document_to_text(path).text == (
+        "--- Slide 1 of 1 ---\nHow it works\nPick\nthen\nPack\nby hand\nShip\n"
+        "Any questions?\n"
+    )
+
+
+def test_pptx_smartart_that_repeats_or_is_damaged(tmp_path):
+    diagram = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+    kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData"
+    parts = {"rId1": "good", "rId2": "cut", "rId3": "unused"}
+    named = ["rId1"] * 3 + ["rId2"]
+    path = _zip(
+        tmp_path / "steps.pptx",
+        {
+            "ppt/slides/slide1.xml": f"<p:sld {A} {R} xmlns:p='x' xmlns:d='{diagram}'>"
+            "<a:p><a:r><a:t>How it works</a:t></a:r></a:p>"
+            + "".join(f"<d:relIds r:dm='{i}'/>" for i in named)
+            + "<a:p><a:r><a:t>Any questions?</a:t></a:r></a:p></p:sld>",
+            "ppt/slides/_rels/slide1.xml.rels": "<Relationships>"
+            + "".join(
+                f"<Relationship Id='{i}' Type='{kind}' Target='../diagrams/{name}.xml'/>"
+                for i, name in parts.items()
+            )
+            + "</Relationships>",
+            "ppt/diagrams/good.xml": f"<d:dataModel {A} xmlns:d='{diagram}'><d:ptLst>"
+            "<d:pt modelId='all' type='doc'><d:t><a:p><a:r><a:t>Pick</a:t></a:r></a:p>"
+            "</d:t></d:pt></d:ptLst></d:dataModel>",
+            "ppt/diagrams/cut.xml": f"<d:dataModel xmlns:d='{diagram}'><d:ptLst>",
+            "ppt/diagrams/unused.xml": "not XML",
+        },
+    )
+    assert document_to_text(path).text == (
+        "--- Slide 1 of 1 ---\nHow it works\nPick\n"
+        "[A SmartArt graphic could not be read]\nAny questions?\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "graphic",
+    [
+        "<?xml version='1.0' encoding='nope'?><d:dataModel xmlns:d='d'/>",
+        f"<d:dataModel xmlns:d='d'><d:cxn srcOrd='{'9' * 5000}'/></d:dataModel>",
+        "<d:dataModel xmlns:d='d'><d:pt type='doc'>"
+        f"{'<d:t>' * 3000}{'</d:t>' * 3000}</d:pt></d:dataModel>",
+        None,
+    ],
+    ids=["encoding", "number", "nesting", "deflate"],
+)
+def test_pptx_damaged_smartart_does_not_lose_the_deck(tmp_path, graphic):
+    kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData"
+    part = "ppt/diagrams/data1.xml"
+    path = _zip(
+        tmp_path / "steps.pptx",
+        {
+            "ppt/slides/slide1.xml": f"<p:sld {A} {R} xmlns:p='x' xmlns:d='d'>"
+            "<a:p><a:r><a:t>How it works</a:t></a:r></a:p><d:relIds r:dm='rId1'/>"
+            "<a:p><a:r><a:t>Any questions?</a:t></a:r></a:p></p:sld>",
+            "ppt/slides/_rels/slide1.xml.rels": "<Relationships>"
+            f"<Relationship Id='rId1' Type='{kind}' Target='../diagrams/data1.xml'/></Relationships>",
+        },
+    )
+    with zipfile.ZipFile(path, "a", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(part, graphic or "<d:dataModel xmlns:d='d'/>")
+        start = zf.getinfo(part).header_offset + 30 + len(part)
+    if graphic is None:
+        data = bytearray(path.read_bytes())
+        data[start] = 0xFF  # no such kind of deflate block
+        path.write_bytes(data)
+    assert document_to_text(path).text == (
+        "--- Slide 1 of 1 ---\nHow it works\n"
+        "[A SmartArt graphic could not be read]\nAny questions?\n"
+    )
+
+
+@pytest.mark.parametrize("damage", [None, "checksum", "size"])
+def test_pptx_many_names_of_one_graphic_do_not_unpack_it_each_time(
+    tmp_path, monkeypatch, damage
+):
+    """A file of a few KB would otherwise keep the reader busy for minutes."""
+    monkeypatch.setattr(documents, "MAX_TOTAL_BYTES", 3_500_000)
+    kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData"
+    part = "ppt/diagrams/data1.xml"
+    graphic = (
+        f"<d:dataModel {A} xmlns:d='d'><!--{' ' * 1_000_000}--><d:pt type='doc'>"
+        "<a:p><a:r><a:t>Pick</a:t></a:r></a:p></d:pt></d:dataModel>"
+    )
+    names = [f"rId{i}" for i in range(50)]
+    path = _zip(
+        tmp_path / "steps.pptx",
+        {
+            "ppt/slides/slide1.xml": f"<p:sld {A} {R} xmlns:p='x' xmlns:d='d'>"
+            + "".join(f"<d:relIds r:dm='{n}'/>" for n in names)
+            + "<a:p><a:r><a:t>Any questions?</a:t></a:r></a:p></p:sld>",
+            "ppt/slides/_rels/slide1.xml.rels": "<Relationships>"
+            + "".join(
+                f"<Relationship Id='{n}' Type='{kind}' Target='../diagrams/data1.xml'/>"
+                for n in names
+            )
+            + "</Relationships>",
+            part: graphic,
+        },
+    )
+    if damage:
+        data = bytearray(path.read_bytes())
+        entry = data.rindex(b"PK\x01\x02")  # the graphic, as the archive lists it
+        if damage == "checksum":
+            data[entry + 16] ^= 1
+        else:  # says that it has ten bytes, and the checksum of these ten
+            crc = zlib.crc32(graphic[:10].encode())
+            data[entry + 16 : entry + 20] = crc.to_bytes(4, "little")
+            data[entry + 24 : entry + 28] = (10).to_bytes(4, "little")
+        path.write_bytes(data)
+    unpacked = 0
+
+    class Counting:
+        """zlib's own, but it counts what comes out."""
+
+        def __init__(self, *args):
+            self.inner = real(*args)
+
+        def __getattr__(self, name):
+            return getattr(self.inner, name)
+
+        def decompress(self, *args):
+            nonlocal unpacked
+            out = self.inner.decompress(*args)
+            unpacked += len(out)
+            return out
+
+    real = zlib.decompressobj
+    monkeypatch.setattr(zlib, "decompressobj", Counting)
+    text = document_to_text(path).text
+    assert unpacked < 3_500_000
+    assert text.count("Pick") == (0 if damage else 3)
+    assert text.count("[A SmartArt graphic could not be read]") == (
+        50 if damage else 47
+    )
+    assert text.endswith("Any questions?\n")
 
 
 def test_pdf_text_by_page(tmp_path):
