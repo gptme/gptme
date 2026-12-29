@@ -229,6 +229,15 @@ class TestGetCcMemoryDir:
         with pytest.raises(MemoryLookupError, match=r"available: user"):
             store.save("dates", "Write dates as 24.12.2026.")
 
+        # nor does a repository cloned into it, while a project that only lies
+        # somewhere under the logs keeps its memories
+        (own / "clone" / ".git").mkdir(parents=True)
+        (own / "clone" / "src").mkdir()
+        assert [r.scope for r in resolve_roots(own / "clone" / "src")] == ["user"]
+        notes = tmp_path / "logs" / "notes"
+        notes.mkdir()
+        assert [r.scope for r in resolve_roots(notes)] == ["cc", "user"]
+
         # one directory for everything is read by other chats too
         settings = Path.home() / ".claude" / "settings.json"
         settings.parent.mkdir(parents=True)

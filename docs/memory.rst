@@ -258,7 +258,7 @@ worktrees share the main checkout's. Use ``project`` for worktree-local facts,
 knowledge.
 
 A chat for which no folder was chosen, as is usual in the web UI, works in an empty
-folder of its own. It has no ``cc`` scope, because no other chat would read what is
+folder of its own. It has no ``cc`` scope, because no new chat would read what is
 saved there: use ``user``.
 
 If Claude Code's ``autoMemoryDirectory`` is set in user settings, the ``cc``

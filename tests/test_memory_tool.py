@@ -402,9 +402,10 @@ def test_a_server_chat_saves_in_its_own_workspace(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
-    server, chat = tmp_path / "server", tmp_path / "chat"
+    server = tmp_path / "server"
+    chat = tmp_path / "logs" / "a-chat" / "workspace"
     server.mkdir()
-    chat.mkdir()
+    chat.mkdir(parents=True)
     monkeypatch.chdir(server)
 
     def save() -> list:
@@ -417,7 +418,7 @@ def test_a_server_chat_saves_in_its_own_workspace(tmp_path, monkeypatch):
     assert not get_cc_memory_dir(server).exists()
 
     # without a chosen folder there is no project to save for, and it says so
-    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path))
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
     messages = copy_context().run(save)
     assert "available: user" in messages[-1].content
     assert "Save with scope user" in messages[-1].content

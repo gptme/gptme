@@ -271,7 +271,7 @@ def execute_memory(
         if isinstance(e, MemoryLookupError) and is_chat_folder(workspace):
             error += (
                 ". This chat has no project folder: its workspace is a folder of its "
-                "own that no other chat reads, so a file there is not remembered "
+                "own that no new chat reads, so a file there is not remembered "
                 "either. Save with scope user and name the project in the text."
             )
         yield Message("system", _printable(error))

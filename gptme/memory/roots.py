@@ -9,7 +9,7 @@ Order (see gptme/gptme#3734, "layers, not a third store"):
    so CC-native memories are never invisible (omitted only when
    ``CLAUDE_CONFIG_DIR`` is set but rejected); written only when it is the only
    writable layer. The hash is that of the git repository's root, so all its
-   subfolders share it. Omitted in a chat's own folder (``@log``): no other chat
+   subfolders share it. Omitted in a chat's own folder (``@log``): no new chat
    would ever read it.
 4. ``agent`` — ``$GPTME_AGENT_WORKSPACE/memory/`` when set: an agent's brain
    while it works in another repository.
@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
 from ..dirs import (
+    _claude_code_project_root,
     _claude_project_dirname,
     claude_config_dir_rejected,
     get_cc_memory_dir,
@@ -62,12 +63,16 @@ class MemoryRoot:
 
 
 def is_chat_folder(workspace: Path) -> bool:
-    """Whether ``workspace`` is a chat's own folder, under the logs.
+    """Whether ``workspace`` is in a chat's own folder, ``<logs>/<id>/workspace``.
 
     That is where a chat works for which no folder was chosen (``@log``). A
     chosen folder is only linked from there, so it doesn't count.
     """
-    return workspace.resolve().is_relative_to(get_logs_dir(create=False).resolve())
+    try:
+        inside = workspace.resolve().relative_to(get_logs_dir(create=False).resolve())
+    except ValueError:
+        return False
+    return inside.parts[1:2] == ("workspace",)
 
 
 def resolve_roots(
@@ -98,9 +103,10 @@ def resolve_roots(
     # reading that profile's memory anyway would cross profiles.
     if not claude_config_dir_rejected(env.get("CLAUDE_CONFIG_DIR")):
         cc = get_cc_memory_dir(ws, env=env)
+        project_root = _claude_code_project_root(ws)
         # Still offered if other chats share it, as with ``autoMemoryDirectory``.
-        only_this_chat = cc.parent.name == _claude_project_dirname(str(ws))
-        if not (is_chat_folder(ws) and only_this_chat):
+        own = cc.parent.name == _claude_project_dirname(str(project_root))
+        if not (own and is_chat_folder(project_root)):
             candidates.append(MemoryRoot("cc", cc))
     agent_ws = env.get(ENV_AGENT_WORKSPACE, "").strip()
     if agent_ws:
@@ -123,8 +129,7 @@ def default_write_root(roots: list[MemoryRoot]) -> MemoryRoot:
     available = ", ".join(r.scope for r in roots) or "none"
     raise MemoryLookupError(
         f"no default memory root: pass a scope (available: {available}), work in a "
-        f"project folder, create memory/, set GPTME_MEMORY_DIRS, or fix "
-        f"CLAUDE_CONFIG_DIR"
+        f"project folder, set GPTME_MEMORY_DIRS, or fix CLAUDE_CONFIG_DIR"
     )
 
 
