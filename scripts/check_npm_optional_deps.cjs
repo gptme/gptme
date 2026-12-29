@@ -22,6 +22,24 @@ const libc =
       : "musl"
     : null;
 
+// npm's os/cpu/libc rule (npm-install-checks): reject any "!value" entry equal to
+// ours; otherwise accept if a plain entry equals ours, or if every entry is negated.
+function listAllows(value, list) {
+  if (typeof list === "string") list = [list];
+  if (list.length === 1 && list[0] === "any") return true;
+  let negated = 0;
+  let match = false;
+  for (const entry of list) {
+    if (entry.startsWith("!")) {
+      negated++;
+      if (entry.slice(1) === value) return false;
+    } else {
+      match = match || entry === value;
+    }
+  }
+  return match || negated === list.length;
+}
+
 // Only packages npm would install here: platform-specific (os or cpu set),
 // matching this os/cpu and, when known, this libc. Lockfiles often omit `libc`;
 // then fall back to the package name so a -musl build is not expected on glibc.
@@ -29,9 +47,10 @@ function wanted(name, meta) {
   // npm writes devOptional when a package is both optional and in the dev tree.
   const optional = meta.optional || meta.devOptional;
   if (!optional || (!meta.os && !meta.cpu)) return false;
-  if (meta.os && !meta.os.includes(process.platform)) return false;
-  if (meta.cpu && !meta.cpu.includes(process.arch)) return false;
-  if (meta.libc) return meta.libc.includes(libc);
+  if (meta.os && !listAllows(process.platform, meta.os)) return false;
+  if (meta.cpu && !listAllows(process.arch, meta.cpu)) return false;
+  // npm refuses any libc entry outside linux, also a negated one.
+  if (meta.libc) return libc !== null && listAllows(libc, meta.libc);
   if (libc === "glibc" && /musl/.test(name)) return false;
   if (libc === "musl" && /gnu|glibc/.test(name)) return false;
   return true;
