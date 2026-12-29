@@ -1286,6 +1286,57 @@ def test_without_env_var_default_remains_false(
     assert sess.use_acp is False
 
 
+@pytest.mark.parametrize("hosts", [["docs.python.org"], []])
+@pytest.mark.parametrize(
+    ("requested", "env_default", "sticky"),
+    [(True, False, False), (None, True, False), (None, False, True)],
+    ids=["requested", "server-default", "acp-session"],
+)
+def test_host_allowlist_never_runs_through_acp(
+    monkeypatch, client: FlaskClient, hosts, requested, env_default, sticky
+):
+    """The ACP subprocess can't see the allowlist, so such a chat must not use it."""
+    import gptme.server.acp_session_runtime as rt_mod
+    from gptme.config import ChatConfig
+    from gptme.dirs import get_logs_dir
+    from gptme.server.api_v2_sessions import SessionManager
+
+    created: list[_DummyClient] = []
+
+    def _factory(*args, **kwargs):
+        created.append(_DummyClient(*args, **kwargs))
+        return created[-1]
+
+    monkeypatch.setattr(rt_mod, "GptmeAcpClient", _factory)
+    monkeypatch.setenv("GPTME_USE_ACP_DEFAULT", "true" if env_default else "false")
+
+    conv = _make_v2_conversation(client)
+    url = f"/api/v2/conversations/{conv['conversation_id']}"
+    resp = client.post(url, json={"role": "user", "content": "hello"})
+    assert resp.status_code == 200
+    config = ChatConfig.from_logdir(get_logs_dir() / conv["conversation_id"])
+    config.allow_hosts = hosts
+    config.save()
+    session = SessionManager.get_session(conv["session_id"])
+    assert session is not None
+    if sticky:
+        session.use_acp = True
+
+    step = {"session_id": conv["session_id"], "model": "openai/gpt-4o"}
+    if requested is not None:
+        step["use_acp"] = requested
+    resp = client.post(f"{url}/step", json=step)
+
+    if env_default:
+        # Only the server's default asked for ACP: run in the server instead.
+        assert resp.status_code in (200, 500)
+        assert session.use_acp is False
+    else:
+        assert resp.status_code == 403
+        assert "host allowlist" in resp.get_json()["error"]
+    assert not created
+
+
 # ---------------------------------------------------------------------------
 # ACP Health Monitoring Tests
 # ---------------------------------------------------------------------------

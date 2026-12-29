@@ -661,6 +661,15 @@ def api_conversation_step(conversation_id: str):
         chat_config = _load_step_config(logdir)
         if isinstance(chat_config, tuple):
             return chat_config
+        # The ACP subprocess doesn't see the conversation's host allowlist either.
+        if chat_config.allow_hosts is not None:
+            if session.use_acp or req_json.get("use_acp") is True:
+                return flask.jsonify(
+                    {
+                        "error": "use_acp is not available in a conversation with a host allowlist"
+                    }
+                ), 403
+            use_acp = False
         effort_provided = req_json.get("reasoning_effort") is not None
         if effort_provided:
             try:
