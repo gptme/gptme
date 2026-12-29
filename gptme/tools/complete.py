@@ -675,11 +675,16 @@ def _complete_hook(
                     # yields live only in this generation's copy (gptme#6427).
                     if not already_pushed_back(episode):
                         owner.append(pushback)
-                    # A retry of this same complete rebuilds from the log, which
-                    # already has the instruction. Yield only when this snapshot
-                    # dropped it (compaction). Returning without raising still
-                    # continues the session.
-                    if not already_pushed_back(messages, prepared=True):
+                        # First pushback for this complete: messages was
+                        # prepared before owner.append, so it cannot already
+                        # contain pushback even if a tool result echoed the
+                        # instruction literals.
+                        yield pushback
+                    elif not already_pushed_back(messages, prepared=True):
+                        # A retry of this same complete rebuilds from the log,
+                        # which already has the instruction. Yield only when
+                        # this snapshot dropped it (compaction). Returning
+                        # without raising still continues the session.
                         yield pushback
                     return
                 ask = missing_answer_pushback(episode)
