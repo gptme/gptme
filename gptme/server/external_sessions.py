@@ -404,6 +404,7 @@ class CLIExternalSessionProvider:
     def __init__(self) -> None:
         self._discover_help: str | None = None
         self._help_retry_at = 0.0
+        self._help_lock = threading.Lock()
 
     @property
     def capabilities(self) -> dict[str, bool]:
@@ -445,11 +446,12 @@ class CLIExternalSessionProvider:
 
     def _discover_supports(self, option: str) -> bool:
         """Whether the installed CLI's ``discover`` has *option*."""
-        if self._discover_help is None and time.monotonic() >= self._help_retry_at:
-            self._discover_help = self._run_cli(["discover", "--help"], timeout=10)
-            # Try again later: without the options every scan reads the whole history.
-            self._help_retry_at = time.monotonic() + _CLI_HELP_RETRY_SECONDS
-        return option in (self._discover_help or "")
+        with self._help_lock:  # requests that arrive together share one call
+            if self._discover_help is None and time.monotonic() >= self._help_retry_at:
+                self._discover_help = self._run_cli(["discover", "--help"], timeout=10)
+                # Try again later: without the options a scan reads the whole history.
+                self._help_retry_at = time.monotonic() + _CLI_HELP_RETRY_SECONDS
+            return option in (self._discover_help or "")
 
     def _discover_paths(
         self, days: int, cc_newest: int | None = None, cc_undated: bool = False
