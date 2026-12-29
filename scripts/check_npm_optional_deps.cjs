@@ -49,7 +49,8 @@ function wanted(name, meta) {
   if (!optional || (!meta.os && !meta.cpu)) return false;
   if (meta.os && !listAllows(process.platform, meta.os)) return false;
   if (meta.cpu && !listAllows(process.arch, meta.cpu)) return false;
-  if (meta.libc) return listAllows(libc, meta.libc);
+  // npm refuses any libc entry outside linux, also a negated one.
+  if (meta.libc) return libc !== null && listAllows(libc, meta.libc);
   if (libc === "glibc" && /musl/.test(name)) return false;
   if (libc === "musl" && /gnu|glibc/.test(name)) return false;
   return true;
