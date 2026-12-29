@@ -37,6 +37,7 @@ from .gh import (
     transform_github_url,
 )
 from .git_cmd import git_inspect_cmd, git_inspect_env
+from .text_encoding import encoding_note, guess_text
 from .uri import URI
 
 logger = logging.getLogger(__name__)
@@ -192,6 +193,9 @@ def _check_content_size(content: str, source: str) -> str:
     return content
 
 
+_BINARY_MIME_TYPES = ("application/octet-stream", "application/pdf")
+
+
 def _read_head(f: Path, encoding: str, max_chars: int) -> tuple[str, int]:
     with f.open(encoding=encoding) as fh:
         head = fh.read(max_chars + 1)
@@ -215,7 +219,7 @@ def read_text_prefix(f: Path, max_chars: int) -> tuple[str, int, bool]:
     # legitimate text formats such as image/svg+xml and video/mp2t (.ts files
     # on some platforms).  For everything else let the capped read + NUL-byte
     # check + Python's UTF-8 codec determine whether the file is binary.
-    if mime in ("application/octet-stream", "application/pdf"):
+    if mime in _BINARY_MIME_TYPES:
         raise UnicodeDecodeError("utf-8", b"", 0, 1, f"binary MIME type: {mime}")
 
     # UTF-8 first, whatever the machine locale: a cp936 box reads a UTF-8
@@ -235,6 +239,23 @@ def read_text_prefix(f: Path, max_chars: int) -> tuple[str, int, bool]:
     return head, size, len(head) > max_chars
 
 
+def _guess_text_prefix(f: Path, max_chars: int) -> tuple[str, int, bool, str] | None:
+    """Like ``read_text_prefix`` for text in another encoding, plus its codec."""
+    if mimetypes.guess_type(str(f))[0] in _BINARY_MIME_TYPES:
+        return None
+    # UTF-16 needs up to four bytes for a character, and two for its mark.
+    limit = 4 * (max_chars + 1) + 2
+    with f.open("rb") as fh:
+        data = fh.read(limit)
+        size = os.fstat(fh.fileno()).st_size
+    guessed = guess_text(data, complete=len(data) < limit)
+    if guessed is None:
+        return None
+    text, codec = guessed
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return text[: max_chars + 1], size, len(text) > max_chars, codec
+
+
 def _read_text_capped(f: Path) -> str:
     """Read a text file, reading at most ``CONTENT_SIZE_WARN_THRESHOLD`` characters.
 
@@ -247,9 +268,17 @@ def _read_text_capped(f: Path) -> str:
     types or a NUL byte), including files under the cap, so every caller leaves
     such content to provider binary handling rather than embedding it as text.
     """
-    head, size, truncated = read_text_prefix(f, CONTENT_SIZE_WARN_THRESHOLD)
-    if not truncated:
-        return head
+    codec = None
+    try:
+        head, size, truncated = read_text_prefix(f, CONTENT_SIZE_WARN_THRESHOLD)
+    except UnicodeDecodeError:
+        guessed = _guess_text_prefix(f, CONTENT_SIZE_WARN_THRESHOLD)
+        if guessed is None:
+            raise
+        head, size, truncated, codec = guessed
+    encoding = f"\n\n{encoding_note(codec)}" if codec else ""
+    if not truncated and len(head) + len(encoding) <= CONTENT_SIZE_WARN_THRESHOLD:
+        return head + encoding
     logger.warning(
         f"Content from {f} is very large ({size:,} bytes), "
         f"truncating to {CONTENT_SIZE_WARN_THRESHOLD:,} chars"
@@ -257,7 +286,7 @@ def _read_text_capped(f: Path) -> str:
     note = (
         f"\n\n[Content truncated to {CONTENT_SIZE_WARN_THRESHOLD:,} characters "
         f"(file is {size:,} bytes)]"
-    )
+    ) + encoding
     return head[: CONTENT_SIZE_WARN_THRESHOLD - len(note)] + note
 
 
@@ -995,7 +1024,7 @@ def _include_paths(
                     # application/json, application/toml, ... are text too: read
                     # them like the under-budget path does.
                     try:
-                        read_text_prefix(f, CONTENT_SIZE_WARN_THRESHOLD)
+                        _read_text_capped(f)
                         is_text = True
                     except UnicodeDecodeError:
                         pass

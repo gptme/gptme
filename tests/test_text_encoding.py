@@ -1,0 +1,153 @@
+"""Text that is not UTF-8: a bank's CSV, a file saved by Excel, an old log."""
+
+import io
+import os
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from gptme.cli.piped_input import read_stdin
+from gptme.tools.read import execute_read
+from gptme.util.context import _parse_prompt_files, _resource_to_codeblock
+from gptme.util.text_encoding import guess_text
+
+BANK = "Empfänger;Betrag\r\nBäckerei Größenwahn;-7,40 €\r\nCafé Köln;-12,00 €\r\n"
+
+
+@pytest.mark.parametrize(
+    ("data", "codec"),
+    [
+        (BANK.encode("cp1252"), "cp1252"),
+        ("“Quoted” – naïve…\n".encode("cp1252"), "cp1252"),
+        ("\x1b[31mfärg\x1b[0m\n".encode("cp1252"), "cp1252"),
+        (BANK.encode("utf-16"), "utf-16"),
+        (b"\xfe\xff" + BANK.encode("utf-16-be"), "utf-16"),
+        ("名前 住所\n".encode("utf-16"), "utf-16"),
+    ],
+)
+def test_reads_text_in_another_encoding(data: bytes, codec: str) -> None:
+    guessed = guess_text(data)
+    assert guessed == (data.decode(codec), codec)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param(b"\x89PNG\r\n\x1a\n\x00\xe4", id="png"),
+        pytest.param(b"\xff\xfe\x80\x81" * 100, id="binary-that-starts-like-utf16"),
+        pytest.param(b"wanted\n\xff\n", id="stray-ff"),
+        pytest.param("Größe: 5 µm, Käse\n".encode() + b"\xe4\n", id="damaged-utf8"),
+        pytest.param(
+            "José → ok\n".encode() + b"caf\xe9\nna\xefve\nr\xe9sum\xe9\n" * 9,
+            id="one-utf8-line-among-many-others",
+        ),
+        pytest.param("notes”".encode()[:-1], id="utf8-cut-in-a-character"),
+        pytest.param(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj\n", id="pdf"),
+        pytest.param("Получатель платежа\n".encode("cp1251"), id="russian"),
+        pytest.param("受取人の名前\n".encode("cp932"), id="japanese"),
+        pytest.param(b"caf\xe9 \x81\n", id="byte-windows-1252-does-not-have"),
+        pytest.param(os.urandom(4096) + b"\x00\x01\xff", id="random"),
+    ],
+)
+def test_leaves_everything_else_alone(data: bytes) -> None:
+    assert guess_text(data) is None
+
+
+def test_a_character_cut_by_the_limit_is_no_error() -> None:
+    data = BANK.encode("utf-16")[:-1]
+    assert guess_text(data) is None
+    assert guess_text(data, complete=False) == (BANK[:-1], "utf-16")
+
+
+@pytest.mark.parametrize("codec", ["cp1252", "utf-16"])
+def test_attached_file_is_shown_with_its_encoding(tmp_path: Path, codec: str) -> None:
+    path = tmp_path / "bank.csv"
+    path.write_bytes(BANK.encode(codec))
+    block = _resource_to_codeblock(str(path), literal_path=True)
+    assert block is not None
+    assert "Bäckerei Größenwahn;-7,40 €\nCafé" in block
+    assert f"encoding='{codec}'" in block
+    assert "Binary file" not in block
+    # The copy that is attached to the message takes the same way.
+    assert _parse_prompt_files(str(path)) == path
+
+
+@pytest.mark.parametrize("codec", ["cp1252", "utf-16"])
+def test_long_attached_file_keeps_both_notes(
+    tmp_path: Path, codec: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("gptme.util.context.CONTENT_SIZE_WARN_THRESHOLD", 1000)
+    path = tmp_path / "bank.csv"
+    path.write_bytes((BANK * 100).encode(codec))
+    block = _resource_to_codeblock(str(path), literal_path=True)
+    assert block is not None
+    assert "Content truncated to 1,000" in block
+    assert f"encoding='{codec}'" in block
+    assert len(block) < 1100
+
+
+@pytest.mark.parametrize("codec", ["cp1252", "utf-16"])
+def test_read_tool_shows_the_text_and_takes_no_snapshot(
+    tmp_path: Path, codec: str
+) -> None:
+    path = tmp_path / "bank.csv"
+    path.write_bytes(BANK.encode(codec))
+    with patch("gptme.tools.notify_file_read") as notify:
+        whole = list(execute_read(None, [str(path)], None))[0].content
+        lines = {"path": str(path), "start_line": "2", "end_line": "2"}
+        part = list(execute_read(None, None, lines))[0].content
+    assert "1\tEmpfänger;Betrag\n2\tBäckerei Größenwahn;-7,40 €\n3\tCafé" in whole
+    assert "2\tBäckerei Größenwahn;-7,40 €" in part
+    assert "Café" not in part
+    for content in (whole, part):
+        assert f"encoding='{codec}'" in content
+    # An edit against this text would write the file back as UTF-8.
+    notify.assert_not_called()
+
+
+def test_note_survives_just_below_the_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("gptme.util.context.CONTENT_SIZE_WARN_THRESHOLD", 1000)
+    path = tmp_path / "bank.csv"
+    path.write_bytes(b"\xe9" + b"abc \n" * 199)
+    block = _resource_to_codeblock(str(path), literal_path=True)
+    assert block is not None
+    assert "not save, append or patch.]" in block
+
+
+def test_read_tool_keeps_good_lines_beside_damaged_ones(tmp_path: Path) -> None:
+    path = tmp_path / "mixed.log"
+    path.write_bytes("José → ok\n".encode() + b"caf\xe9\n" * 9)
+    lines = {"path": str(path), "start_line": "1", "end_line": "1"}
+    assert "José → ok" in next(iter(execute_read(None, None, lines))).content
+
+
+@pytest.mark.parametrize(
+    ("data", "expected", "guessed"),
+    [
+        (BANK.encode("cp1252"), BANK, True),
+        (BANK.encode("utf-16"), BANK, False),
+        (BANK.encode(), BANK, False),
+        ("Käse Öl\n".encode() + b"\xe4\n", "Käse Öl\n\ufffd\n", False),
+        # More than one read, with a character across the boundary.
+        (b"x" + "ä".encode() * 5000, "x" + "ä" * 5000, False),
+    ],
+)
+def test_piped_text(
+    data: bytes,
+    expected: str,
+    guessed: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "piped"
+    source.write_bytes(data)
+    with source.open("rb") as f:
+        monkeypatch.setattr("sys.stdin", io.TextIOWrapper(f, encoding="utf-8"))
+        text = read_stdin(wait=True)
+    if guessed:
+        text, _, note = text.partition("\n\n[This input is not UTF-8")
+        assert "Windows-1252, which is a guess" in note
+    assert text == expected
