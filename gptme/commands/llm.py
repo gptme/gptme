@@ -5,6 +5,7 @@ LLM-related commands: model, tools, context, tokens, btw.
 import re
 from collections import defaultdict
 from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
@@ -284,6 +285,7 @@ def cmd_tools(ctx: CommandContext):
         /tools <name>       Show detailed info for a specific tool
         /tools --all        Show all available tools including unloaded
         /tools load <name>  Load a tool into the current conversation
+        /tools load <file>  Load your own tool from a Python file
     """
     from ..config import ChatConfig  # fmt: skip
     from ..llm.models import get_default_model  # fmt: skip
@@ -292,14 +294,17 @@ def cmd_tools(ctx: CommandContext):
         get_tool,
         get_tools,
         load_tool,
+        load_tools_from_file,
         unavailable_tools,  # fmt: skip
     )
+    from ..tools._allowlist import is_tool_file_path  # fmt: skip
     from ..tools.base import get_tool_format  # fmt: skip
     from ..util.tool_format import (  # fmt: skip
         escape_for_display,
         format_tool_info,
         format_tools_list,
     )
+    from ..util.workspace import resolve_in_workspace  # fmt: skip
 
     show_all = ctx.args and ctx.args[0] == "--all"
     args = [a for a in ctx.args if a != "--all"] if ctx.args else []
@@ -307,7 +312,7 @@ def cmd_tools(ctx: CommandContext):
     # Handle /tools load <name>
     if args and args[0] == "load":
         if len(args) < 2:
-            print("Usage: /tools load <name>")
+            print("Usage: /tools load <name or path to a .py file>")
             print("Available unloaded tools:")
             loaded_names = {t.name for t in get_tools()}
             for t in sorted(get_available_tools(), key=lambda t: t.name):
@@ -318,13 +323,22 @@ def cmd_tools(ctx: CommandContext):
             return
 
         tool_name = args[1]
+        new_files: list[str] = []
         try:
-            new_tool = load_tool(tool_name, allow_required=True)
-        except ValueError as e:
+            if is_tool_file_path(tool_name):
+                path = resolve_in_workspace(Path(tool_name))
+                new_tools = load_tools_from_file(path)
+                new_files = [str(path)]
+            else:
+                new_tools = [load_tool(tool_name, allow_required=True)]
+        except (ValueError, OSError, RuntimeError) as e:
             print(f"Error: {escape_for_display(str(e))}")
             return
 
-        print(f"Tool '{escape_for_display(str(new_tool.name))}' loaded successfully.")
+        for new_tool in new_tools:
+            print(
+                f"Tool '{escape_for_display(str(new_tool.name))}' loaded successfully."
+            )
 
         # The tool overview is part of the generated startup prompt. Replace the
         # full generation so the provider sees one authoritative tool set.
@@ -332,7 +346,13 @@ def cmd_tools(ctx: CommandContext):
         chat_config = ChatConfig.from_logdir(ctx.manager.logdir)
         # Keep saved tools that cannot run here, so they return where they can.
         kept = unavailable_tools(chat_config._saved_tools)
-        chat_config.tools = list(dict.fromkeys([t.name for t in get_tools()] + [*kept]))
+        # A tool from a file is only found again by its path, not by its name.
+        files = [t for t in chat_config.tools or [] if is_tool_file_path(t)] + new_files
+        names = [t.name for t in get_tools()]
+        if files:
+            known = {t.name for t in get_available_tools()}
+            names = [name for name in names if name in known]
+        chat_config.tools = list(dict.fromkeys([*files, *names, *kept]))
         chat_config.save()
         model = get_default_model()
         if model is None:
