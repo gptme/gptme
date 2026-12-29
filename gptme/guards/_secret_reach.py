@@ -928,19 +928,122 @@ def _env_value_lines(lines: list[str]) -> list[str]:
     return kept
 
 
+_READ_LIMIT = 65536
+
+
+def _read_start(path: str) -> str:
+    # O_NONBLOCK avoids blocking if a file is replaced with a FIFO.
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    with os.fdopen(fd, errors="replace", newline="") as stream:
+        return stream.read(_READ_LIMIT)
+
+
+# What an ``.npmrc`` may hold without being a login: known settings with a value that
+# cannot be one. Anything not listed counts as a possible login, comments included.
+_NPM_SWITCHES = """
+    allow-same-version always-auth audit auto-install-peers bin-links color
+    commit-hooks dedupe-peer-dependents depth disallow-workspace-cycles
+    enable-pre-post-scripts engine-strict fetch-retries fetch-retry-factor
+    fetch-retry-maxtimeout fetch-retry-mintimeout fetch-timeout force
+    foreground-scripts format-package-lock frozen-lockfile fund git-tag-version
+    global hoist ignore-scripts ignore-workspace-root-check include-workspace-root
+    install-links json legacy-peer-deps link-workspace-packages lockfile
+    lockfile-version long manage-package-manager-versions maxsockets
+    min-release-age network-concurrency offline omit-lockfile-registry-resolved optional
+    package-lock package-lock-only package-manager-strict prefer-dedupe
+    prefer-frozen-lockfile prefer-offline prefer-online prefer-workspace-packages
+    production progress provenance recursive-install
+    resolve-peers-from-workspace-root save save-bundle save-dev save-exact
+    save-optional save-peer save-prod save-workspace-protocol shamefully-hoist
+    shared-workspace-lockfile shrinkwrap side-effects-cache sign-git-commit
+    sign-git-tag strict-peer-dependencies strict-peer-deps strict-ssl symlink
+    timeout unicode update-notifier verify-store-integrity workspace-concurrency
+    workspaces workspaces-update
+""".split()
+_NPM_WORDS = {
+    "access": "public restricted",
+    "allow-git": "all none root",
+    "audit-level": "info low moderate high critical none",
+    "auth-type": "legacy web",
+    "include": "prod dev optional peer",
+    "install-strategy": "hoisted nested shallow linked",
+    "loglevel": "silent error warn notice http timing info verbose silly",
+    "node-linker": "hoisted isolated pnp",
+    "omit": "dev optional peer",
+    "replace-registry-host": "never always npmjs",
+    "resolution-mode": "highest time-based lowest-direct",
+    "save-prefix": "^ ~",
+    "save-workspace-protocol": "rolling",
+}
+_NPM_VARIABLE = r"\$\{\w+\??\}"
+# Host, port and folders. A longer folder name could be a token,
+# ``https://npm.example/<token>/account/``.
+_NPM_ADDRESS = r"[A-Za-z0-9.-]+(?::\d{1,5})?(?:/[\w.~-]{0,11})*"
+
+
+def _npm_setting(key: str, value: str) -> str:
+    value = rf"(?:{value}|{_NPM_VARIABLE})?"
+    return rf"(?:{key})[ \t]*=[ \t]*(?:{value}|\"{value}\"|'{value}')"
+
+
+_NPM_SWITCH = rf"(?:{'|'.join(_NPM_SWITCHES)})"
+_NPM_LOGIN = r"_auth|_authToken|_password|username|email|certfile|keyfile"
+_NPM_HARMLESS_LINE = re.compile(
+    "|".join(
+        [
+            _NPM_SWITCH,  # without a value: true
+            rf"(?://{_NPM_ADDRESS}/:)?"
+            + _npm_setting(_NPM_SWITCH, r"(?:true|false|null|\d{1,9})"),
+            *(
+                _npm_setting(key, f"(?:{'|'.join(map(re.escape, words.split()))})")
+                for key, words in _NPM_WORDS.items()
+            ),
+            _npm_setting(
+                r"(?:@[\w.~-]+:)?registry",
+                rf"https?://(?:{_NPM_VARIABLE}(?::{_NPM_VARIABLE})?@)?{_NPM_ADDRESS}",
+            ),
+            # A login that is only named: ``_authToken=${NPM_TOKEN}``, or empty.
+            rf"(?://{_NPM_ADDRESS}/:)?" + _npm_setting(_NPM_LOGIN, _NPM_VARIABLE),
+        ]
+    ),
+    re.ASCII,
+)
+
+
+def _npmrc_other_lines(lines: list[str]) -> list[str]:
+    """Lines of an ``.npmrc`` that are not known to be harmless.
+
+    Many projects check in an ``.npmrc`` with settings only, and a search of the
+    project should not ask because of it.
+    """
+    return [
+        line
+        for line in lines
+        if (setting := line.removesuffix("\r").strip(" \t"))
+        and not _NPM_HARMLESS_LINE.fullmatch(setting)
+    ]
+
+
 def _matches_values(grep: _Grep, path: str) -> bool:
     if set(grep.flags) & set("qlLc"):
         return False
+    npmrc = Path(path).name == ".npmrc"
+    if npmrc:
+        try:
+            text = _read_start(path)
+        except OSError:
+            return False
+        # What a longer file holds after the part that was read is unknown.
+        npmrc = len(text) < _READ_LIMIT
+        if npmrc and not _npmrc_other_lines(text.split("\n")):
+            return False
     # --passthru prints every searched line, including non-matches.
     if grep.passthru:
         return True
     if grep.pattern_file or "v" in grep.flags or not grep.patterns:
         return True
     try:
-        # O_NONBLOCK avoids blocking if a file is replaced with a FIFO.
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-        with os.fdopen(fd, errors="replace", newline="") as stream:
-            text = stream.read(65536)
+        text = _read_start(path)
     except OSError:
         return False
     lines = text.split("\0") if "z" in grep.flags else text.split("\n")
@@ -948,6 +1051,9 @@ def _matches_values(grep: _Grep, path: str) -> bool:
         lines = [line.removesuffix("\r") for line in lines]
     if Path(path).name.startswith(".env") and not set(grep.flags) & {"C", "z"}:
         lines = _env_value_lines(lines)
+    # With -C a harmless line can bring its neighbours along.
+    if npmrc and not set(grep.flags) & {"C", "z"}:
+        lines = _npmrc_other_lines(lines)
     # Smart case is selected for the entire pattern set, not each alternative.
     ignore_case = "i" in grep.flags or (
         "S" in grep.flags

@@ -1458,10 +1458,10 @@ class TestFileToolSecretPaths:
 
         real = tmp_path / "real"
         real.mkdir()
-        (real / ".credentials.json").write_text("{}")
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "link"))
-        monkeypatch.delenv("CODEX_HOME", raising=False)
-        cmd = f"cat {real / '.credentials.json'}"
+        (real / "auth.json").write_text("{}")
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path / "link"))
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        cmd = f"cat {real / 'auth.json'}"
         assert detect(cmd, tmp_path) is None
         (tmp_path / "link").symlink_to(real)
         assert detect(cmd, tmp_path) is not None
