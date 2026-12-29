@@ -140,6 +140,12 @@ def test_release_macos_notarizes_dmg_before_upload(
         "spctl": full,
     }
     assert events == expected[failure]
+    if failure in ("rejected", "timeout"):
+        # The log fetch gets the submission id, the error the whole status.
+        lines = ledger.read_text().splitlines()
+        assert lines[-1].startswith("notarytool log sub-1 --apple-id"), lines[-1]
+        status = "Invalid" if failure == "rejected" else "In Progress"
+        assert f"ended with status {status}\n" in result.stderr
 
 
 def test_signed_macos_release_runs_the_workflow_copy_of_the_script() -> None:
