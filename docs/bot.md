@@ -99,6 +99,8 @@ permissions:
 
 jobs:
   resolve:
+    # without this line, anyone who can label issues can start a run
+    if: github.event.sender.login == 'your-username'
     uses: gptme/gptme-contrib/.github/workflows/issue-resolver.yml@<commit SHA>
     with:
       trigger-label: "bot:resolve"
@@ -171,7 +173,7 @@ repository itself uses only the label trigger.
 
 ## Security Considerations
 
-These points are about the action's `@gptme` comment mode. For the label-triggered resolver, see [its limits](https://github.com/gptme/gptme-contrib/tree/master/scripts/github_isolated_resolver#limits); anyone who can label issues can start it.
+These points are about the action's `@gptme` comment mode. For the label-triggered resolver, see [its limits](https://github.com/gptme/gptme-contrib/tree/master/scripts/github_isolated_resolver#limits), and keep the example's `if:` so that only you can start it.
 
 1. **Allowlist** - Only users on the allowlist can trigger the bot
 2. **Permissions** - The bot can push branches and write to issues and PRs, so protect your allowlist
