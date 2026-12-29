@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from gptme.guards import check
+from gptme.guards.secret_path import _is_secret_path, reads_secret
 from gptme.hooks.guardrails import (
     _file_tool_secret_path_reason,
     _ipython_secret_path_reason,
@@ -62,7 +63,7 @@ def _file_reasons(path: str) -> list[str | None]:
 
 @pytest.mark.parametrize("folder", ["memory", "lessons", "skills"])
 def test_notes_are_not_secret(config_dir: Path, folder: str) -> None:
-    for name in ("a.md", "new.md", "deep/er/new.md"):
+    for name in ("a.md", "new.md", "deep/er/new.md", "tea (green).md"):
         assert _file_reasons(str(config_dir / folder / name)) == [None] * 3
     (config_dir / "memory" / "link.md").unlink()
     (config_dir / "memory" / "up").unlink()
@@ -72,7 +73,8 @@ def test_notes_are_not_secret(config_dir: Path, folder: str) -> None:
         f"cat {config_dir}/{folder}/a.md",
         f"cat {config_dir}/{folder}/*.md",
         f"grep -rn walnuts {config_dir}/{folder}",
-        f"cd {config_dir}/{folder} && ls",
+        f"wc -l {config_dir}/{folder}/a.md | sort",
+        f"echo 'likes git' >> {config_dir}/{folder}/a.md",
         f"sed -i /walnuts/d '{config_dir}/{folder}/a.md'",
         f"echo 'no walnuts' >> {config_dir}/{folder}/a.md",
         f"rm {config_dir}/{folder}/a.md",
@@ -116,9 +118,9 @@ def test_the_rest_of_the_directory_stays_secret(config_dir: Path) -> None:
 @pytest.mark.parametrize(
     "path",
     [
-        "memory/../config.toml",
-        "memory/./../config.toml",
-        "memory/deep/../../config.toml",
+        "memory/../twitter.json",
+        "memory/./../twitter.json",
+        "memory/deep/../../twitter.json",
         "skills/../oauth/a.md",
         "memory/link.md",
         "memory/up/config.toml",
@@ -135,26 +137,32 @@ def test_no_way_out_of_a_note_folder(config_dir: Path, path: str) -> None:
 @pytest.mark.parametrize(
     "command",
     [
+        # twitter.json is no name the guard knows: only the way out gives it away.
         "cat {memory}/*",
         "cat {memory}/*.md",
-        "cat {memory}/.*/config.toml",
-        "cat {memory}/.?/config.toml",
+        "cat {memory}/.*/twitter.json",
+        "cat {memory}/.?/twitter.json",
         "grep -r key {memory}/.*",
-        "cat {memory}/{{.,x}}./config.toml",
-        "cd {memory} && cat ../config.toml",
-        "cd {memory} && cat '..'/config.toml",
-        'cd {memory} && cat "."./config.toml',
-        "cd {memory} && cat \\.\\./config.toml",
-        "cd {memory}; cd ..; cat config.toml",
-        "cd {memory} && cat .*/config.toml",
-        "cd {memory} && cat ${{PWD%/*}}/config.toml",
-        "cat `dirname {memory}`/config.toml",
-        "X=.; cat {memory}/$X$X/config.toml",
-        "tar -C {memory} -cf - ../config.toml",
-        "dirname {memory} | xargs -I% cat %/config.toml",
-        "git -C {memory} show HEAD:config.toml",
-        "cd {memory} && cat up/config.toml",
-        "cd {memory} && cat up/oauth/a.md",
+        "cat {memory}/{{.,x}}./twitter.json",
+        "ls {memory}/a.md; cat ../../twitter.json",
+        "ls {memory}/a.md; cat '.'./twitter.json",
+        "ls {memory}/a.md; cat \\.\\./twitter.json",
+        "X=.; cat {memory}/$X$X/twitter.json",
+        "cat `echo {memory} | cut -c1-9`/twitter.json",
+        "(cat {memory}/a.md)",
+        "cat {memory}/[.]*",
+        "cd {memory} && cat ../twitter.json",
+        "cd {memory} && cat up/twitter.json",
+        "cd {memory} && git diff",
+        "pushd {memory}; cat link.md",
+        "ls; cd {memory}",
+        "git -C {memory} log -p",
+        "git -C {memory} show HEAD:twitter.json",
+        "GIT_PAGER=cat git -C {memory} show",
+        "sudo git -C {memory} show",
+        "dirname {memory} | xargs -I% cat %/twitter.json",
+        "echo {memory} | sed s/memory/twitter.json/ | xargs cat",
+        "tar -C {memory} -cf - ../twitter.json",
     ],
 )
 def test_commands_that_lead_out(config_dir: Path, command: str) -> None:
@@ -169,11 +177,11 @@ def test_from_inside_a_note_folder(
     monkeypatch.chdir(config_dir / "memory")
     assert not _denied("cat ./a.md")
     assert _denied("cat ./link.md")
-    assert _denied("cat ../config.toml")
-    assert _denied("cat .*/config.toml")
+    assert _denied("cat ../twitter.json")
+    assert _denied("cat .*/twitter.json")
     assert _denied("cd ..")
     assert _file_reasons("a.md") == [None] * 3
-    assert all(_file_reasons("../config.toml"))
+    assert all(_file_reasons("../twitter.json"))
 
 
 def test_whole_folder_is_a_link(config_dir: Path) -> None:
@@ -188,6 +196,30 @@ def test_whole_folder_is_a_link(config_dir: Path) -> None:
     (config_dir / "skills").symlink_to(elsewhere)
     assert _file_reasons(f"{config_dir}/skills/a.md") == [None] * 3
     assert not _denied(f"cat {config_dir}/skills/a.md")
+
+
+def test_link_to_a_login_that_is_a_link(config_dir: Path) -> None:
+    target = Path.home() / "stow" / "x"
+    target.parent.mkdir()
+    (config_dir / "twitter.json").rename(target)
+    (config_dir / "twitter.json").symlink_to(target)
+    (config_dir / "memory" / "hop.md").symlink_to(config_dir / "twitter.json")
+    assert all(_file_reasons(f"{config_dir}/memory/hop.md"))
+    assert _denied(f"cat {config_dir}/memory/hop.md")
+    assert _file_reasons(f"{config_dir}/memory/a.md") == [None] * 3
+
+
+def test_link_to_another_secret(config_dir: Path) -> None:
+    (config_dir / "memory" / "ssh.md").symlink_to(Path.home() / ".ssh" / "config")
+    assert _is_secret_path(f"{config_dir}/memory/ssh.md")
+
+
+def test_reads_secret_follows_the_same_rule(config_dir: Path) -> None:
+    memory = config_dir / "memory"
+    (memory / "link.md").unlink()
+    (memory / "up").unlink()
+    assert not reads_secret(f"cat {memory}/a.md", Path.cwd())
+    assert reads_secret(f"cat {memory}/a.md; cat ../../x", Path.cwd())
 
 
 def test_secret_names_in_a_note_folder(config_dir: Path) -> None:

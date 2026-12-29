@@ -44,12 +44,13 @@ _GPTME_NOTE_DIRS = ("memory", "lessons", "skills")
 # What can lead out of a folder again: ``..``, a glob that matches it, or text
 # only the shell knows the value of.
 _MAY_LEAVE_FOLDER = re.compile(r"\.\.|\.[*?]|[$`{\[(\\]")
-_NAMES_LOGIN = re.compile(
-    "|".join(
-        [re.escape(name) for name in GPTME_LOGIN_FILES]
-        + [rf"\b{re.escape(name)}/" for name in GPTME_LOGIN_DIRS]
-    ),
-    re.IGNORECASE,
+# Commands that go on from the folder they are given: after ``cd`` any relative name
+# counts, ``git log -p`` prints the whole repository, and ``xargs`` gets paths the
+# guard does not see.
+_LEAVES_FOLDER_COMMAND = re.compile(
+    r"(?:^|[;&|\n])[ \t]*"
+    r"(?:(?:sudo|command|env|time|exec|nohup|then|do|else|!|\w+=[^\s;&|]*)[ \t]+)*"
+    r"(?:cd|pushd|git|xargs|dirname|realpath|readlink)\b"
 )
 
 # Sensitive home-relative directory prefixes (resolved against "~").
@@ -177,35 +178,38 @@ def note_dirs_secret(secret: bool = True) -> Iterator[None]:
 def _command_may_leave_folder(cmd: str) -> bool:
     """Whether ``cmd`` could lead from a note folder to the logins next to it.
 
-    That is anything that can name the parent folder, or the name of a login file
-    (``git -C ~/.config/gptme/memory show HEAD:config.toml``). Quotes are dropped
-    first, because ``"."./config.toml`` is ``../config.toml``.
+    Quotes are dropped first, because ``"."./config.toml`` is ``../config.toml``.
     """
     text = re.sub(r"\$(?:HOME|XDG_CONFIG_HOME)\b", "", re.sub(r"['\"]", "", cmd))
     text = re.sub(r"\$\{(?:HOME|XDG_CONFIG_HOME)\}", "", text)
-    return bool(_MAY_LEAVE_FOLDER.search(text) or _NAMES_LOGIN.search(text))
+    return bool(_MAY_LEAVE_FOLDER.search(text) or _LEAVES_FOLDER_COMMAND.search(text))
 
 
 def _is_gptme_note(expanded: str, config_dir: str) -> bool:
     """Whether ``expanded`` is one of the user's notes in gptme's ``config_dir``.
 
-    False for a link to a secret, also where ``config_dir`` itself is a link: its
-    target has another name, which no other rule knows.
+    False for a link to a secret, also where ``config_dir`` or the login in it is a
+    link itself: the target has another name, which no other rule knows.
     """
     if _note_dirs_secret.get():
         return False
     folders = [os.path.join(config_dir, name) for name in _GPTME_NOTE_DIRS]
     if not any(_path_has_prefix(expanded, folder) for folder in folders):
         return False
-    if _MAY_LEAVE_FOLDER.search(expanded[len(config_dir) :]):
-        return False
     try:
         resolved = os.path.realpath(expanded)
+        if resolved == expanded:
+            return True  # no link on the path
         real_dir = os.path.realpath(config_dir)
+        others = [
+            os.path.realpath(os.path.join(real_dir, name))
+            for name in os.listdir(real_dir)
+            if name.casefold() not in _GPTME_NOTE_DIRS
+        ]
     except (OSError, ValueError):
         return False
-    if resolved == expanded:
-        return True  # no link on the path
+    if any(_path_has_prefix(resolved, other) for other in others):
+        return False
     if _path_has_prefix(resolved, real_dir):
         return any(
             _path_has_prefix(resolved, os.path.join(real_dir, name))
