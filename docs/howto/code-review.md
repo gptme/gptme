@@ -32,7 +32,7 @@ Pass the PR URL directly:
 gptme 'review this PR for correctness and suggest improvements' https://github.com/owner/repo/pull/42
 ```
 
-gptme sees the code changes of a public PR without any setup.
+gptme sees the code changes of a public PR without any setup; a very large one is cut.
 
 With the [GitHub CLI](https://cli.github.com/) installed and signed in (`gh auth login`), it gets the description, comments, reviews and checks instead, fetches the code with `gh pr diff`, and can read your private repositories.
 

@@ -2862,3 +2862,25 @@ class TestPrWithoutGh:
         finally:
             set_session_allow_hosts(None)
         assert "not in the session's allowed-hosts list" in caplog.text
+
+    @pytest.mark.parametrize("status", [200, 404], ids=["with diff", "without diff"])
+    def test_the_page_is_cleaned_and_bounded_before_the_code(
+        self, _, __, status, monkeypatch
+    ):
+        """URLs in a prompt call this directly, not through read_url's wrapper."""
+        from gptme.tools.browser import read_pr_without_gh
+
+        monkeypatch.setenv("GPTME_BROWSER_MAX_OUTPUT_CHARS", "1000")
+        page = "\x1b]0;title\x07" + "a long discussion " * 1000
+        with (
+            patch(
+                "gptme.tools.browser._request_allowlisted",
+                return_value=_response(status=status),
+            ),
+            patch("gptme.tools.browser._read_url_with_browser", return_value=page),
+        ):
+            result = read_pr_without_gh(_PR_URL)
+        assert result is not None
+        assert "\x1b" not in result
+        assert len(result) < 3000
+        assert result.endswith(_DIFF.strip()) == (status == 200)

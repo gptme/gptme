@@ -1013,21 +1013,28 @@ def read_pr_without_gh(url: str, use_browser: bool = True) -> str | None:
     The page has the description and the conversation but not the code, and needs
     a browser. The diff needs neither browser nor login. Returns what could be read.
     """
+
+    def read_page() -> str:
+        # Bounded by itself, so that a long discussion can't crowd out the code
+        text = strip_terminal_controls(_read_url_with_browser(url))
+        return _bound_browser_result(text, "read_url")
+
     diff = _read_public_pr_diff(url)
     if diff is None:
-        return _read_url_with_browser(url) if use_browser else None
+        return read_page() if use_browser else None
 
     page = ""
     if use_browser:
         try:
-            page = _read_url_with_browser(url)
+            page = read_page()
         except Exception as e:
             logger.debug(f"Could not open the page of {url}: {e}")
     about = page or (
         "The PR's page could not be read, so its title, description, comments and "
         "checks are missing here."
     )
-    return strip_terminal_controls(f"{about}\n\n## Code changes of this PR\n\n{diff}")
+    code = strip_terminal_controls(diff)
+    return f"{about}\n\n## Code changes of this PR\n\n{code}"
 
 
 def read_url(url: str, max_pages: int | None = None) -> str:
