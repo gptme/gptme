@@ -32,6 +32,11 @@ _SPEC.loader.exec_module(ci_push_changed)
         ("tests/fixtures/a.txt", ["**", "!tests/**", "tests/fixtures/**"], True),
         ("tests/test_cli.py", ["**", "!tests/**", "tests/fixtures/**"], False),
         ("docs/index.rst", ["**", "!webui/**", "!tests/**"], True),
+        ("README.md", ["**/*.md"], True),
+        ("docs/guide.md", ["**/*.md"], True),
+        ("a/b", ["a/**/b"], True),
+        ("a/x/y/b", ["a/**/b"], True),
+        ("a/x/c", ["a/**/b"], False),
     ],
 )
 def test_path_matches_github_glob_semantics(
@@ -160,6 +165,20 @@ def test_webui_workflow_has_push_gate_and_single_tsc() -> None:
     assert build_steps["Type check"].strip() == "npm run typecheck"
     assert build_steps["Lint"].strip() == "npx eslint ."
     assert build_steps["Build"].strip() == "npx vite build"
+
+    # Guard against package.json drift: lint and build must add nothing beyond
+    # the typecheck command already run in the Type check step.
+    import json
+
+    pkg_scripts = json.loads((ROOT / "webui/package.json").read_text())["scripts"]
+    tc = pkg_scripts["typecheck"].strip()
+    assert pkg_scripts["lint"].strip() == f"eslint . && {tc}"
+    assert pkg_scripts["build"].strip() == f"{tc} && vite build"
+
+    # e2e must bypass skipped-ancestor propagation from push-gate on PRs.
+    e2e_if = wf["jobs"]["e2e"]["if"]
+    assert "always()" in e2e_if
+    assert "needs.build.result == 'success'" in e2e_if
 
 
 def test_build_workflow_caches_webui_dist_outside_tags() -> None:

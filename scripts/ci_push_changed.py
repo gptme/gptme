@@ -31,13 +31,13 @@ def _compile_glob(pattern: str) -> re.Pattern[str]:
     n = len(pattern)
     out: list[str] = ["^"]
     while i < n:
-        if pattern[i : i + 3] == "/**/":
+        if pattern[i : i + 4] == "/**/":
             out.append("(?:/.*/|/)")
             i += 4
         elif pattern[i : i + 3] == "/**" and i + 3 == n:
             out.append("(?:/.*)?")
             i += 3
-        elif pattern[i : i + 2] == "**/":
+        elif pattern[i : i + 3] == "**/":
             out.append("(?:.*/)?")
             i += 3
         elif pattern[i : i + 2] == "**":

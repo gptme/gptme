@@ -201,7 +201,10 @@ jobs:
     # 35m leaves room without letting a hung stable pass cancel the job.
     timeout-minutes: 35
     needs: build
-    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    # On PRs, push-gate is skipped; GitHub propagates skipped ancestors to
+    # downstream jobs that rely on implicit success(), so check build's result
+    # explicitly while keeping the draft guard as the leading conjunct.
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (always() && !cancelled() && needs.build.result == 'success')
     steps:
     - uses: actions/checkout@v7
       with:
