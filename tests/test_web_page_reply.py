@@ -12,6 +12,8 @@ from gptme.llm import is_llm_reply_error, llm_openai
 from gptme.llm.llm_openai import NotAChatReplyError
 from gptme.message import Message
 
+SECRET = "pw-very-secret"
+
 
 @pytest.fixture
 def web_page(monkeypatch: pytest.MonkeyPatch):
@@ -40,10 +42,14 @@ def web_page(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(llm_openai, "clients", {})
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        monkeypatch.setenv("OPENAI_BASE_URL", f"http://127.0.0.1:{server.server_port}")
+        # A login in the address must not reach the message, which is saved.
+        monkeypatch.setenv(
+            "OPENAI_BASE_URL",
+            f"http://user:{SECRET}@127.0.0.1:{server.server_port}/{SECRET}",
+        )
         set_config(Config())
         llm.init_llm("local")
-        yield requests
+        yield requests, server.server_port
         server.shutdown()
     set_config(Config())
 
@@ -51,17 +57,19 @@ def web_page(monkeypatch: pytest.MonkeyPatch):
 # Without the fix a stream is retried with growing waits for minutes.
 @pytest.mark.timeout(30)
 @pytest.mark.parametrize("stream", [False, True], ids=["chat", "stream"])
-def test_web_page_is_named_once(web_page: list[str], stream: bool) -> None:
+def test_web_page_is_named_once(web_page: tuple[list[str], int], stream: bool) -> None:
     """A stream used to end without a finish reason and be retried for minutes."""
     with pytest.raises(NotAChatReplyError) as exc:
         reply = llm.reply([Message("user", "hi")], "local/m", stream=stream)
         if not isinstance(reply, Message):
             "".join(reply)
 
-    assert web_page == ["/chat/completions"]
+    assert web_page[0] == [f"/{SECRET}/chat/completions"]
     error = exc.value
     assert "with a web page, not a chat reply" in str(error)
     assert "usually ends in /v1" in str(error)
+    assert SECRET not in str(error)
+    assert f"answered http://127.0.0.1:{web_page[1]} with" in str(error)
     # A mistyped address: report it and keep the chat, as for a rejected key.
     assert is_llm_reply_error(error)
     assert _is_users_to_fix(error)

@@ -15,6 +15,7 @@ from functools import lru_cache, wraps
 from itertools import takewhile
 from threading import Lock
 from typing import TYPE_CHECKING, Any, NoReturn, cast
+from urllib.parse import urlsplit
 
 import requests
 
@@ -1187,13 +1188,20 @@ class NotAChatReplyError(ValueError):
 
 
 def _describe_non_json_reply(provider: str, client: OpenAI, http_response) -> str:
-    """Explain a reply that the SDK could only read as text, such as a web page."""
+    """Explain a reply that the SDK could only read as text, such as a web page.
+
+    The text goes into the conversation, so only scheme, host and port of the
+    URL are named: a login or a path can carry credentials.
+    """
+    from .recovery import _netloc  # fmt: skip
+
     content_type = http_response.headers.get("content-type", "").split(";")[0]
     kind = "a web page" if "html" in content_type else "something that isn't JSON"
-    text = f"{provider} answered {http_response.url} with {kind}, not a chat reply."
-    base_url = str(client.base_url).rstrip("/")
-    if not base_url.endswith("/v1"):
-        text += f" Check the base URL ({base_url}): it usually ends in /v1."
+    url = urlsplit(str(http_response.url))
+    server = f"{url.scheme}://{_netloc(url.hostname or '', url.port)}"
+    text = f"{provider} answered {server} with {kind}, not a chat reply."
+    if not urlsplit(str(client.base_url)).path.rstrip("/").endswith("/v1"):
+        text += " Check the base URL: it usually ends in /v1."
     return text
 
 
