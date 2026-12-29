@@ -264,6 +264,43 @@ def test_pptx_smartart_that_repeats_or_is_damaged(tmp_path):
     )
 
 
+@pytest.mark.parametrize(
+    "graphic",
+    [
+        "<?xml version='1.0' encoding='nope'?><d:dataModel xmlns:d='d'/>",
+        f"<d:dataModel xmlns:d='d'><d:cxn srcOrd='{'9' * 5000}'/></d:dataModel>",
+        "<d:dataModel xmlns:d='d'><d:pt type='doc'>"
+        f"{'<d:t>' * 3000}{'</d:t>' * 3000}</d:pt></d:dataModel>",
+        None,
+    ],
+    ids=["encoding", "number", "nesting", "deflate"],
+)
+def test_pptx_damaged_smartart_does_not_lose_the_deck(tmp_path, graphic):
+    kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData"
+    part = "ppt/diagrams/data1.xml"
+    path = _zip(
+        tmp_path / "steps.pptx",
+        {
+            "ppt/slides/slide1.xml": f"<p:sld {A} {R} xmlns:p='x' xmlns:d='d'>"
+            "<a:p><a:r><a:t>How it works</a:t></a:r></a:p><d:relIds r:dm='rId1'/>"
+            "<a:p><a:r><a:t>Any questions?</a:t></a:r></a:p></p:sld>",
+            "ppt/slides/_rels/slide1.xml.rels": "<Relationships>"
+            f"<Relationship Id='rId1' Type='{kind}' Target='../diagrams/data1.xml'/></Relationships>",
+        },
+    )
+    with zipfile.ZipFile(path, "a", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(part, graphic or "<d:dataModel xmlns:d='d'/>")
+        start = zf.getinfo(part).header_offset + 30 + len(part)
+    if graphic is None:
+        data = bytearray(path.read_bytes())
+        data[start] = 0xFF  # no such kind of deflate block
+        path.write_bytes(data)
+    assert document_to_text(path).text == (
+        "--- Slide 1 of 1 ---\nHow it works\n"
+        "[A SmartArt graphic could not be read]\nAny questions?\n"
+    )
+
+
 def test_pdf_text_by_page(tmp_path):
     doc = document_to_text(_minimal_pdf(tmp_path / "invoice.pdf", "Total 99 EUR"))
     assert "--- Page 1 of 1 ---" in doc.text

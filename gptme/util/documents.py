@@ -1174,12 +1174,12 @@ def _pptx_shapes(
             if (part := smartart.pop(_attr(child, "dm") or "", None)) is None:
                 continue
             try:
-                graphic = r.xml(part)
-            except DocumentError:
+                for point in _smartart_points(r.xml(part)):
+                    _pptx_shapes(r, point, out, {})
+            except Exception:
+                # Damage can fail anywhere (a corrupt deflate stream, a number too
+                # long to convert). The rest of the deck is still worth reading.
                 out.add("[A SmartArt graphic could not be read]")
-                continue
-            for point in _smartart_points(graphic):
-                _pptx_shapes(r, point, out, {})
         elif tag != "Fallback":
             _pptx_shapes(r, child, out, smartart)
 
