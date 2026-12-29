@@ -7,6 +7,7 @@ and redirection detection in gptme/tools/shell_validation.py.
 import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -2068,6 +2069,78 @@ class TestSensitiveArgs:
     def test_tilde_username_benign_allowlisted(self):
         """`~alice/repos/project/README.md` is not a sensitive path — should be auto-approved."""
         assert is_allowlisted("cat ~alice/repos/project/README.md")
+
+    @pytest.mark.parametrize(
+        ("command", "allowed"),
+        [
+            ("cat ~svc/etc/hostname", False),
+            ("head ~svc/proc/self/environ", False),
+            ("cat < ~svc/etc/hostname", False),
+            ("ls ~svc", False),
+            ("cat ~carol/.ssh/id_rsa", False),
+            ("cat ~carol/notes.txt", True),
+            ("cat ~+/notes.txt", False),
+            ("cat ~-/notes.txt", False),
+            ("cat ~1/notes.txt", False),
+            ("grep ~- notes.txt", True),
+            ("grep '~=' notes.txt", True),
+        ],
+    )
+    def test_tilde_username_is_expanded(self, monkeypatch, tmp_path, command, allowed):
+        """`~svc/etc` is `/etc` when the home of that account is `/`."""
+        pwd = pytest.importorskip("pwd")
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        homes = {"svc": "/", "carol": "/home/carol"}
+        monkeypatch.setattr(
+            pwd, "getpwnam", lambda name: SimpleNamespace(pw_dir=homes[name])
+        )
+        assert is_allowlisted(command, tmp_path) is allowed
+
+    @pytest.mark.parametrize("name", ["~", "~nobody-here"])
+    def test_file_named_like_a_home_asks(self, monkeypatch, tmp_path, name):
+        """Quoted, `~/x` is a path in the current folder, which may hold a link."""
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        assert is_allowlisted(f"cat '{name}/etc/hostname'", tmp_path)
+        (tmp_path / name).symlink_to("/")
+        assert not is_allowlisted(f"cat '{name}/etc/hostname'", tmp_path)
+        assert not is_allowlisted(f"cd '{name}/etc' && cat hostname", tmp_path)
+
+    def test_quoted_tilde_link_asks_without_a_workspace(self, monkeypatch, tmp_path):
+        """With no workspace given, the folder the process is in is the one to look at."""
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "~").symlink_to("/")
+        assert not is_allowlisted("cat '~/etc/hostname'")
+
+    def test_misaligned_quotes_do_not_make_a_name_a_home(self, monkeypatch, tmp_path):
+        """Two lexings can give the same word count with the words shifted."""
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        (tmp_path / "~").symlink_to("/")
+        assert not is_allowlisted("cat \"x \\\" 'y\" z '~/etc/hostname'", tmp_path)
+        # Shifted one way and back: same count, same words, other quote pairing.
+        shifted = (
+            'cat "\\" ~/etc/hostname \\"" \'~/etc/hostname\' "a\\" \'b" c e f \'d\''
+        )
+        assert not is_allowlisted(shifted, tmp_path)
+
+    @pytest.mark.parametrize("command", ["cat ~?", "cat ~*/x", "cat ~[x]"])
+    def test_glob_in_a_tilde_prefix_asks(self, tmp_path, command):
+        """`~?` is not a home, so the shell matches it against the folder's names."""
+        (tmp_path / "~x").symlink_to("/etc/hostname")
+        assert not is_allowlisted(command, tmp_path)
+
+    def test_folder_named_tilde_does_not_hide_the_home(self, monkeypatch, tmp_path):
+        """An unquoted `~` is the home folder, so a `~` folder next to it is no reason to ask."""
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        (tmp_path / "~").mkdir()
+        for command in ("cat ~/README.md", "ls ~", "ls ~/projects"):
+            assert is_allowlisted(command, tmp_path), command
+        assert not is_allowlisted("cat '~/README.md'", tmp_path)
+        # Where the quotes cannot be read apart, the `~` may be a name: ask.
+        assert not is_allowlisted('cat "\\"" ~/README.md', tmp_path)
+        # Any quoted character in the prefix makes it a name, not a home.
+        for command in ('cat ~"/"README.md', "cat ~\\/README.md", 'cat "~"/README.md'):
+            assert not is_allowlisted(command, tmp_path), command
 
 
 # ── P2: Unquoted backtick detection ─────────────────────────────────────────
