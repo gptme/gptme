@@ -159,13 +159,13 @@ class _ZipReader:
                 f"The document is too large to read ({name} unpacks to "
                 f"{info.file_size // (1024 * 1024)} MB)."
             )
-        with self.zf.open(info) as f:
-            # file_size comes from the archive and can lie: read one byte past it
-            data = f.read(MAX_PART_BYTES + 1)
-        self.total += len(data)
-        if len(data) > MAX_PART_BYTES or self.total > MAX_TOTAL_BYTES:
+        if self.total + info.file_size > MAX_TOTAL_BYTES:
             raise DocumentError("The document is too large to read.")
-        return data
+        # Counted before it is unpacked, so that a damaged part counts as well.
+        self.total += info.file_size
+        with self.zf.open(info) as f:
+            # file_size comes from the archive and can lie: unpack no more than that
+            return f.read(info.file_size)
 
     def xml(self, name: str) -> ET.Element:
         data = self.raw(name)
@@ -1175,7 +1175,9 @@ def _pptx_slide_order(r: _ZipReader) -> list[str] | None:
     return [n for n in order if r.has(n)] or None
 
 
-def _pptx_shapes(el: ET.Element, out: _Out) -> None:
+def _pptx_shapes(
+    r: _ZipReader, el: ET.Element, out: _Out, smartart: dict[str, str]
+) -> None:
     for child in el:
         tag = _local(child.tag)
         if tag == "p":
@@ -1184,8 +1186,41 @@ def _pptx_shapes(el: ET.Element, out: _Out) -> None:
         elif tag == "tbl":
             for row in _ooxml_table_rows(child):
                 out.add_row(row)
+        elif tag == "relIds":
+            # Taken out: a graphic is read once, however often the slide names it.
+            if (part := smartart.pop(_attr(child, "dm") or "", None)) is None:
+                continue
+            try:
+                for point in _smartart_points(r.xml(part)):
+                    _pptx_shapes(r, point, out, {})
+            except Exception:
+                # Damage can fail anywhere (a corrupt deflate stream, a number too
+                # long to convert). The rest of the deck is still worth reading.
+                out.add("[A SmartArt graphic could not be read]")
         elif tag != "Fallback":
-            _pptx_shapes(child, out)
+            _pptx_shapes(r, child, out, smartart)
+
+
+def _smartart_points(root: ET.Element) -> Iterator[ET.Element]:
+    """The points of a SmartArt graphic, which hold its text, in the order shown."""
+    points = {e.get("modelId", ""): e for e in root.iter() if _local(e.tag) == "pt"}
+    below: dict[str, list[tuple[int, list[str]]]] = {}
+    for e in root.iter():
+        if _local(e.tag) == "cxn" and e.get("type", "parOf") == "parOf":
+            order = e.get("srcOrd", "")
+            # What an arrow says is before or after the point that it belongs to.
+            ids = [e.get(name, "") for name in ("parTransId", "destId", "sibTransId")]
+            below.setdefault(e.get("srcId", ""), []).append(
+                (int(order) if order.isdecimal() else 0, ids)
+            )
+    todo = [i for i, e in points.items() if e.get("type") == "doc"]
+    while todo:
+        i = todo.pop()
+        # Taken out, so that a graphic that contains itself comes to an end.
+        if (point := points.pop(i, None)) is not None:
+            yield point
+            for _, ids in sorted(below.get(i, []), reverse=True):
+                todo.extend(reversed(ids))
 
 
 # What a notes page repeats besides the notes themselves: the picture of the slide
@@ -1193,15 +1228,10 @@ def _pptx_shapes(el: ET.Element, out: _Out) -> None:
 _PPTX_PAGE_PARTS = {"sldImg", "hdr", "dt", "ftr", "sldNum"}
 
 
-def _pptx_notes(r: _ZipReader, slide: str) -> ET.Element | None:
+def _pptx_notes(r: _ZipReader, rels: dict[str, tuple[str, str]]) -> ET.Element | None:
     """The speaker notes of a slide, which are in a part of their own, if any."""
     part = next(
-        (
-            target
-            for kind, target in _docx_rels(r, slide).values()
-            if kind == "notesSlide"
-        ),
-        None,
+        (target for kind, target in rels.values() if kind == "notesSlide"), None
     )
     if part is None:
         return None
@@ -1227,10 +1257,12 @@ def _pptx(r: _ZipReader) -> DocumentText:
     out = _Out()
     for i, name in enumerate(slides, 1):
         out.add(f"--- Slide {i} of {len(slides)} ---")
-        _pptx_shapes(r.xml(name), out)
-        if (notes := _pptx_notes(r, name)) is not None:
+        rels = _docx_rels(r, name)
+        smartart = {i: t for i, (kind, t) in rels.items() if kind == "diagramData"}
+        _pptx_shapes(r, r.xml(name), out, smartart)
+        if (notes := _pptx_notes(r, rels)) is not None:
             out.add("[Speaker notes]")
-            _pptx_shapes(notes, out)
+            _pptx_shapes(r, notes, out, {})
         out.add("")
         if out.truncated:
             break
