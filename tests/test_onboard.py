@@ -443,7 +443,17 @@ def test_check_counts_a_key_kept_only_in_home_dotenv(monkeypatch, tmp_path):
     from click.testing import CliRunner
 
     from gptme.cli.onboard import PROVIDER_ENV_VARS, main
+    from gptme.util import env_file
 
+    # Keep the real loader, but exclude the developer's checkout .env and
+    # restore all loaded variables, including ones we do not know to clear.
+    original_env = os.environ
+    original_values = dict(original_env)
+    monkeypatch.setattr(os, "environ", original_values.copy())
+    monkeypatch.delenv("GPTME_DOTENV_TEST_EXTRA", raising=False)
+    monkeypatch.setattr(
+        env_file, "__file__", str(tmp_path / "install/gptme/util/env_file.py")
+    )
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     # Would turn the load into a no-op and the test into a false pass.
@@ -458,10 +468,15 @@ def test_check_counts_a_key_kept_only_in_home_dotenv(monkeypatch, tmp_path):
     for env_var in ("MODEL", "OPENAI_BASE_URL"):
         monkeypatch.delenv(env_var, raising=False)
         monkeypatch.delenv(f"GPTME_{env_var}", raising=False)
-    (tmp_path / ".env").write_text("OPENAI_API_KEY=sk-made-up\n", encoding="utf-8")
+    (tmp_path / ".env").write_text(
+        "OPENAI_API_KEY=sk-made-up\nGPTME_DOTENV_TEST_EXTRA=from-home-test\n",
+        encoding="utf-8",
+    )
 
     result = CliRunner().invoke(main, ["--check"])
 
     assert "No provider configured" not in result.output
     assert "1 provider(s) configured" in result.output
     assert result.exit_code == 0
+    assert os.environ["GPTME_DOTENV_TEST_EXTRA"] == "from-home-test"
+    assert dict(original_env) == original_values

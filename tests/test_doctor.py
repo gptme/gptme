@@ -4276,7 +4276,17 @@ class TestCheckFolderPlugins:
 def test_cli_loads_home_dotenv_before_diagnosing(monkeypatch, tmp_path):
     """gptme reads ~/.env, so gptme-doctor must diagnose with it (gptme/gptme#7672)."""
     import gptme.cli.doctor as doctor_module
+    from gptme.util import env_file
 
+    # Keep the real loader, but exclude the developer's checkout .env and
+    # restore all loaded variables, including ones we do not know to clear.
+    original_env = os.environ
+    original_values = dict(original_env)
+    monkeypatch.setattr(os, "environ", original_values.copy())
+    monkeypatch.delenv("GPTME_DOTENV_TEST_EXTRA", raising=False)
+    monkeypatch.setattr(
+        env_file, "__file__", str(tmp_path / "install/gptme/util/env_file.py")
+    )
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     # Would turn the load into a no-op and the test into a false pass.
@@ -4284,7 +4294,10 @@ def test_cli_loads_home_dotenv_before_diagnosing(monkeypatch, tmp_path):
     # delenv records the unset state, so teardown also removes the variable
     # the command loads from the file.
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    (tmp_path / ".env").write_text("OPENAI_API_KEY=sk-made-up\n", encoding="utf-8")
+    (tmp_path / ".env").write_text(
+        "OPENAI_API_KEY=sk-made-up\nGPTME_DOTENV_TEST_EXTRA=from-home-test\n",
+        encoding="utf-8",
+    )
     seen: list[str | None] = []
 
     def fake_doctor(verbose=False, output_json=False, fix=False):
@@ -4296,3 +4309,5 @@ def test_cli_loads_home_dotenv_before_diagnosing(monkeypatch, tmp_path):
 
     assert result.exit_code == 0
     assert seen == ["sk-made-up"]
+    assert os.environ["GPTME_DOTENV_TEST_EXTRA"] == "from-home-test"
+    assert dict(original_env) == original_values
