@@ -1288,9 +1288,11 @@ def test_no_to_a_tools_own_question_returns_to_the_prompt(
     from gptme.logmanager import Log
     from gptme.message import Message
     from gptme.tools import ToolUse, init_tools
+    from gptme.tools.gh import tool as gh_tool
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("gptme.tools.gh.shutil.which", lambda _: "/usr/bin/gh")
+    # Whether gh is installed is decided at import; the spec itself is frozen.
+    monkeypatch.setitem(vars(gh_tool), "available", True)
     monkeypatch.setattr("gptme.tools.gh.subprocess.run", None)  # must not be reached
     init_tools([tool])
 
