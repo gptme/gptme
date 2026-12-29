@@ -662,8 +662,9 @@ def _create_responses_with_reasoning_retry(
 
 _VALID_VERBOSITY = {"low", "medium", "high"}
 _verbosity_warned = False  # warn at most once per process lifetime
-# Azure calls GPT-3.5 `gpt-35-turbo`; it is not a future GPT-35 model.
-_GPT5_PLUS_RE = re.compile(r"^gpt-(?!35-turbo(?:-|$))(?:[5-9]|\d\d)")
+# On Azure the name is the user's own deployment name, often without the dot:
+# `gpt-35-turbo` is GPT-3.5 and `gpt-41` is GPT-4.1, so only 10-29 are two digits.
+_GPT5_PLUS_RE = re.compile(r"^gpt-(?:[5-9]|[12]\d)")
 
 
 def _supports_verbosity(model_meta: ModelMeta) -> bool:
