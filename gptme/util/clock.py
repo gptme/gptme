@@ -29,8 +29,12 @@ def isoformat_with_offset(dt: datetime) -> str:
     A client in another timezone reads a time without an offset as its own local
     time. Naive datetimes are local time here, see :func:`to_local`; aware ones
     keep the offset they have.
+
+    In the hour that repeats when clocks go back, a naive time is ambiguous. A
+    fresh one knows which pass it is (``fold``), its copy on disk does not. Both
+    get the offset of the first pass, so a message has one time everywhere.
     """
-    return (dt if dt.tzinfo else to_local(dt)).isoformat()
+    return (dt if dt.tzinfo else to_local(dt.replace(fold=0))).isoformat()
 
 
 def format_tz(dt: datetime) -> str:

@@ -85,6 +85,20 @@ def test_the_file_keeps_what_it_had(conversation):
     assert json.loads(rows[0])["timestamp"] == WRITTEN.isoformat()
 
 
+def test_repeated_hour_is_the_same_live_and_loaded(conversation, monkeypatch, tmp_path):
+    """``datetime.now()`` marks the second pass with ``fold``; the file loses it."""
+    monkeypatch.setenv("TZ", "Europe/Stockholm")
+    time.tzset()
+    second_pass = datetime.fromisoformat("2026-10-25T02:30:00").replace(fold=1)
+    live = Message("user", "hi", timestamp=second_pass)
+    conversation.append(live)
+    loaded = LogManager.load("conv", lock=False).log[-1]
+    assert loaded.content == "hi"
+    assert (
+        msg2dict(live, tmp_path)["timestamp"] == msg2dict(loaded, tmp_path)["timestamp"]
+    )
+
+
 def test_an_offset_that_is_there_stays(tmp_path):
     aware = datetime.fromisoformat("2026-07-01T12:00:00+00:00")
     sent = msg2dict(Message("user", "hi", timestamp=aware), tmp_path)
