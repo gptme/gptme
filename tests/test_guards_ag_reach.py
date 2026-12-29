@@ -343,9 +343,61 @@ def test_one_match_in_two_places_keeps_the_filters(project: Path) -> None:
     command = "grep -r --exclude='*.env' --exclude pa* TODO pa* ."
     assert not reads_secret(command, project)
     assert is_allowlisted(command, cwd=project)
-    # With a second match the words move, and the filter can't be relied on.
+    # With a second match the words move, but the quoted filter still holds.
     (project / "pages.txt").write_text("nothing\n")
-    assert reads_secret(command, project)
+    assert not reads_secret(command, project)
+    assert reads_secret("grep -r --exclude pa* TODO pa* .", project)
+
+
+def test_include_with_a_slash_is_compared_with_the_path(tmp_path: Path) -> None:
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "prod.env").write_text("client_secret=synthetic\n")
+    (tmp_path / "sub" / "a.txt").write_text("x\n")
+    for command in (
+        "grep -v --include sub/* . sub/*",
+        "grep -v --include 'sub/*' x sub/prod.env",
+    ):
+        assert reads_secret(command, tmp_path)
+    assert not reads_secret("grep -v --include 'src/*' x sub/prod.env", tmp_path)
+
+
+def test_several_matches_keep_the_filters_the_shell_did_not_touch(
+    project: Path,
+) -> None:
+    for name in ("a.py", "b.py"):
+        (project / name).write_text("TODO\n")
+    # grep gets `--include a.py b.py TODO .` and reads files named a.py only.
+    assert not reads_secret("grep -r --include *.py TODO .", project)
+    assert not reads_secret("grep -r --exclude='*.env' --exclude *.py TODO .", project)
+    assert reads_secret("grep -r --exclude *.py TODO .", project)
+
+
+@pytest.mark.parametrize(
+    ("command", "secret"),
+    [
+        # The shell makes this `--exclude package.json`: sub/prod.env is searched.
+        ("grep -r --exclude p* secret .", True),
+        ("grep -r secret . --exclude p*", True),
+        ("grep -r --exclude 'n*' --exclude p* secret sub", True),
+        ('grep -r --exclude "p"* secret .', True),
+        ("grep -r --exclude-dir s[er]* secret a", True),
+        ("grep -r --exclude p* --exclude '*.env' secret .", False),
+        ("grep -r --exclude 'p*' secret .", False),
+        ("grep -r --exclude=p* secret .", False),  # no file has such a name
+        ("grep -r --exclude z* --exclude 'p*' secret .", False),
+        ("grep -r --exclude-dir 's*' secret a", False),
+    ],
+)
+def test_glob_as_a_filter_is_the_one_name_it_matches(
+    tmp_path: Path, command: str, secret: bool
+) -> None:
+    (tmp_path / "package.json").write_text("{}\n")
+    (tmp_path / "setup.cfg").write_text("x\n")
+    for folder in ("sub", "a/src"):
+        (tmp_path / folder).mkdir(parents=True)
+        (tmp_path / folder / "prod.env").write_text("client_secret=synthetic\n")
+    assert reads_secret(command, tmp_path) is secret
+    assert is_allowlisted(command, cwd=tmp_path) is not secret
 
 
 @pytest.mark.parametrize(

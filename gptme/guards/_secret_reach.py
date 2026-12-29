@@ -1305,11 +1305,16 @@ def _matches_values(grep: _Grep, path: str) -> bool:
 
 def _selected(grep: _Grep, path: str, root: str) -> bool:
     basename = Path(path).name
+    parts = Path(path).parts
+    tails = [os.path.join(*parts[i:]) for i in range(len(parts))]
     # GNU grep uses the last matching rule; an initial include changes the
     # default to exclusion, while an initial exclude leaves it inclusion.
     selected = not grep.filters or not grep.filters[0][0]
     for include, pattern in grep.filters:
-        if fnmatch.fnmatchcase(basename, pattern):
+        # `--include sub/*` is compared with the end of the path. An exclude with a
+        # slash is not used: it only applies to files named on the command line.
+        names = tails if include and "/" in pattern else [basename]
+        if any(fnmatch.fnmatchcase(name, pattern) for name in names):
             selected = include
     if not selected:
         return False
@@ -1541,21 +1546,30 @@ def find_secret_reach(
             for word in argument_counts - Counter(files):
                 # Count each place by itself: one match in two places moves nothing.
                 globs = argument_globs[word]
-                most = max(
-                    sum(
-                        len(list(_expand(p, budget, workspace=workspace)))
-                        for p in place
-                    )
+                matches_by_place = [
+                    [m for p in place for m in _expand(p, budget, workspace=workspace)]
                     for place in globs
-                )
-                if most > 1 or (any(globs) and budget.expansion_truncated):
+                ]
+                names = {m for place in matches_by_place for m in place}
+                cut_short_glob = any(globs) and budget.expansion_truncated
+                if cut_short_glob or max(map(len, matches_by_place)) > 1:
                     # After an option's value the words move up: a match is the
                     # pattern, and what looked like the pattern is a file.
                     files.extend([word, *grep.patterns])
                     grep.pattern_file = True
-                    # `--exclude p*` excludes the first match only.
-                    grep.filters.clear()
-                    grep.exclude_dirs.clear()
+                if cut_short_glob or names:
+                    # `--exclude p*` excludes one name, not every name in p*: the
+                    # only match, or one of several (none is relied on then). An
+                    # include only gets narrower, and other filters don't change.
+                    only = names.pop() if len(names) == 1 and not cut_short_glob else ""
+                    value = only if "/" in word else os.path.basename(only)
+                    grep.filters = [
+                        (include, value if name == word and not include else name)
+                        for include, name in grep.filters
+                    ]
+                    grep.exclude_dirs = [
+                        value if name == word else name for name in grep.exclude_dirs
+                    ]
         stdin_operands: set[str] = set()
         own_redirects = [c for c in node.named_children if c.type.endswith("_redirect")]
         for raw in _stdin_redirect_raws([*own_redirects, *hoisted]):
