@@ -1,5 +1,6 @@
 """Configuration schema for context selector."""
 
+import math
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -66,6 +67,16 @@ class ContextSelectorConfig:
             value = getattr(self, key)
             if value is not None and (type(value) is not int or value <= 0):
                 fail(key, "a positive integer")
+        if (
+            type(self.cost_limit_daily) not in (int, float)
+            or not math.isfinite(self.cost_limit_daily)
+            or self.cost_limit_daily < 0
+        ):
+            fail("cost_limit_daily", "a non-negative number")
+        for key in ("file_mention_weight", "file_recency_weight"):
+            value = getattr(self, key)
+            if type(value) not in (int, float) or not math.isfinite(value):
+                fail(key, "a finite number")
         boost = self.lesson_priority_boost
         if not isinstance(boost, dict) or not all(
             type(value) in (int, float) for value in boost.values()

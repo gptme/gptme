@@ -19,6 +19,17 @@ from gptme.context.selector.file_config import FileSelectorConfig
         ("max_tokens", 0),
         ("max_input_bytes", -1),
         ("max_provider_requests", "1"),
+        ("cost_limit_daily", "0.30"),
+        ("cost_limit_daily", -0.1),
+        ("cost_limit_daily", True),
+        ("cost_limit_daily", float("nan")),
+        ("cost_limit_daily", float("inf")),
+        ("file_mention_weight", "2"),
+        ("file_mention_weight", True),
+        ("file_mention_weight", float("nan")),
+        ("file_recency_weight", "1"),
+        ("file_recency_weight", False),
+        ("file_recency_weight", float("inf")),
         ("strategy", "rules"),
         ("enabled", "false"),
         ("lesson_use_yaml_metadata", "false"),
@@ -58,10 +69,14 @@ def test_accepts_valid_values():
             "max_candidates": 0,
             "max_selected": 0,
             "max_tokens": None,
+            "cost_limit_daily": 0,
+            "file_mention_weight": 2,
+            "file_recency_weight": 0.5,
             "lesson_priority_boost": {"high": 2},
         }
     )
     assert config.max_selected == 0
+    assert config.cost_limit_daily == 0
 
 
 def test_project_config_names_the_file(tmp_path):
