@@ -32,6 +32,7 @@ warning, unless you set ``GPTME_GUARDRAILS=enforce`` (see `Inside gptme`_).
      - Shell commands that read secret locations: ``~/.ssh``, ``~/.aws``,
        ``~/.gnupg``, ``~/.kube``, ``~/.config/gh``, ``~/.config/gptme``,
        ``/etc/shadow`` and similar, plus ``.env`` files, ``config.local.toml``,
+       login files such as ``.npmrc``, ``.netrc`` and ``credentials.json``,
        ``.pem``/``.key``-style files and globs that expand to them, also inside
        ``bash -c '...'``. A recursive search is denied only if it would print a
        value from such a file.
