@@ -2096,8 +2096,9 @@ class TestSensitiveArgs:
         assert is_allowlisted(command, tmp_path) is allowed
 
     @pytest.mark.parametrize("name", ["~", "~nobody-here"])
-    def test_file_named_like_a_home_asks(self, tmp_path, name):
+    def test_file_named_like_a_home_asks(self, monkeypatch, tmp_path, name):
         """Quoted, `~/x` is a path in the current folder, which may hold a link."""
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
         assert is_allowlisted(f"cat '{name}/etc/hostname'", tmp_path)
         (tmp_path / name).symlink_to("/")
         assert not is_allowlisted(f"cat '{name}/etc/hostname'", tmp_path)
