@@ -1,6 +1,7 @@
 """Tests for reading PDF, Word, Excel and PowerPoint files as text."""
 
 import zipfile
+import zlib
 from pathlib import Path
 
 import pytest
@@ -299,6 +300,72 @@ def test_pptx_damaged_smartart_does_not_lose_the_deck(tmp_path, graphic):
         "--- Slide 1 of 1 ---\nHow it works\n"
         "[A SmartArt graphic could not be read]\nAny questions?\n"
     )
+
+
+@pytest.mark.parametrize("damage", [None, "checksum", "size"])
+def test_pptx_many_names_of_one_graphic_do_not_unpack_it_each_time(
+    tmp_path, monkeypatch, damage
+):
+    """A file of a few KB would otherwise keep the reader busy for minutes."""
+    monkeypatch.setattr(documents, "MAX_TOTAL_BYTES", 3_500_000)
+    kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData"
+    part = "ppt/diagrams/data1.xml"
+    graphic = (
+        f"<d:dataModel {A} xmlns:d='d'><!--{' ' * 1_000_000}--><d:pt type='doc'>"
+        "<a:p><a:r><a:t>Pick</a:t></a:r></a:p></d:pt></d:dataModel>"
+    )
+    names = [f"rId{i}" for i in range(50)]
+    path = _zip(
+        tmp_path / "steps.pptx",
+        {
+            "ppt/slides/slide1.xml": f"<p:sld {A} {R} xmlns:p='x' xmlns:d='d'>"
+            + "".join(f"<d:relIds r:dm='{n}'/>" for n in names)
+            + "<a:p><a:r><a:t>Any questions?</a:t></a:r></a:p></p:sld>",
+            "ppt/slides/_rels/slide1.xml.rels": "<Relationships>"
+            + "".join(
+                f"<Relationship Id='{n}' Type='{kind}' Target='../diagrams/data1.xml'/>"
+                for n in names
+            )
+            + "</Relationships>",
+            part: graphic,
+        },
+    )
+    if damage:
+        data = bytearray(path.read_bytes())
+        entry = data.rindex(b"PK\x01\x02")  # the graphic, as the archive lists it
+        if damage == "checksum":
+            data[entry + 16] ^= 1
+        else:  # says that it has ten bytes, and the checksum of these ten
+            crc = zlib.crc32(graphic[:10].encode())
+            data[entry + 16 : entry + 20] = crc.to_bytes(4, "little")
+            data[entry + 24 : entry + 28] = (10).to_bytes(4, "little")
+        path.write_bytes(data)
+    unpacked = 0
+
+    class Counting:
+        """zlib's own, but it counts what comes out."""
+
+        def __init__(self, *args):
+            self.inner = real(*args)
+
+        def __getattr__(self, name):
+            return getattr(self.inner, name)
+
+        def decompress(self, *args):
+            nonlocal unpacked
+            out = self.inner.decompress(*args)
+            unpacked += len(out)
+            return out
+
+    real = zlib.decompressobj
+    monkeypatch.setattr(zlib, "decompressobj", Counting)
+    text = document_to_text(path).text
+    assert unpacked < 3_500_000
+    assert text.count("Pick") == (0 if damage else 3)
+    assert text.count("[A SmartArt graphic could not be read]") == (
+        50 if damage else 47
+    )
+    assert text.endswith("Any questions?\n")
 
 
 def test_pdf_text_by_page(tmp_path):

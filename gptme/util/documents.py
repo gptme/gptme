@@ -159,13 +159,13 @@ class _ZipReader:
                 f"The document is too large to read ({name} unpacks to "
                 f"{info.file_size // (1024 * 1024)} MB)."
             )
-        with self.zf.open(info) as f:
-            # file_size comes from the archive and can lie: read one byte past it
-            data = f.read(MAX_PART_BYTES + 1)
-        self.total += len(data)
-        if len(data) > MAX_PART_BYTES or self.total > MAX_TOTAL_BYTES:
+        if self.total + info.file_size > MAX_TOTAL_BYTES:
             raise DocumentError("The document is too large to read.")
-        return data
+        # Counted before it is unpacked, so that a damaged part counts as well.
+        self.total += info.file_size
+        with self.zf.open(info) as f:
+            # file_size comes from the archive and can lie: unpack no more than that
+            return f.read(info.file_size)
 
     def xml(self, name: str) -> ET.Element:
         data = self.raw(name)
