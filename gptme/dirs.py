@@ -437,17 +437,6 @@ def _cc_auto_memory_directory(config_dir: Path) -> Path | None:
     return None
 
 
-def _cc_config_dir(env: Mapping[str, str] | None) -> Path:
-    env = os.environ if env is None else env
-    return resolve_claude_config_dir(env.get("CLAUDE_CONFIG_DIR")) or (
-        Path.home() / ".claude"
-    )
-
-
-def _cc_project_memory_dir(config_dir: Path, project: Path) -> Path:
-    return config_dir / "projects" / _claude_project_dirname(str(project)) / "memory"
-
-
 def get_cc_memory_dir(workspace: Path, *, env: Mapping[str, str] | None = None) -> Path:
     """Get the Claude Code memory directory for a given workspace.
 
@@ -464,8 +453,8 @@ def get_cc_memory_dir(workspace: Path, *, env: Mapping[str, str] | None = None) 
     versa when the memory tool writes to this location).
 
     All subfolders and registered linked worktrees of one repository share the
-    main checkout's directory, as in Claude Code. For what older versions saved
-    under a subfolder's own path, see :func:`get_cc_subfolder_memory_dir`.
+    main checkout's directory, as in Claude Code. What older versions saved under
+    a subfolder's or worktree's own path is not migrated.
 
     A user-set ``autoMemoryDirectory`` (see ``_cc_auto_memory_directory``)
     replaces the whole path; existing memories are not migrated into it.
@@ -485,7 +474,10 @@ def get_cc_memory_dir(workspace: Path, *, env: Mapping[str, str] | None = None) 
         The collision risk is inherited from CC's design and cannot be resolved
         without diverging from CC's path formula.
     """
-    config_dir = _cc_config_dir(env)
+    env = os.environ if env is None else env
+    config_dir = resolve_claude_config_dir(env.get("CLAUDE_CONFIG_DIR")) or (
+        Path.home() / ".claude"
+    )
     resolved = workspace.resolve()
     encoded = resolved
     # Tests patch Path.resolve to a non-Path stand-in; keep hashing str() only.
@@ -494,30 +486,8 @@ def get_cc_memory_dir(workspace: Path, *, env: Mapping[str, str] | None = None) 
         if custom is not None:
             return custom
         encoded = _claude_code_project_root(resolved)
-    return _cc_project_memory_dir(config_dir, encoded)
-
-
-def get_cc_subfolder_memory_dir(
-    workspace: Path, *, env: Mapping[str, str] | None = None
-) -> Path | None:
-    """Where gptme up to 0.41 saved memories of a repository's subfolder.
-
-    Those versions encoded the subfolder's own path. Memories saved there must
-    stay readable, but new ones belong in :func:`get_cc_memory_dir`.
-
-    Returns:
-        The directory if it exists. None if not, if ``workspace`` is not a
-        subfolder of a repository, or if ``autoMemoryDirectory`` is set.
-    """
-    config_dir = _cc_config_dir(env)
-    resolved = workspace.resolve()
-    if (
-        _up_to_git_root(resolved)[-1] == resolved
-        or _cc_auto_memory_directory(config_dir) is not None
-    ):
-        return None
-    own = _cc_project_memory_dir(config_dir, resolved)
-    return own if own.is_dir() else None
+    workspace_hash = _claude_project_dirname(str(encoded))
+    return config_dir / "projects" / workspace_hash / "memory"
 
 
 def get_cc_memory_file(workspace: Path) -> Path:

@@ -10,7 +10,7 @@ import pytest
 
 from gptme.dirs import _claude_project_dirname, get_cc_memory_dir, get_cc_memory_file
 from gptme.memory import MemoryRoot, MemoryStore
-from gptme.memory.roots import resolve_roots
+from gptme.memory.roots import MemoryLookupError, resolve_roots
 
 
 @pytest.fixture(autouse=True)
@@ -204,31 +204,45 @@ class TestGetCcMemoryDir:
         nested.mkdir(parents=True)
         assert get_cc_memory_dir(nested) != get_cc_memory_dir(nested.parent)
 
-    def test_what_an_older_version_saved_in_a_subfolder_stays_readable(
+    def test_the_next_chat_in_a_subfolder_reads_what_was_saved(
         self, tmp_path, monkeypatch
     ):
         monkeypatch.delenv("GPTME_MEMORY_DIRS", raising=False)
+        from gptme.prompts.workspace import prompt_workspace
+
         repo = tmp_path / "repo"
         (repo / ".git").mkdir(parents=True)
-        nested = repo / "pkg"
+        nested = repo / "src"
         nested.mkdir()
-        shared = get_cc_memory_dir(repo)
-        assert [r.path for r in resolve_roots(nested) if r.scope == "cc"] == [shared]
+        MemoryStore.from_workspace(repo).save("deploy", "Never on Fridays.")
+        prompt = "".join(m.content for m in prompt_workspace(nested))
+        assert "Never on Fridays." in prompt
 
-        old = shared.parent.parent / _claude_project_dirname(str(nested)) / "memory"
-        MemoryStore([MemoryRoot("cc", old)]).save("deploy", "Never on Fridays.")
-        store = MemoryStore.from_workspace(nested)
-        assert [r.path for r in store.roots if r.scope == "cc"] == [shared, old]
-        assert [e.description for e in store.entries()] == ["Never on Fridays."]
-        assert old not in [r.path for r in resolve_roots(repo)]
+    def test_a_chats_own_folder_offers_only_the_user_scope(self, tmp_path, monkeypatch):
+        """A note saved for one chat's folder would never be read again."""
+        monkeypatch.delenv("GPTME_MEMORY_DIRS", raising=False)
+        monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
+        own = tmp_path / "logs" / "2026-12-29-a-chat" / "workspace"
+        own.mkdir(parents=True)
+        store = MemoryStore.from_workspace(own)
+        assert [r.scope for r in store.roots] == ["user"]
+        with pytest.raises(MemoryLookupError, match=r"available: user"):
+            store.save("dates", "Write dates as 24.12.2026.")
 
-        # a correction goes to the shared directory and wins over the old text
-        saved = store.save("deploy", "Fridays are fine now.")
-        assert saved.parent == shared
-        for ws in (repo, nested):
-            entry = MemoryStore.from_workspace(ws).get("deploy")
-            assert entry is not None
-            assert entry.description == "Fridays are fine now."
+        # one directory for everything is read by other chats too
+        settings = Path.home() / ".claude" / "settings.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text(json.dumps({"autoMemoryDirectory": "~/notes"}))
+        assert [r.scope for r in resolve_roots(own)] == ["cc", "user"]
+        settings.unlink()
+
+        # a chosen folder is linked from there and keeps its own memories
+        project = tmp_path / "project"
+        project.mkdir()
+        chosen = tmp_path / "logs" / "2026-12-29-other" / "workspace"
+        chosen.parent.mkdir()
+        chosen.symlink_to(project)
+        assert [r.scope for r in resolve_roots(chosen)] == ["cc", "user"]
 
 
 class TestGetCcMemoryFile:

@@ -253,10 +253,13 @@ index under its existing policy and budget.
 Project ``memory/`` stays local to the selected workspace, including a temporary
 Git worktree. The ``cc`` scope instead uses one CC memory directory for the whole
 repository, as Claude Code does: all its subfolders and registered linked
-worktrees share the main checkout's. What gptme up to 0.41 saved from a subfolder
-is still read there; new memories go to the shared directory. Use
-``project`` for worktree-local facts, ``user`` for cross-project feedback, or a
-configured ``agent`` root for agent-wide knowledge.
+worktrees share the main checkout's. Use ``project`` for worktree-local facts,
+``user`` for cross-project feedback, or a configured ``agent`` root for agent-wide
+knowledge.
+
+A chat for which no folder was chosen, as is usual in the web UI, works in an empty
+folder of its own. It has no ``cc`` scope, because no other chat would read what is
+saved there: use ``user``.
 
 If Claude Code's ``autoMemoryDirectory`` is set in user settings, the ``cc``
 scope uses that directory instead. gptme reads ``settings.json`` under
@@ -274,11 +277,11 @@ either can arrive in a clone or archive, and gptme does not have a separate
 approval flow for their memory redirects. Managed policy settings are not read.
 Existing entries in the default directory are not moved.
 
-Older gptme versions used the linked worktree's own path to select its CC
-memory directory. Existing entries there are not moved or deleted, but that
-old directory is no longer searched automatically from the worktree root.
+Older gptme versions used the own path of a linked worktree, and in the web UI
+that of a subfolder, to select its CC memory directory. Existing entries there are
+not moved or deleted, but that old directory is no longer searched automatically.
 To inspect those entries, set ``GPTME_MEMORY_DIRS`` to the old
-``~/.claude/projects/<worktree-path-hash>/memory/`` directory when running
+``~/.claude/projects/<path-hash>/memory/`` directory when running
 ``gptme-util memory list`` or ``gptme-util memory recall``. This override
 replaces the usual layered roots for that invocation. Before sharing an old
 entry, review whether it is worktree-specific; re-save shared facts with
