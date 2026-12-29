@@ -15,7 +15,7 @@ import pytest
 from gptme.tools import _url_safety
 from gptme.tools.subagent import api
 from gptme.tools.subagent import execution as subagent_execution
-from gptme.tools.subagent.types import _subagents, _subagents_lock
+from gptme.tools.subagent.types import ReturnType, _subagents, _subagents_lock
 
 
 @pytest.fixture()
@@ -250,8 +250,12 @@ def test_subagent_acp_rejects_parent_allow_hosts(tmp_path, monkeypatch, hosts):
         ):
             api.subagent("hosts-acp", "task", use_acp=True)
 
+    # A refused call must not drop the outcome of an earlier run with this ID.
+    earlier = ReturnType("timeout", "ran out of time")
+    monkeypatch.setitem(api._subagent_results, "hosts-acp", earlier)
     try:
         copy_context().run(run_parent)
+        assert api._subagent_results.get("hosts-acp") is earlier
     finally:
         with _subagents_lock:
             _subagents[:] = [s for s in _subagents if s.agent_id != "hosts-acp"]
