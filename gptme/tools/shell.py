@@ -333,7 +333,9 @@ Do not rely on prior foreground `cd` for a separate background shell:
 each job must `cd` to an absolute path with `&&`, set variables and verify
 its checkout.
 Soft-timeout automatic promotion preserves the running command/state.
-Bash `&` inherits shell state. Managed jobs report exit/output automatically.
+Bash `&` inherits shell state. Managed jobs report exit/output automatically
+and wake the session when they finish: do not call `job_wait` just to wait.
+Continue with other work; use `job_wait` only to deliberately block this turn.
 `timeout DURATION` keeps work foreground that long.
 {{% if tools: jobs %}}
 Control background jobs with the `jobs` tool, not shell text: `kill N`, `jobs`
@@ -430,7 +432,7 @@ def examples(tool_format):
 >
 > Control it with the `jobs` tool (typed calls, not shell commands):
 > - `job_output(1)` - show recent output (`job_output(1, new=True)` for output since the last check)
-> - `job_wait(1, timeout="10m")` - block until it finishes, then show its output
+> - `job_wait(1, timeout="10m")` - deliberately block this turn until it finishes; not needed to wait for completion, which is reported automatically
 > - `job_stop(1)` - terminate it
 > - `jobs_list()` - list background jobs
 
