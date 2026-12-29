@@ -1781,7 +1781,10 @@ def _resource_to_codeblock(
             except Exception as e:
                 logger.warning(f"Failed to read URL {url}: {e}")
         if not content and not has_tool("browser"):
-            logger.warning("Browser tool not available, skipping URL read")
+            if is_pr:
+                logger.warning(f"Could not read the code changes of {url}")
+            else:
+                logger.warning("Browser tool not available, skipping URL read")
 
         if content:
             # Check content size and potentially truncate

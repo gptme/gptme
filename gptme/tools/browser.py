@@ -100,6 +100,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from collections.abc import Callable
 from dataclasses import replace
 from functools import lru_cache, wraps
@@ -142,7 +143,9 @@ else:
 _MAX_REDIRECT_HOPS = 10
 
 
-def _request_allowlisted(method: str, url: str, timeout: int) -> "requests.Response":
+def _request_allowlisted(
+    method: str, url: str, timeout: int, stream: bool = False
+) -> "requests.Response":
     """Issue an HTTP request following redirects manually, so every hop is
     allowlist-checked *before* the request is made.
 
@@ -154,13 +157,16 @@ def _request_allowlisted(method: str, url: str, timeout: int) -> "requests.Respo
     A per-call ``Session`` preserves cookies across hops: a PDF endpoint may
     set a cookie on the redirect response that the destination requires, and
     per-hop standalone requests would drop it.
+
+    With ``stream=True`` the body is not read yet, and the caller must close the
+    response.
     """
     method = method.upper()
     session = requests.Session()
 
     try:
         response: requests.Response = session.request(
-            method, url, timeout=timeout, allow_redirects=False
+            method, url, timeout=timeout, allow_redirects=False, stream=stream
         )
         for hop in range(_MAX_REDIRECT_HOPS + 1):
             if response.status_code not in (301, 302, 303, 307, 308) or not (
@@ -168,12 +174,16 @@ def _request_allowlisted(method: str, url: str, timeout: int) -> "requests.Respo
             ):
                 return response
             if hop == _MAX_REDIRECT_HOPS:
+                if stream:
+                    response.close()
                 break
+            if stream:
+                response.close()
             # Location may be relative; resolve against the current URL.
             next_url = urljoin(response.url, response.headers["Location"])
             _validate_url_scheme(next_url)
             response = session.request(
-                method, next_url, timeout=timeout, allow_redirects=False
+                method, next_url, timeout=timeout, allow_redirects=False, stream=stream
             )
         raise RuntimeError(f"Too many redirects fetching {url}")
     finally:
@@ -978,12 +988,36 @@ def _read_pdf_url(
         return f"Error reading PDF: {e}"
 
 
+# Far more than fits into a prompt, but a PR's diff can be much larger still
+_MAX_PR_DIFF_BYTES = 10_000_000
+_MAX_PR_DIFF_SECONDS = 30
+
+
+def _read_body_start(response: "requests.Response") -> tuple[bytes, bool]:
+    """Read a streamed body up to the size and time limits for a PR's diff.
+
+    Returns the bytes and whether the rest was left out. The time is checked
+    between chunks; within one, only the request's own timeout applies.
+    """
+    deadline = time.monotonic() + _MAX_PR_DIFF_SECONDS
+    body = bytearray()
+    for chunk in response.iter_content(chunk_size=64 * 1024):
+        body += chunk
+        if len(body) > _MAX_PR_DIFF_BYTES:
+            return bytes(body[:_MAX_PR_DIFF_BYTES]), True
+        if time.monotonic() > deadline:
+            return bytes(body), True
+    return bytes(body), False
+
+
 def _read_public_pr_diff(url: str) -> str | None:
     """Fetch the code changes of a public GitHub PR as plain text, without a login.
 
     Returns None when GitHub doesn't hand out a diff: the PR is private or
     doesn't exist, or the number belongs to an issue. Also for the PR's other
     pages (one commit, the checks), which the diff of the whole PR doesn't answer.
+
+    A very large diff is only read in part, and the text says so.
     """
     info = parse_github_url(url)
     if not info or info["type"] != "pull":
@@ -998,16 +1032,28 @@ def _read_public_pr_diff(url: str) -> str | None:
     )
     try:
         _validate_url_scheme(diff_url)
-        response = _request_allowlisted("GET", diff_url, timeout=30)
+        response = _request_allowlisted("GET", diff_url, timeout=30, stream=True)
+        try:
+            # An issue's number redirects to the issue page, which is HTML
+            content_type = response.headers.get("Content-Type", "")
+            if response.status_code != 200 or not content_type.startswith("text/plain"):
+                return None
+            body, is_cut = _read_body_start(response)
+        finally:
+            response.close()
     except (OSError, ValueError, RuntimeError) as e:
         logger.warning(f"Failed to fetch {diff_url}: {e}")
         return None
 
-    # An issue's number redirects to the issue page, which is HTML
-    content_type = response.headers.get("Content-Type", "")
-    if response.status_code != 200 or not content_type.startswith("text/plain"):
-        return None
-    return response.content.decode("utf-8", errors="replace").strip() or None
+    diff = body.decode("utf-8", errors="replace").strip()
+    if diff and is_cut:
+        note = (
+            f"[This diff is incomplete: only its first {len(body):,} bytes were "
+            "downloaded. Files may be missing.]"
+        )
+        # At both ends, because later limits keep only the start, or start and end
+        return f"{note}\n\n{diff}\n\n{note}"
+    return diff or None
 
 
 def read_pr_without_gh(

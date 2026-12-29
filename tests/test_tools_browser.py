@@ -1076,6 +1076,7 @@ class TestPdfToImages:
             "HTTP://example.com/x.pdf",
             timeout=60,
             allow_redirects=False,
+            stream=False,
         )
 
     @patch("gptme.tools.browser.requests")
@@ -1105,6 +1106,7 @@ class TestPdfToImages:
             "HTTP://example.com/doc.pdf",
             timeout=60,
             allow_redirects=False,
+            stream=False,
         )
 
     @patch("gptme.tools.browser.requests")
@@ -2793,7 +2795,7 @@ def _response(status=200, content_type="text/plain; charset=utf-8", body=_DIFF):
     return MagicMock(
         status_code=status,
         headers={"Content-Type": content_type},
-        content=body.encode(),
+        iter_content=lambda chunk_size: iter([body.encode()]),
     )
 
 
@@ -2813,7 +2815,9 @@ class TestPrWithoutGh:
             ),
         ):
             result = read_url(f"{_PR_URL}/files")
-        request.assert_called_once_with("GET", f"{_PR_URL}.diff", timeout=30)
+        request.assert_called_once_with(
+            "GET", f"{_PR_URL}.diff", timeout=30, stream=True
+        )
         assert _DIFF.strip() in result
         assert "page could not be read" in result
 
@@ -2902,3 +2906,51 @@ class TestPrWithoutGh:
         omitted = 19_500 if status == 200 else 19_000
         assert f"[... {omitted} characters omitted" in result
         assert result.count("characters omitted") == (2 if status == 200 else 1)
+
+    def test_a_redirect_to_a_host_that_is_not_allowed_is_not_followed(
+        self, _, __, caplog
+    ):
+        from gptme.tools._url_safety import set_session_allow_hosts
+        from gptme.tools.browser import _read_public_pr_diff
+
+        redirect = MagicMock(
+            status_code=302,
+            url=f"{_PR_URL}.diff",
+            headers={"Location": "https://patch-diff.githubusercontent.com/7.diff"},
+        )
+        set_session_allow_hosts(["github.com"])
+        try:
+            with patch("requests.Session.request", return_value=redirect) as request:
+                assert _read_public_pr_diff(_PR_URL) is None
+        finally:
+            set_session_allow_hosts(None)
+        assert [call.args[1] for call in request.call_args_list] == [f"{_PR_URL}.diff"]
+        redirect.close.assert_called()
+        assert "patch-diff.githubusercontent.com" in caplog.text
+
+    @pytest.mark.parametrize("limit", ["size", "time"])
+    def test_a_very_large_or_slow_diff_is_read_in_part(self, _, __, limit, monkeypatch):
+        from gptme.tools import browser
+
+        if limit == "size":
+            monkeypatch.setattr(browser, "_MAX_PR_DIFF_BYTES", 2500)
+        else:
+            monkeypatch.setattr(browser, "_MAX_PR_DIFF_SECONDS", -1)
+        sent = []
+
+        def endless(chunk_size):
+            while True:
+                sent.append(1)
+                yield b"+a line\n" * 125
+
+        response = _response()
+        response.iter_content = endless
+        with patch("gptme.tools.browser._request_allowlisted", return_value=response):
+            result = browser._read_public_pr_diff(_PR_URL)
+        assert result is not None
+        assert len(sent) == (3 if limit == "size" else 1)
+        response.close.assert_called_once()
+        kept = "2,500" if limit == "size" else "1,000"
+        assert result.startswith("[This diff is incomplete")
+        assert result.endswith("Files may be missing.]")
+        assert result.count(f"first {kept} bytes") == 2
