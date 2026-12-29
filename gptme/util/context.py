@@ -1759,6 +1759,12 @@ def _resource_to_codeblock(
                 )
             elif github_info["type"] == "pull":
                 content = get_github_pr_content(url)
+                if not content:
+                    from ..tools.browser import (
+                        read_public_pr_diff,  # deferred to avoid circular import
+                    )
+
+                    content = read_public_pr_diff(url)
 
         # If GitHub handling failed or not a GitHub issue/PR, fall back to browser
         if not content and has_tool("browser"):

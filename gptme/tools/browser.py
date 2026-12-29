@@ -975,6 +975,42 @@ def _read_pdf_url(
         return f"Error reading PDF: {e}"
 
 
+def read_public_pr_diff(url: str) -> str | None:
+    """Read the code changes of a public GitHub PR, without gh, login or browser.
+
+    Returns None when GitHub doesn't hand out a diff: the PR is private or
+    doesn't exist, the number belongs to an issue, or the diff is too large.
+    """
+    info = parse_github_url(url)
+    if not info or info["type"] != "pull":
+        return None
+
+    # .patch would add the commit messages, but also the authors' email addresses
+    diff_url = (
+        f"https://github.com/{info['owner']}/{info['repo']}/pull/{info['number']}.diff"
+    )
+    try:
+        _validate_url_scheme(diff_url)
+        response = _request_allowlisted("GET", diff_url, timeout=30)
+    except (requests.RequestException, ValueError, RuntimeError) as e:
+        logger.debug(f"Could not fetch {diff_url}: {e}")
+        return None
+
+    # An issue's number redirects to the issue page, which is HTML
+    content_type = response.headers.get("Content-Type", "")
+    if response.status_code != 200 or not content_type.startswith("text/plain"):
+        return None
+    diff = response.content.decode("utf-8", errors="replace")
+    if not diff.strip():
+        return None
+    return (
+        f"<!-- Source: {diff_url} -->\n\n"
+        "Only the code changes of this PR. Its title, description, comments and "
+        "checks are not included; reading those needs the GitHub CLI, signed in "
+        f"with `gh auth login`.\n\n{diff}"
+    )
+
+
 def read_url(url: str, max_pages: int | None = None) -> str:
     """Read a webpage or PDF in a text format.
 
@@ -994,6 +1030,8 @@ def read_url(url: str, max_pages: int | None = None) -> str:
             content = get_github_pr_content(url)
             if content:
                 return f"<!-- Source: gh pr view (GitHub CLI) -->\n\n{content}"
+            if diff := read_public_pr_diff(url):
+                return diff
         else:
             content = get_github_issue_content(
                 github_info["owner"], github_info["repo"], github_info["number"]

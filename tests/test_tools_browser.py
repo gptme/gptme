@@ -2783,3 +2783,60 @@ def test_browser_tool_has_available_hint():
 
     assert tool.available_hint
     assert "gptme[browser]" in tool.available_hint
+
+
+_PR_URL = "https://github.com/example/shop/pull/7"
+_DIFF = "diff --git a/cart.py b/cart.py\n+total = 1\n"
+
+
+def _response(status=200, content_type="text/plain; charset=utf-8", body=_DIFF):
+    return MagicMock(
+        status_code=status,
+        headers={"Content-Type": content_type},
+        content=body.encode(),
+    )
+
+
+class TestPublicPrDiff:
+    """A public PR can be read without the GitHub CLI and without a browser."""
+
+    @patch("gptme.tools.browser._read_url_with_browser")
+    @patch("gptme.tools.browser.get_github_pr_content", return_value=None)
+    @patch("gptme.tools.browser._is_pdf_url", return_value=False)
+    def test_read_url_without_gh_reads_the_diff(self, _, __, mock_browser):
+        with patch(
+            "gptme.tools.browser._request_allowlisted", return_value=_response()
+        ) as request:
+            result = read_url(f"{_PR_URL}/files")
+        request.assert_called_once_with("GET", f"{_PR_URL}.diff", timeout=30)
+        mock_browser.assert_not_called()
+        assert _DIFF in result
+        assert "description, comments and checks are not included" in result
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            _response(status=404, body="Not Found"),  # private, or no such PR
+            _response(content_type="text/html; charset=utf-8"),  # an issue's number
+            _response(body="\n"),
+        ],
+        ids=["not found", "issue", "empty"],
+    )
+    @patch("gptme.tools.browser._read_url_with_browser", return_value="the page")
+    @patch("gptme.tools.browser.get_github_pr_content", return_value=None)
+    @patch("gptme.tools.browser._is_pdf_url", return_value=False)
+    def test_without_a_diff_the_page_is_read(self, _, __, ___, response):
+        with patch("gptme.tools.browser._request_allowlisted", return_value=response):
+            assert read_url(_PR_URL) == "the page"
+
+    def test_allowed_hosts_are_respected(self):
+        from gptme.tools._url_safety import set_session_allow_hosts
+        from gptme.tools.browser import read_public_pr_diff
+
+        set_session_allow_hosts(["example.com"])
+        try:
+            with patch("gptme.tools.browser._request_allowlisted") as request:
+                assert read_public_pr_diff(_PR_URL) is None
+            request.assert_not_called()
+        finally:
+            set_session_allow_hosts(None)

@@ -1341,6 +1341,22 @@ def test_include_paths_tells_the_model_a_url_was_not_read(monkeypatch, failure):
     assert "[EXTERNAL CONTENT" not in appended
 
 
+def test_include_paths_reads_a_public_pr_without_gh_or_browser(monkeypatch):
+    """`gptme 'review this PR' <url>` gets the code without gh and without a browser."""
+    from gptme.util import context
+
+    url = "https://github.com/example/synthetic/pull/2"
+    monkeypatch.setattr(context, "has_tool", lambda name: False)
+    monkeypatch.setattr(context, "get_github_pr_content", lambda _url: None)
+    monkeypatch.setattr(
+        "gptme.tools.browser.read_public_pr_diff", lambda _url: "+the changed line"
+    )
+    _, expanded, _ = _expand_url_offline(monkeypatch, "", prompt=f"Review {url}")
+    assert "+the changed line" in expanded.content
+    assert f"[EXTERNAL CONTENT from {url}" in expanded.content
+    assert "could not be read" not in expanded.content
+
+
 def test_include_paths_url_content_is_screened_for_injection(monkeypatch):
     """Injection patterns in fetched URL text get the same warning as tool output."""
     _, expanded, log_attempt = _expand_url_offline(monkeypatch, _CANARY, mode=None)
