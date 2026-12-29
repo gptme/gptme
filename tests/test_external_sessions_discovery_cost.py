@@ -77,19 +77,20 @@ def test_cli_provider_limits_discovery(monkeypatch, transcripts, new_cli):
     assert calls[-1] == ["transcript", str(transcripts[2]), "--json"]
 
 
-def test_cli_provider_caches_discover_help_failure(monkeypatch, transcripts):
-    """A failed or timed-out `discover --help` probe is cached instead of retried on every request."""
+def test_cli_provider_remembers_failed_help_for_a_while(monkeypatch, transcripts):
+    """A failed `discover --help` is not retried on every request, but is retried later."""
     provider = CLIExternalSessionProvider()
     calls: list[list[str]] = []
 
     def run_cli(args, timeout=60):
         calls.append(args)
         if args == ["discover", "--help"]:
-            return None
+            return help_output
         if args[0] == "discover":
             return json.dumps({"sessions": [{"path": str(p)} for p in transcripts]})
         return json.dumps(_transcript(args[1]))
 
+    help_output = None
     monkeypatch.setattr(provider, "_run_cli", run_cli)
     listed = provider.list_sessions(limit=100, days=30)
     assert [i.trajectory_path for i in listed] == [str(p) for p in transcripts]
@@ -100,6 +101,13 @@ def test_cli_provider_caches_discover_help_failure(monkeypatch, transcripts):
     base = ["discover", "--since", "30d", "--json"]
     assert scans == [base, base]
     assert calls.count(["discover", "--help"]) == 1
+
+    # The probe only timed out on a busy machine: the options come back later.
+    help_output = "--cc-newest N"
+    provider._help_retry_at = 0.0
+    provider.list_sessions(limit=100, days=30)
+    assert calls.count(["discover", "--help"]) == 2
+    assert "--cc-newest" in calls[-len(transcripts) - 1]
 
 
 @pytest.mark.parametrize("new_package", [True, False])
