@@ -22,6 +22,17 @@ def test_select_package_handles_null_transport():
     assert select_package([null_transport_pkg]) is null_transport_pkg
 
 
+def test_select_package_prefers_runnable_among_null_transports():
+    """An npm package without a transport wins over a container image listed first."""
+    oci = {"registryType": "oci", "identifier": "ghcr.io/x/y:1", "transport": None}
+    npm = {"registryType": "npm", "identifier": "@x/y", "version": "1.0.0"}
+
+    assert select_package([oci, {**npm, "transport": None}])["identifier"] == "@x/y"
+    assert select_package([oci, npm]) is npm
+    http = {**npm, "transport": {"type": "streamable-http"}}
+    assert select_package([http, oci]) is oci
+
+
 def test_why_not_runnable_handles_null_transport():
     """MCPServerInfo.why_not_runnable should not crash when transport is None."""
     info = MCPServerInfo(

@@ -173,6 +173,30 @@ class TestValidateAnthropic:
         assert not is_valid
         assert "Invalid API key" in error
 
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"error": "Invalid API key"},
+            {"error": "invalid x-api-key"},
+            "invalid api key",
+        ],
+    )
+    @patch("gptme.llm.validate.requests.post")
+    def test_bad_request_with_string_error_rejects_the_key(self, mock_post, payload):
+        """A gateway that sends the reason as a plain string still rejects the key."""
+        mock_post.return_value = Mock(status_code=400, json=Mock(return_value=payload))
+        is_valid, error = _validate_anthropic("sk-ant-invalid-key", 10)
+        assert not is_valid
+        assert "Invalid API key" in error
+
+    @patch("gptme.llm.validate.requests.post")
+    def test_bad_request_with_other_string_error_keeps_the_key(self, mock_post):
+        """A string error about the request itself says nothing against the key."""
+        mock_post.return_value = Mock(
+            status_code=400, json=Mock(return_value={"error": "messages is empty"})
+        )
+        assert _validate_anthropic("sk-ant-valid-key", 10) == (True, "")
+
     @patch("gptme.llm.validate.requests.post")
     def test_bad_request_with_valid_key(self, mock_post):
         """Bad request (empty messages) with valid key should return True."""
