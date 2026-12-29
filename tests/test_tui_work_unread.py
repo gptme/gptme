@@ -669,3 +669,50 @@ async def test_viewed_marker_survives_restart(
         assert "[success]" in content
         assert "researcher" in content
         assert "unviewed" not in content
+
+
+@pytest.mark.asyncio
+async def test_running_background_job_is_in_indicator_and_overview(
+    tmp_path: Path,
+) -> None:
+    """A running shell job shows in the footer and Work overview, then leaves."""
+    from types import SimpleNamespace
+
+    from gptme.tools import shell_background
+
+    manager = _manager(tmp_path)
+    conv = manager.logdir.name
+    running = True
+    job = SimpleNamespace(
+        id=3,
+        command="npm run dev",
+        branch=manager.current_branch,
+        is_running=lambda: running,
+        elapsed_time=lambda: 5.0,
+    )
+    with shell_background._job_lock:
+        shell_background._background_jobs.setdefault(conv, {})[3] = job
+    try:
+        app = GptmeApp(manager, workspace=tmp_path)
+        async with app.run_test() as pilot:
+            indicator = app.query_one("#work-indicator", Static)
+            await app._update_work_indicator()
+            assert indicator.display
+            assert "1 job" in str(indicator.render())
+            app.action_show_work()
+            await pilot.pause()
+            overview = app.screen
+            assert isinstance(overview, WorkOverviewScreen)
+            await overview._refresh_off_loop()
+            text = str(overview.query_one("#work-overview-monitors", Static).render())
+            assert "Job #3 [running]" in text
+            assert "npm run dev" in text
+            running = False
+            await overview._refresh_off_loop()
+            assert not overview.query_one("#work-overview-monitors", Static).display
+            await pilot.press("escape")
+            await app._update_work_indicator()
+            assert not indicator.display
+    finally:
+        with shell_background._job_lock:
+            shell_background._background_jobs.pop(conv, None)
