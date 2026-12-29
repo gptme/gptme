@@ -1063,10 +1063,11 @@ _STATUS_LABEL_RE = re.compile(
 # (429). Any other early error, including a provider 401 (our own key is bad),
 # is a server fault and stays a 500.
 _CALLER_ACTIONABLE_STATUSES = frozenset({402, 429})
-# A 429 carrying one of these codes is the operator's own account out of credits
-# (OpenAI ``insufficient_quota``), which the caller cannot fix or wait out: a
-# server fault, so callers must not back off and retry it as a rate limit.
-_OPERATOR_QUOTA_CODES = ("insufficient_quota", "usage_limit_reached")
+# A 429 carrying this code is the operator's own OpenAI account out of credits,
+# which the caller cannot fix or wait out: a server fault, so callers must not
+# back off and retry it as a rate limit. ``usage_limit_reached`` is not listed:
+# it is a plan cap that resets, and per-user allowance limits may use it too.
+_OPERATOR_QUOTA_CODE = "insufficient_quota"
 
 
 def _early_error_status(error: object) -> int:
@@ -1080,7 +1081,7 @@ def _early_error_status(error: object) -> int:
     if match and int(match.group(1)) in _CALLER_ACTIONABLE_STATUSES:
         status = int(match.group(1))
         # Only a 429 is rewritten: a 402 stays the caller's own payment refusal.
-        if status == 429 and any(code in text for code in _OPERATOR_QUOTA_CODES):
+        if status == 429 and _OPERATOR_QUOTA_CODE in text:
             return 500
         return status
     return 500
