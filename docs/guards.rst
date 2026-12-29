@@ -124,6 +124,38 @@ Antigravity (``~/.gemini/config/hooks.json`` or ``.agents/hooks.json``):
 Use an absolute path to ``gptme-util`` if the harness does not share your
 ``PATH``. A hook that cannot start does not block anything.
 
+Credential-hook compatibility
+-----------------------------
+
+The default ``secret-path`` policy stays content-aware. A wrapper migrating
+contrib's credential-value-read hook can instead select its reach-only policy:
+
+.. code-block:: sh
+
+   gptme-util guard check --format claude --only secret-path --secret-policy contrib
+
+The same selection works with ``--format codex`` and ``--format agy``, or
+``check(command, secret_policy="contrib")`` in Python. It changes only the
+``secret-path`` rule. It is an alternative compatibility scope, not a superset
+of the default's sensitive home directories and other file names. Select the
+other rules needed by the wrapper separately.
+
+The compatibility policy refuses a known printing reader that reaches an
+``.env`` variant or ``config.local.toml``, regardless of its search pattern.
+Recursive searches use a bounded deep walk; unresolved roots, reader settings,
+unsupported search options and unmodeled syntax retain the old hook's
+conservative refusals. Names/counts/status operations, loading with ``source``,
+explicit exclusions and a command-scoped ``AGENT_ALLOW_CREDENTIAL_READ=1`` or
+``BOB_ALLOW_CREDENTIAL_READ=1`` remain supported. An override affects this
+rule and simple command only, and cannot exempt other rules. Creating and
+reading a credential alias in one command is now refused too.
+
+This policy uses the shared shell and search helpers. It does not evaluate
+shell programs or simulate filesystem mutations. Unknown policy names exit 1
+before stdin is read, allowing a migration wrapper to retain its old checker
+until a supporting gptme version is installed. Keep that fallback until the
+replacement passes the fixture corpus in its actual environment.
+
 Adding rules
 ------------
 

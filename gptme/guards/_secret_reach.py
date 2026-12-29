@@ -108,6 +108,7 @@ class _Grep:
     patterns: list[str] = field(default_factory=list)
     raw_patterns: list[str] = field(default_factory=list)
     files: list[str] = field(default_factory=list)
+    raw_files: list[str] = field(default_factory=list)
     filters: list[tuple[bool, str]] = field(default_factory=list)
     exclude_dirs: list[str] = field(default_factory=list)
     pattern_file: bool = False
@@ -116,6 +117,7 @@ class _Grep:
     passthru: bool = False
     dereference: bool = False
     ripgrep: bool = False
+    strict_value_free: bool = False
     silver_searcher: bool = False
     # ag prints the ignore files it loads, whatever the pattern is.
     debug: bool = False
@@ -349,10 +351,18 @@ def _parse_grep(
     node: object | None = None,
     extra_args: list[object] | None = None,
     workspace: Path | None = None,
+    strict: bool = False,
+    argument_texts: list[str] | None = None,
 ) -> _Grep:
     result = _Grep(ripgrep=ripgrep)
+    clean = True
     operands: list[tuple[str, str]] = []
-    args_iter = iter(_raw_arguments(args, node, extra_args))
+    raw_args = (
+        list(zip(args, argument_texts, strict=True))
+        if argument_texts is not None
+        else _raw_arguments(args, node, extra_args)
+    )
+    args_iter = iter(raw_args)
     long_flags = {
         "--recursive": "r",
         "--dereference-recursive": "R",
@@ -458,6 +468,10 @@ def _parse_grep(
         result.flags += flag
 
     def value_option(flag: str, value: str, raw_value: str = "") -> None:
+        if strict and flag == "g":
+            if not value.startswith("!"):
+                raise ValueError("positive search glob outside strict policy")
+            result.filters.append((False, value[1:]))
         if flag == "e":
             result.patterns.append(value)
             result.raw_patterns.append(raw_value)
@@ -503,6 +517,34 @@ def _parse_grep(
         if arg.startswith("--"):
             name, eq, value = arg.partition("=")
             name_length = len(name)
+            if strict:
+                permitted = {
+                    "--files-with-matches",
+                    "--count",
+                    "--quiet",
+                    "--silent",
+                    "--line-number",
+                    "--no-filename",
+                    "--with-filename",
+                    "--ignore-case",
+                    "--extended-regexp",
+                    "--fixed-strings",
+                    "--perl-regexp",
+                    "--no-messages",
+                    "--recursive",
+                    "--dereference-recursive",
+                    "--hidden",
+                }
+                if name not in permitted | {
+                    "--exclude",
+                    "--exclude-dir",
+                    "--directories",
+                    "--regexp",
+                    "--file",
+                    *({"--glob", "--follow", "--unrestricted"} if ripgrep else set()),
+                } or (name in {"--exclude", "--exclude-dir"} and not eq):
+                    raise ValueError("search option outside strict policy")
+                clean &= name in permitted or name in {"--exclude", "--exclude-dir"}
             if not ripgrep:  # rg accepts full names only
                 name = _full_long_option(name, _GREP_LONG_OPTIONS, _GREP_SAME_OPTION)
             # --crlf has no short option; -N is ripgrep --no-line-number.
@@ -551,6 +593,10 @@ def _parse_grep(
             continue
         if arg.startswith("-") and len(arg) > 1:
             for index, flag in enumerate(arg[1:], 1):
+                if strict:
+                    clean &= flag in (
+                        "lcqnHhisIFPwx" if ripgrep else "lcqnHhisIFEPwxrR"
+                    )
                 if ripgrep and flag == "L":
                     result.dereference = True
                 # rg -L follows symlinks and -z searches compressed files;
@@ -575,6 +621,8 @@ def _parse_grep(
         result.patterns.append(pattern)
         result.raw_patterns.append(raw_pattern)
     result.files.extend(word for word, _ in operands)
+    result.raw_files.extend(raw for _, raw in operands)
+    result.strict_value_free = clean and bool(set(result.flags) & set("lcq"))
     return result
 
 
