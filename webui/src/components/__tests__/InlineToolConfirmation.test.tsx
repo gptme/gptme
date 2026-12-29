@@ -805,6 +805,34 @@ describe('InlineToolConfirmation — stale request ownership (gptme#6887)', () =
       jest.useRealTimers();
     }
   });
+
+  it('releases the lock on null when executingTool$ is omitted (gptme#6945)', async () => {
+    const pendingTool$ = observable<PendingTool | null>(makePendingTool());
+    const onConfirm = jest.fn(() => Promise.resolve());
+    render(
+      <InlineToolConfirmation
+        pendingTool$={pendingTool$}
+        onConfirm={onConfirm}
+        onEdit={jest.fn(() => Promise.resolve())}
+        onSkip={jest.fn(() => Promise.resolve())}
+        onAuto={jest.fn(() => Promise.resolve())}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Execute/ }));
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('button', { name: /Execute/ })).toBeDisabled();
+
+    // Without executingTool$, null must release the lock unconditionally instead of sticking.
+    act(() => {
+      pendingTool$.set(null);
+    });
+    act(() => {
+      pendingTool$.set(makePendingTool());
+    });
+
+    expect(screen.getByRole('button', { name: /Execute/ })).not.toBeDisabled();
+  });
 });
 
 describe('InlineToolConfirmation — focus after an answer', () => {

@@ -171,11 +171,12 @@ export function InlineToolConfirmation({
     } else {
       // A reconnect can null the pending tool briefly and restore it (#6887), so
       // an approval stays locked until that tool is seen executing. A new tool
-      // id or the safety timeout also ends the lock.
+      // id or the safety timeout also ends the lock. If the caller omits
+      // executingTool$, fall back to releasing unconditionally on null.
       const approvedId = isSkipLockRef.current ? null : confirmedToolId.current;
-      if (approvedId === null || approvedId === executingToolId) releaseLock();
+      if (!executingTool$ || approvedId === null || approvedId === executingToolId) releaseLock();
     }
-  }, [pendingTool, executingToolId, releaseLock]);
+  }, [pendingTool, executingTool$, executingToolId, releaseLock]);
 
   const handleConfirm = React.useCallback(async () => {
     // Check synchronously before any async work (prevents render-time race)
