@@ -154,6 +154,11 @@ def test_auto_stepping(
             "quota', 'type': 'insufficient_quota', 'code': 'insufficient_quota'}}",
             500,
         ),
+        # The same code on a 402 is the caller's own allowance: it stays a 402.
+        (
+            "Error code: 402 - {'error': {'code': 'usage_limit_reached'}}",
+            402,
+        ),
         ("HTTP 402: Payment Required", 402),
         # Our own provider key is bad: a server fault, not the caller's.
         ("Error code: 401 - invalid_api_key", 500),

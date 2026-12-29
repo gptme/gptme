@@ -1078,9 +1078,11 @@ def _early_error_status(error: object) -> int:
     text = str(error).strip()
     match = _STATUS_LABEL_RE.match(text)
     if match and int(match.group(1)) in _CALLER_ACTIONABLE_STATUSES:
-        if any(code in text for code in _OPERATOR_QUOTA_CODES):
+        status = int(match.group(1))
+        # Only a 429 is rewritten: a 402 stays the caller's own payment refusal.
+        if status == 429 and any(code in text for code in _OPERATOR_QUOTA_CODES):
             return 500
-        return int(match.group(1))
+        return status
     return 500
 
 
