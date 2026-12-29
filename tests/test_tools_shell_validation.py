@@ -2112,6 +2112,12 @@ class TestSensitiveArgs:
         (tmp_path / "~").symlink_to("/")
         assert not is_allowlisted("cat '~/etc/hostname'")
 
+    def test_misaligned_quotes_do_not_make_a_name_a_home(self, monkeypatch, tmp_path):
+        """Two lexings can give the same word count with the words shifted."""
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        (tmp_path / "~").symlink_to("/")
+        assert not is_allowlisted("cat \"x \\\" 'y\" z '~/etc/hostname'", tmp_path)
+
     @pytest.mark.parametrize("command", ["cat ~?", "cat ~*/x", "cat ~[x]"])
     def test_glob_in_a_tilde_prefix_asks(self, tmp_path, command):
         """`~?` is not a home, so the shell matches it against the folder's names."""
