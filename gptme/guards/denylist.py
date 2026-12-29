@@ -385,8 +385,12 @@ def is_denylisted(cmd: str) -> tuple[bool, str | None, str | None]:
     # Combine all safe regions
     safe_regions = quoted_regions + heredoc_regions
 
-    # Check deny groups against the original command
-    # We don't normalize because it would break heredoc detection
+    if "\\\n" in cmd:
+        cmd = _join_continued_lines(cmd, safe_regions)
+        safe_regions = _find_quotes(cmd) + _find_heredoc_regions(cmd)
+
+    # Apart from joined lines the command is checked as written: normalizing it
+    # further would break heredoc detection.
     for patterns, reason in deny_groups:
         for pattern in patterns:
             for match in re.finditer(pattern, cmd, re.IGNORECASE):
@@ -404,9 +408,6 @@ def is_denylisted(cmd: str) -> tuple[bool, str | None, str | None]:
                     continue
                 return True, reason, match.group(0)
 
-    if "\\\n" in cmd:
-        cmd = _join_continued_lines(cmd, safe_regions)
-        safe_regions = _find_quotes(cmd) + _find_heredoc_regions(cmd)
     for match in _INTERPRETER_PIPE_RE.finditer(cmd):
         if not match.lastgroup or _is_in_quoted_region(match.start(), safe_regions):
             continue

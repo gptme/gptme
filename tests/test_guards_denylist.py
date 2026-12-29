@@ -71,3 +71,21 @@ def test_line_continuation_after_piped_interpreter_is_denied(command: str) -> No
 )
 def test_line_continuation_after_harmless_pipe_is_allowed(command: str) -> None:
     assert denylist.detect(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git add\\\n -A",
+        "git reset \\\n--hard",
+        "rm -rf \\\n/",
+        "chm\\\nod 777 x",
+    ],
+)
+def test_a_denied_command_split_over_two_lines_is_denied(command: str) -> None:
+    assert denylist.detect(command)
+
+
+def test_a_continued_harmless_command_is_allowed() -> None:
+    assert denylist.detect("git add \\\n  a.py \\\n  b.py") is None
+    assert denylist.detect("cat > x <<'E'\nrm -rf \\\n/\nE") is None
