@@ -86,6 +86,12 @@ def guess_text(data: bytes, *, complete: bool = True) -> tuple[str, str] | None:
     return text, "cp1252"
 
 
+def is_garbled_utf8(text: str) -> bool:
+    """Whether text decoded as Windows-1252 has UTF-8 characters in it, as "Ã¤"."""
+    data = text.encode("cp1252", "replace")
+    return bool(_special(data.decode("utf-8", "ignore")))
+
+
 def encoding_note(codec: str, what: str = "file") -> str:
     """What the model has to know about text read with `guess_text`."""
     note = (

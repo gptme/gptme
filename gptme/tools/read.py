@@ -23,7 +23,12 @@ from ..util.documents import (
     is_document,
 )
 from ..util.output_storage import save_large_output
-from ..util.text_encoding import ENCODING_NAMES, encoding_note, guess_text
+from ..util.text_encoding import (
+    ENCODING_NAMES,
+    encoding_note,
+    guess_text,
+    is_garbled_utf8,
+)
 from ..util.tokens import len_tokens
 from ..util.workspace import current_workspace, resolve_in_workspace
 from .base import (
@@ -464,6 +469,16 @@ def _read_one(
             selected, total_lines, range_truncated, total_exact, has_invalid_utf8 = (
                 _read_line_range(path, start_idx, end_line, codec)
             )
+            if codec == "cp1252" and is_garbled_utf8("\n".join(selected)):
+                # One damaged byte in the start of a UTF-8 file led to the guess.
+                document_note = ""
+                (
+                    selected,
+                    total_lines,
+                    range_truncated,
+                    total_exact,
+                    has_invalid_utf8,
+                ) = _read_line_range(path, start_idx, end_line)
         else:
             lines = content.splitlines()
             total_lines = len(lines)

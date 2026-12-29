@@ -143,6 +143,18 @@ def test_damage_far_down_in_a_large_file_is_reported(
     assert f"contains invalid {name} bytes" in content
 
 
+def test_one_damaged_byte_does_not_garble_a_large_utf8_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("gptme.tools.read._MAX_READ_BYTES", 1001)
+    path = tmp_path / "app.log"
+    path.write_bytes(b"it\x92s\n" + b"plain\n" * 300 + "Café → Köln\n".encode())
+    lines = {"path": str(path), "start_line": "301", "end_line": "302"}
+    content = next(iter(execute_read(None, None, lines))).content
+    assert "301\tplain\n302\tCafé → Köln\n" in content
+    assert "guess" not in content
+
+
 @pytest.mark.parametrize("codec", ["cp1252", "utf-16"])
 def test_long_attached_file_keeps_both_notes(
     tmp_path: Path, codec: str, monkeypatch: pytest.MonkeyPatch
