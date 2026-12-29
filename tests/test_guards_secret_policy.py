@@ -416,3 +416,28 @@ def test_unsupported_search_option_refusal_names_the_option_as_a_cause(
     )
     assert decision.action == "deny"
     assert "option" in decision.reason
+
+
+@pytest.mark.parametrize(
+    "option", ["--exclude=$X", '"--exclude=$X"', "--exclude-dir=$D"]
+)
+def test_exclusion_held_in_a_variable_proves_nothing(
+    option: str, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The guard's own environment is not the judged shell's.
+    monkeypatch.setenv("X", "*")
+    monkeypatch.setenv("D", "nested")
+    (workspace / ".env").unlink()
+    command = f"grep -r {option} KEY sub"
+    decision = check(
+        command,
+        cwd=workspace,
+        env={},
+        secret_policy="contrib",
+        skip=set(rule_names()) - {"secret-path"},
+    )
+    assert decision.action == "deny"
+
+
+def test_quoted_dollar_in_an_exclusion_is_literal(workspace: Path) -> None:
+    assert judge("grep -r '--exclude=$X' ordinary clean", workspace) == "allow"
