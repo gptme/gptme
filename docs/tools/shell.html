@@ -11,10 +11,10 @@
 <meta property="og:type" content="website" />
 <meta property="og:url" content="https://gptme.org/docs/tools/shell.html" />
 <meta property="og:site_name" content="gptme" />
-<meta property="og:description" content="The assistant can execute shell commands with bash by outputting code blocks with shell as the language. Configuration:, GPTME_SHELL_TIMEOUT: Environment variable to configure command timeout (set ..." />
+<meta property="og:description" content="The assistant can execute shell commands with bash by outputting code blocks with shell as the language. The lines of a call run one at a time, and the call stops at the first line that exits nonze..." />
 <meta property="og:image" content="https://gptme.org/media/logo.png" />
 <meta property="og:image:alt" content="gptme logo" />
-<meta name="description" content="The assistant can execute shell commands with bash by outputting code blocks with shell as the language. Configuration:, GPTME_SHELL_TIMEOUT: Environment variable to configure command timeout (set ..." />
+<meta name="description" content="The assistant can execute shell commands with bash by outputting code blocks with shell as the language. The lines of a call run one at a time, and the call stops at the first line that exits nonze..." />
 
     <title>Shell &#8212; gptme</title>
 
@@ -641,6 +641,11 @@
   <section id="shell">
 <h1>Shell<a class="headerlink" href="#shell" title="Link to this heading">#</a></h1>
 <p>The assistant can execute shell commands with bash by outputting code blocks with <cite>shell</cite> as the language.</p>
+<p>The lines of a call run one at a time, and the call stops at the first line that
+exits nonzero, like <code class="docutils literal notranslate"><span class="pre">set</span> <span class="pre">-e</span></code>. So if a <code class="docutils literal notranslate"><span class="pre">cd</span></code> fails, a following <code class="docutils literal notranslate"><span class="pre">rm</span></code> does not run
+in the wrong folder. Commands joined with <code class="docutils literal notranslate"><span class="pre">;</span></code> on one line all run, as in Bash.
+To go on past an expected nonzero exit (<code class="docutils literal notranslate"><span class="pre">grep</span></code> with no match, <code class="docutils literal notranslate"><span class="pre">diff</span></code> with a
+difference), write <code class="docutils literal notranslate"><span class="pre">||</span> <span class="pre">true</span></code> after it.</p>
 <dl>
 <dt>Configuration:</dt><dd><p>GPTME_SHELL_TIMEOUT: Environment variable to configure command timeout (set before starting gptme)</p>
 <blockquote>
