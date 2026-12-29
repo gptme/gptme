@@ -147,6 +147,13 @@ def test_auto_stepping(
             402,
         ),
         ("Error code: 429 - Rate limit exceeded", 429),
+        # The operator's own provider account is out of credits: a server fault
+        # the caller cannot fix, so it must not read as a retryable rate limit.
+        (
+            "Error code: 429 - {'error': {'message': 'You exceeded your current "
+            "quota', 'type': 'insufficient_quota', 'code': 'insufficient_quota'}}",
+            500,
+        ),
         ("HTTP 402: Payment Required", 402),
         # Our own provider key is bad: a server fault, not the caller's.
         ("Error code: 401 - invalid_api_key", 500),
