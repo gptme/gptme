@@ -7,6 +7,7 @@ import os
 import re
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Literal
 
@@ -113,26 +114,6 @@ def _read_tail_text(path: Path) -> str | None:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def _inspect_line_endings(path: Path) -> tuple[str, bool]:
-    """Return a file's dominant line ending and whether its last line is ended.
-
-    Same answer as ``detect_newline`` on the whole content, without holding a
-    large file in memory. The line ending is ``""`` for an empty file.
-    """
-    crlf = lf = 0
-    last = b""
-    with path.open("rb") as f:
-        while chunk := f.read(_READ_CHUNK_BYTES):
-            lf += chunk.count(b"\n")
-            crlf += chunk.count(b"\r\n")
-            if last == b"\r" and chunk.startswith(b"\n"):
-                crlf += 1
-            last = chunk[-1:]
-    if not last:
-        return "", True
-    return ("\r\n" if crlf and crlf >= lf - crlf else "\n"), last == b"\n"
-
-
 # UTF-32-LE starts with the mark of UTF-16-LE, so it has to come first.
 _WIDE_ENCODINGS = (
     (codecs.BOM_UTF32_LE, "utf-32-le"),
@@ -142,29 +123,110 @@ _WIDE_ENCODINGS = (
 )
 
 
-def _encoding_conflict(path: Path, content: str) -> str | None:
-    """Why ``content``, written as UTF-8, would garble the end of this file.
+@dataclass(frozen=True)
+class _AppendTarget:
+    """What append has to know about a file before it adds to it."""
 
-    A CSV from a bank or from Excel is often Windows-1252: a UTF-8 "ä" added to it
-    shows up as "Ã¤" in every program that opens the file. Plain ASCII is the same
-    in both, so it can still be added. In UTF-16 and UTF-32 no text is.
-    """
-    with path.open("rb") as f:
-        start = f.read(4)
-        for bom, codec in _WIDE_ENCODINGS:
-            if start.startswith(bom):
-                return f"is {codec.upper()} text (encoding='{codec}')"
-        if content.isascii():
-            return None
-        f.seek(0)
-        decoder = codecs.getincrementaldecoder("utf-8")()
+    # Device, inode, size and times: tells whether the file changed since.
+    stamp: tuple[int, ...] | None = None
+    # As ``detect_newline`` on the whole content; "" for a new or empty file.
+    newline: str = ""
+    last_line_ended: bool = True
+    # The codec if the file starts with the mark of UTF-16 or UTF-32.
+    wide_codec: str | None = None
+    is_utf8: bool = True
+
+    @classmethod
+    def inspect(
+        cls, path: Path, seen: "_AppendTarget | None" = None
+    ) -> "_AppendTarget":
+        """Read the file once, in chunks, or not at all if it is still as ``seen``."""
         try:
+            f = path.open("rb")
+        except FileNotFoundError:
+            return cls()
+        with f:
+            stat = os.fstat(f.fileno())
+            stamp = (
+                stat.st_dev,
+                stat.st_ino,
+                stat.st_size,
+                stat.st_mtime_ns,
+                stat.st_ctime_ns,
+            )
+            if seen and seen.stamp == stamp:
+                return seen
+
+            start = f.read(4)
+            for bom, codec in _WIDE_ENCODINGS:
+                if start.startswith(bom):
+                    return cls(stamp, wide_codec=codec)
+            f.seek(0)
+
+            crlf = lf = 0
+            last = b""
+            is_utf8 = True
+            decoder = codecs.getincrementaldecoder("utf-8")()
             while chunk := f.read(_READ_CHUNK_BYTES):
-                decoder.decode(chunk)
-            decoder.decode(b"", final=True)
-        except UnicodeDecodeError:
+                lf += chunk.count(b"\n")
+                crlf += chunk.count(b"\r\n")
+                if last == b"\r" and chunk.startswith(b"\n"):
+                    crlf += 1
+                last = chunk[-1:]
+                if is_utf8:
+                    is_utf8 = _decodes(decoder, chunk)
+            is_utf8 = is_utf8 and _decodes(decoder, b"", final=True)
+        if not last:
+            return cls(stamp)
+        newline = "\r\n" if crlf and crlf >= lf - crlf else "\n"
+        return cls(stamp, newline, last == b"\n", is_utf8=is_utf8)
+
+    def encoding_conflict(self, content: str) -> str | None:
+        """Why ``content``, written as UTF-8, would garble the end of this file.
+
+        A CSV from a bank or from Excel is often Windows-1252: a UTF-8 "ä" added to
+        it shows up as "Ã¤" in every program that opens the file. Plain ASCII is the
+        same in both, so it can still be added. In UTF-16 and UTF-32 no text is.
+        """
+        if self.wide_codec:
+            return f"is {self.wide_codec.upper()} text (encoding='{self.wide_codec}')"
+        if not self.is_utf8 and not content.isascii():
             return "is not valid UTF-8 (older programs often write Windows-1252)"
-    return None
+        return None
+
+
+def _decodes(
+    decoder: codecs.IncrementalDecoder, data: bytes, final: bool = False
+) -> bool:
+    try:
+        decoder.decode(data, final)
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def _inspect_for_append(
+    path: Path, path_display: Path, content: str, seen: _AppendTarget | None = None
+) -> _AppendTarget | Message:
+    """Inspect the file at ``path``, or say why ``content`` can't be added to it."""
+    try:
+        target = _AppendTarget.inspect(path, seen)
+    except OSError as err:
+        return Message(
+            "system",
+            f"Append aborted: cannot inspect {path_display}: {err}",
+            metadata={"tool_status": "failed"},
+        )
+    if conflict := target.encoding_conflict(content):
+        return Message(
+            "system",
+            f"Append aborted: {path_display} {conflict}, and append writes UTF-8, "
+            "which would garble the new text. The file is unchanged. Find out its "
+            "encoding and line endings and add the text with those instead, e.g. "
+            "with Python's open(path, 'a', encoding=..., newline='').",
+            metadata={"tool_status": "failed"},
+        )
+    return target
 
 
 def _is_non_regular(path: Path) -> bool:
@@ -431,7 +493,7 @@ def execute_save_impl(
 
 
 def execute_append_impl(
-    content: str, path: Path | None
+    content: str, path: Path | None, *, seen: _AppendTarget | None = None
 ) -> Generator[Message, None, None]:
     """Append with save hooks: PRE receives the request, POST the written chunk."""
     from ..hooks import HookType, trigger_hook
@@ -485,6 +547,12 @@ def execute_append_impl(
             )
             return
 
+    # Refuse before a hook acts on an append that won't happen.
+    target = _inspect_for_append(path, path_display, content, seen)
+    if isinstance(target, Message):
+        yield target
+        return
+
     # Like save, PRE receives the requested content before newline normalization.
     yield from trigger_hook(
         HookType.FILE_SAVE_PRE,
@@ -504,33 +572,16 @@ def execute_append_impl(
     if not content.endswith("\n"):
         content += "\n"
 
-    # Decide the separator and line ending from raw bytes: a non-UTF-8 file is
-    # not empty, and a CRLF file must not get LF lines appended.
-    try:
-        newline, ends_with_newline = (
-            _inspect_line_endings(path) if path.exists() else ("", True)
-        )
-        conflict = _encoding_conflict(path, content) if path.exists() else None
-    except OSError as err:
-        yield Message(
-            "system",
-            f"Append aborted: cannot inspect {path_display}: {err}",
-            metadata={"tool_status": "failed"},
-        )
+    # Again, because a hook may have changed the file. The separator and line ending
+    # come from raw bytes: a non-UTF-8 file is not empty, and a CRLF file must not
+    # get LF lines appended.
+    target = _inspect_for_append(path, path_display, content, target)
+    if isinstance(target, Message):
+        yield target
         return
-    if conflict:
-        yield Message(
-            "system",
-            f"Append aborted: {path_display} {conflict}, and append writes UTF-8, "
-            "which would garble the new text. The file is unchanged. Find out its "
-            "encoding and line endings and add the text with those instead, e.g. "
-            "with Python's open(path, 'a', encoding=..., newline='').",
-            metadata={"tool_status": "failed"},
-        )
-        return
-    if newline:
+    if target.newline:
         content = content.replace("\r\n", "\n")
-    if not ends_with_newline:
+    if not target.last_line_ended:
         content = "\n" + content
 
     # Hooks may have replaced the destination; do not open a FIFO or device.
@@ -540,7 +591,7 @@ def execute_append_impl(
 
     file_history.before_write(path)
     try:
-        with open(path, "a", encoding="utf-8", newline=newline) as f:
+        with open(path, "a", encoding="utf-8", newline=target.newline) as f:
             f.write(content)
     except BaseException:
         file_history.forget(path)
@@ -633,6 +684,13 @@ def _validate_and_execute(
 
         execute_fn = save_confirmed
         preview_fn = baseline.preview
+    else:
+        # Before anybody is asked to approve it.
+        target = _inspect_for_append(resolve_in_workspace(path), path, code)
+        if isinstance(target, Message):
+            yield target
+            return
+        execute_fn = partial(execute_append_impl, seen=target)
 
     yield from execute_with_confirmation(
         code,
