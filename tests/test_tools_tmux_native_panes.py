@@ -267,3 +267,35 @@ def test_keys_that_close_the_pane_are_reported_as_sent(
     monkeypatch.setattr(tmux, "sleep", until_closed)
     sent = tmux.send_keys("gptme_2", "Enter").content
     assert sent.startswith("Sent 'Enter' to pane `gptme_2`, but"), sent
+
+
+def test_slow_tmux_does_not_replace_the_output_already_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def timed_out() -> Exception:
+        return subprocess.TimeoutExpired("tmux", 10)
+
+    def answer(code: int, out: str = "", err: str = "") -> Any:
+        return subprocess.CompletedProcess([], code, out, err)
+
+    monkeypatch.setattr(tmux, "sleep", lambda _: None)
+
+    def replies(*items: Any) -> None:
+        queue = iter(items)
+
+        def run(*_args: Any, **_kwargs: Any) -> Any:
+            item = next(queue)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+        monkeypatch.setattr(tmux.subprocess, "run", run)
+
+    replies(answer(0, "LAST_WORDS"), timed_out(), answer(1, err="can't find pane"))
+    ended = tmux.wait_for_output("gptme_1", timeout=60, stable_time=30).content
+    assert "can no longer be read" in ended, ended
+    assert "LAST_WORDS" in ended
+
+    replies(timed_out())
+    inspected = tmux.inspect_pane("gptme_1").content
+    assert inspected == "Failed to inspect tmux pane `gptme_1`: timed out"

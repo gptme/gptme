@@ -260,6 +260,10 @@ class _PaneUnreadable(Exception):
     """tmux refused to read a pane, usually because its session has ended."""
 
 
+class _PaneTimeout(_PaneUnreadable):
+    """tmux took too long to answer; the pane may well still be there."""
+
+
 def _capture_pane(pane_id: str) -> str:
     """Capture the content of a tmux pane including scrollback history.
 
@@ -291,9 +295,9 @@ def _capture_pane(pane_id: str) -> str:
             text=True,
             timeout=10,
         )
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as e:
         logger.warning(f"tmux capture-pane timed out for pane {pane_id}")
-        return ""
+        raise _PaneTimeout("timed out") from e
     if result.returncode != 0:
         raise _PaneUnreadable(
             result.stderr.strip() or f"tmux exited with code {result.returncode}"
@@ -628,6 +632,14 @@ def wait_for_output(
         elapsed = time.time() - start_time
         try:
             current_output = _capture_pane(session_id)
+        except _PaneTimeout:
+            # Nothing was read, so this is neither new output nor a stable one.
+            last_change_time = time.time()
+            elapsed = last_change_time - start_time
+            if elapsed < timeout:
+                sleep(poll_interval)
+                continue
+            current_output = last_output or ""
         except _PaneUnreadable as e:
             if last_output is None:
                 return Message(
