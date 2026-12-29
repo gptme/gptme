@@ -412,6 +412,18 @@ def test_a_word_that_moved_to_the_files_replaces_the_current_folder(
         assert reads_secret(command, project)
 
 
+def test_a_later_word_can_take_the_file_away_again(project: Path) -> None:
+    for name in ("a.py", "b.py", "-m"):
+        (project / name).write_text("x\n")
+    # `--exclude a.py b.py -m 3`: b.py is the pattern, 3 a value, no file is named.
+    assert reads_secret("grep -rv --exclude *.py -* 3", project)
+    assert reads_secret("grep -rv -* --exclude *.py 3", project)
+    # With nullglob, *.zz is no word at all and a.py takes its place.
+    assert reads_secret("rg -v -g *.zz *.py", project)
+    (project / "-m").unlink()
+    assert not reads_secret("grep -rv --exclude *.py 3", project)
+
+
 @pytest.mark.parametrize(
     ("command", "secret"),
     [

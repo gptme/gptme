@@ -1543,6 +1543,8 @@ def find_secret_reach(
             # is the pattern or an option's value. Of `ag -g p*` only the first match
             # takes that place, the others are files. The same word can also be a file
             # (`grep --exclude p* TODO p*`), so compare how often it stands in each.
+            moved_to_files = False  # at least one word became a file
+            roles_unclear = False
             argument_counts = Counter({w: len(g) for w, g in argument_globs.items()})
             for word in argument_counts - Counter(files):
                 # Count each place by itself: one match in two places moves nothing.
@@ -1554,21 +1556,19 @@ def find_secret_reach(
                 ]
                 names = {m for place in matches_by_place for m in place}
                 cut_short_glob = any(globs) and budget.expansion_truncated
+                # A match that is an option can take the next word as its value. A
+                # glob without a match is dropped if the shell has nullglob set.
+                roles_unclear |= cut_short_glob or any(
+                    part.startswith("-") for m in names for part in Path(m).parts
+                )
+                roles_unclear |= any(
+                    place and not found
+                    for place, found in zip(globs, matches_by_place, strict=True)
+                )
                 if cut_short_glob or max(map(len, matches_by_place)) > 1:
                     # After an option's value the words move up: a match is the
                     # pattern, and what looked like the pattern is a file.
-                    options = any(
-                        part.startswith("-") for m in names for part in Path(m).parts
-                    )
-                    if (
-                        implicit_root
-                        and grep.patterns
-                        and not (cut_short_glob or options)
-                    ):
-                        # At least one word moved up to be a file, so the program
-                        # searches that and not the current folder.
-                        files.remove(".")
-                        implicit_root = False
+                    moved_to_files |= bool(grep.patterns)
                     files.extend([word, *grep.patterns])
                     grep.pattern_file = True
                 if names and (word in grep.patterns or word.startswith("-")):
@@ -1588,6 +1588,10 @@ def find_secret_reach(
                     grep.exclude_dirs = [
                         value if name == word else name for name in grep.exclude_dirs
                     ]
+            if implicit_root and moved_to_files and not roles_unclear:
+                # The program searches the word that moved up, not the current
+                # folder. Any other word can change that, so all were read first.
+                files.remove(".")
         stdin_operands: set[str] = set()
         own_redirects = [c for c in node.named_children if c.type.endswith("_redirect")]
         for raw in _stdin_redirect_raws([*own_redirects, *hoisted]):
