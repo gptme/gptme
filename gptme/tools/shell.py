@@ -315,7 +315,6 @@ Missing Python package (one-off task)?
 
 instructions = f"""
 Stateful Bash: foreground `cd`, exports and variables persist.
-Lines stop at the first nonzero exit, like `set -e`; add `|| true` where one is expected.
 Inspect files/git; run tests/commands. Prefer repo evidence.
 Available programs:
 {shell_programs_str}
