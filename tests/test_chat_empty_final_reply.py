@@ -586,9 +586,42 @@ def test_empty_message_after_a_tool_result_ends_the_turn(offline, headless):
     msgs = _run_step(chat, AFTER_TOOL, headless=headless)
 
     assert len(calls) == 1
-    assert [m.metadata for m in msgs] == [{"session_stop_outcome": "completed"}]
+    # Back at the prompt is not a finished run: a chat records no outcome.
+    ended = {"session_stop_outcome": "completed"} if headless else {"empty_reply": True}
+    assert [m.metadata for m in msgs] == [ended]
     assert msgs[0].ui_only and msgs[0].hide
     assert chat._should_prompt_for_input(Log(AFTER_TOOL + msgs))
+
+
+def test_leaving_a_chat_after_an_empty_message_records_no_finished_run(offline):
+    from gptme.tools.complete import session_end_metadata_hook
+
+    chat, _ = offline
+    init_tools(allowlist=["shell"])
+    chat._test_finish.update(EMPTY_MESSAGE)
+    manager = MagicMock(logdir=None)
+    manager.history_log.messages = AFTER_TOOL + _run_step(chat, AFTER_TOOL, False)
+
+    assert list(session_end_metadata_hook(manager)) == []
+
+
+def test_reply_is_read_in_the_format_it_was_written_in():
+    """The server's step has no tool format in the context, only in the reply."""
+    from gptme.chat import _empty_reply_ends_turn
+
+    init_tools(allowlist=["shell"])
+    call = '\n@shell(call_1): {"command": "echo saved"}'
+    metadata: MessageMetadata = {"tool_format": "tool"}
+    reply = Message("assistant", call, metadata=metadata)
+
+    assert _empty_reply_ends_turn([AFTER_TOOL[0], reply, AFTER_TOOL[2]], arrived=True)
+
+
+def test_compaction_does_not_resume_a_turn_that_ended_empty():
+    from gptme.tools.autocompact.hook import _owes_model_response
+
+    assert _owes_model_response(AFTER_TOOL)
+    assert not _owes_model_response(AFTER_TOOL + [MARKER])
 
 
 @pytest.mark.parametrize("headless", [True, False])
@@ -621,15 +654,16 @@ def _message(text: str | None = "", status: str = "completed") -> dict:
     return {"type": "message", "id": "msg_1", "status": status, "content": content}
 
 
-def _closing_events(done: dict | None, output: list[dict]) -> list[dict]:
+def _closing_events(done: dict | None, output: list[dict], opened: int = 1):
     """The events of a gpt-6-astra reply that streamed no delta."""
-    events: list[dict] = [
-        {"type": "response.created", "response": {}},
+    events: list[dict] = [{"type": "response.created", "response": {}}]
+    events += [
         {
             "type": "response.output_item.added",
-            "output_index": 0,
+            "output_index": index,
             "item": _message(None, "in_progress"),
-        },
+        }
+        for index in range(opened)
     ]
     if done is not None:
         events.append(
@@ -708,3 +742,13 @@ def test_only_a_closed_empty_message_counts_as_arrived(
     error = EmptyStreamError("gpt-5.4", metadata)
     assert error.empty_message is empty
     assert error.normal_finish is empty
+
+
+def test_message_that_was_opened_and_never_closed_may_have_held_the_answer():
+    from gptme.llm.openai_responses import _stream_responses_events
+
+    for opened, calls in ((1, 1), (2, 0)):
+        seen = Mock()
+        events = _closing_events(_message(), [], opened)
+        assert not list(_stream_responses_events(events, empty_message_callback=seen))
+        assert seen.call_count == calls

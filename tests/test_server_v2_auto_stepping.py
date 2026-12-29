@@ -2,6 +2,7 @@
 
 import logging
 import os
+import time
 import unittest.mock
 
 import pytest
@@ -370,6 +371,68 @@ def test_empty_stream_is_not_persisted_as_assistant_turn(
     assert not any(m["role"] == "assistant" for m in messages)
     assert messages[-1]["role"] == "system"
     assert "ended without any output" in messages[-1]["content"]
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(30)
+def test_empty_message_after_a_tool_ends_the_turn(
+    setup_conversation, event_listener, wait_for_event, auth_headers
+):
+    """ChatGPT closes a turn with an empty message when it has nothing to add to
+    what the tool printed: no error, no empty reply, and the chat goes on."""
+    from gptme.llm import _StreamWithMetadata
+
+    port, conversation_id, session_id = setup_conversation
+    url = f"http://localhost:{port}/api/v2/conversations/{conversation_id}"
+    replies = iter(["```shell\necho from-the-tool\n```", "", "a real answer"])
+
+    def stream(messages, model, tools=None, **kwargs):
+        reply = next(replies)
+
+        def gen():
+            yield from [reply] if reply else []
+            return {"usage": {"output_tokens": 4}, "empty_message": not reply}
+
+        return _StreamWithMetadata(gen(), model)
+
+    def ask(content, done):
+        message = {"role": "user", "content": content}
+        requests.post(url, json=message, headers=auth_headers)
+        step = {
+            "session_id": session_id,
+            "model": "openai/mock-model",
+            "auto_confirm": 1,
+        }
+        deadline = time.monotonic() + 20
+        # 409 while the step before is still being released
+        while (
+            requests.post(f"{url}/step", json=step, headers=auth_headers).status_code
+            == 409
+        ):
+            assert time.monotonic() < deadline
+            time.sleep(0.1)
+        while time.monotonic() < deadline:
+            log = requests.get(url, headers=auth_headers).json()["log"]
+            if done(log[-1]):
+                return log
+            time.sleep(0.1)
+        raise AssertionError(f"the turn did not end: {log[-1]}")
+
+    with unittest.mock.patch("gptme.server.session_step._stream", stream):
+        log = ask(
+            "Run echo from-the-tool and nothing else",
+            lambda last: (last.get("metadata") or {}).get("empty_reply"),
+        )
+        assert any("from-the-tool" in m["content"] for m in log[-3:])
+        assert [m["role"] for m in log].count("assistant") == 1
+        assert not any(m["content"].startswith("Error:") for m in log)
+        assert log[-1]["hide"]  # the marker, not shown
+        assert wait_for_event(event_listener, "step_complete")
+        events = event_listener["event_sequence"]
+        assert "error" not in events
+        assert events.count("generation_complete") == 1  # the reply with the tool call
+
+        ask("And now?", lambda last: last["content"] == "a real answer")
 
 
 @pytest.mark.timeout(30)

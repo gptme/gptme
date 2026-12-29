@@ -5818,6 +5818,7 @@ class GptmeApp(App):
                 interrupt_recorded = False
                 interrupt: KeyboardInterrupt | None = None
                 declined = False
+                turn_ended = False
                 response: Message | None = None
                 # Ctrl+C raises KeyboardInterrupt into this thread while in
                 # step() (see action_interrupt): Textual's raw-mode Ctrl+C is a
@@ -5850,7 +5851,7 @@ class GptmeApp(App):
                             if msg.role == "assistant":
                                 response = msg
                             elif is_turn_end_marker(msg):
-                                outcome = "completed"
+                                turn_ended = True
                             if msg.content == DECLINED_CONTENT:
                                 declined = True
                             if (
@@ -5905,6 +5906,9 @@ class GptmeApp(App):
                     )
                 except Exception:  # cosmetic: never fail the turn over it
                     logger.warning("Failed to start auto-naming", exc_info=True)
+                if turn_ended:  # on an empty reply, before the step limit counts it
+                    outcome = "completed"
+                    break
                 step_count += 1
                 if max_steps is not None and step_count >= max_steps:
                     self.call_from_thread(

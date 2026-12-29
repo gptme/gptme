@@ -846,8 +846,14 @@ def _stream_responses_events(
         return
     if event_types and not message_emitted and not streamed_reasoning:
         output_items = _obj_get(response_obj, "output", None) or []
-        # A rejected call leaves nothing either, and that is not an empty message.
-        if not calls.calls and _is_empty_message([*closed_items, *output_items]):
+        # An item that was opened and never closed may have held the answer. A
+        # rejected call leaves nothing either, and that is not an empty message.
+        opened = event_types.get("response.output_item.added", 0)
+        if (
+            not calls.calls
+            and (output_items or opened <= len(closed_items))
+            and _is_empty_message([*closed_items, *output_items])
+        ):
             logger.debug("Responses stream closed with an empty message")
             if empty_message_callback is not None:
                 empty_message_callback()

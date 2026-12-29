@@ -54,13 +54,13 @@ from .tools import (
     execute_msg,
     get_native_tools,
     get_tool_format,
-    has_tool,
 )
 from .tools._url_safety import set_session_allow_hosts
 from .tools.base import unanswered_call_ids
 from .tools.complete import (
     SessionCompleteException,
     answered_auto_reply_nudge,
+    empty_reply_marker,
     is_turn_end_marker,
 )
 from .util import console, path_with_tilde
@@ -83,7 +83,7 @@ from .util.reduce import ContextLimitError
 from .util.sound import print_bell
 from .util.terminal import flush_stdin, set_current_conv_name, terminal_state_title
 from .util.turn_state import has_pending_tooluse as _has_pending_tooluse
-from .util.turn_state import mid_turn_hook_msg
+from .util.turn_state import mid_turn_hook_msg, tool_uses
 from .util.unrun_results import correction_after_step
 
 logger = logging.getLogger(__name__)
@@ -133,7 +133,7 @@ def _empty_reply_ends_turn(
                 msg.metadata or {}
             )
         if msg.role == "assistant":
-            if not any(True for _ in ToolUse.iter_from_content(msg.content)):
+            if not tool_uses(msg):
                 # The last reply has no tool call (nothing ran since), or an
                 # earlier tool-free reply already answered the last prompt.
                 return saw_tool_step
@@ -1850,17 +1850,8 @@ def step(
             level = logging.DEBUG if arrived else logging.WARNING
             logger.log(level, "Model ended the turn with an empty reply")
             # End the turn through the normal loop (background jobs still get
-            # their wait) and leave a hidden stop marker so a resume returns to
-            # the prompt instead of regenerating. No empty assistant message.
-            yield Message(
-                "system",
-                "Model ended the turn with an empty reply.",
-                ui_only=True,
-                hide=True,
-                metadata={"empty_reply": True}  # auto_reply_hook decides
-                if has_tool("complete")
-                else {"session_stop_outcome": "completed"},
-            )
+            # their wait) and leave a hidden stop marker. No empty assistant message.
+            yield empty_reply_marker(headless=_headless_run.get())
             return
         # Retain the parser even for replies with no calls: XML examples in a
         # markdown explanation must not become writes after a format switch.
