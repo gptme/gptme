@@ -299,6 +299,10 @@ def test_ag_range_without_a_match_across_lines(project: Path) -> None:
         # `ag -v -p notes.txt package.json .`: the dot is the folder to search.
         "ag -v -p [np][oa]* .",
         "grep -v --exclude p* *.txt *.env",
+        # The same word is an option's value and a file.
+        "grep -v --exclude p* TODO p*",
+        "grep -v --exclude p* 'p*' p*",
+        "grep -v --exclude p* -f p*",
     ],
 )
 def test_glob_in_place_of_the_pattern_reads_the_other_matches(
@@ -320,6 +324,9 @@ def test_glob_in_place_of_the_pattern_reads_the_other_matches(
         "grep -v n*",
         "grep -l p*",  # prints names only
         "rg --files p*",
+        "grep token n* n*",
+        "grep -v --exclude 'p*' TODO n*",
+        "grep -v --exclude pa* TODO pa*",  # one match: nothing moves
     ],
 )
 def test_glob_in_place_of_the_pattern_that_prints_no_secret(

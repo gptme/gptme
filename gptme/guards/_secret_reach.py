@@ -10,6 +10,7 @@ import glob
 import os
 import re
 import shlex
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from functools import partial
@@ -1516,6 +1517,7 @@ def find_secret_reach(
         # expansion. Glob them directly: reparsing would expand literal $/quotes
         # from variable values a second time, unlike the shell.
         patterns: dict[str, list[str]] = {word: [word] for word in extra_files}
+        argument_counts: Counter[str] = Counter()
         for child in [*node.children_by_field_name("argument"), *extra_arg_nodes]:
             raw = (child.text or b"").decode()
             # Quoted metacharacters are literal filenames too. Include them so
@@ -1523,16 +1525,17 @@ def find_secret_reach(
             expanded_patterns = _glob_patterns(raw, include_literal=True)
             if expanded_patterns:
                 try:
-                    patterns.setdefault(argument_word(child), []).extend(
-                        expanded_patterns
-                    )
+                    word = argument_word(child)
                 except (ValueError, IndexError):
-                    pass
+                    continue
+                patterns.setdefault(word, []).extend(expanded_patterns)
+                argument_counts[word] += 1
         if grep:
             # The shell expands an unquoted glob before the program sees which word
             # is the pattern or an option's value. Of `ag -g p*` only the first match
-            # takes that place, the others are files.
-            for word in [w for w in patterns if w not in files]:
+            # takes that place, the others are files. The same word can also be a file
+            # (`grep --exclude p* TODO p*`), so compare how often it stands in each.
+            for word in argument_counts - Counter(files):
                 globs = [p for p in patterns[word] if glob.has_magic(p)]
                 expanded = [
                     path
