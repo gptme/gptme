@@ -5,6 +5,7 @@ Gives the assistant the ability to save whole files, or append to them.
 import codecs
 import os
 import re
+import time
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from functools import partial
@@ -123,11 +124,17 @@ _WIDE_ENCODINGS = (
 )
 
 
+# FAT counts time in steps of two seconds, and some network drives do too. A file
+# changed this recently can change again and keep its times.
+_SETTLED_SECONDS = 3
+
+
 @dataclass(frozen=True)
 class _AppendTarget:
     """What append has to know about a file before it adds to it."""
 
     # Device, inode, size and times: tells whether the file changed since.
+    # None if they can't tell, because the file is new or was changed just now.
     stamp: tuple[int, ...] | None = None
     # As ``detect_newline`` on the whole content; "" for a new or empty file.
     newline: str = ""
@@ -147,14 +154,16 @@ class _AppendTarget:
             return cls()
         with f:
             stat = os.fstat(f.fileno())
-            stamp = (
+            stamp: tuple[int, ...] | None = (
                 stat.st_dev,
                 stat.st_ino,
                 stat.st_size,
                 stat.st_mtime_ns,
                 stat.st_ctime_ns,
             )
-            if seen and seen.stamp == stamp:
+            if time.time() - max(stat.st_mtime, stat.st_ctime) < _SETTLED_SECONDS:
+                stamp = None
+            if seen and stamp and seen.stamp == stamp:
                 return seen
 
             start = f.read(4)

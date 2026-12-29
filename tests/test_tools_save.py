@@ -1,9 +1,11 @@
 """Tests for the save and append tools."""
 
 import os
+import time
 import tracemalloc
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -714,7 +716,7 @@ def test_append_refuses_other_encoding_before_hooks(
 @pytest.mark.parametrize(
     ("rewritten", "expected"),
     [
-        # The same size, so only the time tells.
+        # The same size and time, so nothing but the content tells.
         (b"K\xe4se\n", None),
         (b"abc\r\n", b"abc\r\n" + "Öl\r\n".encode()),
         (b"abcd", b"abcd\n" + "Öl\n".encode()),
@@ -728,7 +730,21 @@ def test_append_looks_again_when_a_hook_changed_the_file(
 ) -> None:
     path = tmp_path / "notes.txt"
     path.write_bytes(b"abcd\n")
-    os.utime(path, (1, 1))
+    real_fstat = os.fstat
+
+    def fstat(fd: int) -> SimpleNamespace:
+        """Times in steps of two seconds and no time of the change, as on FAT."""
+        stat = real_fstat(fd)
+        fields: dict[str, Any] = {
+            n: getattr(stat, n) for n in ("st_dev", "st_ino", "st_size")
+        }
+        seconds = started - started % 2
+        for name in ("st_mtime", "st_ctime"):
+            fields |= {name: seconds, f"{name}_ns": seconds * 10**9}
+        return SimpleNamespace(**fields)
+
+    started = int(time.time())
+    monkeypatch.setattr(save_tool.os, "fstat", fstat)
 
     def hook(hook_type: HookType, **kwargs: object) -> Iterator[Message]:
         if hook_type == HookType.FILE_SAVE_PRE:
@@ -748,6 +764,8 @@ def test_append_reads_the_whole_file_only_once(
 ) -> None:
     path = tmp_path / "big.log"
     path.write_bytes("Käse\n".encode() * 1000)
+    later = time.time() + 60  # a file changed just now is read again
+    monkeypatch.setattr(save_tool.time, "time", lambda: later)
     reads: list[Path] = []
     real_decoder = save_tool.codecs.getincrementaldecoder
 
