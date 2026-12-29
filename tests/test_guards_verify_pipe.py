@@ -50,6 +50,8 @@ def test_split_pipelines_keeps_list_operators() -> None:
         ("pytest &> log", [["pytest"]]),
         ("pytest &>> log", [["pytest"]]),
         ("pytest >&2", [["pytest"]]),
+        ("pytest >| log", [["pytest"]]),
+        ("pytest 2>|log | tail", [["pytest"], ["tail"]]),
     ],
 )
 def test_redirections_are_consumed(command: str, words: list[list[str]]) -> None:
@@ -63,7 +65,9 @@ def test_redirections_are_consumed(command: str, words: list[list[str]]) -> None
         "cat <<< x",
         "diff <(a) b",
         "a >(b)",
-        "a >| b",
+        "a &>| b",
+        "a >>| b",
+        "a >&| b",
         "a |& b",
         "x>y",
         "a >",
@@ -84,6 +88,57 @@ def test_redirections_stay_refused_without_opt_in() -> None:
         shell_tokens.split_commands("pytest 2>&1")
     with pytest.raises(shell_tokens.Unsupported):
         shell_tokens.split_pipelines("pytest &> log")
+
+
+# --- `>|` writes a file even under noclobber; it is not a pipe (#7661) -------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "pytest -q >| log && git push",
+        "pytest -q >|log && git push",
+        "pytest -q 2>| err && git push",
+        "pytest -q 1>|log 2>&1 && git commit -m x",
+        "pytest -q \\\\>| log && git push",  # an escaped backslash, then `>|`
+        # Outside the grammar: the text fallback reads `>|` as a redirect too.
+        "(pytest -q >| log) && git push",
+        "{ pytest -q 2>| err; } && git push",
+    ],
+)
+def test_clobber_redirection_is_not_a_pipe(command: str) -> None:
+    assert guard.evaluate(command) is None
+
+
+@pytest.mark.parametrize(
+    ("command", "reason"),
+    [
+        ("pytest -q | tee log && git push", MASKED),
+        ("pytest -q >| log | tail && git push", MASKED),
+        ("pytest -q 2>| err | tee log && git push", MASKED),
+        # A quoted or escaped `>` is a word, so the bar after it is a pipe.
+        ("pytest -q \\>| tee log && git push", MASKED),
+        ("pytest -q '>'| tee log && git push", MASKED),
+        ("(pytest -q \\>| tee log) && git push", UNSUPPORTED),
+        ("(pytest -q '>'| tee log) && git push", UNSUPPORTED),
+        ("(pytest -q 2>| err | tee log) && git push", UNSUPPORTED),
+        # Bash rejects these, so their bar is not read as a redirect.
+        ("pytest -q &>| tee log && git push", UNSUPPORTED),
+        ("pytest -q >>| tee log && git push", UNSUPPORTED),
+    ],
+)
+def test_pipe_next_to_clobber_redirection_still_denies(
+    command: str, reason: str
+) -> None:
+    assert guard.evaluate(command) == reason
+
+
+def test_rewrite_keeps_clobber_redirection() -> None:
+    command = "pytest -q >| log | tail && git push"
+    assert guard.rewrite(command) == (
+        "{ ( set -o pipefail; pytest -q >| log | tail ); "
+        "case $? in 0) ;; *) exit $? ;; esac; } && git push"
+    )
 
 
 # --- Acceptance cases from gptme/gptme-contrib#2930 and #2941 ----------------
