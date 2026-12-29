@@ -84,3 +84,40 @@ def test_failed_fork_leaves_no_partial_conversation(
     # A concurrent listing that scanned the half-made fork must not publish it.
     assert api_v2._conversations_listing is None
     assert api_v2._conversations_cache is None
+
+
+def test_failed_fork_logs_warning_when_cleanup_leaves_directory(
+    client, monkeypatch, tmp_path, caplog
+):
+    project = tmp_path / "project"
+    project.mkdir()
+    r = client.put(
+        f"/api/v2/conversations/{_SRC}",
+        json={
+            "config": {"chat": {"workspace": str(project)}},
+            "messages": [{"role": "user", "content": "hello"}],
+        },
+    )
+    assert r.status_code == 200, r.get_json()
+    before = {p.name for p in get_logs_dir().iterdir()}
+    n = len(client.get(f"/api/v2/conversations/{_SRC}").get_json()["log"])
+
+    # Simulate shutil.rmtree failing to remove the partial fork directory
+    # (e.g. open file handle on Windows or permission/I/O error).
+    with (
+        caplog.at_level("WARNING", logger=api_v2.logger.name),
+        monkeypatch.context() as m,
+    ):
+        _fail_config_save(m)
+        m.setattr(api_v2.shutil, "rmtree", lambda *args, **kwargs: None)
+        r = client.post(f"/api/v2/conversations/{_SRC}/fork?after_message={n - 1}")
+
+    assert r.status_code == 507
+    leftover = {p.name for p in get_logs_dir().iterdir()} - before
+    assert len(leftover) == 1
+    leftover_name = next(iter(leftover))
+    assert any(
+        "Failed to clean up partial fork directory" in rec.message
+        and leftover_name in rec.message
+        for rec in caplog.records
+    ), [rec.message for rec in caplog.records]
