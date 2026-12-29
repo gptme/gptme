@@ -14168,8 +14168,10 @@ entries, duplicate names, dangling targets, or asymmetric links, making
 Forgetting a memory
 ~~~~~~~~~~~~~~~~~~~
 
-To correct a memory or remove just one fact, save it again with the same name
-and scope, using the full corrected text and a new first-line summary. The
+To correct a memory or remove just one fact, read it with ``gptme-util memory
+show <name>``, then save it again with the same name and scope, using the full
+corrected text and a new first-line summary. The scope is shown next to each
+folder where gptme lists the memories it loaded. The
 memory tool updates both the note and its line in ``MEMORY.md``. Do not patch
 or edit only the note file: that leaves the old index line for the next chat.
 For example, a memory saved with ``--scope user`` must be corrected with
@@ -23698,7 +23700,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 406,434 source lines · 634,584 test lines · generated 2026-12-29T20:48:25+00:00
+Profile: **monorepo** · 406,466 source lines · 634,646 test lines · generated 2026-12-29T22:03:04+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23751,8 +23753,8 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 154,187 | 12,069 | 7% | 2026-12-29 |
-| Tools | 72,129 | 0 | 0% | 2026-12-29 |
+| Core | 154,197 | 12,069 | 7% | 2026-12-29 |
+| Tools | 72,151 | 0 | 0% | 2026-12-29 |
 | Web UI | 69,517 | 80,953 | 54% | 2026-12-29 |
 | Server | 34,521 | 0 | 0% | 2026-12-29 |
 | Eval | 33,577 | 153 | 0% | 2026-12-28 |
@@ -23762,7 +23764,7 @@ Counts exclude prose and configuration files.
 | site | 3,437 | 353 | 9% | 2026-12-26 |
 | docs | 732 | 0 | 0% | 2026-12-29 |
 | .github | 88 | 0 | 0% | 2026-12-29 |
-| Tests | 0 | 540,789 | 100% | 2026-12-29 |
+| Tests | 0 | 540,851 | 100% | 2026-12-29 |
 
 # Trend (weekly git samples)
 
@@ -23775,7 +23777,7 @@ Counts exclude prose and configuration files.
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
 | 2026-W52 | 38b893ea56 | 401,373 | 622,740 | `gptme/server/api_v2.py` (6,983) |
-| 2026-W53 | 8e5e4033b4 | 406,434 | 634,584 | `gptme/server/api_v2.py` (7,054) |
+| 2026-W53 | b2f811f56f | 406,466 | 634,646 | `gptme/server/api_v2.py` (7,054) |
 
 
    :parser: myst_parser.parsers.docutils_

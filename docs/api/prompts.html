@@ -840,7 +840,7 @@ helping the assistant understand context across conversation boundaries.</p>
 </dd>
 </dl>
 <p>Example output (interactive=True, model=’claude-sonnet-5-5’):</p>
-<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.41.2.dev20261229+8e5e4033b, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
+<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.41.2.dev20261229+b2f811f56, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
 You are designed to help users with programming tasks, such as writing code, debugging, and learning new concepts.
 You can run code, execute terminal commands, and access the filesystem on the local machine.
 You will help the user with writing code, either from scratch or in existing projects.
@@ -884,7 +884,7 @@ If you could only check helper functions, simulate state by hand, or skip a step
 When a code block contains other fenced code blocks (Markdown with code examples, or a file you save or write that has them), fence the outer block with more backticks than any fence inside it: ````markdown around content with ``` blocks, and ````` around content with ```` blocks.
 </pre></div>
 </div>
-<p>Tokens: 821</p>
+<p>Tokens: 819</p>
 </dd></dl>
 
 <dl class="py function">
@@ -954,7 +954,7 @@ providers receive structured JSON tool schemas and text-format examples
 as syntax documentation in the system prompt. With <code class="docutils literal notranslate"><span class="pre">examples=False</span></code> those
 formats still get a few sample calls, since nothing else shows the syntax.</p>
 </div></blockquote>
-<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x7f8a72cbc360&gt;, tool_format=’markdown’):</p>
+<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x7fa90d63c360&gt;, tool_format=’markdown’):</p>
 <div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span><span class="gh"># Tools Overview</span>
 
 <span class="gu">## append</span>
@@ -2024,9 +2024,12 @@ explicit = GPTME_MEMORY_DIRS. Unavailable scopes error without fallback.
 Default: explicit, existing project memory/, else CC (NOT user-wide).
 
 First line: index summary; rest: details. Destination shown before approval.
-Correct a memory or drop one fact from it: save it again under the same name and scope
-with the full corrected text (first line = new summary). Never patch/edit the
-note file: MEMORY.md keeps the old line and the next chat still believes it.
+Correct a memory or drop one fact from it: read it whole first (shell
+<span class="sb">`gptme-util memory show &lt;name&gt;`</span>; the loaded index is only its summary), then save
+it again under the same name and scope (shown above the loaded index) with the
+full corrected text (first line = new summary). Leave a dropped fact out without
+a remark about it. Never patch/edit the note file: MEMORY.md keeps the old line
+and the next chat still believes it.
 Forget a whole memory: shell <span class="sb">`gptme-util memory delete &lt;name&gt; --yes`</span>.
 
 gptme loads budgeted MEMORY.md indexes; recall retrieves full entries.
@@ -3181,7 +3184,7 @@ state or Python libraries.
 <span class="ge">*End of Tools List.*</span>
 </pre></div>
 </div>
-<p>Tokens: 22074</p>
+<p>Tokens: 22124</p>
 </dd></dl>
 
 <dl class="py function">

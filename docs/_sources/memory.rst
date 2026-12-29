@@ -386,8 +386,10 @@ entries, duplicate names, dangling targets, or asymmetric links, making
 Forgetting a memory
 ~~~~~~~~~~~~~~~~~~~
 
-To correct a memory or remove just one fact, save it again with the same name
-and scope, using the full corrected text and a new first-line summary. The
+To correct a memory or remove just one fact, read it with ``gptme-util memory
+show <name>``, then save it again with the same name and scope, using the full
+corrected text and a new first-line summary. The scope is shown next to each
+folder where gptme lists the memories it loaded. The
 memory tool updates both the note and its line in ``MEMORY.md``. Do not patch
 or edit only the note file: that leaves the old index line for the next chat.
 For example, a memory saved with ``--scope user`` must be corrected with
