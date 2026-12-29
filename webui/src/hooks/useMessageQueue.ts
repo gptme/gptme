@@ -18,6 +18,8 @@ export interface QueuedMessage {
 const queues = new Map<string, QueuedMessage[]>();
 /** Queues of chats no composer shows right now, as this page last knew them. */
 const parked = new Map<string, QueuedMessage[]>();
+/** What this page last wrote to storage: anything else there is another tab's doing. */
+const written = new Map<string, string>();
 const listeners = new Set<() => void>();
 const empty: QueuedMessage[] = [];
 const newId = () =>
@@ -32,18 +34,24 @@ function parkQueues() {
 export function forgetQueueMemory() {
   queues.clear();
   parked.clear();
+  written.clear();
 }
 
+const interrupted = { sending: false, uploadFailed: true, saveUnknown: true };
+
 /**
- * Storage decides which messages are still queued, since another tab may have sent
- * or edited them. A message this page queued itself and never started to send keeps
- * its files and may still go out on its own; after a reload it needs a Retry.
+ * A queue that only this page touched goes on where it was, files included. After a
+ * reload, or once another tab changed it, each message needs a Retry: sending it from
+ * here could post it twice.
  */
 function readQueue(key: string): QueuedMessage[] {
-  const known = new Map(parked.get(key)?.map((item) => [item.id, item]));
+  const mine = parked.get(key);
   parked.delete(key);
   try {
-    const saved: unknown = JSON.parse(localStorage.getItem(`${key}:queue`) || '[]');
+    const stored = localStorage.getItem(`${key}:queue`);
+    if (mine && stored && stored === written.get(key))
+      return mine.map((item) => (item.sending ? { ...item, ...interrupted } : item));
+    const saved: unknown = JSON.parse(stored || '[]');
     if (!Array.isArray(saved)) return [];
     return saved
       .filter(
@@ -53,27 +61,14 @@ function readQueue(key: string): QueuedMessage[] {
           !!item.options &&
           typeof item.options === 'object'
       )
-      .map((item) => {
-        const mine = known.get(item.id);
-        // Stored prompts with files always count as failed: no other page has the files.
-        const triedElsewhere =
-          item.sending || item.saveUnknown || (item.uploadFailed && !item.missingFiles?.length);
-        if (mine && !mine.sending && !triedElsewhere && mine.text === item.text)
-          return {
-            ...item,
-            options: mine.options,
-            uploadFailed: mine.uploadFailed,
-            missingFiles: mine.missingFiles,
-          };
-        return {
-          ...item,
-          id: item.id || newId(),
-          sending: false,
-          uploadFailed: true,
-          // A send interrupted by reload has the same ambiguous outcome as a lost response.
-          ...(item.sending || item.saveUnknown ? { saveUnknown: true } : {}),
-        };
-      });
+      .map((item) => ({
+        ...item,
+        id: item.id || newId(),
+        sending: false,
+        uploadFailed: true,
+        // A send interrupted by reload has the same ambiguous outcome as a lost response.
+        ...(item.sending || item.saveUnknown ? { saveUnknown: true } : {}),
+      }));
   } catch {
     return [];
   }
@@ -122,8 +117,10 @@ export function useMessageQueue(key: string | null) {
         };
       });
       try {
-        if (serializable.length) localStorage.setItem(`${key}:queue`, JSON.stringify(serializable));
+        const stored = JSON.stringify(serializable);
+        if (serializable.length) localStorage.setItem(`${key}:queue`, stored);
         else localStorage.removeItem(`${key}:queue`);
+        written.set(key, stored);
       } catch {
         // Settling a finished send must still unlock the UI; storage keeps the
         // stale row (restored as unconfirmed) until the next successful write.

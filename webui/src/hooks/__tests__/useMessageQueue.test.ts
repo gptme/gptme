@@ -111,27 +111,36 @@ describe('durable message queue', () => {
     expect(withFile.options.pendingFiles![0]).toBe(file);
   });
 
-  it('follows storage when another tab sent, edited or tried to send a message meanwhile', () => {
+  it('goes on with the rest when its chat was left during a send', () => {
     const first = renderHook(() => useMessageQueue('owner-a'));
     act(() =>
-      first.result.current[1](
-        ['sent', 'edited', 'sending', 'failed'].map((id) => ({ id, text: id, options: {} }))
-      )
-    );
-    first.unmount();
-    localStorage.setItem(
-      'owner-a:queue',
-      JSON.stringify([
-        { id: 'edited', text: 'new text', options: {} },
-        { id: 'sending', text: 'sending', sending: true, options: {} },
-        { id: 'failed', text: 'failed', sending: false, uploadFailed: true, options: {} },
+      first.result.current[1]([
+        { id: 'head', text: 'sending', sending: true, options: {} },
+        { id: 'next', text: 'still queued', options: {} },
       ])
     );
+    first.unmount();
+    const [head, next] = renderHook(() => useMessageQueue('owner-a')).result.current[0];
+    expect(head).toMatchObject({ sending: false, uploadFailed: true, saveUnknown: true });
+    expect(next.uploadFailed).toBeFalsy();
+  });
+
+  it.each([
+    ['sent one', [{ id: 'b', text: 'b', options: {} }]],
+    ['edited one', [{ id: 'a', text: 'new', options: {} }]],
+    ['is sending one', [{ id: 'a', text: 'a', sending: true, uploadFailed: true, options: {} }]],
+    [
+      'failed to send one',
+      [{ id: 'a', text: 'a', sending: false, uploadFailed: true, options: {} }],
+    ],
+    ['is about to retry one', [{ id: 'a', text: 'a', uploadFailed: false, options: {} }]],
+  ])('sends nothing by itself when another tab %s meanwhile', (_what, stored) => {
+    const first = renderHook(() => useMessageQueue('owner-a'));
+    act(() => first.result.current[1](['a', 'b'].map((id) => ({ id, text: id, options: {} }))));
+    first.unmount();
+    localStorage.setItem('owner-a:queue', JSON.stringify(stored));
     const items = renderHook(() => useMessageQueue('owner-a')).result.current[0];
-    expect(items).toMatchObject([
-      { text: 'new text', uploadFailed: true },
-      { text: 'sending', uploadFailed: true, saveUnknown: true },
-      { text: 'failed', uploadFailed: true },
-    ]);
+    expect(items.map((item) => item.text)).toEqual(stored.map((item) => item.text));
+    expect(items.every((item) => item.uploadFailed)).toBe(true);
   });
 });

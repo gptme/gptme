@@ -907,8 +907,10 @@ export const ChatInput: FC<Props> = ({
   // Conversation change disarms wasBusy so A's queue cannot flush through B.
   // Returning to idle A with a surviving sendable queue must re-arm, or the
   // messages sit forever with no Retry control. Until A's event stream is back,
-  // idle may only mean that the running turn isn't known yet.
-  const streamReady = conversation?.isConnected !== false;
+  // idle may only mean that the running turn isn't known yet. If the stream was
+  // given up, try anyway: a send that fails gets its Retry.
+  const streamReady =
+    conversation?.isConnected !== false || conversation.connectionStatus === 'disconnected';
   useEffect(() => {
     if (resume.current.key !== storageKey) resume.current = { key: storageKey, pending: true };
     if (!resume.current.pending || (!isBusy && !streamReady)) return;

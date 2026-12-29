@@ -2,7 +2,12 @@ import '@testing-library/jest-dom';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { observable } from '@legendapp/state';
 import { ChatInput } from '../ChatInput';
-import { conversations$, initConversation, setConnected } from '@/stores/conversations';
+import {
+  conversations$,
+  initConversation,
+  setConnected,
+  setConnectionStatus,
+} from '@/stores/conversations';
 
 jest.mock('@/hooks/useServerDefaultWorkspace', () => ({
   useServerDefaultWorkspaceLabel: () => undefined,
@@ -90,3 +95,26 @@ it.each(['another page', 'another chat'])(
     expect(onSend).toHaveBeenCalledTimes(1);
   }
 );
+
+it('offers a retry when the stream does not come back and the send fails', async () => {
+  const chat = conversations$.get('chat-a')!;
+  chat.isGenerating.set(true);
+  const onSend = jest.fn().mockRejectedValue(new Error('offline'));
+  const composer = (
+    <ChatInput conversationId="chat-a" autoFocus$={observable(false)} onSend={onSend} />
+  );
+  const { rerender } = render(composer);
+  const input = screen.getByRole('textbox', { name: 'Chat message' });
+  fireEvent.change(input, { target: { value: 'queued while busy' } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  rerender(<p>Settings</p>);
+  act(() => {
+    setConnectionStatus('chat-a', 'connecting');
+    chat.isGenerating.set(false);
+  });
+  rerender(composer);
+  expect(onSend).not.toHaveBeenCalled();
+  act(() => setConnectionStatus('chat-a', 'disconnected'));
+  expect(await screen.findByRole('button', { name: 'Retry send' })).toBeInTheDocument();
+  expect(onSend).toHaveBeenCalledTimes(1);
+});
