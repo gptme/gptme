@@ -131,7 +131,9 @@ def execute_with_confirmation(
         allow_edit: Whether to allow editing the content
         confirmation_workspace: Effective cwd passed to confirmation hooks
     """
+    from ..constants import DECLINED_CONTENT
     from ..hooks import ConfirmAction, get_confirmation
+    from ..hooks.confirm import skip_reason
 
     try:
         # Get the path and content
@@ -154,7 +156,9 @@ def execute_with_confirmation(
         )
 
         if result.action == ConfirmAction.SKIP:
-            msg = result.message or "Operation aborted: user chose not to run."
+            # A plain "no" reports what the chat loop and the TUI stop the turn on,
+            # as for tmux and ipython. A hook's own reason is for the model to read.
+            msg = skip_reason(result) or DECLINED_CONTENT
             # Declined or blocked by a confirmation hook (e.g. a guardrail): the
             # call did not run, which clients read from the structured status.
             yield Message("system", msg, metadata={"tool_status": "denied"})
@@ -193,10 +197,7 @@ def execute_with_confirmation(
                     default_confirm=True,
                 )
                 if edited_result.action != ConfirmAction.CONFIRM:
-                    msg = (
-                        edited_result.message
-                        or "Edited content was not confirmed; execution aborted."
-                    )
+                    msg = skip_reason(edited_result) or DECLINED_CONTENT
                     yield Message("system", msg, metadata={"tool_status": "denied"})
                     return
 

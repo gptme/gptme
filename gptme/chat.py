@@ -1396,18 +1396,19 @@ def _should_prompt_for_input(log: Log, manager: LogManager | None = None) -> boo
     # Scan the whole suffix after the last assistant/user for control markers.
     # A later tool result must not mask a decline, interrupt, or provider error;
     # a newer user turn supersedes the marker. Tool output with a call_id is
-    # never itself a control marker, even if its text matches one.
+    # never one, even if its text matches; a native call that was denied can be.
     has_recent_return_to_prompt = False
     for msg in reversed(log):
         if msg.role in ("assistant", "user"):
             break
+        meta = msg.metadata or {}
         if (
             msg.role == "system"
-            and not msg.call_id
+            and (not msg.call_id or meta.get("tool_status") == "denied")
             and (
                 msg.content in (INTERRUPT_CONTENT, DECLINED_CONTENT)
                 or msg.content.startswith(LLM_REQUEST_FAILED_PREFIX)
-                or (msg.metadata or {}).get("max_steps_stop") is True
+                or meta.get("max_steps_stop") is True
                 or is_turn_end_marker(msg)
             )
         ):
