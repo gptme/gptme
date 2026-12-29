@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -19,6 +20,7 @@ pytest.importorskip(
     "flask", reason="flask not installed, install server extras (-E server)"
 )
 
+from gptme.server import external_sessions
 from gptme.server.external_sessions import (
     CLIExternalSessionProvider,
     ExternalSessionProvider,
@@ -75,6 +77,62 @@ def test_cli_provider_limits_discovery(monkeypatch, transcripts, new_cli):
     assert calls.count(["discover", "--help"]) == 1
     # Opening one session reads one transcript.
     assert calls[-1] == ["transcript", str(transcripts[2]), "--json"]
+
+
+def test_cli_provider_remembers_failed_help_for_a_while(monkeypatch, transcripts):
+    """A failed `discover --help` is not retried on every request, but is retried later."""
+    provider = CLIExternalSessionProvider()
+    calls: list[list[str]] = []
+
+    def run_cli(args, timeout=60):
+        calls.append(args)
+        if args == ["discover", "--help"]:
+            return help_output
+        if args[0] == "discover":
+            return json.dumps({"sessions": [{"path": str(p)} for p in transcripts]})
+        return json.dumps(_transcript(args[1]))
+
+    help_output = None
+    now = 1000.0
+    monkeypatch.setattr(
+        external_sessions, "time", SimpleNamespace(monotonic=lambda: now)
+    )
+    monkeypatch.setattr(provider, "_run_cli", run_cli)
+    listed = provider.list_sessions(limit=100, days=30)
+    assert [i.trajectory_path for i in listed] == [str(p) for p in transcripts]
+    found = provider.get_session(listed[2].id, days=30)
+    assert found is not None
+
+    scans = [c for c in calls if "--json" in c and c[0] == "discover"]
+    base = ["discover", "--since", "30d", "--json"]
+    assert scans == [base, base]
+    assert calls.count(["discover", "--help"]) == 1
+
+    # The probe only timed out on a busy machine: the options come back later.
+    help_output = "--cc-newest N"
+    now += external_sessions._CLI_HELP_RETRY_SECONDS - 1
+    provider.list_sessions(limit=100, days=30)
+    assert calls.count(["discover", "--help"]) == 1
+    now += 1
+    provider.list_sessions(limit=100, days=30)
+    assert calls.count(["discover", "--help"]) == 2
+    assert "--cc-newest" in calls[-len(transcripts) - 1]
+
+
+def test_cli_provider_requests_share_one_help_call(monkeypatch):
+    provider = CLIExternalSessionProvider()
+    calls = []
+
+    def run_cli(args, timeout=60):
+        calls.append(args)
+        time.sleep(0.2)
+        return "--cc-newest N"
+
+    monkeypatch.setattr(provider, "_run_cli", run_cli)
+    with ThreadPoolExecutor(4) as pool:
+        supported = list(pool.map(provider._discover_supports, ["--cc-newest"] * 4))
+    assert supported == [True] * 4
+    assert calls == [["discover", "--help"]]
 
 
 @pytest.mark.parametrize("new_package", [True, False])
