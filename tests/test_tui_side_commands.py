@@ -1,5 +1,6 @@
 """Commands that run beside a turn in the TUI (gptme/gptme#7707)."""
 
+import json
 import sys
 import threading
 from collections import OrderedDict
@@ -9,14 +10,11 @@ import pytest
 
 pytest.importorskip("textual")
 
-from textual.widgets import Static
-
 from gptme.commands.side import SIDE_COMMANDS, run_side_command
-from gptme.hooks.elicitation import ElicitationRequest, ElicitationResponse
 from gptme.llm.models import get_model
 from gptme.logmanager import LogManager
 from gptme.message import Message
-from gptme.tui.app import ChatInput, ElicitScreen, GptmeApp, InfoMessage
+from gptme.tui.app import ChatInput, GptmeApp, InfoMessage
 
 LOG = [
     Message("system", "You are a helpful assistant."),
@@ -160,9 +158,7 @@ async def test_exit_while_generating(tmp_path, manager):
 
 
 @pytest.mark.asyncio
-async def test_feedback_asks_before_it_sends_during_a_turn(
-    tmp_path, manager, monkeypatch
-):
+async def test_feedback_gives_a_link_during_a_turn(tmp_path, manager, monkeypatch):
     monkeypatch.setenv("GPTME_FEEDBACK_POSTHOG_KEY", "phc_test")
     monkeypatch.setattr("gptme.tools.has_tool", lambda name: True)
     monkeypatch.setattr("gptme.dirs.get_data_dir", lambda: tmp_path / "data")
@@ -178,38 +174,43 @@ async def test_feedback_asks_before_it_sends_during_a_turn(
         app.generating = True
         app._set_state("awaiting confirmation")  # the turn has its own dialog
         await submit(app, pilot, "/feedback title: Too slow\nIt takes a minute.")
-        await wait_for(pilot, lambda: isinstance(app.screen, ElicitScreen))
+        await wait_for(pilot, lambda: "github.com/gptme/gptme/issues/new" in infos(app))
+        assert "nothing was sent" in infos(app)
         assert not sent
+        assert len(app.screen_stack) == 1
         assert app.state == "awaiting confirmation"
-        app.screen.dismiss(ElicitationResponse.cancel())
-        await wait_for(pilot, lambda: "the user declined" in infos(app))
-        assert not sent
-        assert app.state == "awaiting confirmation"
-        assert app.generating
         assert len(manager.log) == len(LOG)
 
 
-@pytest.mark.asyncio
-async def test_two_dialogs_behind_a_child_view_are_both_shown(tmp_path, manager):
-    """One slot lost the first of them, and the turn waited for it forever."""
-    app = GptmeApp(manager, workspace=tmp_path)
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app._child_view = Static()
-        answers: list[ElicitationResponse] = []
+def test_btw_during_a_tool_call_sends_no_unanswered_native_call(manager):
+    """Providers refuse a native call without its result; this one has none yet."""
+    from gptme.llm import llm_anthropic, llm_openai
+    from gptme.tools import get_tool, init_tools
 
-        def ask(prompt: str) -> None:
-            request = ElicitationRequest(type="text", prompt=prompt)
-            answers.append(app._ask_elicit(request))
+    init_tools(["shell"])
+    shell = get_tool("shell")
+    assert shell
+    with (
+        patch(
+            "gptme.llm.models.get_default_model",
+            return_value=get_model("openai/gpt-4o"),
+        ),
+        patch("gptme.llm.reply", return_value=Message("assistant", "ok")) as reply,
+    ):
+        run_side_command("/btw why?", manager)
+    msgs, tools = reply.call_args.args[0], reply.call_args.kwargs["tools"]
 
-        threads = [threading.Thread(target=ask, args=(p,)) for p in ("one", "two")]
-        for thread in threads:
-            thread.start()
-        await wait_for(pilot, lambda: len(app._pending_parent_confirm) == 2)
-        with patch.object(app, "_save_child_draft"), patch.object(Static, "remove"):
-            app.close_child()
-        for left in (1, 0):
-            await wait_for(pilot, lambda: isinstance(app.screen, ElicitScreen))
-            app.screen.dismiss(ElicitationResponse.cancel())
-            await wait_for(pilot, lambda n=2 - left: len(answers) == n)
-        assert not any(thread.is_alive() for thread in threads)
+    def payloads(tools) -> str:
+        return json.dumps(
+            [
+                llm_anthropic._prepare_messages_for_api(msgs, tools)[0],
+                llm_openai._prepare_messages_for_api(msgs, "openai/gpt-4o", tools)[0],
+            ]
+        )
+
+    assert "sleep 60" in payloads(tools)
+    assert '"tool_use"' not in payloads(tools)
+    assert '"tool_calls"' not in payloads(tools)
+    # the same log does hold such a call for a request that offers tools
+    assert '"tool_use"' in payloads([shell])
+    assert '"tool_calls"' in payloads([shell])

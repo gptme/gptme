@@ -3885,11 +3885,10 @@ class GptmeApp(App):
         self.pressed_at = 0.0
         self._child_drafts: dict[str, tuple[str, Selection, dict[str, str]]] = {}
         self._child_sends: set[tuple[str, float]] = set()
-        # A turn and a /feedback beside it can both ask while a child is shown.
-        self._pending_parent_confirm: list[
-            tuple[DialogScreen[Any], Callable[[Any], None]]
-        ] = []
-        # Threads of commands that run beside the turn; its status is not theirs.
+        self._pending_parent_confirm: (
+            tuple[DialogScreen[Any], Callable[[Any], None]] | None
+        ) = None
+        # Threads of commands that run beside the turn; they open no dialogs.
         self._side_threads: set[int] = set()
         self._parent_visibility: list[tuple[Widget, bool]] = []
         self._parent_scroll: tuple[float, float, bool, bool] | None = None
@@ -4093,8 +4092,9 @@ class GptmeApp(App):
         if self.inline:
             self._update_queued_view()
         self.call_after_refresh(self._restore_parent_view)
-        waiting, self._pending_parent_confirm = self._pending_parent_confirm, []
-        for dialog, callback in waiting:
+        if self._pending_parent_confirm is not None:
+            dialog, callback = self._pending_parent_confirm
+            self._pending_parent_confirm = None
             self.push_screen(dialog, callback)
 
     def _restore_parent_view(self) -> None:
@@ -6442,7 +6442,7 @@ class GptmeApp(App):
 
             dialog = ConfirmScreen(tool_use, preview, warning)
             if self._child_view is not None:
-                self._pending_parent_confirm.append((dialog, on_result))
+                self._pending_parent_confirm = (dialog, on_result)
             else:
                 self.push_screen(dialog, on_result)
 
@@ -6459,6 +6459,11 @@ class GptmeApp(App):
 
     def _tui_elicit_hook(self, request: ElicitationRequest) -> ElicitationResponse:
         """ELICIT hook; called from the worker thread, blocks on the dialog."""
+        if threading.get_ident() in self._side_threads:
+            # The turn owns the dialogs: one of a command beside it could cover
+            # an approval, or outlive the turn. /feedback then sends nothing and
+            # gives a link instead.
+            return ElicitationResponse(cancelled=True, unavailable=True)
         if request.type == "form":
             asked = False
             secret_form = any(f.type == "secret" for f in request.fields or [])
@@ -6504,13 +6509,11 @@ class GptmeApp(App):
         # Notify out-of-band sinks that the agent is about to block on the human.
         emit_turn_blocked("elicitation", request.prompt)
         self._restore_terminal()
-        beside_turn = threading.get_ident() in self._side_threads
         result: dict[str, ElicitationResponse] = {}
         done = threading.Event()
 
         def show() -> None:
-            if not beside_turn:
-                self._set_state("awaiting input")
+            self._set_state("awaiting input")
 
             def on_result(r: ElicitationResponse | None) -> None:
                 result["r"] = r or ElicitationResponse.cancel()
@@ -6518,7 +6521,7 @@ class GptmeApp(App):
 
             dialog = ElicitScreen(request, follow_up, secret_form)
             if self._child_view is not None:
-                self._pending_parent_confirm.append((dialog, on_result))
+                self._pending_parent_confirm = (dialog, on_result)
             else:
                 self.push_screen(dialog, on_result)
 
@@ -6527,8 +6530,7 @@ class GptmeApp(App):
             if self._quitting:
                 return ElicitationResponse.cancel()
         self._restore_terminal()
-        if not beside_turn:
-            self.call_from_thread(self._after_confirm)
+        self.call_from_thread(self._after_confirm)
         return result["r"]
 
     # ------------------------------------------------------------ actions
