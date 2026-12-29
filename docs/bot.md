@@ -108,8 +108,7 @@ jobs:
 ```
 
 The repository also needs **Settings → Actions → General → Allow GitHub Actions
-to create and approve pull requests**. Anyone who can label issues can start a
-run.
+to create and approve pull requests**.
 
 A label trigger is cheaper than a comment trigger: GitHub can't filter
 `issue_comment` events by their text, so a workflow that triggers on comments
@@ -171,6 +170,8 @@ repository itself uses only the label trigger.
 - Large refactors spanning many files
 
 ## Security Considerations
+
+These points are about the action's `@gptme` comment mode. For the label-triggered resolver, see [its limits](https://github.com/gptme/gptme-contrib/tree/master/scripts/github_isolated_resolver#limits); anyone who can label issues can start it.
 
 1. **Allowlist** - Only users on the allowlist can trigger the bot
 2. **Permissions** - The bot can push branches and write to issues and PRs, so protect your allowlist

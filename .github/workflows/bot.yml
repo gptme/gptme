@@ -132,7 +132,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -o pipefail
-          [ "$(jq -r .status publish.json)" = published ] || exit 0
+          if [ "$(jq -r .status publish.json)" != published ]; then
+            echo "::notice::The agent changed nothing, so there is no PR."
+            exit 0
+          fi
           branch=$(jq -r .branch publish.json)
           jq -r .pr_body publish.json > pr-body.md
           # --head matches the branch name only, so a fork PR from a branch of the
