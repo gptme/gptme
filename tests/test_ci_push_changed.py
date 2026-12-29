@@ -113,6 +113,23 @@ def test_should_run_skips_unchanged_and_recovers_after_earlier_failure(
     )
     assert changed is True
 
+    # c5 reverts c3 back to c1's webui tree: even though git diff c1..c5 is
+    # empty, c3 may have deployed before failing e2e, so the rollback must run.
+    (repo / "webui" / "app.ts").write_text("v1\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "c5: revert broken webui")
+    c5 = _git(repo, "rev-parse", "HEAD")
+
+    changed, _ = ci_push_changed.should_run(
+        repo="gptme/gptme",
+        workflow="webui.yml",
+        head_sha=c5,
+        patterns=["webui/**", "gptme/server/**"],
+        base_sha=c1,
+        cwd=str(repo),
+    )
+    assert changed is True
+
 
 def test_should_run_detects_rename_out_and_non_ascii_paths(tmp_path: Path) -> None:
     repo = _init_repo(tmp_path)

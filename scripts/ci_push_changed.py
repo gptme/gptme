@@ -102,7 +102,12 @@ def last_green_push_sha(
 def changed_files_between(
     base_sha: str, head_sha: str, *, cwd: str | None = None
 ) -> list[str] | None:
-    """Return files changed between *base_sha* and *head_sha*, or None on git error."""
+    """Return files touched by any commit in ``base_sha..head_sha``, or None on error.
+
+    Walking commits rather than diffing endpoints ensures a revert (``A -> B -> A``)
+    still reports the watched paths touched by ``B`` so a rollback deployment runs
+    when ``B`` deployed before failing a sibling job.
+    """
     for ref in (base_sha, head_sha):
         chk = subprocess.run(
             ["git", "cat-file", "-e", f"{ref}^{{commit}}"],
@@ -113,11 +118,29 @@ def changed_files_between(
         )
         if chk.returncode != 0:
             return None
+    anc = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", base_sha, head_sha],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if anc.returncode != 0:
+        return None
     # Disable rename detection so moving a watched file out of a watched path
-    # still reports the deleted source path, and use -z so non-ASCII or special
-    # characters are never C-quoted by Git.
+    # still reports the deleted source path, -m includes merge commits, and -z
+    # ensures non-ASCII or special characters are never C-quoted by Git.
     res = subprocess.run(
-        ["git", "diff", "--no-renames", "--name-only", "-z", base_sha, head_sha],
+        [
+            "git",
+            "log",
+            "-m",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            "--format=",
+            f"{base_sha}..{head_sha}",
+        ],
         cwd=cwd,
         capture_output=True,
         text=True,
