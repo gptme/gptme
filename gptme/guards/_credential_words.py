@@ -82,12 +82,34 @@ def _apply_edits(full: bytes, start: int, edits: list[tuple[int, int, bytes]]) -
     return text
 
 
+_ASSIGNED = re.compile(rb"[A-Za-z_]\w*=")
+
+
+def _assigned_substitutions(arguments: "list[Node]") -> list[tuple[int, int]]:
+    """Spans of unquoted `$(...)` in the value of `NAME=value` arguments.
+
+    shlex would split `HOME=$(mktemp -d)` at the space, and `env` would then seem
+    to have an option `-d)` and no command. Bash keeps it one word, unless the
+    output has spaces, and that is unknown for `HOME=$X` too. The commands inside
+    are checked on their own, as nodes of the same tree.
+    """
+    return [
+        (part.start_byte, part.end_byte)
+        for argument in arguments
+        if argument.type == "concatenation" and _ASSIGNED.match(argument.text or b"")
+        for part in argument.children
+        if part.type == "command_substitution"
+    ]
+
+
 def _split_node(node: "Node") -> list[str] | None:
     """Split a single AST node into normalized shell words, or None if unsplittable."""
+    values = _assigned_substitutions([node])
     try:
-        edits = _word_normalizer_edits(node, [], node.start_byte)
+        edits = _word_normalizer_edits(node, values, node.start_byte)
     except _UnsplittableWord:
         return None
+    edits += [(s, e, b"$()") for s, e in values]
     text = _apply_edits(node.text or b"", node.start_byte, edits)
     try:
         return shlex.split(text.decode())
@@ -106,14 +128,17 @@ def _split_words(node: "Node") -> list[str] | None:
         for span in _glued_descriptors(node) + _redirect_spans(node)
         if span[1] > start
     ]
+    values = _assigned_substitutions(node.children)
     # shlex does not decode ANSI-C `$'...'` escapes (or treat `\\'` as literal),
     # keeps `\\$`/`\\` inside `"..."`, and keeps a leading `$` on locale `$"..."`.
     # Normalize all of them before splitting.
     try:
-        edits = _word_normalizer_edits(node, removed, start)
+        edits = _word_normalizer_edits(node, removed + values, start)
     except _UnsplittableWord:
         return None
-    text = _apply_edits(full, start, [(s, e, b"") for s, e in removed] + edits)
+    edits += [(s, e, b"") for s, e in removed]
+    edits += [(s, e, b"$()") for s, e in values]
+    text = _apply_edits(full, start, edits)
     try:
         return shlex.split(text.decode())
     except ValueError:
