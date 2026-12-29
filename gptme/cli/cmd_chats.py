@@ -91,13 +91,29 @@ def _format_size(size_bytes: int) -> str:
     return f"{size_bytes / (1024 * 1024 * 1024):.1f} GB"
 
 
+def _is_missing_credential_key_error(exc: KeyError) -> bool:
+    """Return True only when a KeyError is a provider credential/env-var error."""
+    from ..llm.llm_gptme import GptmeAuthError  # fmt: skip
+
+    if isinstance(exc, GptmeAuthError):
+        return True
+    if not exc.args or not isinstance(exc.args[0], str):
+        return False
+    msg = exc.args[0].lower()
+    return "environment variable" in msg or "api key" in msg
+
+
 def _init_summary_model() -> None:
     """Set up the provider in use, whose summary model writes the summaries."""
     from ..init import NoProviderError, init  # fmt: skip
 
     try:
         init(None, interactive=False, tool_allowlist=[], tool_format="markdown")
-    except (NoProviderError, KeyError) as e:  # KeyError: the model's key is missing
+    except NoProviderError as e:
+        raise click.ClickException(str(e.args[0] if e.args else e)) from e
+    except KeyError as e:
+        if not _is_missing_credential_key_error(e):
+            raise
         raise click.ClickException(str(e.args[0] if e.args else e)) from e
 
 
