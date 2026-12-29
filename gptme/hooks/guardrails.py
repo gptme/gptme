@@ -89,6 +89,9 @@ from ..guards.secret_path import (
     _SUBSTITUTION_READ as _SUBSTITUTION_READ,
 )
 from ..guards.secret_path import (
+    _credential_files_scoped,
+)
+from ..guards.secret_path import (
     _find_secret_path_in_cmd as _find_secret_path_in_cmd,
 )
 from ..guards.secret_path import (
@@ -958,6 +961,7 @@ def _ipython_shell_names(tree: ast.AST) -> set[str]:
     }
 
 
+@_credential_files_scoped
 def _ipython_secret_path_reason(
     code: str,
     workspace: Path | None = None,

@@ -6,7 +6,11 @@ from pathlib import Path
 import pytest
 
 from gptme.guards import check
-from gptme.hooks.guardrails import _file_tool_secret_path_reason
+from gptme.guards.secret_path import _is_secret_path
+from gptme.hooks.guardrails import (
+    _file_tool_secret_path_reason,
+    _ipython_secret_path_reason,
+)
 from gptme.tools.base import ToolUse
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX paths")
@@ -105,3 +109,27 @@ def test_folder_linked_to_home_does_not_make_everything_secret(
     (work.parent / ".aws").symlink_to(target)
     (work / "notes").write_text("x\n", encoding="utf-8")
     assert _action("cat notes ~/work/notes", work) == "allow"
+
+
+def test_linked_folders_are_looked_up_once_per_check(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not per word: the strings of a Python cell can run into the thousands."""
+    calls: list[str] = []
+    real = os.path.realpath
+
+    def counting(path, *args, **kwargs):
+        calls.append(os.fspath(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", counting)
+    words = [f"file{i}" for i in range(50)]
+    checks = {
+        "shell": lambda: _action(f"cat {' '.join(words)}", work),
+        "python": lambda: _ipython_secret_path_reason(repr(words), work),
+        "one path": lambda: _is_secret_path("a/../b", work),
+    }
+    for name, run in checks.items():
+        calls.clear()
+        run()
+        assert calls.count(str(work.parent / ".ssh")) == 1, name

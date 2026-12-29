@@ -322,6 +322,7 @@ _ENV_TEMPLATE_SUFFIXES = (".example", ".sample", ".template", ".dist")
 _ENV_TEMPLATE_WORDS = frozenset({"example", "sample", "template", "dist"})
 
 
+@_credential_files_scoped
 def _is_secret_path(
     path: str, workspace: Path | None = None, exempt: Path | None = None
 ) -> bool:
@@ -596,6 +597,7 @@ def _glob_may_name_secret(pattern: str) -> bool:
     return False
 
 
+@_credential_files_scoped
 def _is_secret_target(literal: str, exempt_under: str | None = None) -> bool:
     """True if an absolute tool target, or the file it resolves to, is secret.
 
