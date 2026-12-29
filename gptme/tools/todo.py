@@ -215,6 +215,51 @@ def _replay_lines(tooluse: ToolUse) -> list[str]:
     return _write_operations(tooluse)
 
 
+def _refused_repeated_write(
+    call: ToolUse,
+    messages: list[Message],
+    index: int,
+    call_index: int,
+    todos: dict[str, dict],
+) -> bool:
+    """Did ``call`` in ``messages[index]`` run before a repeated ``write`` worked?
+
+    Only those versions wrote this error (see ``_todowrite``). The refused lines
+    added nothing, so replaying them now would shift the IDs that later calls
+    refer to.
+    """
+    legacy_output: str | None = None
+    for msg in messages[index + 1 :]:
+        if msg.role == "assistant":
+            return False
+        if call.call_id and msg.call_id and msg.call_id != call.call_id:
+            continue  # another call's output, which may quote the error
+        provenance = (msg.metadata or {}).get("tool_call")
+        if provenance is not None and provenance != call_index:
+            continue
+        if msg.role != "system" or not any(
+            line.startswith("Error: Unknown operation 'write'")
+            for line in msg.content.splitlines()
+        ):
+            continue
+        # Old markdown/XML results have neither an ID nor tool provenance.
+        # Match the entire old result, not an error quoted in shell output.
+        if legacy_output is None:
+            old_todos = {key: dict(value) for key, value in todos.items()}
+            results = []
+            for line in _write_operations(call):
+                try:
+                    parts = shlex.split(line)
+                except ValueError:
+                    return False  # execution raised before yielding any result
+                if parts:
+                    results.append(_apply_write(old_todos, parts[0], *parts[1:]))
+            legacy_output = "\n".join(results)
+        if msg.content == legacy_output:
+            return True
+    return False
+
+
 def _call_identity(call: ToolUse) -> tuple:
     return call.tool, call.args, call.content, call.kwargs, call.call_id
 
@@ -225,7 +270,7 @@ def _restore_todos(
     """Rebuild into a private store so replay cannot touch another conversation."""
     todos: dict[str, dict] = {}
     restored = False
-    for msg in messages:
+    for index, msg in enumerate(messages):
         # System prompts contain examples, not executed assistant instructions.
         if msg.role != "assistant":
             continue
@@ -305,7 +350,7 @@ def _restore_todos(
             )
         else:
             calls = native_calls
-        for tooluse in calls:
+        for call_index, tooluse in enumerate(calls):
             if (
                 stop_before is not None
                 and stop_before._source_content is msg.content
@@ -325,9 +370,14 @@ def _restore_todos(
                 return todos, restored
             if tooluse.tool != "todo":
                 continue
+            refused = _refused_repeated_write(
+                tooluse, messages, index, call_index, todos
+            )
             for line in _write_operations(tooluse):
                 try:
                     parts = shlex.split(line)
+                    if not refused:
+                        parts = _drop_repeated_write(parts)
                     if parts:
                         _apply_write(todos, parts[0], *parts[1:])
                         restored = True
@@ -463,12 +513,25 @@ def _todoread() -> str:
     return _format_todo_list()
 
 
+def _drop_repeated_write(parts: list[str]) -> list[str]:
+    """Drop the subcommand from the front of a parsed operation line.
+
+    Models often repeat it on every line: ``write add "a"``, ``write add "b"``.
+    """
+    while parts and parts[0].lower() == "write":
+        parts = parts[1:]
+    return parts
+
+
 def _todowrite(operation: str, *args: str) -> str:
     """Helper function for todo write - used by tests and execute function."""
     if LogManager.get_current_log() is None:
         raise RuntimeError("Todo writes require an active conversation")
+    parts = _drop_repeated_write([operation, *args])
+    if not parts:
+        return "Error: Missing operation. Use: add, update, remove, clear"
     with _todo_lock:
-        return _apply_write(_get_todos(), operation, *args)
+        return _apply_write(_get_todos(), *parts)
 
 
 def _apply_write(todos: dict[str, dict], operation: str, *args: str) -> str:
