@@ -186,6 +186,34 @@ def _get_preview_lang(
     return "diff" if read(path) is not None else None
 
 
+def _refuse_other_encoding(path: Path, content: str) -> Message | None:
+    """Refuse to replace an existing file that is not UTF-8 with UTF-8 text.
+
+    The model may have read it through a guessed encoding (see
+    ``util.text_encoding``). Saving that text would make every wrong letter, and
+    the change of encoding, permanent. Emptying the file garbles nothing.
+    """
+    resolved = resolve_in_workspace(path)
+    if not content or not resolved.is_file():
+        return None
+    try:
+        resolved.read_bytes().decode("utf-8")
+    except UnicodeDecodeError as e:
+        return Message(
+            "system",
+            f"Save aborted: {path} is not valid UTF-8 (byte 0x{e.object[e.start]:02x} "
+            f"at offset {e.start}), and save writes UTF-8, which would change its "
+            "encoding and could garble its text for good. The file is unchanged. Find "
+            "out its encoding and line endings and write it with those instead, e.g. "
+            "with Python's Path(path).write_bytes(text.encode(encoding)), or save to a "
+            "new path.",
+            metadata={"tool_status": "failed"},
+        )
+    except OSError:
+        return None  # reported where the file is read for the preview or written
+    return None
+
+
 @dataclass(frozen=True)
 class _SaveBaseline:
     resolved: Path
@@ -325,6 +353,11 @@ def execute_save_impl(
     # the confirmation prompt was pending.
     if _is_non_regular(path):
         yield Message("system", f"Cannot save to {path_display}: not a regular file")
+        return
+
+    # Again at use time: the content can be edited while the prompt is pending.
+    if refusal := _refuse_other_encoding(path_display, content):
+        yield refusal
         return
 
     # Trigger pre-save hooks (file.save.pre)
@@ -605,6 +638,11 @@ def _validate_and_execute(
     # even asked), so refuse anything that exists but is not a regular file.
     if _is_non_regular(path):
         yield Message("system", f"Cannot {operation} to {path}: not a regular file")
+        return
+
+    # Before anybody is asked to approve it.
+    if operation == "save" and (refusal := _refuse_other_encoding(path, code)):
+        yield refusal
         return
 
     preview_lang = _get_preview_lang(

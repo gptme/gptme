@@ -165,13 +165,15 @@ def test_save_baseline_controls(
     expected = (
         b"CONCURRENT\n"
         if kind == "skip"
+        else b"\xff\xfe"  # save refuses to replace what is not UTF-8
+        if kind == "binary"
         else b"REPLACEMENT\r\n"
         if kind == "crlf"
         else b"REPLACEMENT\n"
     )
     assert target.read_bytes() == expected
     assert any("Saved to" in message.content for message in messages) == (
-        kind != "skip"
+        kind not in ("skip", "binary")
     )
     assert target.is_symlink() == (kind == "symlink")
 
