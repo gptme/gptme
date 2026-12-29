@@ -192,8 +192,7 @@ def _read_newest(
 ) -> tuple[list[ExternalSessionCatalogItem], bool]:
     """Read transcripts until no unread one can be among the ``limit`` newest.
 
-    Returns the items read and whether paths were left unread. ``paths`` should
-    be newest first; the result is right in any order, only slower.
+    Returns the items read and whether paths were left unread.
     """
 
     def item(path: str) -> ExternalSessionCatalogItem | None:
@@ -216,18 +215,21 @@ def _read_newest(
             return None
 
     limit = max(limit, 1)  # read one, so that "none readable" stays detectable
-    # newest_unread[i]: the latest activity that any of paths[i:] can have.
-    newest_unread = [_latest_possible_activity(path) for path in paths]
-    for i in range(len(paths) - 2, -1, -1):
-        newest_unread[i] = max(newest_unread[i], newest_unread[i + 1])
+    # Paths without a bound come first, so that they can't delay the stop.
+    by_bound = sorted(
+        ((_latest_possible_activity(path), path) for path in paths),
+        key=lambda pair: pair[0],
+        reverse=True,
+    )
 
     items: list[ExternalSessionCatalogItem] = []
     newest: list[float] = []  # min-heap of the ``limit`` latest activities
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        for start in range(0, len(paths), workers):
-            if len(newest) == limit and newest[0] >= newest_unread[start]:
+        for start in range(0, len(by_bound), workers):
+            if len(newest) == limit and newest[0] >= by_bound[start][0]:
                 return items, True
-            for found in pool.map(item, paths[start : start + workers]):
+            batch = [path for _, path in by_bound[start : start + workers]]
+            for found in pool.map(item, batch):
                 if found is None:
                     continue
                 items.append(found)

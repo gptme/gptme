@@ -225,16 +225,24 @@ def test_listing_reads_on_past_files_touched_later(monkeypatch, tmp_path):
     assert [i.session_id for i in items] == [p.name for p in paths[5:10]]
 
 
-def test_listing_reads_every_session_directory(monkeypatch, tmp_path):
-    """Appending to a file inside does not change the directory's time."""
-    paths = _files(tmp_path, 20)
+def test_listing_stops_early_beside_a_directory_and_a_vanished_file(
+    monkeypatch, tmp_path
+):
+    """Neither has a usable file time: appending to a file inside a directory
+    does not change the directory's time. Both are read, the rest still stops."""
+    paths = _files(tmp_path, 60)
     activity = {p.name: p.stat().st_mtime for p in paths}
     session_dir = tmp_path / "session"
     session_dir.mkdir()
     os.utime(session_dir, (1000, 1000))
     activity["session"] = 2_000_000
-    items, _ = _list_with_reads(monkeypatch, [*paths, session_dir], activity, limit=3)
-    assert items[0].session_id == "session"
+    gone = tmp_path / "gone.jsonl"
+    activity["gone.jsonl"] = 5
+    items, read = _list_with_reads(
+        monkeypatch, [*paths, session_dir, gone], activity, limit=3
+    )
+    assert [i.session_id for i in items] == ["session", "0.jsonl", "1.jsonl"]
+    assert len(read) < 5 + external_sessions._CLI_READERS
 
 
 def test_listing_with_limit_zero_is_empty(monkeypatch, tmp_path):
