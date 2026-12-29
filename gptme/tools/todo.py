@@ -207,7 +207,7 @@ def _write_operations(tooluse: ToolUse) -> list[str]:
             if subcommand not in _WRITE_OPS:
                 return []
             body = command
-    return [line.strip() for line in body.strip().split("\n") if line.strip()]
+    return _operation_lines(body)
 
 
 def _replay_lines(tooluse: ToolUse) -> list[str]:
@@ -555,6 +555,21 @@ def _split_command(command: str) -> tuple[str, str]:
     return parts[0].lower(), parts[1] if len(parts) > 1 else ""
 
 
+def _operation_lines(body: str) -> list[str]:
+    """Split a write body into its operations, one per line.
+
+    Models often repeat the subcommand on every line (``write add "a"``, then
+    ``write add "b"``), so a leading ``write`` is dropped from each of them.
+    """
+    lines = []
+    for line in body.split("\n"):
+        subcommand, rest = _split_command(line)
+        operation = rest if subcommand == "write" else line
+        if operation.strip():
+            lines.append(operation.strip())
+    return lines
+
+
 def execute_todo(
     code: str | None,
     args: list[str] | None,
@@ -604,7 +619,7 @@ def execute_todo(
             return
 
         # Split code into lines for multiple operations
-        lines = [line.strip() for line in code.strip().split("\n") if line.strip()]
+        lines = _operation_lines(code)
 
         if not lines:
             yield Message(

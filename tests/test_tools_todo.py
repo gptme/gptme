@@ -420,6 +420,17 @@ def test_execute_todo_command_kwarg_multiple_operations():
     assert _get_todos()["2"]["text"] == "Second"
 
 
+def test_execute_todo_write_repeated_on_every_line():
+    """Repeating 'write' on each line adds every todo, not only the first."""
+    command = 'write add "First"\nwrite add "Second"\nwrite update 1 in_progress'
+    result = _execute(kwargs={"command": command})
+    assert "Error" not in result[0]
+    assert [(t["text"], t["state"]) for t in _get_todos().values()] == [
+        ("First", "in_progress"),
+        ("Second", "pending"),
+    ]
+
+
 def test_execute_todo_command_kwarg_write_operation_without_subcommand():
     """A write operation sent without the 'write' subcommand still works."""
     result = _execute(kwargs={"command": 'add "Bare operation"'})
@@ -477,6 +488,15 @@ def test_replay_restores_native_todo_writes(native_tool_format):
     out = list(replay_todos([Message("user", "hi"), Message("assistant", call)]))
     assert out and "Restored todo state" in out[0].content
     assert _get_todos()["1"]["text"] == "Native task"
+
+
+def test_replay_restores_write_repeated_on_every_line(native_tool_format):
+    """Resuming restores the same todos that the repeated 'write' added."""
+    from gptme.message import Message
+
+    call = '@todo(call_1): {"command": "write add \\"One\\"\\nwrite add \\"Two\\""}'
+    list(replay_todos([Message("user", "hi"), Message("assistant", call)]))
+    assert [t["text"] for t in _get_todos().values()] == ["One", "Two"]
 
 
 def test_replay_restores_native_bare_write_operation(native_tool_format):
