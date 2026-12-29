@@ -1010,22 +1010,30 @@ def _read_public_pr_diff(url: str) -> str | None:
     return response.content.decode("utf-8", errors="replace").strip() or None
 
 
-def read_pr_without_gh(url: str, use_browser: bool = True) -> str | None:
+def read_pr_without_gh(
+    url: str, use_browser: bool = True, bound_lone_page: bool = True
+) -> str | None:
     """Read a GitHub PR when gh can't: its page, and its code if it is public.
 
     The page has the description and the conversation but not the code, and needs
     a browser. The diff needs neither browser nor login. Returns what could be read.
+
+    ``bound_lone_page=False`` leaves a page without a diff at full length, for a
+    caller that bounds the result itself: a second cut would remove the first
+    one's marker, and with it the path to the full text.
     """
 
-    def read_page(limit: int) -> str:
+    def read_page(limit: int | None) -> str:
         text = strip_terminal_controls(_read_url_with_browser(url))
-        return _bound_browser_result(text, "read_url", limit)
+        return text if limit is None else _bound_browser_result(text, "read_url", limit)
 
     limit = _browser_max_output_chars()
 
     diff = _read_public_pr_diff(url)
     if diff is None:
-        return read_page(limit) if use_browser else None
+        if not use_browser:
+            return None
+        return read_page(limit if bound_lone_page else None)
 
     page = ""
     if use_browser:
@@ -1061,7 +1069,7 @@ def read_url(url: str, max_pages: int | None = None) -> str:
             content = get_github_pr_content(url)
             if content:
                 return f"<!-- Source: gh pr view (GitHub CLI) -->\n\n{content}"
-            return read_pr_without_gh(url) or ""
+            return read_pr_without_gh(url, bound_lone_page=False) or ""
         content = get_github_issue_content(
             github_info["owner"], github_info["repo"], github_info["number"]
         )

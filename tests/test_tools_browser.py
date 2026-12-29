@@ -2884,3 +2884,21 @@ class TestPrWithoutGh:
         assert "\x1b" not in result
         assert len(result) < 3000
         assert result.endswith(_DIFF.strip()) == (status == 200)
+
+    @pytest.mark.parametrize("status", [200, 404], ids=["with diff", "without diff"])
+    def test_a_long_page_keeps_the_marker_of_its_cut(self, _, __, status, monkeypatch):
+        """read_url bounds its result too; that must not cut out the first marker."""
+        monkeypatch.setenv("GPTME_BROWSER_MAX_OUTPUT_CHARS", "1000")
+        page = "x" * 20_000
+        with (
+            patch(
+                "gptme.tools.browser._request_allowlisted",
+                return_value=_response(status=status, body="+a line\n" * 1000),
+            ),
+            patch("gptme.tools.browser._read_url_with_browser", return_value=page),
+        ):
+            result = read_url(_PR_URL)
+        # Beside the code the page gets half of the 1000 characters
+        omitted = 19_500 if status == 200 else 19_000
+        assert f"[... {omitted} characters omitted" in result
+        assert result.count("characters omitted") == (2 if status == 200 else 1)
