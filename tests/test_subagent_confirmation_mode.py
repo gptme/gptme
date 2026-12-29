@@ -1084,3 +1084,45 @@ def test_server_subagent_read_check_follows_the_session_directory(
         assert denied("notes.txt")
 
     copy_context().run(check)
+
+
+def test_server_subagent_works_in_the_directory_its_parent_gave_it(
+    tmp_path, _clean_approvals
+):
+    """The child's log folder has a workspace of its own; that is not the root."""
+    from contextvars import copy_context
+
+    from gptme.hooks.types import ToolExecutePreData
+    from gptme.tools import init_tools
+    from gptme.util import workspace as workspace_mod
+
+    init_tools(["read", "shell"])
+    confirm_mod = importlib.import_module("gptme.hooks.confirm")
+    project = tmp_path / "project"
+    log_workspace = tmp_path / "logs" / "subagent-x" / "workspace"
+    for directory in (project, log_workspace):
+        directory.mkdir(parents=True)
+    (project / "in.txt").write_text("inside")
+    (tmp_path / "secret.txt").write_text("outside")
+
+    def denied(tool: str, call: str) -> bool:
+        tool_use = (
+            ToolUse("read", [call], "") if tool == "read" else ToolUse(tool, [], call)
+        )
+        data = ToolExecutePreData(tool_use=tool_use, workspace=log_workspace)
+        list(confirm_mod.subagent_server_read_pre_hook(data))
+        return data.denied
+
+    def check() -> None:
+        workspace_mod.set_workspace_cwd(str(project))
+        for command in ("pwd", "ls", "cat in.txt"):
+            assert not denied("shell", command), command
+        assert not denied("read", "in.txt")
+        assert denied("shell", "cat ../secret.txt")
+        assert denied("read", "../secret.txt")
+        # Moving the shell must not move the root with it.
+        workspace_mod._promoted_next_cwd.set(str(tmp_path))
+        assert denied("shell", "cat secret.txt")
+        assert denied("read", "secret.txt")
+
+    copy_context().run(check)
