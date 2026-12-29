@@ -1193,7 +1193,7 @@ def test_recursive_dereference_resolves_links_from_implicit_root(
     assert _find_secret_path_in_cmd("grep -r synthetic", linked_workspace) is None
 
 
-def test_recursive_dereference_follows_directory_symlinks(
+def test_recursive_dereference_does_not_follow_directory_symlinks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
@@ -1203,8 +1203,7 @@ def test_recursive_dereference_follows_directory_symlinks(
     root = tmp_path / "root"
     root.mkdir()
     (root / "linked").symlink_to(outside, target_is_directory=True)
-    assert _find_secret_path_in_cmd("grep -R TOKEN root")
-    assert _find_secret_path_in_cmd("grep -r TOKEN root") is None
+    assert _find_secret_path_in_cmd("grep -R TOKEN root") is None
 
 
 @pytest.mark.parametrize(

@@ -8,7 +8,6 @@ secret-path shell command checks without importing ``gptme.hooks`` or
 from __future__ import annotations
 
 import functools
-import glob
 import os
 import re
 import shlex
@@ -38,47 +37,9 @@ GPTME_LOGIN_FILES = (
 )
 GPTME_LOGIN_DIRS = ("credentials", "auth", "oauth", "mcp-oauth")
 _GPTME_CONFIG_DIR = "~/.config/gptme"
-# Folders in there that hold the user's own notes, which gptme edits when asked to
-# remember or forget something. Everything else in the config directory stays
-# secret, so that a login file added later is covered without being listed.
+# Folders in there with the user's own notes, which gptme edits when asked to
+# remember or forget something. Secret like the rest, except in :func:`note_dirs_open`.
 _GPTME_NOTE_DIRS = ("memory", "lessons", "skills")
-# What can lead out of a folder again: ``..``, a glob that matches it, or text
-# only the shell knows the value of.
-_MAY_LEAVE_FOLDER = re.compile(r"\.\.|\.[*?]|[$`{\[(\\]")
-# The only commands that may use a note folder: they stay with the files they are
-# given. A list of the others (``cd``, ``git -C``, ``xargs``, ``env -C``) is never
-# complete, because each has more names (``/usr/lib/git-core/git``, ``hub``).
-_NOTE_COMMANDS = frozenset(
-    "cat cp cut echo egrep fgrep find grep head ls mkdir mv printf rg rm sed sort"
-    " stat tail tee touch tr true uniq wc".split()
-)
-# Options of these that run a program, read file names from a file, set a variable
-# or follow links found inside a folder.
-_LEAVING_OPTION = {
-    # --dereference, --link, --symbolic-link, --target-directory
-    "cp": re.compile(r"-[A-Za-z]*[LHlst]|--[dlst]"),
-    "find": re.compile(r"-(?:exec|ok|files0-from|[LH]|follow)"),
-    "grep": re.compile(r"-[A-Za-z0-9]*R|--der"),  # --dereference-recursive
-    "mv": re.compile(r"-[A-Za-z]*t|--t"),  # --target-directory
-    "printf": re.compile(r"-v"),  # sets a variable, also ``HOME``
-    "rg": re.compile(r"-[A-Za-z0-9.]*L|--(?:(?:pre|hostname-bin)(?:=|$)|follow)"),
-    "sort": re.compile(r"--[cf]"),  # --compress-program, --files0-from
-    "wc": re.compile(r"--f"),  # --files0-from
-}
-_LEAVING_OPTION["egrep"] = _LEAVING_OPTION["fgrep"] = _LEAVING_OPTION["grep"]
-# ``sed`` can run programs too (``1e cmd``, ``s/a/b/e``), so only plain scripts.
-_PLAIN_SED_OPTION = re.compile(r"-[nEr]*(?:i\S*)?")
-_PLAIN_SED_SCRIPT = re.compile(
-    r"(?:\d+(?:,\d+)?|/[^/\n]*/)?"
-    r"(?:[dp]|s(?P<sep>[/|#,])(?:(?!(?P=sep)).)*(?P=sep)(?:(?!(?P=sep)).)*(?P=sep)[gIip\d]*)"
-)
-_HEREDOC = re.compile(
-    r"(?<!<)<<(-)?[ \t]*(['\"]?)(\w+)\2(?=[\s;&|>])([^\n]*)\n(?:.*\n)*?(?(1)\t*)\3(?=\n|\Z)"
-)
-_MAX_GLOB_CANDIDATES = 2000
-# Silences errors at the very end of a command; its ``2`` is no operand.
-_STDERR_AT_END = re.compile(r"[ \t]2>(?:/dev/null|&1)\s*\Z")
-_REDIRECTIONS = frozenset({">", ">>", "<", ">&", "<&", "&>", "&>>", ">|", "<<<"})
 
 # Sensitive home-relative directory prefixes (resolved against "~").
 # If a tool reads a path under one of these, it's a secret-path access.
@@ -187,200 +148,40 @@ def _agent_credential_files() -> list[str]:
     return files
 
 
-# True while judging code that could leave a note folder by a path the guard does
-# not see (``cd ~/.config/gptme/memory && cat ../config.toml``).
-_note_dirs_secret: ContextVar[bool] = ContextVar("_note_dirs_secret", default=False)
+_note_dirs_open: ContextVar[bool] = ContextVar("_note_dirs_open", default=False)
 
 
 @contextmanager
-def note_dirs_secret(secret: bool = True) -> Iterator[None]:
-    """Treat gptme's note folders like the rest of its config directory."""
-    token = _note_dirs_secret.set(_note_dirs_secret.get() or secret)
+def note_dirs_open() -> Iterator[None]:
+    """Don't treat gptme's own notes as secret.
+
+    Only for a tool that opens the one path it is given. A shell command, Python code
+    or an indexer can go on from a note folder to the logins beside it.
+    """
+    token = _note_dirs_open.set(True)
     try:
         yield
     finally:
-        _note_dirs_secret.reset(token)
+        _note_dirs_open.reset(token)
 
 
-def _command_may_leave_folder(cmd: str, cwd: Path | None = None) -> bool:
-    """Whether ``cmd`` could lead from a note folder to the logins next to it.
+def _is_open_note(expanded: str, config_dir: str) -> bool:
+    """Whether ``expanded`` may be opened as a note in gptme's ``config_dir``.
 
-    Quotes are dropped first, because ``"."./config.toml`` is ``../config.toml``.
+    Judged by the real target, so a link or ``..`` that leaves the note folders
+    doesn't count.
     """
-    text = re.sub(r"\$(?:HOME|XDG_CONFIG_HOME)\b", "", re.sub(r"['\"]", "", cmd))
-    text = re.sub(r"\$\{(?:HOME|XDG_CONFIG_HOME)\}", "", text)
-    return bool(_MAY_LEAVE_FOLDER.search(text)) or not _only_note_commands(cmd, cwd)
-
-
-def _shell_tokens(text: str) -> list[str]:
-    """Words and operators of ``text``; raises ``ValueError`` on an open quote."""
-    lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|<>\n")
-    lexer.whitespace = " \t"
-    lexer.whitespace_split = True
-    lexer.commenters = ""
-    return list(lexer)
-
-
-def _only_note_commands(cmd: str, cwd: Path | None = None) -> bool:
-    """Whether ``cmd`` runs nothing but ``_NOTE_COMMANDS``; False if in doubt."""
-    try:
-        while heredoc := _HEREDOC.search(cmd):
-            # Raise if the ``<<`` is quoted, or a quote after it goes past the line.
-            _shell_tokens(cmd[: heredoc.start()])
-            _shell_tokens(heredoc[4])
-            cmd = cmd[: heredoc.start()] + heredoc[4] + cmd[heredoc.end() :]
-        while stderr := _STDERR_AT_END.search(cmd):
-            _shell_tokens(cmd[: stderr.start()])  # raises if it is in quotes
-            cmd = cmd[: stderr.start()]
-        if re.search(r"(?:^|[\s;&|<>])#", cmd):
-            return False  # quotes in a comment would hide the lines after it
-        if re.search(r"(['\"])[;&|<>\n]*\1", cmd):
-            return False  # a quoted ``;`` would look like the end of a command
-        tokens = _shell_tokens(cmd)
-    except ValueError:
-        return False
-    words: list[str] = []
-    names: list[str] = []
-    after_redirection = False
-    for token in [*tokens, "\n"]:
-        if token in _REDIRECTIONS:
-            if not words or after_redirection:
-                return False
-            after_redirection = True
-        elif not token.strip(";&|\n"):  # the end of a command
-            if words and not _is_note_command(words, cwd):
-                return False
-            names += words[:1]
-            words, after_redirection = [], False
-        elif token.strip(";&|<>\n") == "":
-            return False  # an operator not known here
-        else:  # also the file redirected to
-            words.append(token)
-            after_redirection = False
-    # What ``cp`` and ``mv`` put somewhere can only be checked once it is there, so
-    # no other command may run with them.
-    return len(names) < 2 or not {"cp", "mv"}.intersection(names)
-
-
-def _is_note_command(words: list[str], cwd: Path | None = None) -> bool:
-    name, *args = words
-    if name not in _NOTE_COMMANDS:
-        return False
-    if name == "sed":
-        options = [arg for arg in args if arg.startswith("-")]
-        script = next((arg for arg in args if not arg.startswith("-")), "")
-        return all(map(_PLAIN_SED_OPTION.fullmatch, options)) and bool(
-            _PLAIN_SED_SCRIPT.fullmatch(script)
-        )
-    leaving = _LEAVING_OPTION.get(name)
-    if leaving and any(map(leaving.match, args)):
-        return False
-    if name in ("cp", "mv"):
-        # After ``--`` a word like ``-up`` is a file, and with POSIXLY_CORRECT set
-        # also after the first file.
-        operands = args
-        while operands and operands[0][:1] == "-" and operands[0] not in ("-", "--"):
-            operands = operands[1:]
-        if operands[:1] == ["--"]:
-            operands = operands[1:]
-        return all(_is_plain_source(source, cwd) for source in operands[:-1])
-    return True
-
-
-def _is_plain_source(source: str, cwd: Path | None) -> bool:
-    """Whether ``source`` names only regular files, not links or folders.
-
-    A link moved into a note folder, or copied out of one, gives a login a name
-    the guard does not know. False too for a file that does not exist yet, and for
-    a glob or ``~+``: what they stand for depends on the shell's own state.
-    """
-    expanded = os.path.expandvars(os.path.expanduser(source))
-    if glob.has_magic(source) or expanded.startswith("~"):
+    if not _note_dirs_open.get():
         return False
     try:
-        base = str(cwd if cwd is not None else _default_workspace())
-    except OSError:
-        return False  # the process cwd was removed
-    files = [
-        path
-        for path in {os.path.join(base, source), os.path.join(base, expanded)}
-        if os.path.lexists(path)
-    ]
-    return bool(files) and all(
-        os.path.isfile(path) and not os.path.islink(path) for path in files
-    )
-
-
-def _glob_candidates(pattern: str) -> list[str] | None:
-    """Every path the glob ``pattern`` could stand for; None if there are too many.
-
-    A part with a glob counts as matching the whole folder, hidden names too:
-    what it really matches depends on the shell's options.
-    """
-    paths = ["/"]
-    for part in Path(pattern).parts[1:]:
-        if part == "**":
-            return None  # any depth with ``globstar``
-        if not glob.has_magic(part):
-            paths = [os.path.join(path, part) for path in paths]
-            continue
-        found: list[str] = []
-        for path in paths:
-            try:
-                with os.scandir(path) as entries:
-                    found += (entry.path for entry in entries)
-            except (FileNotFoundError, NotADirectoryError):
-                continue
-            except OSError:
-                return None
-            if len(found) > _MAX_GLOB_CANDIDATES:
-                return None
-        paths = found
-    return paths
-
-
-def _is_gptme_note(expanded: str, config_dir: str) -> bool:
-    """Whether ``expanded`` is one of the user's notes in gptme's ``config_dir``.
-
-    False for a link to a secret, also where ``config_dir`` or the login in it is a
-    link itself: the target has another name, which no other rule knows.
-    """
-    if _note_dirs_secret.get():
-        return False
-    folders = [os.path.join(config_dir, name) for name in _GPTME_NOTE_DIRS]
-    if not any(_path_has_prefix(expanded, folder) for folder in folders):
-        return False
-    paths = [expanded]
-    if glob.has_magic(expanded):
-        candidates = _glob_candidates(expanded)
-        if candidates is None:
-            return False
-        paths += candidates
-    return all(_is_note_target(path, config_dir) for path in paths)
-
-
-def _is_note_target(expanded: str, config_dir: str) -> bool:
-    """Whether a path in a note folder does not lead to a secret through a link."""
-    try:
-        resolved = os.path.realpath(expanded)
-        if resolved == expanded:
-            return True  # no link on the path
+        target = os.path.realpath(expanded)
         real_dir = os.path.realpath(config_dir)
-        others = [
-            os.path.realpath(os.path.join(real_dir, name))
-            for name in os.listdir(real_dir)
-            if name.casefold() not in _GPTME_NOTE_DIRS
-        ]
     except (OSError, ValueError):
         return False
-    if any(_path_has_prefix(resolved, other) for other in others):
-        return False
-    if _path_has_prefix(resolved, real_dir):
-        return any(
-            _path_has_prefix(resolved, os.path.join(real_dir, name))
-            for name in _GPTME_NOTE_DIRS
-        )
-    return not _is_secret_spelling(resolved, exempt_under=str(Path.home()))
+    return any(
+        _path_has_prefix(target, os.path.join(real_dir, name))
+        for name in _GPTME_NOTE_DIRS
+    )
 
 
 # Absolute path prefixes that are always sensitive.
@@ -565,11 +366,11 @@ def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
     for secret_dir in _SECRET_HOME_DIRS:
         prefix = _normalize_path_token(secret_dir)
         if _path_has_prefix(expanded, prefix) and not (
-            secret_dir == _GPTME_CONFIG_DIR and _is_gptme_note(expanded, prefix)
+            secret_dir == _GPTME_CONFIG_DIR and _is_open_note(expanded, prefix)
         ):
             return True
     for secret_file in _agent_credential_files():
-        if _path_has_prefix(expanded, secret_file) and not _is_gptme_note(
+        if _path_has_prefix(expanded, secret_file) and not _is_open_note(
             expanded, secret_file
         ):  # the other files in this list have no folders in them
             return True
@@ -1099,10 +900,9 @@ def _find_secret_path_in_cmd(
     ``workspace`` anchors relative operands; ``exempt`` (default ``workspace``)
     is the directory exempted from broad system prefixes.
     """
-    with note_dirs_secret(_command_may_leave_folder(cmd, workspace)):
-        for reading in _command_readings(cmd):
-            if secret := _scan_for_secret_path(reading, workspace, exempt):
-                return secret
+    for reading in _command_readings(cmd):
+        if secret := _scan_for_secret_path(reading, workspace, exempt):
+            return secret
     return None
 
 
@@ -1222,17 +1022,16 @@ def reads_secret(cmd: str, cwd: Path | None = None) -> bool:
     Narrower than :func:`detect`: a secret name that is only listed (``ls .env``)
     or searched for (``grep .env src``) does not count.
     """
-    with note_dirs_secret(_command_may_leave_folder(cmd, cwd)):
-        return any(
-            find_secret_reach(
-                reading,
-                lambda path: _is_secret_path(path, cwd, cwd),
-                lambda path: _normalize_path_token(path, decode_file_uri=False),
-                links_to_secret=lambda path: _spelling_links_to_secret(path, cwd),
-                workspace=cwd,
-            )
-            for reading in _command_readings(cmd)
+    return any(
+        find_secret_reach(
+            reading,
+            lambda path: _is_secret_path(path, cwd, cwd),
+            lambda path: _normalize_path_token(path, decode_file_uri=False),
+            links_to_secret=lambda path: _spelling_links_to_secret(path, cwd),
+            workspace=cwd,
         )
+        for reading in _command_readings(cmd)
+    )
 
 
 def detect(
@@ -1249,6 +1048,15 @@ def detect(
     secret = _find_secret_path_in_cmd(cmd, cwd, exempt)
     if not secret:
         return None
+    is_note = _is_secret_path(secret, cwd, exempt)
+    with note_dirs_open():
+        is_note = is_note and not _is_secret_path(secret, cwd, exempt)
+    if is_note:
+        return (
+            f"Secret path access blocked: {subject} references {secret!r}. "
+            "For gptme's own notes, use the read, save, append and patch tools "
+            "instead of a command, with the path of one file."
+        )
     return (
         f"Secret path access blocked: {subject} references {secret!r}. "
         "Use a dedicated secrets manager or explicit user approval."

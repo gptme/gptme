@@ -34,12 +34,10 @@ warning, unless you set ``GPTME_GUARDRAILS=enforce`` (see `Inside gptme`_).
        ``/etc/shadow`` and similar, plus ``.env`` files, ``config.local.toml``,
        ``.pem``/``.key``-style files and globs that expand to them, also inside
        ``bash -c '...'``. A recursive search is denied only if it would print a
-       value from such a file. The ``memory``, ``lessons`` and ``skills`` folders
-       in ``~/.config/gptme`` are allowed for the file tools and for plain commands
-       such as ``cat``, ``ls``, ``grep``, ``echo`` and simple ``sed`` edits. Python
-       code, ``rag_index``, any other command, and one with ``..``, ``$`` (except ``$HOME`` and
-       ``$XDG_CONFIG_HOME``), brackets, a backtick or a backslash are still denied
-       there, because they could lead to the logins beside them.
+       value from such a file. Inside gptme, the file tools (``read``, ``save``,
+       ``append``, ``patch`` and the like) may open files in the ``memory``,
+       ``lessons`` and ``skills`` folders of ``~/.config/gptme``. Shell commands,
+       Python code and ``rag_index`` may not.
    * - ``credential-output``
      - Commands that print credentials: shell xtrace (``bash -x``, ``set -x``),
        environment dumps (``env``, ``printenv``, bare ``set``/``export -p``) and

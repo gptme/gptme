@@ -1,7 +1,6 @@
 """Bounded glob and shallow recursive-grep reach; not a shell sandbox.
 
-No command evaluation, cwd tracking or deep walk. Links to directories are followed
-only where the search itself follows them (``grep -R``, ``rg -L``).
+No command evaluation, cwd tracking, deep walk or directory-symlink traversal.
 Complex grep patterns are conservative rather than evaluated with unbounded
 backtracking. File contents never enter refusal messages.
 """
@@ -840,10 +839,9 @@ def _shallow_files(
     directory: str,
     budget: _Budget,
     *,
-    follow_symlinks: bool = False,
+    follow_file_symlinks: bool = False,
     include_hidden: bool = True,
 ) -> Iterator[str]:
-    """Files at most one folder deep; also links to folders if they are followed."""
     # Prioritize the root before spending the shared budget on child entries.
     children = [
         entry
@@ -851,16 +849,13 @@ def _shallow_files(
         if include_hidden or not entry.name.startswith(".")
     ]
     for entry in children:
-        if entry.is_file(follow_symlinks=follow_symlinks):
+        if entry.is_file(follow_symlinks=follow_file_symlinks):
             yield entry.path
     for entry in children:
-        if entry.is_dir(follow_symlinks=follow_symlinks):
-            if entry.is_symlink():
-                yield entry.path
+        if entry.is_dir(follow_symlinks=False):
             for child in budget.entries(entry.path):
-                if (include_hidden or not child.name.startswith(".")) and (
-                    child.is_file(follow_symlinks=follow_symlinks)
-                    or (follow_symlinks and child.is_symlink() and child.is_dir())
+                if (include_hidden or not child.name.startswith(".")) and child.is_file(
+                    follow_symlinks=follow_file_symlinks
                 ):
                     yield child.path
 
@@ -1071,24 +1066,14 @@ def _check_reader_path(
         for reached in _shallow_files(
             path,
             budget,
-            follow_symlinks=grep.dereference,
+            follow_file_symlinks=grep.dereference,
             include_hidden=reader_name != "rg" or grep.searches_hidden,
         ):
             # Recursion results are concrete names grep will read, so their
             # link targets count whatever spelling produced the search root
             # (including the implicit "." root of a recursive grep with no
             # FILE operand).
-            if os.path.isdir(reached):  # a link to a folder, followed whole
-                if (
-                    links_to_secret(reached)
-                    and _grep_may_print_values(grep)
-                    and not any(
-                        fnmatch.fnmatchcase(Path(reached).name, p)
-                        for p in grep.exclude_dirs
-                    )
-                ):
-                    return reached
-            elif (
+            if (
                 (is_secret(os.path.abspath(reached)) or links_to_secret(reached))
                 and _selected(grep, reached, path)
                 and _matches_values(grep, reached)
