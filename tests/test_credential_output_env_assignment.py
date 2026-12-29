@@ -51,6 +51,11 @@ def test_assignment_from_a_command_is_allowed(command: str) -> None:
         "eval X=$(echo ';env')",
         "eval X=`echo ';env'`",
         "env A=$(echo -n x printenv) GITHUB_TOKEN",
+        "env A=$(pwd -P) GITHUB_TOKEN",
+        "env A=$(mktemp -du) GITHUB_TOKEN",
+        "env A=$(mktemp -u x.printenv.XXX) GITHUB_TOKEN",
+        "env A=$(pwd -P) -0 GITHUB_TOKEN",
+        'env A=$(pwd -P) "GITHUB_TOKEN"',
         "env HOME=$(mktemp -d) sh -xc 'curl -H \"$API_KEY\" x'",
     ],
 )

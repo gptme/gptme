@@ -83,7 +83,15 @@ def _apply_edits(full: bytes, start: int, edits: list[tuple[int, int, bytes]]) -
 
 
 _ASSIGNED = re.compile(rb"[A-Za-z_]\w*=")
-# Commands that print one name or path whatever their literal arguments are.
+_IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+_SECRET_NAME = re.compile(
+    r"(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)(?:_|$)",
+    re.IGNORECASE,
+)
+# Commands that normally print one name or path. Unquoted output can still
+# split on IFS (a directory or TMPDIR with spaces, or a custom IFS), so
+# `_split_words` only folds these when no trailing word is a secret name that
+# an injected `printenv` could dump.
 _ONE_WORD_OUTPUT = re.compile(
     rb"(?:\$\(|`)\s*(?:mktemp(?:[ \t]+[\w./=-]+)*|pwd(?:[ \t]+-[LP])?|nproc"
     rb"|git[ \t]+rev-parse[ \t]+(?:--show-toplevel|(?:--short[ \t]+)?HEAD))\s*[)`]"
@@ -94,10 +102,9 @@ def _assigned_substitutions(arguments: "list[Node]") -> list[tuple[int, int]]:
     """Spans of unquoted `$(mktemp -d)` and the like in `NAME=value` arguments.
 
     shlex would split `HOME=$(mktemp -d)` at the space, and `env` would then seem
-    to have an option `-d)` and no command. Only commands that print one name
-    or path qualify: other output could split into a program for `env`, or be code
-    for `eval`. The commands inside are checked on their own, as nodes of the
-    same tree.
+    to have an option `-d)` and no command. Only commands that normally print one
+    name or path qualify; other output is left for shlex to split as before. The
+    commands inside are checked on their own, as nodes of the same tree.
     """
     return [
         (part.start_byte, part.end_byte)
@@ -107,6 +114,13 @@ def _assigned_substitutions(arguments: "list[Node]") -> list[tuple[int, int]]:
         if part.type == "command_substitution"
         and _ONE_WORD_OUTPUT.fullmatch(part.text or b"")
     ]
+
+
+def _has_secret_identifier(words: list[str]) -> bool:
+    """True when any non-assignment argument is a secret-named variable."""
+    return any(
+        _IDENTIFIER.fullmatch(word) and _SECRET_NAME.search(word) for word in words[1:]
+    )
 
 
 def _split_node(node: "Node") -> list[str] | None:
@@ -147,9 +161,12 @@ def _split_words(node: "Node") -> list[str] | None:
     edits += [(s, e, b"$()") for s, e in values]
     text = _apply_edits(full, start, edits)
     try:
-        return shlex.split(text.decode())
+        words = shlex.split(text.decode())
     except ValueError:
         return None
+    if values and _has_secret_identifier(words):
+        return None
+    return words
 
 
 # Inside double quotes bash drops a backslash before `$`, a backtick, `"`, `\`
