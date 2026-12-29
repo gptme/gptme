@@ -975,14 +975,18 @@ def _read_pdf_url(
         return f"Error reading PDF: {e}"
 
 
-def read_public_pr_diff(url: str) -> str | None:
-    """Read the code changes of a public GitHub PR, without gh, login or browser.
+def _read_public_pr_diff(url: str) -> str | None:
+    """Fetch the code changes of a public GitHub PR as plain text, without a login.
 
     Returns None when GitHub doesn't hand out a diff: the PR is private or
-    doesn't exist, the number belongs to an issue, or the diff is too large.
+    doesn't exist, or the number belongs to an issue. Also for the PR's other
+    pages (one commit, the checks), which the diff of the whole PR doesn't answer.
     """
     info = parse_github_url(url)
     if not info or info["type"] != "pull":
+        return None
+    subpage = urlparse(url).path.strip("/").split("/")[4:]
+    if subpage not in ([], ["files"], ["changes"]):
         return None
 
     # .patch would add the commit messages, but also the authors' email addresses
@@ -992,23 +996,38 @@ def read_public_pr_diff(url: str) -> str | None:
     try:
         _validate_url_scheme(diff_url)
         response = _request_allowlisted("GET", diff_url, timeout=30)
-    except (requests.RequestException, ValueError, RuntimeError) as e:
-        logger.debug(f"Could not fetch {diff_url}: {e}")
+    except (OSError, ValueError, RuntimeError) as e:
+        logger.warning(f"Failed to fetch {diff_url}: {e}")
         return None
 
     # An issue's number redirects to the issue page, which is HTML
     content_type = response.headers.get("Content-Type", "")
     if response.status_code != 200 or not content_type.startswith("text/plain"):
         return None
-    diff = response.content.decode("utf-8", errors="replace")
-    if not diff.strip():
-        return None
-    return (
-        f"<!-- Source: {diff_url} -->\n\n"
-        "Only the code changes of this PR. Its title, description, comments and "
-        "checks are not included; reading those needs the GitHub CLI, signed in "
-        f"with `gh auth login`.\n\n{diff}"
+    return response.content.decode("utf-8", errors="replace").strip() or None
+
+
+def read_pr_without_gh(url: str, use_browser: bool = True) -> str | None:
+    """Read a GitHub PR when gh can't: its page, and its code if it is public.
+
+    The page has the description and the conversation but not the code, and needs
+    a browser. The diff needs neither browser nor login. Returns what could be read.
+    """
+    diff = _read_public_pr_diff(url)
+    if diff is None:
+        return _read_url_with_browser(url) if use_browser else None
+
+    page = ""
+    if use_browser:
+        try:
+            page = _read_url_with_browser(url)
+        except Exception as e:
+            logger.debug(f"Could not open the page of {url}: {e}")
+    about = page or (
+        "The PR's page could not be read, so its title, description, comments and "
+        "checks are missing here."
     )
+    return strip_terminal_controls(f"{about}\n\n## Code changes of this PR\n\n{diff}")
 
 
 def read_url(url: str, max_pages: int | None = None) -> str:
@@ -1030,14 +1049,12 @@ def read_url(url: str, max_pages: int | None = None) -> str:
             content = get_github_pr_content(url)
             if content:
                 return f"<!-- Source: gh pr view (GitHub CLI) -->\n\n{content}"
-            if diff := read_public_pr_diff(url):
-                return diff
-        else:
-            content = get_github_issue_content(
-                github_info["owner"], github_info["repo"], github_info["number"]
-            )
-            if content:
-                return f"<!-- Source: gh issue view (GitHub CLI) -->\n\n{content}"
+            return read_pr_without_gh(url) or ""
+        content = get_github_issue_content(
+            github_info["owner"], github_info["repo"], github_info["number"]
+        )
+        if content:
+            return f"<!-- Source: gh issue view (GitHub CLI) -->\n\n{content}"
 
     # GitHub: repo root
     if _is_github_repo_url(url):

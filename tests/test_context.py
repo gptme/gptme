@@ -1349,12 +1349,12 @@ def test_include_paths_reads_a_public_pr_without_gh_or_browser(monkeypatch):
     monkeypatch.setattr(context, "has_tool", lambda name: False)
     monkeypatch.setattr(context, "get_github_pr_content", lambda _url: None)
     monkeypatch.setattr(
-        "gptme.tools.browser.read_public_pr_diff", lambda _url: "+the changed line"
+        "gptme.tools.browser._read_public_pr_diff", lambda _url: "+the changed line"
     )
     _, expanded, _ = _expand_url_offline(monkeypatch, "", prompt=f"Review {url}")
     assert "+the changed line" in expanded.content
     assert f"[EXTERNAL CONTENT from {url}" in expanded.content
-    assert "could not be read" not in expanded.content
+    assert "[Not included" not in expanded.content
 
 
 def test_include_paths_url_content_is_screened_for_injection(monkeypatch):

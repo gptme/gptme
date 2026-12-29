@@ -32,9 +32,9 @@ Pass the PR URL directly:
 gptme 'review this PR for correctness and suggest improvements' https://github.com/owner/repo/pull/42
 ```
 
-For a public PR this works without any setup: gptme reads the code changes from GitHub.
+gptme sees the code changes of a public PR without any setup.
 
-With the [GitHub CLI](https://cli.github.com/) installed and signed in (`gh auth login`), gptme also sees the description, comments, reviews and checks, and can read your private repositories.
+With the [GitHub CLI](https://cli.github.com/) installed and signed in (`gh auth login`), it gets the description, comments, reviews and checks instead, fetches the code with `gh pr diff`, and can read your private repositories.
 
 ## Review a single file for issues
 

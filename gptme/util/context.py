@@ -1759,28 +1759,28 @@ def _resource_to_codeblock(
                 )
             elif github_info["type"] == "pull":
                 content = get_github_pr_content(url)
-                if not content:
-                    from ..tools.browser import (
-                        read_public_pr_diff,  # deferred to avoid circular import
-                    )
-
-                    content = read_public_pr_diff(url)
 
         # If GitHub handling failed or not a GitHub issue/PR, fall back to browser
-        if not content and has_tool("browser"):
+        is_pr = github_info is not None and github_info["type"] == "pull"
+        if not content and (is_pr or has_tool("browser")):
             try:
-                from ..tools.browser import (
-                    read_url,  # deferred to avoid circular import
+                from ..tools.browser import (  # deferred to avoid circular import
+                    read_pr_without_gh,
+                    read_url,
                 )
 
                 # Transform GitHub blob URLs to raw URLs
                 transformed_url = transform_github_url(url)
                 if transformed_url != url:
                     logger.debug(f"Transformed GitHub URL: {url} -> {transformed_url}")
-                content = read_url(transformed_url)
+                if is_pr:
+                    # A public PR's code can be read without the browser tool
+                    content = read_pr_without_gh(url, use_browser=has_tool("browser"))
+                else:
+                    content = read_url(transformed_url)
             except Exception as e:
                 logger.warning(f"Failed to read URL {url}: {e}")
-        elif not content and not has_tool("browser"):
+        if not content and not has_tool("browser"):
             logger.warning("Browser tool not available, skipping URL read")
 
         if content:

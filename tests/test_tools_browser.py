@@ -2797,21 +2797,37 @@ def _response(status=200, content_type="text/plain; charset=utf-8", body=_DIFF):
     )
 
 
-class TestPublicPrDiff:
-    """A public PR can be read without the GitHub CLI and without a browser."""
+@patch("gptme.tools.browser.get_github_pr_content", return_value=None)
+@patch("gptme.tools.browser._is_pdf_url", return_value=False)
+class TestPrWithoutGh:
+    """What a PR's link gives when the GitHub CLI is missing or not signed in."""
 
-    @patch("gptme.tools.browser._read_url_with_browser")
-    @patch("gptme.tools.browser.get_github_pr_content", return_value=None)
-    @patch("gptme.tools.browser._is_pdf_url", return_value=False)
-    def test_read_url_without_gh_reads_the_diff(self, _, __, mock_browser):
-        with patch(
-            "gptme.tools.browser._request_allowlisted", return_value=_response()
-        ) as request:
+    def test_without_a_browser_the_code_is_read(self, _, __):
+        with (
+            patch(
+                "gptme.tools.browser._request_allowlisted", return_value=_response()
+            ) as request,
+            patch(
+                "gptme.tools.browser._read_url_with_browser",
+                side_effect=RuntimeError("Browser executable not found"),
+            ),
+        ):
             result = read_url(f"{_PR_URL}/files")
         request.assert_called_once_with("GET", f"{_PR_URL}.diff", timeout=30)
-        mock_browser.assert_not_called()
-        assert _DIFF in result
-        assert "description, comments and checks are not included" in result
+        assert _DIFF.strip() in result
+        assert "page could not be read" in result
+
+    def test_with_a_browser_the_page_and_the_code_are_read(self, _, __):
+        with (
+            patch("gptme.tools.browser._request_allowlisted", return_value=_response()),
+            patch(
+                "gptme.tools.browser._read_url_with_browser",
+                return_value="Fixes the total",
+            ),
+        ):
+            result = read_url(_PR_URL)
+        assert result.index("Fixes the total") < result.index(_DIFF.strip())
+        assert "could not be read" not in result
 
     @pytest.mark.parametrize(
         "response",
@@ -2823,20 +2839,26 @@ class TestPublicPrDiff:
         ids=["not found", "issue", "empty"],
     )
     @patch("gptme.tools.browser._read_url_with_browser", return_value="the page")
-    @patch("gptme.tools.browser.get_github_pr_content", return_value=None)
-    @patch("gptme.tools.browser._is_pdf_url", return_value=False)
-    def test_without_a_diff_the_page_is_read(self, _, __, ___, response):
+    def test_without_a_diff_only_the_page_is_read(self, _, __, ___, response):
         with patch("gptme.tools.browser._request_allowlisted", return_value=response):
             assert read_url(_PR_URL) == "the page"
 
-    def test_allowed_hosts_are_respected(self):
+    @pytest.mark.parametrize("subpage", ["checks", "commits/0a1b2c3"])
+    @patch("gptme.tools.browser._read_url_with_browser", return_value="the page")
+    def test_other_pages_of_a_pr_are_read_as_before(self, _, __, ___, subpage):
+        with patch("gptme.tools.browser._request_allowlisted") as request:
+            assert read_url(f"{_PR_URL}/{subpage}") == "the page"
+        request.assert_not_called()
+
+    @patch("gptme.tools.browser._read_url_with_browser", return_value="the page")
+    def test_allowed_hosts_are_respected(self, _, __, ___, caplog):
         from gptme.tools._url_safety import set_session_allow_hosts
-        from gptme.tools.browser import read_public_pr_diff
 
         set_session_allow_hosts(["example.com"])
         try:
             with patch("gptme.tools.browser._request_allowlisted") as request:
-                assert read_public_pr_diff(_PR_URL) is None
+                assert read_url(_PR_URL) == "the page"
             request.assert_not_called()
         finally:
             set_session_allow_hosts(None)
+        assert "not in the session's allowed-hosts list" in caplog.text

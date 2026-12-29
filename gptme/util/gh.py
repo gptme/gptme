@@ -776,7 +776,7 @@ def _gh_failure_reason(
     if isinstance(error, subprocess.CalledProcessError):
         # gh exits with 4 when it needs a login
         if error.returncode == 4:
-            return "the GitHub CLI is not signed in. Run: gh auth login"
+            return "the GitHub CLI is not signed in. Run: gh auth login (in CI: set GH_TOKEN)"
         stderr = error.stderr.strip() if isinstance(error.stderr, str) else ""
         if stderr:
             return redact_gh_output(stderr.splitlines()[0])
