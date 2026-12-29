@@ -70,7 +70,8 @@ def is_chat_folder(workspace: Path) -> bool:
     """
     try:
         inside = workspace.resolve().relative_to(get_logs_dir(create=False).resolve())
-    except (ValueError, OSError):  # elsewhere, or the logs can't be located
+    except (ValueError, OSError, RuntimeError):
+        # elsewhere, or the logs can't be located (RuntimeError: symlink loop)
         return False
     return inside.parts[1:2] == ("workspace",)
 

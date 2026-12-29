@@ -268,7 +268,13 @@ def execute_memory(
         target_path = MemoryStore([root]).destination(name, root.scope)
     except (KeyError, OSError, RuntimeError, ValueError) as e:
         error = f"Error selecting memory scope: {e}"
-        if isinstance(e, MemoryLookupError) and is_chat_folder(workspace):
+        scopes = (
+            {r.scope for r in MemoryStore.from_workspace(workspace).roots}
+            if isinstance(e, MemoryLookupError) and is_chat_folder(workspace)
+            else set()
+        )
+        # GPTME_MEMORY_DIRS offers no user scope, autoMemoryDirectory keeps cc
+        if "user" in scopes and "cc" not in scopes:
             error += (
                 ". This chat has no project folder: its workspace is a folder of its "
                 "own that no new chat reads, so a file there is not remembered "

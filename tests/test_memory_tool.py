@@ -422,3 +422,9 @@ def test_a_server_chat_saves_in_its_own_workspace(tmp_path, monkeypatch):
     messages = copy_context().run(save)
     assert "available: user" in messages[-1].content
     assert "Save with scope user" in messages[-1].content
+
+    # the advice is left out where that scope is not offered
+    monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path / "notes"))
+    messages = copy_context().run(save)
+    assert "available: explicit" in messages[-1].content
+    assert "Save with scope user" not in messages[-1].content
