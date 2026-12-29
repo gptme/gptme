@@ -308,7 +308,7 @@ def _read_by_an_old_version(
                 or re.match(
                     r"(?:Added todo \d+:|Updated todo \d+ (?:state|text) to:|"
                     r"Removed todo \d+:|Cleared \d+ (?:completed )?todos(?:\n|$)|"
-                    r"Error: (?:Todo \d+ not found|(?:add|update|remove) requires |"
+                    r"Error: (?:Todo [\s\S]*? not found(?:\n|$)|(?:add|update|remove) requires |"
                     r"Missing operation\.|Unknown (?:operation|subcommand|todo command)|"
                     r"todo (?:read|write) ))",
                     msg.content,

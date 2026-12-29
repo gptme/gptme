@@ -650,6 +650,29 @@ def test_replay_attributes_legacy_bare_result_in_mixed_tool_turn(
     assert [(t["text"], t["state"]) for t in _get_todos().values()] == expected
 
 
+@pytest.mark.parametrize("missing_id", ["999", "missing", "missing id"])
+def test_replay_matches_legacy_missing_id_errors_beside_a_bare_read(missing_id):
+    from gptme.message import Message
+
+    log = [
+        Message("user", "hi"),
+        Message(
+            "assistant",
+            '```todo\nwrite add "x"\n```\n\n'
+            f'```todo write\nupdate "{missing_id}" completed\n```',
+        ),
+        Message("system", "📝 Todo list is empty"),
+        Message("system", f"Error: Todo {missing_id} not found"),
+        Message("assistant", '```todo write\nadd "y"\n```'),
+        Message("system", "Added todo 1: y"),
+        Message("assistant", "```todo write\nupdate 1 completed\n```"),
+    ]
+    list(replay_todos(log))
+    assert [(t["text"], t["state"]) for t in _get_todos().values()] == [
+        ("y", "completed")
+    ]
+
+
 def test_execute_todo_positional_args_still_work():
     """Markdown-style calls set args positionally and keep working."""
     result = _execute(code='add "Legacy call"', args=["write"])
