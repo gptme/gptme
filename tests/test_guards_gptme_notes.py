@@ -1,0 +1,201 @@
+"""gptme's own memory, lessons and skills are notes, not logins."""
+
+import shutil
+from pathlib import Path
+
+import pytest
+
+from gptme.guards import check
+from gptme.hooks.guardrails import (
+    _file_tool_secret_path_reason,
+    _ipython_secret_path_reason,
+    _read_secret_path_reason,
+)
+from gptme.tools.base import ToolUse
+
+LOGINS = ("config.toml", "config.local.toml", "credentials.toml", "twitter.json")
+LOGIN_DIRS = ("credentials", "auth", "oauth", "mcp-oauth")
+
+
+@pytest.fixture(params=["default", "xdg", "linked"])
+def config_dir(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    """gptme's config directory: the usual one, a moved one, and a link to dotfiles."""
+    home = tmp_path / "home"
+    work = home / "work"
+    work.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.chdir(work)
+    config = home / ".config" / "gptme"
+    if request.param == "xdg":
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "xdg"))
+        config = home / "xdg" / "gptme"
+    if request.param == "linked":
+        (home / "dotfiles" / "agent").mkdir(parents=True)
+        config.parent.mkdir()
+        config.symlink_to(home / "dotfiles" / "agent")
+    for name in ("memory", "lessons", "skills", *LOGIN_DIRS):
+        (config / name).mkdir(parents=True)
+        (config / name / "a.md").write_text("walnuts\n")
+    for name in LOGINS:
+        (config / name).write_text('key = "sk-123"\n')
+    (config / "memory" / "link.md").symlink_to(config / "config.toml")
+    (config / "memory" / "up").symlink_to(config)
+    return config
+
+
+def _denied(command: str) -> bool:
+    decision = check(command, cwd=Path.cwd(), env={})
+    assert decision.rule in ("", "secret-path"), decision
+    return decision.action == "deny"
+
+
+def _file_reasons(path: str) -> list[str | None]:
+    return [
+        _file_tool_secret_path_reason(ToolUse("patch", [path], "x")),
+        _file_tool_secret_path_reason(ToolUse("save", [path], "x")),
+        _read_secret_path_reason(ToolUse("read", [], path)),
+    ]
+
+
+@pytest.mark.parametrize("folder", ["memory", "lessons", "skills"])
+def test_notes_are_not_secret(config_dir: Path, folder: str) -> None:
+    for name in ("a.md", "new.md", "deep/er/new.md"):
+        assert _file_reasons(str(config_dir / folder / name)) == [None] * 3
+    (config_dir / "memory" / "link.md").unlink()
+    (config_dir / "memory" / "up").unlink()
+    for command in (
+        f"ls {config_dir}/{folder}",
+        f"ls -la {config_dir}/{folder}/",
+        f"cat {config_dir}/{folder}/a.md",
+        f"cat {config_dir}/{folder}/*.md",
+        f"grep -rn walnuts {config_dir}/{folder}",
+        f"cd {config_dir}/{folder} && ls",
+        f"sed -i /walnuts/d '{config_dir}/{folder}/a.md'",
+        f"echo 'no walnuts' >> {config_dir}/{folder}/a.md",
+        f"rm {config_dir}/{folder}/a.md",
+    ):
+        assert not _denied(command), command
+
+
+def test_home_spellings(config_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = "~/" + str(config_dir.relative_to(Path.home()))
+    assert _file_reasons(f"{config}/memory/a.md") == [None] * 3
+    for spelling in (
+        config,
+        config.replace("~", "$HOME"),
+        config.replace("~", "${HOME}"),
+    ):
+        assert not _denied(f"cat {spelling}/memory/a.md")
+        assert _denied(f"cat {spelling}/config.toml")
+
+
+def test_the_rest_of_the_directory_stays_secret(config_dir: Path) -> None:
+    for name in (
+        *LOGINS,
+        *(f"{d}/a.md" for d in LOGIN_DIRS),
+        "memory.toml",
+        "new-login",
+    ):
+        assert all(_file_reasons(str(config_dir / name))), name
+        assert _denied(f"cat {config_dir}/{name}"), name
+    for command in (
+        f"ls {config_dir}",
+        f"grep -r key {config_dir}",
+        f"cat {config_dir}/*",
+        f"cat {config_dir}/*/a.md",
+        f"cat {config_dir}/m*/a.md",
+        f"cat {config_dir}/{{memory/a.md,config.toml}}",
+        f"cat {config_dir}/memory/a.md {config_dir}/config.toml",
+    ):
+        assert _denied(command), command
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "memory/../config.toml",
+        "memory/./../config.toml",
+        "memory/deep/../../config.toml",
+        "skills/../oauth/a.md",
+        "memory/link.md",
+        "memory/up/config.toml",
+        "memory/up/oauth/a.md",
+        "memory/up/new-login",
+    ],
+)
+def test_no_way_out_of_a_note_folder(config_dir: Path, path: str) -> None:
+    assert all(_file_reasons(f"{config_dir}/{path}"))
+    assert _denied(f"cat {config_dir}/{path}")
+    assert _denied(f"cp {config_dir}/{path} out.txt")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat {memory}/*",
+        "cat {memory}/*.md",
+        "cat {memory}/.*/config.toml",
+        "cat {memory}/.?/config.toml",
+        "grep -r key {memory}/.*",
+        "cat {memory}/{{.,x}}./config.toml",
+        "cd {memory} && cat ../config.toml",
+        "cd {memory} && cat '..'/config.toml",
+        'cd {memory} && cat "."./config.toml',
+        "cd {memory} && cat \\.\\./config.toml",
+        "cd {memory}; cd ..; cat config.toml",
+        "cd {memory} && cat .*/config.toml",
+        "cd {memory} && cat ${{PWD%/*}}/config.toml",
+        "cat `dirname {memory}`/config.toml",
+        "X=.; cat {memory}/$X$X/config.toml",
+        "tar -C {memory} -cf - ../config.toml",
+        "dirname {memory} | xargs -I% cat %/config.toml",
+        "git -C {memory} show HEAD:config.toml",
+        "cd {memory} && cat up/config.toml",
+        "cd {memory} && cat up/oauth/a.md",
+    ],
+)
+def test_commands_that_lead_out(config_dir: Path, command: str) -> None:
+    assert _denied(command.format(memory=config_dir / "memory"))
+
+
+def test_from_inside_a_note_folder(
+    config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if config_dir.is_symlink():
+        pytest.skip("the working directory has the link's target as its name")
+    monkeypatch.chdir(config_dir / "memory")
+    assert not _denied("cat ./a.md")
+    assert _denied("cat ./link.md")
+    assert _denied("cat ../config.toml")
+    assert _denied("cat .*/config.toml")
+    assert _denied("cd ..")
+    assert _file_reasons("a.md") == [None] * 3
+    assert all(_file_reasons("../config.toml"))
+
+
+def test_whole_folder_is_a_link(config_dir: Path) -> None:
+    shutil.rmtree(config_dir / "lessons")
+    (config_dir / "lessons").symlink_to(config_dir / "oauth")
+    assert all(_file_reasons(f"{config_dir}/lessons/a.md"))
+    assert _denied(f"cat {config_dir}/lessons/a.md")
+    elsewhere = Path.home() / "notes"
+    elsewhere.mkdir()
+    (elsewhere / "a.md").write_text("walnuts\n")
+    shutil.rmtree(config_dir / "skills")
+    (config_dir / "skills").symlink_to(elsewhere)
+    assert _file_reasons(f"{config_dir}/skills/a.md") == [None] * 3
+    assert not _denied(f"cat {config_dir}/skills/a.md")
+
+
+def test_secret_names_in_a_note_folder(config_dir: Path) -> None:
+    for name in (".env", "server.pem", "id_rsa", "config.local.toml"):
+        assert all(_file_reasons(f"{config_dir}/skills/x/{name}")), name
+
+
+def test_python_stays_strict(config_dir: Path) -> None:
+    """``Path(...).parent`` leads out in ways the guard does not follow."""
+    code = f"from pathlib import Path\nprint((Path('{config_dir}/memory').parent / 'config.toml').read_text())"
+    assert _ipython_secret_path_reason(code)

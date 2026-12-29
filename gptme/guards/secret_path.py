@@ -13,6 +13,7 @@ import re
 import shlex
 import sys
 from collections.abc import Callable
+from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
@@ -35,6 +36,21 @@ GPTME_LOGIN_FILES = (
     "credentials.toml",
 )
 GPTME_LOGIN_DIRS = ("credentials", "auth", "oauth", "mcp-oauth")
+_GPTME_CONFIG_DIR = "~/.config/gptme"
+# Folders in there that hold the user's own notes, which gptme edits when asked to
+# remember or forget something. Everything else in the config directory stays
+# secret, so that a login file added later is covered without being listed.
+_GPTME_NOTE_DIRS = ("memory", "lessons", "skills")
+# What can lead out of a folder again: ``..``, a glob that matches it, or text
+# only the shell knows the value of.
+_MAY_LEAVE_FOLDER = re.compile(r"\.\.|\.[*?]|[$`{\[(\\]")
+_NAMES_LOGIN = re.compile(
+    "|".join(
+        [re.escape(name) for name in GPTME_LOGIN_FILES]
+        + [rf"\b{re.escape(name)}/" for name in GPTME_LOGIN_DIRS]
+    ),
+    re.IGNORECASE,
+)
 
 # Sensitive home-relative directory prefixes (resolved against "~").
 # If a tool reads a path under one of these, it's a secret-path access.
@@ -62,7 +78,7 @@ _SECRET_HOME_DIRS: tuple[str, ...] = (
     "~/.cargo/credentials",
     # Agent login tokens: only the file, the directory also holds settings.
     "~/.grok/auth.json",
-    "~/.config/gptme",
+    _GPTME_CONFIG_DIR,
     "~/.local/share/gptme/server-token",
     # macOS keeps what goes through ``gptme.dirs`` in one folder of its own.
     "~/Library/Application Support/gptme/server-token",
@@ -141,6 +157,61 @@ def _agent_credential_files() -> list[str]:
                 if spelling not in files:
                     files.append(spelling)
     return files
+
+
+# True while judging code that could leave a note folder by a path the guard does
+# not see (``cd ~/.config/gptme/memory && cat ../config.toml``).
+_note_dirs_secret: ContextVar[bool] = ContextVar("_note_dirs_secret", default=False)
+
+
+@contextmanager
+def note_dirs_secret(secret: bool = True) -> Iterator[None]:
+    """Treat gptme's note folders like the rest of its config directory."""
+    token = _note_dirs_secret.set(_note_dirs_secret.get() or secret)
+    try:
+        yield
+    finally:
+        _note_dirs_secret.reset(token)
+
+
+def _command_may_leave_folder(cmd: str) -> bool:
+    """Whether ``cmd`` could lead from a note folder to the logins next to it.
+
+    That is anything that can name the parent folder, or the name of a login file
+    (``git -C ~/.config/gptme/memory show HEAD:config.toml``). Quotes are dropped
+    first, because ``"."./config.toml`` is ``../config.toml``.
+    """
+    text = re.sub(r"\$(?:HOME|XDG_CONFIG_HOME)\b", "", re.sub(r"['\"]", "", cmd))
+    text = re.sub(r"\$\{(?:HOME|XDG_CONFIG_HOME)\}", "", text)
+    return bool(_MAY_LEAVE_FOLDER.search(text) or _NAMES_LOGIN.search(text))
+
+
+def _is_gptme_note(expanded: str, config_dir: str) -> bool:
+    """Whether ``expanded`` is one of the user's notes in gptme's ``config_dir``.
+
+    False for a link to a secret, also where ``config_dir`` itself is a link: its
+    target has another name, which no other rule knows.
+    """
+    if _note_dirs_secret.get():
+        return False
+    folders = [os.path.join(config_dir, name) for name in _GPTME_NOTE_DIRS]
+    if not any(_path_has_prefix(expanded, folder) for folder in folders):
+        return False
+    if _MAY_LEAVE_FOLDER.search(expanded[len(config_dir) :]):
+        return False
+    try:
+        resolved = os.path.realpath(expanded)
+        real_dir = os.path.realpath(config_dir)
+    except (OSError, ValueError):
+        return False
+    if resolved == expanded:
+        return True  # no link on the path
+    if _path_has_prefix(resolved, real_dir):
+        return any(
+            _path_has_prefix(resolved, os.path.join(real_dir, name))
+            for name in _GPTME_NOTE_DIRS
+        )
+    return not _is_secret_spelling(resolved, exempt_under=str(Path.home()))
 
 
 # Absolute path prefixes that are always sensitive.
@@ -323,10 +394,15 @@ def _is_secret_path(
 
 def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
     for secret_dir in _SECRET_HOME_DIRS:
-        if _path_has_prefix(expanded, _normalize_path_token(secret_dir)):
+        prefix = _normalize_path_token(secret_dir)
+        if _path_has_prefix(expanded, prefix) and not (
+            secret_dir == _GPTME_CONFIG_DIR and _is_gptme_note(expanded, prefix)
+        ):
             return True
     for secret_file in _agent_credential_files():
-        if _path_has_prefix(expanded, secret_file):
+        if _path_has_prefix(expanded, secret_file) and not _is_gptme_note(
+            expanded, secret_file
+        ):  # the other files in this list have no folders in them
             return True
 
     for prefix in _SECRET_ABS_PREFIXES:
@@ -854,9 +930,10 @@ def _find_secret_path_in_cmd(
     ``workspace`` anchors relative operands; ``exempt`` (default ``workspace``)
     is the directory exempted from broad system prefixes.
     """
-    for reading in _command_readings(cmd):
-        if secret := _scan_for_secret_path(reading, workspace, exempt):
-            return secret
+    with note_dirs_secret(_command_may_leave_folder(cmd)):
+        for reading in _command_readings(cmd):
+            if secret := _scan_for_secret_path(reading, workspace, exempt):
+                return secret
     return None
 
 
@@ -976,16 +1053,17 @@ def reads_secret(cmd: str, cwd: Path | None = None) -> bool:
     Narrower than :func:`detect`: a secret name that is only listed (``ls .env``)
     or searched for (``grep .env src``) does not count.
     """
-    return any(
-        find_secret_reach(
-            reading,
-            lambda path: _is_secret_path(path, cwd, cwd),
-            lambda path: _normalize_path_token(path, decode_file_uri=False),
-            links_to_secret=lambda path: _spelling_links_to_secret(path, cwd),
-            workspace=cwd,
+    with note_dirs_secret(_command_may_leave_folder(cmd)):
+        return any(
+            find_secret_reach(
+                reading,
+                lambda path: _is_secret_path(path, cwd, cwd),
+                lambda path: _normalize_path_token(path, decode_file_uri=False),
+                links_to_secret=lambda path: _spelling_links_to_secret(path, cwd),
+                workspace=cwd,
+            )
+            for reading in _command_readings(cmd)
         )
-        for reading in _command_readings(cmd)
-    )
 
 
 def detect(

@@ -34,7 +34,9 @@ warning, unless you set ``GPTME_GUARDRAILS=enforce`` (see `Inside gptme`_).
        ``/etc/shadow`` and similar, plus ``.env`` files, ``config.local.toml``,
        ``.pem``/``.key``-style files and globs that expand to them, also inside
        ``bash -c '...'``. A recursive search is denied only if it would print a
-       value from such a file.
+       value from such a file. The ``memory``, ``lessons`` and ``skills`` folders
+       in ``~/.config/gptme`` are allowed, unless the command could lead from
+       there to the logins beside them.
    * - ``credential-output``
      - Commands that print credentials: shell xtrace (``bash -x``, ``set -x``),
        environment dumps (``env``, ``printenv``, bare ``set``/``export -p``) and

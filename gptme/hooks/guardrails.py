@@ -127,6 +127,9 @@ from ..guards.secret_path import (
 from ..guards.secret_path import (
     _substitution_read_secret as _substitution_read_secret,
 )
+from ..guards.secret_path import (
+    note_dirs_secret,
+)
 from ..message import Message
 from ._policy_block import policy_block_message
 from .confirm import ConfirmationResult
@@ -958,6 +961,9 @@ def _ipython_shell_names(tree: ast.AST) -> set[str]:
     }
 
 
+# Python has too many ways to go from a folder to its parent (``Path.parent``,
+# ``os.path.dirname``), so gptme's note folders count as secret here.
+@note_dirs_secret()
 def _ipython_secret_path_reason(
     code: str,
     workspace: Path | None = None,
