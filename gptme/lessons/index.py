@@ -196,14 +196,20 @@ def _find_lesson_files(directory: Path) -> list[Path]:
     """Every ``.md`` file below *directory*, then every ``.mdc`` file.
 
     Does not enter hidden directories (``.git``; a ``.trash`` copy must not win
-    over the live one) or worktrees, which often hold copied lessons. That is
-    about directories below the root: ``~/.claude/skills`` itself is searched.
+    over the live one), worktrees, which often hold copied lessons, or
+    ``node_modules``: npm packages can ship skills of their own, which nobody
+    installed as skills. That is about directories below the root:
+    ``~/.claude/skills`` itself is searched.
     """
     md: list[Path] = []
     mdc: list[Path] = []
     for root, dirs, files in os.walk(directory):
         dirs[:] = [
-            d for d in dirs if not d.startswith(".") and not d.endswith("worktree")
+            d
+            for d in dirs
+            if not d.startswith(".")
+            and not d.endswith("worktree")
+            and d != "node_modules"
         ]
         for name in files:
             normalized = os.path.normcase(name)
