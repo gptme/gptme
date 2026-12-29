@@ -506,6 +506,39 @@ def test_replay_matches_a_markdown_block_without_subcommand(body, restored):
     assert [todo["text"] for todo in _get_todos().values()] == restored
 
 
+def test_replay_skips_a_bare_write_block_that_an_old_version_read():
+    """Before #7671 a bare 'write add' block only listed the todos."""
+    from gptme.message import Message
+
+    msgs = [
+        Message("user", "hi"),
+        Message("assistant", '```todo\nwrite add "x"\n```'),
+        Message("system", "📝 Todo list is empty"),
+        Message("assistant", '```todo write\nadd "x"\n```'),
+        Message("system", "Added todo 1: x"),
+        Message("assistant", "```todo write\nupdate 1 completed\n```"),
+        Message("system", "Updated todo 1 state to: completed"),
+    ]
+    list(replay_todos(msgs))
+    assert [(t["text"], t["state"]) for t in _get_todos().values()] == [
+        ("x", "completed")
+    ]
+
+
+def test_replay_keeps_a_bare_write_block_beside_a_read_of_another_call():
+    """A list printed by another call in the same turn is not this call's."""
+    from gptme.message import Message
+
+    msgs = [
+        Message("user", "hi"),
+        Message("assistant", '```todo\nwrite add "x"\n```\n\n```todo read\n```'),
+        Message("system", "Added todo 1: x", metadata={"tool_call": 0}),
+        Message("system", "Todo List:\n1. 🔲 x", metadata={"tool_call": 1}),
+    ]
+    list(replay_todos(msgs))
+    assert [t["text"] for t in _get_todos().values()] == ["x"]
+
+
 def test_execute_todo_positional_args_still_work():
     """Markdown-style calls set args positionally and keep working."""
     result = _execute(code='add "Legacy call"', args=["write"])

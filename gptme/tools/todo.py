@@ -260,6 +260,43 @@ def _refused_repeated_write(
     return False
 
 
+def _is_bare_write_body(call: ToolUse) -> bool:
+    """Is ``call`` a bare ``todo`` block whose body starts with ``write``?"""
+    if call.args:
+        return False
+    command = (call.kwargs or {}).get("command", "")
+    if not isinstance(command, str) or command.strip():
+        return False
+    return _split_command(call.content or "")[0] == "write"
+
+
+def _read_by_an_old_version(
+    call: ToolUse, messages: list[Message], index: int, call_index: int
+) -> bool:
+    """Did a bare ``write ...`` block in ``messages[index]`` run as a read?
+
+    Before gptme/gptme#7671 such a block showed the list and stored nothing, so
+    replaying its lines now would add items that never existed and shift the
+    IDs that later calls refer to. Its output was the list; a write's output
+    never is.
+    """
+    if not _is_bare_write_body(call):
+        return False
+    for msg in messages[index + 1 :]:
+        if msg.role == "assistant":
+            return False
+        if call.call_id and msg.call_id and msg.call_id != call.call_id:
+            continue
+        provenance = (msg.metadata or {}).get("tool_call")
+        if provenance is not None and provenance != call_index:
+            continue
+        if msg.role == "system" and msg.content.startswith(
+            ("Todo List:", "📝 Todo list is empty")
+        ):
+            return True
+    return False
+
+
 def _call_identity(call: ToolUse) -> tuple:
     return call.tool, call.args, call.content, call.kwargs, call.call_id
 
@@ -369,6 +406,8 @@ def _restore_todos(
             ):
                 return todos, restored
             if tooluse.tool != "todo":
+                continue
+            if _read_by_an_old_version(tooluse, messages, index, call_index):
                 continue
             refused = _refused_repeated_write(
                 tooluse, messages, index, call_index, todos
