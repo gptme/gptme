@@ -86,12 +86,14 @@ def _extract_paths(tool_use: ToolUse) -> list[Path]:
             value = tool_use.kwargs.get(key)
             if not value:
                 continue
-            # `paths` / `files` may be newline- or comma-separated.
+            # `paths` / `files` may be a list/tuple or newline-/comma-separated string.
             if key in ("paths", "files"):
-                for part in str(value).replace(",", "\n").splitlines():
-                    part = part.strip()
-                    if part:
-                        candidates.append(part)
+                raw_items = value if isinstance(value, (list, tuple)) else [value]
+                for item in raw_items:
+                    for part in str(item).replace(",", "\n").splitlines():
+                        part = part.strip()
+                        if part:
+                            candidates.append(part)
             else:
                 candidates.append(str(value))
 
