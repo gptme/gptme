@@ -1452,9 +1452,14 @@ def test_bare_glob_command_word_self_kill(script, refused):
         assert (find_self_kill(script) is not None) is refused
 
 
-def test_printing_a_job_result_in_ipython_shows_all_of_it():
+def test_printing_a_job_result_in_ipython_shows_all_of_it(monkeypatch):
     """`print(jobs_list())` used to show `<Message role=system content=...>`."""
     from gptme.tools.python import execute_python
+
+    # The job lives in this process. This checkout is a uv project, so auto mode
+    # picks the separate kernel, whose own import of `jobs` knows no jobs, unless
+    # an earlier test on the same worker froze the choice.
+    monkeypatch.setattr("gptme.tools.python._resolve_kernel_backend", lambda: False)
 
     job = start_background_job("echo a-marker-well-past-the-first-twenty-characters")
     assert job.process.wait(timeout=10) == 0
