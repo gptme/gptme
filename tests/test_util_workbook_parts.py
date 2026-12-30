@@ -484,7 +484,7 @@ def test_an_old_copy_taken_into_use_during_the_cleanup_stays(tmp_path, monkeypat
     for path in (copy, copy.parent):
         os.utime(path, (old, old))
     is_old = workbook_parts._is_old
-    used = []
+    used: list[Path] = []
 
     def use_after_the_first_look(place: Path) -> bool:
         answer = is_old(place)
