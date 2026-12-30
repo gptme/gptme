@@ -169,6 +169,124 @@ def test_finds_uv_installed_next_to_xdg_data_home(machine):
     assert "gptme installed: 1.2.3" in result.stdout
 
 
+@pytest.fixture
+def updating(machine):
+    """A machine where uv has installed an older gptme."""
+    bin_dir, home, run = machine
+
+    def installed(line: str = "gptme v0.39.0") -> None:
+        _write(
+            bin_dir / "uv",
+            UV_STUB.replace(
+                '"tool install"*)',
+                f'"tool list"*) echo "{line}" ;;\n'
+                '  "tool dir") echo "$HOME/tools" ;;\n'
+                '  "tool upgrade"*--help) ;;\n'
+                '  "tool install"*|"tool upgrade"*)',
+            ),
+        )
+
+    (home / "tools" / "gptme").mkdir(parents=True)
+    installed()
+    return installed, home, run
+
+
+UPGRADE = "uv tool upgrade --python >=3.11.5,<3.15 gptme\n"
+
+
+def test_running_it_again_updates_and_keeps_what_was_added(updating):
+    _, home, run = updating
+
+    result = run()
+
+    assert result.returncode == 0, result.stderr
+    calls = (home / "calls").read_text()
+    assert UPGRADE in calls
+    # This would remove extras and packages the user added.
+    assert "tool install" not in calls
+    assert "Updating: gptme" in result.stdout
+    assert "keeping:  the extras and packages you added" in result.stdout
+    assert "pinned" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    "args", [("--extras", "server"), ("--extras=server",), ("--no-extras",), ("--dev",)]
+)
+def test_options_replace_the_installed_gptme_and_say_so(updating, args):
+    _, home, run = updating
+
+    result = run(*args)
+
+    assert result.returncode == 0, result.stderr
+    calls = (home / "calls").read_text()
+    assert "uv tool install --upgrade --force" in calls
+    assert "tool upgrade" not in calls
+    assert "packages you added will be gone" in result.stderr
+
+
+def test_update_says_that_a_pinned_version_stays(updating):
+    installed, home, run = updating
+    installed("gptme v0.39.0 [required: ==0.39.0]")
+
+    result = run()
+
+    assert result.returncode == 0, result.stderr
+    assert UPGRADE in (home / "calls").read_text()
+    assert "gptme is pinned to this version" in result.stderr
+    # The command it names installs anew, with only the extras given there.
+    assert "Other extras and packages you added will be gone" in result.stderr
+
+
+@pytest.mark.parametrize("status", [0, 2])
+def test_says_why_additions_are_lost_when_uv_cannot_update(updating, status):
+    """As when its Python is gone: uv then doesn't list gptme, and can't upgrade it."""
+    installed, home, run = updating
+    installed(f'other v1.0"; echo "uv\'s reason" >&2; exit {status}; echo "')
+
+    result = run()
+
+    assert result.returncode == 0, result.stderr
+    assert "uv tool install --upgrade --force" in (home / "calls").read_text()
+    assert "uv's reason" in result.stderr
+    assert "packages you added will be gone" in result.stderr
+
+
+def test_uv_too_old_to_update_changes_nothing(updating):
+    """uv before 0.4.20 has no `tool upgrade --python`."""
+    _, home, run = updating
+    uv = home.parent / "bin" / "uv"
+    too_old = '#!/bin/sh\ncase "$*" in "tool upgrade --python"*) exit 2 ;; esac\n'
+    _write(uv, uv.read_text().replace("#!/bin/sh\n", too_old, 1))
+
+    result = run()
+
+    assert result.returncode == 1
+    assert "uv self update" in result.stderr
+    assert "tool install" not in (home / "calls").read_text()
+
+    # Asked for by name, it is installed anew: that works with an old uv too.
+    assert run("--extras", "server").returncode == 0
+    assert "tool install" in (home / "calls").read_text()
+
+
+def test_updates_with_a_uv_that_is_not_on_path_yet(updating):
+    """As in the terminal where the installer has just installed uv."""
+    _, home, run = updating
+    bin_dir = home.parent / "bin"
+    (home / ".local" / "bin").mkdir(parents=True)
+    (bin_dir / "uv").rename(home / ".local" / "bin" / "uv")
+
+    result = run()
+
+    assert result.returncode == 0, result.stderr
+    assert UPGRADE in (home / "calls").read_text()
+    # Not `uv tool update-shell`: the user's shell doesn't find uv yet.
+    commands = _printed_commands(result.stdout)
+    assert commands == [f'export PATH="{home}/.local/bin:$PATH"', "gptme"]
+    assert _type(commands, home, str(bin_dir)) == "1.2.3\n"
+    assert "If a new terminal does not find gptme" in result.stdout
+
+
 def test_failed_uv_bootstrap_is_an_error(machine):
     bin_dir, _, run = machine
     _write(bin_dir / "curl", "#!/bin/sh\nexit 22\n")
