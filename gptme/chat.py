@@ -1546,7 +1546,7 @@ def _deliver_idle_notifications(manager: LogManager, *, autowake: bool = True) -
         take_queued_completions,
         take_queued_progress,
     )
-    from .tools.watch import format_watch_event, take_queued_watch_events
+    from .tools.watch import take_queued_watch_messages
 
     branch = manager.current_branch
     messages = [
@@ -1559,12 +1559,7 @@ def _deliver_idle_notifications(manager: LogManager, *, autowake: bool = True) -
             manager.logdir, branch=branch
         )
     ]
-    terminal.extend(
-        Message("system", format_watch_event(watch_id, text, status))
-        for watch_id, text, status in take_queued_watch_events(
-            manager.logdir, branch=branch
-        )
-    )
+    terminal.extend(take_queued_watch_messages(manager.logdir, branch=branch))
     for msg in messages + terminal:
         meta = dict(msg.metadata or {})
         meta["idle_notification"] = True

@@ -239,6 +239,18 @@ class SubagentCompletionMetadata(TypedDict):
     status: str
 
 
+class WatchEventMetadata(TypedDict):
+    """Identity and outcome of one delivered watch event, for UIs.
+
+    ``burst`` is shared by adjacent events of one watch that were delivered
+    together, so a UI can show them as one row; absent on a single event.
+    """
+
+    watch_id: str
+    status: str
+    burst: NotRequired[str]
+
+
 class MessageMetadata(TypedDict, total=False):
     """
     Metadata stored with each message.
@@ -377,6 +389,8 @@ class MessageMetadata(TypedDict, total=False):
     # Set on the system message announcing a subagent's result, so clients can
     # list subagents and their status without parsing the notice text.
     subagent_completion: SubagentCompletionMetadata
+    # Set on the system message of a watch event. Provenance for display only.
+    watch_event: WatchEventMetadata
     # Durable identity of a user prompt ("<timestamp isoformat>#<content
     # digest>#<ordinal among prompts sharing both>"). Assigned before the
     # prompt is first answered and kept on the message, so editing its text
