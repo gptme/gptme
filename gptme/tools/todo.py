@@ -775,11 +775,33 @@ def execute_todo(
             )
             return
 
-        results = []
+        results: list[str] = []
 
         # Process each line as a separate operation
-        for line in lines:
-            parts = shlex.split(line)
+        for number, line in enumerate(lines, start=1):
+            try:
+                parts = shlex.split(line)
+            except ValueError as e:
+                # Earlier lines are already stored. Report them with the error,
+                # or the caller sends the whole call again and duplicates them.
+                error = (
+                    f"Error: todo write could not read line {number} of "
+                    f"{len(lines)}: {line}\n({e}. Put text that contains an "
+                    'apostrophe in double quotes, e.g. add "Fix the user\'s login".)\n'
+                )
+                if results:
+                    error += (
+                        "The results above are saved; send only this line and "
+                        "the ones after it again."
+                    )
+                else:
+                    error += "Nothing was saved."
+                yield Message(
+                    "system",
+                    "\n".join([*results, error]),
+                    metadata={"tool_status": "failed"},
+                )
+                return
             if not parts:
                 continue
 

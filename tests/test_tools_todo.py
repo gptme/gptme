@@ -316,6 +316,29 @@ def test_execute_todo_write():
     assert _get_todos()["1"]["state"] == "in_progress"
 
 
+def test_execute_todo_write_reports_saved_lines_before_an_unreadable_one():
+    """The caller must know which lines ran, or it repeats them as duplicates."""
+    from gptme.tools.todo import execute_todo
+
+    body = 'add "Set up the project"\nadd Fix the user\'s login\nadd "Write tests"'
+    (result,) = execute_todo(body, ["write"], None)
+
+    assert "Added todo 1: Set up the project" in result.content
+    assert "line 2 of 3: add Fix the user's login" in result.content
+    assert "results above are saved" in result.content
+    assert (result.metadata or {}).get("tool_status") == "failed"
+    assert [todo["text"] for todo in _get_todos().values()] == ["Set up the project"]
+
+
+def test_execute_todo_write_says_when_an_unreadable_line_saved_nothing():
+    from gptme.tools.todo import execute_todo
+
+    (result,) = execute_todo("add Fix the user's login", ["write"], None)
+
+    assert "Nothing was saved" in result.content
+    assert not _get_todos()
+
+
 def test_execute_todo_default_read():
     """Test execute_todo defaults to read when no subcommand given."""
     from gptme.tools.todo import execute_todo
