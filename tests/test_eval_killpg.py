@@ -115,8 +115,9 @@ os.setsid()  # leads a session: setpgid back into the parent's group is EPERM
 group = os.getpgrp()
 child = subprocess.Popen([sys.executable, '-c', sys.argv[1]], stdout=subprocess.PIPE)
 print(child.stdout.readline().decode().strip(), flush=True)
-calls = []
-signal.signal(signal.SIGTERM, lambda *_: calls.append(1))
+def on_sigterm(*_):
+    os.write(1, b'SIGTERM\\n')
+signal.signal(signal.SIGTERM, on_sigterm if sys.argv[3] == 'handled' else signal.SIG_IGN)
 try:
     os.setpgid(0, os.getpgid(os.getppid()))
 except PermissionError:
@@ -124,6 +125,7 @@ except PermissionError:
 else:
     sys.exit('setpgid unexpectedly worked')
 assert os.getpgrp() == group
+print('START', time.monotonic(), flush=True)
 _graceful_killpg(group, grace_period=float(sys.argv[2]))
 print('SURVIVED', flush=True)
 """
@@ -135,21 +137,15 @@ def test_failed_group_move_ends_the_caller_not_a_bystander(sigterm: str):
 
     The fallback is deliberate: it stays in the group, so cleanup returns
     only by the final SIGKILL, which also ends it. The stubborn child dies too
-    and an unrelated process is spared. The caller handles SIGTERM once, so
-    cleanup does not repeat.
+    and an unrelated process is spared. The handled variant reports exactly
+    one SIGTERM delivery; execute()'s cleanup-count test below checks that its
+    real SIGTERM handler does not re-enter cleanup.
     """
-    script = _SESSION_LEADER_SCRIPT.replace(
-        "signal.signal(signal.SIGTERM, lambda *_: calls.append(1))",
-        "signal.signal(signal.SIGTERM, signal.SIG_IGN)"
-        if sigterm == "ignored"
-        else "signal.signal(signal.SIGTERM, lambda *_: calls.append(1))",
-    )
     bystander = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True
     )
-    start = time.time()
     p = subprocess.Popen(
-        [sys.executable, "-c", script, _STUBBORN, "0.5"],
+        [sys.executable, "-c", _SESSION_LEADER_SCRIPT, _STUBBORN, "0.5", sigterm],
         stdout=subprocess.PIPE,
         text=True,
     )
@@ -158,9 +154,14 @@ def test_failed_group_move_ends_the_caller_not_a_bystander(sigterm: str):
         assert p.stdout is not None
         child_pid = int(p.stdout.readline())
         out, _ = p.communicate(timeout=15)
-        elapsed = time.time() - start
+        ended = time.monotonic()
+        lines = out.splitlines()
+        marker, started = lines[0].split()
+        assert marker == "START"
+        elapsed = ended - float(started)
         assert p.returncode == -signal.SIGKILL
         assert "SURVIVED" not in out
+        assert lines[1:] == (["SIGTERM"] if sigterm == "handled" else [])
         assert 0.5 <= elapsed < 10
         deadline = time.time() + 5
         while _is_running(child_pid) and time.time() < deadline:
