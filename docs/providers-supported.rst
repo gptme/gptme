@@ -507,7 +507,7 @@ Authenticate using the Device Flow command:
 
     gptme-auth login
 
-This opens your browser to approve access, then stores a token locally at ``~/.config/gptme/auth/gptme-cloud-<hash>.json``. Tokens are refreshed automatically.
+This opens your browser to approve access, then stores a token locally at ``~/.config/gptme/auth/gptme-cloud-<hash>.json``. The sign-in is not renewed automatically: when gptme says it has expired, run ``gptme-auth login`` again.
 
 **Usage:**
 

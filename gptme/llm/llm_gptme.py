@@ -286,7 +286,10 @@ def _load_token(
         not expires_at or time.time() > expires_at - _EXPIRY_MARGIN_S
     ):
         if expires_at:
-            logger.warning(
+            from .models.resolution import log_warn_once
+
+            # Every credential lookup comes through here: say it once per run.
+            log_warn_once(
                 "gptme token expired, run `gptme-auth login` to re-authenticate"
             )
         return None
@@ -300,6 +303,13 @@ def _load_token(
         return None
 
     return data
+
+
+def sign_in_expired(service_url: str | None = None) -> bool:
+    """Whether there is a stored sign-in and only its age makes it unusable."""
+    data = _load_token(service_url, allow_expired=True)
+    expires_at = data.get("expires_at", 0) if data else 0
+    return bool(expires_at) and time.time() > expires_at - _EXPIRY_MARGIN_S
 
 
 def get_api_key(config: Config) -> str:
@@ -321,6 +331,12 @@ def get_api_key(config: Config) -> str:
     if api_key:
         return api_key
 
+    if sign_in_expired():
+        raise GptmeAuthError(
+            "Your gptme.ai sign-in has expired. Either:\n"
+            "  1. Run `gptme-auth login` to sign in again\n"
+            "  2. Set the GPTME_CLOUD_API_KEY environment variable"
+        )
     raise GptmeAuthError(
         "gptme provider requires authentication. Either:\n"
         "  1. Run `gptme-auth login` to authenticate via Device Flow\n"

@@ -1299,3 +1299,77 @@ def test_inline_login_skips_custom_endpoint(
             llm_openai.get_available_models.__wrapped__("gptme")
         post.assert_not_called()
         get.assert_not_called()
+
+
+@pytest.fixture
+def saved_sign_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Save a gptme.ai sign-in that ends in the given number of seconds."""
+    from gptme.llm import llm_gptme
+    from gptme.llm.models import resolution
+
+    monkeypatch.setattr(llm_gptme, "_TOKEN_DIR", tmp_path)
+    monkeypatch.setattr(resolution, "_logged_warnings", set())
+
+    def save(ends_in: float) -> None:
+        llm_gptme._get_token_path().write_text(
+            json.dumps({"access_token": "tok", "expires_at": time.time() + ends_in})
+        )
+
+    return save
+
+
+def test_expired_sign_in_is_reported_once(saved_sign_in, caplog):
+    """One run looks the token up many times; each lookup used to warn."""
+    from gptme.llm.llm_gptme import GptmeAuthError, get_api_key
+    from gptme.llm.models.listing import _get_models_for_provider
+
+    saved_sign_in(-100)
+    with patch("gptme.llm.get_available_models", lambda _: get_api_key(_mock_config())):
+        for _ in range(3):
+            assert _get_models_for_provider("gptme") == []
+    with pytest.raises(GptmeAuthError, match="sign-in has expired") as error:
+        get_api_key(_mock_config())
+
+    assert "gptme-auth login" in str(error.value)
+    assert [r.getMessage() for r in caplog.records] == [
+        "gptme token expired, run `gptme-auth login` to re-authenticate"
+    ]
+
+
+def test_missing_sign_in_is_reported_once(saved_sign_in, caplog):
+    from gptme.llm.llm_gptme import get_api_key
+    from gptme.llm.models.listing import _get_models_for_provider
+
+    with patch("gptme.llm.get_available_models", lambda _: get_api_key(_mock_config())):
+        for _ in range(3):
+            assert _get_models_for_provider("gptme") == []
+
+    assert [r.getMessage() for r in caplog.records] == [
+        "gptme provider: not logged in "
+        "(run `gptme-auth login` or set GPTME_CLOUD_API_KEY)"
+    ]
+
+
+def test_expired_sign_in_leaves_the_api_key_usable(saved_sign_in):
+    from gptme.llm.llm_gptme import get_api_key
+
+    saved_sign_in(-100)
+    assert get_api_key(_mock_config({"GPTME_CLOUD_API_KEY": "key"})) == "key"
+
+
+@pytest.mark.parametrize(
+    ("ends_in", "expected"),
+    [(3600, "Logged in to"), (-100, "has expired"), (None, "Not logged in")],
+)
+def test_auth_status_tells_expired_from_never_signed_in(
+    saved_sign_in, ends_in: float | None, expected: str
+):
+    from click.testing import CliRunner
+
+    from gptme.cli.auth import main
+
+    if ends_in is not None:
+        saved_sign_in(ends_in)
+    result = CliRunner().invoke(main, ["status"])
+    assert result.exit_code == 0, result.output
+    assert expected in result.output
