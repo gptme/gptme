@@ -1,9 +1,11 @@
 """Tests for the save and append tools."""
 
 import os
+import time
 import tracemalloc
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -774,9 +776,10 @@ def test_append_refuses_other_encoding_before_hooks(
 @pytest.mark.parametrize(
     ("rewritten", "expected"),
     [
-        # The same size and modification time, so only the content tells.
+        # The same size, and the times don't move either: only the content tells.
         (b"K\xe4se\n", None),
         (b"abc\r\n", b"abc\r\n" + "Öl\r\n".encode()),
+        # Another size.
         (b"abcd", b"abcd\n" + "Öl\n".encode()),
     ],
 )
@@ -788,12 +791,24 @@ def test_append_looks_again_when_a_hook_changed_the_file(
 ) -> None:
     path = tmp_path / "notes.txt"
     path.write_bytes(b"abcd\n")
-    before = path.stat()
+    real_fstat = os.fstat
+    long_ago = int(time.time()) - 10
+
+    def fstat(fd: int) -> SimpleNamespace:
+        """Times that stay in the past, as on a share whose clock is behind."""
+        stat = real_fstat(fd)
+        fields: dict[str, Any] = {
+            n: getattr(stat, n) for n in ("st_mode", "st_dev", "st_ino", "st_size")
+        }
+        for name in ("st_mtime", "st_ctime"):
+            fields |= {name: long_ago, f"{name}_ns": long_ago * 10**9}
+        return SimpleNamespace(**fields)
+
+    monkeypatch.setattr(save_tool.os, "fstat", fstat)
 
     def hook(hook_type: HookType, **kwargs: object) -> Iterator[Message]:
         if hook_type == HookType.FILE_SAVE_PRE:
             path.write_bytes(rewritten)
-            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
         yield from ()
 
     monkeypatch.setattr("gptme.hooks.trigger_hook", hook)
