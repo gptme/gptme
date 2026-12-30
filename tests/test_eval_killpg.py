@@ -131,10 +131,11 @@ class _StubbornChildAgent(Agent):
     """Leaves a child that ignores SIGTERM; its PID goes to the file ``prompt``."""
 
     wait_for_timeout = True
+    child_code = _STUBBORN
 
     def act(self, files, prompt):
         child = subprocess.Popen(
-            [sys.executable, "-c", _STUBBORN], stdout=subprocess.PIPE, text=True
+            [sys.executable, "-c", self.child_code], stdout=subprocess.PIPE, text=True
         )
         assert child.stdout is not None
         # Publication follows the child's acknowledgment that SIGTERM is ignored.
@@ -146,6 +147,32 @@ class _StubbornChildAgent(Agent):
 
 class _CompletingChildAgent(_StubbornChildAgent):
     wait_for_timeout = False
+
+
+class _InterruptingChildAgent(_CompletingChildAgent):
+    # Signal precisely when the real worker starts its graceful cleanup.
+    child_code = (
+        "import os, signal, time; "
+        "signal.signal(signal.SIGTERM, "
+        "lambda *_: os.kill(os.getppid(), signal.SIGINT)); "
+        "print(os.getpid(), flush=True); time.sleep(60)"
+    )
+
+
+class _InterruptingTimeoutChildAgent(_InterruptingChildAgent):
+    wait_for_timeout = True
+
+
+class _InterruptingErrorChildAgent(_InterruptingChildAgent):
+    def act(self, files, prompt):
+        super().act(files, prompt)
+        raise RuntimeError("agent failed")
+
+
+class _InterruptingExpiredChildAgent(_InterruptingChildAgent):
+    def act(self, files, prompt):
+        super().act(files, prompt)
+        raise subprocess.TimeoutExpired("test-agent", 1)
 
 
 def _execute_with_timeout(agent: type[Agent], prompt: str = "") -> EvalResult:
@@ -186,7 +213,18 @@ def test_killing_a_worker_without_its_own_group_spares_the_parent():
 
 @pytest.mark.parametrize(
     ("agent", "expected"),
-    [(_StubbornChildAgent, "timeout"), (_CompletingChildAgent, "success")],
+    [
+        (_StubbornChildAgent, "timeout"),
+        (_CompletingChildAgent, "success"),
+        pytest.param(_InterruptingChildAgent, "success", id="interrupted-cleanup"),
+        pytest.param(
+            _InterruptingTimeoutChildAgent, "timeout", id="interrupted-sigterm"
+        ),
+        pytest.param(_InterruptingErrorChildAgent, "error", id="interrupted-error"),
+        pytest.param(
+            _InterruptingExpiredChildAgent, "timeout", id="interrupted-expired"
+        ),
+    ],
 )
 def test_eval_leaves_no_child(tmp_path: Path, agent: type[Agent], expected: str):
     """Both normal completion and the parent's timeout clean up stubborn children."""

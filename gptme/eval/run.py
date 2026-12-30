@@ -333,13 +333,13 @@ def _graceful_killpg(pgrp: int, grace_period: float = 2.0) -> None:
     ``pgrp`` is its own PID, which stays reserved while it lives, so signals to
     the group can't reach unrelated processes.
     """
-    if os.getpgrp() == pgrp:
-        try:
-            os.setpgid(0, os.getpgid(os.getppid()))
-        except OSError:
-            pass  # parent is gone: we end with the group, the result is written
-
     try:
+        if os.getpgrp() == pgrp:
+            try:
+                os.setpgid(0, os.getpgid(os.getppid()))
+            except OSError:
+                pass  # parent is gone: we end with the group, the result is written
+
         os.killpg(pgrp, signal.SIGTERM)
         deadline = time.time() + grace_period
         while time.time() < deadline:
@@ -351,9 +351,15 @@ def _graceful_killpg(pgrp: int, grace_period: float = 2.0) -> None:
                 pass
             os.killpg(pgrp, 0)  # raises once the group is empty
             time.sleep(0.05)
-        os.killpg(pgrp, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
         pass  # nothing left that we can signal
+    finally:
+        # Ctrl-C can interrupt cleanup after the worker rejoins the parent's
+        # group. End any stubborn children before allowing it to unwind.
+        try:
+            os.killpg(pgrp, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
 
 
 class SyncedDict(TypedDict):
