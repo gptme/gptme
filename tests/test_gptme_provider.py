@@ -1355,6 +1355,60 @@ def test_missing_sign_in_is_reported_once(saved_sign_in, caplog):
     ]
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        None,  # A directory at the token path cannot be read as a file.
+        b"{",
+        b"[]",
+        b'{"access_token":"tok","expires_at":"soon"}',
+        b'{"access_token":"tok","expires_at":1e309}',
+        b'{"expires_at":1}',
+        b'{"access_token":123,"expires_at":1}',
+    ],
+)
+def test_malformed_sign_in_is_reported_once(saved_sign_in, content, caplog):
+    """Repeated real model-listing lookups must not multiply token diagnostics."""
+    from click.testing import CliRunner
+
+    from gptme.cli.auth import main
+    from gptme.llm import llm_gptme, llm_openai
+    from gptme.llm.models.listing import _get_models_for_provider
+
+    token_path = llm_gptme._get_token_path()
+    if content is None:
+        token_path.mkdir()
+    else:
+        token_path.write_bytes(content)
+
+    llm_openai.get_available_models.cache_clear()
+    try:
+        with (
+            patch.object(llm_openai, "get_config", return_value=_mock_config()),
+            patch("requests.get") as request,
+        ):
+            for _ in range(3):
+                assert _get_models_for_provider("gptme") == []
+            request.assert_not_called()
+        with pytest.raises(llm_gptme.GptmeAuthError) as error:
+            llm_gptme.get_api_key(_mock_config())
+        assert "sign-in has expired" not in str(error.value)
+        result = CliRunner().invoke(main, ["status"])
+        assert result.exit_code == 0, result.output
+        assert "Not logged in" in result.output
+        assert (
+            llm_gptme.get_api_key(_mock_config({"GPTME_CLOUD_API_KEY": "key"})) == "key"
+        )
+    finally:
+        llm_openai.get_available_models.cache_clear()
+
+    messages = [r.getMessage() for r in caplog.records]
+    assert len(messages) == 2, messages
+    assert "gptme token" in messages[0]
+    assert "not logged in" in messages[1]
+    assert "gptme token expired at" not in caplog.text
+
+
 def test_expired_sign_in_leaves_the_api_key_usable(saved_sign_in):
     from gptme.llm.llm_gptme import get_api_key
 
