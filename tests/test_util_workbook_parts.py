@@ -3,6 +3,7 @@
 import os
 import sys
 import time
+import tracemalloc
 import zipfile
 from pathlib import Path
 
@@ -279,6 +280,27 @@ def test_does_not_unpack_huge_drawings(tmp_path):
         zf.writestr("xl/drawings/drawing1.xml", PICTURE + blanks)
     assert book.stat().st_size < 100_000
     assert workbooks_in("python edit.py budget.xlsx", tmp_path) == {}
+
+
+@pytest.mark.parametrize(
+    "compression", [zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA]
+)
+def test_does_not_unpack_a_drawing_that_understates_its_size(tmp_path, compression):
+    book = tmp_path / "budget.xlsx"
+    size = 5 * workbook_parts._MAX_DRAWING_BYTES
+    with zipfile.ZipFile(book, "w", compression) as zf:
+        zf.writestr("xl/drawings/drawing1.xml", PICTURE + " " * size)
+    data = bytearray(book.read_bytes())
+    at = data.rindex(b"PK\x01\x02") + 24
+    data[at : at + 4] = (10).to_bytes(4, "little")
+
+    tracemalloc.start()
+    try:
+        assert workbook_parts._count_parts(bytes(data)) is None
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < workbook_parts._MAX_DRAWING_BYTES
 
 
 def test_leaves_an_encrypted_file_alone(tmp_path):

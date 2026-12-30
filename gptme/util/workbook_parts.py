@@ -100,6 +100,20 @@ def _read(path: Path, limit: int, *, confined: bool = True) -> bytes | None:
     return data if len(data) <= limit else None
 
 
+def _unpack(zf: zipfile.ZipFile, name: str) -> bytes:
+    """Read a member without unpacking more than the size it states.
+
+    That size need not be true, and ``ZipFile.read`` unpacks everything before it
+    cuts the result to it. Reading by size prevents that for deflate only; Excel
+    uses no other compression.
+    """
+    info = zf.getinfo(name)
+    if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        raise zipfile.BadZipFile(f"unexpected compression of {name}")
+    with zf.open(info) as file:
+        return file.read(info.file_size)
+
+
 def _count_parts(data: bytes) -> dict[str, int] | None:
     """What a person would miss in the file, or None if it can't be read."""
     # Before ZipFile, which lists every member as soon as it opens a file. The
@@ -112,7 +126,7 @@ def _count_parts(data: bytes) -> dict[str, int] | None:
             drawings = [name for name in names if _DRAWING.fullmatch(name)]
             if sum(zf.getinfo(n).file_size for n in drawings) > _MAX_DRAWING_BYTES:
                 return None
-            xml = [_without_fallbacks(zf.read(name)) for name in drawings]
+            xml = [_without_fallbacks(_unpack(zf, name)) for name in drawings]
     except Exception:  # damaged or encrypted zips fail in many ways
         return None
     return {
