@@ -220,14 +220,14 @@ def _keep(name: str, data: bytes, in_use: Collection[Path]) -> Path:
             number += 1
             place = folder / f"{digest}-{number}"
     with contextlib.suppress(OSError):  # the copy is saved, whatever happens here
-        _remove_old_copies(folder, {path.parent for path in in_use})
+        _remove_old_copies(folder, in_use)
     return copy
 
 
-def _remove_old_copies(folder: Path, busy: Collection[Path]) -> None:
+def _remove_old_copies(folder: Path, in_use: Collection[Path]) -> None:
     for earlier in folder.iterdir():
         with contextlib.suppress(OSError):  # another gptme may remove it, too
-            if earlier in busy:
+            if any(path.is_relative_to(earlier) for path in in_use):
                 os.utime(earlier)
                 continue
             if not _is_old(earlier):

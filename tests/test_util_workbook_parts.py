@@ -459,6 +459,20 @@ def test_keeps_what_an_earlier_command_made_of_a_copy(tmp_path, monkeypatch, san
     assert workbook_parts._keep("budget.xlsx", b"earlier", []) == second
 
 
+@pytest.mark.parametrize("name", ["budget.xlsx", "out/budget.xlsx"])
+def test_keeps_an_old_copy_that_a_command_only_reads(tmp_path, name):
+    copy = workbook_parts._keep("budget.xlsx", b"earlier", [])
+    read = copy.parent / name
+    read.parent.mkdir(exist_ok=True)
+    read.write_bytes(b"rebuilt")
+    old = time.time() - workbook_parts._KEEP_COPIES_SECONDS - 60
+    for path in (*copy.parent.rglob("*"), copy.parent):
+        os.utime(path, (old, old))
+
+    workbook_parts._keep("other.xlsx", b"something else", [read])
+    assert read.read_bytes() == b"rebuilt"
+
+
 @pytest.mark.parametrize("name", ["budget.xlsx", "unzipped/xl/workbook.xml"])
 def test_keeps_an_old_copy_that_somebody_works_on(tmp_path, name):
     copy = workbook_parts._keep("budget.xlsx", b"earlier", [])
