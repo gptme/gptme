@@ -497,6 +497,22 @@ class RegistryResolution:
     looked_up: bool = True  # False when approval used config/imports/overrides
 
 
+def _detail_identity(item: object) -> str | None:
+    """The name of a registry detail response, or None if it has no usable one.
+
+    Prefers ``name``, then ``id``; each must be a non-empty string. A malformed
+    ``name`` (missing, null, empty, numeric, list, object) falls back to a valid
+    ``id`` rather than being returned as is.
+    """
+    if not isinstance(item, dict):
+        return None
+    for key in ("name", "id"):
+        value = item.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    return None
+
+
 class MCPRegistry:
     """Interface to search and discover MCP servers from registries."""
 
@@ -737,11 +753,20 @@ class MCPRegistry:
                 response.raise_for_status()
 
                 item = response.json()
-                config = item.get("config", {})
-                metadata = item.get("metadata", {})
+                identity = _detail_identity(item)
+                if identity is None:
+                    # No usable name or id: don't return a server without a
+                    # valid identity, use the search fallback below instead.
+                    raise ValueError("registry detail has no usable name or id")
+                config = item.get("config")
+                metadata = item.get("metadata")
+                if not isinstance(config, dict):
+                    config = {}
+                if not isinstance(metadata, dict):
+                    metadata = {}
 
                 return MCPServerInfo(
-                    name=item.get("name", item.get("id", "")),
+                    name=identity,
                     description=item.get("description", ""),
                     command=config.get("command", ""),
                     args=config.get("args", []),
@@ -757,7 +782,7 @@ class MCPRegistry:
                     version=metadata.get("version", ""),
                     install_command="",
                 )
-            except requests.RequestException:
+            except (requests.RequestException, ValueError):
                 pass
 
         # Return first partial match if no exact match found
