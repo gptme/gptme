@@ -2868,10 +2868,17 @@ def test_system_display_text_strips_wrapper_tags():
         )
         == "Working directory changed to: /x"
     )
+    assert _system_display_text("<system>gptme check: ok</system>") == (
+        "gptme check: ok"
+    )
     assert _system_display_text("plain output") == "plain output"
     # only a tag wrapping the whole message is stripped
     assert _system_display_text("a <system_info>b</system_info>") == (
         "a <system_info>b</system_info>"
+    )
+    # inline examples and nested tags of the same name stay as written
+    assert _system_display_text("see <system>x</system> here") == (
+        "see <system>x</system> here"
     )
 
 

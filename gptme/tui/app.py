@@ -1240,11 +1240,11 @@ def _prose_gaps(kinds: list[str], index: int) -> list[str]:
     return gaps
 
 
-_SYSTEM_TAG_RE = re.compile(r"\A<(system_\w+)>(.*)</\1>\Z", re.DOTALL)
+_SYSTEM_TAG_RE = re.compile(r"\A<(system(?:_\w+)?)>(.*)</\1>\Z", re.DOTALL)
 
 
 def _system_display_text(content: str) -> str:
-    """System message text for display, without a wrapping <system_*> tag.
+    """System message text for display, without a wrapping <system> or <system_*> tag.
 
     Hooks wrap notices (cwd changes, warnings) in tags meant for the model.
     """
