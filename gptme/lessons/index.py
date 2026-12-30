@@ -102,6 +102,7 @@ def _load_disk_cache() -> None:
         if _disk_cache_loaded:
             return
         _disk_cache_loaded = True
+        load_generation = _cache_generation
     path = _disk_cache_path()
     if path is None:
         return
@@ -132,6 +133,9 @@ def _load_disk_cache() -> None:
         except Exception:
             continue
     with _CACHE_LOCK:
+        # A concurrent clear must not be undone by this in-flight disk load.
+        if _cache_generation != load_generation:
+            return
         for lesson_path, mtime, signature, lesson in parsed:
             if lesson_path not in _LESSON_CACHE:
                 _FILE_SIGNATURES[lesson_path] = signature

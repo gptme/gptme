@@ -1321,7 +1321,7 @@ def test_find_lesson_files_skips_hidden_worktree_and_npm_directories(tmp_path):
     assert found[-1] == "a.mdc"  # .mdc files come after every .md file
 
 
-def test_lesson_cache_save_concurrent_mutation(tmp_path):
+def test_lesson_cache_save_concurrent_mutation(tmp_path, isolated_lesson_cache):
     """_save_disk_cache() snapshots under lock so concurrent mutations cannot raise RuntimeError."""
     from unittest.mock import patch
 
@@ -1357,3 +1357,58 @@ def test_lesson_cache_save_concurrent_mutation(tmp_path):
         idx._save_disk_cache()
 
     assert cache_file.exists()
+
+
+@pytest.fixture
+def isolated_lesson_cache(tmp_path, monkeypatch):
+    """Restore all cache globals and keep persistent writes inside this test."""
+    import gptme.lessons.index as idx
+
+    monkeypatch.setattr(idx, "_LESSON_CACHE", {})
+    monkeypatch.setattr(idx, "_FILE_SIGNATURES", {})
+    monkeypatch.setattr(idx, "_disk_cache_loaded", False)
+    monkeypatch.setattr(idx, "_disk_cache_dirty", False)
+    monkeypatch.setattr(idx, "_cache_generation", 0)
+    monkeypatch.setattr(idx, "_disk_cache_path", lambda: tmp_path / "cache.json")
+
+
+def test_lesson_cache_load_does_not_undo_clear(
+    tmp_path, monkeypatch, isolated_lesson_cache
+):
+    """A disk load paused during deserialization cannot restore cleared entries."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    import gptme.lessons.index as idx
+
+    lesson_path = tmp_path / "lesson.md"
+    lesson_path.write_text("---\nmatch:\n  keywords: [alpha]\n---\n# A\nBody\n")
+    LessonIndex([tmp_path])
+    cache_file = idx._disk_cache_path()
+    assert cache_file.exists()
+    idx._LESSON_CACHE.clear()
+    idx._FILE_SIGNATURES.clear()
+    monkeypatch.setattr(idx, "_disk_cache_loaded", False)
+
+    parsing = Event()
+    resume = Event()
+    original = idx._lesson_from_json
+
+    def paused_parse(data):
+        parsing.set()
+        assert resume.wait(5), "disk load was not released"
+        return original(data)
+
+    monkeypatch.setattr(idx, "_lesson_from_json", paused_parse)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        loading = pool.submit(idx._load_disk_cache)
+        try:
+            assert parsing.wait(5), "disk load did not reach deserialization"
+            clear_cache()
+        finally:
+            resume.set()
+        loading.result(timeout=5)
+
+    assert get_cache_stats() == {"cached_lessons": 0}
+    assert idx._FILE_SIGNATURES == {}
+    assert not cache_file.exists()
