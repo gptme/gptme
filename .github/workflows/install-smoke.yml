@@ -128,11 +128,14 @@ jobs:
           IMAGE: ${{ matrix.image }}
           METHOD: ${{ matrix.method }}
         run: |
+          set -euo pipefail
+          # Each image installs what the container script itself needs (bash,
+          # curl, CA bundle) instead of trusting the base image to carry it.
           case "$IMAGE" in
             ubuntu:22.04) prepare='apt-get update -qq && apt-get install -y -qq curl ca-certificates python3 >/dev/null' ;;
             ubuntu:*) prepare='apt-get update -qq && apt-get install -y -qq curl ca-certificates >/dev/null' ;;
-            fedora:*) prepare='true' ;; # has curl and bash
-            alpine:*) prepare='apk add -q bash curl' ;;
+            fedora:*) prepare='dnf install -y -q bash curl ca-certificates >/dev/null' ;;
+            alpine:*) prepare='apk add -q bash curl ca-certificates' ;;
             *) echo "no setup for $IMAGE" >&2; exit 1 ;;
           esac
           case "$METHOD" in
