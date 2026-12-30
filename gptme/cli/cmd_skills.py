@@ -209,7 +209,7 @@ def skills_search(query: str, limit: int):
 @skills.command("dirs")
 def skills_dirs():
     """Show directories searched for skills and lessons."""
-    from ..lessons.index import LessonIndex
+    from ..lessons.index import LessonIndex, _find_lesson_files
 
     index = LessonIndex()
 
@@ -218,7 +218,7 @@ def skills_dirs():
         exists = d.exists()
         count = 0
         if exists:
-            count = len(list(d.rglob("*.md"))) + len(list(d.rglob("*.mdc")))
+            count = len(_find_lesson_files(d))
         status = f"{count} files" if exists else "not found"
         icon = "+" if exists else "-"
         click.echo(f"  {icon} {d}  ({status})")
@@ -372,6 +372,10 @@ def skills_init(path: str, name: str | None, description: str, author: str, tags
     """
     from ..lessons.index import LessonIndex
     from ..lessons.installer import init_skill
+
+    # A blank path would resolve to the current directory and make that the skill.
+    if not path.strip():
+        raise click.UsageError("PATH must not be blank.")
 
     target = Path(path).resolve()
     success, message = init_skill(

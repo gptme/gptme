@@ -8,6 +8,7 @@ import json
 import os
 import re
 import traceback
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, cast
 
 from .recovery import (
@@ -103,6 +104,16 @@ def _own_server_key_advice(provider: str, config: "Config") -> str | None:
 
     custom = next((p for p in config.user.providers if p.name == provider), None)
     if provider == "local":
+        if not (config.get_env("OPENAI_API_BASE") or config.get_env("OPENAI_BASE_URL")):
+            # Without an address the key isn't sent either: see init in llm_openai.
+            from .constants import OLLAMA_DEFAULT_BASE_URL
+
+            return (
+                f"No server address is set, so gptme sent the placeholder key "
+                f"'ollama' to {OLLAMA_DEFAULT_BASE_URL}. Set OPENAI_BASE_URL to "
+                "your server's address, and OPENAI_API_KEY if it needs a key, "
+                "then restart gptme."
+            )
         env_var = "OPENAI_API_KEY"
     elif custom:
         if custom.api_key:
@@ -224,7 +235,26 @@ def _spellings(key: str) -> set[str]:
     return {spelling for spelling in spellings if spelling}
 
 
-def _without_sent_key(text: str, provider: str, error: BaseException) -> str:
+def redact_keys(text: str, keys: Iterable[object]) -> str:
+    """*text* with every spelling of *keys* taken out; non-keys are ignored."""
+    secrets = {
+        key
+        for key in keys
+        if isinstance(key, str) and key and key not in _PUBLIC_PLACEHOLDERS
+    }
+    # Redact longer keys first so an overlapping shorter key cannot expose a suffix.
+    spellings = {spelling for key in secrets for spelling in _spellings(key)}
+    for key in sorted(spellings, key=len, reverse=True):
+        text = text.replace(key, "[REDACTED]")
+        # ``_reason_in_body`` cuts a long text, which can leave the start of the key
+        for length in range(len(key) - 1, 0, -1):
+            if text.endswith(f"{key[:length]}…"):
+                text = text[: -length - 1] + "[REDACTED]…"
+                break
+    return text
+
+
+def without_sent_key(text: str, provider: str, error: BaseException) -> str:
     """*text* with the key of ``provider``'s request taken out.
 
     The key is the one the request carried (``sent_keys``), because the cached
@@ -239,21 +269,9 @@ def _without_sent_key(text: str, provider: str, error: BaseException) -> str:
         llm_anthropic.get_client() if provider == "anthropic" else None,
         llm_anthropic._anthropic_gptme if provider == "gptme" else None,
     )
-    keys = {
-        key
-        for key in (*sent_keys(error), *(getattr(c, "api_key", None) for c in clients))
-        if isinstance(key, str) and key and key not in _PUBLIC_PLACEHOLDERS
-    }
-    # Redact longer keys first so an overlapping shorter key cannot expose a suffix.
-    spellings = {spelling for key in keys for spelling in _spellings(key)}
-    for key in sorted(spellings, key=len, reverse=True):
-        text = text.replace(key, "[REDACTED]")
-        # ``_reason_in_body`` cuts a long text, which can leave the start of the key
-        for length in range(len(key) - 1, 0, -1):
-            if text.endswith(f"{key[:length]}…"):
-                text = text[: -length - 1] + "[REDACTED]…"
-                break
-    return text
+    return redact_keys(
+        text, (*sent_keys(error), *(getattr(c, "api_key", None) for c in clients))
+    )
 
 
 def describe_rejected_credentials(error: BaseException) -> str | None:
@@ -266,7 +284,7 @@ def describe_rejected_credentials(error: BaseException) -> str | None:
         return None
 
     # Some servers repeat the key they refused
-    reason = _without_sent_key(
+    reason = without_sent_key(
         _reason_in_body(getattr(error, "body", None)) or str(error), provider, error
     )
     sign_in = _SIGN_IN_COMMANDS[provider] if _is_sign_in(provider, error) else None

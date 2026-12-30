@@ -464,11 +464,11 @@ def is_llm_reply_error(e: BaseException) -> bool:
     """Whether an exception deliberately represents a failed LLM reply."""
     if not getattr(e, _LLM_REPLY_ORIGIN_ATTR, False):
         return False
-    from .llm_openai import DegenerationDetected  # fmt: skip
+    from .llm_openai import DegenerationDetected, NotAChatReplyError  # fmt: skip
     from .recovery import RecoveryBudgetExceeded
 
     return is_provider_error(e) or isinstance(
-        e, (DegenerationDetected, RecoveryBudgetExceeded)
+        e, (DegenerationDetected, NotAChatReplyError, RecoveryBudgetExceeded)
     )
 
 

@@ -129,7 +129,10 @@ def cli_confirm_hook(
     ):
         prompt = f"{question} {choicestr}"
         while True:
-            answer = prompt_alert(prompt)
+            try:
+                answer = prompt_alert(prompt)
+            except EOFError:
+                answer = "n"  # Ctrl-D, or the terminal is gone
             # Editing still waits on the user; keep the permission scope active.
             result = _handle_response(answer, content, editable, copiable, tool_use)
             if result is not None:

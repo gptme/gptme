@@ -141,3 +141,25 @@ def test_linked_folders_are_looked_up_once_per_check(
         calls.clear()
         run()
         assert calls.count(str(work.parent / ".ssh")) == 1, name
+
+
+@pytest.mark.parametrize(
+    ("folder", "path", "secret"),
+    [
+        ("gptme", "memory/note.md", False),
+        ("gptme", "config.local.toml", True),
+        ("ssh", "memory/note.md", True),
+    ],
+)
+def test_only_gptmes_own_linked_folder_has_notes(
+    folder: str, path: str, secret: bool, work: Path
+) -> None:
+    home = work.parent
+    (home / ".config").mkdir()
+    for name, link in (("gptme", ".config/gptme"), ("ssh", ".ssh")):
+        real = home / "dotfiles" / name
+        (real / "memory").mkdir(parents=True)
+        (home / link).symlink_to(real)
+    target = str(home / "dotfiles" / folder / path)
+    tool = ToolUse("patch", [target], "x")
+    assert (_file_tool_secret_path_reason(tool) is not None) is secret

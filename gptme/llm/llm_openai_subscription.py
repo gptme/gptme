@@ -56,6 +56,7 @@ from ..credentials import get_credentials_dir
 from ..message import Message, MessageMetadata
 from ..telemetry import record_llm_request
 from ..util.file_write import write_private_text
+from ..util.loopback_server import LoopbackHTTPServer
 from .oauth_signin import (
     CANCEL_POLL_S,
     CANCEL_READ_TIMEOUT_S,
@@ -77,7 +78,11 @@ from .responses_reasoning import (
     without_reasoning,
 )
 from .retry_abort import backoff_wait, current_generation
-from .retry_policy import is_quota_exhausted, retry_delay_for_error
+from .retry_policy import (
+    is_quota_exhausted,
+    outlasts_retries,
+    retry_delay_for_error,
+)
 from .subagent_deadline import remaining_subagent_timeout
 
 logger = logging.getLogger(__name__)
@@ -476,7 +481,7 @@ def oauth_authenticate(
     _OAuthCallbackHandler.error = None
     _OAuthCallbackHandler.expected_state = state  # For CSRF validation
 
-    server = http.server.HTTPServer(
+    server = LoopbackHTTPServer(
         ("127.0.0.1", OAUTH_CALLBACK_PORT),
         _OAuthCallbackHandler,
     )
@@ -902,8 +907,8 @@ class SubscriptionStreamIncompleteError(requests.exceptions.ChunkedEncodingError
 def _is_retryable_status(error: requests.HTTPError) -> bool:
     """429 and 5xx from the Codex backend are transient; other statuses are not.
 
-    A 429 ``usage_limit_reached`` is the plan cap, which resets in hours, so it
-    is not retried (gptme/gptme#5907).
+    A 429 ``usage_limit_reached`` is the plan cap: retried only when it
+    resets within minutes (gptme/gptme#5907).
     """
     status = getattr(error.response, "status_code", None)
     if status == 429:
@@ -1273,7 +1278,11 @@ def stream(
                         e
                     ):
                         raise
-                    if yielded_any or attempts >= max_stream_retries:
+                    if (
+                        yielded_any
+                        or attempts >= max_stream_retries
+                        or outlasts_retries(e, max_stream_retries - attempts)
+                    ):
                         raise
                     # Back off (honoring Retry-After) instead of re-sending at
                     # once: the backend is rate-limiting a shared quota.
@@ -1321,6 +1330,12 @@ def stream(
         nonlocal _incomplete
         _incomplete = True
 
+    _empty_message = False
+
+    def _capture_empty_message() -> None:
+        nonlocal _empty_message
+        _empty_message = True
+
     # The parser can raise while the event generator is suspended at yield.
     # Close it explicitly so retained exception tracebacks do not hold sockets.
     phases = ResponsesPhaseCapture()
@@ -1331,6 +1346,7 @@ def stream(
             usage_callback=_capture_usage,
             model_callback=_capture_model,
             incomplete_callback=_capture_incomplete,
+            empty_message_callback=_capture_empty_message,
         ):
             output.append(chunk)
             yield chunk
@@ -1349,6 +1365,8 @@ def stream(
     if _incomplete:
         # `response.incomplete`: an empty reply is a cut-off, not a finish.
         effort_meta["incomplete"] = True
+    if _empty_message:
+        effort_meta["empty_message"] = True
     effort_meta = phases.metadata(effort_meta, "".join(output)) or effort_meta
     if not _usage_holder:
         return effort_meta

@@ -5,6 +5,7 @@ of the code context and suggestion extraction functionality.
 """
 
 import json
+import subprocess
 from collections.abc import Iterator
 from unittest.mock import MagicMock, patch
 
@@ -1153,3 +1154,27 @@ class TestGetLinkedPrs:
         mock_run.return_value = MagicMock(returncode=0, stdout="not json")
         result = _get_linked_prs("owner", "repo", "42")
         assert result is None
+
+
+@pytest.mark.parametrize(
+    ("returncode", "stderr", "expected"),
+    [
+        (
+            4,
+            "To get started with GitHub CLI, please run:  gh auth login",
+            "not signed in",
+        ),
+        (1, "GraphQL: Could not resolve to a PullRequest\nmore", "Could not resolve"),
+    ],
+)
+def test_failed_gh_call_says_why(caplog, returncode, stderr, expected):
+    """The warning names the reason, not the command that failed."""
+    error = subprocess.CalledProcessError(returncode, ["gh", "pr"], stderr=stderr)
+    with (
+        patch("gptme.util.gh.shutil.which", return_value="/usr/bin/gh"),
+        patch("gptme.util.gh.subprocess.run", side_effect=error),
+    ):
+        assert get_github_pr_content("https://github.com/owner/repo/pull/1") is None
+        assert get_github_issue_content("owner", "repo", "1") is None
+    assert caplog.text.count(expected) == 2
+    assert "non-zero exit status" not in caplog.text

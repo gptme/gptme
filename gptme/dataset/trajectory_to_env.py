@@ -152,6 +152,7 @@ def _find_session_commits(session_id: str, repo: Path) -> list[str]:
         [
             "log",
             "HEAD",
+            "--fixed-strings",
             *grep_args,
             "--format=%H%x1f%B%x1e",
             "--topo-order",

@@ -170,12 +170,19 @@ def _strip_think_blocks(content: str) -> str:
     return "".join(parts)
 
 
+# Tools that run ``command``. The others run ``code``, and a call can carry both
+# (the same list as ``_COMMAND_TOOLS`` in gptme/tui/app.py and the web UI's
+# toolCallParser.ts).
+_COMMAND_TOOLS = ("shell", "tmux", "gh", "mcp", "todo")
+
+
 def _short_tool_calls(content: str) -> str:
     """Replace native tool calls (``@name(call_id): {...}``) with a short form.
 
     A preview reader cannot use ``← @save(call_3332767284901225715): {"path"...``;
     ``save: fib.py`` (the tool name and its first string argument) says the
-    same thing. Text around the calls is kept.
+    same thing. For a call that carries both ``code`` and ``command``, the
+    argument the tool runs is shown. Text around the calls is kept.
     """
     if "@" not in content:
         return content
@@ -206,9 +213,13 @@ def _short_tool_calls(content: str) -> str:
             args = json.loads(content[json_start:json_end])
         short = match.group(1)
         if isinstance(args, dict):
-            first = next(
-                (v for v in args.values() if isinstance(v, str) and v.strip()), None
-            )
+            # Prefer what runs, but never fall back to the unused run argument:
+            # ipython runs ``code`` even when the call also carries ``command``.
+            run_key = "command" if short.lower() in _COMMAND_TOOLS else "code"
+            values = [args.get(run_key)] + [
+                v for k, v in args.items() if k not in ("code", "command")
+            ]
+            first = next((v for v in values if isinstance(v, str) and v.strip()), None)
             if first:
                 short += ": " + first.strip().splitlines()[0]
         parts.append(f" {short} ")

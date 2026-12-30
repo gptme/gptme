@@ -90,6 +90,7 @@ from ..guards.secret_path import (
 )
 from ..guards.secret_path import (
     _credential_files_scoped,
+    note_dirs_open,
 )
 from ..guards.secret_path import (
     _find_secret_path_in_cmd as _find_secret_path_in_cmd,
@@ -165,6 +166,7 @@ def _read_paths_from_tool_use(tool_use: "ToolUse") -> list[str]:
     return []
 
 
+@note_dirs_open()
 def _read_secret_path_reason(
     tool_use: "ToolUse",
     preview: str | None = None,
@@ -182,12 +184,15 @@ def _read_secret_path_reason(
     the live one, so it is not used as the anchor.
     """
     path_candidates = _read_paths_from_tool_use(tool_use)
-    if preview:
-        path_candidates = path_candidates or [
+    if not path_candidates:
+        path_candidates = [
             line.strip()
-            for line in preview.splitlines()
+            for line in (preview or "").splitlines()
             if line.strip() and not line.strip().startswith("#")
         ]
+        # Without a path, read lists the working directory. The preview doesn't say
+        # so: it can be the arguments themselves, "{}".
+        path_candidates = [*path_candidates, "."]
     from ..tools.read import _configured_read_root
     from ..util.workspace import current_workspace
 
@@ -222,6 +227,7 @@ def _read_secret_path_reason(
     return None
 
 
+@note_dirs_open()
 def _patch_many_secret_path_reason(
     tool_use: "ToolUse", preview: str | None = None
 ) -> str | None:
@@ -286,6 +292,7 @@ def _file_tool_paths(tool_use: "ToolUse") -> list[str]:
     return [c for c in candidates if c.strip()]
 
 
+@note_dirs_open()
 def _file_tool_secret_path_reason(tool_use: "ToolUse") -> str | None:
     """Return the block reason if a file tool targets a secret path.
 

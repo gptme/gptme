@@ -454,8 +454,58 @@ def test_execute_todo_markdown_block_without_subcommand_writes():
 
 
 @pytest.mark.parametrize(
+    "body",
+    [
+        'write add "First"\nadd "Second"',
+        'write\nadd "First"\nadd "Second"',
+        'write add "First"\nwrite add "Second"',
+        'WRITE add "First"\nadd "Second"',
+    ],
+)
+def test_execute_todo_markdown_block_with_write_in_body(body):
+    """A bare ```todo block whose body starts with 'write' stores the items."""
+    result = _execute(code=body, args=[])
+    assert result == ["Added todo 1: First\nAdded todo 2: Second"]
+    assert [todo["text"] for todo in _get_todos().values()] == ["First", "Second"]
+
+
+def test_execute_todo_markdown_block_with_read_in_body():
+    _todowrite("add", "Existing")
+    result = _execute(code="read", args=[])
+    assert "Existing" in result[0]
+
+
+@pytest.mark.parametrize(
+    ("body", "error"),
+    [
+        ('save "x"', "Error: Unknown todo command 'save'"),
+        ("list", "Error: Unknown todo command 'list'"),
+        ('writeadd "x"', "Error: Unknown todo command 'writeadd'"),
+        ('read add "x"', "Error: todo read takes no operations"),
+        ('read\nadd "x"', "Error: todo read takes no operations"),
+    ],
+)
+def test_execute_todo_markdown_block_with_unknown_command_errors(body, error):
+    """Other text gets an error, not the list, which reads like a success."""
+    _todowrite("add", "Existing")
+    result = _execute(code=body, args=[])
+    assert len(result) == 1
+    assert result[0].startswith(error)
+    assert "Existing" not in result[0]
+    assert [todo["text"] for todo in _get_todos().values()] == ["Existing"]
+
+
+@pytest.mark.parametrize(
     ("body", "restored"),
-    [('add "write report"\nadd "open PR"', ["write report", "open PR"]), ("read", [])],
+    [
+        ('add "write report"\nadd "open PR"', ["write report", "open PR"]),
+        ("read", []),
+        ('write add "write report"\nadd "open PR"', ["write report", "open PR"]),
+        ('write\nadd "write report"\nadd "open PR"', ["write report", "open PR"]),
+        ('write add "a"\nwrite add "b"', ["a", "b"]),
+        ('save "x"', []),
+        ('read add "x"', []),
+    ],
 )
 def test_replay_matches_a_markdown_block_without_subcommand(body, restored):
     """Resuming a conversation restores what the bare ```todo block did."""
@@ -464,6 +514,163 @@ def test_replay_matches_a_markdown_block_without_subcommand(body, restored):
     call = Message("assistant", f"```todo\n{body}\n```")
     list(replay_todos([Message("user", "hi"), call]))
     assert [todo["text"] for todo in _get_todos().values()] == restored
+
+
+def test_replay_skips_a_bare_write_block_that_an_old_version_read():
+    """Before #7671 a bare 'write add' block only listed the todos."""
+    from gptme.message import Message
+
+    msgs = [
+        Message("user", "hi"),
+        Message("assistant", '```todo\nwrite add "x"\n```'),
+        Message("system", "📝 Todo list is empty"),
+        Message("assistant", '```todo write\nadd "x"\n```'),
+        Message("system", "Added todo 1: x"),
+        Message("assistant", "```todo write\nupdate 1 completed\n```"),
+        Message("system", "Updated todo 1 state to: completed"),
+    ]
+    list(replay_todos(msgs))
+    assert [(t["text"], t["state"]) for t in _get_todos().values()] == [
+        ("x", "completed")
+    ]
+
+
+def test_replay_keeps_a_bare_write_block_beside_a_read_of_another_call():
+    """A list printed by another call in the same turn is not this call's."""
+    from gptme.message import Message
+
+    msgs = [
+        Message("user", "hi"),
+        Message("assistant", '```todo\nwrite add "x"\n```\n\n```todo read\n```'),
+        Message("system", "Added todo 1: x", metadata={"tool_call": 0}),
+        Message("system", "Todo List:\n1. 🔲 x", metadata={"tool_call": 1}),
+    ]
+    list(replay_todos(msgs))
+    assert [t["text"] for t in _get_todos().values()] == ["x"]
+
+
+@pytest.mark.parametrize("read_first", [False, True])
+@pytest.mark.parametrize("provenance", [False, True])
+def test_replay_preserves_bare_write_with_read_after_serialization(
+    read_first, provenance
+):
+    """Resume the actual mixed-call results, including old logs without metadata."""
+    from gptme.message import Message, msgs_to_toml, toml_to_msgs
+    from gptme.tools import init_tools
+    from gptme.tools.base import ToolUse
+
+    init_tools(["todo"])
+    write = '```todo\nwrite add "x"\n```'
+    read = "```todo read\n```"
+    content = "\n\n".join([read, write] if read_first else [write, read])
+    assistant = Message("assistant", content, metadata={"tool_format": "markdown"})
+    calls = list(ToolUse.iter_from_content(content, tool_format_override="markdown"))
+    results = [
+        result
+        for index, call in enumerate(calls)
+        for result in call.execute(call_index=index)
+    ]
+    assert [t["text"] for t in _get_todos().values()] == ["x"]
+    if not provenance:
+        results = [result.replace(metadata=None) for result in results]
+    log = [Message("user", "hi"), assistant, *results]
+    log.append(Message("assistant", "```todo write\nupdate 1 completed\n```"))
+    _get_todos().clear()
+    list(replay_todos(toml_to_msgs(msgs_to_toml(log))))
+    assert [(t["text"], t["state"]) for t in _get_todos().values()] == [
+        ("x", "completed")
+    ]
+
+
+@pytest.mark.parametrize("read_first", [False, True])
+@pytest.mark.parametrize("provenance", [False, True])
+def test_replay_skips_old_bare_read_beside_another_read(read_first, provenance):
+    """Old bare writes still add nothing when another read shares the turn."""
+    from gptme.message import Message
+
+    write = '```todo\nwrite add "x"\n```'
+    read = "```todo read\n```"
+    log = [
+        Message("user", "hi"),
+        Message(
+            "assistant", "\n\n".join([read, write] if read_first else [write, read])
+        ),
+        *[
+            Message(
+                "system",
+                "📝 Todo list is empty",
+                metadata={"tool_call": index} if provenance else None,
+            )
+            for index in range(2)
+        ],
+        Message("assistant", '```todo write\nadd "x"\n```'),
+        Message("system", "Added todo 1: x"),
+        Message("assistant", "```todo write\nupdate 1 completed\n```"),
+    ]
+    list(replay_todos(log))
+    assert [(t["text"], t["state"]) for t in _get_todos().values()] == [
+        ("x", "completed")
+    ]
+
+
+@pytest.mark.parametrize("shell_first", [False, True])
+@pytest.mark.parametrize("extra_shell_result", [False, True])
+@pytest.mark.parametrize("bare_wrote", [False, True])
+def test_replay_attributes_legacy_bare_result_in_mixed_tool_turn(
+    shell_first, extra_shell_result, bare_wrote
+):
+    from gptme.message import Message
+
+    bare = '```todo\nwrite add "x"\n```'
+    shell = "```shell\nprintf hello\n```"
+    todo_results = [
+        Message("system", "Added todo 1: x" if bare_wrote else "📝 Todo list is empty")
+    ]
+    shell_results = [Message("system", "Ran command: `printf hello`\n\nhello")]
+    if extra_shell_result:
+        shell_results.append(Message("system", "Process exited with code 0"))
+    log = [
+        Message("user", "hi"),
+        Message(
+            "assistant", "\n\n".join([shell, bare] if shell_first else [bare, shell])
+        ),
+        *(
+            shell_results + todo_results
+            if shell_first
+            else todo_results + shell_results
+        ),
+        Message("assistant", '```todo write\nadd "y"\n```'),
+        Message("system", f"Added todo {2 if bare_wrote else 1}: y"),
+        Message("assistant", "```todo write\nupdate 1 completed\n```"),
+    ]
+    list(replay_todos(log))
+    expected = (
+        [("x", "completed"), ("y", "pending")] if bare_wrote else [("y", "completed")]
+    )
+    assert [(t["text"], t["state"]) for t in _get_todos().values()] == expected
+
+
+@pytest.mark.parametrize("missing_id", ["999", "missing", "missing id"])
+def test_replay_matches_legacy_missing_id_errors_beside_a_bare_read(missing_id):
+    from gptme.message import Message
+
+    log = [
+        Message("user", "hi"),
+        Message(
+            "assistant",
+            '```todo\nwrite add "x"\n```\n\n'
+            f'```todo write\nupdate "{missing_id}" completed\n```',
+        ),
+        Message("system", "📝 Todo list is empty"),
+        Message("system", f"Error: Todo {missing_id} not found"),
+        Message("assistant", '```todo write\nadd "y"\n```'),
+        Message("system", "Added todo 1: y"),
+        Message("assistant", "```todo write\nupdate 1 completed\n```"),
+    ]
+    list(replay_todos(log))
+    assert [(t["text"], t["state"]) for t in _get_todos().values()] == [
+        ("y", "completed")
+    ]
 
 
 def test_execute_todo_positional_args_still_work():

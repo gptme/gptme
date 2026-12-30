@@ -37,6 +37,8 @@ export interface MessageMetadata {
   sources?: SourceDescriptor[];
   /** Set on user-role messages the harness sent itself (completion nudges). */
   harness_nudge?: boolean;
+  /** Hidden marker: the turn ended on an empty reply after a tool result. */
+  empty_reply?: boolean;
   /** Set on generated user messages that are context for the model, not a request. */
   context_only?: boolean;
   /** Set on the user message that starts a compaction checkpoint turn. */
@@ -102,6 +104,8 @@ export interface ToolUse {
   editable?: boolean;
   // Why the guardrail warns about this call, in words for the user
   guardrail_warning?: string | null;
+  // What a save changes in the file that is there now; absent for a new file
+  diff?: string;
 }
 
 export interface ConversationSummary {

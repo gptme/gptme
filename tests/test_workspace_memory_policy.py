@@ -1,6 +1,7 @@
 """Policy-aware layered prompt loading, including legacy root compatibility."""
 
 import json
+import re
 from pathlib import Path
 from typing import IO, Any
 from unittest.mock import patch
@@ -32,7 +33,7 @@ def _policy(root: Path, selected: list[str], budget: int = 2048) -> None:
     )
 
 
-def _memory_content(
+def _memory_message(
     workspace: Path, roots: list[MemoryRoot], budget: int = 65536
 ) -> str:
     with (
@@ -55,7 +56,37 @@ def _memory_content(
     memories = [
         m.content for m in messages if m.content.startswith("## Persistent Memory")
     ]
-    return memories[0].split("):\n\n", 1)[1] if memories else ""
+    return memories[0] if memories else ""
+
+
+def _memory_content(
+    workspace: Path, roots: list[MemoryRoot], budget: int = 65536
+) -> str:
+    """The memory text alone; folder names are not part of the budget."""
+    message = _memory_message(workspace, roots, budget)
+    content = message.split("):\n\n", 1)[1] if message else ""
+    return re.sub(r"^From `.*`, scope: \w+:\n\n", "", content, flags=re.MULTILINE)
+
+
+def test_each_memory_list_names_its_scope(tmp_path: Path) -> None:
+    """A correction must reach the scope the memory came from (#7665)."""
+    roots = [MemoryRoot(s, tmp_path / s) for s in ("project", "cc", "user")]
+    for root in roots:
+        root.path.mkdir()
+    MemoryStore(roots).save("build", "Uses make", scope="project")
+    MemoryStore(roots).save("diet", "Vegetarian", scope="user")
+
+    message = _memory_message(tmp_path, roots)
+    project, user = message.split("From `")[1:]
+    assert project.startswith(f"{roots[0].path}`, scope: project:\n")
+    assert "build.md" in project
+    assert user.startswith(f"{roots[2].path}`, scope: user:\n")
+    assert "diet.md" in user
+    # a folder without memories is not offered
+    assert "scope: cc" not in message
+
+    message = _memory_message(tmp_path, roots[1:])
+    assert f"(from `{roots[2].path}`, scope: user):" in message
 
 
 @pytest.mark.parametrize("managed", [False, True])

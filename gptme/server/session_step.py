@@ -46,6 +46,7 @@ from ..llm.recovery import (
     recovery_notifications,
     recovery_scope,
 )
+from ..llm.retry_policy import is_out_of_credits
 from ..logmanager import LogManager, prepare_messages
 from ..logmanager.locking import held_by_another_process, hold_conversation
 from ..message import Message, MessageMetadata
@@ -90,7 +91,7 @@ from .approval_policy import (
     session_policy_allows,
 )
 from .pending_approvals import forget_pending_approval, save_pending_approvals
-from .risk_approval import assess_tool_risk
+from .risk_approval import assess_tool_risk, pending_save_diff
 from .session_cwd import publish_cwd, published_cwd, start_cwd
 from .session_models import (
     ConversationSession,
@@ -1070,18 +1071,21 @@ _CALLER_ACTIONABLE_STATUSES = frozenset({402, 429})
 _OPERATOR_QUOTA_CODE = "insufficient_quota"
 
 
-def _early_error_status(error: object) -> int:
+def _early_error_status(error: object, code: object = None) -> int:
     """HTTP status for an error event the step endpoint sees while a step starts.
 
     The provider's status survives only as an ``Error code: 402 - ...`` label
     in the error text; a quota refusal returned as 500 reads as a server fault.
+    *code* is the event's own ``code``: the text shown to people drops it.
     """
     text = str(error).strip()
     match = _STATUS_LABEL_RE.match(text)
     if match and int(match.group(1)) in _CALLER_ACTIONABLE_STATUSES:
         status = int(match.group(1))
         # Only a 429 is rewritten: a 402 stays the caller's own payment refusal.
-        if status == 429 and _OPERATOR_QUOTA_CODE in text:
+        if status == 429 and (
+            code == _OPERATOR_QUOTA_CODE or _OPERATOR_QUOTA_CODE in text
+        ):
             return 500
         return status
     return 500
@@ -2870,21 +2874,38 @@ def step(
                 raise InterruptedError("Step no longer owns generation")
 
         # The gate ends a retry backoff on Stop, before another paid request.
-        with (
-            recovery_notifications(notify_retry, adapter_retries=True),
-            generation_gate(stop_retrying),
-            recovery_scope(),
-            # An empty reply is reported at once: asking again rarely helps.
-            empty_reply_ends_turn(),
-        ):
-            msg = recover_reply(
-                manager,
-                msgs,
-                model_meta.full,
-                generate,
-                lambda messages: prepare_messages(messages, logdir=manager.logdir),
-                retry_guard=overflow_guard,
-            )
+        ended_empty = False
+        try:
+            with (
+                recovery_notifications(notify_retry, adapter_retries=True),
+                generation_gate(stop_retrying),
+                recovery_scope(),
+                # An empty reply is reported at once: asking again rarely helps.
+                empty_reply_ends_turn(),
+            ):
+                msg = recover_reply(
+                    manager,
+                    msgs,
+                    model_meta.full,
+                    generate,
+                    lambda messages: prepare_messages(messages, logdir=manager.logdir),
+                    retry_guard=overflow_guard,
+                )
+        except EmptyStreamError as exc:
+            from ..chat import _empty_reply_ends_turn  # fmt: skip
+            from ..tools.complete import empty_reply_marker  # fmt: skip
+
+            if not (
+                exc.empty_message
+                and exc.normal_finish
+                and _empty_reply_ends_turn(manager.log.messages, arrived=True)
+            ):
+                raise
+            # The model's last message arrived and is empty: it has nothing to add
+            # to what the tools did. The turn ends like after a text reply, but
+            # only a hidden marker is kept, no empty reply (#4222).
+            msg = empty_reply_marker(headless=False)
+            ended_empty = True
 
         # A successful retry can race an interrupt or replacement step: the last
         # overflow_guard check finished before this point, so re-verify ownership
@@ -2915,10 +2936,12 @@ def step(
         # Trigger GENERATION_POST hooks (as the CLI loop does after `reply()`).
         # Like the CLI, yielded messages are only logged: the reply is already
         # committed, and hooks that need to act do so via side effects.
-        if generation_post_msgs := trigger_hook(
-            HookType.GENERATION_POST,
-            message=msg,
-            workspace=workspace,
+        if not ended_empty and (
+            generation_post_msgs := trigger_hook(
+                HookType.GENERATION_POST,
+                message=msg,
+                workspace=workspace,
+            )
         ):
             for generation_post_msg in generation_post_msgs:
                 logger.debug(f"Generation post hook yielded: {generation_post_msg}")
@@ -2971,13 +2994,14 @@ def step(
                 return
             manager.write(sync=True)
             logger.debug("Generation complete")
-            SessionManager.add_event(
-                conversation_id,
-                {
-                    "type": "generation_complete",
-                    "message": msg2dict(msg, manager.workspace, manager.logdir),
-                },
-            )
+            if not ended_empty:  # no reply to show: step_complete says it's over
+                SessionManager.add_event(
+                    conversation_id,
+                    {
+                        "type": "generation_complete",
+                        "message": msg2dict(msg, manager.workspace, manager.logdir),
+                    },
+                )
 
             if stopped:
                 session.checkpoint_needs_continuation = False
@@ -2999,6 +3023,13 @@ def step(
         first_auto_id: str | None = None
         # Before the locks: the check for a tmux call asks tmux for the pane's directory.
         warnings = [guardrail_warning(tooluse) for tooluse in tooluses]
+        # Only for the first call: one before it could still change the file.
+        # refresh_guardrail_warnings fills it in for the others when their turn comes.
+        save_diff = (
+            pending_save_diff(tooluses[0], workspace, current_workspace())
+            if tooluses
+            else None
+        )
         # An interrupt can land after the reply commits. It revokes this epoch
         # and clears pending_tools, so check and register under one lock hold:
         # approvals registered afterwards would block every later /step and
@@ -3042,6 +3073,7 @@ def step(
                     risk_class=risk.risk_class if risk else None,
                     approval_reason=risk.reason if risk else None,
                     guardrail_warning=warning,
+                    save_diff=save_diff if tooluse is tooluses[0] else None,
                     branch=branch,
                     assistant_msg_timestamp=msg.timestamp,
                     max_tokens=max_tokens,
@@ -3097,7 +3129,9 @@ def step(
                 for tool_id in list(session._executing_tools)
             )
         ):
-            skill_outcome = "completed" if output.strip() else "abandoned"
+            skill_outcome = (
+                "completed" if ended_empty or output.strip() else "abandoned"
+            )
             turn_over = True
 
         # Start execution for only the first auto-confirm tool.
@@ -3213,9 +3247,10 @@ def step(
                     _persist_generation_error(manager, session, error_message)
             except Exception:
                 logger.exception("Failed to persist generation error message")
-            SessionManager.add_event(
-                conversation_id, {"type": "error", "error": error_message}
-            )
+            failure_event: ErrorEvent = {"type": "error", "error": error_message}
+            if is_out_of_credits(e):
+                failure_event["code"] = _OPERATOR_QUOTA_CODE
+            SessionManager.add_event(conversation_id, failure_event)
     finally:
         # Only release generating if this step still owns the reservation.
         # A fast tool may finish, increment step_seq, set generating=True for
@@ -3469,9 +3504,11 @@ def _dispatch_pending_tool_continuation(conversation_id: str) -> bool | None:
 def refresh_guardrail_warnings(
     conversation_id: str, session: ConversationSession, branch: str
 ) -> None:
-    """Work out again what the guardrail warns about for the calls that still wait.
+    """Work out again what the guardrail warns about for the calls that still wait,
+    and what the next one changes if it is a ``save``.
 
-    A call before them may have changed the directory their paths resolve against.
+    A call before them may have changed the directory their paths resolve against,
+    or the file.
     That is the published directory, where the next call starts, not the one of the
     caller: a worker's own shell can be behind it (a sibling published a ``cd``
     meanwhile) or somewhere else (an interrupt revoked the worker).
@@ -3494,20 +3531,30 @@ def refresh_guardrail_warnings(
             and tool_id not in session.handled_tools
         ]
 
-    def check_waiting() -> list[str | None]:
+    def check_waiting() -> list[tuple[str | None, str | None]]:
         start_workspace_context(workspace, cwd)
-        return [guardrail_warning(tool.tooluse) for tool in waiting]
+        return [
+            (
+                guardrail_warning(tool.tooluse),
+                pending_save_diff(tool.tooluse, workspace, cwd)
+                if tool is waiting[0]
+                else None,
+            )
+            for tool in waiting
+        ]
 
     # In a copy of the context: the caller keeps its own shell and directory.
-    warnings = contextvars.copy_context().run(check_waiting)
+    checks = contextvars.copy_context().run(check_waiting)
     with SessionManager.conversation_lock(conversation_id):
         changed = False
-        for tool, warning in zip(waiting, warnings, strict=True):
+        for tool, (warning, save_diff) in zip(waiting, checks, strict=True):
             if check < tool.guardrail_check:
                 continue
             tool.guardrail_check = check
-            changed = changed or warning != tool.guardrail_warning
+            now = (tool.guardrail_warning, tool.save_diff)
+            changed = changed or (warning, save_diff) != now
             tool.guardrail_warning = warning
+            tool.save_diff = save_diff
         if changed:
             from .api_v2_sessions import _publish_tool_state
 

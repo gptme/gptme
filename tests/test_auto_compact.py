@@ -6597,3 +6597,35 @@ def test_compress_content_never_moves_a_nested_item_to_another_parent(stop):
     assert len(compressed) < len("\n".join(pairs))
     kept = [pair for pair in pairs if pair in compressed]
     assert compressed == "\n".join(kept)
+
+
+def test_split_sentences_ends_an_item_at_a_line_that_is_not_indented():
+    from gptme.tools.autocompact.scoring import _split_sentences
+
+    text = "- Done. Twice.\n  Indented, still the item.\nNot the item. Neither.\n- B."
+    sentences, separators = _split_sentences(text)
+
+    assert sentences == [
+        "- Done. Twice.\n  Indented, still the item.",
+        "Not the item.",
+        "Neither.",
+        "- B.",
+    ]
+    pairs = zip(separators, sentences, strict=True)
+    assert "".join(sep + sentence for sep, sentence in pairs) == text
+
+
+@pytest.mark.parametrize("item", ["- Done", "- Done.", "1. Done."])
+def test_compress_content_shortens_text_after_a_single_list_line(item):
+    """gptme/gptme#7670: all the text after one list line counted as that item."""
+    from gptme.tools.autocompact import compress_content
+
+    prose = "\n".join(
+        f"Sentence number {i} says something minor about it." for i in range(200)
+    )
+    content = f"Summary:\n{item}\n{prose}"
+
+    compressed = compress_content(content)
+
+    assert len(compressed) < 0.8 * len(content)
+    assert f"Summary:\n{item}\n" in compressed

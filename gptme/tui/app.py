@@ -114,7 +114,7 @@ from ..tools import ToolFormat, ToolUse
 from ..tools.base import ToolUse as ToolUseType
 from ..tools.base import find_json_end, get_tool_format
 from ..tools.base import toolcall_re as _TOOL_CALL_RE
-from ..tools.complete import SessionCompleteException
+from ..tools.complete import SessionCompleteException, is_turn_end_marker
 from ..tools.restart import (
     Interface,
     RestartError,
@@ -153,6 +153,7 @@ from .work import (
     is_unviewed,
     load_viewed,
     needs_attention,
+    running_background_jobs,
     save_viewed,
     viewed_stamp,
     work_key,
@@ -3300,19 +3301,22 @@ class WorkOverviewScreen(ModalScreen):
         self._branch = branch
         self._children: list[SubagentSnapshot] = []
         self._watches: list = []
+        self._jobs: list = []
         self._cursor = 0
         self._reading = False
         self._loaded = False  # first read landed; before it, rows are placeholders
 
-    def _read_inputs(self) -> "tuple[list[SubagentSnapshot], list]":
+    def _read_inputs(self) -> "tuple[list[SubagentSnapshot], list, list]":
         """Read child and monitor snapshots from disk (blocking).
+
+        Also lists the running background shell jobs (in memory).
 
         Restored children can reload their whole history, so the periodic
         refresh runs this in a thread (see ``_refresh_off_loop``); only the
         explicit, one-shot refreshes call it on the UI loop.
         """
         if not self._logdir:
-            return [], []
+            return [], [], []
         try:
             from ..tools.subagent import subagent_snapshots
 
@@ -3325,10 +3329,14 @@ class WorkOverviewScreen(ModalScreen):
             watches = watch_snapshots(self._logdir, branch=self._branch)
         except Exception:
             watches = []
-        return children, watches
+        return (
+            children,
+            watches,
+            running_background_jobs(self._logdir, self._branch),
+        )
 
     def _snapshot_summary(
-        self, inputs: "tuple[list[SubagentSnapshot], list] | None" = None
+        self, inputs: "tuple[list[SubagentSnapshot], list, list] | None" = None
     ) -> tuple[str, str]:
         """Render the summary from ``inputs`` (read now when omitted)."""
         # Planner runs reuse their logdir, so run_id alone can repeat; the
@@ -3341,7 +3349,7 @@ class WorkOverviewScreen(ModalScreen):
             if self._children
             else None
         )
-        self._children, self._watches = inputs or self._read_inputs()
+        self._children, self._watches, self._jobs = inputs or self._read_inputs()
         self._loaded = True
 
         keys = [(c.run_id, c.started_at) for c in self._children]
@@ -3360,6 +3368,7 @@ class WorkOverviewScreen(ModalScreen):
             cursor=self._cursor,
             width=self._child_row_width(),
             watches=self._watches,
+            jobs=self._jobs,
             unread={
                 (c.run_id, c.started_at, c.status)
                 for c in self._children
@@ -3368,7 +3377,7 @@ class WorkOverviewScreen(ModalScreen):
             },
         )
         if not children and not monitors:
-            children = "(No children or monitors for this conversation)"
+            children = "(No children, monitors or jobs for this conversation)"
         return children, monitors
 
     def compose(self) -> ComposeResult:
@@ -3446,7 +3455,7 @@ class WorkOverviewScreen(ModalScreen):
 
     def _show_summary(
         self,
-        inputs: "tuple[list[SubagentSnapshot], list] | None" = None,
+        inputs: "tuple[list[SubagentSnapshot], list, list] | None" = None,
         *,
         scroll: bool = False,
     ) -> None:
@@ -4922,10 +4931,13 @@ class GptmeApp(App):
             for c in children
         )
         armed = sum(w.status == "armed" for w in watches)
+        jobs = len(running_background_jobs(logdir, branch))
         indicator = self.screen_stack[0].query_one("#work-indicator", Static)
         # one line that never wraps: a count change must not grow the bottom
         # area and push the composer around
-        line = format_work_indicator(running=running, armed=armed, attention=attention)
+        line = format_work_indicator(
+            running=running, armed=armed, attention=attention, jobs=jobs
+        )
         indicator.update(Text(line or "", no_wrap=True, overflow="ellipsis"))
         self._set_parent_display(indicator, line is not None)
 
@@ -5267,6 +5279,13 @@ class GptmeApp(App):
             self._show_info(
                 "Commands can't run while the agent is working; retry when idle."
             )
+            return
+        if cmd == "exit":
+            # The shared command runs the session-end hooks while the app is on
+            # screen, where nothing they say is shown: closing the shell there
+            # left end_session() no background jobs to name. Exit instead, and
+            # let end_session() run them once, after the app has closed.
+            self._request_exit()
             return
         if cmd == "restart":
             # The shared command prompts on stdin and execs in place, which
@@ -5818,6 +5837,7 @@ class GptmeApp(App):
                 interrupt_recorded = False
                 interrupt: KeyboardInterrupt | None = None
                 declined = False
+                turn_ended = False
                 response: Message | None = None
                 # Ctrl+C raises KeyboardInterrupt into this thread while in
                 # step() (see action_interrupt): Textual's raw-mode Ctrl+C is a
@@ -5849,6 +5869,8 @@ class GptmeApp(App):
                             persister.append(msg)
                             if msg.role == "assistant":
                                 response = msg
+                            elif is_turn_end_marker(msg):
+                                turn_ended = True
                             if msg.content == DECLINED_CONTENT:
                                 declined = True
                             if (
@@ -5903,6 +5925,9 @@ class GptmeApp(App):
                     )
                 except Exception:  # cosmetic: never fail the turn over it
                     logger.warning("Failed to start auto-naming", exc_info=True)
+                if turn_ended:  # on an empty reply, before the step limit counts it
+                    outcome = "completed"
+                    break
                 step_count += 1
                 if max_steps is not None and step_count >= max_steps:
                     self.call_from_thread(

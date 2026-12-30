@@ -34,7 +34,13 @@ explicit = GPTME_MEMORY_DIRS. Unavailable scopes error without fallback.
 Default: explicit, existing project memory/, else CC (NOT user-wide).
 
 First line: index summary; rest: details. Destination shown before approval.
-Forget: shell `gptme-util memory delete <name> --yes`.
+Correct a memory or drop one fact from it: read it whole first (shell
+`gptme-util memory show <name>`; the loaded index is only its summary), then save
+it again under the same name and scope (shown above the loaded index) with the
+full corrected text (first line = new summary). Leave a dropped fact out without
+a remark about it. Never patch/edit the note file: MEMORY.md keeps the old line
+and the next chat still believes it.
+Forget a whole memory: shell `gptme-util memory delete <name> --yes`.
 
 gptme loads budgeted MEMORY.md indexes; recall retrieves full entries.
 Claude Code natively loads only its project CC root; other roots and Codex
@@ -239,6 +245,18 @@ def _parse_memory_call(
     return name, content, scope, type_, args
 
 
+def _scopes_holding(name: str, workspace: Path) -> list[str]:
+    """Scopes that already have a memory called ``name``, nearest first."""
+    scopes = []
+    for root in MemoryStore.from_workspace(workspace).roots:
+        try:
+            if MemoryStore([root]).destination(name, root.scope).is_file():
+                scopes.append(root.scope)
+        except (OSError, ValueError):
+            continue
+    return scopes
+
+
 def execute_memory(
     code: str | None,
     args: list[str] | None,
@@ -280,6 +298,13 @@ def execute_memory(
                 "own that no new chat reads, so a file there is not remembered "
                 "either. Save with scope user and name the project in the text."
             )
+        elif scope and isinstance(e, MemoryLookupError):
+            holding = _scopes_holding(name, workspace)
+            if holding:
+                error += (
+                    f". '{name}' is saved in scope {' and '.join(holding)}: "
+                    "to correct it, save it again with that scope."
+                )
         yield Message("system", _printable(error))
         return
 

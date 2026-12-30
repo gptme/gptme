@@ -86,6 +86,26 @@ def _is_empty_reply_marker(m: "Message") -> bool:
     return m.role == "system" and (m.metadata or {}).get("empty_reply") is True
 
 
+def empty_reply_marker(headless: bool) -> "Message":
+    """What an empty last reply leaves in the log instead of an empty message.
+
+    A resume then returns to the prompt instead of generating again. Only a
+    headless run without `complete` is finished by it: with `complete`,
+    auto_reply_hook decides, and a chat just goes back to the user.
+    """
+    from . import has_tool  # fmt: skip
+
+    return Message(
+        "system",
+        "Model ended the turn with an empty reply.",
+        ui_only=True,
+        hide=True,
+        metadata={"session_stop_outcome": "completed"}
+        if headless and not has_tool("complete")
+        else {"empty_reply": True},
+    )
+
+
 def is_turn_end_marker(m: "Message") -> bool:
     """A hidden marker that chat's step() leaves instead of an empty last reply."""
     return (

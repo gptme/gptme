@@ -44,6 +44,20 @@ def _decode(text: str) -> str:
     return _ESCAPED.sub(lambda m: unescape(m.group()), text)
 
 
+def trim_content(text: str) -> str:
+    """Drop the layout around the content of a call, but keep its indentation.
+
+    The first line of an appended method is as indented as the rest of it: a plain
+    ``strip()`` would move that line, and the method, out of its class.
+    """
+    if "\n" not in text:
+        return text.strip()
+    lines = text.rstrip().split("\n")
+    while lines and not lines[0].strip():
+        del lines[0]
+    return "\n".join(lines)
+
+
 def _read_calls(body: str, offset: int) -> list[XmlCall] | None:
     """The calls in a ``<tool-use>`` body, or None if it isn't a row of closed tags."""
     calls = []
@@ -61,13 +75,14 @@ def _read_calls(body: str, offset: int) -> list[XmlCall] | None:
             end = close.search(body, pos)
             if end is None:
                 return None
-            content = body[pos : end.start()].strip()
+            content = body[pos : end.start()]
             # A closing tag can't occur in escaped content, so this was written as
             # is, and an &lt; in it is meant: a page that shows a code sample.
-            if cdata := _CDATA.fullmatch(content):
-                content = cdata[1].strip()
+            if cdata := _CDATA.fullmatch(content.strip()):
+                content = cdata[1]
             elif not re.search(r"</[A-Za-z]", content):
-                content = _decode(content).strip()
+                content = _decode(content)
+            content = trim_content(content)
             pos = end.end()
         args = [_decode(a or b) for a, b in _ATTR_VALUE.findall(tag["attrs"])]
         calls.append(XmlCall(tag["name"], args, content, offset + tag.start("tag")))

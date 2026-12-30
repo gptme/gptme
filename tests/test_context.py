@@ -1341,6 +1341,65 @@ def test_include_paths_tells_the_model_a_url_was_not_read(monkeypatch, failure):
     assert "[EXTERNAL CONTENT" not in appended
 
 
+def test_include_paths_reads_a_public_pr_without_gh_or_browser(monkeypatch):
+    """The code is read without gh when the browser tool is on but has no browser."""
+    from gptme.util import context
+
+    def no_browser(_url: str) -> str:
+        raise RuntimeError("Browser executable not found")
+
+    url = "https://github.com/example/synthetic/pull/2"
+    monkeypatch.setattr(context, "has_tool", lambda name: name == "browser")
+    monkeypatch.setattr("gptme.tools.browser._read_url_with_browser", no_browser)
+    monkeypatch.setattr(context, "get_github_pr_content", lambda _url: None)
+    monkeypatch.setattr(
+        "gptme.tools.browser._read_public_pr_diff", lambda _url: "+the changed line"
+    )
+    _, expanded, _ = _expand_url_offline(monkeypatch, "", prompt=f"Review {url}")
+    assert "+the changed line" in expanded.content
+    assert f"[EXTERNAL CONTENT from {url}" in expanded.content
+    assert "[Not included" not in expanded.content
+
+
+def test_include_paths_does_not_fetch_a_pr_with_the_browser_tool_off(monkeypatch):
+    """Turning the browser tool off also turns off the plain HTTP download."""
+    from gptme.util import context
+
+    url = "https://github.com/example/synthetic/pull/2"
+    fetched: list[str] = []
+
+    def request(_method: str, target: str, **_kwargs) -> None:
+        fetched.append(target)
+        raise OSError("no network in tests")
+
+    monkeypatch.setattr(context, "has_tool", lambda name: False)
+    monkeypatch.setattr(context, "get_github_pr_content", lambda _url: None)
+    monkeypatch.setattr("gptme.tools.browser._request_allowlisted", request)
+    _, expanded, _ = _expand_url_offline(monkeypatch, "", prompt=f"Review {url}")
+    assert fetched == []
+    assert f"[Not included: {url} could not be read" in expanded.content
+
+
+def test_include_paths_long_pr_page_leaves_room_for_the_code(monkeypatch):
+    """A very long discussion must not push the diff out of the prompt."""
+    from gptme.util import context
+
+    url = "https://github.com/example/synthetic/pull/2"
+    monkeypatch.delenv("GPTME_BROWSER_MAX_OUTPUT_CHARS", raising=False)
+    monkeypatch.setattr(context, "has_tool", lambda name: name == "browser")
+    monkeypatch.setattr(context, "get_github_pr_content", lambda _url: None)
+    monkeypatch.setattr(
+        "gptme.tools.browser._read_public_pr_diff", lambda _url: "+the changed line"
+    )
+    monkeypatch.setattr(
+        "gptme.tools.browser._read_url_with_browser",
+        lambda _url: "first comment " + "a long discussion " * 20_000,
+    )
+    _, expanded, _ = _expand_url_offline(monkeypatch, "", prompt=f"Review {url}")
+    assert "first comment" in expanded.content
+    assert "+the changed line" in expanded.content
+
+
 def test_include_paths_url_content_is_screened_for_injection(monkeypatch):
     """Injection patterns in fetched URL text get the same warning as tool output."""
     _, expanded, log_attempt = _expand_url_offline(monkeypatch, _CANARY, mode=None)
@@ -1545,3 +1604,30 @@ def test_application_mime_text_files_respect_budget(tmp_path, monkeypatch, ext):
     sent = embed_attached_file_content(include_paths(msg, tmp_path), tmp_path)
 
     assert len(sent.content) <= INCLUDE_PATHS_MAX_CONTENT
+
+
+@pytest.mark.parametrize("fresh", [False, True])
+def test_include_paths_fetches_confirmed_urls_in_fresh_context(
+    tmp_path, monkeypatch, fresh
+):
+    """Fresh context mode only refreshes local files, so URLs are still fetched."""
+    from unittest.mock import patch
+
+    from gptme.message import Message
+    from gptme.util.context import include_paths
+
+    monkeypatch.delenv("GPTME_DISABLE_PATH_INCLUDE", raising=False)
+    # Project config takes precedence over GPTME_FRESH; pin the mode directly.
+    monkeypatch.setattr("gptme.util.context.use_fresh_context", lambda: fresh)
+    msg = Message("user", "Summarize https://example.com")
+    fake_content = "Example page content"
+
+    with patch(
+        "gptme.util.context._resource_to_codeblock", return_value=fake_content
+    ) as mock_read:
+        result = include_paths(
+            msg, tmp_path, pre_confirmed_urls=["https://example.com"]
+        )
+
+    assert mock_read.called
+    assert fake_content in result.content

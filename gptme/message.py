@@ -344,14 +344,17 @@ class MessageMetadata(TypedDict, total=False):
     command_output: bool
     # Complete hook accepted a stop after verification (not the tool ack).
     session_stop_outcome: str
-    # Hidden marker: a headless turn ended on an empty reply after a tool
-    # result (chat.step). With `complete` loaded, auto_reply_hook reads it as a
-    # reply without a tool call.
+    # Hidden marker: the turn ended on an empty reply after a tool result (see
+    # complete.empty_reply_marker). In a headless run with `complete` loaded,
+    # auto_reply_hook reads it as a reply without a tool call.
     empty_reply: bool
     # Provider cut the response off (Responses `response.incomplete`, Chat
     # Completions `length`/`content_filter`):
     # an empty reply then is a cut-off, not the model ending its turn.
     incomplete: bool
+    # The provider closed a message whose text is empty (Responses API): the
+    # model had nothing to add, no output was lost.
+    empty_message: bool
     # Idle child/watch notice. Transparent to crash-recovery so a progress or
     # notification-only completion does not start an unrequested model turn.
     idle_notification: bool
@@ -710,6 +713,10 @@ class Message:
             "content": self.content,
             "timestamp": self.timestamp.isoformat(),
         }
+        # ISO strings omit fold. Keep the second pass of a repeated local hour
+        # without making naive timestamps aware (which would break comparisons).
+        if self.timestamp.fold:
+            d["timestamp_fold"] = self.timestamp.fold
         if self.files:
             # Resolve Paths to absolute paths, keep URIs as-is
             d["files"] = [
@@ -832,6 +839,7 @@ class Message:
             + metadata_toml
             + "\n"
             + call_id_toml
+            + ("\ntimestamp_fold = 1" if self.timestamp.fold else "")
         ).strip()
 
         # Escape each real line separately: replacing escaped \\n globally also
@@ -875,7 +883,9 @@ timestamp = "{self.timestamp.isoformat()}"
             ephemeral_ttl=msg.get("ephemeral_ttl"),
             files=[parse_file_reference(f) for f in msg.get("files", [])],
             file_hashes=msg.get("file_hashes", {}),
-            timestamp=isoparse(msg["timestamp"]),
+            timestamp=isoparse(msg["timestamp"]).replace(
+                fold=msg.get("timestamp_fold", 0)
+            ),
             call_id=msg.get("call_id"),
             metadata=metadata,
         )
@@ -1355,7 +1365,9 @@ def toml_to_msgs(toml: str) -> list[Message]:
             hide=msg.get("hide", False),
             ui_only=msg.get("ui_only", False),
             ephemeral_ttl=msg.get("ephemeral_ttl"),
-            timestamp=isoparse(msg["timestamp"]),
+            timestamp=isoparse(msg["timestamp"]).replace(
+                fold=msg.get("timestamp_fold", 0)
+            ),
             files=[parse_file_reference(f) for f in msg.get("files", [])],
             file_hashes=dict(msg.get("file_hashes", {})),
             call_id=msg.get("call_id"),

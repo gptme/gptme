@@ -200,7 +200,7 @@ def _write_operations(tooluse: ToolUse) -> list[str]:
             return []
         if not command.strip():
             command = tooluse.content or ""
-            if _split_command(command)[0] not in _WRITE_OPS:
+            if _split_command(command)[0] not in (*_WRITE_OPS, "write"):
                 return []
         subcommand, body = _split_command(command)
         if subcommand != "write":
@@ -257,6 +257,80 @@ def _refused_repeated_write(
             legacy_output = "\n".join(results)
         if msg.content == legacy_output:
             return True
+    return False
+
+
+def _is_bare_write_body(call: ToolUse) -> bool:
+    """Is ``call`` a bare ``todo`` block whose body starts with ``write``?"""
+    if call.args:
+        return False
+    command = (call.kwargs or {}).get("command", "")
+    if not isinstance(command, str) or command.strip():
+        return False
+    return _split_command(call.content or "")[0] == "write"
+
+
+def _read_by_an_old_version(
+    call: ToolUse,
+    messages: list[Message],
+    index: int,
+    call_index: int,
+    calls: list[ToolUse],
+) -> bool:
+    """Did a bare ``write ...`` block in ``messages[index]`` run as a read?
+
+    Before gptme/gptme#7671 such a block showed the list and stored nothing, so
+    replaying its lines now would add items that never existed and shift the
+    IDs that later calls refer to. Its output was the list; a write's output
+    never is.
+    """
+    if not _is_bare_write_body(call):
+        return False
+    results = []
+    list_prefixes = ("Todo List:", "📝 Todo list is empty")
+    for msg in messages[index + 1 :]:
+        if msg.role == "assistant":
+            break
+        if msg.role != "system":
+            continue
+        provenance = (msg.metadata or {}).get("tool_call")
+        if call.call_id:
+            if msg.call_id == call.call_id:
+                return msg.content.startswith(list_prefixes)
+        elif provenance == call_index:
+            return msg.content.startswith(list_prefixes)
+        # Old logs may retain the tool name even without a call occurrence.
+        tool = (msg.metadata or {}).get("tool")
+        if tool == "todo" or (
+            tool is None
+            and (
+                msg.content.startswith(list_prefixes)
+                or re.match(
+                    r"(?:Added todo \d+:|Updated todo \d+ (?:state|text) to:|"
+                    r"Removed todo \d+:|Cleared \d+ (?:completed )?todos(?:\n|$)|"
+                    r"Error: (?:Todo [\s\S]*? not found(?:\n|$)|(?:add|update|remove) requires |"
+                    r"Missing operation\.|Unknown (?:operation|subcommand|todo command)|"
+                    r"todo (?:read|write) ))",
+                    msg.content,
+                )
+            )
+        ):
+            results.append(msg)
+
+    # Each todo call yields one result. Match only todo-shaped legacy outputs,
+    # in todo-call order, so unrelated tools can emit any number of messages.
+    # An ambiguous count is not evidence that this write ran as a read.
+    todo_calls = [tooluse for tooluse in calls if tooluse.tool == "todo"]
+    if (
+        not call.call_id
+        and len(results) == len(todo_calls)
+        and all(
+            not msg.call_id and (msg.metadata or {}).get("tool_call") is None
+            for msg in results
+        )
+    ):
+        todo_index = sum(tooluse.tool == "todo" for tooluse in calls[:call_index])
+        return results[todo_index].content.startswith(list_prefixes)
     return False
 
 
@@ -369,6 +443,8 @@ def _restore_todos(
             ):
                 return todos, restored
             if tooluse.tool != "todo":
+                continue
+            if _read_by_an_old_version(tooluse, messages, index, call_index, calls):
                 continue
             refused = _refused_repeated_write(
                 tooluse, messages, index, call_index, todos
@@ -641,11 +717,34 @@ def execute_todo(
             args = [subcommand]
             code = body
 
-    if not args and code:
-        # A markdown block without a subcommand (```todo) whose body holds
-        # write operations: treat it as `todo write`, as for structured calls.
-        if _split_command(code)[0] in _WRITE_OPS:
+    if not args and code and code.strip():
+        # A markdown block without a subcommand (```todo): its body is the
+        # command, as for structured calls. Write operations imply `write`;
+        # a leading `write` or `read` names the subcommand.
+        first, rest = _split_command(code)
+        if first in _WRITE_OPS:
             args = ["write"]
+        elif first == "write":
+            args, code = ["write"], rest
+        elif first == "read":
+            if rest.strip():
+                # Showing the list would let the caller believe it was saved.
+                yield Message(
+                    "system",
+                    "Error: todo read takes no operations; nothing was saved. "
+                    'To edit, use: write add "todo text" | update ID state | '
+                    "remove ID | clear",
+                )
+                return
+            args = ["read"]
+        else:
+            # Showing the list here would let the caller believe it was saved.
+            yield Message(
+                "system",
+                f"Error: Unknown todo command '{first}'. Use: read | "
+                'write add "todo text" | update ID state | remove ID | clear',
+            )
+            return
 
     if not args:
         # Default to read if no subcommand

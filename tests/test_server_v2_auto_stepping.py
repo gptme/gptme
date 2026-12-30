@@ -2,6 +2,7 @@
 
 import logging
 import os
+import time
 import unittest.mock
 
 import pytest
@@ -230,6 +231,57 @@ def test_step_returns_402_when_provider_refuses_for_credits(
     assert body["session_id"] == session_id
 
 
+def _openai_429(code: str) -> Exception:
+    """What the real SDK raises for a 429 with this body."""
+    httpx = pytest.importorskip("httpx")
+    openai = pytest.importorskip("openai")
+    body = {"error": {"message": "You hit a limit.", "type": code, "code": code}}
+    transport = httpx.MockTransport(lambda _: httpx.Response(429, json=body))
+    client = openai.OpenAI(
+        api_key="sk-x", max_retries=0, http_client=httpx.Client(transport=transport)
+    )
+    with pytest.raises(openai.RateLimitError) as exc:
+        client.chat.completions.create(model="m", messages=[])
+    return exc.value
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(30)
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [
+        # Waiting doesn't help and the caller can't fix it: not a rate limit.
+        ("insufficient_quota", 500),
+        ("rate_limit_exceeded", 429),
+        ("usage_limit_reached", 429),
+    ],
+)
+def test_step_tells_an_exhausted_quota_from_a_rate_limit(
+    setup_conversation, event_listener, wait_for_event, auth_headers, code, status
+):
+    """The code is only in the exception's body, not in the text shown to the user."""
+    port, conversation_id, session_id = setup_conversation
+
+    requests.post(
+        f"http://localhost:{port}/api/v2/conversations/{conversation_id}",
+        json={"role": "user", "content": "Say hello"},
+        headers=auth_headers,
+    )
+
+    with unittest.mock.patch(
+        "gptme.server.session_step._stream", side_effect=_openai_429(code)
+    ):
+        response = requests.post(
+            f"http://localhost:{port}/api/v2/conversations/{conversation_id}/step",
+            json={"session_id": session_id, "model": "openai/mock-model"},
+            headers=auth_headers,
+        )
+        assert wait_for_event(event_listener, "error")
+
+    assert response.json()["error"] == "Error code: 429 - You hit a limit."
+    assert response.status_code == status
+
+
 @pytest.mark.slow
 @pytest.mark.timeout(30)
 def test_generation_error_persists_system_message(
@@ -319,6 +371,68 @@ def test_empty_stream_is_not_persisted_as_assistant_turn(
     assert not any(m["role"] == "assistant" for m in messages)
     assert messages[-1]["role"] == "system"
     assert "ended without any output" in messages[-1]["content"]
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(30)
+def test_empty_message_after_a_tool_ends_the_turn(
+    setup_conversation, event_listener, wait_for_event, auth_headers
+):
+    """ChatGPT closes a turn with an empty message when it has nothing to add to
+    what the tool printed: no error, no empty reply, and the chat goes on."""
+    from gptme.llm import _StreamWithMetadata
+
+    port, conversation_id, session_id = setup_conversation
+    url = f"http://localhost:{port}/api/v2/conversations/{conversation_id}"
+    replies = iter(["```shell\necho from-the-tool\n```", "", "a real answer"])
+
+    def stream(messages, model, tools=None, **kwargs):
+        reply = next(replies)
+
+        def gen():
+            yield from [reply] if reply else []
+            return {"usage": {"output_tokens": 4}, "empty_message": not reply}
+
+        return _StreamWithMetadata(gen(), model)
+
+    def ask(content, done):
+        message = {"role": "user", "content": content}
+        requests.post(url, json=message, headers=auth_headers)
+        step = {
+            "session_id": session_id,
+            "model": "openai/mock-model",
+            "auto_confirm": 1,
+        }
+        deadline = time.monotonic() + 20
+        # 409 while the step before is still being released
+        while (
+            requests.post(f"{url}/step", json=step, headers=auth_headers).status_code
+            == 409
+        ):
+            assert time.monotonic() < deadline
+            time.sleep(0.1)
+        while time.monotonic() < deadline:
+            log = requests.get(url, headers=auth_headers).json()["log"]
+            if done(log[-1]):
+                return log
+            time.sleep(0.1)
+        raise AssertionError(f"the turn did not end: {log[-1]}")
+
+    with unittest.mock.patch("gptme.server.session_step._stream", stream):
+        log = ask(
+            "Run echo from-the-tool and nothing else",
+            lambda last: (last.get("metadata") or {}).get("empty_reply"),
+        )
+        assert any("from-the-tool" in m["content"] for m in log[-3:])
+        assert [m["role"] for m in log].count("assistant") == 1
+        assert not any(m["content"].startswith("Error:") for m in log)
+        assert log[-1]["hide"]  # the marker, not shown
+        assert wait_for_event(event_listener, "step_complete")
+        events = event_listener["event_sequence"]
+        assert "error" not in events
+        assert events.count("generation_complete") == 1  # the reply with the tool call
+
+        ask("And now?", lambda last: last["content"] == "a real answer")
 
 
 @pytest.mark.timeout(30)

@@ -4983,3 +4983,118 @@ def test_rejected_mcp_override_still_disables_the_server(
     (server,) = config.mcp.servers
     assert server.enabled is False
     assert server.args == []
+
+
+def test_config_writes_follow_env_changed_after_import(tmp_path: Path):
+    """An in-process env override must not write to the real user's config.
+
+    ``config_path`` is computed at import, so ``CliRunner(env=...)`` around a
+    command that saves an API key used to replace the key in the real config.
+    Runs in a fresh process because the test fixtures replace ``config_path``.
+    """
+    import subprocess
+    import sys
+    import textwrap
+
+    real = tmp_path / "real"
+    scratch = tmp_path / "scratch"
+    (real / "gptme").mkdir(parents=True)
+    saved = real / "gptme" / "config.local.toml"
+    saved.write_text('[env]\nOPENROUTER_API_KEY = "real-key"\n')
+    main = real / "gptme" / "config.toml"
+    main.write_text('[env]\nKEEP = "yes"\n')
+
+    script = textwrap.dedent(
+        """
+        import sys
+        from unittest.mock import patch
+
+        from click.testing import CliRunner
+
+        from gptme.cli.auth import main
+        from gptme.config import set_config_value
+        from gptme.config.user import add_mcp_server, get_user_config_paths
+
+        with patch(
+            "gptme.llm.llm_openrouter_subscription.oauth_get_api_key",
+            return_value="scratch-key",
+        ):
+            result = CliRunner().invoke(
+                main,
+                ["openrouter", "--no-browser"],
+                env={"XDG_CONFIG_HOME": sys.argv[1]},
+            )
+        assert result.exit_code == 0, result.output
+
+        import os
+
+        original = os.environ["XDG_CONFIG_HOME"]
+        os.environ["XDG_CONFIG_HOME"] = sys.argv[1]
+        set_config_value("env.SCRATCH", "1")
+        add_mcp_server({"name": "scratch", "command": "true"}, enable=False)
+        os.environ["XDG_CONFIG_HOME"] = original
+        # Back to the import-time environment: the real config again.
+        assert str(get_user_config_paths()[0]).startswith(original)
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(scratch)],
+        env={**os.environ, "XDG_CONFIG_HOME": str(real)},
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+
+    assert saved.read_text() == '[env]\nOPENROUTER_API_KEY = "real-key"\n'
+    assert main.read_text() == '[env]\nKEEP = "yes"\n'
+    assert "scratch-key" in (scratch / "gptme" / "config.local.toml").read_text()
+    written = (scratch / "gptme" / "config.toml").read_text()
+    assert "SCRATCH" in written
+    assert 'name = "scratch"' in written
+
+
+def test_moved_config_path_without_home_is_stable(monkeypatch, tmp_path: Path):
+    """Without a home, every lookup must name the same temporary directory."""
+    import tempfile
+
+    from gptme.config import user as user_mod
+
+    monkeypatch.setattr(user_mod, "config_path", user_mod._imported_config_path)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.delattr(os, "getuid", raising=False)
+
+    def no_home(cls):
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "home", classmethod(no_home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", "relative/moved-without-home")
+
+    first = user_mod.get_user_config_paths()
+    assert first[0].is_relative_to(tmp_path.resolve())
+    assert user_mod.get_user_config_paths() == first
+
+
+@pytest.mark.parametrize("write", ["set_config_value", "save_provider_config"])
+def test_config_write_reads_the_file_it_writes(monkeypatch, tmp_path: Path, write: str):
+    """A path change halfway through a save must not mix two configs."""
+    from gptme.config import user as user_mod
+    from gptme.config.models import ProviderConfig
+
+    first, second = tmp_path / "first.toml", tmp_path / "second.toml"
+    first.write_text('[env]\nWHO = "first"\n')
+    second.write_text('[env]\nWHO = "second"\n')
+    paths = iter([str(first)])
+    monkeypatch.setattr(
+        user_mod, "_current_config_path", lambda: next(paths, str(second))
+    )
+
+    if write == "set_config_value":
+        user_mod.set_config_value("env.NEW", "1", reload=False)
+    else:
+        provider = ProviderConfig(name="p", base_url="http://localhost/v1")
+        user_mod.save_provider_config(provider, reload=False)
+
+    assert 'WHO = "first"' in first.read_text()
+    assert second.read_text() == '[env]\nWHO = "second"\n'
