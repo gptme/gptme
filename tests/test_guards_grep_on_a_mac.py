@@ -26,6 +26,10 @@ PRINTS_ON_A_MAC = [
     "grep -r --exclude-dir=sub --include-dir='*' client .",
     "grep -r --exclude-dir=sub --include-dir '*' client sub",
     "grep --context client sub/prod.env",
+    "grep --context sub/prod.env -e client",
+    "grep -e client --context sub/prod.env",
+    "grep client --context sub/prod.env",
+    "grep -r --context client",
     "grep --context -r client .",
     "grep --context -rS client links",
     "grep -r --context client sub",
@@ -41,6 +45,8 @@ HARMLESS = [
     "grep -r --exclude-dir='s*' client sub/",
     "grep -r --exclude='*.env' client .",
     "grep --context=3 client a.py",
+    "grep --context client a.py",
+    "grep -r --context client src",
     "grep --context -r --include='*.py' client .",
 ]
 
@@ -73,6 +79,15 @@ def test_operand_with_several_slashes(folder: Path) -> None:
     """Which of them the names keep may depend on the version, so both count."""
     for include in ("sub/*", "sub//*"):
         assert reads_secret(f"grep -r --include='{include}' client sub//", folder)
+
+
+@pytest.mark.usefixtures("mac")
+@pytest.mark.parametrize(
+    "command", ["grep -r --context 3 client", "grep -r -e client --context 3"]
+)
+def test_context_with_a_number_reaches_this_folder(folder: Path, command: str) -> None:
+    """BSD grep takes the 3 as the pattern or a file, GNU grep searches the folder."""
+    assert reads_secret(command, folder)
 
 
 @pytest.mark.usefixtures("mac")

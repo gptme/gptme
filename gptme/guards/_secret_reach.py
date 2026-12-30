@@ -371,6 +371,8 @@ def _parse_grep(
 ) -> _Grep:
     result = _Grep(ripgrep=ripgrep)
     operands: list[tuple[str, str]] = []
+    # Words after a bare --context, which BSD grep does not take as its number.
+    after_context: list[tuple[str, str]] = []
     arguments = _raw_arguments(args, node, extra_args)
     args_iter: Iterator[tuple[str, str]] = iter(arguments)
     long_flags = {
@@ -573,16 +575,15 @@ def _parse_grep(
                 result.flags = result.flags.replace(".", "")
                 continue
             if _MAY_BE_BSD_GREP and not ripgrep and name == "--context" and not eq:
-                # BSD grep takes no number from the next word. If that is an option, it
-                # counts as one (GNU grep refuses it). Otherwise it is the pattern, and
-                # what looks like the pattern is a file.
+                # BSD grep takes no number from the next word: that is an option, the
+                # pattern or a file. GNU grep takes it, and refuses all but a number.
                 following = next(args_iter, None)
-                if following:
+                if following and following[0].startswith("-"):
                     args_iter = itertools.chain([following], args_iter)
-                    if following[0].startswith("-"):
-                        result.flags += "C"
-                        continue
-                result.pattern_file = True
+                elif following:
+                    after_context.append(following)
+                result.flags += "C"
+                continue
             if name in value_flags:
                 if eq:
                     raw_value = _raw_option_value(raw, name_length + 1)
@@ -620,6 +621,18 @@ def _parse_grep(
                     break
             continue
         operands.append((arg, raw))
+    if after_context:
+        # Which word is the pattern depends on the grep, so each counts as a file. If
+        # one of the two has no file left, a recursive search goes through this folder.
+        # GNU grep refuses a plain word as the number.
+        needs_pattern = not result.patterns and not result.pattern_file
+        words = [*operands, *after_context]
+        if not any(word.isalpha() for word, _ in after_context):
+            words = operands
+        if set(result.flags) & {"r", "R"} and len(words) <= needs_pattern:
+            operands.append((".", "."))
+        operands.extend(after_context)
+        result.pattern_file = True
     if not result.patterns and not result.pattern_file and operands:
         pattern, raw_pattern = operands.pop(0)
         result.patterns.append(pattern)
