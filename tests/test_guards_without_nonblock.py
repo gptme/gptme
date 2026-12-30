@@ -34,6 +34,14 @@ def test_guard_finds_a_login_in_a_file(tmp_path, monkeypatch, command):
         assert not is_allowlisted(command, cwd=tmp_path)
 
 
+def test_guard_reads_utf8_whatever_the_locale(tmp_path, monkeypatch):
+    # Windows would read the file as cp1252, and grep prints the line all the same.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("API_KEY=café-made-up\n", encoding="utf-8")
+    assert _find_secret_path_in_cmd("grep -r café .", tmp_path)
+    assert not is_allowlisted("grep -r café .", cwd=tmp_path)
+
+
 def test_guard_loads_and_reads_without_nonblock(tmp_path):
     """The same on Linux and macOS, with the flag taken away before the import."""
     (tmp_path / ".npmrc").write_text(LOGIN, encoding="utf-8")

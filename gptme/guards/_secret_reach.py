@@ -1189,7 +1189,7 @@ _READ_LIMIT = 65536
 
 def _read_start(path: str) -> str:
     fd = os.open(path, _READ_FLAGS)
-    with os.fdopen(fd, errors="replace", newline="") as stream:
+    with os.fdopen(fd, encoding="utf-8", errors="replace", newline="") as stream:
         return stream.read(_READ_LIMIT)
 
 
