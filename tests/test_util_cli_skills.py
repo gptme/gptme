@@ -414,6 +414,10 @@ def test_skills_dirs(tmp_path, mocker):
     skill_dir = tmp_path / "skills"
     skill_dir.mkdir()
     (skill_dir / "test.md").write_text("# Test")
+    # Not searched, so not counted
+    package = skill_dir / "node_modules" / "package"
+    package.mkdir(parents=True)
+    (package / "SKILL.md").write_text("# Package")
 
     mocker.patch(
         "gptme.lessons.index.LessonIndex._default_dirs",

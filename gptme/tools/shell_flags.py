@@ -179,9 +179,9 @@ _AG_NUMBER_OPTION = re.compile(
 )
 _AG_LONG = _fs(
     """
-    ackmate affinity after all-text all-types before break color color-line-number
-    color-match color-path column context count filename filename-only
-    files-with-matches files-without-matches follow group heading help hidden
+    ackmate affinity after all-text all-types before break color column
+    context count filename filename-only files-with-matches files-without-matches
+    follow group heading help hidden
     ignore-case invert-match literal no-numbers no-recurse nobreak nocolor
     nofilename nofollow nogroup noheading nonumbers nopager norecurse null numbers
     one-device only-matching parallel passthrough passthru print-all-files
@@ -192,8 +192,8 @@ _AG_LONG = _fs(
 )
 _AG_LONG_VALUE = _fs(
     """
-    depth file-search-regex ignore ignore-dir max-count path-to-ignore workers
-    width
+    color-line-number color-match color-path depth file-search-regex ignore
+    ignore-dir max-count path-to-ignore workers width
     """
 )
 

@@ -10,12 +10,14 @@ import glob
 import os
 import re
 import shlex
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import Any
 
+from ._brace_expansion import expand_braces
 from ._credential_captured_stdin import hoisted_operands
 from ._credential_output import _SHELLS, _command_string, _last_command, _unwrap
 from ._credential_words import _hoisted_words, _split_words, argument_word
@@ -73,6 +75,9 @@ class _Budget:
     # Directories fully listed through the name budget, so later globs over
     # the same directory reuse the names instead of scanning it again.
     name_cache: dict[str, list[str]] = field(default_factory=dict)
+    # `.*` gives `.` and `..` in every folder, and nothing is listed for them. So
+    # `.*/.*/.*` doubles the paths at each step unless they are counted too.
+    dot_folders_remaining: int = field(default_factory=lambda: _LIMIT)
 
     @property
     def listing_exhausted(self) -> bool:
@@ -467,7 +472,8 @@ def _parse_grep(
         elif flag in {"include", "exclude"}:
             result.filters.append((flag == "include", value))
         elif flag == "exclude_dir":
-            result.exclude_dirs.append(value)
+            # grep drops a slash at the end of the pattern, but not of the folder.
+            result.exclude_dirs.append(value.rstrip("/") or value)
         elif flag == "exclude_from":
             try:
                 path = (
@@ -947,10 +953,41 @@ def _bash_glob_pattern(pattern: str) -> str:
     return pattern
 
 
+def _glob_matches(name: str, component: str, *, widest: bool = False) -> bool:
+    """Whether the shell's glob ``component`` matches the entry ``name``.
+
+    ``widest`` is for a bash that finds the most: with nocaseglob and dotglob set.
+    """
+    if widest:
+        return fnmatch.fnmatchcase(name.lower(), component.lower())
+    if name.startswith(".") and not component.startswith("."):
+        return False
+    return fnmatch.fnmatchcase(name, component)
+
+
+def _dot_folders(component: str) -> list[str]:
+    """The folders a glob such as `.*` or `.?` stands for in bash before 5.2.
+
+    `..` holds the current folder, but is only looked at a few levels down. So
+    `.` is given with it.
+    """
+    if not component.startswith(".") or not glob.has_magic(component):
+        return []
+    component = _bash_glob_pattern(component)
+    return [".", ".."] if fnmatch.fnmatchcase("..", component) else []
+
+
 def _expand(
-    pattern: str, budget: _Budget, *, workspace: Path | None = None
+    pattern: str,
+    budget: _Budget,
+    *,
+    workspace: Path | None = None,
+    widest: bool = False,
 ) -> Iterator[str]:
     """Expand pattern components, keeping the starting directory literal.
+
+    Before bash 5.2, also on macOS, `.*` matches `.` and `..` too, so these are
+    always given. With ``widest``, so are names that need a setting of the shell.
 
     Listings spend a dedicated listing budget and then the name budget, not the
     entry budget: resolving an operand's matches up front must not take the
@@ -964,19 +1001,26 @@ def _expand(
         next_paths: list[str] = []
         for parent in paths:
             if glob.has_magic(component):
+                # Only a folder has them.
+                dot_folders = _dot_folders(component) if os.path.isdir(parent) else []
+                if len(dot_folders) > budget.dot_folders_remaining:
+                    budget.expansion_truncated = True
+                    dot_folders = []
+                budget.dot_folders_remaining -= len(dot_folders)
+                next_paths.extend(os.path.join(parent, name) for name in dot_folders)
                 first = len(next_paths)
-                for entry in budget.listings(parent):
-                    if entry.name.startswith(".") and not component.startswith("."):
-                        continue
-                    if fnmatch.fnmatchcase(entry.name, component):
-                        next_paths.append(entry.path)
+                next_paths.extend(
+                    entry.path
+                    for entry in budget.listings(parent)
+                    if _glob_matches(entry.name, component, widest=widest)
+                )
                 if budget.listing_exhausted:
                     # The listing may have stopped mid-directory, or an earlier
                     # glob spent the command's listing budget. Finish it by
                     # name: every match must still be checked, because a
                     # harmless-looking match (logs/x.log) can be a symlink to
                     # a secret. Only fail closed if the names cap runs out too.
-                    matches = _matching_names(parent, component, budget)
+                    matches = _matching_names(parent, component, budget, widest=widest)
                     if matches is None:
                         budget.expansion_truncated = True
                     else:
@@ -986,10 +1030,15 @@ def _expand(
                 if os.path.lexists(candidate):
                     next_paths.append(candidate)
         paths = next_paths
+    if pattern.endswith(("/", "/.")):
+        # `*/` names folders only, and links to them.
+        paths = [path for path in paths if os.path.isdir(path)]
     yield from paths
 
 
-def _matching_names(parent: str, component: str, budget: _Budget) -> list[str] | None:
+def _matching_names(
+    parent: str, component: str, budget: _Budget, *, widest: bool = False
+) -> list[str] | None:
     """Every entry of ``parent`` matching ``component``, listed by name only.
 
     Spends the command's name budget; returns None once it runs out, so the
@@ -1023,12 +1072,10 @@ def _matching_names(parent: str, component: str, budget: _Budget) -> list[str] |
             # A read error mid-listing leaves an unknown tail: fail closed
             # instead of treating the partially collected names as complete.
             return None
-    skip_hidden = not component.startswith(".")
     return [
         os.path.join(parent, name)
         for name in names
-        if not (skip_hidden and name.startswith("."))
-        and fnmatch.fnmatchcase(name, component)
+        if _glob_matches(name, component, widest=widest)
     ]
 
 
@@ -1302,18 +1349,71 @@ def _matches_values(grep: _Grep, path: str) -> bool:
     return False
 
 
+def _filter_matches(name: str, pattern: str, *, include: bool) -> bool:
+    """Whether a file name filter of grep counts for *name*.
+
+    `[^a]` is "not a", but with POSIXLY_CORRECT set, which can't be seen here, it is
+    "^ or a". An include counts in either reading, an exclude only in both.
+    """
+    readings = {pattern, _bash_glob_pattern(pattern)}
+    matches = [fnmatch.fnmatchcase(name, reading) for reading in readings]
+    return any(matches) if include else all(matches)
+
+
 def _selected(grep: _Grep, path: str, root: str) -> bool:
     basename = Path(path).name
     # GNU grep uses the last matching rule; an initial include changes the
     # default to exclusion, while an initial exclude leaves it inclusion.
     selected = not grep.filters or not grep.filters[0][0]
     for include, pattern in grep.filters:
-        if fnmatch.fnmatchcase(basename, pattern):
+        if _filter_matches(basename, pattern, include=include):
             selected = include
     if not selected:
         return False
     dirs = Path(os.path.relpath(path, root)).parts[:-1]
-    return not any(fnmatch.fnmatchcase(d, p) for d in dirs for p in grep.exclude_dirs)
+    return not any(
+        _filter_matches(d, p, include=False) for d in dirs for p in grep.exclude_dirs
+    )
+
+
+def _operand_spellings(path: str, operand: str) -> list[str]:
+    """How grep may see the operand that led to *path*.
+
+    That is as typed, with the names a glob matched. *path* alone won't do: it has
+    lost a leading `./` and has the folders of the workspace, which grep never sees.
+    """
+    parts = operand.split("/")
+    # The shell puts something else there, so grep may see the whole path.
+    unclear = operand.startswith("~") or bool(set("$`") & set(operand))
+    if glob.has_magic(operand):
+        unclear |= ".." in parts
+        names = path.split("/")
+        for i in reversed(range(len(parts))):
+            if parts[i] not in ("", ".") and names:
+                parts[i] = names.pop()
+    return ["/".join(parts), *([operand, path] if unclear else [])]
+
+
+def _named_file_selected(grep: _Grep, path: str, operand: str) -> bool:
+    """`_selected` for a file named on the command line.
+
+    An include is compared with the path as given there, from any `/` on:
+    `--include='[!p]*' x ./prod.env` reads the file, because of the dot.
+    """
+    tails = [
+        "/".join(parts[i:])
+        for parts in (s.split("/") for s in _operand_spellings(path, operand))
+        for i in range(len(parts))
+    ]
+    names = [*tails, *(f"./{tail}" for tail in tails)]
+    selected = not grep.filters or not grep.filters[0][0]
+    for include, pattern in grep.filters:
+        if any(
+            _filter_matches(n, pattern, include=include)
+            for n in (names if include else [os.path.basename(path)])
+        ):
+            selected = include
+    return selected
 
 
 def _stdin_from_pipeline(node: object) -> bool:
@@ -1346,6 +1446,25 @@ def _reader_operands(args: list[str]) -> list[str]:
     return operands
 
 
+def _excludes_operand(grep: _Grep, path: str, operand: str) -> bool:
+    """Whether ``--exclude-dir`` skips a folder named on the command line.
+
+    grep compares the name as typed, and never skips `.`: neither `*` nor the name
+    of the current folder keeps it from searching there. A slash at the end belongs
+    to the name, so `--exclude-dir=sub` doesn't skip `sub/`.
+    """
+    if os.path.basename(operand.rstrip("/")) == ".":
+        return False
+    name = Path(path).name
+    names = {f"{name}/" if operand.endswith("/") else name}
+    if set("$`") & set(operand):  # the slash can come out of a variable
+        names = {name, f"{name}/"}
+    return any(
+        all(_filter_matches(n, p, include=False) for n in names)
+        for p in grep.exclude_dirs
+    )
+
+
 def _check_reader_path(
     path: str,
     scanned: bool,
@@ -1371,12 +1490,12 @@ def _check_reader_path(
         # given; --include/--exclude then do not apply.
         skip_name_filters = operand in stdin_operands and not recursive
         if grep is None or (
-            (skip_name_filters or _selected(grep, path, os.path.dirname(path)))
+            (skip_name_filters or _named_file_selected(grep, path, operand))
             and _matches_values(grep, path)
         ):
             return path
     if recursive and grep:
-        if any(fnmatch.fnmatchcase(Path(path).name, p) for p in grep.exclude_dirs):
+        if _excludes_operand(grep, path, operand):
             return None
         for reached in _shallow_files(
             path,
@@ -1397,6 +1516,16 @@ def _check_reader_path(
     return None
 
 
+def _is_whole_command(node: Any, roots: list[Any]) -> bool:
+    """Whether nothing but a pipeline is around a command: no `cd`, no other script."""
+    root = node
+    while root.parent is not None:
+        root = root.parent
+        if root.type not in {"pipeline", "redirected_statement", "program"}:
+            return False
+    return root in roots and root.named_child_count == 1
+
+
 def find_secret_reach(
     command: str,
     is_secret: Callable[[str], bool],
@@ -1415,9 +1544,22 @@ def find_secret_reach(
 
     # Each script brings its own redirect table: byte offsets start at 0 in every
     # parsed tree, so a shared one would hand a command another script's redirects.
-    pending: list[tuple[Any, dict[tuple[int, int, str], list[object]]]] = [
-        (root, {}) for root in parse_readings(command.encode())
-    ]
+    pending: list[tuple[Any, dict[tuple[int, int, str], list[Any]]]] = []
+    unjudged: set[bytes] = set()  # commands with too many words in their braces
+    # Braces copy a substitution: `{1..1000}$(bash -c ...)` has 1,000 equal commands,
+    # and a script in each of them can do the same again. One of them is enough.
+    judged: set[tuple[bytes | None, tuple[bytes | None, ...], bool, bool]] = set()
+
+    def add_script(script: str) -> None:
+        # As written too: `sh` may be a shell that expands no braces.
+        source = script.encode()
+        expanded, left = expand_braces(source)
+        unjudged.update(left)
+        for reading in dict.fromkeys([source, expanded]):
+            pending.extend((root, {}) for root in parse_readings(reading))
+
+    add_script(command)
+    outer_roots = [root for root, _ in pending]
     while pending:
         node, redirected = pending.pop()
         pending.extend((child, redirected) for child in node.named_children)
@@ -1432,32 +1574,53 @@ def find_secret_reach(
                     (target.start_byte, target.end_byte, target.type), []
                 ).extend(redirect_nodes)
             continue
+        if node.type == "command_name" and node.text in unjudged:
+            return (node.text or b"").decode(errors="replace")
         if node.type != "command":
             continue
+        hoisted = redirected.get((node.start_byte, node.end_byte, node.type), [])
+        whole_command = _is_whole_command(node, outer_roots)
+        key = (
+            node.text,
+            tuple(n.text for n in hoisted),
+            _stdin_from_pipeline(node),
+            whole_command,
+        )
+        if key in judged:
+            continue
+        judged.add(key)
         # One budget per command. A shallow recursive scan in an unrelated
         # command (e.g. a plain `rg TODO`) must not drain the entries a later
         # command's glob needs to resolve, which would refuse a harmless
         # `cat docs/*.md` as an unresolved operand. Within a command the budget
         # stays shared so no operand can starve another.
         budget = _Budget()
-        hoisted = redirected.get((node.start_byte, node.end_byte, node.type), [])
-        extra_arg_nodes = hoisted_operands(hoisted)  # type: ignore[arg-type]
+        extra_arg_nodes = hoisted_operands(hoisted)
         node_words = _split_words(node)
-        hoisted_words = _hoisted_words(hoisted)  # type: ignore[arg-type]
+        hoisted_words = _hoisted_words(hoisted)
         if node_words is None or hoisted_words is None:
             # Not `[]`: an unsplittable command would pass unchecked, and so
             # would any secret operand beside the word that defeated the split.
             return (node.text or b"").decode(errors="replace")
         raw_words = [*node_words, *hoisted_words]
         words = _unwrap(raw_words)
+        name = Path(words[0]).name if words else ""
+        if any(n.text in unjudged for n in [node, *hoisted]):
+            # Braces can also hold the command's name: `{cat,.env}`, `env {-i,cat}`.
+            head = raw_words[: len(raw_words) - len(words) + 1]
+            if (
+                name in _READERS
+                or name in _SHELLS
+                or any(set("{}") & set(w) for w in head)
+            ):
+                return (node.text or b"").decode(errors="replace")
         if not words:
             continue
-        name = Path(words[0]).name
         if name in _SHELLS:
             # `bash -c 'cat .env'`: the script is judged like the outer command.
             # Each nested script is shorter than its parent, so this ends.
             if script := _command_string(words[1:], wrapper=name):
-                pending.extend((root, {}) for root in parse_readings(script.encode()))
+                add_script(script)
             continue
         if name not in _READERS:
             continue
@@ -1507,7 +1670,8 @@ def find_secret_reach(
             and bool(raw_words)
             and not any(Path(word).name == "xargs" for word in prefix)
         )
-        if recursive and not files and not inherits_pipe:
+        implicit_root = recursive and not files and not inherits_pipe
+        if implicit_root:
             files = ["."]
         if grep:
             # Pattern files are read too, but do not replace an implicit search root.
@@ -1516,6 +1680,7 @@ def find_secret_reach(
         # expansion. Glob them directly: reparsing would expand literal $/quotes
         # from variable values a second time, unlike the shell.
         patterns: dict[str, list[str]] = {word: [word] for word in extra_files}
+        argument_globs: dict[str, list[list[str]]] = {}
         for child in [*node.children_by_field_name("argument"), *extra_arg_nodes]:
             raw = (child.text or b"").decode()
             # Quoted metacharacters are literal filenames too. Include them so
@@ -1523,11 +1688,104 @@ def find_secret_reach(
             expanded_patterns = _glob_patterns(raw, include_literal=True)
             if expanded_patterns:
                 try:
-                    patterns.setdefault(argument_word(child), []).extend(
-                        expanded_patterns
-                    )
+                    word = argument_word(child)
                 except (ValueError, IndexError):
-                    pass
+                    continue
+                patterns.setdefault(word, []).extend(expanded_patterns)
+                argument_globs.setdefault(word, []).append(
+                    [p for p in expanded_patterns if glob.has_magic(p)]
+                )
+        if grep:
+            # The shell expands an unquoted glob before the program sees which word
+            # is the pattern or an option's value. Of `ag -g p*` only the first match
+            # takes that place, the others are files. The same word can also be a file
+            # (`grep --exclude p* TODO p*`), so compare how often it stands in each.
+            moved_to_files = False  # at least one word became a file
+            # A word such as `$X` is none if X is empty, and several if it has spaces.
+            roles_unclear = any(
+                child.type != "raw_string" and set(b"$`{") & set(child.text or b"")
+                for child in [
+                    *node.children_by_field_name("argument"),
+                    *extra_arg_nodes,
+                ]
+            )
+            # The shell expands a glob in the folder the command runs in. After `cd sub`
+            # that is not the one looked at here, so the matches there are unknown.
+            folder_known = not prefix and whole_command
+            roles_unclear |= not folder_known
+            # Has its own budget: what it lists must not leave less for the files.
+            widest_budget = _Budget()
+            argument_counts = Counter({w: len(g) for w, g in argument_globs.items()})
+            for word in argument_counts - Counter(files):
+                # Count each place by itself: one match in two places moves nothing.
+                # A repeated spelling is expanded once: `-e 'a*'` 4,000 times over.
+                globs = list(map(list, dict.fromkeys(map(tuple, argument_globs[word]))))
+                matches_by_place = [
+                    [m for p in place for m in _expand(p, budget, workspace=workspace)]
+                    for place in globs
+                ]
+                names = {m for place in matches_by_place for m in place}
+                cut_short_glob = any(globs) and budget.expansion_truncated
+                # Another version or setting of bash can find other names, and then
+                # other words move. `**` can go down any number of folders.
+                same_everywhere = names == {
+                    m
+                    for place in globs
+                    for p in place
+                    for m in _expand(p, widest_budget, workspace=workspace, widest=True)
+                } and not any(
+                    "**" in part or _dot_folders(part)
+                    for place in globs
+                    for p in place
+                    for part in Path(p).parts
+                )
+                same_everywhere &= not widest_budget.expansion_truncated
+                roles_unclear |= not same_everywhere
+                # A match that is an option can take the next word as its value. A
+                # glob without a match is dropped if the shell has nullglob set.
+                roles_unclear |= cut_short_glob or any(
+                    part.startswith("-") for m in names for part in Path(m).parts
+                )
+                roles_unclear |= any(
+                    place and not found
+                    for place, found in zip(globs, matches_by_place, strict=True)
+                )
+                if cut_short_glob or max(map(len, matches_by_place)) > 1:
+                    # After an option's value the words move up: a match is the
+                    # pattern, and what looked like the pattern is a file.
+                    moved_to_files |= bool(grep.patterns)
+                    files.extend([word, *grep.patterns])
+                    grep.pattern_file = True
+                if names and (word in grep.patterns or word.startswith("-")):
+                    # The program searches for the name of the match, not for the
+                    # glob: `grep -F API_K* .env` next to a file named API_KEY.
+                    grep.pattern_file = True
+                if cut_short_glob or names:
+                    # `--exclude p*` excludes one name, not every name in p*: the
+                    # only match, or one of several (none is relied on then). An
+                    # include only gets narrower, and other filters don't change.
+                    one_match = (
+                        len(names) == 1 and same_everywhere and not cut_short_glob
+                    )
+                    only = names.pop() if one_match and folder_known else ""
+                    value = only if "/" in word else os.path.basename(only)
+                    grep.filters = [
+                        (include, value if name == word and not include else name)
+                        for include, name in grep.filters
+                    ]
+                    # An unknown name is left out: "" would match the name of ".".
+                    # These names are kept without a slash at the end (`s*/`).
+                    folder = word.rstrip("/")
+                    value = only if "/" in folder else os.path.basename(only)
+                    grep.exclude_dirs = [
+                        value if name == folder else name
+                        for name in grep.exclude_dirs
+                        if name != folder or value
+                    ]
+            if implicit_root and moved_to_files and not roles_unclear:
+                # The program searches the word that moved up, not the current
+                # folder. Any other word can change that, so all were read first.
+                files.remove(".")
         stdin_operands: set[str] = set()
         own_redirects = [c for c in node.named_children if c.type.endswith("_redirect")]
         for raw in _stdin_redirect_raws([*own_redirects, *hoisted]):
@@ -1619,10 +1877,7 @@ def find_secret_reach(
                 scan_flags = [
                     recursive
                     and os.path.isdir(path)
-                    and not any(
-                        fnmatch.fnmatchcase(Path(path).name, pattern)
-                        for pattern in (grep.exclude_dirs if grep else [])
-                    )
+                    and not (grep and _excludes_operand(grep, path, operand))
                     for path in matches
                 ]
                 matches_left = sum(scan_flags)

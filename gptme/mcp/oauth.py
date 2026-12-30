@@ -30,8 +30,9 @@ import threading
 import webbrowser
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from socketserver import ThreadingMixIn
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlparse
 
@@ -42,6 +43,7 @@ from pydantic import AnyUrl, ValidationError
 
 from ..dirs import get_config_dir
 from ..util.file_write import fsync_directory
+from ..util.loopback_server import LoopbackHTTPServer
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Iterator
@@ -376,7 +378,7 @@ class StaticClientTokenStorage(FileTokenStorage):
         return self._static.redirect_port
 
 
-class _CallbackServer(ThreadingHTTPServer):
+class _CallbackServer(ThreadingMixIn, LoopbackHTTPServer):
     daemon_threads = True
     # Two processes must never listen on one port, or a redirect could reach the
     # wrong one. SO_REUSEPORT allows that, and so does SO_REUSEADDR on Windows.

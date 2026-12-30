@@ -99,3 +99,19 @@ def test_the_terminal_shows_all_of_a_short_input(tmp_path):
     (msg,) = fit_piped_input([prompt], text, tmp_path, model)  # type: ignore[arg-type]
 
     assert msg.terminal_display_content is None
+
+
+@pytest.mark.parametrize("count", [1, 30, 500])
+def test_the_terminal_shows_only_the_start_of_long_lines(tmp_path, count):
+    """A few lines of JSON can fill as many rows as a long log."""
+    text = "\n".join(f'{{"id": {i}, "text": "{"word " * 1000}"}}' for i in range(count))
+    prompt = Message("user", f"what is this?\n\n```stdin\n{text}\n```")
+    model = SimpleNamespace(context=10_000_000, model=MODEL)
+
+    (msg,) = fit_piped_input([prompt], text, tmp_path, model)  # type: ignore[arg-type]
+
+    assert msg.content == prompt.content
+    (shown,) = format_msgs([msg])
+    assert '{"id": 0, "text": "word' in shown
+    assert "more characters not shown here]" in shown
+    assert len(shown) < 20_000

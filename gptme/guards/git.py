@@ -1037,7 +1037,8 @@ def broad_staging_exempt(
 
     *matches* says whether one git command stages broadly; *count* is how many
     did so in the text. Fewer found here means one sits where the walk cannot
-    see it (``find -exec``), and that one is not exempt.
+    see it (``find -exec``), and that one is not exempt. Those in quotes count
+    too: the walk finds ``"$(git add -A)"``, which would make up for a hidden one.
     """
     import shlex
 

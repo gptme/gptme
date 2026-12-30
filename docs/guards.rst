@@ -189,6 +189,13 @@ a tuple of parsed ``Word`` objects. They add protections; built-in publications
 remain protected. A claim's failure gates any later command, even when that
 command does not publish. A standalone piped claim has no later work to gate.
 
+A stage holds every word of the command, including leading assignments and
+wrappers: ``FOO=1 claim-work``, ``timeout 60 claim-work`` and
+``./bin/claim-work`` all run ``claim-work``, but none has it as the first word.
+Compare the base name of every word, as the built-in rules do. This also matches
+a command that only mentions the name, such as
+``grep claim-work notes.txt | tail; ls``.
+
 The ``relevant(command)`` callback is a conservative text screen for the agent's
 names. When it matches unread syntax containing a pipe, evaluation denies and
 correction abstains. Keep literal data out of this screen where possible;
@@ -198,9 +205,12 @@ a broad screen can refuse harmless quoted text in unsupported syntax.
 
    from gptme.guards import Decision, verify_pipe
 
+   def names(stage, command):
+       return any(word.value.rsplit("/", 1)[-1] == command for word in stage)
+
    policy = verify_pipe.Policy(
-       publication=lambda stage: stage[0].value == "publish-result",
-       claim=lambda stage: stage[0].value == "claim-work",
+       publication=lambda stage: names(stage, "publish-result"),
+       claim=lambda stage: names(stage, "claim-work"),
        relevant=lambda text: "publish-result" in text or "claim-work" in text,
    )
 

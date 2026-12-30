@@ -1279,6 +1279,18 @@ def test_repo_without_commits_may_stage_broadly(tmp_path, isolated_git_config, c
     assert check(command, cwd=repo).action == "allow"
 
 
+@pytest.mark.parametrize("seen", ['echo "$(git add -A)"', "bash -c 'git add -A'"])
+def test_an_add_in_quotes_does_not_make_up_for_a_hidden_one(
+    tmp_path, isolated_git_config, seen
+):
+    """`find -exec` hides its command, which stages in the repository with commits."""
+    fresh = _repo(tmp_path / "fresh", commit=False)
+    committed = _repo(tmp_path / "committed")
+    assert check(seen, cwd=fresh).action == "allow"
+    command = f"{seen}; find {committed} -maxdepth 0 -execdir git add -A \\;"
+    assert check(command, cwd=fresh).rule == "shell-denylist"
+
+
 def test_first_add_in_the_command_that_creates_the_repo(tmp_path, isolated_git_config):
     command = "mkdir new && cd new && git init && git add . && git commit -m x"
     assert check(command, cwd=tmp_path).action == "allow"

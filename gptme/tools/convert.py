@@ -1485,6 +1485,7 @@ def _execute_convert(
         # convert writes `dest`, so ask first, like `save` does. A dry run
         # writes nothing and needs no confirmation.
         from ..hooks import ConfirmAction, get_confirmation
+        from ..hooks.confirm import declined_message
 
         # Resolve before the prompt and write to this exact path afterwards, so
         # a destination swapped for a symlink while the prompt is open cannot
@@ -1503,11 +1504,7 @@ def _execute_convert(
             default_confirm=True,
         )
         if confirm.action != ConfirmAction.CONFIRM:
-            return Message(
-                "system",
-                confirm.message or "Conversion aborted: user chose not to run.",
-                metadata={"tool_status": "denied"},
-            )
+            return declined_message(confirm)
 
     try:
         result = convert_file(

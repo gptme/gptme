@@ -351,7 +351,7 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
     if sub:
         console.print(f"  Logged in as: {escape(str(sub))}")
     console.print(f"  Token saved for {escape(base_url)}")
-    console.print("\n  You can now use: [cyan]gptme -m gptme/claude-sonnet-4-6[/cyan]")
+    console.print("\n  You can now use: [cyan]gptme -m gptme[/cyan]")
 
 
 @main.command("logout")
@@ -618,6 +618,8 @@ def auth_grok_subscription(no_browser: bool):
 
     import requests  # lazy: only needed for the PKCE flow
 
+    from ..util.loopback_server import LoopbackHTTPServer
+
     console.print("\n[bold]Grok Subscription Authentication[/bold]\n")
     if _should_open_browser(no_browser):
         console.print("This will open your browser to log in with your xAI account.")
@@ -675,7 +677,7 @@ def auth_grok_subscription(no_browser: bool):
             self.wfile.write(body)
 
     try:
-        server = http.server.HTTPServer(("127.0.0.1", OAUTH_CALLBACK_PORT), _Handler)
+        server = LoopbackHTTPServer(("127.0.0.1", OAUTH_CALLBACK_PORT), _Handler)
         server.timeout = 120
     except OSError as e:
         console.print(

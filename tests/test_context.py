@@ -1604,3 +1604,30 @@ def test_application_mime_text_files_respect_budget(tmp_path, monkeypatch, ext):
     sent = embed_attached_file_content(include_paths(msg, tmp_path), tmp_path)
 
     assert len(sent.content) <= INCLUDE_PATHS_MAX_CONTENT
+
+
+@pytest.mark.parametrize("fresh", [False, True])
+def test_include_paths_fetches_confirmed_urls_in_fresh_context(
+    tmp_path, monkeypatch, fresh
+):
+    """Fresh context mode only refreshes local files, so URLs are still fetched."""
+    from unittest.mock import patch
+
+    from gptme.message import Message
+    from gptme.util.context import include_paths
+
+    monkeypatch.delenv("GPTME_DISABLE_PATH_INCLUDE", raising=False)
+    # Project config takes precedence over GPTME_FRESH; pin the mode directly.
+    monkeypatch.setattr("gptme.util.context.use_fresh_context", lambda: fresh)
+    msg = Message("user", "Summarize https://example.com")
+    fake_content = "Example page content"
+
+    with patch(
+        "gptme.util.context._resource_to_codeblock", return_value=fake_content
+    ) as mock_read:
+        result = include_paths(
+            msg, tmp_path, pre_confirmed_urls=["https://example.com"]
+        )
+
+    assert mock_read.called
+    assert fake_content in result.content

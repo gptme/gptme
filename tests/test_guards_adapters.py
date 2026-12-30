@@ -266,10 +266,22 @@ def _dist_info(root: Path, name: str, entry_points: str) -> None:
     (info / "entry_points.txt").write_text(entry_points)
 
 
-@pytest.fixture
-def standard_distribution_finders(monkeypatch):
+@pytest.fixture(params=[False, True], ids=["stdlib", "backport-removed-finder"])
+def standard_distribution_finders(monkeypatch, request):
     from importlib.machinery import BuiltinImporter, FrozenImporter, PathFinder
+    from importlib.metadata import MetadataPathFinder
 
+    if request.param:
+        monkeypatch.delattr(PathFinder, "find_distributions", raising=False)
+    # The importlib_metadata backport removes this method when installing its
+    # own finder. Restore both parts of stdlib discovery, irrespective of which
+    # tests imported the backport earlier in the worker.
+    monkeypatch.setattr(
+        PathFinder,
+        "find_distributions",
+        MetadataPathFinder.find_distributions,
+        raising=False,
+    )
     monkeypatch.setattr(sys, "meta_path", [BuiltinImporter, FrozenImporter, PathFinder])
 
 
