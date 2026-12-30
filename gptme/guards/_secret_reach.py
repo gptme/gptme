@@ -962,6 +962,18 @@ def _glob_matches(name: str, component: str, *, widest: bool = False) -> bool:
     return fnmatch.fnmatchcase(name, component)
 
 
+def _dot_folders(component: str) -> list[str]:
+    """The folders a glob such as `.*` or `.?` stands for in bash before 5.2.
+
+    `..` holds the current folder, but is only looked at a few levels down. So
+    `.` is given with it.
+    """
+    if not component.startswith(".") or not glob.has_magic(component):
+        return []
+    component = _bash_glob_pattern(component)
+    return [".", ".."] if fnmatch.fnmatchcase("..", component) else []
+
+
 def _expand(
     pattern: str,
     budget: _Budget,
@@ -971,8 +983,8 @@ def _expand(
 ) -> Iterator[str]:
     """Expand pattern components, keeping the starting directory literal.
 
-    With ``widest``, also give the names that only some versions and settings of
-    bash find: before 5.2, `.*` matches `.` and `..` too.
+    Before bash 5.2, also on macOS, `.*` matches `.` and `..` too, so these are
+    always given. With ``widest``, so are names that need a setting of the shell.
 
     Listings spend a dedicated listing budget and then the name budget, not the
     entry budget: resolving an operand's matches up front must not take the
@@ -986,12 +998,9 @@ def _expand(
         next_paths: list[str] = []
         for parent in paths:
             if glob.has_magic(component):
-                if widest and component.startswith("."):
-                    next_paths.extend(
-                        os.path.join(parent, name)
-                        for name in (".", "..")
-                        if fnmatch.fnmatchcase(name, component)
-                    )
+                next_paths.extend(
+                    os.path.join(parent, name) for name in _dot_folders(component)
+                )
                 first = len(next_paths)
                 next_paths.extend(
                     entry.path
@@ -1710,14 +1719,19 @@ def find_secret_reach(
                 ]
                 names = {m for place in matches_by_place for m in place}
                 cut_short_glob = any(globs) and budget.expansion_truncated
-                # Another version or setting of bash can find more names, and then
+                # Another version or setting of bash can find other names, and then
                 # other words move. `**` can go down any number of folders.
                 same_everywhere = names == {
                     m
                     for place in globs
                     for p in place
                     for m in _expand(p, widest_budget, workspace=workspace, widest=True)
-                } and not any("**" in p for place in globs for p in place)
+                } and not any(
+                    "**" in part or _dot_folders(part)
+                    for place in globs
+                    for p in place
+                    for part in Path(p).parts
+                )
                 same_everywhere &= not widest_budget.expansion_truncated
                 roles_unclear |= not same_everywhere
                 # A match that is an option can take the next word as its value. A

@@ -619,6 +619,10 @@ def test_the_same_command_after_cd_is_judged_again(tmp_path: Path) -> None:
         ("grep -r --exclude .* -e client_secret", (".a", ".b", "sub/prod.env")),
         ("grep -r client_secret --exclude-dir .*", (".a", ".b", "sub/prod.env")),
         ("grep -r client_secret . --exclude .*", (".env",)),
+        ("grep -r client_secret sub --exclude .*", (".env", "sub/x")),
+        ("grep -r client_secret .*", ("sub/prod.env",)),
+        ("grep -r client_secret .?", (".a", "sub/prod.env")),
+        ("grep -r client_secret --exclude .[!x]", (".a", "sub/prod.env")),
         # With nocaseglob, dotglob and globstar.
         (
             "grep -r client_secret --exclude n*",
