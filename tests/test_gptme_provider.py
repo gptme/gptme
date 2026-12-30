@@ -1331,9 +1331,14 @@ def test_expired_sign_in_is_reported_once(saved_sign_in, caplog):
         get_api_key(_mock_config())
 
     assert "gptme-auth login" in str(error.value)
-    assert [r.getMessage() for r in caplog.records] == [
-        "gptme token expired, run `gptme-auth login` to re-authenticate"
-    ]
+    assert len(caplog.records) == 1
+    assert "gptme token expired at" in caplog.text
+
+    # A server can outlive a second sign-in too.
+    saved_sign_in(-70)
+    with pytest.raises(GptmeAuthError):
+        get_api_key(_mock_config())
+    assert len(caplog.records) == 2
 
 
 def test_missing_sign_in_is_reported_once(saved_sign_in, caplog):

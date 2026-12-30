@@ -288,9 +288,12 @@ def _load_token(
         if expires_at:
             from .models.resolution import log_warn_once
 
-            # Every credential lookup comes through here: say it once per run.
+            # Every credential lookup comes through here: say it once. The time
+            # makes a later sign-in that expires in the same process a new message.
+            ended = datetime.fromtimestamp(expires_at, tz=timezone.utc)
             log_warn_once(
-                "gptme token expired, run `gptme-auth login` to re-authenticate"
+                f"gptme token expired at {ended:%Y-%m-%d %H:%M:%S} UTC, "
+                "run `gptme-auth login` to re-authenticate"
             )
         return None
 
