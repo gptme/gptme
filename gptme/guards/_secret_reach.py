@@ -111,7 +111,6 @@ class _Grep:
     files: list[str] = field(default_factory=list)
     filters: list[tuple[bool, str]] = field(default_factory=list)
     exclude_dirs: list[str] = field(default_factory=list)
-    implicit_root: bool = False  # no path given: exclude_dirs skip the cwd itself
     pattern_file: bool = False
     pattern_files: list[str] = field(default_factory=list)
     crlf: bool = False
@@ -1390,6 +1389,18 @@ def _reader_operands(args: list[str]) -> list[str]:
     return operands
 
 
+def _excludes_operand(grep: _Grep, path: str, operand: str) -> bool:
+    """Whether ``--exclude-dir`` skips a folder named on the command line.
+
+    grep compares the name as typed, and never skips `.`: neither `*` nor the name
+    of the current folder keeps it from searching there.
+    """
+    if os.path.basename(operand.rstrip("/")) == ".":
+        return False
+    name = Path(path).name
+    return any(fnmatch.fnmatchcase(name, p) for p in grep.exclude_dirs)
+
+
 def _check_reader_path(
     path: str,
     scanned: bool,
@@ -1420,9 +1431,7 @@ def _check_reader_path(
         ):
             return path
     if recursive and grep:
-        if not grep.implicit_root and any(
-            fnmatch.fnmatchcase(Path(path).name, p) for p in grep.exclude_dirs
-        ):
+        if _excludes_operand(grep, path, operand):
             return None
         for reached in _shallow_files(
             path,
@@ -1586,8 +1595,6 @@ def find_secret_reach(
         )
         if recursive and not files and not inherits_pipe:
             files = ["."]
-            if grep:
-                grep.implicit_root = True
         if grep:
             # Pattern files are read too, but do not replace an implicit search root.
             files = [*files, *grep.pattern_files]
@@ -1698,10 +1705,7 @@ def find_secret_reach(
                 scan_flags = [
                     recursive
                     and os.path.isdir(path)
-                    and not any(
-                        fnmatch.fnmatchcase(Path(path).name, pattern)
-                        for pattern in (grep.exclude_dirs if grep else [])
-                    )
+                    and not (grep and _excludes_operand(grep, path, operand))
                     for path in matches
                 ]
                 matches_left = sum(scan_flags)

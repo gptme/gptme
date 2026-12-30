@@ -175,6 +175,11 @@ def folder(tmp_path: Path) -> Path:
         # The cwd is not excluded when no path is given.
         "grep -r --exclude-dir='[^s]*' client",
         "grep -r --exclude-dir='[!s]*' client",
+        # Nor when it is given as `.`, whatever its own name is.
+        "grep -r --exclude-dir='[!s]*' client .",
+        "grep -r --exclude-dir='[!s]*' client ./",
+        'grep -r --exclude-dir="$(basename $PWD)" client .',
+        "grep -r --exclude-dir=sub client ./sub/.",
         # An include is compared with the whole path of a file named here.
         "grep --include='[^p]*' client ./sub/prod.env",
         "grep --include='s*' client sub/prod.env",
