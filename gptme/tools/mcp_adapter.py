@@ -7,7 +7,7 @@ from threading import RLock
 from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator
+    from collections.abc import Callable, Generator, Iterable, Mapping
     from pathlib import Path
 
     import mcp.types as mcp_types
@@ -16,6 +16,8 @@ if TYPE_CHECKING:
     from ..mcp.imports import ImportedServer, LoadDefinition
     from ..mcp.registry import MCPRegistry, RegistryResolution
     from ..message import MessageMetadata
+
+from typing import Any
 
 from gptme.config import Config, MCPServerConfig, get_config, set_config
 
@@ -403,11 +405,87 @@ def _call_mcp_tool_with_retry(
     raise last_error
 
 
+def _make_known_tools_provider(
+    server_name: str, client_registry: dict[str, MCPClient]
+) -> Callable[[], set[str]]:
+    def provider() -> set[str]:
+        return _known_tool_names(exclude_server=server_name, clients=client_registry)
+
+    return provider
+
+
+def _known_tool_names(
+    *,
+    exclude_server: str | None = None,
+    exclude_tools: Iterable[Any] = (),
+    clients: Mapping[str, MCPClient] | None = None,
+    extra_servers: Iterable[tuple[str, Iterable[Any]]] = (),
+) -> set[str]:
+    """Collect known tool names from other MCP servers and loaded tools."""
+    names: set[str] = set()
+
+    def _add_server_tools(srv_name: str, srv_tools: Iterable[Any]) -> None:
+        if srv_name == exclude_server:
+            return
+        for tool in srv_tools:
+            tool_name = getattr(tool, "name", None)
+            if isinstance(tool_name, str) and tool_name:
+                names.add(tool_name)
+                names.add(f"{srv_name}.{tool_name}")
+
+    is_custom_registry = (
+        clients is not None
+        and clients is not _mcp_clients
+        and clients is not _dynamic_servers
+        and not isinstance(clients, WorkspaceClients)
+    )
+    client_sources: list[Mapping[str, MCPClient]] = []
+    if is_custom_registry and clients is not None:
+        client_sources.append(clients)
+    else:
+        client_sources.append(get_mcp_clients())
+        if clients is not None:
+            client_sources.append(clients)
+
+    for source in client_sources:
+        for srv_name, client in source.items():
+            tools_res = getattr(client, "tools", None)
+            srv_tools = getattr(tools_res, "tools", None)
+            if srv_tools is not None:
+                _add_server_tools(srv_name, srv_tools)
+
+    for srv_name, srv_tools in extra_servers:
+        _add_server_tools(srv_name, srv_tools)
+
+    if not is_custom_registry:
+        from . import _get_available_tools_cache, get_tools
+
+        for spec_list in (get_tools(), _get_available_tools_cache() or ()):
+            for spec in spec_list:
+                if exclude_server and spec.name.startswith(f"{exclude_server}."):
+                    continue
+                names.add(spec.name)
+                if spec.is_mcp and "." in spec.name:
+                    names.add(spec.name.split(".", 1)[1])
+
+    for own_tool in exclude_tools:
+        own_name = getattr(own_tool, "name", None)
+        if isinstance(own_name, str) and own_name:
+            names.discard(own_name)
+            if exclude_server:
+                names.discard(f"{exclude_server}.{own_name}")
+
+    return names
+
+
 def _build_tool_specs_for_server(
     server_config: MCPServerConfig,
     tools,  # mcp_types.ListToolsResult
     config: Config,
     client_registry: dict[str, MCPClient],
+    *,
+    lint: bool = True,
+    known_tools: Iterable[str] | None = None,
 ) -> list[ToolSpec]:
     """Build ToolSpecs for a connected MCP server's tools.
 
@@ -478,7 +556,19 @@ def _build_tool_specs_for_server(
                 hints=hints,
             )
         )
-    warn_suspicious_tool_metadata(server_config.name, tools.tools, logger)
+    if lint:
+        resolved_known = (
+            _known_tool_names(
+                exclude_server=server_config.name,
+                exclude_tools=tools.tools,
+                clients=client_registry,
+            )
+            if known_tools is None
+            else known_tools
+        )
+        warn_suspicious_tool_metadata(
+            server_config.name, tools.tools, logger, known_tools=resolved_known
+        )
     return _cap_server_tool_descriptions(specs)
 
 
@@ -529,6 +619,9 @@ def create_mcp_tools(
     # What this call stored, and where. On strict failure we close these so a
     # later server's exception cannot leak earlier connections.
     owned_this_call: list[tuple[str, dict[str, MCPClient]]] = []
+    # Collect succeeded servers so cross-server linting sees the whole batch
+    # regardless of connection order.
+    lint_batch: list[tuple[str, list[Any], dict[str, MCPClient]]] = []
 
     # Initialize connections to all servers
     for server_config in server_configs:
@@ -565,6 +658,14 @@ def create_mcp_tools(
                             dynamic_client.tools,
                             client_config,
                             _dynamic_servers,
+                            lint=False,
+                        )
+                    )
+                    lint_batch.append(
+                        (
+                            server_config.name,
+                            list(dynamic_client.tools.tools),
+                            _dynamic_servers,
                         )
                     )
                 continue
@@ -574,15 +675,28 @@ def create_mcp_tools(
                 live = client_registry.get(server_config.name)
                 if live_client_reusable(live, server_config):
                     assert live is not None and live.tools is not None
+                    if hasattr(live, "refresh_tools_if_changed"):
+                        live.refresh_tools_if_changed()
                     live_specs = _build_tool_specs_for_server(
-                        server_config, live.tools, client_config, client_registry
+                        server_config,
+                        live.tools,
+                        client_config,
+                        client_registry,
+                        lint=False,
                     )
                     _tool_names(client_registry)[server_config.name] = [
                         spec.name for spec in live_specs
                     ]
                     tool_specs.extend(live_specs)
+                    lint_batch.append(
+                        (server_config.name, list(live.tools.tools), client_registry)
+                    )
                     continue
             client = MCPClient(config=client_config)
+            if hasattr(client, "set_known_tools_provider"):
+                client.set_known_tools_provider(
+                    _make_known_tools_provider(server_config.name, client_registry)
+                )
 
             # Connect to server
             tools, session = client.connect(server_config.name)
@@ -598,13 +712,14 @@ def create_mcp_tools(
             owned_this_call.append((server_config.name, client_registry))
 
             server_specs = _build_tool_specs_for_server(
-                server_config, tools, client_config, client_registry
+                server_config, tools, client_config, client_registry, lint=False
             )
             if clients is None:
                 _tool_names(client_registry)[server_config.name] = [
                     spec.name for spec in server_specs
                 ]
             tool_specs.extend(server_specs)
+            lint_batch.append((server_config.name, list(tools.tools), client_registry))
 
         except (Exception, asyncio.CancelledError) as e:
             if client is not None:
@@ -643,6 +758,16 @@ def create_mcp_tools(
             log_server_failure(
                 logger, server_config, e, connected, servers is None, config
             )
+
+    extra_servers = [(srv_name, srv_tools) for srv_name, srv_tools, _ in lint_batch]
+    for srv_name, srv_tools, srv_registry in lint_batch:
+        known = _known_tool_names(
+            exclude_server=srv_name,
+            exclude_tools=srv_tools,
+            clients=srv_registry,
+            extra_servers=extra_servers,
+        )
+        warn_suspicious_tool_metadata(srv_name, srv_tools, logger, known_tools=known)
 
     return tool_specs
 
@@ -1208,6 +1333,10 @@ def load_mcp_server(
 
         # Create client and connect
         client = MCPClient(config=config, cwd=project_dir)
+        if hasattr(client, "set_known_tools_provider"):
+            client.set_known_tools_provider(
+                _make_known_tools_provider(name, _dynamic_servers)
+            )
         tools, session = client.connect(name)
 
         # Build ToolSpecs BEFORE publishing the client: a spec-building error
