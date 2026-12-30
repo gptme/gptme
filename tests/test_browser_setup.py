@@ -76,6 +76,22 @@ def test_without_playwright_the_extra_comes_first(machine):
     assert "playwright install" in machine["shell"][1]
 
 
+def test_setup_works_in_a_python_without_playwright():
+    """The command installs Playwright, so nothing it imports may need it."""
+    code = (
+        "import sys; sys.modules['playwright'] = None\n"
+        "import importlib.util; find = importlib.util.find_spec\n"
+        "importlib.util.find_spec = "
+        "lambda n, *a: None if n == 'playwright' else find(n, *a)\n"
+        "from gptme.util.install import setup_browser\n"
+        "assert setup_browser(dry_run=True)"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=False
+    )
+    assert done.returncode == 0, done.stderr
+
+
 def test_missing_libraries_are_installed_with_sudo_then_checked_again(machine):
     machine["starts_on"] = 2
     assert install.setup_browser()

@@ -2,6 +2,7 @@
 
 import ctypes.util
 import importlib.util
+import logging
 import os
 import shlex
 import shutil
@@ -9,10 +10,12 @@ import subprocess
 import sys
 import traceback
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, cast
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 import tomllib
+
+logger = logging.getLogger(__name__)
 
 # On a line of its own: zsh hands a comment after a command to that command, and gptme
 # would take it as the first message.
@@ -333,6 +336,69 @@ def get_browser_setup_commands(browser: str = "chromium-headless-shell") -> str:
     return f"{extra}\n{get_browser_install_command(browser)}"
 
 
+# Supported browser engines for the Playwright backend.
+# Set GPTME_BROWSER_ENGINE=firefox to use Firefox instead of Chromium.
+# Set GPTME_BROWSER_ENGINE to a filesystem path or executable name to use a
+# custom browser binary (e.g. a fingerprint-patched Firefox build).
+# Set GPTME_BROWSER_EXECUTABLE_PATH to specify a custom executable path
+# independently of engine selection (e.g. for Chromium with a custom binary).
+# Explicit constructor paths override this setting and legacy engine paths.
+# They are here, not in _browser_thread.py, because that needs Playwright and
+# setup_browser() runs before it is installed.
+BrowserEngine = Literal["chromium", "firefox"]
+_VALID_ENGINES: tuple[BrowserEngine, ...] = ("chromium", "firefox")
+
+
+def _parse_engine_env(raw: str) -> tuple[BrowserEngine, str | None]:
+    """Parse a GPTME_BROWSER_ENGINE value into (engine, executable_path).
+
+    Handles three forms:
+
+    - **Named engine** — ``"chromium"`` or ``"firefox"`` → ``(engine, None)``
+    - **Filesystem path** — value containing ``"/"`` or ``"\\"`` →
+      ``("firefox", path)``
+    - **PATH-resident executable** — resolved via :func:`shutil.which` →
+      ``("firefox", resolved_path)``
+
+    Custom executables default to the ``"firefox"`` engine because
+    fingerprint-patched builds (e.g. Camoufox, invisible-playwright) are
+    Firefox-based.  Returns ``("chromium", None)`` with a warning for
+    unrecognised values.
+    """
+    lower = raw.lower()
+    if lower in _VALID_ENGINES:
+        return cast(BrowserEngine, lower), None
+
+    # Filesystem path: contains a directory separator → treat as-is.
+    if "/" in raw or "\\" in raw:
+        logger.info(
+            "GPTME_BROWSER_ENGINE='%s' looks like a path; "
+            "using firefox engine with custom executable_path",
+            raw,
+        )
+        return "firefox", raw
+
+    # Executable name on PATH: resolve to absolute path.
+    resolved = shutil.which(raw)
+    if resolved:
+        logger.info(
+            "GPTME_BROWSER_ENGINE='%s' resolved to '%s' on PATH; "
+            "using firefox engine with custom executable_path",
+            raw,
+            resolved,
+        )
+        return "firefox", resolved
+
+    logger.warning(
+        "Invalid GPTME_BROWSER_ENGINE='%s'; falling back to 'chromium'. "
+        "Valid named engines: %s. "
+        "Or set to a filesystem path or executable name for a custom binary.",
+        raw,
+        ", ".join(_VALID_ENGINES),
+    )
+    return "chromium", None
+
+
 # gptme's own start, so that every browser setting counts: engine, path, CDP address.
 _BROWSER_CHECK = (
     "from gptme.tools._browser_thread import BrowserThread; BrowserThread().stop()"
@@ -364,7 +430,6 @@ def setup_browser(dry_run: bool = False) -> bool:
     to show that it works. Returns whether it does.
     """
     from ..config import get_config
-    from ..tools._browser_thread import _parse_engine_env
 
     raw_engine = (get_config().get_env("BROWSER_ENGINE") or "").strip()
     engine, executable_path = (

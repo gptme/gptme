@@ -35,6 +35,9 @@ def test_engines_follow_the_keys_that_are_there(keys):
         ("openai", "OPENAI_BASE_URL"),
         ("openai", "OPENAI_API_BASE"),
         ("anthropic", "ANTHROPIC_BASE_URL"),
+        ("openai", "LLM_PROXY_URL"),
+        ("anthropic", "LLM_PROXY_URL"),
+        ("gemini", "LLM_PROXY_URL"),
     ],
 )
 def test_a_key_for_another_server_is_not_sent_to_the_provider(

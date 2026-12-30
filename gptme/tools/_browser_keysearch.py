@@ -22,10 +22,11 @@ _ENV = {
     "openai": "OPENAI_API_KEY",
     "gemini": "GEMINI_API_KEY",
 }
-# Variables that send the provider's SDK to another server.
+# Variables that send the provider's requests to another server.
 _BASE_URL_ENV = {
-    "anthropic": ("ANTHROPIC_BASE_URL",),
-    "openai": ("OPENAI_BASE_URL", "OPENAI_API_BASE"),
+    "anthropic": ("LLM_PROXY_URL", "ANTHROPIC_BASE_URL"),
+    "openai": ("LLM_PROXY_URL", "OPENAI_BASE_URL", "OPENAI_API_BASE"),
+    "gemini": ("LLM_PROXY_URL",),
 }
 ANTHROPIC_DEFAULT_BASE_URL = "https://api.anthropic.com"
 _TIMEOUT = 120  # seconds; a search answer takes a few searches and a summary
@@ -38,7 +39,7 @@ def _key(engine: KeyEngine) -> str | None:
 
     config = get_config()
     stored = get_stored_api_key(engine)
-    if any(config.get_env(name) for name in _BASE_URL_ENV.get(engine, ())):
+    if any(config.get_env(name) for name in _BASE_URL_ENV[engine]):
         # The key in the environment may belong to that server, so the provider
         # must not see it. One saved for the provider itself is fine.
         return stored
