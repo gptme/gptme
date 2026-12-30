@@ -1249,7 +1249,9 @@ def _system_display_text(content: str) -> str:
     Hooks wrap notices (cwd changes, warnings) in tags meant for the model.
     """
     content = content.strip()
-    if m := _SYSTEM_TAG_RE.match(content):
+    m = _SYSTEM_TAG_RE.match(content)
+    # a closer inside means siblings or nesting, not one wrapper: keep as written
+    if m and f"</{m.group(1)}>" not in m.group(2):
         return m.group(2).strip()
     return content
 
