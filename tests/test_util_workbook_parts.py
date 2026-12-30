@@ -281,6 +281,33 @@ def test_never_opens_a_huge_file(tmp_path, opened, make):
     assert opened == []
 
 
+@pytest.mark.parametrize(
+    ("parts", "told"),
+    [
+        ({"drawing": "", "charts": 0, "media": 0}, False),
+        ({"drawing": "", "charts": 1, "media": 0}, True),
+    ],
+)
+def test_says_nothing_about_a_huge_file_of_plain_data(
+    tmp_path, monkeypatch, parts, told
+):
+    book = write(tmp_path / "export.xlsx", **parts)
+    data = book.read_bytes().replace(b"xl/drawings/drawing1", b"xl/worksheets/sheet1")
+    book.write_bytes(data)
+    monkeypatch.setattr(workbook_parts, "_MAX_TOTAL_BYTES", len(data) - 1)
+    before = workbooks_in("python edit.py export.xlsx", tmp_path)
+    book.write_bytes(data + b"more")
+    assert ("may have removed" in lost_parts_note(before)) is told
+
+
+def test_tells_when_the_list_of_members_is_too_long_to_look_at(tmp_path, monkeypatch):
+    book = write(tmp_path / "export.xlsx", drawing="", charts=0)
+    monkeypatch.setattr(workbook_parts, "_MAX_TOTAL_BYTES", 10)
+    monkeypatch.setattr(workbook_parts, "_TAIL_BYTES", 100)
+    assert workbooks_in("python edit.py export.xlsx", tmp_path) != {}
+    assert book.exists()
+
+
 def test_a_huge_file_does_not_hide_a_small_one(tmp_path):
     too_large(tmp_path / "huge.xlsx")
     book = write(tmp_path / "budget.xlsx")
@@ -440,6 +467,19 @@ def test_in_a_sandbox_the_command_cannot_point_elsewhere(
         book.symlink_to(write(tmp_path / "other.xlsx", charts=0))
     except OSError:
         pytest.skip("needs symlinks")
+    assert lost_parts_note(before) == ""
+
+
+@linux_only
+def test_in_a_sandbox_the_size_of_a_file_outside_is_not_said(
+    tmp_path, workspace, monkeypatch
+):
+    monkeypatch.setenv("GPTME_SANDBOX", "bwrap")
+    book = too_large(workspace / "budget.xlsx")
+    before = workbooks_in("python edit.py budget.xlsx", workspace)
+    assert isinstance(before[book.resolve()], Unchecked)
+    book.unlink()
+    book.symlink_to(too_large(tmp_path / "other.xlsx"))
     assert lost_parts_note(before) == ""
 
 

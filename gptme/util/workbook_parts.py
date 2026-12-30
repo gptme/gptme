@@ -19,6 +19,7 @@ import zipfile
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import BinaryIO
 
 from ..dirs import get_state_dir
 from ..sandbox import SandboxConfig
@@ -42,6 +43,9 @@ _MAX_TOTAL_BYTES = 40 * 1024 * 1024
 _MAX_DRAWING_BYTES = 10 * 1024 * 1024
 _MAX_MEMBERS = 10_000
 _MEMBER = b"PK\x01\x02"  # starts every entry in a zip's list of members
+_END = b"PK\x05\x06"  # starts the record after that list, at the end of the file
+_TAIL_BYTES = 1024 * 1024
+_CAN_BE_LOST = re.compile(rb"xl/(?:charts/chart|drawings/|vbaProject\.bin)")
 _OLE = b"\xd0\xcf\x11\xe0"  # starts a workbook with a password, and an old .xls
 
 _KEEP_COPIES_SECONDS = 7 * 24 * 60 * 60
@@ -72,15 +76,6 @@ class _CannotCheck(Exception):
     """The file may be fine, but we don't look into it. Says why."""
 
 
-def _stamp(path: Path) -> tuple[int, ...] | None:
-    """Differs after somebody wrote to the file; None if there is none."""
-    try:
-        info = path.stat()
-    except (OSError, ValueError):
-        return None
-    return (info.st_size, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
-
-
 def _without_fallbacks(xml: bytes) -> bytes:
     """Leave out what older programs show instead of a newer chart or shape."""
     return b"".join(
@@ -99,6 +94,53 @@ def _open(path: str, flags: int) -> int:
     return os.open(path, flags | getattr(os, "O_NONBLOCK", 0))
 
 
+def _is_ours(file: BinaryIO, *, confined: bool = True) -> bool:
+    """Whether we may say anything about the open file, even its size."""
+    if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+        return False
+    # Ask where the open file is, not where the path leads: a process that a
+    # command left behind can change that at any time. Both sandboxes exist only
+    # on Linux, and so does /proc.
+    if confined and (sandbox := _sandbox()):
+        place = Path(os.readlink(f"/proc/self/fd/{file.fileno()}"))
+        return place.is_relative_to(sandbox.resolve())
+    return True
+
+
+def _stamp(path: Path) -> tuple[int, ...] | None:
+    """Differs after somebody wrote to the file; None if there is none for us."""
+    try:
+        with open(path, "rb", opener=_open) as file:
+            if not _is_ours(file):
+                return None
+            info = os.fstat(file.fileno())
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return (info.st_size, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _has_nothing_to_lose(path: Path) -> bool:
+    """Whether a file too large to read is plain data, as most large ones are.
+
+    The names of a zip's members stand at its end, not compressed. False if in doubt.
+    """
+    try:
+        with open(path, "rb", opener=_open) as file:
+            if not _is_ours(file):
+                return False
+            size = os.fstat(file.fileno()).st_size
+            file.seek(max(0, size - _TAIL_BYTES))
+            tail = file.read(_TAIL_BYTES)
+    except (OSError, RuntimeError, ValueError):
+        return False
+    end = tail.rfind(_END)
+    list_size = int.from_bytes(tail[end + 12 : end + 16], "little")
+    if end < 0 or not 0 < list_size <= end:
+        return False
+    names = tail[end - list_size : end]
+    return names.startswith(_MEMBER) and not _CAN_BE_LOST.search(names)
+
+
 def _read(path: Path, limit: int, *, confined: bool = True) -> bytes | None:
     """The file's content, or None if there is none or it is not for us to read.
 
@@ -107,18 +149,10 @@ def _read(path: Path, limit: int, *, confined: bool = True) -> bytes | None:
     """
     try:
         with open(path, "rb", opener=_open) as file:
-            info = os.fstat(file.fileno())
-            if not stat.S_ISREG(info.st_mode):
+            if not _is_ours(file, confined=confined):
                 return None
-            # Ask where the open file is, not where the path leads: a process
-            # that a command left behind can change that at any time. Both
-            # sandboxes exist only on Linux, and so does /proc.
-            if confined and (sandbox := _sandbox()):
-                place = Path(os.readlink(f"/proc/self/fd/{file.fileno()}"))
-                if not place.is_relative_to(sandbox.resolve()):
-                    return None
-            # Only now: about a file outside, not even its size is said.
-            data = file.read(limit + 1) if info.st_size <= limit else None
+            size = os.fstat(file.fileno()).st_size
+            data = file.read(limit + 1) if size <= limit else None
     except (OSError, RuntimeError, ValueError):
         return None
     if data is None or len(data) > limit:
@@ -237,7 +271,7 @@ def workbooks_in(command: str, cwd: Path) -> dict[Path, Workbook | Unchecked]:
                 total += len(data)
                 parts = _count_parts(data)
             except _CannotCheck as e:
-                if stamp := _stamp(path):
+                if not _has_nothing_to_lose(path) and (stamp := _stamp(path)):
                     found[path] = Unchecked(str(e), stamp)
                 continue
             if parts and any(parts.values()):
