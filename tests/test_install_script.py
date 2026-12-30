@@ -439,6 +439,22 @@ def test_a_failed_move_to_another_python(from_pipx, args, removed):
     assert (home / "calls").read_text() == calls
 
 
+def test_a_gptme_injected_into_another_tool_gets_its_own_install(from_pipx):
+    """From `pipx inject some-tool gptme --include-apps`: pipx has no gptme to upgrade."""
+    _, home, env, run = from_pipx
+    other = env.rename(env.with_name("some-tool"))
+    link = home / ".local" / "bin" / "gptme"
+    link.unlink()
+    link.symlink_to(other / "bin" / "gptme")
+
+    result = run()
+
+    assert result.returncode == 0, result.stderr
+    assert (home / "calls").read_text() == (
+        "pipx install --force --python python3 gptme[browser]\n"
+    )
+
+
 def test_uv_says_so_when_it_replaces_a_gptme_from_pipx(from_pipx):
     bin_dir, home, _, run = from_pipx
     _write(bin_dir / "uv", UV_STUB)

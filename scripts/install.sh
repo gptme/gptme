@@ -150,7 +150,8 @@ PIPX_ENV=
 PIPX_LINK="${PIPX_BIN_DIR:-$HOME/.local/bin}/gptme"
 if [ -L "$PIPX_LINK" ]; then
   PIPX_ENV=$(dirname "$(dirname "$(resolve "$PIPX_LINK")")")
-  [ -f "$PIPX_ENV/pipx_metadata.json" ] || PIPX_ENV=
+  # Under another name, gptme was injected into some other tool: pipx can't update it there.
+  [ "${PIPX_ENV##*/}" = gptme ] && [ -f "$PIPX_ENV/pipx_metadata.json" ] || PIPX_ENV=
 fi
 
 if [ -n "$PIPX_ENV" ] && has pipx &&
