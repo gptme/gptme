@@ -460,7 +460,8 @@ name within about a second:
     gptme chats rename "$ID" "New name" --if-revision "$REVISION"
 
 The second command changes nothing and exits with code 3 if the title was changed
-since. A rename pins the title, so automatic naming leaves it alone; ``--unpin``
+since. (A name changed and changed back by an older gptme release or by hand is not
+noticed; it is then the name you read.) A rename pins the title, so automatic naming leaves it alone; ``--unpin``
 allows it again. Treat the association as ended after ``clear``.
 
 Reports contain only the state, agent name, blocking kind and conversation ID, not

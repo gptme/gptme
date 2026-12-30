@@ -273,11 +273,14 @@ async def test_rename_by_another_process_reaches_the_running_tui(tmp_path, monke
         focused = app.focused
         n = len(writes)
         assert rename_conversation(twin.name, "other")
-        await pilot.pause(1.2)
+        app._poll_conversation_name()
         assert len(writes) == n
 
         assert rename_conversation(logdir.name, "from the sidebar")
-        await pilot.pause(1.2)
+        for _ in range(100):  # the app's own timer picks it up
+            if len(writes) > n:
+                break
+            await pilot.pause(0.1)
         assert writes[n:] == [title_sequence("gptme: from the sidebar")]
         assert payloads[-1]["session_name"] == "from the sidebar"
         assert payloads[-1]["session_id"] == logdir.name

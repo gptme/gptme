@@ -31,7 +31,12 @@ class ChatTitle:
 
     @property
     def revision(self) -> str:
-        """Opaque token that differs after every title change, also A -> B -> A."""
+        """Opaque token that differs after every title change, also A -> B -> A.
+
+        Except when a writer that doesn't know the ``[title]`` table (an older
+        release, a hand edit) goes away and back: that leaves no trace, and the
+        name is again the one the token was read with.
+        """
         digest = hashlib.sha256((self.name or "").encode("utf-8", "replace"))
         return f"{self.count}-{digest.hexdigest()[:8]}"
 
