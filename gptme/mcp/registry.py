@@ -538,8 +538,12 @@ class MCPRegistry:
             servers = data.get("servers") or []
 
             for item in servers:
+                if not isinstance(item, dict):
+                    continue
                 # The actual server data is nested under a 'server' key
-                server_data = item.get("server", {})
+                server_data = item.get("server")
+                if not isinstance(server_data, dict):
+                    continue
 
                 # Extract relevant fields from the API response
                 name = server_data.get("name", "")
@@ -738,11 +742,19 @@ class MCPRegistry:
                 response.raise_for_status()
 
                 item = response.json()
-                config = item.get("config", {})
-                metadata = item.get("metadata", {})
+                if not isinstance(item, dict):
+                    raise ValueError("Registry detail response must be an object")
+                config = item.get("config")
+                metadata = item.get("metadata")
+                if config is None:
+                    config = {}
+                if metadata is None:
+                    metadata = {}
+                if not isinstance(config, dict) or not isinstance(metadata, dict):
+                    raise ValueError("Registry config and metadata must be objects")
 
                 return MCPServerInfo(
-                    name=item.get("name", item.get("id", "")),
+                    name=item.get("name", item.get("id", "")) or "",
                     description=item.get("description", ""),
                     command=config.get("command", ""),
                     args=config.get("args", []),

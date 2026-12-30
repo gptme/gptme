@@ -2,6 +2,8 @@
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from gptme.mcp.registry import MCPRegistry
 
 
@@ -76,3 +78,87 @@ def test_get_server_details_url_encodes_name_and_catches_non_json():
     assert result is None
     assert len(requested_urls) == 1
     assert requested_urls[0].endswith("/servers/io.github.example%2Fmy-server-name")
+
+
+@pytest.mark.parametrize(
+    "bad_entry", [None, [], "invalid", {"server": None}, {"server": []}]
+)
+def test_search_skips_invalid_entries_without_losing_valid_results(
+    bad_entry: object,
+) -> None:
+    reg = MCPRegistry()
+    response = MagicMock()
+    response.json.return_value = {
+        "servers": [
+            {"server": {"name": "io.example/before"}},
+            bad_entry,
+            {"server": {"name": "io.example/after"}},
+        ]
+    }
+
+    with patch("gptme.mcp.registry.requests.get", return_value=response):
+        results = reg.search_all("io.example")
+
+    assert [server.name for server in results] == [
+        "io.example/before",
+        "io.example/after",
+    ]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [{"config": None}, {"metadata": None}, {"config": None, "metadata": None}],
+)
+def test_details_tolerates_null_objects(fields: dict[str, object]) -> None:
+    reg = MCPRegistry()
+    search_response = MagicMock()
+    search_response.json.return_value = {"servers": []}
+    detail_response = MagicMock()
+    detail_response.json.return_value = {
+        "name": "io.example/detail-server-name",
+        **fields,
+    }
+
+    with patch(
+        "gptme.mcp.registry.requests.get",
+        side_effect=[search_response, detail_response],
+    ):
+        result = reg.get_server_details("io.example/detail-server-name")
+
+    assert result is not None
+    assert result.name == "io.example/detail-server-name"
+    assert result.command == ""
+    assert result.tags == []
+
+
+@pytest.mark.parametrize(
+    "body", [None, [], "invalid", {"config": ["invalid"]}, {"metadata": ["invalid"]}]
+)
+@pytest.mark.parametrize("has_partial_match", [False, True])
+def test_invalid_detail_body_preserves_search_fallback(
+    body: object, has_partial_match: bool
+) -> None:
+    reg = MCPRegistry()
+    search_response = MagicMock()
+    search_response.json.return_value = {
+        "servers": (
+            [{"server": {"name": "io.example/detail-server-name-extra"}}]
+            if has_partial_match
+            else []
+        )
+    }
+    detail_response = MagicMock()
+    detail_response.json.return_value = body
+
+    with patch(
+        "gptme.mcp.registry.requests.get",
+        side_effect=[search_response, detail_response],
+    ):
+        result = reg.get_server_details("io.example/detail-server-name")
+
+    if has_partial_match:
+        assert result is not None
+        assert result.name == "io.example/detail-server-name-extra"
+        assert result.partial_match
+    else:
+        assert result is None
