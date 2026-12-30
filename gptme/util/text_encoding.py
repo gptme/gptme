@@ -11,12 +11,15 @@ _NOT_TEXT = re.compile(r"[\x00-\x08\x0e-\x1a\x1c-\x1f\x7f-\x9f\ufeff\ufffe\uffff
 
 # UTF-8 read as Windows-1252, where nobody writes this: a capital letter and a symbol
 # after a small letter, as in "CafÃ©", "Ã" and a symbol before a letter, as in
-# "ZÃ¼rich", or "â€", the start of every curly quote. "Ã" and a hard space or a long
-# dash can be Portuguese: "AMANHÃ—disse".
+# "ZÃ¼rich", or "â" and two symbols, as in every curly quote and arrow. "Ã" and a hard
+# space or a long dash can be Portuguese: "AMANHÃ—disse". Two such characters in a row
+# are any other script, such as "Ð¿Ñ€" for "пр", and "ðŸ" is the start of an emoji.
 _GARBLED = re.compile(
     rb"[a-z][\xc2-\xd6\xd8-\xde][\x80-\xbf]"
     rb"|\xc3[\x80-\x96\x98-\x9f\xa1-\xbf](?=[A-Za-z])"
-    rb"|\xe2\x80[\x80-\xbf]"
+    rb"|\xe2[\x80-\x9f\xa1-\xbf][\x80-\xbf]"
+    rb"|(?:[\xc2-\xde][\x80-\xbf]|[\xe0-\xef][\x80-\xbf]{2}){2}"
+    rb"|\xf0\x9f[\x80-\xbf]{2}"
 )
 
 _PLAIN = re.compile(r"[0-9A-Za-z]")

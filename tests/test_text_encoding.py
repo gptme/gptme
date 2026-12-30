@@ -181,6 +181,13 @@ def test_one_damaged_byte_does_not_garble_a_large_utf8_file(
         "Ölpreis",
         "École",
         "MÜNCHEN",
+        "名前",
+        "привет",
+        "Γειά",
+        "שלום",
+        "a → b",
+        "done ✓",
+        "🎉",
     ],
 )
 def test_a_few_damaged_bytes_do_not_garble_one_letter_far_down(
@@ -205,6 +212,8 @@ def test_a_few_damaged_bytes_do_not_garble_one_letter_far_down(
         "AMANHÃ—disse",
         "AMANHÃ\u00a0de",
         "CAFÉ’s",
+        "«\u00a0À\u00a0» et «\u00a0é\u00a0»",
+        "idée…» «été»…",
     ],
 )
 def test_real_windows_1252_with_pairs_as_in_utf8_stays_as_it_is(
