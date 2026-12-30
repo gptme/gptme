@@ -60,12 +60,14 @@ validate-release-package: ## Verify built packages contain required runtime asse
 # first test ran. `auto` = one worker per CPU. Override: make test PYTEST_WORKERS=16
 PYTEST_WORKERS ?= auto
 PYTEST_TARGETS ?= ${SRCDIRS}
+PYTEST_SHARD_FILE ?=
 JUNIT_XML ?= junit.xml
 
 # Keep perf tests out of xdist because worker contention distorts timings.
 test: ## Run fast tests
 	@# if SLOW is not set, pass `-m "not slow"` to skip slow tests
-	uv run pytest ${PYTEST_TARGETS} -v --log-level INFO --durations=5 \
+	$(if $(PYTEST_SHARD_FILE),PYTHONPATH=".:$${PYTHONPATH:-}" )uv run pytest ${PYTEST_TARGETS} -v --log-level INFO --durations=5 \
+		$(if $(PYTEST_SHARD_FILE),-p scripts.pytest_shard_filter --shard-file=$(PYTEST_SHARD_FILE)) \
 		$(if $(NO_COVERAGE),,--cov=gptme $(if $(COV_CONFIG),--cov-config=$(COV_CONFIG),) $(if $(NO_COV_REPORT),--cov-report=,--cov-report=xml --cov-report=term-missing $(if $(CI),,--cov-report=html))) --junitxml=$(JUNIT_XML) \
 		-n $(PYTEST_WORKERS) \
 		-m "$(if $(SLOW),$(if $(EVAL),not perf,not eval and not perf),not slow and not eval and not perf)" \

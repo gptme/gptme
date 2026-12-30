@@ -86,6 +86,7 @@ def test_tests_naming_a_changed_file_or_its_directory(repo: Path, changed: str) 
         ".github/workflows/test.yml",
         "gptme/__init__.py",
         "scripts/ci_shard_tests.py",
+        "scripts/pytest_shard_filter.py",
     ],
 )
 def test_changes_that_reach_every_test_run_all(repo: Path, changed: str) -> None:
