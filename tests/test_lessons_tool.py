@@ -55,7 +55,7 @@ def mock_config():
     with patch("gptme.tools.lessons.get_config") as mock:
         config = MagicMock()
         config.get_env_bool = MagicMock(side_effect=get_env_bool_side_effect)
-        config.get_env = MagicMock(return_value="5")
+        config.get_env = MagicMock(side_effect={"GPTME_LESSONS_MAX_SESSION": "5"}.get)
         mock.return_value = config
         yield config
 
@@ -277,7 +277,7 @@ class TestAutoIncludeLessonsHook:
                 )
             )
 
-        mock_config.get_env.return_value = "3"  # Limit to 3
+        mock_config.get_env.side_effect = {"GPTME_LESSONS_MAX_SESSION": "3"}.get
 
         with (
             patch("gptme.tools.lessons._get_lesson_index") as mock_get_index,
@@ -307,7 +307,7 @@ class TestAutoIncludeLessonsHook:
 
     def test_hook_handles_invalid_max_lessons(self, conversation_log, mock_config):
         """Test hook with invalid max lessons config."""
-        mock_config.get_env.return_value = "invalid"
+        mock_config.get_env.side_effect = lambda name: "invalid"
 
         with (
             patch("gptme.tools.lessons._get_lesson_index") as mock_get_index,

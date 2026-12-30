@@ -42,6 +42,7 @@ def _lesson(
     path: str = "/lessons/test.md",
     title: str = "Test Lesson",
     keywords: list[str] | None = None,
+    body: str = "Test body content",
 ) -> Lesson:
     """Helper to create a Lesson."""
     return Lesson(
@@ -50,7 +51,7 @@ def _lesson(
         title=title,
         description="test",
         category="test",
-        body="Test body content",
+        body=body,
     )
 
 
@@ -380,7 +381,7 @@ class TestAutoIncludeLessonsHook:
         """When there are no user/assistant messages, hook returns nothing."""
         config = MagicMock()
         config.get_env_bool.side_effect = lambda key, default: default
-        config.get_env.return_value = "20"
+        config.get_env.side_effect = {"GPTME_LESSONS_MAX_SESSION": "20"}.get
         mock_config.return_value = config
 
         # Only system messages - no user/assistant content
@@ -394,7 +395,7 @@ class TestAutoIncludeLessonsHook:
         """When lessons match, they're included as a system message."""
         config = MagicMock()
         config.get_env_bool.side_effect = lambda key, default: default
-        config.get_env.return_value = "20"
+        config.get_env.side_effect = {"GPTME_LESSONS_MAX_SESSION": "20"}.get
         mock_config.return_value = config
 
         lesson = _lesson(
@@ -429,7 +430,7 @@ class TestAutoIncludeLessonsHook:
         """Lessons already in the log are not re-included."""
         config = MagicMock()
         config.get_env_bool.side_effect = lambda key, default: default
-        config.get_env.return_value = "20"
+        config.get_env.side_effect = {"GPTME_LESSONS_MAX_SESSION": "20"}.get
         mock_config.return_value = config
 
         lesson = _lesson(path="/lessons/already.md", title="Already Included")
@@ -515,7 +516,9 @@ class TestAutoIncludeLessonsHook:
         """Session lesson limit prevents including too many."""
         config = MagicMock()
         config.get_env_bool.side_effect = lambda key, default: default
-        config.get_env.return_value = "2"  # Max 2 lessons per session
+        config.get_env.side_effect = {
+            "GPTME_LESSONS_MAX_SESSION": "2"
+        }.get  # Max 2 lessons per session
         mock_config.return_value = config
 
         # Pre-populate stats with 2 lessons already included
@@ -633,6 +636,103 @@ class TestAutoIncludeLessonsHook:
             )
             assert len(list(auto_include_lessons_hook(manager))) == 1
 
+    def _run_with_settings(self, mock_config, mock_index, lessons, settings, log):
+        """Run the hook once; every lesson in ``lessons`` matches, in order."""
+        config = mock_config.return_value
+        config.get_env_bool.side_effect = lambda key, default: default
+        config.get_env.side_effect = settings.get
+        mock_index.return_value.lessons = lessons
+        with patch("gptme.tools.lessons.LessonMatcher") as MockMatcher:
+            MockMatcher.return_value.match.return_value = [
+                _match_result(lesson) for lesson in lessons
+            ]
+            return list(auto_include_lessons_hook(self._make_manager(log)))
+
+    @patch("gptme.tools.lessons._get_lesson_index")
+    @patch("gptme.tools.lessons.get_config")
+    def test_step_byte_limit_skips_whole_lessons(self, mock_config, mock_index):
+        """A lesson that does not fit is left out; a smaller one still fits."""
+        lessons = [
+            _lesson(path="/lessons/big.md", title="Big", body="å" * 1000),
+            _lesson(path="/lessons/small.md", title="Small", body="short"),
+        ]
+        settings = {"GPTME_LESSONS_MAX_STEP_BYTES": "1500"}
+        log = [_msg("user", "trigger content")]
+        (msg,) = self._run_with_settings(
+            mock_config, mock_index, lessons, settings, log
+        )
+        assert "## Small" in msg.content
+        assert "## Big" not in msg.content
+        assert len(msg.content.encode()) <= 1500
+
+    @pytest.mark.parametrize("resume", [False, True])
+    @patch("gptme.tools.lessons._get_lesson_index")
+    @patch("gptme.tools.lessons.get_config")
+    def test_session_byte_limit(self, mock_config, mock_index, resume):
+        """The session limit counts earlier steps, also after a resume."""
+        lessons = [
+            _lesson(path=f"/lessons/l{i}.md", title=f"Lesson {i}", body="x" * 600)
+            for i in range(3)
+        ]
+        settings = {
+            "GPTME_LESSONS_MAX_STEP_BYTES": "1000",
+            "GPTME_LESSONS_MAX_SESSION_BYTES": "1600",
+        }
+        log = [_msg("user", "trigger content")]
+        sizes = []
+        for _ in range(3):
+            added = self._run_with_settings(
+                mock_config, mock_index, lessons, settings, log
+            )
+            log.extend(added)
+            sizes.append(len(added))
+            if resume:
+                _reset_session_stats()
+        assert sizes == [1, 1, 0]
+        total = sum(len(m.content.encode()) for m in log if m.role == "system")
+        assert total <= 1600
+
+    @pytest.mark.parametrize("value", [None, "0", "-1", "invalid"])
+    @patch("gptme.tools.lessons._get_lesson_index")
+    @patch("gptme.tools.lessons.get_config")
+    def test_no_byte_limit(self, mock_config, mock_index, value):
+        lessons = [_lesson(path="/lessons/big.md", body="x" * 50_000)]
+        settings = {
+            "GPTME_LESSONS_MAX_STEP_BYTES": value,
+            "GPTME_LESSONS_MAX_SESSION_BYTES": value,
+        }
+        log = [_msg("user", "trigger content")]
+        assert self._run_with_settings(mock_config, mock_index, lessons, settings, log)
+
+    @pytest.mark.parametrize("user_only", [False, True])
+    @patch("gptme.tools.lessons._get_lesson_index")
+    @patch("gptme.tools.lessons.get_config")
+    def test_match_user_only(self, mock_config, mock_index, user_only):
+        """With the setting on, only what the person wrote triggers lessons."""
+        config = mock_config.return_value
+        config.get_env_bool.side_effect = lambda key, default: (
+            user_only if key == "GPTME_LESSONS_MATCH_USER_ONLY" else default
+        )
+        config.get_env.return_value = None
+        mock_index.return_value.lessons = [
+            _lesson(path="/lessons/user.md", title="User", keywords=["deploy"]),
+            _lesson(path="/lessons/agent.md", title="Agent", keywords=["kubectl"]),
+            _lesson(path="/lessons/nudge.md", title="Nudge", keywords=["tool call"]),
+        ]
+        log = [
+            _msg("user", "deploy it"),
+            _msg("assistant", "```shell\nkubectl get pods\n```"),
+            Message(
+                "user",
+                "<system>No tool call detected in last message.</system>",
+                metadata={"harness_nudge": True},
+            ),
+        ]
+        (msg,) = auto_include_lessons_hook(self._make_manager(log))
+        assert "## User" in msg.content
+        assert ("## Agent" in msg.content) is not user_only
+        assert ("## Nudge" in msg.content) is not user_only
+
     @pytest.mark.parametrize("limit", [None, "0", "-1", "invalid"])
     @patch("gptme.tools.lessons._get_lesson_index")
     @patch("gptme.tools.lessons.get_config")
@@ -669,7 +769,7 @@ class TestAutoIncludeLessonsHook:
         """Session stats are updated after including lessons."""
         config = MagicMock()
         config.get_env_bool.side_effect = lambda key, default: default
-        config.get_env.return_value = "20"
+        config.get_env.side_effect = {"GPTME_LESSONS_MAX_SESSION": "20"}.get
         mock_config.return_value = config
 
         lesson = _lesson(path="/lessons/new.md", title="New Lesson")
@@ -697,7 +797,9 @@ class TestAutoIncludeLessonsHook:
         """When near session limit, only includes remaining budget worth."""
         config = MagicMock()
         config.get_env_bool.side_effect = lambda key, default: default
-        config.get_env.return_value = "3"  # Max 3 lessons
+        config.get_env.side_effect = {
+            "GPTME_LESSONS_MAX_SESSION": "3"
+        }.get  # Max 3 lessons
         mock_config.return_value = config
 
         # Already have 2, so only 1 more allowed
@@ -732,7 +834,7 @@ class TestAutoIncludeLessonsHook:
         """Stats are initialized from existing log on first call."""
         config = MagicMock()
         config.get_env_bool.side_effect = lambda key, default: default
-        config.get_env.return_value = "20"
+        config.get_env.side_effect = {"GPTME_LESSONS_MAX_SESSION": "20"}.get
         mock_config.return_value = config
 
         mock_idx = MagicMock()
@@ -763,7 +865,7 @@ class TestAutoIncludeLessonsHook:
         """Errors in lesson matching don't crash the hook."""
         config = MagicMock()
         config.get_env_bool.side_effect = lambda key, default: default
-        config.get_env.return_value = "20"
+        config.get_env.side_effect = {"GPTME_LESSONS_MAX_SESSION": "20"}.get
         mock_config.return_value = config
 
         mock_index.side_effect = RuntimeError("broken index")
@@ -779,7 +881,7 @@ class TestAutoIncludeLessonsHook:
         """Verify the format of included lesson messages."""
         config = MagicMock()
         config.get_env_bool.side_effect = lambda key, default: default
-        config.get_env.return_value = "20"
+        config.get_env.side_effect = {"GPTME_LESSONS_MAX_SESSION": "20"}.get
         mock_config.return_value = config
 
         lesson = _lesson(
