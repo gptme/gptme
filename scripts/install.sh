@@ -104,14 +104,11 @@ def spell(r):
 
 # Without its index, a private package would be looked up by name on PyPI, where
 # anybody can register that name.
-def sources(requirements, options):
+def sources(options):
     for index in options.get("index", []):
         if not index.get("explicit"):
             name = index["name"] + "=" if index.get("name") else ""
             yield "--default-index" if index.get("default") else "--index", name + index["url"]
-    for r in requirements:
-        if "index" in r:
-            yield "--index", r["index"] if isinstance(r["index"], str) else r["index"]["url"]
     for key in ("index-url", "extra-index-url", "find-links", "index-strategy"):
         values = options.get(key, [])
         for value in [values] if isinstance(values, str) else values:
@@ -122,11 +119,14 @@ with open(sys.argv[1], "rb") as f:
     tool = tomllib.load(f)["tool"]
 requirements = tool["requirements"]
 options = tool.get("options", {})
+# No option of uv takes an index for one package only, and --index is for all of them.
+if any("index" in r for r in requirements):
+    sys.exit(1)
 lines = [",".join(e for r in requirements if r["name"] == "gptme" for e in r.get("extras", []))]
 for r in requirements:
     if r["name"] != "gptme":
         lines += ["--with-editable" if "editable" in r else "--with", spell(r)]
-for option in sources(requirements, options):
+for option in sources(options):
     lines += option
 if options.get("no-index"):
     lines += ["--no-index"]
@@ -254,11 +254,11 @@ fi
 if [ "$NO_EXTRAS" -eq 0 ] && [ -n "$EXTRAS" ]; then
   printf '  extras:   %s\n' "$EXTRAS"
 fi
-# Packages only: the address of an index can have a password in it.
+# Names only: the address of a package or an index can have a password in it.
 KEEPING=
 PREVIOUS=
 for arg in "$@"; do
-  case "$PREVIOUS" in --with|--with-editable) KEEPING="$KEEPING $arg" ;; esac
+  case "$PREVIOUS" in --with|--with-editable) KEEPING="$KEEPING ${arg%% @ *}" ;; esac
   PREVIOUS=$arg
 done
 [ -z "$KEEPING" ] || printf '  keeping: %s\n' "$KEEPING"
@@ -293,7 +293,13 @@ case "$INSTALLER" in
     # Running this again upgrades, and replaces a gptme that something else installed.
     uv tool install --upgrade --force --python "$UV_PYTHON_RANGE" "$@" "$PKG" || {
       # Such as a plugin whose folder has moved. uv leaves the installed gptme as it was.
-      [ $# -eq 0 ] || warn "If a package or index kept from the earlier install is the reason, run: uv tool uninstall gptme, and then this again."
+      if [ $# -gt 0 ]; then
+        warn "If a package or index kept from the earlier install is the reason, start over without them."
+        warn "This forgets all you added, so the first line saves the list of it:"
+        warn "  cp \"$TOOL/uv-receipt.toml\" \"\$HOME/gptme-packages.toml\""
+        warn "  uv tool uninstall gptme"
+        warn "Then run this installer again."
+      fi
       die "uv could not install gptme."
     }
     BIN_DIR=$(uv tool dir --bin)

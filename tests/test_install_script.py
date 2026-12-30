@@ -224,6 +224,42 @@ no-index = true
     assert "secret" not in result.stdout
 
 
+def test_update_does_not_show_a_password_in_an_address(updating):
+    tool, home, run = updating
+    url = "https://sam:secret@acme.example/acme-1.0-py3-none-any.whl"
+    receipt = RECEIPT.replace(
+        '{ name = "wikipedia"',
+        f'{{ name = "acme", url = "{url}" }},\n{{ name = "wikipedia"',
+    )
+    assert url in receipt
+    (tool / "uv-receipt.toml").write_text(receipt, encoding="utf-8")
+
+    result = run()
+
+    assert result.returncode == 0, result.stderr
+    assert f"acme @ {url}" in (home / "calls").read_text().splitlines()
+    assert "acme" in result.stdout
+    assert "secret" not in result.stdout + result.stderr
+
+
+def test_update_does_not_use_the_index_of_one_package_for_all(updating):
+    tool, home, run = updating
+    receipt = RECEIPT.replace(
+        '{ name = "wikipedia"',
+        '{ name = "wikipedia", index = "https://torch.example/simple"',
+    )
+    assert receipt != RECEIPT
+    (tool / "uv-receipt.toml").write_text(receipt, encoding="utf-8")
+
+    result = run()
+
+    assert result.returncode == 0, result.stderr
+    assert "Could not read what you added" in result.stderr
+    calls = (home / "calls").read_text()
+    assert "torch.example" not in calls
+    assert "wikipedia" not in calls
+
+
 def test_update_keeps_what_was_added_when_uv_is_not_on_path(updating):
     tool, home, run = updating
     bin_dir = home.parent / "bin"
@@ -291,7 +327,7 @@ def test_update_says_so_when_it_cannot_read_what_was_added(updating):
 
 
 def test_update_that_fails_says_how_to_start_over(updating):
-    _, home, run = updating
+    tool, home, run = updating
     stub = home.parent / "bin" / "uv"
     _write(
         stub, stub.read_text().replace('"tool install"*)', '"tool install"*) exit 2')
@@ -300,7 +336,9 @@ def test_update_that_fails_says_how_to_start_over(updating):
     result = run()
 
     assert result.returncode == 1
-    assert "uv tool uninstall gptme" in result.stderr
+    # Uninstalling deletes the only list of what was added.
+    save = result.stderr.index(f'cp "{tool}/uv-receipt.toml"')
+    assert save < result.stderr.index("uv tool uninstall gptme")
     assert "Installation complete" not in result.stdout
 
 
