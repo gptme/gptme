@@ -1562,14 +1562,15 @@ class GptmeAgent:
             )
         finally:
             set_tools(session_tools)
-        for msg in messages:
-            log.append(msg)
         if reopened:
             self._session_tool_prompts[session_id] = _host_tool_prompt(
                 [tool for tool in session_tools if tool not in own_tools],
                 wanted,
                 model,
             )
+        # Last, so that an error before it leaves the chat in the format it had.
+        for msg in messages:
+            log.append(msg)
 
     async def prompt(
         self,
@@ -1683,7 +1684,11 @@ class GptmeAgent:
         msg = acp_content_to_gptme_message(prompt, "user")
         is_command = is_message_command(msg.content)
         if effective_model and not is_command:
-            self._follow_tool_format(session_id, log, effective_model)
+            try:
+                self._follow_tool_format(session_id, log, effective_model)
+            except Exception:
+                # The chat goes on in the format it has; the next prompt tries again.
+                logger.exception("Could not write a system prompt for another format")
         # Parse and send calls the way this chat's system prompt explains them.
         tool_format = prompted_tool_format(log.log) or "markdown"
         set_tool_format(tool_format)
@@ -1802,12 +1807,16 @@ class GptmeAgent:
                 if turn.cancelled.is_set():
                     # Abort the generation stream: session/cancel arrived.
                     raise _TurnCancelled
+                written = token
                 if tool_format == "tool":
+                    unshown.append(token)
                     token = native_calls.feed(token)
                     if not token:
                         return
+                    written = "".join(unshown)
+                    unshown.clear()
                 batch_buffer.append(token)
-                streamed.append(token)
+                streamed.append(written)
                 now = time.monotonic()
                 # last_flush[0] is intentionally not updated on failure, so the
                 # time-based trigger stays open after a failed flush.
@@ -1837,8 +1846,10 @@ class GptmeAgent:
             unreported: set[str] = set()
             # Messages yielded so far by the current step.
             step_msgs: list[Message] = []
-            # Tokens of the reply being generated, until step() yields it.
+            # The reply being generated, until step() yields it: as the model wrote
+            # it, one item for each one that went into batch_buffer.
             streamed: list[str] = []
+            unshown: list[str] = []  # what native_calls holds back
             native_calls = NativeCallText()
             turn = _AcpTurn(
                 agent=self,
@@ -2000,9 +2011,8 @@ class GptmeAgent:
                     # The buffer may still hold an earlier reply's unsent tokens,
                     # ahead of this one's: then none of this reply was sent.
                     sent = max(0, len(streamed) - len(batch_buffer))
-                    shown = "".join(streamed[:sent])
                     if partial_msg := partial_reply(
-                        shown, "markdown" if tool_format == "tool" else tool_format
+                        "".join(streamed[:sent]), tool_format
                     ):
                         response_msgs.append(partial_msg)
                     logger.info("ACP prompt turn cancelled: session=%s", session_id)
@@ -2044,6 +2054,7 @@ class GptmeAgent:
                     ):
                         step_msgs.clear()
                         streamed.clear()
+                        unshown.clear()
                         native_calls.finish()  # a broken-off reply leaves its state
                         for step_msg in chat_step(
                             log=step_log,
@@ -2062,6 +2073,7 @@ class GptmeAgent:
                                 if held := native_calls.finish():
                                     batch_buffer.append(held)
                                 streamed.clear()
+                                unshown.clear()
                             step_msgs.append(step_msg)
                             response_msgs.append(step_msg)
                             turn.completed = list(response_msgs)

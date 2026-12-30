@@ -2,6 +2,8 @@
 
 import asyncio
 import importlib
+import threading
+import time
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -15,6 +17,7 @@ from gptme.acp.tool_format import (
     resolve_tool_format,
     visible_text,
 )
+from gptme.constants import INTERRUPT_CONTENT, INTERRUPTED_SUFFIX
 from gptme.message import Message
 from gptme.tools.base import ToolSpec, get_tool_format
 
@@ -226,3 +229,84 @@ def test_new_prompt_of_a_reopened_chat_leaves_host_tools_out(monkeypatch, tmp_pa
     described = "".join(m.content for m in agent._session_tool_prompts["s1"])
     assert "in markdown" not in described
     assert "host" in described
+
+
+@pytest.mark.parametrize("fails_in", ["_replacement_prompt", "_host_tool_prompt"])
+def test_chat_goes_on_when_its_new_prompt_fails(monkeypatch, tmp_path, fails_in):
+    """It stays in the format it has, with the user's message, and says nothing false."""
+    monkeypatch.delenv("TOOL_FORMAT", raising=False)
+    _import_acp()
+    used = []
+
+    def fail(*args, **kwargs):
+        raise OSError("workspace is gone")
+
+    def fake_replacement(config, **kwargs):
+        return [Message("system", "new", metadata={"prompt_tool_format": "tool"})]
+
+    def fake_step(**kwargs):
+        used.append(kwargs["tool_format"])
+        yield Message("assistant", "ok")
+
+    monkeypatch.setattr("gptme.commands.llm._replacement_prompt", fake_replacement)
+    module = (
+        "gptme.commands.llm" if fails_in == "_replacement_prompt" else "gptme.acp.agent"
+    )
+    monkeypatch.setattr(f"{module}.{fails_in}", fail)
+    monkeypatch.setattr(importlib.import_module("gptme.chat"), "step", fake_step)
+    agent = GptmeAgent()
+    agent._session_commands_advertised.add("s1")
+    agent._session_models["s1"] = NATIVE
+    agent._session_tool_prompts["s1"] = []
+    prompt = Message("system", "p", metadata={"prompt_tool_format": "markdown"})
+    log = MagicMock(log=[prompt], workspace=None, logdir=tmp_path)
+    log.append.side_effect = log.log.append
+    agent._registry.create("s1", log=log)
+    result = asyncio.run(
+        agent.prompt(prompt=[{"type": "text", "text": "user"}], session_id="s1")
+    )
+    assert result.stop_reason == "end_turn"
+    assert used == ["markdown"]
+    assert [m.content for m in log.log[1:]] == ["user", "ok"]
+
+
+def test_cancel_saves_no_call_as_a_code_block(monkeypatch):
+    """The client saw the call as a block; the log keeps only the text before it."""
+    _import_acp()
+    streaming, release = threading.Event(), threading.Event()
+
+    def fake_step(on_token, **kwargs):
+        # Not a tool with a code block of its own, as those from MCP servers.
+        for token in ("Looking.\n", '@notes.find(call_1): {"q": ', '"x"}', "\nDone.\n"):
+            time.sleep(0.11)  # past the flush interval: sent at once
+            on_token(token)
+        streaming.set()
+        assert release.wait(5.0)
+        on_token("too late")
+        yield Message("assistant", "never")
+
+    monkeypatch.setattr(importlib.import_module("gptme.chat"), "step", fake_step)
+    agent = GptmeAgent()
+    agent._conn = MagicMock()
+    agent._conn.session_update = AsyncMock()
+    agent._session_commands_advertised.add("s1")
+    agent._session_models["s1"] = NATIVE
+    prompt = Message("system", "p", metadata={"prompt_tool_format": "tool"})
+    log = MagicMock(log=[prompt], workspace=None, logdir=None)
+    log.append.side_effect = log.log.append
+    agent._registry.create("s1", log=log)
+
+    async def scenario():
+        task = asyncio.create_task(
+            agent.prompt(prompt=[{"type": "text", "text": "go"}], session_id="s1")
+        )
+        assert await asyncio.to_thread(streaming.wait, 5.0)
+        await agent.cancel(session_id="s1")
+        release.set()
+        return await asyncio.wait_for(task, timeout=5.0)
+
+    assert asyncio.run(scenario()).stop_reason == "cancelled"
+    saved = log.log[2]
+    assert saved.content == "Looking." + INTERRUPTED_SUFFIX
+    assert (saved.metadata or {}).get("tool_format") == "tool"
+    assert [m.content for m in log.log[3:]] == [INTERRUPT_CONTENT]
