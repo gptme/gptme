@@ -561,6 +561,11 @@ class MCPRegistry:
 
                 # Extract package information (for installation)
                 packages = server_data.get("packages", [])
+                packages = (
+                    [package for package in packages if isinstance(package, dict)]
+                    if isinstance(packages, list)
+                    else []
+                )
                 command = ""
                 args: list[str] = []
                 server_url = ""
@@ -792,10 +797,26 @@ class MCPRegistry:
                         "Registry detail response must include a non-empty string name or id"
                     )
 
+                text_fields = [
+                    item.get("description"),
+                    config.get("command"),
+                    metadata.get("author"),
+                    item.get("repository", metadata.get("repository")),
+                    metadata.get("version"),
+                ]
+                if any(
+                    value is not None and not isinstance(value, str)
+                    for value in text_fields
+                ):
+                    raise ValueError("Registry detail text fields must be strings")
+                description, command, author, repository, version = (
+                    "" if value is None else value for value in text_fields
+                )
+
                 return MCPServerInfo(
                     name=resolved_name,
-                    description=item.get("description", ""),
-                    command=config.get("command", ""),
+                    description=description,
+                    command=command,
                     args=args,
                     url=(
                         config["url"]
@@ -804,9 +825,9 @@ class MCPRegistry:
                     ),
                     registry="official",
                     tags=tags,
-                    author=metadata.get("author", ""),
-                    repository=item.get("repository", metadata.get("repository", "")),
-                    version=metadata.get("version", ""),
+                    author=author,
+                    repository=repository,
+                    version=version,
                     install_command="",
                 )
             except (requests.RequestException, ValueError):

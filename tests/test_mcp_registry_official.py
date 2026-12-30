@@ -519,3 +519,118 @@ def test_detail_identity_requires_usable_string_or_falls_back(
         assert result.partial_match
     else:
         assert result is None
+
+
+@pytest.mark.parametrize(
+    "packages",
+    [None, "npm", {"a": 1}, 42, [None], ["npm"], [None, {}, "npm"]],
+)
+@pytest.mark.parametrize(
+    "caller", ["search_all", "get_exact_server", "get_server_details"]
+)
+def test_malformed_packages_preserve_valid_neighbors(
+    packages: object, caller: str
+) -> None:
+    response = MagicMock()
+    response.json.return_value = {
+        "servers": [
+            {"server": {"name": "io.example/before"}},
+            {"server": {"name": "io.example/malformed", "packages": packages}},
+            {"server": {"name": "io.example/after"}},
+        ]
+    }
+    with patch("gptme.mcp.registry.requests.get", return_value=response):
+        result = getattr(MCPRegistry(), caller)("io.example/after")
+
+    if caller == "search_all":
+        assert [server.name for server in result] == [
+            "io.example/before",
+            "io.example/malformed",
+            "io.example/after",
+        ]
+        assert result[1].command == ""
+        assert result[1].args == []
+    else:
+        assert result is not None
+        assert result.name == "io.example/after"
+
+
+def test_mixed_package_entries_preserve_valid_runnable_package() -> None:
+    response = MagicMock()
+    response.json.return_value = {
+        "servers": [
+            {
+                "server": {
+                    "name": "io.example/mixed",
+                    "packages": [
+                        None,
+                        "npm",
+                        {
+                            "registryType": "npm",
+                            "identifier": "@example/server",
+                            "version": "1.0.0",
+                            "transport": {"type": "stdio"},
+                        },
+                    ],
+                }
+            }
+        ]
+    }
+    with patch("gptme.mcp.registry.requests.get", return_value=response):
+        result = MCPRegistry().get_exact_server("io.example/mixed")
+    assert result is not None
+    assert result.command == "npx"
+    assert result.args == ["@example/server@1.0.0"]
+
+
+@pytest.mark.parametrize(
+    ("container", "field"),
+    [
+        ("item", "description"),
+        ("item", "repository"),
+        ("config", "command"),
+        ("metadata", "author"),
+        ("metadata", "version"),
+        ("metadata", "repository"),
+    ],
+)
+@pytest.mark.parametrize("value", [None, 42, False, [], {"invalid": "text"}, "valid"])
+@pytest.mark.parametrize("has_partial_match", [False, True])
+def test_detail_text_fields_preserve_types_or_search_fallback(
+    container: str, field: str, value: object, has_partial_match: bool
+) -> None:
+    query = "io.example/detail"
+    config: dict[str, object] = {"command": "npx"}
+    metadata: dict[str, object] = {}
+    payload: dict[str, object] = {
+        "name": query,
+        "config": config,
+        "metadata": metadata,
+    }
+    target = {"item": payload, "config": config, "metadata": metadata}[container]
+    target[field] = value
+    search_response = MagicMock()
+    search_response.json.return_value = {
+        "servers": [{"server": {"name": query + "-extra"}}] if has_partial_match else []
+    }
+    detail_response = MagicMock()
+    detail_response.json.return_value = payload
+    with patch(
+        "gptme.mcp.registry.requests.get",
+        side_effect=[search_response, detail_response],
+    ):
+        result = MCPRegistry().get_server_details(query)
+
+    if value is None or isinstance(value, str):
+        assert result is not None
+        assert result.name == query
+        assert not result.partial_match
+        assert getattr(result, field) == ("" if value is None else value)
+        assert isinstance(result.to_dict()[field], str)
+        assert "**Description:** None" not in format_server_details(result)
+    elif has_partial_match:
+        assert result is not None
+        assert result.name == query + "-extra"
+        assert result.partial_match
+    else:
+        assert result is None
