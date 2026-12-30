@@ -324,7 +324,22 @@ def _default_config_path() -> str:
 
 
 # Define the path to the config file
-config_path = _default_config_path()
+config_path = _imported_config_path = _default_config_path()
+_LOCATION_VARS = ("XDG_CONFIG_HOME", "HOME", "USERPROFILE")
+_imported_location = [os.environ.get(name) for name in _LOCATION_VARS]
+
+
+def _current_config_path() -> str:
+    """The user config path as of now; ``config_path`` is computed at import.
+
+    Follows a later change of the environment (e.g. ``CliRunner(env=...)``), so
+    that its writes can't replace API keys saved in the real user's config. An
+    explicitly replaced ``config_path`` still wins.
+    """
+    moved = [os.environ.get(name) for name in _LOCATION_VARS] != _imported_location
+    if moved and config_path == _imported_config_path:
+        return _default_config_path()
+    return config_path
 
 
 def _filter_known_fields(
@@ -421,7 +436,7 @@ USER_CONFIG_SOURCE_RUNTIME = "config.runtime.toml"
 
 def get_user_config_paths(path: str | None = None) -> tuple[Path, Path]:
     """Return the main and local user config paths."""
-    config_file = Path(path or config_path)
+    config_file = Path(path or _current_config_path())
     return config_file, config_file.parent / "config.local.toml"
 
 
@@ -672,7 +687,7 @@ def _drop_malformed_config_env(config: dict, source: str | Path) -> None:
 
 
 def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> UserConfig:
-    config_file_path = path or config_path
+    config_file_path = path or _current_config_path()
     config_file, local_path = get_user_config_paths(config_file_path)
     main_config = _load_config_doc(path).unwrap()
     _drop_malformed_config_env(main_config, path_with_tilde(config_file))
@@ -1541,7 +1556,7 @@ def _initial_config_data(path: str) -> dict[str, Any]:
 
 def _load_config_doc(path: str | None = None) -> tomlkit.TOMLDocument:
     if path is None:
-        path = config_path
+        path = _current_config_path()
     # Do not mistake an inaccessible existing config for a missing one.
     try:
         try:
@@ -1619,7 +1634,7 @@ def set_config_value(
         write_path = str(local_path)
     else:
         local_path = None
-        write_path = config_path
+        write_path = _current_config_path()
 
     # Hold the lock across read-modify-write so concurrent writers cannot drop
     # each other's updates. Reload only after releasing it (not re-entrant).
@@ -1678,7 +1693,7 @@ def save_provider_config(
         write_path = str(local_path)
     else:
         local_path = None
-        write_path = config_path
+        write_path = _current_config_path()
 
     with _config_write_lock(write_path):
         if local_path is not None:
@@ -1754,9 +1769,9 @@ def add_mcp_server(server: dict[str, Any], *, enable: bool) -> Path:
     With ``enable``, also set ``[mcp] enabled = true``. Secrets do not belong in
     ``server``; see `gptme.credentials.set_stored_mcp_secrets`.
     """
-    _, local_path = get_user_config_paths()
-    with _config_write_lock(config_path), _config_write_lock(local_path):
-        doc = _load_config_doc()
+    main_path, local_path = get_user_config_paths()
+    with _config_write_lock(main_path), _config_write_lock(local_path):
+        doc = _load_config_doc(str(main_path))
         if "mcp" not in doc:
             doc["mcp"] = tomlkit.table()
         mcp = doc["mcp"]
@@ -1786,7 +1801,7 @@ def add_mcp_server(server: dict[str, Any], *, enable: bool) -> Path:
                 mcp["servers"] = [inline]
             else:
                 cast("list", servers).append(inline)
-        _back_up_before_reencoding(config_path)
+        _back_up_before_reencoding(main_path)
         # Save the controlling override first. If that fails there is no server
         # entry; if the main save fails, restore the override while still locked.
         local_before = None
@@ -1799,7 +1814,7 @@ def add_mcp_server(server: dict[str, Any], *, enable: bool) -> Path:
                 _back_up_before_reencoding(local_path)
                 _write_config_doc(local_path, local_doc)
         try:
-            _write_config_doc(config_path, doc)
+            _write_config_doc(main_path, doc)
         except BaseException:
             if local_before is not None:
                 _write_config_text(local_path, local_before)
@@ -1808,7 +1823,7 @@ def add_mcp_server(server: dict[str, Any], *, enable: bool) -> Path:
     from .core import reload_config
 
     reload_config()
-    return Path(config_path)
+    return main_path
 
 
 def remove_mcp_server(name: str) -> list[Path]:
