@@ -342,9 +342,9 @@ _RE_C_BLOCK_HEADER = re.compile(
     # `yield from {`, `assert {` and `a if b else {`, but not `} else {`
     r"(?<!\bfrom)(?<!\bif)(?<!\bassert)(?<![^\s}]\selse)(?<=\w))\s*\{$"
 )
-# `//` starts a comment only at the start of a word: not in a shell's
-# `${path//a/b}` or `https://`.
-_RE_C_LINE_COMMENT = re.compile(r"(?<![^\s;{}(),])//")
+# Outside Rust, `//` starts a comment only at the start of a word: not in a
+# shell's `${path//a/b}` or in `https://`.
+_RE_C_LINE_COMMENT = re.compile(r"(?<![^\s;{}(),}])//")
 # A `# comment` line: the file is shell or Python, where `//` is code (in a shell
 # function it is often jq's `//`). `#include`, `#[derive]`, `#![allow]` and `#field`
 # are not one.
@@ -477,7 +477,14 @@ def _scan_line(
             continue
         if ch == "#" and not rust:
             break
-        if c_comments and ch == "/" and _RE_C_LINE_COMMENT.match(line, i):
+        # Rust has no `//` operator, so there the comment starts wherever it is
+        # (`let x = foo// {`). The lookbehind stays for the C/JS-and-shell case,
+        # where `${path//a/b}` is code in a shell function (gptme#7786).
+        if (
+            c_comments
+            and line.startswith("//", i)
+            and (rust or _RE_C_LINE_COMMENT.match(line, i))
+        ):
             break
         if (
             rust
@@ -629,8 +636,10 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
     python_compound = bool(_RE_PYTHON_COMPOUND_HEADER.match(header.lstrip()))
     hash_comments = _has_hash_comments(file_lines)
     rust = (
-        not hash_comments
-        and bool(_RE_RUST_ITEM.match(header))
+        bool(_RE_RUST_ITEM.match(header))
+        # A Rust item header is decisive: a `# ` line elsewhere does not make the
+        # file Python, since a raw string or a macro body can hold one
+        # (gptme#7786).
         # `trait X {` is also PHP and Scala. Both write `function`/`def`, so a
         # Rust `fn` somewhere in the file is what makes this a Rust trait
         # (gptme#7786).
@@ -654,8 +663,14 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
     code = _code_lines(file_lines[start - 1 :])
 
     def ends_rust_signature(text: str) -> bool:
-        """True when *text* opens the item's body, or ends it without one (``;``)."""
-        return "{" in text or text.rstrip().endswith(";")
+        """True when *text* opens the item's body, or ends it without one (``;``).
+
+        The line has to *end* with the brace: a signature may hold balanced ones
+        in a const-generic expression (``fn f() -> [u8; {N}]``), and those do not
+        open the body.
+        """
+        stripped = text.rstrip()
+        return stripped.endswith(("{", ";"))
 
     # A Rust signature may go on after its brackets close: `) -> T`, `where` and
     # the `{` have lines of their own, at the header's indent.

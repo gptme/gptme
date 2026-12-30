@@ -117,6 +117,28 @@ from gptme.tools.hashline_edit import _resolve_block_end
             "fn main() {}",
             id="rust hashed raw string holding a quote and a brace",
         ),
+        # Rust has no `//` operator, so the comment starts right after the name.
+        pytest.param(
+            "fn first() {\n    let x = a// { not code\n    g();\n}",
+            "fn main() {}",
+            id="rust comment with no space before it",
+        ),
+        # A balanced brace in a const-generic expression does not open the body.
+        pytest.param(
+            "fn first<const N: usize>() -> [u8; {N}] {\n    [0; N]\n}",
+            "fn main() {}",
+            id="rust const-generic brace in the signature",
+        ),
+        pytest.param(
+            "fn first<const N: usize>() -> [u8; {N}]\n{\n    [0; N]\n}",
+            "fn main() {}",
+            id="rust const-generic brace, body brace on its own line",
+        ),
+        pytest.param(
+            "function first() {\n    if (a) { g(); }// done }\n}",
+            "after();",
+            id="c comment straight after the closing brace",
+        ),
     ],
 )
 def test_quotes_and_comments_of_brace_languages(block: str, after: str):
@@ -140,6 +162,13 @@ def test_shell_shebang_still_marks_hash_comments() -> None:
     block = "#!/bin/bash\nget() {\n  jq '[.[] | (.a // {}\n    | .b)]' <<< \"$1\"\n}"
     lines = f"{block}\n\nput() {{\n".splitlines()
     assert _resolve_block_end(lines, 2) == len(block.splitlines())
+
+
+def test_rust_item_header_wins_over_a_hash_comment_line() -> None:
+    """A `# ` line inside a Rust raw string does not turn off the Rust scanner."""
+    block = 'fn first() {\n    let doc = r##"\n# heading }\n"##;\n    g();\n}'
+    lines = f"{block}\n\nfn second() {{}}\n".splitlines()
+    assert _resolve_block_end(lines, 1) == len(block.splitlines())
 
 
 def test_rust_signature_without_end_is_rejected():
