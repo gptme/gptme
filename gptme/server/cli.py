@@ -345,7 +345,7 @@ def main():
 @click.option(
     "--port",
     default=5700,
-    type=int,
+    type=click.IntRange(0, 65535),
     envvar="GPTME_SERVER_PORT",
     help="Port to run the server on.",
 )
