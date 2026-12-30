@@ -29,6 +29,7 @@ from ..util import console
 from ..util.terminal import reply_line_done, reply_wrote, strip_escape_sequences
 from ..util.tool_display import ToolCallDisplay, ToolCodeDisplay
 from ..util.unrun_results import (
+    REMOVED_MARKER,
     cut_invented_result,
     cut_marker,
     cut_while_streaming,
@@ -645,9 +646,10 @@ def _reply_after_hooks(
         raise
     if (cut := cut_invented_result(response, generation_msgs)) is not None:
         response = cut
-        metadata = cast(
-            MessageMetadata, {**(metadata or {}), "invented_result_removed": True}
-        )
+        if cut_marker(cut) == REMOVED_MARKER:
+            metadata = cast(
+                MessageMetadata, {**(metadata or {}), "invented_result_removed": True}
+            )
     if not json_mode and not is_output_quiet():
         rprint(" " * shutil.get_terminal_size().columns, end="\r")
         rprint(f"{prompt_assistant(agent_name)}: ", end="")
@@ -1478,7 +1480,7 @@ def _reply_stream(
         raise err
 
     metadata = stream.metadata
-    if invented:
+    if invented and cut_marker(output) == REMOVED_MARKER:
         metadata = cast(
             MessageMetadata, {**(metadata or {}), "invented_result_removed": True}
         )

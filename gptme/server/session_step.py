@@ -67,8 +67,10 @@ from ..util.cost_tracker import CostTracker, session_id_for_logdir
 from ..util.reduce import ContextLimitError
 from ..util.turn_state import has_pending_tooluse, mid_turn_hook_msg
 from ..util.unrun_results import (
+    REMOVED_MARKER,
     correction_after_step,
     cut_invented_result,
+    cut_marker,
     cut_while_streaming,
 )
 from ..util.workspace import current_workspace, start_workspace_context
@@ -2841,7 +2843,7 @@ def step(
                 **(metadata or {}),
                 "tool_format": tool_format,
             }
-            if invented:
+            if invented and cut_marker(output) == REMOVED_MARKER:
                 replay_metadata["invented_result_removed"] = True
             msg = Message("assistant", output, metadata=replay_metadata)
             anchor_context_usage(msg, input_count, input_digest, model_meta.full)
