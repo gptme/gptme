@@ -86,10 +86,26 @@ def guess_text(data: bytes, *, complete: bool = True) -> tuple[str, str] | None:
     return text, "cp1252"
 
 
-def is_garbled_utf8(text: str) -> bool:
-    """Whether text decoded as Windows-1252 has UTF-8 characters in it, as "Ã¤"."""
-    data = text.encode("cp1252", "replace")
-    return bool(_special(data.decode("utf-8", "ignore")))
+def is_garbled_utf8(text: str, start: bytes = b"") -> bool:
+    """Whether text decoded as Windows-1252 is UTF-8, with "Ã¤" for every "ä".
+
+    ``start`` is the start of the file, which was taken for Windows-1252. Real
+    Windows-1252 has such pairs too, as in French "é »" with a hard space. So the
+    UTF-8 characters must outnumber the bytes that are none, here and in ``start``.
+    """
+    # Five bytes mean nothing in Windows-1252. The usual one is the end of "”".
+    data = b"\x9d".join(
+        part.encode("cp1252", "replace") for part in text.split("\ufffd")
+    )
+    # "ß“" and "ß…" make letters of N'Ko, a script of West Africa: never meant here.
+    characters = [
+        c
+        for c in data.decode("utf-8", "ignore")
+        if not c.isascii() and not "\u07c0" <= c <= "\u07ff"
+    ]
+    high_bytes = sum(byte > 127 for byte in data + start)
+    others = high_bytes - sum(len(c.encode()) for c in characters)
+    return len(characters) > others
 
 
 def encoding_note(codec: str, what: str = "file") -> str:

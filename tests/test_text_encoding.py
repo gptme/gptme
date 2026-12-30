@@ -15,7 +15,7 @@ from gptme.util.context import (
     _parse_prompt_files,
     _resource_to_codeblock,
 )
-from gptme.util.text_encoding import guess_text
+from gptme.util.text_encoding import guess_text, is_garbled_utf8
 
 BANK = "Empfänger;Betrag\r\nBäckerei Größenwahn;-7,40 €\r\nCafé Köln;-12,00 €\r\n"
 
@@ -153,6 +153,37 @@ def test_one_damaged_byte_does_not_garble_a_large_utf8_file(
     content = next(iter(execute_read(None, None, lines))).content
     assert "301\tplain\n302\tCafé → Köln\n" in content
     assert "guess" not in content
+
+    # With the damaged byte in the range, the warning names the right encoding.
+    path.write_bytes(
+        b"plain\n" * 160 + b"it\x92s\n" + b"plain\n" * 10 + "Café → Köln\n".encode()
+    )
+    lines = {"path": str(path), "start_line": "161", "end_line": "172"}
+    content = next(iter(execute_read(None, None, lines))).content
+    assert "172\tCafé → Köln\n" in content
+    assert "contains invalid UTF-8 bytes" in content
+
+
+@pytest.mark.parametrize(
+    "line", ["Er rief „Gruß“ und ging.", "Maß…", "Straße–Köln", "mangé\u00a0» dit-il"]
+)
+def test_real_windows_1252_with_pairs_as_in_utf8_stays_as_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: str
+) -> None:
+    monkeypatch.setattr("gptme.tools.read._MAX_READ_BYTES", 1001)
+    path = tmp_path / "umsatz.csv"
+    path.write_bytes(("Empfänger;Käse\n" * 100 + line + "\n").encode("cp1252"))
+    lines = {"path": str(path), "start_line": "101", "end_line": "101"}
+    content = next(iter(execute_read(None, None, lines))).content
+    assert f"101\t{line}\n" in content
+    assert "encoding='cp1252'" in content
+    assert "invalid" not in content
+
+
+def test_curly_quotes_count_as_utf8() -> None:
+    # The last byte of "”" means nothing in Windows-1252 and is shown as U+FFFD.
+    shown = "say “hi”".encode().decode("cp1252", "replace")
+    assert is_garbled_utf8(shown, b"it\x92s")
 
 
 @pytest.mark.parametrize("codec", ["cp1252", "utf-16"])

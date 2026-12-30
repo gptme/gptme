@@ -469,9 +469,9 @@ def _read_one(
             selected, total_lines, range_truncated, total_exact, has_invalid_utf8 = (
                 _read_line_range(path, start_idx, end_line, codec)
             )
-            if codec == "cp1252" and is_garbled_utf8("\n".join(selected)):
+            if codec == "cp1252" and is_garbled_utf8("\n".join(selected), data):
                 # One damaged byte in the start of a UTF-8 file led to the guess.
-                document_note = ""
+                document_note, codec = "", "utf-8"
                 (
                     selected,
                     total_lines,
