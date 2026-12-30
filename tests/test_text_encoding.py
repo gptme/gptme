@@ -170,7 +170,19 @@ def test_one_damaged_byte_does_not_garble_a_large_utf8_file(
     assert "contains invalid UTF-8 bytes" in content
 
 
-@pytest.mark.parametrize("line", ["Café", "it’s", "10 m² für Käse", "say “hi”"])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Café",
+        "it’s",
+        "10 m² für Käse",
+        "say “hi”",
+        "Zürich",
+        "Ölpreis",
+        "École",
+        "MÜNCHEN",
+    ],
+)
 def test_a_few_damaged_bytes_do_not_garble_one_letter_far_down(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: str
 ) -> None:
@@ -184,7 +196,16 @@ def test_a_few_damaged_bytes_do_not_garble_one_letter_far_down(
 
 
 @pytest.mark.parametrize(
-    "line", ["Er rief „Gruß“ und ging.", "Maß…", "Straße–Köln", "mangé\u00a0» dit-il"]
+    "line",
+    [
+        "Er rief „Gruß“ und ging.",
+        "Maß…",
+        "Straße–Köln",
+        "mangé\u00a0» dit-il",
+        "AMANHÃ—disse",
+        "AMANHÃ\u00a0de",
+        "CAFÉ’s",
+    ],
 )
 def test_real_windows_1252_with_pairs_as_in_utf8_stays_as_it_is(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: str

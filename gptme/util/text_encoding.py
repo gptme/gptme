@@ -10,8 +10,14 @@ import re
 _NOT_TEXT = re.compile(r"[\x00-\x08\x0e-\x1a\x1c-\x1f\x7f-\x9f\ufeff\ufffe\uffff]")
 
 # UTF-8 read as Windows-1252, where nobody writes this: a capital letter and a symbol
-# after a small letter, as in "CafÃ©", or "â€", the start of every curly quote.
-_GARBLED = re.compile(rb"[a-z][\xc2-\xd6\xd8-\xde][\x80-\xbf]|\xe2\x80[\x80-\xbf]")
+# after a small letter, as in "CafÃ©", "Ã" and a symbol before a letter, as in
+# "ZÃ¼rich", or "â€", the start of every curly quote. "Ã" and a hard space or a long
+# dash can be Portuguese: "AMANHÃ—disse".
+_GARBLED = re.compile(
+    rb"[a-z][\xc2-\xd6\xd8-\xde][\x80-\xbf]"
+    rb"|\xc3[\x80-\x96\x98-\x9f\xa1-\xbf](?=[A-Za-z])"
+    rb"|\xe2\x80[\x80-\xbf]"
+)
 
 _PLAIN = re.compile(r"[0-9A-Za-z]")
 
