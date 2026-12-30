@@ -392,6 +392,12 @@ def test_timeouts_and_input_belong_to_their_own_command(
         ("bash -c -e 'find / -name x'", True),
         ("bash -o pipefail -c 'find / -name x'", True),
         ("bash --norc import.sh 'find / -name x'", False),
+        ("bash -oc pipefail 'find / -name x'", True),
+        ("bash -euo pipefail <<'EOF'\nfind / -name x\nEOF", True),
+        ("bash --rcfile rc -O extglob <<'EOF'\nfind / -name x\nEOF", True),
+        ("bash -eu import.sh <<'EOF'\nfind / -name x\nEOF", False),
+        ("ssh host 'bash -euo pipefail' <<'EOF'\nfind . -name x\nEOF", True),
+        ("ssh host bash -euo pipefail -s a b <<'EOF'\nfind . -name x\nEOF", True),
         ("ssh -B eth0 host 'find / -name x'", True),
         ("ssh -Tp 2222 host 'find / -name x'", True),
         ("ssh -p2222 host 'find / -name x'", True),
@@ -431,6 +437,27 @@ def test_options_of_a_shell_and_ssh_are_not_the_script(
 )
 def test_only_a_cd_that_moves_the_shell_counts(command: str, denied: bool) -> None:
     assert bool(detect(command, REPO, HOME)) is denied
+
+
+@pytest.mark.parametrize(
+    ("command", "denied"),
+    [
+        ("grep -r --exclude-from .gitignore foo", True),
+        ("grep -r --exclude-from .gitignore foo code/app", False),
+        ("rg --color always foo", True),
+        ("rg --type-add 'web:*.html' -t web foo code/app", False),
+        ("rg --maxdepth 2 foo", False),
+        ("rg --in folders.txt foo", False),
+        ("fd -C code/app foo", False),
+        ("fd --and bar foo", True),
+        ("du --files0-from folders.txt -c", False),
+        ("du -X skip.txt code/app", False),
+        ("tree --sort size code/app", False),
+        ("ls -R --sort size code/app", False),
+    ],
+)
+def test_the_value_of_an_option_is_not_a_folder(command: str, denied: bool) -> None:
+    assert bool(detect(command, HOME, HOME)) is denied
 
 
 def test_a_folder_that_is_gone_is_not_the_whole_disk(

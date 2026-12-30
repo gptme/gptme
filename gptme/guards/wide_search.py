@@ -66,34 +66,48 @@ REPO_REASON = (
     "name the file or folder."
 )
 
-# Options that take a separate argument, per program.
+# Options that take a separate argument, per program, from their --help.
 _VALUES: dict[str, frozenset[str]] = {
     "grep": frozenset(
-        "-e -f -m -A -B -C -d -D --regexp --file --directories --max-count --include "
-        "--exclude --exclude-dir --after-context --before-context --context".split()
+        "-e -f -m -A -B -C -d -D --regexp --file --max-count --after-context "
+        "--before-context --context --directories --devices --include --exclude "
+        "--exclude-from --exclude-dir --label --binary-files --group-separator".split()
     ),
     "rg": frozenset(
         "-e -f -g -t -T -m -A -B -C -j -M -d -r -E --regexp --file --glob --iglob "
-        "--type --type-not --max-count --after-context --before-context --context "
-        "--threads --max-columns --max-depth --replace --encoding --sort --sortr "
-        "--max-filesize --ignore-file".split()
+        "--type --type-not --type-add --type-clear --max-count --after-context "
+        "--before-context --context --threads --max-columns --max-depth --maxdepth "
+        "--replace --encoding --sort --sortr --max-filesize --max-bytes --ignore-file "
+        "--pre --pre-glob --engine --dfa-size-limit --regex-size-limit --color "
+        "--colors --context-separator --field-context-separator --path-separator "
+        "--field-match-separator --hostname-bin --hyperlink-format --generate "
+        "--in --in0".split()
     ),
     "fd": frozenset(
-        "-t -e -E -S -d -c -j -o --type --extension --exclude --size --max-depth "
-        "--min-depth --exact-depth --color --threads --owner --max-results "
-        "--changed-within --changed-before --ignore-file --search-path "
-        "--base-directory --format".split()
+        "-t -e -E -S -d -c -j -o -C --type --extension --exclude --size --max-depth "
+        "--maxdepth --min-depth --exact-depth --color --threads --owner --max-results "
+        "--changed-within --changed-before --ignore-file --ignore-contain --and "
+        "--batch-size --path-separator --search-path --base-directory --format".split()
     ),
     "du": frozenset(
-        "-d -t -B -I --max-depth --threshold --block-size --exclude".split()
+        "-d -t -B -I -X --max-depth --threshold --block-size --exclude --exclude-from "
+        "--files0-from --time-style".split()
     ),
-    "ls": frozenset("-I -w -T --ignore --width".split()),
-    "tree": frozenset("-L -I -P -o --filelimit".split()),
+    "ls": frozenset(
+        "-I -w -T --ignore --hide --width --tabsize --block-size --format --sort "
+        "--time --time-style --indicator-style --quoting-style".split()
+    ),
+    "tree": frozenset(
+        "-L -I -P -o -H -T --filelimit --gitfile --infofile --charset --sort "
+        "--timefmt --hintro --houtro --compress --scheme --authority".split()
+    ),
 }
+# Their folders come from a file.
+_LISTED = frozenset({"--in", "--in0", "--files0-from"})
 _SSH_VALUES = frozenset(f"-{c}" for c in "BbcDEeFIiJLlmOoPpQRSWw")
 _DEPTH = {
-    "rg": ("-d", "--max-depth"),
-    "fd": ("-d", "--max-depth", "--exact-depth"),
+    "rg": ("-d", "--max-depth", "--maxdepth"),
+    "fd": ("-d", "--max-depth", "--maxdepth", "--exact-depth"),
     "tree": ("-L",),
 }
 _NAMES = {
@@ -242,11 +256,14 @@ def _roots(prog: str, args: list[str], reads_stdin: bool) -> list[str]:
         return []
     if prog == "ls":
         return (positional or ["."]) if names & {"-R", "--recursive"} else []
+    if names & _LISTED:
+        return []
     if prog in ("du", "tree"):
         return positional or ["."]
     if prog == "fd":
         roots = [v for name, v in options if name == "--search-path"]
-        base = next((v for name, v in options if name == "--base-directory"), "")
+        based = [v for name, v in options if name in ("-C", "--base-directory")]
+        base = based[-1] if based else ""
         return [
             root if root.startswith(("/", "~", "$")) else posixpath.join(base, root)
             for root in roots or positional[1:] or ["."]
@@ -287,11 +304,19 @@ def _is_big_repo(path: str) -> bool:
 
 def _script(args: list[str], fed: str | None) -> str | None:
     """What a shell runs: its ``-c``, or the heredoc *fed* to it."""
-    for i, option in enumerate(args):
-        if re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", option):
-            return next((a for a in args[i + 1 :] if not a.startswith("-")), None)
-    file = any(not a.startswith("-") for a in args)
-    return None if file and "-s" not in args else fed
+    i, flags = 0, ""
+    while i < len(args) and args[i][:1] in ("-", "+") and args[i] != "--":
+        option = args[i]
+        i += 1
+        if option in ("--rcfile", "--init-file"):
+            i += 1
+        elif not option.startswith("--"):
+            flags += option
+            i += option.count("o") + option.count("O")  # each names a shell option
+    rest = [a for a in args[i:] if a != "--"]
+    if "c" in flags:
+        return rest[0] if rest else None
+    return fed if "s" in flags or not rest else None
 
 
 def _remote(args: list[str]) -> str:
