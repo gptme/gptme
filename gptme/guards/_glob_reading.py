@@ -22,11 +22,19 @@ _CHARACTER_CLASSES = {
     "xdigit": "0-9a-fA-F",
 }
 _CLASS_IN_BRACKETS = r"\[:\w+:\]|\[=.=\]|\[\.(?:.|[\w-]+)\.\]"
-_BRACKETS = re.compile(rf"\[([!^]?)(\]?(?:{_CLASS_IN_BRACKETS}|[^\]])*)\]", re.DOTALL)
+# A `]` right after `[` or `[!` is a member and never ends the brackets. The lookaheads
+# keep the search from trying it as the end when no other `]` follows.
+_NEGATION = r"[!^]|(?![!^])"
+_FIRST_MEMBER = r"(?:\]|(?!\]))"
+_BRACKETS = re.compile(
+    rf"\[({_NEGATION})({_FIRST_MEMBER}(?:{_CLASS_IN_BRACKETS}|[^\]])*)\]", re.DOTALL
+)
+_PLAIN_BRACKETS = re.compile(rf"\[(?:{_NEGATION}){_FIRST_MEMBER}[^\]]*\]")
 # grep has no `[:word:]` or `[:ascii:]`, and `[=a=]`, `[.a.]` and a range up to a class
-# have rules of their own.
+# have rules of their own. `[^]` ends only where `^` is no negation, and for Python a
+# range that runs backwards vanishes, so that a `!` after it negates.
 _UNCLEAR_IN_GREP = re.compile(
-    r"\[[.=](?!\])|\[[^\]\[]*\[[.=]|-\[:"
+    r"\[[.=](?!\])|\[[!^]?\]?[^\]\[]*\[[.=]|-\[:|\[\^\]|-.!"
     r"|\[:(?!(?:alnum|alpha|blank|cntrl|digit|graph|lower|print|punct|space|upper|xdigit):\])"
 )
 
@@ -46,7 +54,7 @@ def is_unclear_in_grep(pattern: str) -> bool:
     if _UNCLEAR_IN_GREP.search(rest):
         return True
     end = rest.rfind("]") + 1
-    return "[" in re.sub(r"\[[!^]?\]?[^\]]*\]", "", rest[:end]) + rest[end:]
+    return "[" in _PLAIN_BRACKETS.sub("", rest[:end]) + rest[end:]
 
 
 def bash_glob_pattern(pattern: str, *, caret_negates: bool = True) -> str:

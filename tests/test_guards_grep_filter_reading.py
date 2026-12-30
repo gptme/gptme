@@ -52,6 +52,12 @@ def _prints_secret(folder: Path, command: str) -> bool:
         "grep -r --exclude='[a[=-=]z]*' client .",
         "grep -r --exclude='[!*[:digit:]*' client .",
         "grep -r --exclude='[[:lower:]=[.]rod.env' client .",
+        # A `]` right after `[` is a member, so these brackets never end.
+        "grep -r --exclude='*[][:lower:][:upper:]' client .",
+        "grep -r --exclude='[][:alpha:][:space:]*' client .",
+        "grep -r --exclude='[!][:upper:][:digit:]*' client .",
+        "grep -r --exclude-dir='[][:lower:][:upper:]*' client .",
+        "grep -r --exclude='[x-.!]*' client .",
         "cat sub/[[=!=]p]*",
         "cat sub/[[.hyphen.]p]*",
         "cat sub/[![:nothing:]]*",
@@ -146,6 +152,8 @@ def test_filters_match_as_in_the_c_library() -> None:
         "[" * 40000 + "]",
         "[" + "[:a:]" * 8000 + "[",
         "[" * 40000,
+        "[]" * 20000,
+        "[]" + "[:a:]" * 8000,
     ],
 )
 def test_long_pattern_is_read_quickly(pattern: str) -> None:
