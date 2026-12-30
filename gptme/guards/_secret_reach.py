@@ -1001,7 +1001,8 @@ def _expand(
         next_paths: list[str] = []
         for parent in paths:
             if glob.has_magic(component):
-                dot_folders = _dot_folders(component)
+                # Only a folder has them.
+                dot_folders = _dot_folders(component) if os.path.isdir(parent) else []
                 if len(dot_folders) > budget.dot_folders_remaining:
                     budget.expansion_truncated = True
                     dot_folders = []

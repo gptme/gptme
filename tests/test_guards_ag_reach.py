@@ -672,3 +672,10 @@ def test_repeated_dot_globs_do_not_multiply(
     (tmp_path / ".a").write_text("x\n")
     # What was not looked at can hold a secret, so this asks.
     assert reads_secret(f"{reader} {'/'.join(['.*'] * 40)}", tmp_path)
+
+
+def test_dot_glob_below_many_files_is_not_cut_short(tmp_path: Path) -> None:
+    # Only a folder has `.` and `..`, so files don't count against the limit.
+    for number in range(200):
+        (tmp_path / f"f{number}").write_text("x\n")
+    assert not reads_secret("grep client_secret */.*", tmp_path)
