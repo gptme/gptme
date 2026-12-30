@@ -147,6 +147,62 @@ def test_null_search_name_does_not_abort_lookup(caller: str) -> None:
     assert result.name == "io.example/valid"
 
 
+@pytest.mark.parametrize("fields", [{"name": None}, {"name": ""}, {}])
+@pytest.mark.parametrize("has_partial_match", [False, True])
+def test_detail_name_falls_back_to_available_id(
+    fields: dict[str, object], has_partial_match: bool
+) -> None:
+    reg = MCPRegistry()
+    search_response = MagicMock()
+    search_response.json.return_value = {
+        "servers": (
+            [{"server": {"name": "io.example/x-extra"}}] if has_partial_match else []
+        )
+    }
+    detail_response = MagicMock()
+    detail_response.json.return_value = {"id": "io.example/x", **fields}
+
+    with patch(
+        "gptme.mcp.registry.requests.get",
+        side_effect=[search_response, detail_response],
+    ):
+        result = reg.get_server_details("io.example/x")
+
+    assert result is not None
+    assert result.name == "io.example/x"
+    assert not result.partial_match
+
+
+@pytest.mark.parametrize("fields", [{"name": None}, {"name": ""}, {}])
+@pytest.mark.parametrize("caller", ["get_server_details", "search_all"])
+@pytest.mark.parametrize("has_valid_result", [False, True])
+def test_nameless_search_entries_are_not_partial_matches(
+    fields: dict[str, object], caller: str, has_valid_result: bool
+) -> None:
+    reg = MCPRegistry()
+    response = MagicMock()
+    response.json.return_value = {
+        "servers": [
+            {"server": {"description": "x", **fields}},
+            *([{"server": {"name": "io.example/target"}}] if has_valid_result else []),
+        ]
+    }
+
+    with patch("gptme.mcp.registry.requests.get", return_value=response):
+        result = getattr(reg, caller)("target")
+
+    if caller == "search_all":
+        assert [server.name for server in result] == (
+            ["io.example/target"] if has_valid_result else []
+        )
+    elif has_valid_result:
+        assert result is not None
+        assert result.name == "io.example/target"
+        assert result.partial_match
+    else:
+        assert result is None
+
+
 def test_null_detail_args_and_tags_render_valid_configuration() -> None:
     reg = MCPRegistry()
     search_response = MagicMock()

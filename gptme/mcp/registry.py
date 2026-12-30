@@ -547,6 +547,8 @@ class MCPRegistry:
 
                 # Extract relevant fields from the API response
                 name = server_data.get("name") or ""
+                if not name:
+                    continue
                 description = server_data.get("description", "")
                 version = server_data.get("version", "")
 
@@ -754,7 +756,7 @@ class MCPRegistry:
                     raise ValueError("Registry config and metadata must be objects")
 
                 return MCPServerInfo(
-                    name=item.get("name", item.get("id", "")) or "",
+                    name=item.get("name") or item.get("id") or "",
                     description=item.get("description", ""),
                     command=config.get("command", ""),
                     args=config.get("args", []),
