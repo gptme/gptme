@@ -144,7 +144,7 @@ def test_login_invalid_auth_url_exits_cleanly(auth_url):
     result = CliRunner().invoke(main, ["login", "--auth-url", auth_url, "--no-browser"])
     assert result.exit_code == 1
     assert "Invalid auth URL" in result.output
-    assert "https://" in result.output
+    assert "Include the scheme, e.g. --auth-url https://example.com" in result.output
     assert not isinstance(result.exception, requests.exceptions.RequestException)
 
 
@@ -177,7 +177,7 @@ def test_login_invalid_proxy_reports_proxy_error(monkeypatch, proxy_var, args):
     assert result.exit_code == 1
     assert isinstance(result.exception, SystemExit)
     assert "Authorization request failed" in result.output
-    assert "Please check proxy URL" in result.output
+    assert "Invalid proxy URL" in result.output
     assert "Invalid auth URL" not in result.output
     assert "Include the scheme" not in result.output
 
