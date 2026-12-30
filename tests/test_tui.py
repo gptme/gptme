@@ -1,10 +1,12 @@
 """Tests for the Textual TUI (requires the `tui` extra)."""
 
+import asyncio
 import contextlib
 import json
 import os
 import signal
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -4921,10 +4923,77 @@ async def test_status_distinguishes_retained_log_from_provider_input(tmp_path):
     async with app.run_test(size=(160, 30)) as pilot:
         app._model = model
         app._update_status()
+        await app.workers.wait_for_complete()
         await pilot.pause()
         text = str(app.query_one("#status", Static).render())
         assert "last input 1k/10k (10%)" in text
         assert "log ~" in text
+
+
+@pytest.mark.asyncio
+async def test_keys_typed_right_after_enter_are_kept(tmp_path, monkeypatch):
+    """The composer was emptied when the app got to the submit, not at Enter."""
+    from textual import events
+
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+    submitted: list[str] = []
+
+    async def submit(text):
+        submitted.append(text)
+
+    monkeypatch.setattr(app, "_submit", submit)
+    async with app.run_test() as pilot:
+        # All at once, as after a stall: the app sees the submit after the last key.
+        chat_input = app.query_one("#input", ChatInput)
+        for key in ("a", "enter", "b", "c"):
+            char = key if len(key) == 1 else "\r"
+            chat_input.post_message(events.Key(key, char))
+        await pilot.pause()
+        assert submitted == ["a"]
+        assert chat_input.text == "bc"
+
+
+@pytest.mark.asyncio
+async def test_typing_works_while_the_log_is_counted(tmp_path, monkeypatch):
+    """A long log, or a tokenizer download, must not hold up the composer."""
+    from gptme.llm.models import ModelMeta
+
+    counting, release = threading.Event(), threading.Event()
+    counted: list[int] = []
+    gave_up: list[bool] = []
+
+    def slow_count(messages, _model):
+        counting.set()
+        if not release.wait(5):  # this ran on the event loop, so nothing releases it
+            gave_up.append(True)
+        counted.append(len(messages))
+        return 7000
+
+    monkeypatch.setattr("gptme.tui.app.len_tokens", slow_count)
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+    app._statusline_cmd = None
+    try:
+        async with app.run_test(size=(160, 30)) as pilot:
+            app._model = ModelMeta(provider="openai", model="gpt-4", context=10000)
+            app._update_status()
+            assert await asyncio.to_thread(counting.wait, 10)
+            await pilot.press("h", "i")
+            assert app.query_one("#input", ChatInput).text == "hi"
+            assert not gave_up, "typing had to wait for the count"
+            assert "log ~" not in str(app.query_one("#status", Static).render())
+
+            # However often the status changes meanwhile, one count follows.
+            app.manager.append(Message("system", "more"))
+            for _ in range(5):
+                app._update_status()
+            before = len(counted)
+            release.set()
+            await app.workers.wait_for_complete()
+            assert len(counted) - before <= 2
+            assert counted[-1] == len(app.manager.log)
+            assert "log ~7k" in str(app.query_one("#status", Static).render())
+    finally:
+        release.set()
 
 
 @pytest.mark.parametrize(

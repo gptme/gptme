@@ -37,6 +37,8 @@ concurrency:
 
 permissions:
   pull-requests: write
+  contents: read
+  actions: read  # last master run's measurements, for the comparison
 
 jobs:
   benchmark:
@@ -226,4 +228,58 @@ jobs:
           help.json
           cycle.json
           headless.json
+        if-no-files-found: ignore
+
+  tui-typing:
+    name: TUI Typing Benchmark (${{ matrix.os }})
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+    - uses: actions/checkout@v7
+
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        version: latest-known
+        prune-cache: true
+        python-version: '3.12'
+
+    - name: Install dependencies
+      run: uv sync --frozen --extra tui
+
+    - name: Get the last master run's measurements
+      # Only for the comparison table; none (first run, expired) is not a failure.
+      continue-on-error: true
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        run_id=$(gh run list --workflow benchmark.yml --branch master --event push \
+          --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+        if [ -n "$run_id" ]; then
+          gh run download "$run_id" --name "tui-typing-${{ matrix.os }}" --dir last-master || true
+        fi
+
+    - name: Measure typing in a real terminal
+      # Reported only, no limit yet: --max-delay-ms is for when the runners'
+      # variance is known (#7857). Wrong or missing text does fail.
+      run: |
+        compare=()
+        if [ -f last-master/tui-typing.json ]; then
+          compare=(--compare-to last-master/tui-typing.json)
+        fi
+        uv run --no-sync python scripts/bench_tui_typing.py \
+          ${compare[@]+"${compare[@]}"} \
+          --output tui-typing.json \
+          --markdown "$GITHUB_STEP_SUMMARY"
+
+    - name: Upload measurements
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: tui-typing-${{ matrix.os }}
+        path: tui-typing.json
         if-no-files-found: ignore

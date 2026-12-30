@@ -571,3 +571,24 @@ def test_a_very_long_run_of_blanks_is_counted(blank):
         pytest.skip("tokenizer data not available")
     text = "start" + blank * 1_500_000 + "end"
     assert 1_500_000 / 128 <= len_tokens(text, "gpt-4o") < 1_500_000
+
+
+def test_a_long_conversation_is_not_counted_again(monkeypatch):
+    """With more messages than cache entries, every lookup missed."""
+    from gptme.message import Message
+    from gptme.util import tokens as tokens_mod
+
+    encoded: list[str] = []
+
+    def encode(_tokenizer, text):
+        encoded.append(text)
+        return [0]
+
+    monkeypatch.setattr(tokens_mod, "_token_cache", {})
+    monkeypatch.setattr(tokens_mod, "get_tokenizer", lambda _model: object())
+    monkeypatch.setattr(tokens_mod, "encode_text", encode)
+    log = [Message("user", f"message {i}") for i in range(5000)]
+
+    assert tokens_mod.len_tokens(log, "gpt-4") == 5000
+    assert tokens_mod.len_tokens(log, "gpt-4") == 5000
+    assert len(encoded) == 5000
