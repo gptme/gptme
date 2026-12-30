@@ -338,7 +338,8 @@ def _pgrp_members(pgrp: int) -> list[int]:
             if not entry.name.isdigit():
                 continue
             try:
-                stat = (entry / "stat").read_text(encoding="utf-8")
+                # comm is arbitrary bytes, so a strict decode could raise
+                stat = (entry / "stat").read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue  # exited while scanning
             # "pid (comm) state ppid pgrp ..." -- comm may contain spaces/parens

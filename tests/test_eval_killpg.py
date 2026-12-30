@@ -6,6 +6,8 @@ import sys
 
 import pytest
 
+from gptme.eval.run import _pgrp_members
+
 _KILLPG_SCRIPT = """
 import os, signal, subprocess, sys, time
 from gptme.eval.run import _graceful_killpg
@@ -56,3 +58,29 @@ def test_graceful_killpg_kills_sigterm_ignoring_children_but_not_caller():
     assert p.returncode == 0, p.stderr
     assert "SURVIVED" in p.stdout
     assert f"CHILD {-signal.SIGKILL}" in p.stdout
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="needs a writable /proc/self/comm"
+)
+def test_pgrp_members_survives_process_name_that_is_not_utf8():
+    """The scan covers every process, so one odd name must not break cleanup."""
+    child = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import time; open('/proc/self/comm', 'wb').write(b'\\xff) \\xfe');"
+            " print(1, flush=True); time.sleep(60)",
+        ],
+        stdout=subprocess.PIPE,
+        start_new_session=True,
+    )
+    try:
+        assert child.stdout is not None
+        child.stdout.readline()
+        with open(f"/proc/{child.pid}/stat", "rb") as f:
+            assert b"\xff" in f.read()
+        assert _pgrp_members(child.pid) == [child.pid]
+    finally:
+        child.kill()
+        child.wait()
