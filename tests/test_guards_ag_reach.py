@@ -13,6 +13,12 @@ from gptme.tools.shell_validation import is_allowlisted
 
 
 @pytest.fixture
+def gnu_grep(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The rules of GNU grep, also when the tests run on a Mac."""
+    monkeypatch.setattr(_secret_reach, "_MAY_BE_BSD_GREP", False)
+
+
+@pytest.fixture
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".env").write_text("# API note\nAPI_KEY=synthetic\n")
@@ -559,6 +565,7 @@ def test_repeated_glob_is_expanded_once(
     assert 0 < calls.count("a[*]") < 10
 
 
+@pytest.mark.usefixtures("gnu_grep")
 def test_a_recursive_search_compares_an_include_with_the_file_name(
     tmp_path: Path,
 ) -> None:
@@ -592,6 +599,7 @@ def test_exclude_dir_glob_does_not_skip_a_folder_with_a_slash(
     assert not is_allowlisted(command, cwd=tmp_path)
 
 
+@pytest.mark.usefixtures("gnu_grep")
 def test_exclude_dir_glob_with_a_slash_excludes_one_folder(tmp_path: Path) -> None:
     for name in ("src", "sub"):
         (tmp_path / name).mkdir()

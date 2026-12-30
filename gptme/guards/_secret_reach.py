@@ -10,6 +10,7 @@ import glob
 import os
 import re
 import shlex
+import sys
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
@@ -459,6 +460,8 @@ def _parse_grep(
                 "--exclude-from": "exclude_from",
             }
         )
+        if _MAY_BE_BSD_GREP:  # only narrows the search, so the value is dropped
+            value_flags["--include-dir"] = "include_dir"
 
     def add_flag(flag: str) -> None:
         # Ripgrep's last case-mode option wins (GNU grep -s is unrelated).
@@ -470,6 +473,8 @@ def _parse_grep(
         if flag == "R":
             # GNU grep retains dereferencing even after a later -r/-d option.
             result.dereference = True
+        if flag == "S" and _MAY_BE_BSD_GREP and not ripgrep:
+            result.dereference = True  # BSD grep follows links with -S
         result.flags += flag
 
     def value_option(flag: str, value: str, raw_value: str = "") -> None:
@@ -482,8 +487,10 @@ def _parse_grep(
         elif flag in {"include", "exclude"}:
             result.filters.append((flag == "include", value))
         elif flag == "exclude_dir":
-            # grep drops a slash at the end of the pattern, but not of the folder.
-            result.exclude_dirs.append(value.rstrip("/") or value)
+            # GNU grep drops a slash at the end of the pattern, but not of the folder.
+            # BSD grep keeps it, and then the pattern skips nothing.
+            if not (_MAY_BE_BSD_GREP and value.endswith("/")):
+                result.exclude_dirs.append(value.rstrip("/") or value)
         elif flag == "exclude_from":
             try:
                 path = (
@@ -549,6 +556,10 @@ def _parse_grep(
                 # (block) is the safe reading.
                 result.flags = result.flags.replace(".", "")
                 continue
+            if _MAY_BE_BSD_GREP and not ripgrep and name == "--context" and not eq:
+                # BSD grep takes no number from the next word: that is the pattern,
+                # and what looks like the pattern is a file.
+                result.pattern_file = True
             if name in value_flags:
                 if eq:
                     raw_value = _raw_option_value(raw, name_length + 1)
@@ -593,6 +604,10 @@ def _parse_grep(
     result.files.extend(word for word, _ in operands)
     return result
 
+
+# The grep of macOS and the BSDs reads some options and file name filters differently.
+# GNU grep may be installed there as well, so a filter counts only if it does in both.
+_MAY_BE_BSD_GREP = sys.platform not in {"linux", "win32"}
 
 # GNU grep's long options, all of them: which short forms are unique depends on it.
 _GREP_LONG_OPTIONS = frozenset(
@@ -1276,17 +1291,29 @@ def _filter_matches(name: str, pattern: str, *, include: bool) -> bool:
     return any(matches) if include else all(matches)
 
 
-def _selected(grep: _Grep, path: str, root: str) -> bool:
+def _selected(grep: _Grep, path: str, root: str, operand: str) -> bool:
     basename = Path(path).name
+    below = os.path.relpath(path, root)
+    names = [basename]
+    if _MAY_BE_BSD_GREP:
+        # BSD grep compares the path from the operand on as well, and `*` matches a
+        # `/`. An exclude that matches only the path hides nothing from GNU grep.
+        names += [
+            f"{start.rstrip('/')}/{below}"
+            for start in _operand_spellings(root, operand)
+        ]
     # GNU grep uses the last matching rule; an initial include changes the
     # default to exclusion, while an initial exclude leaves it inclusion.
     selected = not grep.filters or not grep.filters[0][0]
     for include, pattern in grep.filters:
-        if _filter_matches(basename, pattern, include=include):
+        if any(
+            _filter_matches(n, pattern, include=include)
+            for n in (names if include else [basename])
+        ):
             selected = include
     if not selected:
         return False
-    dirs = Path(os.path.relpath(path, root)).parts[:-1]
+    dirs = Path(below).parts[:-1]
     return not any(
         _filter_matches(d, p, include=False) for d in dirs for p in grep.exclude_dirs
     )
@@ -1425,7 +1452,7 @@ def _check_reader_path(
             # FILE operand).
             if (
                 (is_secret(os.path.abspath(reached)) or links_to_secret(reached))
-                and _selected(grep, reached, path)
+                and _selected(grep, reached, path, operand)
                 and _matches_values(grep, reached)
             ):
                 return reached

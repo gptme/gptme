@@ -1,0 +1,94 @@
+"""The grep of macOS reads some options and file name filters differently from GNU grep."""
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from gptme.guards import _secret_reach
+from gptme.guards.secret_path import reads_secret
+from gptme.tools.shell_validation import is_allowlisted
+
+# Each prints the secret with the grep that comes with macOS.
+PRINTS_ON_A_MAC = [
+    "grep -r --exclude-dir=sub/ client .",
+    "grep -r --exclude-dir='*/' client sub",
+    "grep -r --include='sub/*' client sub",
+    "grep -r --include='sub/*' client sub/",
+    "grep -r --include='s*' client s*",
+    "grep -r --include=./sub/prod.env client .",
+    "grep -r --include=./sub/prod.env client",
+    "grep -r --include='*/*.env' client",
+    "grep -r --include-dir '*' client .",
+    "grep --context client sub/prod.env",
+    "grep -r --context client sub",
+    "grep -rS client links",
+]
+# These read no secret there, and GNU grep reads none either.
+HARMLESS = [
+    "grep -r --include='*.py' TODO src",
+    "grep -r --include='*.py' client .",
+    "grep -r --include='src/*' client src",
+    "grep -r --exclude-dir=sub --exclude-dir=links client .",
+    "grep -r --exclude='*.env' client .",
+    "grep --context=3 client a.py",
+]
+
+
+@pytest.fixture
+def folder(tmp_path: Path) -> Path:
+    for name in ("sub", "src", "links"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "sub" / "prod.env").write_text("client_secret=zq7VALUE\n")
+    (tmp_path / "links" / "prod.env").symlink_to(tmp_path / "sub" / "prod.env")
+    for name in ("a.py", "src/b.py"):
+        (tmp_path / name).write_text("client = 1  # TODO\n")
+    return tmp_path
+
+
+@pytest.fixture
+def mac(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_secret_reach, "_MAY_BE_BSD_GREP", True)
+
+
+@pytest.mark.usefixtures("mac")
+@pytest.mark.parametrize("command", PRINTS_ON_A_MAC)
+def test_asks_on_a_mac(folder: Path, command: str) -> None:
+    assert reads_secret(command, folder)
+    assert not is_allowlisted(command, cwd=folder)
+
+
+@pytest.mark.usefixtures("mac")
+@pytest.mark.parametrize("command", HARMLESS)
+def test_does_not_ask_on_a_mac(folder: Path, command: str) -> None:
+    assert not reads_secret(command, folder)
+    assert is_allowlisted(command, cwd=folder)
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["grep -r --exclude-dir=sub/ client .", "grep -r --include='sub/*' client sub"],
+)
+def test_gnu_grep_keeps_its_own_rules(
+    folder: Path, command: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_secret_reach, "_MAY_BE_BSD_GREP", False)
+    assert not reads_secret(command, folder)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="needs the grep of macOS")
+@pytest.mark.parametrize(
+    ("command", "prints"),
+    [(c, True) for c in PRINTS_ON_A_MAC] + [(c, False) for c in HARMLESS],
+)
+def test_the_lists_are_true(folder: Path, command: str, prints: bool) -> None:
+    result = subprocess.run(
+        ["/bin/bash", "-c", command.replace("grep", "/usr/bin/grep", 1)],
+        cwd=folder,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ("zq7VALUE" in result.stdout) is prints, result.stderr

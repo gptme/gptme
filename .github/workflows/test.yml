@@ -146,6 +146,8 @@ jobs:
             - 'gptme/prompts/**'
             - 'tests/!(test_)*.py'
             - 'tests/test_prompt_agent_file_walk.py'
+            - 'gptme/guards/_secret_reach.py'
+            - 'tests/test_guards_grep_on_a_mac.py'
             - 'uv.lock'
             - 'pyproject.toml'
             - '.github/workflows/test.yml'
@@ -715,7 +717,7 @@ jobs:
         TERM: xterm
         MODEL: local/test
       run: |
-        uv run pytest -v tests/test_prompt_agent_file_walk.py
+        uv run pytest -v tests/test_prompt_agent_file_walk.py tests/test_guards_grep_on_a_mac.py
 
   # Quick lockfile health check: verifies that [dependency-groups] resolves
   # and the installed env satisfies the two most basic CLI smoke tests.
