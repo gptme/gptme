@@ -23,6 +23,15 @@ from gptme.memory.schema import entry_from_text
         ),
         ("keywords:\n  - error: at: once\n", ["error: at: once"]),
         ("keywords:\n  -  \n  - # later\n  - python\n", ["python"]),
+        (
+            "keywords:\n  - error: [a, b]\n  - error:\n  - at: once # why\n",
+            ["error: [a, b]", "error:", "at: once"],
+        ),
+        (
+            "keywords: [error: [a, b], [c], {}, d]\n",
+            ["error: [a, b]", "[c]", "{}", "d"],
+        ),
+        ("keywords: [{c: d}, e]\n", ["{c: d}", "e"]),
         ("keywords:\n", []),
     ],
 )

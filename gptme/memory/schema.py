@@ -275,28 +275,33 @@ def name_if_no_keywords(text: str) -> str | None:
 
 
 def _yaml_list(text: str) -> list[str] | None:
-    """``[a, b]`` or ``- a`` as a list of the texts as written, or None.
+    """Items of ``[a, b]`` or ``- a`` as written, or None if it is not a list.
 
-    Typed loading would turn ``no`` into the keyword "False" and ``error: x``
-    into the text of a mapping.
+    Loading the values would turn ``no`` into the keyword "False" and
+    ``error: x`` into the text of a mapping, so anything but a plain or quoted
+    text is copied from the source.
     """
     import yaml  # fmt: skip
 
     if not text.startswith(("[", "-")):
         return None
     try:
-        loaded = yaml.load(text, Loader=yaml.BaseLoader)
+        root = yaml.compose(text, Loader=yaml.SafeLoader)
     except yaml.YAMLError:
         return None
-    if not isinstance(loaded, list):
+    if not isinstance(root, yaml.SequenceNode):
         return None
     items = []
-    for item in loaded:
-        if isinstance(item, dict):
-            items += [f"{k}: {v}" for k, v in item.items() if isinstance(v, str)]
-        elif isinstance(item, str) and item:
-            items.append(item)
-    return items
+    for node in root.value:
+        if isinstance(node, yaml.ScalarNode):
+            items.append(node.value)
+            continue
+        last = node
+        if isinstance(node, yaml.MappingNode) and not node.flow_style:
+            # A block mapping ends after a trailing comment, its last value before.
+            last = node.value[-1][1]
+        items.append(text[node.start_mark.index : last.end_mark.index].strip())
+    return [item for item in items if item]
 
 
 def _lenient_load(raw: str) -> dict[str, Any]:
