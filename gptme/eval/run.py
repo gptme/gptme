@@ -339,7 +339,13 @@ def _graceful_killpg(pgrp: int, grace_period: float = 2.0) -> None:
             try:
                 os.setpgid(0, os.getpgid(os.getppid()))
             except OSError:
-                pass  # parent is gone: we end with the group, the result is written
+                # Intentional fallback (e.g. after a session change or when
+                # the parent is gone): we stay in the group and signal it with
+                # ourselves. Callers have ignored SIGTERM and published their
+                # result, so the group never empties and the final SIGKILL
+                # below ends us after the grace period, with the children.
+                # Covered by tests/test_eval_killpg.py (gptme/gptme#7878).
+                pass
 
         os.killpg(pgrp, signal.SIGTERM)
         deadline = time.time() + grace_period
