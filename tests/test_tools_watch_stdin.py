@@ -184,7 +184,9 @@ def test_watch_run_preserves_explicit_pipe_input_and_cancellation() -> None:
     events = _wait_for_events(wid, min_events=1, timeout=5.0)
     assert events and "piped-ok" in events[0]
 
-    wid2 = _arm(f'run {py} -c "import time; time.sleep(30)"')
+    # `exec` so the shell is replaced by the sleeper: _kill_proc terminates only
+    # the Popen pid, and a non-exec shell (dash) would leave the child running.
+    wid2 = _arm(f'run exec {py} -c "import time; time.sleep(30)"')
     proc = watch._watches[wid2].proc
     assert proc is not None
     assert "Cancelled" in _cancel(wid2)
