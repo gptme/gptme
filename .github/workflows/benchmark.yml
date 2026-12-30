@@ -37,6 +37,8 @@ concurrency:
 
 permissions:
   pull-requests: write
+  contents: read
+  actions: read  # last master run's measurements, for the comparison
 
 jobs:
   benchmark:
@@ -198,6 +200,21 @@ jobs:
           exit 1
         fi
 
+    - name: Get the last master run's measurements
+      # Also after a failed threshold: that is when the side-by-side helps most.
+      if: ${{ !cancelled() && steps.cold.outcome != 'skipped' }}
+      # Only for the comparison table; a missing or unreadable artifact (first
+      # run, expired after 90 days, a fork PR's read-only token) is not a failure.
+      continue-on-error: true
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        run_id=$(gh run list --workflow benchmark.yml --branch master --event push \
+          --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+        if [ -n "$run_id" ]; then
+          gh run download "$run_id" --name benchmark-results --dir last-master || true
+        fi
+
     - name: Benchmark headless tool turn
       # Runs even if a startup threshold failed, so both signals are visible,
       # but not after a setup failure (the cold step never started).
@@ -207,11 +224,24 @@ jobs:
       # plus a tool-less control. Request counts, tool results and zero egress
       # are hard assertions; timings are reported as medians with no
       # thresholds until runner variance is understood (#6315).
+      #
+      # The process's CPU seconds and peak memory (from wait4, per child) are
+      # reported the same way, next to the last master run's. Peak memory has a
+      # limit: it was 135-145 MB in every scenario on one Linux machine on
+      # 2026-12-30 (5 samples each, medians within 6 MB of each other), so 250 MB (+75%) fails a real jump (an eager
+      # import of a heavy dependency, a buffer kept per turn) and not noise.
+      # CPU stays unlimited: it varies with the runner.
       run: |
         VENV_PATH=$(uv run python -c "import sys, os; print(os.path.dirname(os.path.dirname(sys.executable)))")
+        compare=()
+        if [ -f last-master/headless.json ]; then
+          compare=(--compare-to last-master/headless.json)
+        fi
         "$VENV_PATH/bin/python" scripts/bench_headless_tool_turn.py \
           --samples 5 \
           --timeout 30 \
+          --max-peak-rss-mb 250 \
+          "${compare[@]}" \
           --output headless.json \
           --markdown "$GITHUB_STEP_SUMMARY"
 
