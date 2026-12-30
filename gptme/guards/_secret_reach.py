@@ -1,28 +1,28 @@
 """Bounded glob and shallow recursive-grep reach; not a shell sandbox.
 
-No command evaluation, cwd tracking, deep walk or directory-symlink traversal.
+No command evaluation, deep walk or directory-symlink traversal.
 Complex grep patterns are conservative rather than evaluated with unbounded
 backtracking. File contents never enter refusal messages.
 """
 
 import fnmatch
 import glob
-import io
 import os
 import re
 import shlex
-import stat
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any
 
 from ._brace_expansion import expand_braces
 from ._credential_captured_stdin import hoisted_operands
 from ._credential_output import _SHELLS, _command_string, _last_command, _unwrap
 from ._credential_words import _hoisted_words, _split_words, argument_word
+from ._reach_inputs import link_targets, open_regular, ripgrep_config
+from ._secret_lines import READ_LIMIT, env_value_lines, npmrc_other_lines, read_start
 
 _LIMIT = 256
 # Names a command's globs may list after the entry budget runs out. Every
@@ -481,7 +481,7 @@ def _parse_grep(
                 path = (
                     os.path.join(workspace, value) if workspace is not None else value
                 )
-                with _open_regular(path) as stream:
+                with open_regular(path) as stream:
                     data = stream.read(65537)
             except OSError:
                 return
@@ -1158,148 +1158,18 @@ def _grep_may_print_values(grep: _Grep | None) -> bool:
     return not (set(grep.flags) & set("qlLc"))
 
 
-def _env_value_lines(lines: list[str]) -> list[str]:
-    """Lines of an env file that carry a value, incl. those of a quoted multiline one."""
-    kept: list[str] = []
-    quote = ""  # the quote a value opened on an earlier line
-    for line in lines:
-        if quote:
-            kept.append(line)
-            rest = line
-        elif "=" in line and not line.lstrip().startswith("#"):
-            kept.append(line)
-            value = line.partition("=")[2].lstrip()
-            if value[:1] not in ("'", '"'):
-                continue
-            quote, rest = value[0], value[1:]
-        else:
-            continue
-        if quote == '"':
-            rest = re.sub(r"\\.", "", rest)
-        if quote in rest:
-            quote = ""
-    return kept
-
-
-_READ_LIMIT = 65536
-
-
-def _open_regular(path: str) -> BinaryIO:
-    """Open a file for reading; OSError for a pipe or device, which could wait forever."""
-    # Windows has no O_NONBLOCK, and without O_BINARY reading ends at the first Ctrl-Z.
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-    fd = os.open(path, flags)
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
-        os.close(fd)
-        raise OSError(f"Not a regular file: {path}")
-    return os.fdopen(fd, "rb")
-
-
-def _read_start(path: str) -> str:
-    with io.TextIOWrapper(
-        _open_regular(path), encoding="utf-8", errors="replace", newline=""
-    ) as stream:
-        return stream.read(_READ_LIMIT)
-
-
-# What an ``.npmrc`` may hold without being a login: known settings with a value that
-# cannot be one. Anything not listed counts as a possible login, comments included.
-_NPM_SWITCHES = """
-    allow-same-version always-auth audit auto-install-peers bin-links color
-    commit-hooks dedupe-peer-dependents depth disallow-workspace-cycles
-    enable-pre-post-scripts engine-strict fetch-retries fetch-retry-factor
-    fetch-retry-maxtimeout fetch-retry-mintimeout fetch-timeout force
-    foreground-scripts format-package-lock frozen-lockfile fund git-tag-version
-    global hoist ignore-scripts ignore-workspace-root-check include-workspace-root
-    install-links json legacy-peer-deps link-workspace-packages lockfile
-    lockfile-version long manage-package-manager-versions maxsockets
-    min-release-age network-concurrency offline omit-lockfile-registry-resolved optional
-    package-lock package-lock-only package-manager-strict prefer-dedupe
-    prefer-frozen-lockfile prefer-offline prefer-online prefer-workspace-packages
-    production progress provenance recursive-install
-    resolve-peers-from-workspace-root save save-bundle save-dev save-exact
-    save-optional save-peer save-prod save-workspace-protocol shamefully-hoist
-    shared-workspace-lockfile shrinkwrap side-effects-cache sign-git-commit
-    sign-git-tag strict-peer-dependencies strict-peer-deps strict-ssl symlink
-    timeout unicode update-notifier verify-store-integrity workspace-concurrency
-    workspaces workspaces-update
-""".split()
-_NPM_WORDS = {
-    "access": "public restricted",
-    "allow-git": "all none root",
-    "audit-level": "info low moderate high critical none",
-    "auth-type": "legacy web",
-    "include": "prod dev optional peer",
-    "install-strategy": "hoisted nested shallow linked",
-    "loglevel": "silent error warn notice http timing info verbose silly",
-    "node-linker": "hoisted isolated pnp",
-    "omit": "dev optional peer",
-    "replace-registry-host": "never always npmjs",
-    "resolution-mode": "highest time-based lowest-direct",
-    "save-prefix": "^ ~",
-    "save-workspace-protocol": "rolling",
-}
-_NPM_VARIABLE = r"\$\{\w+\??\}"
-# Host, port and folders. A longer folder name could be a token,
-# ``https://npm.example/<token>/account/``.
-_NPM_ADDRESS = r"[A-Za-z0-9.-]+(?::\d{1,5})?(?:/[\w.~-]{0,11})*"
-
-
-def _npm_setting(key: str, value: str) -> str:
-    value = rf"(?:{value}|{_NPM_VARIABLE})?"
-    return rf"(?:{key})[ \t]*=[ \t]*(?:{value}|\"{value}\"|'{value}')"
-
-
-_NPM_SWITCH = rf"(?:{'|'.join(_NPM_SWITCHES)})"
-_NPM_LOGIN = r"_auth|_authToken|_password|username|email|certfile|keyfile"
-_NPM_HARMLESS_LINE = re.compile(
-    "|".join(
-        [
-            _NPM_SWITCH,  # without a value: true
-            rf"(?://{_NPM_ADDRESS}/:)?"
-            + _npm_setting(_NPM_SWITCH, r"(?:true|false|null|\d{1,9})"),
-            *(
-                _npm_setting(key, f"(?:{'|'.join(map(re.escape, words.split()))})")
-                for key, words in _NPM_WORDS.items()
-            ),
-            _npm_setting(
-                r"(?:@[\w.~-]+:)?registry",
-                rf"https?://(?:{_NPM_VARIABLE}(?::{_NPM_VARIABLE})?@)?{_NPM_ADDRESS}",
-            ),
-            # A login that is only named: ``_authToken=${NPM_TOKEN}``, or empty.
-            rf"(?://{_NPM_ADDRESS}/:)?" + _npm_setting(_NPM_LOGIN, _NPM_VARIABLE),
-        ]
-    ),
-    re.ASCII,
-)
-
-
-def _npmrc_other_lines(lines: list[str]) -> list[str]:
-    """Lines of an ``.npmrc`` that are not known to be harmless.
-
-    Many projects check in an ``.npmrc`` with settings only, and a search of the
-    project should not ask because of it.
-    """
-    return [
-        line
-        for line in lines
-        if (setting := line.removesuffix("\r").strip(" \t"))
-        and not _NPM_HARMLESS_LINE.fullmatch(setting)
-    ]
-
-
 def _matches_values(grep: _Grep, path: str) -> bool:
     if set(grep.flags) & set("qlLc"):
         return False
     npmrc = Path(path).name == ".npmrc"
     if npmrc:
         try:
-            text = _read_start(path)
+            text = read_start(path)
         except OSError:
             return False
         # What a longer file holds after the part that was read is unknown.
-        npmrc = len(text) < _READ_LIMIT
-        if npmrc and not _npmrc_other_lines(text.split("\n")):
+        npmrc = len(text) < READ_LIMIT
+        if npmrc and not npmrc_other_lines(text.split("\n")):
             return False
     # --passthru prints every searched line, including non-matches.
     if grep.passthru:
@@ -1307,7 +1177,7 @@ def _matches_values(grep: _Grep, path: str) -> bool:
     if grep.pattern_file or "v" in grep.flags or not grep.patterns:
         return True
     try:
-        text = _read_start(path)
+        text = read_start(path)
     except OSError:
         return False
     if "\0" in text[:4]:
@@ -1320,10 +1190,10 @@ def _matches_values(grep: _Grep, path: str) -> bool:
     if grep.crlf and "z" not in grep.flags:
         lines = [line.removesuffix("\r") for line in lines]
     if Path(path).name.startswith(".env") and not set(grep.flags) & {"C", "z"}:
-        lines = _env_value_lines(lines)
+        lines = env_value_lines(lines)
     # With -C a harmless line can bring its neighbours along.
     if npmrc and not set(grep.flags) & {"C", "z"}:
-        lines = _npmrc_other_lines(lines)
+        lines = npmrc_other_lines(lines)
     # Smart case is selected for the entire pattern set, not each alternative.
     ignore_case = "i" in grep.flags or (
         "S" in grep.flags
@@ -1560,7 +1430,34 @@ def find_secret_reach(
     links_to_secret: Callable[[str], bool] = lambda _path: False,
     workspace: Path | None = None,
 ) -> str | None:
-    """Find a literal reader's direct, glob or shallow recursive secret operand."""
+    """Find a literal reader's direct, glob or shallow recursive secret operand.
+
+    With a ripgrep config file, commands are judged both without and with it: it
+    can make rg print less (``--count``), and a command can turn it off.
+    """
+    find = partial(
+        _find_reach,
+        command,
+        is_secret,
+        normalize,
+        links_to_secret=links_to_secret,
+        workspace=workspace,
+    )
+    if found := find(rg_config=[]):
+        return found
+    config = ripgrep_config(workspace)
+    return find(rg_config=config) if config else None
+
+
+def _find_reach(
+    command: str,
+    is_secret: Callable[[str], bool],
+    normalize: Callable[[str], str],
+    *,
+    links_to_secret: Callable[[str], bool],
+    workspace: Path | None,
+    rg_config: list[str],
+) -> str | None:
     from ._bash_parse import parse_readings
 
     def anchor(path: str) -> str:
@@ -1648,6 +1545,14 @@ def find_secret_reach(
             if script := _command_string(words[1:], wrapper=name):
                 add_script(script)
             continue
+        if name == "ln":
+            # The link doesn't exist yet, so what a later command in the same
+            # line reads through it can only be judged here.
+            for linked, folder in link_targets(words[1:]):
+                path = os.path.join(normalize(folder), normalize(linked))
+                if is_secret(path) or links_to_secret(path):
+                    return linked
+            continue
         if name not in _READERS:
             continue
         grep: _Grep | None = None
@@ -1663,8 +1568,11 @@ def find_secret_reach(
                 # core.excludesfile can name one.
                 return (node.text or b"").decode(errors="replace")
         elif name in {"grep", "egrep", "fgrep", "rg"}:
+            # ``--no-config`` is believed only as the first argument: further on it can
+            # also be a pattern (``-e --no-config``) or a path (``-- --no-config``).
+            configured = name == "rg" and words[1:2] != ["--no-config"]
             grep = _parse_grep(
-                words[1:],
+                [*(rg_config if configured else []), *words[1:]],
                 ripgrep=name == "rg",
                 node=node,
                 extra_args=extra_arg_nodes,  # type: ignore[arg-type]
