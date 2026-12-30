@@ -80,7 +80,7 @@ def _host_matches(hostname: str, pattern: str) -> bool:
     pattern = pattern.lower()
     if pattern.startswith("*."):
         suffix = pattern[1:]  # ".example.com"
-        return hostname.endswith(suffix)
+        return hostname.endswith(suffix) and len(hostname) > len(suffix)
     return hostname == pattern
 
 
