@@ -14,6 +14,9 @@ from gptme.memory.schema import entry_from_text
         ),
         ("keywords:\n- fundraising\n", ["fundraising"]),
         ('keywords: ["raise money", seed]\n', ["raise money", "seed"]),
+        ("keywords: [no, null, 42]\n", ["no", "null", "42"]),
+        ("keywords: [python, error: timeout]\n", ["python", "error: timeout"]),
+        ("keywords:\n  - python\n  - error: timeout\n", ["python", "error: timeout"]),
         ("keywords:\n", []),
     ],
 )

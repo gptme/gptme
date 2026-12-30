@@ -274,17 +274,29 @@ def name_if_no_keywords(text: str) -> str | None:
     return m.group(2) if m else None
 
 
-def _flow_list(value: str) -> list[Any] | None:
-    """``[a, b]`` as a list, or None if the value is not a valid YAML list."""
+def _flow_list(value: str) -> list[str] | None:
+    """``[a, b]`` as a list of the texts as written, or None if it is not one.
+
+    Typed loading would turn ``no`` into the keyword "False" and ``error: x``
+    into the text of a mapping.
+    """
     import yaml  # fmt: skip
 
     if not value.startswith("["):
         return None
     try:
-        loaded = yaml.safe_load(value)
-    except (yaml.YAMLError, ValueError):
+        loaded = yaml.load(value, Loader=yaml.BaseLoader)
+    except yaml.YAMLError:
         return None
-    return loaded if isinstance(loaded, list) else None
+    if not isinstance(loaded, list):
+        return None
+    items = []
+    for item in loaded:
+        if isinstance(item, dict):
+            items += [f"{k}: {v}" for k, v in item.items() if isinstance(v, str)]
+        elif isinstance(item, str):
+            items.append(item)
+    return items
 
 
 def _lenient_load(raw: str) -> dict[str, Any]:
