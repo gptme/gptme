@@ -1,10 +1,66 @@
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act, cleanup } from '@testing-library/react';
 import { UpdateBanner } from '../UpdateBanner';
 import * as tauri from '@/utils/tauri';
+import * as serverStatus from '@/hooks/useTauriServerStatus';
+import { conversations$, type ConversationState } from '@/stores/conversations';
+import { serverRegistry$ } from '@/stores/servers';
 
 describe('UpdateBanner', () => {
+  const appServer = (managesLocalServer: boolean) =>
+    jest.spyOn(serverStatus, 'useTauriServerStatus').mockReturnValue({
+      isLoading: false,
+      managesLocalServer,
+      serverStatus: {
+        running: true,
+        port: 5701,
+        port_available: false,
+        manages_local_server: managesLocalServer,
+        existing_server_detected: !managesLocalServer,
+        auth_token: null,
+      },
+    });
+
+  beforeEach(() => {
+    appServer(true);
+  });
+
   afterEach(() => {
+    cleanup();
     jest.restoreAllMocks();
+    conversations$.set(new Map());
+  });
+
+  it.each([
+    ['the server of the app', 'http://127.0.0.1:5701', true, true],
+    ['a remote server', 'https://api.example.com', true, false],
+    ['a server the app did not start', 'http://127.0.0.1:5701', false, false],
+  ])('reports work on %s to the close question', async (_name, baseUrl, manages, running) => {
+    appServer(manages);
+    jest.spyOn(tauri, 'isTauriEnvironment').mockReturnValue(true);
+    jest.spyOn(tauri, 'isTauriAndroid').mockReturnValue(false);
+    jest.spyOn(tauri, 'listenTauri').mockResolvedValue(() => {});
+    const invokeMock = jest.spyOn(tauri, 'invokeTauri').mockResolvedValue({
+      current_version: '0.40.2',
+      available: null,
+      ready_version: '0.41.0',
+    });
+    const registry = serverRegistry$.peek();
+    serverRegistry$.set({
+      ...registry,
+      activeServerId: 'other',
+      servers: [...registry.servers, { ...registry.servers[0], id: 'work', baseUrl }],
+    });
+    conversations$.set(
+      new Map([['chat', { serverId: 'work', isGenerating: true } as ConversationState]])
+    );
+
+    render(<UpdateBanner />);
+
+    expect(await screen.findByRole('button', { name: 'Restart now' })).toBeInTheDocument();
+    expect(invokeMock).toHaveBeenCalledWith('set_work_running', { running });
+    expect(screen.queryAllByText(/Restarting now stops it/)).toHaveLength(running ? 1 : 0);
+    cleanup();
+    serverRegistry$.set(registry);
   });
 
   it('shows release notes, download progress, and Restart now / When I am done', async () => {

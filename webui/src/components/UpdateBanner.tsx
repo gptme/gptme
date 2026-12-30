@@ -1,7 +1,10 @@
 import { useEffect, useState, type FC } from 'react';
 import { use$ } from '@legendapp/state/react';
 import { Button } from '@/components/ui/button';
+import { useTauriServerStatus } from '@/hooks/useTauriServerStatus';
 import { conversations$ } from '@/stores/conversations';
+import { serverRegistry$ } from '@/stores/servers';
+import { isAppServerUrl } from '@/utils/localServer';
 import { isTurnRunning } from '@/utils/turnState';
 import { invokeTauri, isTauriAndroid, isTauriEnvironment, listenTauri } from '@/utils/tauri';
 
@@ -43,11 +46,27 @@ export const UpdateBanner: FC = () => {
     return false;
   });
 
+  // Closing the app stops only what runs on its own server; a chat on another
+  // server goes on there. Not known yet counts as its own.
+  const { managesLocalServer, serverStatus } = useTauriServerStatus();
+  const ownWorkRunning = use$(() => {
+    if (managesLocalServer === false) return false;
+    const { servers, activeServerId } = serverRegistry$.get();
+    for (const conv of conversations$.get().values()) {
+      if (!isTurnRunning(conv)) continue;
+      const server = servers.find((s) => s.id === (conv.serverId ?? activeServerId));
+      if (!server || !serverStatus || isAppServerUrl(server.baseUrl, serverStatus.port)) {
+        return true;
+      }
+    }
+    return false;
+  });
+
   // Sync active-work state to Rust so closing the window can ask before stopping it.
   useEffect(() => {
     if (!isDesktopTauri) return;
-    void invokeTauri('set_work_running', { running: anyWorkRunning }).catch(() => {});
-  }, [isDesktopTauri, anyWorkRunning]);
+    void invokeTauri('set_work_running', { running: ownWorkRunning }).catch(() => {});
+  }, [isDesktopTauri, ownWorkRunning]);
 
   const restart = async () => {
     try {
@@ -175,7 +194,7 @@ export const UpdateBanner: FC = () => {
               ? `gptme v${readyVersion} will restart when your current work finishes.`
               : `gptme v${readyVersion} is ready. It starts with the next restart.`}
           </p>
-          {anyWorkRunning && !restartWhenDone && (
+          {ownWorkRunning && !restartWhenDone && (
             <p className="text-xs text-muted-foreground">
               Something is still running. Restarting now stops it.
             </p>
