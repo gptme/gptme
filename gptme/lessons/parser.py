@@ -9,6 +9,15 @@ try:
 
     from ..util.frontmatter_yaml import FrontmatterLoader as _YamlSafeLoader
 
+    class _YamlTextLoader(_YamlSafeLoader):
+        """Keeps numbers, dates and yes/no words as the text in the file."""
+
+    for _tag in ("int", "float", "bool", "timestamp"):
+        _YamlTextLoader.add_constructor(
+            f"tag:yaml.org,2002:{_tag}",
+            lambda loader, node: loader.construct_scalar(node),
+        )
+
     HAS_YAML = True
 except ImportError:
     HAS_YAML = False
@@ -238,8 +247,8 @@ def _match_strings(match_data: dict, key: str, frontmatter_str: str) -> list[str
     """Return the entries of a ``match`` list as the author wrote them.
 
     YAML reads an unquoted ``404``, ``3.10`` or ``no`` as a number or bool, and
-    ``str()`` would turn the last two into ``3.1`` and ``False``. Such entries are
-    read again as plain text. Null, empty and nested entries are left out.
+    ``str()`` would turn the last two into ``3.1`` and ``False``. With such an entry
+    the list is read again as text. Null, empty and nested entries are left out.
     """
     value = match_data.get(key)
     # ``keywords: false`` says "none", it is not a word to look for
@@ -247,15 +256,8 @@ def _match_strings(match_data: dict, key: str, frontmatter_str: str) -> list[str
         return []
     items = value if isinstance(value, list) else [value]
     if any(item is not None and not isinstance(item, str) for item in items):
-        raw = yaml.load(frontmatter_str, Loader=yaml.BaseLoader)  # every scalar is text
-        raw_match = raw.get("match")
-        raw_value = raw_match.get(key) if isinstance(raw_match, dict) else None
-        raw_items = raw_value if isinstance(raw_value, list) else [raw_value]
-        if len(raw_items) == len(items):
-            items = [
-                raw_item if item is not None and not isinstance(item, str) else item
-                for item, raw_item in zip(items, raw_items)
-            ]
+        value = yaml.load(frontmatter_str, Loader=_YamlTextLoader)["match"][key]
+        items = value if isinstance(value, list) else [value]
     return [item for item in items if isinstance(item, str) and item.strip()]
 
 

@@ -40,11 +40,10 @@ def test_match_values_keep_their_spelling(
 def test_values_through_alias_and_merge(tmp_path: Path):
     aliased = _lesson(tmp_path, "codes: &c [404]\nmatch:\n  keywords: *c")
     assert parse_lesson(aliased).metadata.keywords == ["404"]
-    # The plain-text reading has no merged keys: the text entries must survive
     merged = _lesson(
         tmp_path, "base: &b\n  keywords: [git, 404]\nmatch:\n  <<: *b", "merged.md"
     )
-    assert "git" in parse_lesson(merged).metadata.keywords
+    assert parse_lesson(merged).metadata.keywords == ["git", "404"]
 
 
 def test_number_keyword_triggers_the_lesson(tmp_path: Path):
