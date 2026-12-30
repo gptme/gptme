@@ -147,6 +147,25 @@ def _parse_tools_allowlist(tools: str | None) -> list[str] | None:
     return names
 
 
+def _bind_without_name_lookup() -> None:
+    """Let the server listen without asking for the name of its address first.
+
+    ``http.server.HTTPServer`` looks that name up when it binds
+    (``socket.getfqdn``). Nothing uses it, and on macOS the answer can take
+    35 seconds, in which nobody can connect.
+    """
+    import socketserver
+
+    from werkzeug.serving import BaseWSGIServer
+
+    def server_bind(server: BaseWSGIServer) -> None:
+        socketserver.TCPServer.server_bind(server)
+        host, port = server.server_address[:2]
+        server.server_name, server.server_port = str(host), int(port)
+
+    BaseWSGIServer.server_bind = server_bind  # type: ignore[method-assign,assignment]
+
+
 def _is_reloader_parent(debug: bool) -> bool:
     """Whether this is Werkzeug's reloader parent, which never serves requests.
 
@@ -609,6 +628,7 @@ def serve(
         # to read, the question fails at once. --debug keeps it for breakpoint().
         if not debug:
             sys.stdin = open(os.devnull, encoding="utf-8")
+        _bind_without_name_lookup()
         # Flask would otherwise load .env/.flaskenv from the working directory.
         app.run(debug=debug, host=host, port=port, load_dotenv=False)
     finally:
