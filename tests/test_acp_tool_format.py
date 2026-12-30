@@ -1,0 +1,228 @@
+"""ACP chats use the tool format their model needs, and don't show native calls as text."""
+
+import asyncio
+import importlib
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+pytest.importorskip("acp")
+
+from gptme.acp.agent import GptmeAgent, _import_acp
+from gptme.acp.tool_format import (
+    NativeCallText,
+    prompted_tool_format,
+    resolve_tool_format,
+    visible_text,
+)
+from gptme.message import Message
+from gptme.tools.base import ToolSpec, get_tool_format
+
+NATIVE = "openai-subscription/gpt-6-luna"
+CALL = '@shell(call_1): {"command": "echo \\"}{\\" @x"}'
+
+
+def _filter(chunks) -> str:
+    calls = NativeCallText()
+    return "".join(calls.feed(chunk) for chunk in chunks) + calls.finish()
+
+
+BLOCK = '````shell\necho "}{" @x\n````\n'
+
+
+@pytest.mark.parametrize("size", [1, 3, 1000])
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        (f"Looking.\n{CALL}", f"Looking.\n{BLOCK}"),
+        (f"\n{CALL}\n{CALL}", f"\n{BLOCK}{BLOCK}"),
+        (f"One.\n\n{CALL}\nTwo.", f"One.\n\n{BLOCK}Two."),
+        (
+            '@save(c1): {"path": "q.txt", "content": "hello"}',
+            "````save q.txt\nhello\n````\n",
+        ),
+        (
+            '@my server/tool(call-1):\n{"n": 1}',
+            '````my server/tool\n{\n  "n": 1\n}\n````\n',
+        ),
+        # Not calls, or not complete: as written.
+        ("@erik (see below):\nhello\n@", "@erik (see below):\nhello\n@"),
+        ("a@b.c\n\n@dataclass\nclass A: {}", "a@b.c\n\n@dataclass\nclass A: {}"),
+        (f"```text\n{CALL}\n```\n{CALL}", f"```text\n{CALL}\n```\n{BLOCK}"),
+        ('Hm.\n@shell(c1): {"command": "cat <', 'Hm.\n@shell(c1): {"command": "cat <'),
+        ("@shell(c1): {nonsense} x", "@shell(c1): {nonsense} x"),
+        ("@" + "long " * 100, "@" + "long " * 100),
+    ],
+)
+def test_native_calls_become_code_blocks(text, shown, size):
+    chunks = [text[i : i + size] for i in range(0, len(text), size)]
+    assert _filter(chunks) == shown
+
+
+def test_format_is_chosen_as_in_the_cli(monkeypatch):
+    monkeypatch.delenv("TOOL_FORMAT", raising=False)
+    assert resolve_tool_format(NATIVE) == "tool"
+    assert resolve_tool_format(None) == "markdown"
+    monkeypatch.setenv("TOOL_FORMAT", "xml")
+    assert resolve_tool_format(NATIVE) == "xml"
+    monkeypatch.setenv("TOOL_FORMAT", "nonsense")
+    assert resolve_tool_format(NATIVE) == "tool"
+
+
+def test_chat_follows_its_newest_prompt():
+    old = Message("system", "p", metadata={"prompt_tool_format": "markdown"})
+    new = Message("system", "p", metadata={"prompt_tool_format": "tool"})
+    assert prompted_tool_format([old, Message("user", "hi")]) == "markdown"
+    assert prompted_tool_format([old, new, Message("user", "hi")]) == "tool"
+    assert prompted_tool_format([Message("system", "unstamped")]) is None
+
+
+def test_reopened_chat_shows_native_calls_as_blocks():
+    text = f"Looking.\n{CALL}"
+    native = Message("assistant", text, metadata={"tool_format": "tool"})
+    assert visible_text(native) == f"Looking.\n{BLOCK}"
+    assert visible_text(Message("assistant", text)) == text
+
+
+@pytest.mark.parametrize(
+    ("configured", "expected"), [("", "tool"), ("markdown", "markdown")]
+)
+def test_new_session_prompt_has_the_format(monkeypatch, tmp_path, configured, expected):
+    monkeypatch.setenv("TOOL_FORMAT", configured)
+    monkeypatch.setattr("gptme.acp.agent.get_logs_dir", lambda: tmp_path)
+    asked = []
+
+    def fake_prompt(**kwargs):
+        asked.append(kwargs["tool_format"])
+        return [Message("system", "prompt")]
+
+    monkeypatch.setattr("gptme.acp.agent.get_prompt", fake_prompt)
+    _import_acp()
+    agent = GptmeAgent()
+    agent._model = NATIVE
+    agent._tools = []
+    asyncio.run(agent.new_session(cwd=str(tmp_path), mcp_servers=[]))
+    assert asked == [expected]
+
+
+def test_native_call_runs_and_is_shown_as_a_block(monkeypatch):
+    """The whole turn: the call reaches the tool, the client gets clean text."""
+    _import_acp()
+    ran = []
+
+    def execute(code, args, kwargs):
+        ran.append(kwargs["command"])
+        yield Message("system", "file.txt")
+
+    spec = ToolSpec(name="shell", desc="", execute=execute, block_types=["shell"])
+    monkeypatch.setattr("gptme.tools.get_tool", {"shell": spec}.get)
+    chat_module = importlib.import_module("gptme.chat")
+    replies = iter(['Looking.\n@shell(call_1): {"command": "ls"}', "One file."])
+    formats = []
+
+    def fake_reply(*, on_token, tools, **kwargs):
+        formats.append((get_tool_format(), tools is not None))
+        reply = next(replies)
+        for char in reply:
+            on_token(char)
+        return Message("assistant", reply)
+
+    monkeypatch.setattr(chat_module, "_reply_with_overflow_recovery", fake_reply)
+    monkeypatch.setattr(chat_module, "prepare_messages", lambda msgs, *a, **k: msgs)
+
+    agent = GptmeAgent()
+    agent._conn = MagicMock()
+    agent._conn.session_update = AsyncMock()
+    agent._session_commands_advertised.add("s1")
+    agent._session_models["s1"] = NATIVE
+    prompt = Message("system", "p", metadata={"prompt_tool_format": "tool"})
+    log = MagicMock(log=[prompt], workspace=None, logdir=None)
+    log.append.side_effect = log.log.append
+    agent._registry.create("s1", log=log)
+    result = asyncio.run(
+        agent.prompt(prompt=[{"type": "text", "text": "go"}], session_id="s1")
+    )
+
+    assert result.stop_reason == "end_turn"
+    assert ran == ["ls"]
+    assert formats == [("tool", True), ("tool", True)]
+    updates = [c.kwargs["update"] for c in agent._conn.session_update.call_args_list]
+    text = "".join(u.content.text for u in updates if hasattr(u, "content"))
+    assert text == "Looking.\n````shell\nls\n````\nOne file."
+    started = [
+        u
+        for u in updates
+        if isinstance(u, dict) and u.get("sessionUpdate") == "tool_call"
+    ]
+    assert [u["rawInput"]["preview"] for u in started] == ["ls"]
+    assert '@shell(call_1): {"command": "ls"}' in log.log[2].content
+
+
+@pytest.mark.parametrize(
+    ("stamp", "expected"), [("markdown", ["new", "user"]), ("tool", ["user"])]
+)
+def test_chat_gets_a_new_prompt_when_its_model_needs_another_format(
+    monkeypatch, tmp_path, stamp, expected
+):
+    """The editor's model picker: a markdown chat goes on with a native-call model."""
+    monkeypatch.delenv("TOOL_FORMAT", raising=False)
+    _import_acp()
+    used = []
+
+    def fake_replacement(config, *, model, tool_format, previous_messages):
+        assert (model, tool_format) == (NATIVE, "tool")
+        return [Message("system", "new", metadata={"prompt_tool_format": tool_format})]
+
+    def fake_step(**kwargs):
+        used.append(kwargs["tool_format"])
+        yield Message("assistant", "ok")
+
+    monkeypatch.setattr("gptme.commands.llm._replacement_prompt", fake_replacement)
+    monkeypatch.setattr(importlib.import_module("gptme.chat"), "step", fake_step)
+    agent = GptmeAgent()
+    agent._session_commands_advertised.add("s1")
+    prompt = Message("system", "p", metadata={"prompt_tool_format": stamp})
+    log = MagicMock(log=[prompt], workspace=None, logdir=tmp_path)
+    log.append.side_effect = log.log.append
+    agent._registry.create("s1", log=log)
+    asyncio.run(agent.set_session_model(model_id=NATIVE, session_id="s1"))
+    asyncio.run(
+        agent.prompt(prompt=[{"type": "text", "text": "user"}], session_id="s1")
+    )
+    assert used == ["tool"]
+    assert [m.content for m in log.log[1:]] == [*expected, "ok"]
+
+
+def test_new_prompt_of_a_reopened_chat_leaves_host_tools_out(monkeypatch, tmp_path):
+    """The editor's MCP tools exist for this session only; the saved prompt stays."""
+    monkeypatch.delenv("TOOL_FORMAT", raising=False)
+    from gptme.tools import get_tools, set_tools
+
+    own, host = (
+        ToolSpec(name=name, desc=f"The {name} tool") for name in ("own", "host")
+    )
+    prompted = []
+
+    def fake_replacement(config, **kwargs):
+        prompted.extend(get_tools())
+        return [Message("system", "new", metadata={"prompt_tool_format": "tool"})]
+
+    monkeypatch.setattr("gptme.commands.llm._replacement_prompt", fake_replacement)
+    agent = GptmeAgent()
+    agent._tools = [own]
+    agent._session_tool_prompts["s1"] = [Message("system", "in markdown")]
+    log = MagicMock(
+        log=[Message("system", "p", metadata={"prompt_tool_format": "markdown"})],
+        logdir=tmp_path,
+    )
+    before = get_tools()
+    try:
+        set_tools([own, host])
+        agent._follow_tool_format("s1", log, NATIVE)
+        assert get_tools() == [own, host]
+    finally:
+        set_tools(before)
+    assert prompted == [own]
+    described = "".join(m.content for m in agent._session_tool_prompts["s1"])
+    assert "in markdown" not in described
+    assert "host" in described
