@@ -13,6 +13,8 @@ import json
 import re
 from typing import TYPE_CHECKING, Any
 
+from ..tools.native_names import canonical_tool_name
+
 if TYPE_CHECKING:
     from ..tools.base import ToolFormat
 
@@ -35,7 +37,7 @@ _PARAM_RE = re.compile(
 def _parse_invokes(text: str) -> list[tuple[str, dict[str, Any]]]:
     calls: list[tuple[str, dict[str, Any]]] = []
     for invoke in _INVOKE_RE.finditer(text):
-        name = invoke.group(1).strip()
+        name = canonical_tool_name(invoke.group(1).strip())
         kwargs: dict[str, Any] = {}
         for param in _PARAM_RE.finditer(invoke.group(2)):
             value: Any = param.group(3)
@@ -71,19 +73,24 @@ def normalize_dsml_tool_calls(
 
     calls: list[tuple[str, dict[str, Any]]] = []
     spans: list[tuple[int, int]] = []
+    wrapper_spans: list[tuple[int, int]] = []
     for call_block in _CALLS_RE.finditer(content):
         parsed = _parse_invokes(call_block.group(1))
         if parsed:
             calls.extend(parsed)
+            wrapper_spans.append(call_block.span())
             spans.append(call_block.span())
-    if not spans:
-        for invoke in _INVOKE_RE.finditer(content):
-            parsed = _parse_invokes(invoke.group(0))
-            if parsed:
-                calls.extend(parsed)
-                spans.append(invoke.span())
+    for invoke in _INVOKE_RE.finditer(content):
+        start, end = invoke.span()
+        if any(ws <= start and end <= we for ws, we in wrapper_spans):
+            continue
+        parsed = _parse_invokes(invoke.group(0))
+        if parsed:
+            calls.extend(parsed)
+            spans.append((start, end))
     if not calls:
         return content
+    spans.sort()
 
     pieces: list[str] = []
     last = 0

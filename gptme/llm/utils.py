@@ -482,9 +482,14 @@ class ThinkDelimiterSanitizer:
         body = tail[1:].lstrip("/").lower()
         if not body:
             return True
-        if "think".startswith(body) or "thinking".startswith(body):
-            return True
-        return body.startswith(("think", "thinking"))
+        for word in ("think", "thinking"):
+            if word.startswith(body):
+                return True
+            if body.startswith(word):
+                rest = body[len(word) :]
+                if not rest or rest[0] in " \t\r\n>":
+                    return True
+        return False
 
     def feed(self, chunk: str) -> str:
         data = self._buf + chunk

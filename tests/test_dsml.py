@@ -81,3 +81,38 @@ def test_think_sanitizer_handles_split_tags():
     assert out == "plan\nstill nesteddone"
     plain = ThinkDelimiterSanitizer()
     assert plain.feed("a < b") == "a < b"
+
+
+def test_normalize_dsml_canonicalizes_tool_name(monkeypatch):
+    import gptme.llm.dsml as dsml_mod
+
+    monkeypatch.setattr(
+        dsml_mod, "canonical_tool_name", lambda name: "shell" if name == "run" else name
+    )
+    content = _block("run", _param("command", "echo hi", "true"))
+    out = normalize_dsml_tool_calls(content, "tool")
+    assert "@shell(call_dsml_" in out
+
+
+def test_normalize_dsml_mixed_wrapped_and_bare_invoke():
+    wrapped = _block("shell", _param("command", "echo one", "true"))
+    bare_params = _param("command", "echo two", "true")
+    bare = (
+        f'<{MARK}DSML{MARK} invoke name="shell">\n{bare_params}\n'
+        f"</{MARK}DSML{MARK} invoke>"
+    )
+    content = f"text {wrapped}\nmore {bare}\ndone"
+    out = normalize_dsml_tool_calls(content, "tool")
+    assert f"<{MARK}DSML{MARK}" not in out
+    tooluses = list(ToolUse.iter_from_content(out, tool_format_override="tool"))
+    assert [t.kwargs for t in tooluses] == [
+        {"command": "echo one"},
+        {"command": "echo two"},
+    ]
+
+
+def test_think_sanitizer_does_not_hold_think_prefixed_words():
+    from gptme.llm.utils import ThinkDelimiterSanitizer
+
+    sanitizer = ThinkDelimiterSanitizer()
+    assert sanitizer.feed("a<thinkpad costs") == "a<thinkpad costs"
