@@ -25,10 +25,13 @@ _GARBLED = re.compile(
 # The other way round, Windows-1252 that happens to be valid UTF-8: the last letter of a
 # word and closing quotes, dashes, dots or hard spaces, as in "„Gruß“", "CAFÉ’S" or
 # French "« été »". Capitals up to "Æ" and "â" are left out: in UTF-8, "à", "ą", "Ơ" and
-# the lines of a table start with them. "»" comes last, or it would be "ễ" in "Nguyễn".
+# the lines of a table start with them. So are "Î" to "Ñ" and "×", which start Greek,
+# Russian and Hebrew letters, and "Ê»", the "ʻ" in "Oʻzbekiston". After a small letter,
+# "»" comes last, or it would be "ễ" in "Nguyễn".
 _WORD_AND_QUOTE = re.compile(
     rb"(?<=[A-Za-z\xc0-\xde\xe0-\xfe])\xdf[\x85\x91-\x97\x9b\xa0\xab\xbb]"
-    rb"|(?<=[A-Z\xc0-\xde])[\xc7-\xde][\x85\x91-\x97\x9b\xa0\xab\xbb]"
+    rb"|(?<=[A-Z\xc0-\xde])(?!\xca\xbb)[\xc7-\xcd\xd2-\xd6\xd8-\xde]"
+    rb"[\x85\x91-\x97\x9b\xa0\xab\xbb]"
     rb"|(?<=[a-z\xe0-\xfe])[\xe0\xe1\xe3-\xef]"
     rb"[\x85\x91-\x97\x9b\xa0][\x85\x91-\x97\x9b\xa0\xab\xbb]"
 )
