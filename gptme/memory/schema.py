@@ -29,6 +29,7 @@ _FRONTMATTER_RE = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*\r?\n?", re.DO
 _KV_RE = re.compile(
     r"^(?P<indent> *)(?P<key>[A-Za-z_][A-Za-z0-9_-]*):[ \t]*(?P<value>.*)$"
 )
+_LIST_ITEM_RE = re.compile(r"^ *-[ \t]+(.+)$")
 
 
 class MemoryParseError(ValueError):
@@ -275,26 +276,49 @@ def name_if_no_keywords(text: str) -> str | None:
 def _lenient_load(raw: str) -> dict[str, Any]:
     """Line-based fallback for frontmatter that PyYAML rejects (unquoted colons etc.).
 
-    Handles top-level scalars and a one-level nested block (``metadata:``).
-    Lists and deeper nesting are dropped; ``audit`` will flag those files later.
+    Handles top-level scalars, top-level lists (``keywords:``) and a one-level
+    nested block (``metadata:``). Deeper nesting is dropped; ``audit`` flags
+    those files.
     """
+    import yaml  # fmt: skip
+
+    def scalar_or_list(value: str) -> Any:
+        if value.startswith("["):
+            try:
+                loaded = yaml.safe_load(value)
+            except (yaml.YAMLError, ValueError):
+                loaded = None
+            if isinstance(loaded, list):
+                return loaded
+        return value.strip("'\"")
+
     data: dict[str, Any] = {}
     current: dict[str, Any] | None = None
+    key = ""
     for line in raw.splitlines():
+        item = _LIST_ITEM_RE.match(line)
+        # An item right after ``key:`` starts a list; one inside a nested block
+        # belongs to a deeper level.
+        if item and key and not current and data.get(key) in ({}, None):
+            data[key] = []
+        if item and isinstance(data.get(key), list):
+            data[key].append(item.group(1).strip().strip("'\""))
+            continue
         m = _KV_RE.match(line)
         if not m:
             continue
-        key, value = m.group("key"), m.group("value").strip()
+        value = m.group("value").strip()
         if m.group("indent"):
             if current is not None:
-                current[key] = value.strip("'\"")
+                current[m.group("key")] = value.strip("'\"")
             continue
+        key = m.group("key")
         if value == "":
             current = {}
             data[key] = current
         else:
             current = None
-            data[key] = value.strip("'\"")
+            data[key] = scalar_or_list(value)
     return data
 
 
@@ -328,6 +352,9 @@ def _as_list(
         not isinstance(value, list) or not all(isinstance(v, str) for v in value)
     ):
         raise MemoryFrontmatterError(f"invalid {field_name}: expected string list")
+    if isinstance(value, dict):
+        # An empty ``keywords:`` block; as text it would be the keyword "{}".
+        return []
     if not isinstance(value, list):
         return [str(value)]
     return [str(v) for v in value]
