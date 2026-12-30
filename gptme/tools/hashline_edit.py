@@ -685,6 +685,8 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
     # Stripped to the end of the file so that a comment's closing `*/` is seen.
     code = _code_lines(file_lines[start - 1 :])
 
+    square_depth = [0]
+
     def ends_rust_signature(text: str, depth: int) -> bool:
         """True when *text* opens/closes the body's braces, or ends with ``;``.
 
@@ -693,8 +695,13 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
         open the body. A closing brace also ends a complete one-line item.
         A semicolon only ends the item outside brackets, not inside ``[T; N]``.
         """
+        # Called once per line: track `[` so a brace inside an unfinished array
+        # type (`[u8; {` ... `}]`) is not mistaken for the body's.
+        square_depth[0] += text.count("[") - text.count("]")
         stripped = text.rstrip()
-        return stripped.endswith(("{", "}")) or (depth == 0 and stripped.endswith(";"))
+        if stripped.endswith(("{", "}")):
+            return square_depth[0] <= 0
+        return depth == 0 and stripped.endswith(";")
 
     # A Rust signature may go on after its brackets close: `) -> T`, `where` and
     # the `{` have lines of their own, at the header's indent.

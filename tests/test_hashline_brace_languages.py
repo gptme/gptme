@@ -244,6 +244,8 @@ def test_put_python_conditional_dict_with_floor_division(
     "item",
     [
         "fn first() -> [u8;\n    4]\n    {\n        [0; 4]\n    }\n",
+        "fn first() -> [u8; {\n    4\n}]\n{\n    [0; 4]\n}\n",
+        "fn first() -> [u8; {\n    4\n}\n]\n{\n    [0; 4]\n}\n",
         "fn first() {\n    let n = { 'outer: loop {\n        break 'outer 1;\n    } };\n    println!(\"{n}\");\n}\n",
         "fn first() {\n    let n = match true { _ => 'outer: loop {\n        break 'outer 1;\n    } };\n    println!(\"{n}\");\n}\n",
     ],
