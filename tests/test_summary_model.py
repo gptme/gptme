@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 import httpx2
 import pytest
-from openai import AuthenticationError, NotFoundError, RateLimitError
+from openai import APIStatusError, AuthenticationError, NotFoundError, RateLimitError
 
 from gptme.config.user import load_user_config
 from gptme.llm.models.resolution import get_model, get_summary_model_for
@@ -103,7 +103,12 @@ def test_failed_naming_does_not_warn(
 
 @pytest.mark.parametrize(
     ("status", "error_type"),
-    [(404, NotFoundError), (401, AuthenticationError), (429, RateLimitError)],
+    [
+        (404, NotFoundError),
+        (402, APIStatusError),
+        (401, AuthenticationError),
+        (429, RateLimitError),
+    ],
 )
 def test_summary_error_policy(
     monkeypatch, caplog, status: int, error_type: type
@@ -126,14 +131,37 @@ def test_summary_error_policy(
 
     monkeypatch.setattr("gptme.llm._chat_complete", complete)
     messages = [Message("user", "Please summarize this")]
-    if status == 404:
-        assert complete_summary(messages, "gemini/main") == "Useful title"
+    if status in (402, 404):
+        with caplog.at_level("INFO", logger="gptme.util.summary"):
+            assert complete_summary(messages, "gemini/main") == "Useful title"
         assert calls == ["gemini/unavailable", "gemini/main"]
         assert "[models].summary" in caplog.text
+        assert f"({status})" in caplog.text
     else:
         with pytest.raises(error_type):
             complete_summary(messages, "gemini/main")
         assert calls == ["gemini/unavailable"]
+
+
+def test_unpaid_main_model_keeps_its_own_error(monkeypatch) -> None:
+    """Without credits for either model, the main model's refusal is raised."""
+    _configure(monkeypatch, "gemini/unpaid")
+    calls: list[str] = []
+
+    def complete(messages, model: str, tools):
+        calls.append(model)
+        raise APIStatusError(
+            f"no credits for {model}",
+            response=httpx2.Response(
+                402, request=httpx2.Request("POST", "https://example.com")
+            ),
+            body=None,
+        )
+
+    monkeypatch.setattr("gptme.llm._chat_complete", complete)
+    with pytest.raises(APIStatusError, match="no credits for gemini/main"):
+        complete_summary([Message("user", "Please summarize this")], "gemini/main")
+    assert calls == ["gemini/unpaid", "gemini/main"]
 
 
 def test_summarize_str_rejects_incomplete_nonempty_output(monkeypatch) -> None:
@@ -258,7 +286,7 @@ def test_active_gemini_examples_do_not_reference_deprecated_models() -> None:
 
 
 @pytest.mark.parametrize("provider", ["anthropic", "subscription"])
-@pytest.mark.parametrize("status", [404, 401, 429, 500])
+@pytest.mark.parametrize("status", [404, 402, 401, 429, 500])
 def test_other_provider_error_policy(monkeypatch, provider: str, status: int) -> None:
     import anthropic
     import httpx2
@@ -290,7 +318,7 @@ def test_other_provider_error_policy(monkeypatch, provider: str, status: int) ->
         return "Recovered title", None
 
     monkeypatch.setattr("gptme.llm._chat_complete", complete)
-    if status == 404:
+    if status in (402, 404):
         assert complete_summary([], "gemini/main") == "Recovered title"
         assert len(calls) == 2
     else:

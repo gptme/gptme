@@ -841,7 +841,44 @@ def auth_openrouter(no_browser: bool):
     # Persist to config
     from ..config import set_config_value
 
-    set_config_value("env.OPENROUTER_API_KEY", api_key, local=True)
+    try:
+        set_config_value("env.OPENROUTER_API_KEY", api_key, local=True, reload=False)
+    except Exception as exc:
+        # The OAuth exchange already minted a permanent key on the user's
+        # OpenRouter account; the only copy is in memory. Show it only to a
+        # person at a terminal: when an agent runs this in a shell tool, or the
+        # output goes to a file or pipe, the key would land in the conversation
+        # (and at the model provider) or in a log.
+        console.print(
+            f"\n[red bold]✗ Could not save the API key to your gptme config:"
+            f" {escape(str(exc))}[/red bold]"
+        )
+        if sys.stdout.isatty():
+            console.print(
+                "\nYour new OpenRouter API key was created but not saved. Keep it"
+                " safe, then either fix the config file and add it manually as"
+                " [cyan]env.OPENROUTER_API_KEY[/cyan] (e.g. in"
+                " [cyan]config.local.toml[/cyan]), or export it:"
+            )
+            # soft_wrap: a real key is longer than 80 columns with the prefix,
+            # and a hard wrap would split it across lines (and past redaction).
+            console.print(
+                f"\n  OPENROUTER_API_KEY={api_key}\n",
+                markup=False,
+                highlight=False,
+                soft_wrap=True,
+            )
+        else:
+            console.print(
+                "\nYour new OpenRouter API key was created but not saved. It is not"
+                " printed because stdout is not a terminal; run `gptme-auth"
+                " openrouter` again from a terminal after fixing the config file."
+            )
+        console.print(
+            "You can revoke the key at https://openrouter.ai/settings/keys"
+            " if you do not need it."
+        )
+        sys.exit(1)
 
     console.print("\n[green bold]✓ Authentication successful![/green bold]")
     console.print(f"  API key saved to config (key: {escape(str(api_key[:16]))}…)")
