@@ -3533,8 +3533,9 @@ A provider-only value for ``default`` follows recommendations when gptme is
 updated; an explicit model ID pins your choice. ``summary`` requires a full
 ``provider/model`` ID.
 
-If the title model returns HTTP 404, naming retries once with the main model
-and logs which model failed and how to set ``[models].summary``. Authentication,
+If the title model returns HTTP 404 (not found) or 402 (not covered by your
+credits), naming retries once with the main model and logs which model failed
+and how to set ``[models].summary``. Authentication,
 rate-limit, and network errors do not trigger this fallback. A failed title does
 not mean the main chat model failed.
 
@@ -23814,7 +23815,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 410,365 source lines · 644,971 test lines · generated 2026-12-30T21:42:20+00:00
+Profile: **monorepo** · 410,374 source lines · 644,999 test lines · generated 2026-12-30T22:04:48+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23867,7 +23868,7 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 156,898 | 12,069 | 7% | 2026-12-30 |
+| Core | 156,907 | 12,069 | 7% | 2026-12-30 |
 | Tools | 72,630 | 0 | 0% | 2026-12-30 |
 | Web UI | 69,736 | 81,623 | 54% | 2026-12-30 |
 | Server | 34,587 | 0 | 0% | 2026-12-30 |
@@ -23878,7 +23879,7 @@ Counts exclude prose and configuration files.
 | site | 3,437 | 353 | 9% | 2026-12-30 |
 | docs | 734 | 0 | 0% | 2026-12-30 |
 | .github | 88 | 0 | 0% | 2026-12-30 |
-| Tests | 0 | 550,506 | 100% | 2026-12-30 |
+| Tests | 0 | 550,534 | 100% | 2026-12-30 |
 
 # Trend (weekly git samples)
 
@@ -23891,7 +23892,7 @@ Counts exclude prose and configuration files.
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
 | 2026-W52 | 38b893ea56 | 401,373 | 622,740 | `gptme/server/api_v2.py` (6,983) |
-| 2026-W53 | 8d7248e0ef | 410,365 | 644,971 | `gptme/server/api_v2.py` (7,079) |
+| 2026-W53 | 1890c2e658 | 410,374 | 644,999 | `gptme/server/api_v2.py` (7,079) |
 
 
    :parser: myst_parser.parsers.docutils_

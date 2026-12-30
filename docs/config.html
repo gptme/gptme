@@ -813,8 +813,9 @@ is also used for summaries, so they cost nothing either.
 A provider-only value for <code class="docutils literal notranslate"><span class="pre">default</span></code> follows recommendations when gptme is
 updated; an explicit model ID pins your choice. <code class="docutils literal notranslate"><span class="pre">summary</span></code> requires a full
 <code class="docutils literal notranslate"><span class="pre">provider/model</span></code> ID.</p>
-<p>If the title model returns HTTP 404, naming retries once with the main model
-and logs which model failed and how to set <code class="docutils literal notranslate"><span class="pre">[models].summary</span></code>. Authentication,
+<p>If the title model returns HTTP 404 (not found) or 402 (not covered by your
+credits), naming retries once with the main model and logs which model failed
+and how to set <code class="docutils literal notranslate"><span class="pre">[models].summary</span></code>. Authentication,
 rate-limit, and network errors do not trigger this fallback. A failed title does
 not mean the main chat model failed.</p>
 <p>Alternatively, set <code class="docutils literal notranslate"><span class="pre">MODEL</span></code> once in the <code class="docutils literal notranslate"><span class="pre">[env]</span></code> section — but do <strong>not</strong> add it twice, since TOML does not allow duplicate keys within the same table.</p>
