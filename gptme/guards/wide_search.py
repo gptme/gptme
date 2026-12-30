@@ -102,6 +102,7 @@ _VALUES: dict[str, frozenset[str]] = {
         "--timefmt --hintro --houtro --compress --scheme --authority".split()
     ),
 }
+_FIND_RUNS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 # Their folders come from a file.
 _LISTED = frozenset({"--in", "--in0", "--files0-from"})
 _SSH_VALUES = frozenset(f"-{c}" for c in "BbcDEeFIiJLlmOoPpQRSWw")
@@ -131,14 +132,15 @@ def _commands(
     """``(subshell, reads a pipe, moves the shell, words)`` of each simple command.
 
     A subshell is the numbers of the parentheses around it, outermost first. A
-    ``cd`` doesn't move the shell from a pipeline or the background. After ``||``
-    or in a function nobody knows: None.
+    ``cd`` doesn't move the shell from a pipeline or the background. After ``||``,
+    in a function or in a ``case`` nobody knows: None.
     """
     shell: tuple[int, ...] = ()
     outer: list[tuple[bool, list[str]]] = []  # commands cut in two by <(...)
     words: list[str] = []
     piped, opened = False, 0
     maybe = function = False
+    cases: list[int] = []  # how many subshells are around each open `case`
     previous: str | None = None
     for token in [*tokens, Op(";")]:
         if not isinstance(token, Op):
@@ -149,13 +151,18 @@ def _commands(
             outer.append((piped, words))
             words, piped = [], False
         else:
+            if strip_wrappers(words)[:1] == ["case"]:  # also after `do`
+                cases.append(len(shell))
+            elif words[:1] == ["esac"]:
+                cases = cases[:-1]
+            pattern = token == ")" and cases[-1:] == [len(shell)]
             if words:
                 moves = not piped and token not in ("|", "|&", "&")
-                unsure = maybe or function
+                unsure = maybe or function or cases
                 yield shell, piped, None if moves and unsure else moves, words
                 function = function and words[0] != "}"
             words, piped, maybe = [], token in ("|", "|&"), token == "||"
-            if token == ")" and outer:
+            if token == ")" and outer and not pattern:
                 shell = shell[:-1]
                 piped, words = outer.pop()
                 # `name()` starts a function; anything else goes on after `<(...)`.
@@ -247,7 +254,8 @@ def _roots(prog: str, args: list[str], reads_stdin: bool) -> list[str]:
         end = next(
             (i for i, a in enumerate(args) if a[0:1] in ("-", "(", "!")), len(args)
         )
-        depth = [args[i + 1] for i, a in enumerate(args[:-1]) if a == "-maxdepth"]
+        runs = next((i for i, a in enumerate(args) if a in _FIND_RUNS), len(args))
+        depth = [v for a, v in zip(args[:runs], args[1:]) if a == "-maxdepth"]
         return [] if _shallow(depth) else args[:end] or ["."]
 
     positional, options = _options(prog, args)
@@ -393,7 +401,7 @@ def _find_wide(
             ):
                 return hit
         elif prog in _VALUES or prog == "find":
-            if {"--version", "--help"} & set(rest):
+            if rest[:1] in (["--version"], ["--help"]):
                 continue
             if prog == "du" and limit is not None and limit <= MAX_DU_SECONDS:
                 continue
