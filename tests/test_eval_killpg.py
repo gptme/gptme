@@ -88,6 +88,53 @@ def test_exited_child_keeps_its_pid_until_reaped():
         child.wait(timeout=5)
 
 
+_STATUS_SCRIPT = """
+import os, subprocess, sys
+from gptme.eval.run import _graceful_killpg
+os.setpgrp()
+group = os.getpgrp()
+child = subprocess.Popen(
+    [sys.executable, '-c', 'raise SystemExit(3)'],
+    start_new_session=sys.argv[1] == 'own_group',
+)
+exited = os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+assert exited.si_status == 3
+_graceful_killpg(group, grace_period=1)
+print('STATUS', child.wait(timeout=5))
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "WNOWAIT"), reason="requires non-reaping waitid")
+@pytest.mark.parametrize(
+    ("placement", "expected"),
+    [
+        # Terminal teardown reaps it: Python then reads ECHILD as status 0.
+        pytest.param("in_group", 0, id="group-member-status-is-lost"),
+        pytest.param("own_group", 3, id="own-session-keeps-status"),
+    ],
+)
+def test_cleanup_takes_over_exit_status_of_group_children(
+    placement: str, expected: int
+):
+    """Group cleanup reaps exited members, so a ``Popen`` of theirs loses its status.
+
+    gptme/gptme#7879: a child that failed (exit 3) reads as 0 afterwards. That is
+    accepted because ``act_process`` is the only caller, runs it after the eval
+    result is stored, and reads no child status afterwards. Children of
+    ``execenv`` start their own session, so they are outside the group and keep
+    their status. A new caller that needs a status must read it first.
+    """
+    p = subprocess.run(
+        [sys.executable, "-c", _STATUS_SCRIPT, placement],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert p.returncode == 0, p.stderr
+    assert p.stdout.split() == ["STATUS", str(expected)]
+
+
 def test_cleanup_does_not_wait_for_or_kill_the_caller():
     """The child dies of SIGTERM, so there is nothing left to wait for."""
     child = "import time; print(1, flush=True); time.sleep(60)"
