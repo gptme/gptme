@@ -371,8 +371,15 @@ class HookRegistry:
                 and hasattr(result, "__iter__")
                 and not isinstance(result, str | bytes)
             ):
+                # Only iter() is guarded here: wrapping the iteration loop too
+                # would swallow TypeErrors raised inside an async generator hook
+                # body instead of letting the outer except block log them.
                 try:
-                    for msg in result:
+                    iterator = iter(result)
+                except TypeError:
+                    pass
+                else:
+                    for msg in iterator:
                         if isinstance(msg, Message):
                             content = str(msg.content) if msg.content else ""
                             preview = (
@@ -386,8 +393,6 @@ class HookRegistry:
                                 f"Async hook '{hook.name}' signaled StopPropagation "
                                 "(ignored in async mode)"
                             )
-                except TypeError:
-                    pass
             elif isinstance(result, Message):
                 content = str(result.content) if result.content else ""
                 preview = content[:100] + "..." if len(content) > 100 else content

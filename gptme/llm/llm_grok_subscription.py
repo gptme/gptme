@@ -39,6 +39,7 @@ import requests
 
 from ..credentials import get_credentials_dir
 from ..util.file_write import fsync_directory, write_private_text
+from ..util.loopback_server import LoopbackHTTPServer
 from .oauth_signin import (
     CANCEL_POLL_S,
     CANCEL_READ_TIMEOUT_S,
@@ -433,7 +434,7 @@ def oauth_authenticate(
             self.wfile.write(body)
 
     try:
-        server = http.server.HTTPServer(("127.0.0.1", OAUTH_CALLBACK_PORT), _Handler)
+        server = LoopbackHTTPServer(("127.0.0.1", OAUTH_CALLBACK_PORT), _Handler)
     except OSError as e:
         raise RuntimeError(
             f"Could not start callback server on port {OAUTH_CALLBACK_PORT}: {e}"

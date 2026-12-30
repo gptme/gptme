@@ -194,3 +194,21 @@ def test_non_utf8_editor_output_keeps_edit_on_utf8_locale(
     finally:
         if recorded.exists():
             Path(recorded.read_text()).unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("editor_value", ["", "   "])
+def test_empty_or_whitespace_editor_falls_back_to_nano(
+    monkeypatch: pytest.MonkeyPatch, editor_value: str
+) -> None:
+    """An empty or whitespace-only $EDITOR must fall back to nano instead of executing the temp file."""
+    import subprocess
+    from unittest.mock import Mock
+
+    monkeypatch.setenv("EDITOR", editor_value)
+    mock_run = Mock(return_value=subprocess.CompletedProcess([], 0))
+    monkeypatch.setattr("gptme.util.useredit.subprocess.run", mock_run)
+
+    assert edit_text_with_editor("before") == "before"
+    command = mock_run.call_args.args[0]
+    assert command[0] == "nano"
+    assert len(command) == 2

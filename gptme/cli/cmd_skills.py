@@ -209,7 +209,7 @@ def skills_search(query: str, limit: int):
 @skills.command("dirs")
 def skills_dirs():
     """Show directories searched for skills and lessons."""
-    from ..lessons.index import LessonIndex
+    from ..lessons.index import LessonIndex, _find_lesson_files
 
     index = LessonIndex()
 
@@ -218,7 +218,7 @@ def skills_dirs():
         exists = d.exists()
         count = 0
         if exists:
-            count = len(list(d.rglob("*.md"))) + len(list(d.rglob("*.mdc")))
+            count = len(_find_lesson_files(d))
         status = f"{count} files" if exists else "not found"
         icon = "+" if exists else "-"
         click.echo(f"  {icon} {d}  ({status})")

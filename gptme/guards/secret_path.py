@@ -8,6 +8,7 @@ secret-path shell command checks without importing ``gptme.hooks`` or
 from __future__ import annotations
 
 import functools
+import itertools
 import os
 import re
 import shlex
@@ -90,16 +91,20 @@ _AGENT_CREDENTIAL_ENV: tuple[tuple[str, str], ...] = (
 _credential_files_scan: ContextVar[list[str] | None] = ContextVar(
     "_credential_files_scan", default=None
 )
+# The same for ``_linked_secret_dirs``.
+_linked_dirs_scan: ContextVar[list[str] | None] = ContextVar(
+    "_linked_dirs_scan", default=None
+)
 
 _F = TypeVar("_F", bound=Callable[..., object])
 
 
 def _credential_files_scoped(func: _F) -> _F:
-    """Compute ``_agent_credential_files`` once per call of ``func``.
+    """Look up the locations that depend on the environment once per call of ``func``.
 
     A scan checks thousands of spellings, and each lookup costs a ``realpath``
-    per file. The list is not kept past the call: the environment, the cwd and
-    the symlinks it resolves can all change between two tool calls.
+    per file. The lists are not kept past the call: the environment, the cwd and
+    the symlinks they resolve can all change between two tool calls.
     """
 
     @functools.wraps(func)
@@ -107,9 +112,11 @@ def _credential_files_scoped(func: _F) -> _F:
         if _credential_files_scan.get() is not None:
             return func(*args, **kwargs)
         token = _credential_files_scan.set(_agent_credential_files())
+        linked_token = _linked_dirs_scan.set(_linked_secret_dirs())
         try:
             return func(*args, **kwargs)
         finally:
+            _linked_dirs_scan.reset(linked_token)
             _credential_files_scan.reset(token)
 
     return wrapper  # type: ignore[return-value]
@@ -146,6 +153,26 @@ def _agent_credential_files() -> list[str]:
                 if spelling not in files:
                     files.append(spelling)
     return files
+
+
+def _linked_secret_dirs() -> list[str]:
+    """Where entries of ``_SECRET_HOME_DIRS`` that are links (dotfiles) really are."""
+    scanned = _linked_dirs_scan.get()
+    if scanned is not None:
+        return scanned
+    dirs: list[str] = []
+    home = os.path.realpath(Path.home())
+    for secret_dir in _SECRET_HOME_DIRS:
+        path = _normalize_path_token(secret_dir)
+        real = os.path.realpath(path)
+        # A link to the home directory or above it would make everything secret.
+        if real == path or _path_has_prefix(home, real):
+            continue
+        # ``~/.pgpass`` linked to /dev/null turns the file off; no login is there.
+        if os.path.exists(real) and not (os.path.isfile(real) or os.path.isdir(real)):
+            continue
+        dirs.append(real)
+    return dirs
 
 
 _note_dirs_open: ContextVar[bool] = ContextVar("_note_dirs_open", default=False)
@@ -340,6 +367,7 @@ _ENV_TEMPLATE_SUFFIXES = (".example", ".sample", ".template", ".dist")
 _ENV_TEMPLATE_WORDS = frozenset({"example", "sample", "template", "dist"})
 
 
+@_credential_files_scoped
 def _is_secret_path(
     path: str, workspace: Path | None = None, exempt: Path | None = None
 ) -> bool:
@@ -373,6 +401,19 @@ def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
         if _path_has_prefix(expanded, secret_file) and not _is_open_note(
             expanded, secret_file
         ):  # the other files in this list have no folders in them
+            return True
+
+    linked_dirs = _linked_secret_dirs()
+    config_dir = (
+        os.path.realpath(_normalize_path_token(_GPTME_CONFIG_DIR))
+        if linked_dirs
+        else None
+    )
+    for linked_dir in linked_dirs:
+        # Only gptme's own folder has notes: ``memory`` in a linked ~/.ssh is no note.
+        if _path_has_prefix(expanded, linked_dir) and not (
+            linked_dir == config_dir and _is_open_note(expanded, linked_dir)
+        ):
             return True
 
     for prefix in _SECRET_ABS_PREFIXES:
@@ -642,6 +683,7 @@ def _glob_may_name_secret(pattern: str) -> bool:
     return False
 
 
+@_credential_files_scoped
 def _is_secret_target(literal: str, exempt_under: str | None = None) -> bool:
     """True if an absolute tool target, or the file it resolves to, is secret.
 
@@ -914,6 +956,44 @@ def _command_readings(cmd: str) -> list[str]:
     return list(dict.fromkeys((cmd, *joined)))
 
 
+# A literal ``cd`` that starts a command, up to the separator after it.
+_CD = re.compile(
+    r"(?:^|(?<=[;&|(\n]))[ \t]*"
+    r"(?:(?:[{!]|then|do|else|if|elif|while|until|builtin|command)[ \t]+)*"
+    r"cd(?:[ \t]+-[LPe@]+)*(?:[ \t]+--)?"
+    r"(?:[ \t]+('[^'\n]*'|\"[^\"\n]*\"|\$\([^()\n]*\)|`[^`\n]*`|[^\s;&|<>()'\"]+))??"
+    # A number is part of the redirection only after a space; ``a2>b`` is ``a2 >b``.
+    r"(?:(?:[ \t]*|[ \t]+[\d&])>{1,2}&?[ \t]*[^\s;&|<>()]+){0,8}[ \t]*(?:&&|\|\||;|\n)"
+)
+_CD_LIMIT = 64  # followed in one command; one with more is refused
+
+
+def _parts_after_cd(cmd: str, base: Path) -> Iterator[tuple[str, Path]]:
+    """What follows each literal ``cd`` in ``cmd``, with the folder it runs in.
+
+    Each part ends after the next ``cd``, whose own target is relative too. After a
+    ``cd`` to a folder only the shell knows (``cd "$dir"``, ``cd -``), parts are left
+    out until one names a whole path again.
+    """
+    folder: Path | None = base
+    moves = list(_CD.finditer(cmd))
+    for move, following in itertools.zip_longest(moves, moves[1:]):
+        word = move[1] or "~"
+        target = word.strip("'\"")
+        if word[0] != "'":
+            target = os.path.expandvars(target)
+        if word[0] not in "'\"":
+            target = os.path.expanduser(target)
+        if os.path.isabs(target) and "$" not in target and "`" not in target:
+            folder = Path(os.path.normpath(target))
+        elif target == "-" or "$" in target or "`" in target:
+            folder = None
+        elif folder is not None:
+            folder = Path(os.path.normpath(folder / target))
+        if folder is not None:
+            yield cmd[move.end() : following.end() if following else None], folder
+
+
 @_credential_files_scoped
 def _find_secret_path_in_cmd(
     cmd: str, workspace: Path | None = None, exempt: Path | None = None
@@ -926,6 +1006,17 @@ def _find_secret_path_in_cmd(
     for reading in _command_readings(cmd):
         if secret := _scan_for_secret_path(reading, workspace, exempt):
             return secret
+        try:
+            base = workspace if workspace is not None else _default_workspace()
+        except OSError:
+            continue  # the process cwd was removed
+        if sum(1 for _ in itertools.islice(_CD.finditer(reading), _CD_LIMIT + 1)) > (
+            _CD_LIMIT
+        ):
+            return f"more than {_CD_LIMIT} cd commands"
+        for part, folder in _parts_after_cd(reading, base):
+            if secret := _scan_for_secret_path(part, folder, exempt or base):
+                return secret
     return None
 
 

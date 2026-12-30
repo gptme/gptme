@@ -5,7 +5,8 @@ Two checks, both against what the tools really returned:
 - A reply that goes on after a tool call with "the output", or that holds gptme's
   own result text ("Ran command: …" and the output block) with lines no tool
   returned, was written by the model. It is cut there, so it never shows as a
-  result (:func:`cut_invented_result`, gptme/gptme#6520).
+  result (:func:`cut_invented_result`, gptme/gptme#6520). So is a file change
+  written in the same reply as a call whose result it depends on.
 - A final answer that says tests pass, names a file it saved or shows an output,
   when the tool results say otherwise, gets one correction round
   (:func:`correction_after_step`, gptme/gptme#6541, gptme/gptme#6490).
@@ -29,6 +30,14 @@ if TYPE_CHECKING:
 
 CORRECTION_PREFIX = "<system>gptme check: "
 REMOVED_MARKER = "*[gptme removed a tool result that the model wrote itself]*"
+# Text between the calls and the change is on the screen by then, so say what it was.
+WAIT_MARKER = (
+    "*[gptme runs the calls above first: what followed was written without their "
+    "results and is not kept]*"
+)
+
+# Tools whose result says nothing about the files that are changed next.
+_NO_NEWS = ("todo", "complete")
 
 # gptme's own framing of tool results. Every alternative must be followed by the
 # output it announces, so that a sentence mentioning the words is left alone.
@@ -144,6 +153,47 @@ def _result_after_call(text: str, tool_format: str | None = None) -> int | None:
             at = sum(len(line) + 1 for line in lines[:row])
             if not _in_unparsed_block(text, at):
                 return at
+    return None
+
+
+def _change_before_results(
+    text: str, tool_format: str | None = None
+) -> tuple[int, int] | None:
+    """A file change that could not know the result of the call before it.
+
+    Returns where that call ends and where the change starts.
+
+    Calls run once the reply has ended, so after ``cat a.py`` a patch in the same
+    reply rests on a guess of what is in the file (gptme/gptme#6542). Several
+    reads in a row are fine, and so is a test after a change.
+    """
+    from ..config import get_config
+    from ..tools import ToolUse, get_tool_for_langtag
+    from ..tools.base import get_tool_format
+    from .file_history import _FILE_TOOLS
+
+    if text.count("```") < 3 or (tool_format or get_tool_format()) != "markdown":
+        return None
+    asked: int | None = None
+    lines = text.split("\n")
+    for lang, first, last in _blocks(text):
+        tool = get_tool_for_langtag(lang) if lang else None
+        at = sum(len(line) + 1 for line in lines[:first])
+        if tool is None or _in_unparsed_block(text, at):
+            continue
+        if tool.name not in _FILE_TOOLS:
+            if last is not None and tool.name not in _NO_NEWS:
+                asked = last
+            continue
+        if asked is None:
+            continue
+        end = len("\n".join(lines[: asked + 1]))
+        # Someone who sets this to 0 wants every call of a reply to run.
+        if get_config().get_env_bool("GPTME_BREAK_ON_TOOLUSE") is False:
+            return None
+        # With nothing left to run, the turn would end without the change.
+        calls = ToolUse.iter_from_content(text[:end], tool_format_override="markdown")
+        return (end, at) if any(call.is_runnable for call in calls) else None
     return None
 
 
@@ -266,14 +316,31 @@ def invented_result_start(
 def cut_invented_result(
     text: str, messages: Sequence[Message] = (), tool_format: str | None = None
 ) -> str | None:
-    """``text`` without the invented result and everything after it, or None."""
-    start = invented_result_start(text, messages, tool_format)
-    return None if start is None else _cut_at(text, start)
+    """``text`` up to an invented result or a change that has to wait, or None."""
+    return _first_cut(
+        text,
+        invented_result_start(text, messages, tool_format),
+        None
+        if _writes_checkpoint(messages)
+        else _change_before_results(text, tool_format),
+    )
 
 
-def _cut_at(text: str, start: int) -> str:
-    kept = text[:start].rstrip()
+def _first_cut(
+    text: str, invented: int | None, change: tuple[int, int] | None
+) -> str | None:
+    # An invented result between the call and the change is still an invented one.
+    if change is not None and (invented is None or change[1] <= invented):
+        return f"{text[: change[0]].rstrip()}\n\n{WAIT_MARKER}"
+    if invented is None:
+        return None
+    kept = text[:invented].rstrip()
     return f"{kept}\n\n{REMOVED_MARKER}" if kept else REMOVED_MARKER
+
+
+def cut_marker(text: str) -> str:
+    """The note that a cut left at the end of ``text``."""
+    return WAIT_MARKER if text.endswith(WAIT_MARKER) else REMOVED_MARKER
 
 
 def cut_while_streaming(
@@ -289,8 +356,14 @@ def cut_while_streaming(
     line = output[output.rfind("\n", 0, -1) + 1 :]
     if not line.startswith("```") or _writes_checkpoint(messages):
         return None
-    start = _result_after_call(output, tool_format)
-    return None if start is None else _cut_at(output, start)
+    if (
+        _result_after_call(output, tool_format) is None
+        and _change_before_results(output, tool_format) is None
+    ):
+        return None
+    # The reply ends here, so this is the check at its end: a result that the
+    # model wrote before the calls has to go as well.
+    return cut_invented_result(output, messages, tool_format)
 
 
 # --- claims in the final answer ---------------------------------------------

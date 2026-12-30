@@ -9,6 +9,7 @@ import {
   conversations$,
   initConversation,
   replaceLog,
+  setConnected,
   setGenerating,
   updateConversationData,
 } from '@/stores/conversations';
@@ -149,6 +150,7 @@ beforeEach(() => {
     },
     {}
   );
+  setConnected('upload-existing', true);
 });
 afterEach(() => {
   jest.restoreAllMocks();

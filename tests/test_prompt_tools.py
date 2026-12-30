@@ -115,6 +115,27 @@ def test_prompt_tools(tool_format: ToolFormat, example: bool, expected, not_expe
         assert not_expect not in prompt
 
 
+@pytest.mark.parametrize("tool_format", ["markdown", "xml"])
+def test_prompt_without_examples_shows_a_patch_that_applies(
+    tool_format, tmp_path, monkeypatch
+):
+    """The instructions only name the markers, so `--system short` never showed them."""
+    clear_tools()
+    tools = init_tools(allowlist=["patch", "shell", "save", "read"])
+    prompt = next(prompt_tools(tools, tool_format, examples=False)).content
+
+    call = next(
+        use
+        for use in ToolUse.iter_from_content(prompt, tool_format_override=tool_format)
+        if use.tool == "patch"
+    )
+    file = tmp_path / "hello.py"
+    file.write_text('print("Hello world")\n')
+    monkeypatch.chdir(tmp_path)
+    list(call.execute())
+    assert file.read_text() == 'print("Hello Bob")\n'
+
+
 def test_prompt_tools_reasoning_model_skips_examples_native_format():
     """Reasoning models skip examples in native tool-calling format (OpenAI best practice)."""
     clear_tools()
@@ -474,18 +495,15 @@ def test_text_format_without_examples_shows_runnable_calls(tool_format, allowlis
 
 @pytest.mark.parametrize("tool_format", ["markdown", "xml"])
 def test_tool_without_a_sample_shows_its_own_example_call(tool_format):
-    """A bare block with no path or body would not run: patch needs both."""
+    """A bare block with no path or body would not run: append needs both."""
     clear_tools()
-    tools = init_tools(allowlist=["patch"])
+    tools = init_tools(allowlist=["append"])
     prompt = next(prompt_tools(tools, tool_format, examples=False)).content
 
     assert "(input for the tool)" not in prompt
     (call,) = ToolUse.iter_from_content(prompt, tool_format_override=tool_format)
-    assert call.tool == "patch"
-    assert call.args and "src/hello.py" in call.args[0]
-    body = call.content or ""
-    assert "<<<<<<< ORIGINAL" in body
-    assert ">>>>>>> UPDATED" in body
+    assert call.tool == "append"
+    assert call.args and call.content
 
 
 @pytest.mark.parametrize(

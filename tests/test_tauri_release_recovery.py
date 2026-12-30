@@ -85,10 +85,16 @@ def test_linux_callback_check_runs_only_on_the_linux_release_leg() -> None:
     root = Path(__file__).resolve().parents[1]
     steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["release"]["steps"]
     script_steps = [s for s in steps if "tauriScript" in (s.get("with") or {})]
-    # Real expression from the workflow, not a paraphrase.
+    # Real expressions from the workflow, not a paraphrase. The signed macOS
+    # step has its own dmg-notarizing script, which never runs the verifier.
     assert [s["with"]["tauriScript"] for s in script_steps] == [
-        "${{ matrix.platform == 'ubuntu-24.04' && 'bash scripts/release-appimage.sh' || '' }}"
+        "bash ../.workflow-actions/tauri/scripts/release-macos.sh",
+        "${{ matrix.platform == 'ubuntu-24.04' && 'bash scripts/release-appimage.sh' || '' }}",
     ]
+    assert (
+        "verify-linux-callback"
+        not in (root / "tauri/scripts/release-macos.sh").read_text()
+    )
     # No release step invokes the verifier directly; only the Linux script does.
     assert not [s for s in steps if "verify-linux-callback" in s.get("run", "")]
     assert (

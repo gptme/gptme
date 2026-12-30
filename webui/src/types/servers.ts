@@ -6,6 +6,9 @@ export interface ServerConfig {
   useAuthToken: boolean;
   /** Short-lived instance-scoped SSE token (gptme-cloud#1076). Used for EventSource ?token= instead of the Supabase JWT. */
   sseToken?: string | null;
+  /** The account a gptme.ai app pass (`gptme_pat_…`) was made for, as the server named it at sign-in.
+   *  Bound to that pass: it counts only while `authToken` is still `token`. */
+  passAccount?: { token: string; id: string } | null;
   createdAt: number;
   lastUsedAt: number;
   isPreset?: boolean; // pre-configured servers can't be deleted

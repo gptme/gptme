@@ -47,10 +47,10 @@ def edit_text_with_editor(initial_text: str, ext: str | None = None) -> str:
             initial_file.write(initial_text)
 
         # use vi or die trying
-        editor = os.environ.get("EDITOR", "nano")
+        editor = os.environ.get("EDITOR", "").strip() or "nano"
 
         # Open the file in the user's editor.
-        command = [*split_command(editor), temp_filename]
+        command = [*(split_command(editor) or ["nano"]), temp_filename]
         logger.debug("Running editor: %s", command)
         p = subprocess.run(command, check=False)
         # now, we wait

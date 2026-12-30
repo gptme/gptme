@@ -482,6 +482,8 @@ def providers_test(provider_name: str):
     click.echo()
 
     # Try to connect and list models
+    from ..llm.credential_errors import redact_keys  # fmt: skip
+
     try:
         from openai import NotFoundError, OpenAI  # fmt: skip
 
@@ -495,7 +497,7 @@ def providers_test(provider_name: str):
             # Not found, or a web page, which the SDK trips over (AttributeError).
             click.echo("   ❌ The server answers, but not with a list of models.")
             if isinstance(e, NotFoundError):
-                click.echo(f"      It says: {e}")
+                click.echo(f"      It says: {redact_keys(str(e), [api_key])}")
             if not provider_cfg.base_url.rstrip("/").endswith("/v1"):
                 click.echo("      Check the base URL: it usually ends in /v1.")
             sys.exit(1)
@@ -525,7 +527,8 @@ def providers_test(provider_name: str):
                 )
 
     except Exception as e:
-        click.echo(f"   ❌ Connection failed: {e}")
+        # Some servers repeat the key they refused
+        click.echo(f"   ❌ Connection failed: {redact_keys(str(e), [api_key])}")
         sys.exit(1)
 
 
@@ -1659,6 +1662,19 @@ def tools_info(
     )
 
 
+def _annotations(fn: Callable[..., Any]) -> dict[str, Any]:
+    """The annotations of ``fn``, where a name that is not defined does no harm.
+
+    Python 3.14 evaluates annotations on first access, all of them at once: one
+    type that is only imported for type checking makes the plain attribute raise.
+    """
+    if sys.version_info >= (3, 14):
+        import annotationlib  # fmt: skip
+
+        return annotationlib.get_annotations(fn, format=annotationlib.Format.FORWARDREF)
+    return getattr(fn, "__annotations__", {})
+
+
 def _parse_call_arg(fn: Callable[..., Any], key: str, value: str) -> Any:
     """Convert a ``key=value`` string to the type ``fn`` declares for ``key``.
 
@@ -1672,10 +1688,10 @@ def _parse_call_arg(fn: Callable[..., Any], key: str, value: str) -> Any:
     from pydantic.errors import PydanticUserError  # fmt: skip
 
     fn = inspect.unwrap(fn)
-    annotation = getattr(fn, "__annotations__", {}).get(key)
-    if annotation is None:
-        return value
     try:
+        annotation = _annotations(fn).get(key)
+        if annotation is None:
+            return value
         # One parameter at a time: another annotation may name a type that is
         # only imported for type checking.
         hint = get_type_hints(
@@ -1683,7 +1699,7 @@ def _parse_call_arg(fn: Callable[..., Any], key: str, value: str) -> Any:
             globalns=getattr(fn, "__globals__", {}),
         )[key]
         adapter = TypeAdapter(hint)
-    except (NameError, TypeError, PydanticUserError):
+    except (AttributeError, NameError, TypeError, PydanticUserError):
         return value
 
     try:
@@ -2268,14 +2284,18 @@ def models_test(model_name: str | None, as_json: bool):
         click.echo("   Sending test message...")
 
     # Make a minimal API call
+    # Imported out here: init_llm raises too, and the handler needs it.
+    from ..llm.credential_errors import without_sent_key  # fmt: skip
+
     try:
         init_llm(provider)
         from ..llm import _chat_complete  # fmt: skip
         from ..llm.retry_policy import limit_attempts  # fmt: skip
+        from ..llm.sent_keys import capture_sent_keys  # fmt: skip
 
         start = time.monotonic()
         # A chat waits out an outage for minutes. A test has to say what's wrong.
-        with limit_attempts(2):
+        with limit_attempts(2), capture_sent_keys():
             response, metadata = _chat_complete(
                 [
                     Message("system", "You are a test assistant."),
@@ -2303,11 +2323,12 @@ def models_test(model_name: str | None, as_json: bool):
             click.echo(f"✅ Model {model_name!r} is working correctly")
 
     except Exception as e:
-        result["error"] = str(e)
+        # Some servers repeat the key they refused
+        result["error"] = without_sent_key(str(e), str(provider), e)
         if as_json:
             click.echo(json.dumps(result, indent=2))
         else:
-            click.echo(f"   ❌ Request failed: {e}")
+            click.echo(f"   ❌ Request failed: {result['error']}")
             from ..llm.llm_openai import NotAChatReplyError  # fmt: skip
 
             if isinstance(e, NotAChatReplyError):

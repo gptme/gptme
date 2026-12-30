@@ -20,6 +20,21 @@ updates:
     directory: "/" # Location of package manifests
     schedule:
       interval: "weekly"
+    # Majors that pyproject.toml caps on purpose (the reason is next to each
+    # cap). Dependabot raises the cap anyway, and one of these keeps the whole
+    # majors group red. Remove the entry together with the cap.
+    ignore:
+      - dependency-name: "mcp"
+        update-types:
+          - "version-update:semver-major"
+      # Capped inside 1.x: ignoring only the major would offer the newest 1.x to
+      # the minor/patch group, which merges by itself.
+      - dependency-name: "anthropic"
+        versions:
+          - ">1.13.0"
+      - dependency-name: "sphinx"
+        update-types:
+          - "version-update:semver-major"
     # One PR for routine minor/patch bumps, one for majors (reviewed by hand).
     groups:
       python-minor-patch:

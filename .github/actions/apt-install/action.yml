@@ -1,5 +1,5 @@
 name: Install apt packages
-description: Repair the runner's Ubuntu apt sources, drop unused Microsoft sources, then update and install
+description: Repair the runner's Ubuntu apt sources, drop unused Microsoft sources, then update and install (each network phase bounded, three tries)
 inputs:
   packages:
     description: Packages to install (whitespace-separated)
@@ -35,8 +35,35 @@ runs:
         # The Microsoft repo is unused here and its intermittent 403s fail `apt-get update`.
         # `shell: bash` runs with pipefail; grep exits 1 when nothing matches.
         { grep -rlF packages.microsoft.com /etc/apt/sources.list.d/ || true; } | xargs -r sudo rm -f
-        sudo apt-get update
         read -r -a packages <<< "$(printf '%s' "$PACKAGES" | tr '[:space:]' ' ')"
-        if [ "${#packages[@]}" -gt 0 ]; then
-          sudo apt-get install -y "${packages[@]}"
-        fi
+        # A bad mirror can hang apt for the whole 30-minute job and, in the merge
+        # queue, cost every pull request behind it. So each network phase (update,
+        # download) gets its own limit and the pair is tried three times. The
+        # download limit grows per try (120s, 240s, 360s): a hang is cut early,
+        # while a slow mirror gets enough time in total, because apt keeps
+        # finished packages and resumes the partial one. The install itself runs
+        # from the local cache, offline, and is never put under a timeout (a
+        # killed dpkg leaves a half-configured system).
+        opts=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=60)
+        for attempt in 1 2 3; do
+          if sudo timeout --kill-after=10s 120s apt-get "${opts[@]}" update &&
+            { [ "${#packages[@]}" -eq 0 ] ||
+              sudo timeout --kill-after=10s "$((120 * attempt))s" apt-get "${opts[@]}" install -y --download-only "${packages[@]}"; }; then
+            if [ "${#packages[@]}" -gt 0 ]; then
+              sudo apt-get "${opts[@]}" install -y --no-download "${packages[@]}"
+            fi
+            exit $?
+          fi
+          echo "::warning::apt update/download attempt ${attempt}/3 failed or timed out"
+          # apt leaves the first mirror only on an error, not when it crawls (seen
+          # on westcentralus runners), so drop the Azure mirror when the image's
+          # list has another one. Finished and partial downloads are kept.
+          mirrors=/etc/apt/apt-mirrors.txt
+          if grep -qs 'azure\.' "$mirrors" && grep -qv 'azure\.' "$mirrors"; then
+            echo "::warning::dropping the Azure apt mirror for the next try"
+            sudo sed -i '/azure\./d' "$mirrors"
+          fi
+          sleep 5
+        done
+        echo "::error::apt gave up after 3 attempts"
+        exit 1

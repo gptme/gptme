@@ -107,6 +107,12 @@ def test_read_is_confined_to_workspace(workspace, path, approved):
     assert (risk is not None) is approved
 
 
+def test_read_without_a_path_needs_no_approval_in_the_workspace(workspace):
+    call = ToolUse("read", None, None, kwargs={})
+    assert assess_tool_risk(call, workspace) is not None
+    assert assess_tool_risk(call, workspace, cwd=workspace.parent) is None
+
+
 def test_read_root_decides_what_a_relative_read_opens(workspace, monkeypatch):
     monkeypatch.setenv("GPTME_READ_ROOT", str(workspace.parent))
     assert assess_tool_risk(ToolUse("read", [], "outside.txt"), workspace) is None

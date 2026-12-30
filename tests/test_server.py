@@ -111,6 +111,35 @@ repo = "https://github.com/example/testbot"
     assert data["agent"]["urls"]["repo"] == "https://github.com/example/testbot"
 
 
+@pytest.mark.parametrize("path", [str(Path("agents") / "testbot"), "agents/testbot/"])
+def test_api_agents_falls_back_to_workspace_name(
+    client: FlaskClient, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    import gptme.server.api_v2 as api_v2_module
+    from gptme.logmanager import ConversationMeta
+
+    conv = ConversationMeta(
+        id="seed",
+        name="seed",
+        path="seed/conversation.jsonl",
+        created=0.0,
+        modified=1.0,
+        messages=1,
+        branches=1,
+        workspace="",
+        agent_path=path,
+    )
+    monkeypatch.setattr(
+        api_v2_module, "get_user_conversations", lambda detail=False: iter([conv])
+    )
+
+    response = client.get("/api/v2/agents")
+    assert response.status_code == 200
+    (agent,) = response.get_json()
+    assert agent["name"] == "testbot"
+    assert agent["path"] == path
+
+
 def test_api_conversation_list(client: FlaskClient):
     response = client.get("/api/v2/conversations")
     assert response.status_code == 200

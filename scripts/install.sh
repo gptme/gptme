@@ -12,6 +12,8 @@
 #   --no-extras   Install without any extras
 #   --yes         Non-interactive (skip confirmation prompts)
 #   --help        Show this help
+#
+# Run again, it updates gptme. With --dev, --extras or --no-extras it installs anew.
 
 set -e
 
@@ -33,6 +35,9 @@ OPTIONS:
   --no-extras   Install without any extras
   --yes, -y     Non-interactive (skip confirmation prompts)
   --help, -h    Show this help
+
+Run it again without --dev, --extras or --no-extras to update gptme. If uv installed it,
+the extras and packages you added stay.
 
 EXAMPLES:
   # Default install (gptme with browser support)
@@ -85,6 +90,8 @@ DEV=0
 EXTRAS="browser"
 NO_EXTRAS=0
 YES=0
+# 1 when the user says what to install. An installed gptme is then replaced, not updated.
+CHOSEN=0
 BOOTSTRAP_UV=0
 # On a machine without Python, uv downloads the newest one, which can be too new for
 # some dependencies to have wheels; building them needs a compiler.
@@ -94,15 +101,15 @@ UV_PYTHON_RANGE=">=3.11.5,<3.15"
 while [ $# -gt 0 ]; do
   case "$1" in
     --help|-h)   usage; exit 0 ;;
-    --dev)       DEV=1; shift ;;
-    --no-extras) NO_EXTRAS=1; shift ;;
+    --dev)       DEV=1; CHOSEN=1; shift ;;
+    --no-extras) NO_EXTRAS=1; CHOSEN=1; shift ;;
     --yes|-y)    YES=1; shift ;;
     --extras)
       if [ -z "$2" ] || [ "${2#-}" != "$2" ]; then
         die "--extras requires a value (e.g. --extras browser,datascience)"
       fi
-      EXTRAS="$2"; shift 2 ;;
-    --extras=*)  EXTRAS="${1#--extras=}"; shift ;;
+      EXTRAS="$2"; CHOSEN=1; shift 2 ;;
+    --extras=*)  EXTRAS="${1#--extras=}"; CHOSEN=1; shift ;;
     *)
       printf 'Unknown option: %s\nRun with --help for usage.\n' "$1" >&2
       exit 1 ;;
@@ -123,6 +130,13 @@ else
 fi
 
 # --- detect installer ---
+# The PATH the user's shell has, to tell them if gptme is not on it.
+USER_PATH="$PATH"
+# Every directory the uv installer may choose. An earlier run may have put uv there, and
+# the user's shell doesn't have to know yet.
+PATH="$PATH${UV_INSTALL_DIR:+:$UV_INSTALL_DIR}${XDG_BIN_HOME:+:$XDG_BIN_HOME}${XDG_DATA_HOME:+:$XDG_DATA_HOME/../bin}:$HOME/.local/bin"
+export PATH
+
 say "Detecting package manager..."
 
 if has uv; then
@@ -141,20 +155,59 @@ else
   ok "No uv, and no pipx with Python 3.11.5+; uv will be installed first"
 fi
 
-# --- show plan ---
-say "Installing: gptme"
-if [ "$DEV" -eq 1 ]; then
-  printf '  source:   git master\n'
-else
-  printf '  source:   PyPI (latest release)\n'
+# --- look for a gptme that uv installed ---
+UPDATE=0
+INSTALLED=
+if [ "$INSTALLER" = "uv" ] && [ "$BOOTSTRAP_UV" -eq 0 ]; then
+  # Before 0.4.20 uv can't update within a range of Pythons, and installing anew would
+  # remove what the user added.
+  if [ "$CHOSEN" -eq 0 ] && [ -d "$(uv tool dir 2>/dev/null)/gptme" ] &&
+    ! uv tool upgrade --python "$UV_PYTHON_RANGE" --help >/dev/null 2>&1; then
+    die "Your uv is too old to update gptme. Update uv first, with \`uv self update\` or the way you installed it, and run this again."
+  fi
+  # Such as: gptme v0.39.0 [required: ==0.39.0]
+  INSTALLED=$(uv tool list --show-version-specifiers 2>/dev/null | grep '^gptme v' || true)
+  if [ -n "$INSTALLED" ]; then
+    [ "$CHOSEN" -eq 1 ] || UPDATE=1
+  elif [ -d "$(uv tool dir 2>/dev/null)/gptme" ]; then
+    # Mostly because its Python is gone. uv says why.
+    uv tool list --show-version-specifiers >/dev/null || true
+    warn "uv can't update your installed gptme (its reason is above, if it gave one). This installs"
+    warn "gptme anew. Other extras and packages you added will be gone; add them again after it."
+  fi
 fi
-if [ "$NO_EXTRAS" -eq 0 ] && [ -n "$EXTRAS" ]; then
-  printf '  extras:   %s\n' "$EXTRAS"
+
+# --- show plan ---
+if [ "$UPDATE" -eq 1 ]; then
+  say "Updating: gptme"
+  printf '  from:     %s\n' "${INSTALLED#gptme }"
+  printf '  keeping:  the extras and packages you added\n'
+else
+  say "Installing: gptme"
+  if [ "$DEV" -eq 1 ]; then
+    printf '  source:   git master\n'
+  else
+    printf '  source:   PyPI (latest release)\n'
+  fi
+  if [ "$NO_EXTRAS" -eq 0 ] && [ -n "$EXTRAS" ]; then
+    printf '  extras:   %s\n' "$EXTRAS"
+  fi
 fi
 if [ "$BOOTSTRAP_UV" -eq 1 ]; then
   printf '  via:      uv (installed from %s)\n\n' "$UV_INSTALL_URL"
 else
   printf '  via:      %s\n\n' "$INSTALLER"
+fi
+
+if [ "$UPDATE" -eq 1 ]; then
+  case "$INSTALLED" in
+    *"[required: =="*)
+      warn "gptme is pinned to this version, so it stays there. To get the newest one, name every"
+      warn "extra you want: curl -sSf $SCRIPT_URL | sh -s -- --extras browser"
+      warn "Other extras and packages you added will be gone; add them again after it." ;;
+  esac
+elif [ -n "$INSTALLED" ]; then
+  warn "This replaces your installed gptme. Other extras and packages you added will be gone."
 fi
 
 if ! confirm "Proceed with installation?"; then
@@ -163,15 +216,9 @@ if ! confirm "Proceed with installation?"; then
 fi
 
 # --- install ---
-# The PATH the user's shell has, to tell them if gptme is not on it.
-USER_PATH="$PATH"
-
 if [ "$BOOTSTRAP_UV" -eq 1 ]; then
   say "Installing uv..."
   curl -LsSf "$UV_INSTALL_URL" | sh
-  # Every directory the uv installer may choose.
-  PATH="${UV_INSTALL_DIR:+$UV_INSTALL_DIR:}${XDG_BIN_HOME:+$XDG_BIN_HOME:}${XDG_DATA_HOME:+$XDG_DATA_HOME/../bin:}$HOME/.local/bin:$PATH"
-  export PATH
   has uv || die "Could not install uv. Install it (https://docs.astral.sh/uv/) and retry."
 fi
 
@@ -179,8 +226,13 @@ say "Installing gptme..."
 
 case "$INSTALLER" in
   uv)
-    # Running this again upgrades, and replaces a gptme that something else installed.
-    uv tool install --upgrade --force --python "$UV_PYTHON_RANGE" "$PKG"
+    if [ "$UPDATE" -eq 1 ]; then
+      # Unlike `uv tool install`, this keeps extras, added packages and where they are from.
+      uv tool upgrade --python "$UV_PYTHON_RANGE" gptme
+    else
+      # --force replaces a gptme that something else installed.
+      uv tool install --upgrade --force --python "$UV_PYTHON_RANGE" "$PKG"
+    fi
     BIN_DIR=$(uv tool dir --bin)
     ;;
   pipx)
@@ -201,16 +253,13 @@ ok "gptme installed: $VERSION"
 # The gptme the user's shell runs. It can be an older copy from somewhere else
 # (conda, Homebrew, pip) that comes before $BIN_DIR on PATH.
 USER_GPTME=$(PATH="$USER_PATH"; command -v gptme 2>/dev/null || true)
-if [ -z "$USER_GPTME" ]; then
-  warn "$BIN_DIR is not on your PATH yet. For this terminal, run:"
-  warn "  export PATH=\"$BIN_DIR:\$PATH\""
-  if [ "$INSTALLER" = "uv" ]; then
-    warn "For new terminals, run: uv tool update-shell"
-  else
-    warn "For new terminals, run: pipx ensurepath"
-  fi
-# Compare resolved files: a symlink to $BIN_DIR/gptme elsewhere on PATH is fine.
-elif [ "$(resolve "$USER_GPTME")" != "$(resolve "$BIN_DIR/gptme")" ]; then
+FOUND=missing
+if [ -n "$USER_GPTME" ]; then
+  FOUND=other
+  # Compare resolved files: a symlink to $BIN_DIR/gptme elsewhere on PATH is fine.
+  [ "$(resolve "$USER_GPTME")" != "$(resolve "$BIN_DIR/gptme")" ] || FOUND=this
+fi
+if [ "$FOUND" = other ]; then
   # Not `uv tool update-shell`: it does nothing when $BIN_DIR is on PATH, only later.
   # The profile line works whether or not $BIN_DIR is on PATH; uninstalling the
   # other copy only helps when it is.
@@ -222,14 +271,31 @@ elif [ "$(resolve "$USER_GPTME")" != "$(resolve "$BIN_DIR/gptme")" ]; then
   warn "  export PATH=\"$BIN_DIR:\$PATH\""
 fi
 
-# Playwright install hint if browser extra was requested
-if [ "$NO_EXTRAS" -eq 0 ] && [ -n "$EXTRAS" ] && printf '%s' "$EXTRAS" | grep -q browser; then
-  # uv and pipx link gptme from its own environment; playwright is only in there.
-  PLAYWRIGHT="$(dirname "$(resolve "$BIN_DIR/gptme")")/playwright"
+# Playwright comes with the browser extra. uv and pipx link gptme from its own environment;
+# playwright is only in there.
+PLAYWRIGHT="$(dirname "$(resolve "$BIN_DIR/gptme")")/playwright"
+if [ -x "$PLAYWRIGHT" ]; then
   printf '\n'
   say "Browser support requires Playwright browsers:"
   printf '  "%s" install chromium\n\n' "$PLAYWRIGHT"
 fi
 
-printf '\nRun \033[1mgptme\033[0m to get started.\n'
+if [ "$FOUND" = this ]; then
+  printf '\nRun \033[1mgptme\033[0m to get started.\n'
+else
+  # uv may be new, or from an earlier run, and not on the user's PATH: then they can't type it.
+  CAN_TYPE=$(PATH="$USER_PATH"; command -v "$INSTALLER" 2>/dev/null || true)
+  if [ "$FOUND" = missing ] && [ -n "$CAN_TYPE" ]; then
+    # Before the export: with $BIN_DIR on PATH, both commands find nothing to do.
+    UPDATE_SHELL="uv tool update-shell"
+    [ "$INSTALLER" = "uv" ] || UPDATE_SHELL="pipx ensurepath"
+    printf '\nSo that new terminals find gptme, run this first:\n  %s\n' "$UPDATE_SHELL"
+  fi
+  printf '\nTo start gptme in this terminal, run:\n'
+  printf '  %s\n  \033[1mgptme\033[0m\n\n' "export PATH=\"$BIN_DIR:\$PATH\""
+  if [ "$FOUND" = missing ] && [ -z "$CAN_TYPE" ]; then
+    # The uv installer usually did this, but not with UV_INSTALL_DIR or UV_NO_MODIFY_PATH.
+    printf 'If a new terminal does not find gptme, add the export line to your shell profile.\n\n'
+  fi
+fi
 printf 'Docs: https://gptme.org/docs/getting-started.html\n'

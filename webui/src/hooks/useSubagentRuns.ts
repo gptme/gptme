@@ -28,6 +28,7 @@ export function useSubagentRuns({
 }: Options) {
   const api = useApi().getClient(serverId);
   const credentials = conversationsCredentialsScope({
+    baseUrl: api.baseUrl,
     useAuthToken: !!api.authHeader,
     authToken: api.authHeader?.replace(/^Bearer /, '') ?? null,
   });

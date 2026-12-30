@@ -33,7 +33,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _DOCUMENTATION_SUFFIXES = frozenset({".md", ".mdx", ".rst"})
-_FIRST_CLASS_WRITERS = frozenset({"save", "append", "patch", "morph"})
+_FIRST_CLASS_WRITERS = frozenset(
+    {"save", "append", "patch", "patch_many", "morph", "hashline_edit"}
+)
 _PATH_KEYS = ("path", "file", "paths", "files")
 _SHELL_FAMILY = frozenset({"shell", "tmux", "ipython"})
 
@@ -111,6 +113,11 @@ def _payload(tool_use: ToolUse) -> str:
 
 
 def _target_paths(tool_use: ToolUse) -> tuple[Path, ...]:
+    if tool_use.tool == "patch_many":
+        # Several files, in any of three input shapes: let the tool parse them.
+        from ..tools.patch_many import get_patch_many_targets  # fmt: skip
+
+        return tuple(path for path, _ in get_patch_many_targets(tool_use) or [])
     values: list[str] = []
     if tool_use.kwargs:
         for key in _PATH_KEYS:

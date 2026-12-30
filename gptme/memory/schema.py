@@ -29,6 +29,10 @@ _FRONTMATTER_RE = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*\r?\n?", re.DO
 _KV_RE = re.compile(
     r"^(?P<indent> *)(?P<key>[A-Za-z_][A-Za-z0-9_-]*):[ \t]*(?P<value>.*)$"
 )
+# A top-level list field, up to the next top-level key.
+_LIST_FIELD_RE = re.compile(
+    r"^(keywords|supersedes):.*(?:\n(?![A-Za-z_][A-Za-z0-9_-]*:).*)*", re.MULTILINE
+)
 
 
 class MemoryParseError(ValueError):
@@ -272,11 +276,33 @@ def name_if_no_keywords(text: str) -> str | None:
     return m.group(2) if m else None
 
 
+def _list_fields(raw: str) -> dict[str, Any]:
+    """The list fields of frontmatter that is invalid elsewhere.
+
+    Each field is loaded on its own, so it reads as it would in a valid file. A
+    field that is itself invalid is empty.
+    """
+    import yaml  # fmt: skip
+
+    from ..util.frontmatter_yaml import load_frontmatter_yaml  # fmt: skip
+
+    fields: dict[str, Any] = {}
+    for m in _LIST_FIELD_RE.finditer(raw):
+        try:
+            loaded = load_frontmatter_yaml(m[0])
+        except (yaml.YAMLError, ValueError, RecursionError):
+            loaded = None
+        # ``keywords:[a]`` without a space loads as text, not as a mapping
+        fields[m[1]] = loaded.get(m[1]) if isinstance(loaded, dict) else None
+    return fields
+
+
 def _lenient_load(raw: str) -> dict[str, Any]:
     """Line-based fallback for frontmatter that PyYAML rejects (unquoted colons etc.).
 
-    Handles top-level scalars and a one-level nested block (``metadata:``).
-    Lists and deeper nesting are dropped; ``audit`` will flag those files later.
+    Handles top-level scalars, the list fields and a one-level nested block
+    (``metadata:``). Other lists and deeper nesting are dropped; ``audit`` will
+    flag those files later.
     """
     data: dict[str, Any] = {}
     current: dict[str, Any] | None = None
@@ -295,7 +321,7 @@ def _lenient_load(raw: str) -> dict[str, Any]:
         else:
             current = None
             data[key] = value.strip("'\"")
-    return data
+    return data | _list_fields(raw)
 
 
 def parse_frontmatter(raw: str, *, strict: bool = False) -> dict[str, Any]:
