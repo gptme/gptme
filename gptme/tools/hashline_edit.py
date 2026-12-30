@@ -329,7 +329,7 @@ _RE_PYTHON_COMPOUND_HEADER = re.compile(
 # string, so its lines need their own reading of quotes.
 _RE_RUST_ITEM = re.compile(
     r"\s*(?:pub(?:\([^)]*\))?\s+)?(?:(?:default|const|async|unsafe|extern(?:\s+\"[^\"]*\")?)\s+)*"
-    r"(?:fn\s+\w+\s*[<(]|impl\s*<|impl\s.*\{\s*$|trait\s+\w+\s*[<:{]"
+    r"(?:fn\s+\w+\s*[<(]|impl\s*<|impl\s+[A-Za-z_]|trait\s+\w+\s*[<:{]"
     r"|(?:struct|enum|union)\s+\w+\s*<\s*'[A-Za-z_]\w*\s*[,:>])"
 )
 _RE_RUST_LIFETIME = re.compile(r"'[A-Za-z_]\w*(?!['\w])")

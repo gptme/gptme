@@ -117,6 +117,11 @@ from gptme.tools.hashline_edit import _resolve_block_end
             "fn main() {}",
             id="rust hashed raw string holding a quote and a brace",
         ),
+        pytest.param(
+            "impl Foo\n{\n    fn a(&'a self) -> &'a str { 'x' }\n}",
+            "fn main() {}",
+            id="rust impl with the body brace on its own line",
+        ),
         # Rust has no `//` operator, so the comment starts right after the name.
         pytest.param(
             "fn first() {\n    let x = a// { not code\n    g();\n}",
