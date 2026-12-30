@@ -119,6 +119,24 @@ Here's a minimal example of a custom tool:
         ],
     )
 
+.. _custom-tool-content:
+
+How a call is shown
+~~~~~~~~~~~~~~~~~~~
+
+If your tool takes one piece of text, call the parameter ``content``. The terminal UI and the web UI then show the text itself, with its line breaks:
+
+.. code-block:: text
+
+    {"content": "hello"}                 hello
+    {"content": "hello", "to": "bob"}    hello, with "to" shown next to it
+    {"path": "a.py", "content": "x=1"}   the file's text and its path
+    {"content": ""}, {"content": [1]}    all arguments as JSON
+
+This changes only what people see. ``execute`` still gets the arguments as they were sent. ``command`` and ``code`` are shown as what the call runs, so use those names only for that.
+
+If you write something that reads tool calls (a guard, a transcript reader, a counter), see :ref:`reading-tool-calls`.
+
 .. _custom-tool-result:
 
 What ``execute`` returns

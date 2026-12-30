@@ -578,8 +578,8 @@ def test_restore_aborts_malformed_call_but_replays_next_call(tmp_path: Path) -> 
 
     start(tmp_path / "malformed")
     body = 'add "First"\nadd "unterminated\nadd "Never executed"'
-    with pytest.raises(ValueError, match="No closing quotation"):
-        list(execute_todo(body, ["write"], None))
+    (result,) = execute_todo(body, ["write"], None)
+    assert "No closing quotation" in result.content
     assert "First" in _todoread()
     assert "Never executed" not in _todoread()
     messages = [

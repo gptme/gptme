@@ -9,8 +9,10 @@ from __future__ import annotations
 import json
 import os
 import plistlib
+import shlex
 import shutil
 import subprocess
+import sys
 from typing import TYPE_CHECKING
 
 import pytest
@@ -1247,6 +1249,59 @@ def test_startup_script_prompt_guard_fails_loud_without_python3(
     assert proc.returncode != 0, (
         "Expected non-zero exit when python3 is absent; guard silently failed open"
     )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs symlinks and bash")
+@pytest.mark.parametrize("beside_gptme", [True, False])
+def test_startup_script_without_python3_on_path(
+    tmp_path: Path, beside_gptme: bool
+) -> None:
+    """uv brings a Python for gptme alone, so PATH has gptme but no python3."""
+    work = tmp_path / "work"
+    _run_init(work)
+    (work / "prompt.md").write_text("# Task\n\nSay hello.\n")
+
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    for name in ("awk", "bash", "cat", "date", "grep", "mkdir", "readlink"):
+        tool = shutil.which(name)
+        assert tool, name
+        (tools / name).symlink_to(tool)
+    venv = tmp_path / "tool venv" / "bin"
+    venv.mkdir(parents=True)
+    gptme = venv / "gptme"
+    gptme.write_text('#!/bin/bash\necho "gptme ran, PATH=$PATH"\n')
+    gptme.chmod(0o755)
+    (tools / "gptme").symlink_to(gptme)
+    if beside_gptme:
+        # Not a symlink: a venv's python looks for its home next to itself.
+        python3 = venv / "python3"
+        python3.write_text(f'#!/bin/bash\nexec {shlex.quote(sys.executable)} "$@"\n')
+        python3.chmod(0o755)
+
+    def run() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [str(tools / "bash"), str(work / "gptme-agent-run.sh")],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={"PATH": str(tools), "HOME": str(tmp_path)},
+        )
+
+    proc = run()
+    (log,) = work.glob("journal/*/session-*.md")
+    if not beside_gptme:
+        assert proc.returncode == 127
+        assert "'python3' not found on PATH" in proc.stderr
+        assert "python3 not found on PATH" in log.read_text()
+        return
+    assert proc.returncode == 0, proc.stderr
+    # The agent's own commands must not see gptme's environment.
+    assert f"gptme ran, PATH={tools}\n" in log.read_text()
+
+    # The check that needs Python still works.
+    (work / "prompt.md").write_text("\u00a0/shell echo hi\n", encoding="utf-8")
+    assert run().returncode == 66
 
 
 def test_startup_script_mkdir_journal_dir_fails_loudly(tmp_path: Path) -> None:
