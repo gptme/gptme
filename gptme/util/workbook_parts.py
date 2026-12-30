@@ -6,12 +6,23 @@ Pillow is installed, and macros unless told to keep them. The command succeeds
 and the model reports success, while the user's logo is gone.
 """
 
+import contextlib
+import hashlib
+import io
+import os
 import re
-import tempfile
+import shutil
+import stat
+import time
+import uuid
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+
+from ..dirs import get_state_dir
+from ..sandbox import SandboxConfig
+from .workspace import get_sandbox_root
 
 _EXT = re.compile(r"\.xls[xm](?![\w.-])", re.IGNORECASE)
 # cp, mv or git replace a file on purpose; a program that edits it does not.
@@ -29,6 +40,17 @@ _MAX_NAMES = 20
 _MAX_NAME_LENGTH = 500
 _MAX_TOTAL_BYTES = 40 * 1024 * 1024
 _MAX_DRAWING_BYTES = 10 * 1024 * 1024
+_MAX_MEMBERS = 10_000
+_MEMBER = b"PK\x01\x02"  # starts every entry in a zip's list of members
+
+_KEEP_COPIES_SECONDS = 7 * 24 * 60 * 60
+
+_PLURAL = {
+    "picture": "pictures",
+    "chart": "charts",
+    "shape or text box": "shapes or text boxes",
+    "macro project": "macro projects",
+}
 
 
 @dataclass
@@ -44,15 +66,67 @@ def _without_fallbacks(xml: bytes) -> bytes:
     )
 
 
-def _count_parts(path: Path) -> dict[str, int] | None:
-    """What a person would miss in the file, or None if it can't be read."""
+def _sandbox() -> Path | None:
+    """The folder that commands are confined to, if they are."""
+    confined = SandboxConfig.from_env().backend in ("bwrap", "firejail")
+    return get_sandbox_root() if confined else None
+
+
+def _open(path: str, flags: int) -> int:
+    # Without O_NONBLOCK, a named pipe would block for good.
+    return os.open(path, flags | getattr(os, "O_NONBLOCK", 0))
+
+
+def _read(path: Path, limit: int, *, confined: bool = True) -> bytes | None:
+    """The file's content, or None if it is too large or not for us to read.
+
+    ``confined=False`` is for our own copies, which lie outside the sandbox.
+    """
     try:
-        with zipfile.ZipFile(path) as zf:
+        with open(path, "rb", opener=_open) as file:
+            info = os.fstat(file.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+                return None
+            # Ask where the open file is, not where the path leads: a process
+            # that a command left behind can change that at any time. Both
+            # sandboxes exist only on Linux, and so does /proc.
+            if confined and (sandbox := _sandbox()):
+                place = Path(os.readlink(f"/proc/self/fd/{file.fileno()}"))
+                if not place.is_relative_to(sandbox.resolve()):
+                    return None
+            data = file.read(limit + 1)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return data if len(data) <= limit else None
+
+
+def _unpack(zf: zipfile.ZipFile, name: str) -> bytes:
+    """Read a member without unpacking more than the size it states.
+
+    That size need not be true, and ``ZipFile.read`` unpacks everything before it
+    cuts the result to it. Reading by size prevents that for deflate only; Excel
+    uses no other compression.
+    """
+    info = zf.getinfo(name)
+    if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        raise zipfile.BadZipFile(f"unexpected compression of {name}")
+    with zf.open(info) as file:
+        return file.read(info.file_size)
+
+
+def _count_parts(data: bytes) -> dict[str, int] | None:
+    """What a person would miss in the file, or None if it can't be read."""
+    # Before ZipFile, which lists every member as soon as it opens a file. The
+    # number of members that the zip itself states need not be true.
+    if data.count(_MEMBER) > _MAX_MEMBERS:
+        return None
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
             names = zf.namelist()
             drawings = [name for name in names if _DRAWING.fullmatch(name)]
             if sum(zf.getinfo(n).file_size for n in drawings) > _MAX_DRAWING_BYTES:
                 return None
-            xml = [_without_fallbacks(zf.read(name)) for name in drawings]
+            xml = [_without_fallbacks(_unpack(zf, name)) for name in drawings]
     except Exception:  # damaged or encrypted zips fail in many ways
         return None
     return {
@@ -107,6 +181,7 @@ def workbooks_in(command: str, cwd: Path) -> dict[Path, Workbook]:
             break
     total = 0
     seen: set[str] = set()
+    read: set[Path] = set()  # one file can be reached from several folders
     for name in _names_in(command):
         if name in seen:
             continue
@@ -116,37 +191,98 @@ def workbooks_in(command: str, cwd: Path) -> dict[Path, Workbook]:
         for folder in folders:
             try:
                 path = (folder / _path(name)).resolve()
-                if path in found or not path.is_file():
-                    continue
-                total += path.stat().st_size
-                if total > _MAX_TOTAL_BYTES:
-                    return found
-                parts = _count_parts(path)
-                if parts and any(parts.values()):
-                    found[path] = Workbook(path.read_bytes(), parts)
             except (OSError, RuntimeError, ValueError):
                 continue
+            if path in read:
+                continue
+            read.add(path)
+            data = _read(path, _MAX_TOTAL_BYTES - total)
+            if data is None:
+                continue
+            total += len(data)
+            parts = _count_parts(data)
+            if parts and any(parts.values()):
+                found[path] = Workbook(data, parts)
     return found
+
+
+def _keep(name: str, data: bytes, in_use: Collection[Path]) -> Path:
+    """Save the file as it was; the same content is kept only once.
+
+    Not just the latest per file: that one may be damaged already, by the
+    command before. If an earlier copy was changed since, that is somebody's work
+    and must stay. The files in use are those the command worked on.
+    """
+    folder = get_state_dir().resolve() / "workbooks"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    digest = hashlib.sha256(data).hexdigest()[:16]
+    place = folder / digest
+    number = 1
+    while True:
+        copy = place / name
+        with contextlib.suppress(FileNotFoundError):
+            os.utime(place)  # before reading: another gptme may be removing old folders
+            if _read(copy, len(data), confined=False) == data:
+                break
+        try:
+            place.mkdir(mode=0o700, exist_ok=True)
+            # Never over a file that is there: somebody may have just changed it.
+            with copy.open("xb") as file:
+                file.write(data)
+            break
+        except FileExistsError:
+            number += 1
+            place = folder / f"{digest}-{number}"
+    with contextlib.suppress(OSError):  # the copy is saved, whatever happens here
+        _remove_old_copies(folder, in_use)
+    return copy
+
+
+def _remove_old_copies(folder: Path, in_use: Collection[Path]) -> None:
+    for earlier in folder.iterdir():
+        with contextlib.suppress(OSError):  # another gptme may remove it, too
+            if any(path.is_relative_to(earlier) for path in in_use):
+                os.utime(earlier)
+                continue
+            if not _is_old(earlier):
+                continue
+            # Another gptme may take the folder into use right now. Under another name
+            # it can't any more, and if it just did, the date says so.
+            aside = earlier.rename(folder / f"old-{uuid.uuid4().hex}")
+            if _is_old(aside):
+                shutil.rmtree(aside)
+            else:
+                aside.rename(earlier)
+
+
+def _is_old(place: Path) -> bool:
+    # Saving into a file doesn't change the date of its folder.
+    changed = max(p.lstat().st_mtime for p in (place, *place.rglob("*")))
+    return changed < time.time() - _KEEP_COPIES_SECONDS
 
 
 def lost_parts_note(before: dict[Path, Workbook]) -> str:
     """Say what is gone from the files, and where they are as they were."""
     notes = []
+    total = 0
     for path, old in before.items():
-        parts = _count_parts(path)
+        data = _read(path, _MAX_TOTAL_BYTES - total)
+        total += len(data or b"")
+        parts = None if data is None else _count_parts(data)
         if parts is None:
             continue
         lost = [
-            f"{count - parts[kind]} of {count} {kind}{'' if count == 1 else 's'}"
+            f"{count - parts[kind]} of {count} {kind if count == 1 else _PLURAL[kind]}"
             for kind, count in old.parts.items()
             if parts[kind] < count
         ]
         if not lost:
             continue
         try:
-            copy = Path(tempfile.mkdtemp(prefix="gptme-workbook-")) / path.name
-            copy.write_bytes(old.data)
+            copy = _keep(path.name, old.data, before)
             kept = f" The file as it was before: `{copy}`."
+            if _sandbox():
+                kept += " Commands in the sandbox can't open it, the user can."
         except OSError:
             kept = ""
         notes.append(f"`{path}` lost {', '.join(lost)}.{kept}")
