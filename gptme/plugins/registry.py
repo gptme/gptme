@@ -105,13 +105,13 @@ def discover_all_plugins(
     result publication) are serialized under the discovery lock, while plugin
     ``init()`` callbacks run outside the lock so callbacks can safely join
     worker threads that call :func:`discover_all_plugins` or
-    :func:`clear_registry` without deadlocking.
+    ``clear_registry()`` without deadlocking.
 
     Both same-thread reentry and cross-thread concurrent discovery are
     wait-free with respect to in-flight ``init()`` callbacks: any plugin
     already initializing is skipped without blocking or running a second
     ``init()``, and is not marked initialized until its callback returns.
-    Calling :func:`clear_registry` advances the registry generation without
+    Calling ``clear_registry()`` advances the registry generation without
     waiting on in-flight callbacks and invalidates their stale results.
 
     Args:
