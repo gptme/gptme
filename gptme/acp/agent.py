@@ -1569,10 +1569,20 @@ class GptmeAgent:
                 model,
             )
         # Last, so that an error before it leaves the chat in the format it had.
+        # append() can fail to write a message that is in the chat by then. The
+        # rest must follow it: half a prompt would be worse than an unsaved one,
+        # and the next write saves what is missing.
+        failed: Exception | None = None
         for msg in messages:
-            log.append(msg)
-        if reopened:
+            try:
+                log.append(msg)
+            except Exception as e:
+                failed = e
+        # The host tools are described in the format that the chat has now.
+        if reopened and prompted_tool_format(log.log) == wanted:
             self._session_tool_prompts[session_id] = host_prompt
+        if failed:
+            raise failed
 
     async def prompt(
         self,
@@ -1813,13 +1823,15 @@ class GptmeAgent:
                 if tool_format == "tool":
                     unshown.append(token)
                     token = native_calls.feed(token)
-                    if not token:
-                        return
-                    held = native_calls.held()
-                    written = "".join(unshown).removesuffix(held)
-                    unshown[:] = [held]
-                batch_buffer.append(token)
-                streamed.append(written)
+                    if token:
+                        held = native_calls.held()
+                        written = "".join(unshown).removesuffix(held)
+                        unshown[:] = [held]
+                if token:
+                    batch_buffer.append(token)
+                    streamed.append(written)
+                # Also when this token is held back: a long call would otherwise
+                # delay the text before it until the call is complete.
                 now = time.monotonic()
                 # last_flush[0] is intentionally not updated on failure, so the
                 # time-based trigger stays open after a failed flush.

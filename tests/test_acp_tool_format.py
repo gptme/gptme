@@ -243,6 +243,7 @@ def test_new_prompt_of_a_reopened_chat_leaves_host_tools_out(monkeypatch, tmp_pa
         log=[Message("system", "p", metadata={"prompt_tool_format": "markdown"})],
         logdir=tmp_path,
     )
+    log.append.side_effect = log.log.append
     before = get_tools()
     try:
         set_tools([own, host])
@@ -298,6 +299,68 @@ def test_chat_goes_on_when_its_new_prompt_fails(monkeypatch, tmp_path, fails_in)
     assert used == ["markdown"]
     assert [m.content for m in log.log[1:]] == ["user", "ok"]
     assert agent._session_tool_prompts["s1"] is host_prompt
+
+
+def test_half_saved_prompt_is_completed_and_host_tools_follow(monkeypatch, tmp_path):
+    """As when the disk is full: append() then raises with the message in the chat."""
+    monkeypatch.delenv("TOOL_FORMAT", raising=False)
+    new = [
+        Message("system", "new", metadata={"prompt_tool_format": "tool"}),
+        Message("system", "more"),
+    ]
+    monkeypatch.setattr(
+        "gptme.commands.llm._replacement_prompt", lambda config, **kwargs: new
+    )
+    agent = GptmeAgent()
+    agent._session_tool_prompts["s1"] = [Message("system", "in markdown")]
+    prompt = Message("system", "p", metadata={"prompt_tool_format": "markdown"})
+    log = MagicMock(log=[prompt], logdir=tmp_path)
+
+    def append(msg):
+        log.log.append(msg)
+        raise OSError("disk is full")
+
+    log.append.side_effect = append
+    with pytest.raises(OSError, match="disk is full"):
+        agent._follow_tool_format("s1", log, NATIVE)
+    assert log.log == [prompt, *new]
+    described = "".join(m.content for m in agent._session_tool_prompts["s1"])
+    assert "in markdown" not in described
+
+
+def test_text_before_a_long_call_is_shown_while_the_call_is_written(monkeypatch):
+    _import_acp()
+    shown = threading.Event()
+    in_time = []
+
+    def fake_step(on_token, **kwargs):
+        on_token("Looking.\n")
+        on_token('@save(call_1): {"path": "a", "content": "')
+        for _ in range(50):  # the call never ends while we look
+            time.sleep(0.11)
+            on_token("x")
+            if shown.is_set():
+                break
+        in_time.append(shown.is_set())
+        on_token('"}')
+        yield Message("assistant", "Looking.")
+
+    async def session_update(update, **kwargs):
+        if "Looking." in str(update):
+            shown.set()
+
+    monkeypatch.setattr(importlib.import_module("gptme.chat"), "step", fake_step)
+    agent = GptmeAgent()
+    agent._conn = MagicMock()
+    agent._conn.session_update = AsyncMock(side_effect=session_update)
+    agent._session_commands_advertised.add("s1")
+    agent._session_models["s1"] = NATIVE
+    prompt = Message("system", "p", metadata={"prompt_tool_format": "tool"})
+    log = MagicMock(log=[prompt], workspace=None, logdir=None)
+    log.append.side_effect = log.log.append
+    agent._registry.create("s1", log=log)
+    asyncio.run(agent.prompt(prompt=[{"type": "text", "text": "go"}], session_id="s1"))
+    assert in_time == [True]
 
 
 @pytest.mark.parametrize(
