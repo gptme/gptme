@@ -14,6 +14,7 @@ from gptme.tools.shell_validation import is_allowlisted
 PRINTS_ON_A_MAC = [
     "grep -r --exclude-dir=sub/ client .",
     "grep -r --exclude-dir='*/' client sub",
+    "grep -r --exclude-dir='s*' client ./sub/",
     "grep -r --include='sub/*' client sub",
     "grep -r --include='sub/*' client sub/",
     "grep -r --include='s*' client s*",
@@ -34,6 +35,8 @@ HARMLESS = [
     "grep -r --include='*.py' client .",
     "grep -r --include='src/*' client src",
     "grep -r --exclude-dir=sub --exclude-dir=links client .",
+    "grep -r --exclude-dir=sub client ./sub",
+    "grep -r --exclude-dir='s*' client sub/",
     "grep -r --exclude='*.env' client .",
     "grep --context=3 client a.py",
     "grep --context -r --include='*.py' client .",

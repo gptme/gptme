@@ -1424,6 +1424,8 @@ def _excludes_operand(grep: _Grep, path: str, operand: str) -> bool:
     names = {f"{name}/" if operand.endswith("/") else name}
     if set("$`") & set(operand):  # the slash can come out of a variable
         names = {name, f"{name}/"}
+    if _MAY_BE_BSD_GREP and operand.endswith("/"):
+        names.add(operand)  # there `s*` skips `sub/`, but not `./sub/`
     return any(
         all(_filter_matches(n, p, include=False) for n in names)
         for p in grep.exclude_dirs
