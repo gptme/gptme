@@ -815,8 +815,10 @@ class MCPClient:
         # already using it.
         self._op_lock = threading.Lock()
         self._closing = threading.Event()
-        # Set before close() waits for _op_lock; the last operation to release
-        # the lock finishes teardown if close() could not acquire it in time.
+        # Set once close() gives up waiting for _op_lock; the last operation to
+        # release the lock finishes teardown in that case. Not set while close()
+        # is still waiting: doing the teardown here keeps its interrupts and
+        # cleanup errors on the caller's thread.
         self._teardown_deferred = threading.Event()
         # Set while close() or Ctrl-C interrupts an in-flight call. close()
         # clears it before transport teardown so queued callbacks cannot cancel it.
@@ -1442,7 +1444,6 @@ class MCPClient:
         on a loop that is already running.
         """
         self._closing.set()
-        self._teardown_deferred.set()
         self._interrupt_ops.set()
         if not self.loop.is_closed():
             try:
@@ -1451,11 +1452,17 @@ class MCPClient:
                 pass
 
         if not self._op_lock.acquire(timeout=MCP_CLOSE_TIMEOUT_S):
-            logger.warning(
-                "MCP client close timed out waiting for in-flight operation; "
-                "deferring teardown until it finishes"
-            )
-            return
+            # Hand the teardown to whichever operation releases last, but retry
+            # once without waiting: a release that lands just after the timeout
+            # is still ours, so cleanup stays synchronous and its errors
+            # surface to this caller instead of being swallowed elsewhere.
+            self._teardown_deferred.set()
+            if not self._op_lock.acquire(blocking=False):
+                logger.warning(
+                    "MCP client close timed out waiting for in-flight operation; "
+                    "deferring teardown until it finishes"
+                )
+                return
         try:
             self._teardown()
         finally:
@@ -1464,8 +1471,9 @@ class MCPClient:
     def _finish_deferred_teardown(self) -> None:
         """Run the teardown a timed-out close() left behind.
 
-        Called after releasing ``_op_lock``. If another operation or close()
-        acquired it first, that owner will finish the teardown instead.
+        Called after releasing ``_op_lock``. Only a close() that already gave up
+        waiting sets the flag; if another operation or close() acquired the lock
+        first, that owner finishes the teardown instead.
         """
         if not self._teardown_deferred.is_set():
             return

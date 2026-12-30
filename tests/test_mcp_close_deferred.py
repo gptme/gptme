@@ -107,6 +107,89 @@ def test_close_without_inflight_call_still_closes_immediately(
     assert not client._teardown_deferred.is_set()
 
 
+def test_teardown_handoff_is_not_armed_while_close_is_still_waiting(
+    client: MCPClient,
+) -> None:
+    """A close() that can still get the lock must do the teardown itself.
+
+    Otherwise the operation thread runs it first, so close() logs a deferral
+    warning and returns before the cleanup it is supposedly waiting for, and
+    cleanup errors stop reaching its caller.
+    """
+    probe = _ProbeLock(client)
+    client._op_lock = probe  # type: ignore[assignment]
+
+    client.close()
+
+    assert probe.armed_at_wait is False
+    assert client.loop.is_closed()
+
+
+def test_close_reclaims_teardown_released_at_the_timeout(
+    client: MCPClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A release that lands just after the deadline still tears down in close()."""
+
+    async def interrupted_cleanup() -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(client, "_close_connection", interrupted_cleanup)
+    client._op_lock = _LateReleaseLock()  # type: ignore[assignment]
+
+    # The deferred path swallows this and leaves the loop open.
+    with pytest.raises(KeyboardInterrupt):
+        client.close()
+    assert client.loop.is_closed()
+    assert client.stack is None
+    assert not client._teardown_deferred.is_set()
+
+
+class _ProbeLock:
+    """Records whether the handoff is armed at the moment close() waits."""
+
+    def __init__(self, client: MCPClient) -> None:
+        self._lock = threading.Lock()
+        self._client = client
+        self.armed_at_wait: bool | None = None
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        if blocking and timeout != -1 and self.armed_at_wait is None:
+            self.armed_at_wait = self._client._teardown_deferred.is_set()
+        return self._lock.acquire(blocking, timeout)
+
+    def release(self) -> None:
+        self._lock.release()
+
+    def __enter__(self) -> None:
+        self.acquire()
+
+    def __exit__(self, *_: object) -> None:
+        self.release()
+
+
+class _LateReleaseLock:
+    """Reports a timeout once, as when the release lands just after it."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._reported = False
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        if blocking and not self._reported:
+            self._reported = True
+            return False
+        return self._lock.acquire(blocking, timeout)
+
+    def release(self) -> None:
+        self._lock.release()
+
+    def __enter__(self) -> None:
+        self.acquire()
+
+    def __exit__(self, *_: object) -> None:
+        self.release()
+
+
 def test_close_timeout_after_the_final_check_still_tears_down(
     client: MCPClient,
 ) -> None:
