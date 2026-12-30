@@ -687,6 +687,7 @@ def spawn_review_session(
 
     cmd = [
         sys.executable,
+        "-P",  # Never import from the directory it starts in.
         "-m",
         "gptme",
         "--non-interactive",
