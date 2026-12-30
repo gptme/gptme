@@ -3131,6 +3131,48 @@ describe('useConversation', () => {
       expect(mockToast).not.toHaveBeenCalled();
     });
 
+    it('raises no toast when a regenerated reply is refused', async () => {
+      const conv$ = conversations$.get('chat-placeholder')!;
+      conv$.needsInitialStep.set(false);
+      const prompt: Message = { role: 'user', content: 'Draw a chart', timestamp: 'prompt' };
+      conv$.data.log.set([prompt, { role: 'assistant', content: 'Done', timestamp: 'reply' }]);
+      editMessageApi.mockResolvedValue({ log: [prompt], branches: {} });
+      step.mockRejectedValueOnce(new ApiClientError(outOfCredits, 500));
+      const { result } = renderInHost();
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      await act(async () => {
+        await result.current.regenerateMessage(1);
+      });
+      expect(prompts().at(-1)).toMatchObject({ _status: 'failed', _error: outOfCredits });
+      expect(mockToast).not.toHaveBeenCalled();
+    });
+
+    it('raises no toast when a step that waited for a busy server is refused', async () => {
+      conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+      const { result } = renderInHost();
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      jest.useFakeTimers();
+      try {
+        step.mockRejectedValue(new ApiClientError('Busy', 409));
+        await act(async () => {
+          const sent = result.current.sendMessage({ message: 'Draw a chart' });
+          await jest.advanceTimersByTimeAsync(10_000);
+          await sent;
+        });
+        step.mockReset();
+        step.mockRejectedValueOnce(new ApiClientError(outOfCredits, 500));
+        await act(async () => {
+          eventHandlers!.onStepComplete!();
+          await jest.advanceTimersByTimeAsync(0);
+        });
+      } finally {
+        jest.useRealTimers();
+      }
+      expect(step).toHaveBeenCalledTimes(1);
+      expect(prompts().at(-1)).toMatchObject({ _status: 'failed', _error: outOfCredits });
+      expect(mockToast).not.toHaveBeenCalled();
+    });
+
     it('raises no toast when the first step of a new chat is refused', async () => {
       step.mockRejectedValueOnce(new ApiClientError(outOfCredits, 500));
       renderInHost();

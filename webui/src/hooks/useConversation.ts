@@ -94,7 +94,7 @@ export function useConversation(conversationId: string, serverId?: string) {
   const topP = use$(() => conversation$?.topP.get());
 
   const messageJustCompleted = useRef(false);
-  const toastGenerationError = useGenerationErrorToast(api.baseUrl);
+  const toastGenerationError = useGenerationErrorToast(conversationId, api.baseUrl);
   // Replace a possibly stale card only without executing IDs or successful replay.
   // Authoritative snapshots reconcile exactly instead.
   const reconcileExecutionRef = useRef(false);
@@ -656,7 +656,7 @@ export function useConversation(conversationId: string, serverId?: string) {
                       fallbackTitle: 'Step failed',
                       fallbackDescription: 'Failed to resume generation after retry',
                     });
-                    toast({ variant: 'destructive', title, description });
+                    toastGenerationError(title, description);
                   }
                 });
               }
@@ -900,9 +900,6 @@ export function useConversation(conversationId: string, serverId?: string) {
                 fallbackDescription: error,
               });
 
-              // A refused request may have marked the prompt before its event arrives.
-              const prompts = messages$?.peek()?.filter((message) => message.role === 'user');
-              let keptOnMessage = prompts?.at(-1)?._error === description;
               // Transport errors share this callback but do not mean the
               // generation was refused. The server may still be working.
               if (isProviderRefusalTitle(title)) {
@@ -924,7 +921,6 @@ export function useConversation(conversationId: string, serverId?: string) {
                     );
                   }
                   setMessageStatus(conversationId, timestamp, 'failed', description);
-                  keptOnMessage = true;
                 }
               }
               // Keep a recovery candidate separate from active ownership. Only a
@@ -942,7 +938,7 @@ export function useConversation(conversationId: string, serverId?: string) {
               conversation$?.generationPrompt.set(undefined);
               conversation$?.pendingGenerationPrompt.set(undefined);
 
-              toastGenerationError(title, description, keptOnMessage);
+              toastGenerationError(title, description);
             },
             onConfigChanged: (config, changedFields) => {
               updateConversation(conversationId, { chatConfig: config });
@@ -990,7 +986,7 @@ export function useConversation(conversationId: string, serverId?: string) {
                 const { title, description } = getApiErrorPresentation(error);
                 if (prompt?.timestamp && isProviderRefusalTitle(title)) {
                   setMessageStatus(conversationId, prompt.timestamp, 'failed', description);
-                  toastGenerationError(title, description, true);
+                  toastGenerationError(title, description);
                 } else toastStepStartError(toast, error);
               });
             },
@@ -1474,7 +1470,7 @@ export function useConversation(conversationId: string, serverId?: string) {
           api.resyncLogAfterReconnect(conversationId).catch(() => {});
         }, CONFIRM_SAVE_DELAY_MS);
       }
-      toastGenerationError(title, description, true);
+      toastGenerationError(title, description);
     }
   };
 
@@ -1816,7 +1812,7 @@ export function useConversation(conversationId: string, serverId?: string) {
       } catch (error) {
         console.error('Error editing message:', error);
         const errorMsg = error instanceof Error ? error.message : 'Failed to edit message';
-        toast({ variant: 'destructive', title: 'Edit failed', description: errorMsg });
+        toastGenerationError('Edit failed', errorMsg);
       }
     };
 
@@ -1912,7 +1908,7 @@ export function useConversation(conversationId: string, serverId?: string) {
         }
         console.error('Error re-running from message:', error);
         const errorMsg = error instanceof Error ? error.message : 'Failed to re-run';
-        toast({ variant: 'destructive', title: 'Re-run failed', description: errorMsg });
+        toastGenerationError('Re-run failed', errorMsg);
       }
     });
   };
@@ -1937,7 +1933,7 @@ export function useConversation(conversationId: string, serverId?: string) {
       } catch (error) {
         console.error('Error regenerating message:', error);
         const errorMsg = error instanceof Error ? error.message : 'Failed to regenerate';
-        toast({ variant: 'destructive', title: 'Regenerate failed', description: errorMsg });
+        toastGenerationError('Regenerate failed', errorMsg);
       }
     });
   };
