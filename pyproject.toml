@@ -83,7 +83,7 @@ docs = [  # enhanced HTML/XML parsing + PDF extraction; not required for basic u
 minimal = []  # no native extensions beyond pydantic-core; works on ARM/musl/Termux/Lambda
 datascience = ["matplotlib", "pandas", "numpy"]  # pillow (non-opt)
 sandbox = [
-    "wasmtime>=48",  # Wasmtime WASI Python sandbox (GPTME_SANDBOX=wasmtime)
+    "wasmtime>=48,<52",  # GPTME_SANDBOX=wasmtime; majors change the API we use, tested up to 51
 ]
 kernel = [
     "jupyter_client>=8.0,<9",  # Jupyter kernel protocol (GPTME_IPYTHON_BACKEND=kernel)
