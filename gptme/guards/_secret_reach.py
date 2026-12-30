@@ -7,23 +7,28 @@ backtracking. File contents never enter refusal messages.
 
 import fnmatch
 import glob
-import io
 import os
 import re
 import shlex
-import stat
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any
 
 from ._brace_expansion import expand_braces
 from ._credential_captured_stdin import hoisted_operands
 from ._credential_output import _SHELLS, _command_string, _last_command, _unwrap
 from ._credential_words import _hoisted_words, _split_words, argument_word
-from ._reach_inputs import link_targets, ripgrep_config
+from ._reach_inputs import (
+    READ_LIMIT,
+    env_value_lines,
+    link_targets,
+    open_regular,
+    read_start,
+    ripgrep_config,
+)
 
 _LIMIT = 256
 # Names a command's globs may list after the entry budget runs out. Every
@@ -482,7 +487,7 @@ def _parse_grep(
                 path = (
                     os.path.join(workspace, value) if workspace is not None else value
                 )
-                with _open_regular(path) as stream:
+                with open_regular(path) as stream:
                     data = stream.read(65537)
             except OSError:
                 return
@@ -1159,50 +1164,6 @@ def _grep_may_print_values(grep: _Grep | None) -> bool:
     return not (set(grep.flags) & set("qlLc"))
 
 
-def _env_value_lines(lines: list[str]) -> list[str]:
-    """Lines of an env file that carry a value, incl. those of a quoted multiline one."""
-    kept: list[str] = []
-    quote = ""  # the quote a value opened on an earlier line
-    for line in lines:
-        if quote:
-            kept.append(line)
-            rest = line
-        elif "=" in line and not line.lstrip().startswith("#"):
-            kept.append(line)
-            value = line.partition("=")[2].lstrip()
-            if value[:1] not in ("'", '"'):
-                continue
-            quote, rest = value[0], value[1:]
-        else:
-            continue
-        if quote == '"':
-            rest = re.sub(r"\\.", "", rest)
-        if quote in rest:
-            quote = ""
-    return kept
-
-
-_READ_LIMIT = 65536
-
-
-def _open_regular(path: str) -> BinaryIO:
-    """Open a file for reading; OSError for a pipe or device, which could wait forever."""
-    # Windows has no O_NONBLOCK, and without O_BINARY reading ends at the first Ctrl-Z.
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-    fd = os.open(path, flags)
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
-        os.close(fd)
-        raise OSError(f"Not a regular file: {path}")
-    return os.fdopen(fd, "rb")
-
-
-def _read_start(path: str) -> str:
-    with io.TextIOWrapper(
-        _open_regular(path), encoding="utf-8", errors="replace", newline=""
-    ) as stream:
-        return stream.read(_READ_LIMIT)
-
-
 # What an ``.npmrc`` may hold without being a login: known settings with a value that
 # cannot be one. Anything not listed counts as a possible login, comments included.
 _NPM_SWITCHES = """
@@ -1295,11 +1256,11 @@ def _matches_values(grep: _Grep, path: str) -> bool:
     npmrc = Path(path).name == ".npmrc"
     if npmrc:
         try:
-            text = _read_start(path)
+            text = read_start(path)
         except OSError:
             return False
         # What a longer file holds after the part that was read is unknown.
-        npmrc = len(text) < _READ_LIMIT
+        npmrc = len(text) < READ_LIMIT
         if npmrc and not _npmrc_other_lines(text.split("\n")):
             return False
     # --passthru prints every searched line, including non-matches.
@@ -1308,7 +1269,7 @@ def _matches_values(grep: _Grep, path: str) -> bool:
     if grep.pattern_file or "v" in grep.flags or not grep.patterns:
         return True
     try:
-        text = _read_start(path)
+        text = read_start(path)
     except OSError:
         return False
     if "\0" in text[:4]:
@@ -1321,7 +1282,7 @@ def _matches_values(grep: _Grep, path: str) -> bool:
     if grep.crlf and "z" not in grep.flags:
         lines = [line.removesuffix("\r") for line in lines]
     if Path(path).name.startswith(".env") and not set(grep.flags) & {"C", "z"}:
-        lines = _env_value_lines(lines)
+        lines = env_value_lines(lines)
     # With -C a harmless line can bring its neighbours along.
     if npmrc and not set(grep.flags) & {"C", "z"}:
         lines = _npmrc_other_lines(lines)

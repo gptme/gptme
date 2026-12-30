@@ -43,11 +43,24 @@ def test_guard_reads_utf8_whatever_the_locale(tmp_path, monkeypatch):
     assert not is_allowlisted("grep -r café .", cwd=tmp_path)
 
 
-@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le", "utf-16-be", "utf-32"])
-def test_guard_does_not_trust_what_it_cannot_read(tmp_path, monkeypatch, encoding):
+@pytest.mark.parametrize(
+    ("encoding", "before"),
+    [
+        ("utf-16", ""),
+        ("utf-16-le", ""),
+        ("utf-16-be", ""),
+        ("utf-32", ""),
+        ("utf-16", "# 中文\n"),
+        ("utf-16", "中文=1\n"),  # no zero byte among the first letters
+    ],
+)
+def test_guard_does_not_trust_what_it_cannot_read(
+    tmp_path, monkeypatch, encoding, before
+):
     # Windows PowerShell writes UTF-16, and rg finds words in it.
     monkeypatch.chdir(tmp_path)
-    (tmp_path / ".env").write_bytes("API_KEY=made-up\n".encode(encoding))
+    content = f"{before}API_KEY=made-up\n"
+    (tmp_path / ".env").write_bytes(content.encode(encoding))
     for command in ("rg --hidden made .", "rg --hidden --null-data made ."):
         assert _find_secret_path_in_cmd(command, tmp_path)
         assert not is_allowlisted(command, cwd=tmp_path)
