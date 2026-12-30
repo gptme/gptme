@@ -400,6 +400,7 @@ def test_keeps_each_earlier_file_once_and_for_a_week(tmp_path, state):
     assert first.exists()
 
     old = time.time() - workbook_parts._KEEP_COPIES_SECONDS - 60
+    os.utime(first, (old, old))
     os.utime(first.parent, (old, old))
     assert lose(drawing=TEXT_BOX) == second
     assert not first.parent.exists()
@@ -446,6 +447,25 @@ def test_keeps_what_an_earlier_command_made_of_a_copy(tmp_path, monkeypatch, san
     assert second.read_bytes() == b"earlier"
     assert copy.read_bytes() == b"repaired by the model"
     assert workbook_parts._keep("budget.xlsx", b"earlier", []) == second
+
+
+@pytest.mark.parametrize("name", ["budget.xlsx", "unzipped/xl/workbook.xml"])
+def test_keeps_an_old_copy_that_somebody_works_on(tmp_path, name):
+    copy = workbook_parts._keep("budget.xlsx", b"earlier", [])
+    work = copy.parent / name
+    work.parent.mkdir(parents=True, exist_ok=True)
+    work.write_bytes(b"before")
+    old = time.time() - workbook_parts._KEEP_COPIES_SECONDS - 60
+    for path in (*copy.parent.rglob("*"), copy.parent):
+        os.utime(path, (old, old))
+    work.write_bytes(b"repaired")
+
+    workbook_parts._keep("other.xlsx", b"something else", [])
+    assert work.read_bytes() == b"repaired"
+
+    os.utime(work, (old, old))
+    workbook_parts._keep("other.xlsx", b"something else", [])
+    assert not copy.parent.exists()
 
 
 def test_an_old_copy_used_again_is_fresh_before_it_is_written(tmp_path, monkeypatch):

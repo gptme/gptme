@@ -220,7 +220,10 @@ def _remove_old_copies(folder: Path, busy: Collection[Path]) -> None:
         with contextlib.suppress(OSError):  # another gptme may remove it, too
             if earlier in busy:
                 os.utime(earlier)
-            elif earlier.stat().st_mtime < time.time() - _KEEP_COPIES_SECONDS:
+                continue
+            # Saving into a file doesn't change the date of its folder.
+            changed = max(p.lstat().st_mtime for p in (earlier, *earlier.rglob("*")))
+            if changed < time.time() - _KEEP_COPIES_SECONDS:
                 shutil.rmtree(earlier)
 
 
