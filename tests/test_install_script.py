@@ -280,7 +280,11 @@ def test_updates_with_a_uv_that_is_not_on_path_yet(updating):
 
     assert result.returncode == 0, result.stderr
     assert UPGRADE in (home / "calls").read_text()
-    assert "not on your PATH yet" in result.stderr
+    assert _printed_commands(result.stdout) == [
+        "uv tool update-shell",
+        f'export PATH="{home}/.local/bin:$PATH"',
+        "gptme",
+    ]
 
 
 def test_failed_uv_bootstrap_is_an_error(machine):
