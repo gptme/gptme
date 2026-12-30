@@ -102,6 +102,10 @@ def discover_all_plugins(
 ) -> list[GptmePlugin]:
     """Run all discovery mechanisms and merge results.
 
+    Initialization callbacks run synchronously under the discovery lock.
+    Same-thread reentry is supported; callbacks must not wait for another
+    thread that calls discovery or registry clearing, which would deadlock.
+
     Args:
         folder_paths: Paths to search for folder-based plugins.
         enabled_plugins: Optional allowlist (None = all). Entry-point plugins
@@ -229,15 +233,16 @@ def clear_registry() -> None:
     a later discovery retries initialization in the new registry generation.
     """
     global _initialized, _registry_generation
+    from .entrypoints import clear_entrypoint_cache
+
     with _discovery_lock:
         _registry_generation += 1
         _all_plugins.clear()
         _initialized_plugins.clear()
         _initialized = False
-    # Also clear the entrypoints LRU cache so re-discovery picks up changes.
-    from .entrypoints import clear_entrypoint_cache
-
-    clear_entrypoint_cache()
+        # Clear the discovery cache before another caller can repopulate the
+        # registry from its pre-reset entries.
+        clear_entrypoint_cache()
 
 
 def _folder_plugin_to_gptme_plugin(plugin: Plugin) -> GptmePlugin:

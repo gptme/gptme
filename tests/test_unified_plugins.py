@@ -1039,9 +1039,39 @@ class TestUnifiedRegistry:
 
             # The in-progress marker did not survive the reset, so discovery
             # initializes the plugin again instead of skipping it forever.
-            discover_all_plugins()
+            assert discover_all_plugins() == [plugin]
+            assert get_all_plugins() == [plugin]
 
         assert init_calls == 2
+
+    def test_clear_registry_keeps_lock_through_entrypoint_cache_reset(self):
+        """Discovery must not acquire the lock before cache invalidation finishes."""
+        import threading
+
+        from gptme.plugins import registry
+
+        acquired: list[bool] = []
+
+        def try_discovery_lock():
+            locked = registry._discovery_lock.acquire(blocking=False)
+            acquired.append(locked)
+            if locked:
+                registry._discovery_lock.release()
+
+        def clearing_cache():
+            # Probe from a different thread: the lock is reentrant on this one.
+            worker = threading.Thread(target=try_discovery_lock)
+            worker.start()
+            worker.join(5)
+            assert not worker.is_alive()
+
+        with patch(
+            "gptme.plugins.entrypoints.clear_entrypoint_cache",
+            side_effect=clearing_cache,
+        ):
+            clear_registry()
+
+        assert acquired == [False], "discovery could enter before the cache was reset"
 
     def test_reentrant_discovery_initializes_plugins_it_adds(self):
         """A nested discovery from an init() initializes newly added plugins once."""
