@@ -605,6 +605,7 @@ def test_mcp_client_tools_list_changed_real_session_receive_loop(caplog):
             async for msg in c2s_recv:
                 root = msg.message.root
                 if isinstance(root, types.JSONRPCRequest):
+                    res: types.Result
                     if root.method == "initialize":
                         res = types.InitializeResult(
                             protocolVersion="2025-03-26",
