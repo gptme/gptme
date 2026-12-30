@@ -240,6 +240,28 @@ def test_put_python_conditional_dict_with_floor_division(
     assert path.read_text() == "x = 0\ny = 1\n"
 
 
+@pytest.mark.parametrize(
+    "item",
+    [
+        "fn first() -> [u8;\n    4]\n    {\n        [0; 4]\n    }\n",
+        "fn first() {\n    let n = { 'outer: loop {\n        break 'outer 1;\n    } };\n    println!(\"{n}\");\n}\n",
+        "fn first() {\n    let n = match true { _ => 'outer: loop {\n        break 'outer 1;\n    } };\n    println!(\"{n}\");\n}\n",
+    ],
+)
+def test_put_rust_item_with_array_signature_or_inline_loop_label(
+    tmp_path: Path, item: str
+) -> None:
+    after = "\nfn second() {}\n"
+    original = item + after
+    path = tmp_path / "item.rs"
+    path.write_text(original)
+    tag = store_snapshot(str(path.resolve()), original)
+    edit = f"[{path.resolve()}#{tag}]\nPUT 1*:\n+fn replacement() {{}}\n"
+    messages = [m.content for m in execute_hashline_edit(edit, [str(path)], None)]
+    assert any("applied" in m for m in messages), messages
+    assert path.read_text() == "fn replacement() {}\n" + after
+
+
 def test_rust_signature_without_end_is_rejected():
     with pytest.raises(ValueError, match="unterminated"):
         _resolve_block_end(["fn first<'a>(x: &'a str)", "where", "    T: 'a,"], 1)

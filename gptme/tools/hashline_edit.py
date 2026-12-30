@@ -396,8 +396,12 @@ def _starts_rust_lifetime(line: str, i: int) -> bool:
     space, so PHP's ``write('Saving user')`` was read as one. What follows the
     quote is also where they differ: a lifetime follows ``&``, ``<``, ``,``,
     ``:``, ``+`` or ``=`` (or the ``break``/``continue`` of a loop label), while
-    a string follows an operator or a word.
+    a string follows an operator or a word. A label declaration ends in ``:``
+    and can start an expression after any token, including ``{`` and ``=>``.
     """
+    lifetime = _RE_RUST_LIFETIME.match(line, i)
+    if lifetime and line[lifetime.end() :].lstrip().startswith(":"):
+        return True
     j = i - 1
     while j >= 0 and line[j] in " \t":
         j -= 1
@@ -681,19 +685,20 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
     # Stripped to the end of the file so that a comment's closing `*/` is seen.
     code = _code_lines(file_lines[start - 1 :])
 
-    def ends_rust_signature(text: str) -> bool:
+    def ends_rust_signature(text: str, depth: int) -> bool:
         """True when *text* opens/closes the body's braces, or ends with ``;``.
 
         The line has to *end* with the brace: a signature may hold balanced ones
         in a const-generic expression (``fn f() -> [u8; {N}]``), and those do not
         open the body. A closing brace also ends a complete one-line item.
+        A semicolon only ends the item outside brackets, not inside ``[T; N]``.
         """
         stripped = text.rstrip()
-        return stripped.endswith(("{", "}", ";"))
+        return stripped.endswith(("{", "}")) or (depth == 0 and stripped.endswith(";"))
 
     # A Rust signature may go on after its brackets close: `) -> T`, `where` and
     # the `{` have lines of their own, at the header's indent.
-    in_signature = rust and not ends_rust_signature("".join(rust_code))
+    in_signature = rust and not ends_rust_signature("".join(rust_code), bracket_depth)
     if rust and not in_signature and bracket_depth <= 0 and open_quote is None:
         return start  # `fn f();` or `fn f() {}`
     end = start
@@ -712,7 +717,9 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
             rust_code.clear()
             delta, open_quote = scan(line, open_quote, code=rust_code)
             bracket_depth += delta
-            in_signature = in_signature and not ends_rust_signature("".join(rust_code))
+            in_signature = in_signature and not ends_rust_signature(
+                "".join(rust_code), bracket_depth
+            )
             # A later clause's `{` may follow a multi-line condition.
             if _opens_c_brace(code[i - start + 1]):
                 scan_closed_header = False
