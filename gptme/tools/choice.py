@@ -84,7 +84,7 @@ def parse_options_from_content(content: str) -> tuple[str | None, list[str]]:
 def parse_options_from_kwargs(kwargs: dict[str, str]) -> tuple[str | None, list[str]]:
     """Parse options from args and kwargs, returning (question, options)."""
     question = kwargs.get("question")
-    options_str = kwargs.get("options", "")
+    options_str = kwargs.get("options") or ""
     separator = "\n" if "\n" in options_str else ","
     options = [opt.strip() for opt in options_str.split(separator) if opt.strip()]
     if not question:
