@@ -30,14 +30,15 @@ _SHARP_S_AND_QUOTE = re.compile(
 )
 # After other letters, as in "« été »", it can be a common Chinese character. So these
 # count only where they end a quotation: the quote that opened it stands before them in
-# the same line, at the start of a word, and was not closed in between. A quote pasted
-# from Word into a UTF-8 file is either closed already or stands somewhere else.
+# the same line, at the start of a word or of a CSV field, and was not closed in between.
+# A quote pasted from Word into a UTF-8 file is either closed already or stands somewhere
+# else.
 # "â" is left out: in UTF-8, the lines of a table start with it. Of the capitals only
 # "É" counts, and only after two others: in UTF-8 it starts the "ɔ" of "Kɔ", and the
 # rest start accents, Greek, Russian, Hebrew and more.
 _QUOTATION = re.compile(
     b"|".join(
-        rb"(?:^|(?<=[\s(]))%(open)b[ \xa0]?(?=[A-Za-z\xc0-\xfe])"
+        rb"(?:^|(?<=[\s(;,\"]))%(open)b[ \xa0]?(?=[0-9A-Za-z\xc0-\xfe])"
         rb"[^%(open)b%(close)b\r\n]*"
         rb"(?:(?<=[A-Z\xc0-\xde]{2})\xc9[\x85\x91-\x97\x9b\xa0]?"
         rb"|(?<=[a-z\xe0-\xfe])[\xe0\xe1\xe3-\xef][\x85\x91-\x97\x9b\xa0])"

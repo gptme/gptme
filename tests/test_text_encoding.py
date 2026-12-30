@@ -40,6 +40,10 @@ BANK = "Empfänger;Betrag\r\nBäckerei Größenwahn;-7,40 €\r\nCafé Köln;-12
         ("Il dit «\u00a0CAFÉ\u00a0».\n".encode("cp1252"), "cp1252"),
         ("Ouvert en «\u00a0ÉTÉ\u00a0» seulement\n".encode("cp1252"), "cp1252"),
         ("Il dit “CAFÉ…” et sort.\n".encode("cp1252"), "cp1252"),
+        ("Notiz;«\u00a0mangé\u00a0»\r\n".encode("cp1252"), "cp1252"),
+        ("12,Paris,«\u00a0été\u00a0»,3\r\n".encode("cp1252"), "cp1252"),
+        ('"«\u00a0c’est mangé\u00a0», dit-il"\r\n'.encode("cp1252"), "cp1252"),
+        ("«\u00a02 cafés, un thé\u00a0»\r\n".encode("cp1252"), "cp1252"),
         ("Elle a dit «\u00a0c’est mangé\u00a0» hier.\n".encode("cp1252"), "cp1252"),
     ],
 )
