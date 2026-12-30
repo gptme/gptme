@@ -335,7 +335,8 @@ def _broad_name(path: str, home: str) -> str | None:
     # user's own, and one that is itself a repository is searched like any other.
     beside = posixpath.dirname(path) in ("/Users", posixpath.dirname(home))
     if path in ("/root", home) or (beside and _HOME_RE.fullmatch(path)):
-        in_git = os.path.exists(os.path.join(path, ".git"))
+        here = home != _REMOTE_HOME
+        in_git = here and os.path.exists(os.path.join(path, ".git"))
         return None if in_git else "the home folder"
     return None
 

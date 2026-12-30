@@ -491,7 +491,9 @@ def test_the_value_of_an_option_is_not_a_folder(command: str, denied: bool) -> N
     assert bool(detect(command, HOME, HOME)) is denied
 
 
-def test_a_project_can_be_where_homes_are(tmp_path: Path) -> None:
+def test_a_project_can_be_where_homes_are(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     assert detect("rg foo .", "/home/app", "/root") is None
     assert detect("rg foo .", "/root", "/root")
     assert detect("find /home/kim -name x", REPO, HOME)
@@ -502,6 +504,10 @@ def test_a_project_can_be_where_homes_are(tmp_path: Path) -> None:
     (tmp_path / ".git").mkdir()
     assert detect("rg foo .", home, home) is None
     assert detect("cd .. && rg foo /", home, home)
+    # A repository here says nothing about the same folder on another host.
+    monkeypatch.setattr("os.path.exists", lambda path: path == "/home/kim/.git")
+    assert detect("find /home/kim -name x", REPO, HOME) is None
+    assert detect("ssh host 'find /home/kim -name x'", REPO, HOME)
 
 
 def test_a_folder_that_is_gone_is_not_the_whole_disk(
