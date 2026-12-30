@@ -364,6 +364,19 @@ _REFUSALS_WITHOUT_401 = [
         ],
     ),
     (
+        "gemini",
+        400,
+        [
+            {
+                "error": {
+                    "code": 400,
+                    "message": "Invalid Auth key.",
+                    "status": "INVALID_ARGUMENT",
+                }
+            }
+        ],
+    ),
+    (
         "xai",
         400,
         {

@@ -40,9 +40,10 @@ _SIGN_IN_COMMANDS = {
 # What these answer to a wrong key, instead of a 401. The words are needed too:
 # Google and xAI send 400 for any bad request, Requesty 403 for a missing permission.
 _REFUSED_KEY_WITHOUT_401 = {
-    "gemini": (400, "valid API key"),
-    "xai": (400, "Incorrect API key"),
-    "requesty": (403, "Invalid authorization token"),
+    # The second is for keys that start with "AQ."
+    "gemini": (400, ("valid API key", "Invalid Auth key")),
+    "xai": (400, ("Incorrect API key",)),
+    "requesty": (403, ("Invalid authorization token",)),
 }
 
 _FIX_THERE = "Set a working key there and restart gptme."
@@ -290,10 +291,11 @@ def is_rejected_credentials(error: BaseException) -> bool:
     status = _status_code(error)
     if status == 401:
         return True
-    refused_status, words = _REFUSED_KEY_WITHOUT_401.get(provider, (None, ""))
+    refused_status, words = _REFUSED_KEY_WITHOUT_401.get(provider, (None, ()))
     if status is None or status != refused_status:
         return False
-    return words in (_reason_in_body(getattr(error, "body", None)) or str(error))
+    reason = _reason_in_body(getattr(error, "body", None)) or str(error)
+    return any(text in reason for text in words)
 
 
 def describe_rejected_credentials(error: BaseException) -> str | None:
