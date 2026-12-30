@@ -80,6 +80,10 @@ def test_a_command_after_cd_is_judged_there(home: Path, command: str) -> None:
         "cd ~/notes && grep -rn x .",
         "cd '~' && cat .ssh/deploy",
         "cd - && cat .ssh/deploy",
+        # Only the shell knows these folders, quoted or not.
+        "cd ~ && cd $(mktemp -d) && cat .ssh/deploy",
+        'cd ~ && cd "$(mktemp -d)" && cat .ssh/deploy',
+        "cd ~ && cd `mktemp -d` && cat .ssh/deploy",
         "cd .; " * 64 + "cat .ssh/deploy",
         "abcd ~ && cat .ssh/deploy",
     ],
