@@ -52,12 +52,18 @@ def test_guard_does_not_trust_what_it_cannot_read(tmp_path, monkeypatch, encodin
         assert not is_allowlisted(command, cwd=tmp_path)
 
 
-def test_guard_ignores_a_byte_order_mark(tmp_path, monkeypatch):
-    # rg drops it, so its first line starts with API_KEY.
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rg --hidden ^API_KEY .",  # rg drops the mark, so its line starts with API_KEY
+        "grep -r ^.API_KEY .",  # to grep, the mark is a character
+    ],
+)
+def test_guard_finds_a_login_after_a_byte_order_mark(tmp_path, monkeypatch, command):
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".env").write_bytes(b"\xef\xbb\xbfAPI_KEY=made-up\n")
-    assert _find_secret_path_in_cmd("rg --hidden ^API_KEY .", tmp_path)
-    assert not is_allowlisted("rg --hidden ^API_KEY .", cwd=tmp_path)
+    assert _find_secret_path_in_cmd(command, tmp_path)
+    assert not is_allowlisted(command, cwd=tmp_path)
 
 
 def test_guard_loads_and_reads_without_nonblock(tmp_path):
