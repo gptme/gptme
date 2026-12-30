@@ -1345,9 +1345,8 @@ def _handle_openai_transient_error(
                     # OpenRouter reserves model.max_output + reasoning_budget
                     # worth of credits when max_tokens is omitted. A partially-
                     # spent key then rejects requests as 402 even with plenty of
-                    # room for the actual response. Eval callers silently swallow
-                    # the resulting APIStatusError as gen_stderr and write empty
-                    # conversation.jsonl, so surface guidance before re-raising.
+                    # room for the actual response. Say how to lower the
+                    # reservation; the raised error names the affordable size.
                     # See: https://github.com/gptme/gptme/issues/2383
                     logger.warning(
                         "OpenAI/OpenRouter 402 insufficient credits — the request "
