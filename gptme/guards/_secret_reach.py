@@ -974,6 +974,11 @@ def _dot_folders(component: str) -> list[str]:
     return [".", ".."] if fnmatch.fnmatchcase("..", component) else []
 
 
+def _is_dot_folder(path: str) -> bool:
+    """Whether a match is the `.` or `..` that a glob such as `.*` stands for."""
+    return os.path.basename(path) in (".", "..")
+
+
 def _expand(
     pattern: str,
     budget: _Budget,
@@ -1873,8 +1878,29 @@ def find_secret_reach(
                     and not (grep and _excludes_operand(grep, path, operand))
                     for path in matches
                 ]
-                matches_left = sum(scan_flags)
+                # `.` and `..` are the folder the other matches were listed from
+                # and its parent, not names the user wrote. As peer shares they
+                # spent the entry budget twice over on the same tree and left a
+                # named hidden folder unscanned, so a secret in it was missed
+                # (`grep -r TOKEN .*` with a crowded folder). Check the named
+                # matches first; the two dot folders then share what is left.
+                order = sorted(
+                    range(len(matches)), key=lambda i: _is_dot_folder(matches[i])
+                )
+                matches = [matches[i] for i in order]
+                scan_flags = [scan_flags[i] for i in order]
+                dot_left = sum(
+                    1
+                    for path, scans_path in zip(matches, scan_flags, strict=True)
+                    if scans_path and _is_dot_folder(path)
+                )
+                matches_left = sum(scan_flags) - dot_left
                 for path, scans_path in zip(matches, scan_flags, strict=True):
+                    if _is_dot_folder(path):
+                        # Reached the dot folders: they share the leftovers now,
+                        # not the budget a named match still needs.
+                        matches_left += dot_left
+                        dot_left = 0
                     shares_left = (
                         operands_left - (1 if needs_share else 0) + matches_left
                     )

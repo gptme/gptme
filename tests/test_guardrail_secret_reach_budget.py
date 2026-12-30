@@ -391,3 +391,49 @@ def test_many_redirects_and_repeated_words_are_checked_in_linear_time(
 
     assert time.perf_counter() - start < 5
     assert (found is not None) == (secret_at is not None)
+
+
+def test_dot_folders_do_not_starve_a_named_match(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    # `grep -r TOKEN .*` stands for `. .. .secrets`. `.` and `..` are the
+    # folder the hidden names were listed from and its parent, so as peer
+    # shares they spend the entry budget on the same tree twice and leave the
+    # named folder unscanned: the secret went unreported.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "home").mkdir()
+    for index in range(10):
+        (tmp_path / "home" / f"p{index:02d}.txt").write_text("no match\n")
+    work = tmp_path / "home" / "work"
+    work.mkdir()
+    for index in range(10):
+        (work / f"a{index:02d}.txt").write_text("no match\n")
+    hidden = work / ".secrets"
+    hidden.mkdir()
+    for index in range(5):
+        (hidden / f"junk{index:02d}.txt").write_text("no match\n")
+    (hidden / "zz.pem").write_text("TOKEN=synthetic\n")
+    monkeypatch.chdir(work)
+    monkeypatch.setattr(_secret_reach, "_LIMIT", 12)
+
+    # Order the entries so the point is the share, not the listing order.
+    real_scandir = os.scandir
+
+    class OrderedScan:
+        def __init__(self, path):
+            with real_scandir(path) as entries:
+                self.entries = iter(sorted(entries, key=lambda entry: entry.name))
+
+        def __enter__(self):
+            return self.entries
+
+        def __exit__(self, *_args):
+            pass
+
+    monkeypatch.setattr(
+        _secret_reach, "os", SimpleNamespace(**{**vars(os), "scandir": OrderedScan})
+    )
+    found = _find_secret_path_in_cmd("grep -r TOKEN .*")
+    assert found is not None and found.endswith("zz.pem")
