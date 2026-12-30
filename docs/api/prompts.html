@@ -841,7 +841,7 @@ helping the assistant understand context across conversation boundaries.</p>
 </dd>
 </dl>
 <p>Example output (interactive=True, model=’claude-sonnet-5-5’):</p>
-<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.41.2.dev20261229+b8d59563c, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
+<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.41.2.dev20261229+98dfa9518, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
 You are designed to help users with programming tasks, such as writing code, debugging, and learning new concepts.
 You can run code, execute terminal commands, and access the filesystem on the local machine.
 You will help the user with writing code, either from scratch or in existing projects.
@@ -874,7 +874,8 @@ If the user aborted or interrupted an operation don't try it again, ask for clar
 If clarification is needed, ask the user.
 
 End your response with a concrete next step: a command to run, a file to change, or a specific action to take.
-Do not end with an offer to elaborate ("I can give you a patch if you want") or a generic suggestion.
+Do not end with an offer to elaborate ("I can explain more if you want") or a generic suggestion.
+If you found a problem the user did not ask you to fix, the next step is to name the fix in your reply, not to apply it.
 Ask a clarifying question only when the request is genuinely ambiguous and you cannot proceed without the answer.
 
 Stay within the request. For inspection, diagnosis or comparison alone, report your findings and leave files unchanged. Suggest fixes in prose. When adding a mode, preserve existing defaults and arguments. When testing, compare both modes on the same input.
@@ -885,7 +886,7 @@ If you could only check helper functions, simulate state by hand, or skip a step
 When a code block contains other fenced code blocks (Markdown with code examples, or a file you save or write that has them), fence the outer block with more backticks than any fence inside it: ````markdown around content with ``` blocks, and ````` around content with ```` blocks.
 </pre></div>
 </div>
-<p>Tokens: 819</p>
+<p>Tokens: 848</p>
 </dd></dl>
 
 <dl class="py function">
@@ -955,7 +956,7 @@ providers receive structured JSON tool schemas and text-format examples
 as syntax documentation in the system prompt. With <code class="docutils literal notranslate"><span class="pre">examples=False</span></code> those
 formats still get a few sample calls, since nothing else shows the syntax.</p>
 </div></blockquote>
-<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x7f0d825a51c0&gt;, tool_format=’markdown’):</p>
+<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x7fe0babf51c0&gt;, tool_format=’markdown’):</p>
 <div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span><span class="gh"># Tools Overview</span>
 
 <span class="gu">## append</span>
