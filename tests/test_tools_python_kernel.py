@@ -650,7 +650,26 @@ def test_kernel_shows_a_helper_message_once(backend, many):
     # Kept in a variable, it is still shown when a later cell asks for it.
     backend.execute("kept = look()")
     result = backend.execute("kept")
-    assert "line one" in (result.result_text or "")
+    assert result.error is None
+    assert result.result_text is None
+    assert [m.content for m in backend._bridge.messages] == ["line one\nline two"]
+    assert all(isinstance(m, Message) for m in backend._bridge.messages)
+
+
+def test_kernel_helper_message_can_be_passed_to_another_helper(backend):
+    from gptme.message import Message
+
+    def look():
+        return Message("system", "line one")
+
+    def shout(message):
+        return message.content.upper()
+
+    backend.register_bridge_function(look)
+    backend.register_bridge_function(shout)
+    result = backend.execute("shout(look())")
+    assert result.error is None
+    assert result.result_text == "'LINE ONE'"
 
 
 def test_kernel_prints_the_content_of_a_helper_message(backend):

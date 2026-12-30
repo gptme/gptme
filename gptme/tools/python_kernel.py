@@ -392,6 +392,10 @@ class _GptmeMessage(_gptme_types.SimpleNamespace):
     def __str__(self):
         return self.content
 
+    def __reduce__(self):
+        # gptme does not have this class: send it back as a plain namespace.
+        return _gptme_types.SimpleNamespace, (), dict(vars(self))
+
 # What helpers returned in the current cell. gptme already shows these.
 _gptme_delivered = []
 
@@ -458,7 +462,11 @@ class _GptmeDisplayHookWrapper:
             _tn = _t.__name__
             _mod = getattr(_t, '__module__', '')
             _msgs = None
-            if _tn == 'Message' and 'gptme' in _mod:
+            _vals = value if _tn == 'list' else [value]
+            if _vals and all(type(_m) is _GptmeMessage for _m in _vals):
+                # Kept from an earlier cell: gptme rebuilds and shows it.
+                _msgs = list(_vals)
+            elif _tn == 'Message' and 'gptme' in _mod:
                 _msgs = [value]
             elif _tn == 'list' and value:
                 if all(type(_m).__name__ == 'Message' and 'gptme' in getattr(type(_m), '__module__', '') for _m in value):
@@ -872,7 +880,11 @@ class KernelBackend:
         bridge = self._bridge
 
         def _gptme_deliver_messages(msgs: list) -> None:
-            bridge.messages.extend(msgs)
+            from ..message import Message
+
+            bridge.messages.extend(
+                m if isinstance(m, Message) else Message(**vars(m)) for m in msgs
+            )
 
         self._bridge.register(_gptme_deliver_messages)
 
