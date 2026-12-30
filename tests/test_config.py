@@ -5053,3 +5053,48 @@ def test_config_writes_follow_env_changed_after_import(tmp_path: Path):
     written = (scratch / "gptme" / "config.toml").read_text()
     assert "SCRATCH" in written
     assert 'name = "scratch"' in written
+
+
+def test_moved_config_path_without_home_is_stable(monkeypatch, tmp_path: Path):
+    """Without a home, every lookup must name the same temporary directory."""
+    import tempfile
+
+    from gptme.config import user as user_mod
+
+    monkeypatch.setattr(user_mod, "config_path", user_mod._imported_config_path)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.delattr(os, "getuid", raising=False)
+
+    def no_home(cls):
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "home", classmethod(no_home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", "relative/moved-without-home")
+
+    first = user_mod.get_user_config_paths()
+    assert first[0].is_relative_to(tmp_path.resolve())
+    assert user_mod.get_user_config_paths() == first
+
+
+@pytest.mark.parametrize("write", ["set_config_value", "save_provider_config"])
+def test_config_write_reads_the_file_it_writes(monkeypatch, tmp_path: Path, write: str):
+    """A path change halfway through a save must not mix two configs."""
+    from gptme.config import user as user_mod
+    from gptme.config.models import ProviderConfig
+
+    first, second = tmp_path / "first.toml", tmp_path / "second.toml"
+    first.write_text('[env]\nWHO = "first"\n')
+    second.write_text('[env]\nWHO = "second"\n')
+    paths = iter([str(first)])
+    monkeypatch.setattr(
+        user_mod, "_current_config_path", lambda: next(paths, str(second))
+    )
+
+    if write == "set_config_value":
+        user_mod.set_config_value("env.NEW", "1", reload=False)
+    else:
+        provider = ProviderConfig(name="p", base_url="http://localhost/v1")
+        user_mod.save_provider_config(provider, reload=False)
+
+    assert 'WHO = "first"' in first.read_text()
+    assert second.read_text() == '[env]\nWHO = "second"\n'

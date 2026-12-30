@@ -20,6 +20,7 @@ import uuid
 from collections.abc import Iterator, MutableMapping
 from contextlib import contextmanager
 from dataclasses import asdict, fields
+from functools import lru_cache
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any, cast
 
@@ -323,23 +324,28 @@ def _default_config_path() -> str:
     return str(base / "gptme" / "config.toml")
 
 
+def _location_env() -> tuple[str | None, ...]:
+    return tuple(map(os.environ.get, ("XDG_CONFIG_HOME", "HOME", "USERPROFILE")))
+
+
+@lru_cache  # without a home directory, each computation can make a new temp dir
+def _config_path_for(_env: tuple[str | None, ...]) -> str:
+    return _default_config_path()
+
+
 # Define the path to the config file
-config_path = _imported_config_path = _default_config_path()
-_LOCATION_VARS = ("XDG_CONFIG_HOME", "HOME", "USERPROFILE")
-_imported_location = [os.environ.get(name) for name in _LOCATION_VARS]
+config_path = _imported_config_path = _config_path_for(_location_env())
 
 
 def _current_config_path() -> str:
     """The user config path as of now; ``config_path`` is computed at import.
 
-    Follows a later change of the environment (e.g. ``CliRunner(env=...)``), so
-    that its writes can't replace API keys saved in the real user's config. An
-    explicitly replaced ``config_path`` still wins.
+    Follows later environment changes (e.g. ``CliRunner(env=...)``), so their writes
+    can't replace the real user's API keys. A replaced ``config_path`` still wins.
     """
-    moved = [os.environ.get(name) for name in _LOCATION_VARS] != _imported_location
-    if moved and config_path == _imported_config_path:
-        return _default_config_path()
-    return config_path
+    if config_path != _imported_config_path:
+        return config_path
+    return _config_path_for(_location_env())
 
 
 def _filter_known_fields(
@@ -585,6 +591,7 @@ def load_user_config(path: str | None = None) -> UserConfig:
     fallbacks for existing files.
     This allows committing preferences to dotfiles while keeping secrets separate.
     """
+    path = path or _current_config_path()
     runtime_doc = _load_runtime_config_doc(path)
     try:
         return _load_user_config(path, runtime_doc)
@@ -686,9 +693,8 @@ def _drop_malformed_config_env(config: dict, source: str | Path) -> None:
         _drop_malformed_env_entries(env, source)
 
 
-def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> UserConfig:
-    config_file_path = path or _current_config_path()
-    config_file, local_path = get_user_config_paths(config_file_path)
+def _load_user_config(path: str, runtime_doc: TOMLDocument | None) -> UserConfig:
+    config_file, local_path = get_user_config_paths(path)
     main_config = _load_config_doc(path).unwrap()
     _drop_malformed_config_env(main_config, path_with_tilde(config_file))
     _validate_mcp_server_flags(main_config, path_with_tilde(config_file))
@@ -725,7 +731,7 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
     if runtime_doc is not None:
         # Label the layer: operators need to know the operator-owned runtime
         # defaults are at fault, not just which file path that is.
-        runtime_path = path_with_tilde(get_user_config_runtime_path(config_file_path))
+        runtime_path = path_with_tilde(get_user_config_runtime_path(path))
         layers.append((f"{runtime_path} (runtime defaults)", runtime_doc.unwrap()))
     layers.append((str(path_with_tilde(config_file)), main_config))
     if has_local:
@@ -1647,7 +1653,7 @@ def set_config_value(
                 else tomlkit.document()
             )
         else:
-            doc = _load_config_doc()
+            doc = _load_config_doc(write_path)
 
         # Set the value
         keypath = key.split(".")
@@ -1703,7 +1709,7 @@ def save_provider_config(
                 else tomlkit.document()
             )
         else:
-            doc = _load_config_doc()
+            doc = _load_config_doc(write_path)
         _add_provider_to_doc(doc, provider)
         _back_up_before_reencoding(write_path)
         _write_config_doc(write_path, doc)
