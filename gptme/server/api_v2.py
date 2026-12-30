@@ -68,7 +68,6 @@ from gptme.llm.models.types import is_custom_provider
 from gptme.llm.oauth_signin import raise_if_cancelled
 from gptme.llm.recovery import restore_provider_reason
 from gptme.llm.validate import (
-    VALIDATION_TIMEOUT_ERROR,
     ApiKeyValidationStatus,
     validate_api_key_status,
 )
@@ -4561,14 +4560,14 @@ def _probe_provider(provider_name: str) -> dict:
                 key_status, message = validate_api_key_status(
                     key, provider_name, timeout=max(1, int(time_left))
                 )
-                if message == VALIDATION_TIMEOUT_ERROR:  # reachable, key not checked
+                if key_status is ApiKeyValidationStatus.INVALID:
+                    raise RuntimeError(message)
+                if key_status is not ApiKeyValidationStatus.VALID:  # not checked
                     return {
                         "status": "configured",
                         "latency_ms": elapsed_ms(),
-                        "error": None,
+                        "error": message,
                     }
-                if key_status is not ApiKeyValidationStatus.VALID:
-                    raise RuntimeError(message)
 
         elif provider_name == "anthropic":
             from ..llm.llm_anthropic import (

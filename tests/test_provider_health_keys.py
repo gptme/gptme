@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from gptme.llm.validate import VALIDATION_TIMEOUT_ERROR, ApiKeyValidationStatus
+from gptme.llm.validate import ApiKeyValidationStatus
 
 pytest.importorskip("flask", reason="the server extra is not installed")
 
@@ -14,8 +14,8 @@ pytest.importorskip("flask", reason="the server extra is not installed")
     [
         ("VALID", "", ("ok", None)),
         ("INVALID", "Invalid API key.", ("error", "Invalid API key.")),
-        # The model list answered, so the provider is not down
-        ("UNREACHABLE", VALIDATION_TIMEOUT_ERROR, ("configured", None)),
+        # The model list answered and nobody refused the key
+        ("UNREACHABLE", "Request timed out.", ("configured", "Request timed out.")),
     ],
 )
 def test_probe_openrouter_checks_the_key(
