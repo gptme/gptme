@@ -449,6 +449,7 @@ def _poll_until(watch: Watch, command: str, every: float) -> None:
         proc = subprocess.Popen(
             command,
             shell=True,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -830,6 +831,7 @@ def _poll_tmux(
         try:
             proc = subprocess.run(
                 ["tmux", "capture-pane", "-p", "-t", _exact_target(session)],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=10,
@@ -1399,6 +1401,7 @@ def _watch(
             proc = subprocess.Popen(
                 command,
                 shell=True,
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
@@ -1410,6 +1413,7 @@ def _watch(
         proc = subprocess.Popen(
             command,
             shell=True,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             text=True,
