@@ -505,6 +505,10 @@ def run_measured(
                 proc.kill()
                 returncode = proc.wait()
                 timed_out = True
+            except BaseException:  # interrupted: leave no child behind
+                proc.kill()
+                proc.wait()
+                raise
         else:
             # A blocking wait4 in a helper thread reaps at the true exit time;
             # polling with WNOHANG would add 0-10 ms to every sample's wall and
@@ -518,11 +522,7 @@ def run_measured(
                 except BaseException as e:  # surfaced on the caller's thread
                     reap_error.append(e)
 
-            reaper = threading.Thread(target=reap, daemon=True)
-            reaper.start()
-            reaper.join(timeout)
-            if reaper.is_alive():
-                timed_out = True
+            def kill_and_reap() -> None:
                 try:
                     # Not proc.kill(): it polls, and could reap the child that
                     # the helper thread is waiting for.
@@ -530,6 +530,18 @@ def run_measured(
                 except ProcessLookupError:  # exited just now; already reaped
                     pass
                 reaper.join()
+
+            reaper = threading.Thread(target=reap, daemon=True)
+            reaper.start()
+            try:
+                reaper.join(timeout)
+            except BaseException:  # interrupted: leave no child behind
+                if reaper.is_alive():
+                    kill_and_reap()
+                raise
+            if reaper.is_alive():
+                timed_out = True
+                kill_and_reap()
             if reap_error:
                 raise reap_error[0]
             _, status, ru = reaped[0]

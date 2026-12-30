@@ -759,6 +759,46 @@ print(json.dumps(results))
 
 
 @_posix_only
+def test_run_measured_stops_the_child_when_interrupted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ctrl-C during a sample must not leave gptme running in a deleted workspace."""
+    pid_file = tmp_path / "pid"
+    real_join = threading.Thread.join
+
+    def interrupted_join(self: threading.Thread, timeout: float | None = None) -> None:
+        if timeout is None:
+            return real_join(self)
+        deadline = time.monotonic() + 30
+        while not (pid_file.exists() and pid_file.read_text()):
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(threading.Thread, "join", interrupted_join)
+    code = (
+        "import os, pathlib, time; "
+        "pathlib.Path('pid').write_text(str(os.getpid())); time.sleep(60)"
+    )
+    with pytest.raises(KeyboardInterrupt):
+        bench.run_measured(
+            [sys.executable, "-c", code],
+            cwd=tmp_path,
+            env=dict(os.environ),
+            timeout=60,
+        )
+    pid = int(pid_file.read_text())
+    try:
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+    finally:
+        try:
+            os.kill(pid, 9)
+        except ProcessLookupError:
+            pass
+
+
+@_posix_only
 def test_run_measured_reports_exit_code_output_and_timeout(tmp_path: Path) -> None:
     code, output, _ = bench.run_measured(
         [
