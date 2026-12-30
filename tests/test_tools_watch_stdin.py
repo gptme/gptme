@@ -185,4 +185,7 @@ def test_watch_run_preserves_explicit_pipe_input_and_cancellation() -> None:
     assert events and "piped-ok" in events[0]
 
     wid2 = _arm(f'run {py} -c "import time; time.sleep(30)"')
+    proc = watch._watches[wid2].proc
+    assert proc is not None
     assert "Cancelled" in _cancel(wid2)
+    assert proc.poll() is not None, "cancel did not terminate the child"
