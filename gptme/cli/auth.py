@@ -399,19 +399,28 @@ def auth_logout(url: str):
 )
 def auth_status(url: str):
     """Show current login status for gptme cloud."""
-    from ..llm.llm_gptme import DEFAULT_SERVICE_URL, _load_token
+    from ..llm.llm_gptme import DEFAULT_SERVICE_URL, _load_token, sign_in_expired
 
     base_url = url.rstrip("/")
-    token_data = _load_token(base_url)
-    # Migration fallback: when checking the default Supabase URL and no new
-    # token exists, _load_token() (no args) also searches legacy paths like
-    # fleet.gptme.ai tokens saved before the Supabase URL migration.
-    if not token_data and base_url == DEFAULT_SERVICE_URL:
-        token_data = _load_token()
+    # Without a URL the lookup also finds tokens saved under a legacy service URL.
+    service_url = None if base_url == DEFAULT_SERVICE_URL else base_url
+    # `login` stores the token under its own --url (default: DEFAULT_SERVICE_URL),
+    # so a custom status URL needs the same --url to fix the right sign-in.
+    login_cmd = "gptme-auth login"
+    if base_url != DEFAULT_SERVICE_URL:
+        login_cmd += f" --url {base_url}"
+    if sign_in_expired(service_url):
+        console.print(
+            f"[yellow]Your sign-in to {escape(base_url)} has expired[/yellow]"
+        )
+        console.print(f"  Run: [cyan]{escape(login_cmd)}[/cyan]")
+        return
+
+    token_data = _load_token(service_url)
 
     if not token_data:
         console.print(f"[yellow]Not logged in to {escape(base_url)}[/yellow]")
-        console.print("  Run: [cyan]gptme-auth login[/cyan]")
+        console.print(f"  Run: [cyan]{escape(login_cmd)}[/cyan]")
         return
 
     sub = token_data.get("sub", "unknown")
