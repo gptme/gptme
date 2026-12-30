@@ -128,6 +128,7 @@ def updating(machine):
                 '"tool install"*)',
                 f'"tool list"*) echo "{line}" ;;\n'
                 '  "tool dir") echo "$HOME/tools" ;;\n'
+                '  "tool upgrade"*--help) ;;\n'
                 '  "tool install"*|"tool upgrade"*)',
             ),
         )
@@ -179,6 +180,8 @@ def test_update_says_that_a_pinned_version_stays(updating):
     assert result.returncode == 0, result.stderr
     assert UPGRADE in (home / "calls").read_text()
     assert "gptme is pinned to this version" in result.stderr
+    # The command it names installs anew, with only the extras given there.
+    assert "Other extras and packages you added will be gone" in result.stderr
 
 
 @pytest.mark.parametrize("status", [0, 2])

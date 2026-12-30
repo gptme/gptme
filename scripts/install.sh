@@ -202,8 +202,9 @@ fi
 if [ "$UPDATE" -eq 1 ]; then
   case "$INSTALLED" in
     *"[required: =="*)
-      warn "gptme is pinned to this version, so it stays there. To get the newest one, without"
-      warn "the packages you added: curl -sSf $SCRIPT_URL | sh -s -- --extras browser" ;;
+      warn "gptme is pinned to this version, so it stays there. To get the newest one, name every"
+      warn "extra you want: curl -sSf $SCRIPT_URL | sh -s -- --extras browser"
+      warn "Other extras and packages you added will be gone; add them again after it." ;;
   esac
 elif [ -n "$INSTALLED" ]; then
   warn "This replaces your installed gptme. Other extras and packages you added will be gone."
