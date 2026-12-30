@@ -28,9 +28,6 @@ It worked when you see this:
     ✅ Connected successfully!
     📋 Available tools (3):
 
-(gptme 0.40.0 may add "Task was destroyed but it is pending!" at the end. That is
-harmless.)
-
 Then ask something that needs it:
 
 .. code-block:: bash
@@ -186,6 +183,10 @@ precedence over global settings. The winning entry replaces the others whole:
 fields from a lower layer's entry are not merged into it. ``gptme-util mcp info``
 prints which layer supplied a server (``Source:``) and which layers it
 overrides. The ``enabled`` and ``auto_start`` settings follow the same precedence.
+
+A local server starts in the conversation's workspace, so relative paths in
+``command`` and ``args`` are relative to it, also when you resume the
+conversation from another directory.
 
 Run ``gptme-util mcp list``, ``gptme-util mcp test project-server``, or
 ``gptme-util mcp info project-server`` from the workspace directory to inspect
@@ -448,10 +449,15 @@ The SQLite server provides database interaction and business intelligence capabi
     enabled = true
     command = "uvx"
     args = [
+        "--with", "mcp<2",
         "mcp-server-sqlite==<version>",
         "--db-path",
         "/path/to/sqlitemcp-store.sqlite"
     ]
+
+``--with "mcp<2"`` is needed because the last release of this server
+(2025.4.25) does not start with version 2 of the MCP library, which ``uvx`` would
+otherwise install.
 
 The server provides these core tools:
 
@@ -577,7 +583,7 @@ examples below are placeholders, not recommendations: replace ``<version>`` and
     [[mcp.servers]]
     name = "sqlite"
     command = "uvx"
-    args = ["mcp-server-sqlite==<version>", "--db-path", "/path/to/store.sqlite"]
+    args = ["--with", "mcp<2", "mcp-server-sqlite==<version>", "--db-path", "/path/to/store.sqlite"]
 
     [[mcp.servers]]
     name = "chrome-devtools"
@@ -595,7 +601,7 @@ guarantee trust or reproducibility. Docker tags are mutable, even version-like
 ones; only a full ``@sha256:`` digest is immutable. Git sources should name a full
 commit hash, not a branch.
 
-``gptme-util doctor`` checks stdio servers launched with ``npx``, ``uvx``,
+``gptme-doctor`` checks stdio servers launched with ``npx``, ``uvx``,
 ``uv tool run``, ``pipx run``, ``pnpm dlx``, or ``docker``/``podman``/``nerdctl``
 ``run`` or ``create``. It warns about unpinned launches: ``@latest``, no version,
 ranges such as ``^1.2`` or ``>=``, branch refs, and all image tags (including

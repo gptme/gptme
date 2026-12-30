@@ -412,6 +412,15 @@ class ReturnType:
         )
 
 
+def ended_now(status: Status, result: str, started_at: float) -> ReturnType:
+    """A result for a run that ends here without a log to time it from.
+
+    Without a saved duration, a restarted parent shows the time from the start
+    until now.
+    """
+    return ReturnType(status, result, duration_s=max(0.0, time.time() - started_at))
+
+
 @dataclass
 class SubagentBudget:
     """Fleet-wide output-token budget tracker. Thread-safe.
@@ -603,6 +612,17 @@ class Subagent:
     shadowed: bool = field(default=False, init=False, compare=False, repr=False)
     shadowed_outcome: ReturnType | None = field(
         default=None, init=False, compare=False, repr=False
+    )
+    # The parent already has this run's result, from subagent_wait() and friends,
+    # so its completion notice would only repeat it. Guarded by _delivery_lock,
+    # like the notice waiting in ``_completion_queue`` (None if never queued).
+    result_delivered: bool = field(default=False, init=False, compare=False, repr=False)
+    queued_notice: tuple | None = field(
+        default=None, init=False, compare=False, repr=False
+    )
+    # Taken before the server's conversation lock and ``_completion_queue.mutex``.
+    _delivery_lock: threading.Lock = field(
+        default_factory=threading.Lock, init=False, compare=False, repr=False
     )
     # In-memory request used by exact pipeline cancellation and by the fallback
     # when the public cancel API cannot write the thread's control file.
@@ -954,6 +974,19 @@ class Subagent:
             )
         return result
 
+    def _accepted_answer(
+        self, terminal_msg: "Message", trailing: "list[Message]"
+    ) -> str | None:
+        """Return the final plain-text answer, or None if none was accepted."""
+        if terminal_msg.role != "assistant" or not any(
+            (msg.metadata or {}).get("session_stop_outcome") == "completed"
+            for msg in trailing
+        ):
+            return None
+        from ...context.compress import remove_reasoning
+
+        return remove_reasoning(terminal_msg.content, drop_unclosed=True).strip()
+
     def _yield_result(
         self, terminal_msg: "Message", trailing: "list[Message]"
     ) -> ReturnType | None:
@@ -1253,6 +1286,18 @@ class Subagent:
             return ReturnType(
                 yield_result.status,
                 yield_result.result,
+                **usage,
+                tool_uses=n_tool_uses,
+                duration_s=duration_s,
+            )
+
+        # A plain-text answer that the chat loop accepted as final
+        # (``stop_on_answer``). Without its receipt the run just broke off.
+        answer = self._accepted_answer(terminal_msg, log[terminal_index + 1 :])
+        if answer:
+            return ReturnType(
+                "success",
+                f"{answer}\n\nFull log: {self.logdir}",
                 **usage,
                 tool_uses=n_tool_uses,
                 duration_s=duration_s,

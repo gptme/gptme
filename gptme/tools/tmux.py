@@ -8,6 +8,7 @@ It allows for inspecting pane contents and sending input.
 
 import functools
 import logging
+import re
 import shlex
 import shutil
 import subprocess
@@ -17,8 +18,8 @@ from collections.abc import Generator
 from pathlib import Path
 from time import sleep
 
-from ..constants import DECLINED_CONTENT
 from ..hooks import ConfirmAction, get_confirmation
+from ..hooks.confirm import decline_messages
 from ..message import Message
 from ..sandbox import sandbox_enabled_from_env
 from ..util.context import md_codeblock
@@ -237,8 +238,39 @@ def get_sessions() -> list[str]:
     return [session.split(":")[0] for session in output.stdout.split("\n") if session]
 
 
+def _exact_target(target: str) -> str:
+    """Make a session target match that session name only.
+
+    tmux resolves ``-t gptme_1`` by prefix when no such session exists, so it
+    would act on ``gptme_10``. ``=`` disables that; pane commands also need the
+    ``:`` to read a bare name as a session. A session name can hold neither ``:``
+    nor ``.``, so ``name.1`` is a pane of that session.
+    """
+    if not re.match(r"\w", target):
+        # IDs (%5, @2, $1), relative targets (:1, .1, {last}) and exact ones
+        # have no name to complete.
+        return target
+    if ":" in target:
+        return f"={target}"
+    name, dot, pane = target.partition(".")
+    return f"={name}:{dot}{pane}"
+
+
+class _PaneUnreadable(Exception):
+    """tmux refused to read a pane, usually because its session has ended."""
+
+
+class _PaneTimeout(_PaneUnreadable):
+    """tmux took too long to answer; the pane may well still be there."""
+
+
 def _capture_pane(pane_id: str) -> str:
-    """Capture the content of a tmux pane including scrollback history."""
+    """Capture the content of a tmux pane including scrollback history.
+
+    Raises:
+        _PaneUnreadable: with tmux's reason, so a missing pane is not taken for
+            an empty one.
+    """
     _require_unsandboxed()
     try:
         result = subprocess.run(
@@ -246,15 +278,30 @@ def _capture_pane(pane_id: str) -> str:
             # -J: join soft-wrapped lines so credential redaction sees full values
             # -S -: start from beginning of scrollback
             # -E -: end at bottom of scrollback
-            ["tmux", "capture-pane", "-p", "-J", "-S", "-", "-E", "-", "-t", pane_id],
+            [
+                "tmux",
+                "capture-pane",
+                "-p",
+                "-J",
+                "-S",
+                "-",
+                "-E",
+                "-",
+                "-t",
+                _exact_target(pane_id),
+            ],
             check=False,
             capture_output=True,
             text=True,
             timeout=10,
         )
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as e:
         logger.warning(f"tmux capture-pane timed out for pane {pane_id}")
-        return ""
+        raise _PaneTimeout("tmux timed out") from e
+    if result.returncode != 0:
+        raise _PaneUnreadable(
+            result.stderr.strip() or f"tmux exited with code {result.returncode}"
+        )
     # Strip trailing whitespace but preserve content
     return result.stdout.rstrip()
 
@@ -320,21 +367,29 @@ def new_session(command: str) -> Message:
             continue
 
     # set session size
-    cmd = ["tmux", "resize-window", "-t", session_id, "-x", "120", "-y", "40"]
+    target = _exact_target(session_id)
+    cmd = ["tmux", "resize-window", "-t", target, "-x", "120", "-y", "40"]
     _run_tmux_command_with_retry(cmd)
 
-    cmd = ["tmux", "send-keys", "-t", session_id, command, "Enter"]
+    cmd = ["tmux", "send-keys", "-t", target, command, "Enter"]
     _run_tmux_command_with_retry(cmd)
 
     # sleep 1s and capture output
     sleep(1)
-    output = _capture_pane(f"{session_id}")
+    stripped_command = command.strip("'")
+    try:
+        output = _capture_pane(session_id)
+    except _PaneUnreadable as e:
+        return Message(
+            "system",
+            f"Ran `{stripped_command}` in session {session_id}, "
+            f"but its output can't be read: {e}",
+        )
     # Truncate output if too long
     truncated_output = _truncate_output(
         output,
         context=f"new-session {command[:50]}",
     )
-    stripped_command = command.strip("'")
     return Message(
         "system",
         f"Running `{stripped_command}` in session {session_id}.\n{md_codeblock('output', truncated_output)}",
@@ -397,7 +452,7 @@ def get_tmux_pane_cwd(pane_id: str) -> Path | None:
                 "display-message",
                 "-p",
                 "-t",
-                pane_id,
+                _exact_target(pane_id),
                 "#{session_name}\t#{pane_current_path}",
             ],
             check=False,
@@ -448,7 +503,7 @@ def send_keys(pane_id: str, keys: str) -> Message:
         result = subprocess.run(
             # "--" keeps key text like "-N" typed, not parsed as tmux options,
             # matching what the policy accessor sees.
-            ["tmux", "send-keys", "-t", pane_id, "--", *key_args],
+            ["tmux", "send-keys", "-t", _exact_target(pane_id), "--", *key_args],
             check=False,
             capture_output=True,
             text=True,
@@ -463,7 +518,13 @@ def send_keys(pane_id: str, keys: str) -> Message:
             "system", f"Failed to send keys to tmux pane `{pane_id}`: {result.stderr}"
         )
     sleep(1)
-    output = _capture_pane(pane_id)
+    try:
+        output = _capture_pane(pane_id)
+    except _PaneUnreadable as e:
+        return Message(
+            "system",
+            f"Sent '{keys}' to pane `{pane_id}`, but its output can't be read: {e}",
+        )
     # Truncate output if too long
     truncated_output = _truncate_output(
         output,
@@ -486,7 +547,14 @@ def inspect_pane(pane_id: str, logdir: Path | None = None) -> Message:
     Returns:
         Message with pane content (truncated if too long)
     """
-    content = _capture_pane(pane_id)
+    if not (
+        pane_id.startswith("%") and pane_id[1:].isdigit()
+    ) and not pane_id.startswith("gptme_"):
+        pane_id = f"gptme_{pane_id}"
+    try:
+        content = _capture_pane(pane_id)
+    except _PaneUnreadable as e:
+        return Message("system", f"Failed to inspect tmux pane `{pane_id}`: {e}")
 
     # Truncate if content is too long to prevent context overflow
     truncated = _truncate_output(
@@ -508,7 +576,7 @@ def kill_session(session_id: str) -> Message:
         session_id = f"gptme_{session_id}"
     try:
         result = subprocess.run(
-            ["tmux", "kill-session", "-t", session_id],
+            ["tmux", "kill-session", "-t", _exact_target(session_id)],
             check=False,
             capture_output=True,
             text=True,
@@ -561,7 +629,49 @@ def wait_for_output(
 
     while True:
         elapsed = time.time() - start_time
-        current_output = _capture_pane(session_id)
+        try:
+            current_output = _capture_pane(session_id)
+        except _PaneTimeout as e:
+            # Nothing was read, so this is neither new output nor a stable one.
+            last_change_time = time.time()
+            elapsed = last_change_time - start_time
+            if elapsed < timeout:
+                sleep(poll_interval)
+                continue
+            seen = (
+                "nothing was read"
+                if last_output is None
+                else "last output seen:\n"
+                + md_codeblock(
+                    "output",
+                    _truncate_output(
+                        last_output,
+                        context=f"wait {session_id} (timeout)",
+                        logdir=logdir,
+                    ),
+                )
+            )
+            return Message(
+                "system",
+                f"Failed to read tmux session `{session_id}` within {timeout}s "
+                f"({e}); {seen}",
+            )
+        except _PaneUnreadable as e:
+            if last_output is None:
+                return Message(
+                    "system", f"Failed to read tmux session `{session_id}`: {e}"
+                )
+            truncated_output = _truncate_output(
+                last_output,
+                context=f"wait {session_id} (ended)",
+                logdir=logdir,
+            )
+            return Message(
+                "system",
+                f"Session `{session_id}` can no longer be read after {elapsed:.1f}s; "
+                f"it may have ended: {e}\nLast output seen:\n"
+                f"{md_codeblock('output', truncated_output)}",
+            )
 
         # Check if output changed (comparing stripped content)
         if last_output is None or current_output != last_output:
@@ -868,8 +978,7 @@ def execute_tmux(
     # Get confirmation via hook system (hook will display preview)
     confirm_result = get_confirmation()
     if confirm_result.action != ConfirmAction.CONFIRM:
-        # Use DECLINED_CONTENT so chat loop detects declined execution
-        yield Message("system", DECLINED_CONTENT)
+        yield from decline_messages(confirm_result)
         return
 
     # Execute each command

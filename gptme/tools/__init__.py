@@ -4,8 +4,10 @@ import dataclasses
 import importlib
 import logging
 import pkgutil
+import re
 import threading
 import time
+from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, overload
@@ -14,7 +16,12 @@ from ..constants import INTERRUPT_CONTENT
 from ..message import Message
 from ..plugins import get_plugin_tool_modules
 from ..telemetry import trace_function
-from ..util.interrupt import clear_interruptible
+from ..util.install import missing_module_help
+from ..util.interrupt import (
+    clear_interruptible,
+    enter_tool_window,
+    raise_if_worker_stopped,
+)
 from ..util.terminal import terminal_state_title
 from ._allowlist import (
     allowlist_contains_glob,
@@ -133,12 +140,29 @@ def _get_loaded_tools() -> list[ToolSpec]:
     return tools
 
 
+@contextmanager
+def tools_loaded_as(tools: list[ToolSpec]) -> Generator[None, None, None]:
+    """Treat ``tools`` as the loaded tools in this context, without initializing them."""
+    loaded = _loaded_tools_var.set(list(tools))
+    initialized = _tools_initialized_var.set(True)
+    try:
+        yield
+    finally:
+        _tools_initialized_var.reset(initialized)
+        _loaded_tools_var.reset(loaded)
+
+
 def _get_available_tools_cache() -> list[ToolSpec] | None:
     return _available_tools_var.get()
 
 
 def _set_available_tools_cache(tools: list[ToolSpec] | None) -> None:
     _available_tools_var.set(tools)
+
+
+def _missing_module_help(tool_module: str, error: ModuleNotFoundError) -> str:
+    """What to do about it, but not for gptme's own tools: their packages are extras."""
+    return "" if tool_module.startswith("gptme.") else missing_module_help(error)
 
 
 def _collect_tool_modules(
@@ -158,9 +182,10 @@ def _collect_tool_modules(
             submodule = importlib.import_module(full_submodule_name)
         except ModuleNotFoundError as e:
             logger.warning(
-                "Missing dependency '%s' for module %s",
+                "Missing dependency '%s' for module %s%s",
                 e.name,
                 full_submodule_name,
+                _missing_module_help(full_submodule_name, e),
             )
             continue
         except Exception:
@@ -183,8 +208,16 @@ def _discover_tools(module_names: list[str]) -> list[ToolSpec]:
         try:
             # Dynamically import the package or module
             module = importlib.import_module(module_name)
-        except ModuleNotFoundError:
-            logger.warning("Module or package %s not found", module_name)
+        except ModuleNotFoundError as err:
+            if f"{module_name}.".startswith(f"{err.name}."):
+                logger.warning("Module or package %s not found", module_name)
+            else:  # it is there, but something it imports isn't
+                logger.warning(
+                    "Could not load tool module %s: %s%s",
+                    module_name,
+                    err,
+                    _missing_module_help(module_name, err),
+                )
             continue
         except Exception:
             logger.exception("Failed to import tool module %s", module_name)
@@ -595,6 +628,7 @@ def init_tools(
     include_mcp: bool = True,
     read_only: bool = False,
     interactive: bool | None = None,
+    saved_tools: tuple[str, ...] | None = None,
 ) -> list[ToolSpec]:
     """Initialize tools in a thread-safe manner.
 
@@ -619,6 +653,11 @@ def init_tools(
     ``interactive`` is the current frontend's mode when it is known. ``None``
     falls back to the chat config, which is persisted and may describe the run
     that created the conversation rather than the one resuming it.
+
+    ``saved_tools`` is the list a conversation already had on disk. Its entries
+    that cannot run on this machine are skipped with a warning instead of
+    raising. By default it applies only when the list being loaded is the
+    current chat config's own, so any other explicit list stays strict.
     """
     from ..config import get_config  # fmt: skip
 
@@ -626,17 +665,53 @@ def init_tools(
         loaded_tools = _get_loaded_tools()
         config = get_config()
 
+        # `complete` ends a turn, so it belongs to autonomous sessions only. The
+        # current frontend's mode is authoritative: a resumed conversation can
+        # carry a stale `interactive=False` from the run that created it (e.g.
+        # resuming an autonomous chat in the TUI), which must not enable it.
+        frontend_interactive = interactive
+        if frontend_interactive is None:
+            frontend_interactive = (
+                config.chat.interactive if config.chat is not None else True
+            )
+
         if allowlist is None:
             env_allowlist = config.get_env("TOOL_ALLOWLIST")
             if env_allowlist:
-                allowlist = env_allowlist.split(",")
+                from ..config.cli_setup import tools_from_setting  # fmt: skip
+
+                allowlist = tools_from_setting(
+                    env_allowlist,
+                    lambda: get_toolchain(None, strict=False, include_mcp=include_mcp),
+                    # Without a chat the defaults get neither watch nor complete.
+                    interactive=frontend_interactive if config.chat else None,
+                    include_mcp=include_mcp,
+                )
             elif config.chat and config.chat.tools is not None:
                 allowlist = config.chat.tools
 
+        if (
+            saved_tools is None
+            and config.chat is not None
+            and allowlist == config.chat.tools
+        ):
+            saved_tools = config.chat._saved_tools
+
         allowlist = expand_tool_allowlist_presets(allowlist)
+        # Startup initializes the same list twice; report skipped tools once.
+        repeated = tools_initialized() and get_session_allowlist() == allowlist
+        # The permission boundary keeps skipped names: a tool that becomes
+        # available during the conversation may still be enabled.
         set_session_allowlist(allowlist)
         if read_only:
             _read_only_session_var.set(True)
+
+        if allowlist and saved_tools:
+            unavailable = unavailable_tools(saved_tools, include_mcp=include_mcp)
+            for name in allowlist:
+                if name in unavailable and not repeated:
+                    logger.warning("%s Skipping.", unavailable[name])
+            allowlist = [name for name in allowlist if name not in unavailable]
 
         # Partition allowlist into file paths and tool names
         file_paths: list[str] = []
@@ -654,8 +729,11 @@ def init_tools(
             from .base import load_from_file
 
             for file_path in file_paths:
-                path = Path(file_path).expanduser()
-                file_tools.extend(load_from_file(path))
+                try:
+                    path = Path(file_path).expanduser()
+                    file_tools.extend(load_from_file(path))
+                except (RuntimeError, ValueError) as e:
+                    raise UnknownToolError(str(e)) from e
             available = [*file_tools, *get_available_tools(include_mcp=include_mcp)]
             permitted = [*(tool.name for tool in file_tools), *tool_names]
             file_tools = _add_required_tools(file_tools, available, allowlist=permitted)
@@ -668,15 +746,6 @@ def init_tools(
         # When file paths are present, only load explicitly named built-in tools
         # (file_paths + no names = only file tools; file_paths + names = both)
         name_allowlist = tool_names if (tool_names or file_paths) else allowlist
-        # `complete` ends a turn, so it belongs to autonomous sessions only. The
-        # current frontend's mode is authoritative: a resumed conversation can
-        # carry a stale `interactive=False` from the run that created it (e.g.
-        # resuming an autonomous chat in the TUI), which must not enable it.
-        frontend_interactive = interactive
-        if frontend_interactive is None:
-            frontend_interactive = (
-                config.chat.interactive if config.chat is not None else True
-            )
         default_completion = (
             allowlist is None and config.chat is not None and not frontend_interactive
         )
@@ -776,11 +845,88 @@ def _unavailable_message(tool_name: str, matched_tools: list[ToolSpec]) -> str:
 class UnknownToolError(ValueError):
     """A tool allowlist entry names a tool that cannot be provided.
 
-    Covers a name that matches nothing, a discovered-but-unavailable tool, and a
-    companion tool that is missing or not permitted by the allowlist. Subclasses
-    ValueError so existing handlers keep working; CLI entry points catch it to
-    report a one-line error instead of a traceback.
+    Covers a name that matches nothing, a tool file that is missing or cannot be
+    loaded, a discovered-but-unavailable tool, and a companion tool that is
+    missing or not permitted by the allowlist. Subclasses ValueError so existing
+    handlers keep working; CLI entry points catch it to report a one-line error
+    instead of a traceback.
     """
+
+
+class ToolSettingError(UnknownToolError):
+    """``TOOL_ALLOWLIST`` holds a value that cannot be parsed.
+
+    Reported like an unknown name in it. Falling back to the default tools would
+    turn on what the setting was meant to leave out.
+    """
+
+
+_PLAIN_TOOL_NAME = re.compile(r"[A-Za-z0-9_]+")
+
+
+def unavailable_tools(
+    names: tuple[str, ...], *, include_mcp: bool = True
+) -> dict[str, str]:
+    """Map each name of a known tool that cannot run here to the reason.
+
+    A plain name that no tool has here (``todoread``, which 0.31 renamed to
+    ``todo``, or a plugin tool whose plugin is not installed) is included too: it
+    is as little use to the conversation as an unavailable one. So are a tool file
+    that was deleted and, once MCP servers were asked, an MCP tool that none of them
+    has. Presets, hint patterns and globs are left out.
+    """
+    available = get_available_tools(include_mcp=include_mcp)
+    by_name = {tool.name: tool for tool in available}
+    matches: dict[str, list[ToolSpec]] = {}
+    unavailable: dict[str, str] = {}
+    for name in names:
+        if is_tool_file_path(name):
+            if not Path(name).expanduser().exists():
+                unavailable[name] = f"Tool file '{name}' does not exist anymore."
+            continue
+        if is_hint_pattern(name):
+            continue
+        matched = matching_allowlist_tools(name, available)
+        if matched:
+            matches[name] = matched
+        elif _PLAIN_TOOL_NAME.fullmatch(name):
+            unavailable[name] = f"Tool '{name}' is not known here."
+        elif include_mcp and "." in name and not any(c in name for c in "*?["):
+            unavailable[name] = f"No MCP server here has the tool '{name}'."
+
+    skipped: set[str] = set()
+    for name, matched in matches.items():
+        if not any(tool.is_available for tool in matched):
+            unavailable[name] = _unavailable_message(name, matched)
+            skipped.update(tool.name for tool in matched)
+
+    def blocked_by(tool: ToolSpec) -> str | None:
+        """The first companion this tool needs that cannot be loaded here."""
+        for req in tool.requires_tools:
+            dep = by_name.get(req)
+            if req in skipped or dep is None or not dep.is_available:
+                return req
+        return None
+
+    # A tool that needs a skipped or missing companion cannot run either, and
+    # dropping it can block another tool in turn.
+    changed = True
+    while changed:
+        changed = False
+        for name, matched in matches.items():
+            if name in unavailable:
+                continue
+            runnable = [t for t in matched if t.is_available and not blocked_by(t)]
+            if runnable:
+                continue
+            tool = next(t for t in matched if t.is_available)
+            unavailable[name] = (
+                f"Tool '{tool.name}' requires '{blocked_by(tool)}', "
+                "which is not available."
+            )
+            skipped.update(t.name for t in matched)
+            changed = True
+    return unavailable
 
 
 def get_toolchain(
@@ -1045,11 +1191,17 @@ def execute_msg(
                 outputs: list[Message] = []
                 elapsed_ms: float | None = None
                 try:
-                    for output in tooluse.execute(
-                        log=log, workspace=workspace, call_index=index
-                    ):
-                        # Preserve partial output if execution is interrupted.
-                        outputs.append(output)  # noqa: PERF402
+                    window = enter_tool_window()
+                    try:
+                        raise_if_worker_stopped()
+                        for output in tooluse.execute(
+                            log=log, workspace=workspace, call_index=index
+                        ):
+                            # Preserve partial output if execution is interrupted.
+                            outputs.append(output)  # noqa: PERF402
+                    finally:
+                        if window is not None:
+                            window.end()
                     elapsed_ms = (time.monotonic() - t0) * 1000
                     # Only the final own result gets the duration. Progress and
                     # hook messages must not multiply the measured call time.
@@ -1481,47 +1633,111 @@ def load_tool(tool_name: str, *, allow_required: bool = False) -> ToolSpec:
         if not requested_spec.is_available:
             raise ValueError(_unavailable_message(tool_name, [requested_spec]))
 
-        allowlist = None if allow_required else get_session_allowlist()
-        to_load = _add_required_tools(
+        return _load_with_companions(
             [requested_spec],
             list(available.values()),
-            allowlist=allowlist,
-            already_loaded={spec.name for spec in get_tools()},
-        )
-        if is_read_only_session():
-            for spec in to_load:
-                if _denied_for_read_only(spec):
-                    raise ValueError(
-                        f"Tool '{spec.name}' is not allowed in a read-only session"
-                    )
-        # Initialize the full closure before publishing any of it to the active
-        # toolset.  A companion failure must not leave the requested tool loaded
-        # without its dependency (or make a retry fail as "already loaded").
-        initialized: list[ToolSpec] = []
-        requested: ToolSpec | None = None
-        # _add_required_tools appends dependencies after their dependants, so
-        # reverse the closure: companions must initialize before the tool that
-        # requires them.
-        for spec in reversed(to_load):
-            if has_tool(spec.name):
-                continue
-            initialized_spec = _init_single_tool(spec)
-            initialized.append(initialized_spec)
-            if spec is requested_spec:
-                requested = initialized_spec
+            allowlist=None if allow_required else get_session_allowlist(),
+        )[0]
 
-        assert requested is not None
-        if _read_only_session_var.get():
-            initialized = restrict_tools_for_read_only(initialized)
-            requested_name = requested.name
-            requested = next(t for t in initialized if t.name == requested_name)
-        if not has_tool(FUNCTION_CALL_TOOL):
-            initialized = with_direct_function_calls(initialized)
-            requested_name = requested.name
-            requested = next(t for t in initialized if t.name == requested_name)
 
-        _get_loaded_tools().extend(initialized)
-        for spec in initialized:
-            logger.info("Loaded tool '%s' mid-conversation", spec.name)
+def load_tools_from_file(path: Path) -> list[ToolSpec]:
+    """Load every tool a Python file defines mid-conversation.
 
-        return requested
+    For an explicit user action, ``/tools load path/to/tool.py``: it runs the file.
+
+    Raises:
+        ValueError: If the file can't be loaded, or one of its tools can't.
+    """
+    from .base import load_from_file
+
+    with _tools_init_lock:
+        if is_read_only_session():  # reading the file already runs its code
+            raise ValueError("A tool file can't be loaded in a read-only session")
+        hooks, commands = _copy_hook_registry(), _copy_command_registry()
+        try:
+            # `alias = tool` in the file gives the same tool twice.
+            specs = list({spec.name: spec for spec in load_from_file(path)}.values())
+            if not specs:
+                raise ValueError(f"No tools found in {path}")
+            for spec in specs:
+                if has_tool(spec.name):
+                    raise ValueError(f"Tool '{spec.name}' is already loaded")
+                if not spec.is_available:
+                    raise ValueError(_unavailable_message(spec.name, [spec]))
+            # A file's own companion wins over one of ours with the same name.
+            own = {spec.name for spec in specs}
+            others = [t for t in get_available_tools() if t.name not in own]
+            return _load_with_companions(specs, [*specs, *others], allowlist=None)
+        except (Exception, SystemExit) as err:  # a file may call sys.exit()
+            # Both module execution and init() can register hooks and commands.
+            _restore_hook_registry(hooks)
+            _restore_command_registry(commands)
+            if isinstance(err, ValueError):
+                raise
+            raise ValueError(
+                f"Could not load tool file {path}: {type(err).__name__}: {err}"
+            ) from err
+
+
+def _load_with_companions(
+    requested: list[ToolSpec],
+    available: list[ToolSpec],
+    *,
+    allowlist: list[str] | None,
+) -> list[ToolSpec]:
+    """Add tools and what they require to the loaded ones; return the requested.
+
+    The caller holds ``_tools_init_lock``.
+    """
+    to_load = _add_required_tools(
+        list(requested),
+        available,
+        allowlist=allowlist,
+        already_loaded={spec.name for spec in get_tools()},
+    )
+    if is_read_only_session():
+        for spec in to_load:
+            if _denied_for_read_only(spec):
+                raise ValueError(
+                    f"Tool '{spec.name}' is not allowed in a read-only session"
+                )
+    # Initialize the full closure before publishing any of it to the active
+    # toolset.  A companion failure must not leave the requested tool loaded
+    # without its dependency (or make a retry fail as "already loaded").
+    initialized: list[ToolSpec] = []
+    names: dict[int, str] = {}
+    # Companions initialize before the tools that require them. In a cycle there
+    # is no such order: take the last one, as _add_required_tools appends them.
+    pending = [spec for spec in reversed(to_load) if not has_tool(spec.name)]
+    loaded = _get_loaded_tools()
+    published = len(loaded)
+    try:
+        while pending:
+            waiting = {spec.name for spec in pending}
+            index = next(
+                (
+                    i
+                    for i, s in enumerate(pending)
+                    if waiting.isdisjoint(s.requires_tools)
+                ),
+                0,
+            )
+            spec = pending.pop(index)
+            initialized.append(_init_single_tool(spec))
+            names[id(spec)] = initialized[-1].name
+            # Visible to the tools initialized after it, as at startup.
+            loaded.append(initialized[-1])
+    finally:
+        del loaded[published:]
+
+    if _read_only_session_var.get():
+        initialized = restrict_tools_for_read_only(initialized)
+    if not has_tool(FUNCTION_CALL_TOOL):
+        initialized = with_direct_function_calls(initialized)
+
+    _get_loaded_tools().extend(initialized)
+    for spec in initialized:
+        logger.info("Loaded tool '%s' mid-conversation", spec.name)
+
+    by_name = {spec.name: spec for spec in initialized}
+    return [by_name[names[id(spec)]] for spec in requested]

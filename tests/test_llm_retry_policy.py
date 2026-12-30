@@ -7,6 +7,7 @@ short to outlast a brief upstream rate-limit.
 """
 
 from email.utils import format_datetime
+from types import SimpleNamespace
 
 import httpx
 import httpx2
@@ -18,6 +19,8 @@ from gptme.llm.retry_policy import (
     MAX_RETRY_DELAY,
     SDK_MAX_RETRIES,
     get_max_retries,
+    limit_attempts,
+    outlasts_retries,
     retry_delay,
     retry_delay_for_error,
 )
@@ -463,8 +466,43 @@ def test_is_quota_exhausted_reads_requests_response_body():
         resp._content = text.encode()
         return requests.HTTPError("Codex API error 429", response=resp)
 
+    # Hours-away or unknown reset is permanent quota exhaustion.
     assert is_quota_exhausted(
-        http_error('{"error": {"type": "usage_limit_reached", "resets_in_seconds": 1}}')
+        http_error(
+            '{"error": {"type": "usage_limit_reached", "resets_in_seconds": 3600}}'
+        )
+    )
+    assert is_quota_exhausted(http_error('{"error": {"type": "usage_limit_reached"}}'))
+    # Imminent reset within MAX_RETRY_DELAY is retryable and honored as Retry-After.
+    imminent = http_error(
+        '{"error": {"type": "usage_limit_reached", "resets_in_seconds": 15}}'
+    )
+    assert not is_quota_exhausted(imminent)
+    assert retry_delay_for_error(imminent, attempt=0) == 15
+    assert not is_quota_exhausted(
+        http_error(
+            '{"error": {"type": "usage_limit_reached", "resets_in_seconds": 60}}'
+        )
+    )
+    assert is_quota_exhausted(
+        http_error(
+            '{"error": {"type": "usage_limit_reached", "resets_in_seconds": 61}}'
+        )
+    )
+    # Invalid resets_in_seconds (bool, negative, string) stays permanent.
+    assert is_quota_exhausted(
+        http_error(
+            '{"error": {"type": "usage_limit_reached", "resets_in_seconds": true}}'
+        )
+    )
+    assert is_quota_exhausted(
+        http_error(
+            '{"error": {"type": "usage_limit_reached", "resets_in_seconds": -5}}'
+        )
+    )
+    # Billing exhaustion is always permanent regardless of resets_in_seconds.
+    assert is_quota_exhausted(
+        http_error('{"error": {"code": "insufficient_quota", "resets_in_seconds": 1}}')
     )
     assert not is_quota_exhausted(
         http_error('{"error": {"type": "rate_limit_exceeded"}}')
@@ -483,3 +521,27 @@ def test_is_quota_exhausted_tolerates_unread_httpx_stream():
     from gptme.llm.retry_policy import is_quota_exhausted
 
     assert not is_quota_exhausted(error)
+
+
+@pytest.mark.parametrize(
+    ("headers", "retries_left", "outlasts"),
+    [
+        ({}, 10, False),
+        ({"Retry-After": "30"}, 10, False),
+        ({"Retry-After": "600"}, 10, False),
+        ({"Retry-After": "28800"}, 10, True),  # a daily limit, hours from reset
+        ({"Retry-After": "90"}, 1, True),
+    ],
+)
+def test_outlasts_retries(headers, retries_left, outlasts):
+    error = SimpleNamespace(response=SimpleNamespace(headers=headers))
+    assert outlasts_retries(error, retries_left) is outlasts
+
+
+def test_limit_attempts_only_lowers(monkeypatch):
+    monkeypatch.setenv("GPTME_LLM_MAX_RETRIES", "3")
+    with limit_attempts(2):
+        assert get_max_retries() == 2
+    with limit_attempts(5):
+        assert get_max_retries() == 3
+    assert get_max_retries() == 3

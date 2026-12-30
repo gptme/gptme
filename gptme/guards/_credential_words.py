@@ -4,7 +4,11 @@ import re
 import shlex
 from typing import TYPE_CHECKING
 
-from ._credential_captured_stdin import _redirect_spans, hoisted_operands
+from ._credential_captured_stdin import (
+    _command_redirects,
+    _redirect_spans,
+    hoisted_operands,
+)
 
 if TYPE_CHECKING:
     from tree_sitter import Node
@@ -40,24 +44,20 @@ def _glued_descriptors(node: "Node") -> list[tuple[int, int]]:
     ]
 
 
-def _hoisted_words(redirects: list["Node"]) -> list[str]:
-    """Argv words tree-sitter folded into a hoisted redirect (`bash 2>&1 -c env`)."""
-    operands = hoisted_operands(redirects)
-    text = b" ".join(_unescape_double_quotes(c) for c in operands).decode()
-    try:
-        return shlex.split(text)
-    except ValueError:
-        return text.split()
+def _hoisted_words(redirects: list["Node"]) -> list[str] | None:
+    """Argv words tree-sitter folded into a hoisted redirect (`bash 2>&1 -c env`).
 
-
-def _unescape_double_quotes(node: "Node") -> bytes:
-    """`node`'s source with the edits of `double_quote_edits` applied."""
-    text = node.text or b""
-    edits = double_quote_edits(node, [], node.start_byte)
-    for span_start, span_end, replacement in sorted(edits, reverse=True):
-        offset = node.start_byte
-        text = text[: span_start - offset] + replacement + text[span_end - offset :]
-    return text
+    Returns None when any hoisted operand cannot be normalized or split so
+    callers fail closed instead of inspecting raw quoted source text.
+    """
+    words: list[str] = []
+    for operand in hoisted_operands(redirects):
+        # One operand does not show whether a secret name follows it.
+        split = _split_node(operand, fold=False)
+        if split is None:
+            return None
+        words.extend(split)
+    return words
 
 
 def argument_word(node: "Node") -> str:
@@ -68,12 +68,97 @@ def argument_word(node: "Node") -> str:
     the backslash in `".e\\<newline>nv"` that `_split_words` drops. Raises
     `ValueError`/`IndexError` as `shlex.split(...)[0]` does.
     """
-    return shlex.split(_unescape_double_quotes(node).decode())[0]
+    split = _split_node(node)
+    if split is None:
+        raise ValueError("unsplittable argument word")
+    return split[0]
 
 
 def _words(node: "Node") -> list[str]:
     """Read literal argv after leading assignment nodes, preserving quoted args."""
     return _split_words(node) or []
+
+
+def _apply_edits(full: bytes, start: int, edits: list[tuple[int, int, bytes]]) -> bytes:
+    text = full
+    # Last first, so earlier offsets stay valid.
+    for span_start, span_end, replacement in sorted(edits, reverse=True):
+        text = text[: span_start - start] + replacement + text[span_end - start :]
+    return text
+
+
+_ASSIGNED = re.compile(rb"[A-Za-z_]\w*=")
+_IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+_SECRET_NAME = re.compile(
+    r"(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)(?:_|$)",
+    re.IGNORECASE,
+)
+# Commands that normally print one name or path. Unquoted output can still
+# split on IFS (a directory or TMPDIR with spaces, or a custom IFS), so
+# `_split_words` only folds these when no trailing word is a secret name that
+# an injected `printenv` could dump.
+_ONE_WORD_OUTPUT = re.compile(
+    rb"(?:\$\(|`)\s*(?:mktemp(?:[ \t]+[\w./=-]+)*|pwd(?:[ \t]+-[LP])?|nproc"
+    rb"|git[ \t]+rev-parse[ \t]+(?:--show-toplevel|(?:--short[ \t]+)?HEAD))\s*[)`]"
+)
+
+
+def _assigned_substitutions(arguments: "list[Node]") -> list[tuple[int, int]]:
+    """Spans of unquoted `$(mktemp -d)` and the like in `NAME=value` arguments.
+
+    shlex would split `HOME=$(mktemp -d)` at the space, and `env` would then seem
+    to have an option `-d)` and no command. Only commands that normally print one
+    name or path qualify; other output is left for shlex to split as before. The
+    commands inside are checked on their own, as nodes of the same tree.
+    """
+    return [
+        (part.start_byte, part.end_byte)
+        for argument in arguments
+        if argument.type == "concatenation" and _ASSIGNED.match(argument.text or b"")
+        for part in argument.children
+        if part.type == "command_substitution"
+        and _ONE_WORD_OUTPUT.fullmatch(part.text or b"")
+    ]
+
+
+def _has_secret_identifier(words: list[str]) -> bool:
+    """True when any non-assignment argument is a secret-named variable."""
+    return any(
+        _IDENTIFIER.fullmatch(word) and _SECRET_NAME.search(word) for word in words[1:]
+    )
+
+
+def _redirect_has_secret_identifier(node: "Node") -> bool:
+    """`_has_secret_identifier` for the arguments of command `node` that
+    tree-sitter put into a redirect after it (`env A=$(pwd) 2>&1 GITHUB_TOKEN`)."""
+    statement = node.parent
+    # The redirect can belong to a pipeline, list or `!` that ends with `node`.
+    while statement is not None and statement.type != "redirected_statement":
+        if statement.end_byte != node.end_byte:
+            return False
+        statement = statement.parent
+    if statement is None:
+        return False
+    hoisted = _hoisted_words(_command_redirects(statement))
+    return hoisted is None or _has_secret_identifier(["", *hoisted])
+
+
+def _split_node(node: "Node", fold: bool = True) -> list[str] | None:
+    """Split a single AST node into normalized shell words, or None if unsplittable.
+
+    `fold` reads `NAME=$(pwd)` as one word (see `_assigned_substitutions`).
+    """
+    values = _assigned_substitutions([node]) if fold else []
+    try:
+        edits = _word_normalizer_edits(node, values, node.start_byte)
+    except _UnsplittableWord:
+        return None
+    edits += [(s, e, b"$()") for s, e in values]
+    text = _apply_edits(node.text or b"", node.start_byte, edits)
+    try:
+        return shlex.split(text.decode())
+    except ValueError:
+        return None
 
 
 def _split_words(node: "Node") -> list[str] | None:
@@ -87,28 +172,26 @@ def _split_words(node: "Node") -> list[str] | None:
         for span in _glued_descriptors(node) + _redirect_spans(node)
         if span[1] > start
     ]
-
-    def split(edits: list[tuple[int, int, bytes]]) -> list[str] | None:
-        text = full
-        # Last first, so earlier offsets stay valid.
-        for span_start, span_end, replacement in sorted(edits, reverse=True):
-            text = text[: span_start - start] + replacement + text[span_end - start :]
-        try:
-            return shlex.split(text.decode())
-        except ValueError:
-            return None
-
-    base = [(s, e, b"") for s, e in removed] + double_quote_edits(node, removed, start)
-    words = split(base)
-    if words is not None:
-        return words
-    # shlex does not know `$'...'`, where `\\'` is a quote character rather
-    # than a terminator. Spell each one out as the plain word bash makes of it.
+    values = _assigned_substitutions(node.children)
+    # shlex does not decode ANSI-C `$'...'` escapes (or treat `\\'` as literal),
+    # keeps `\\$`/`\\` inside `"..."`, and keeps a leading `$` on locale `$"..."`.
+    # Normalize all of them before splitting.
     try:
-        ansi_edits = ansi_c_edits(node, removed, start)
+        edits = _word_normalizer_edits(node, removed + values, start)
     except _UnsplittableWord:
         return None
-    return split(base + ansi_edits)
+    edits += [(s, e, b"") for s, e in removed]
+    edits += [(s, e, b"$()") for s, e in values]
+    text = _apply_edits(full, start, edits)
+    try:
+        words = shlex.split(text.decode())
+    except ValueError:
+        return None
+    if values and (
+        _has_secret_identifier(words) or _redirect_has_secret_identifier(node)
+    ):
+        return None
+    return words
 
 
 # Inside double quotes bash drops a backslash before `$`, a backtick, `"`, `\`
@@ -196,7 +279,12 @@ def _decode_ansi_c(body: str) -> str:
             if hex_:
                 return chr(int(hex_, 16))
             if u4 or u8:
-                return chr(int(u4 or u8, 16))
+                point = int(u4 or u8, 16)
+                # Lone surrogates are not UTF-8; `chr(0xD800).encode()` raises.
+                # Leave the escape unchanged so data args like `$'\uD800'` split.
+                if 0xD800 <= point <= 0xDFFF:
+                    return m.group(0)
+                return chr(point)
             return chr(int(octal, 8) & 0xFF)
         except (ValueError, OverflowError):
             return m.group(0)
@@ -204,33 +292,49 @@ def _decode_ansi_c(body: str) -> str:
     return _ANSI_C_ESCAPE.sub(one, body).split("\0", 1)[0]
 
 
-def _ansi_c_nodes(node: "Node") -> list["Node"]:
-    found, pending = [], list(node.children)
-    while pending:
-        child = pending.pop()
-        if child.type == "ansi_c_string":
-            found.append(child)
-        else:
-            pending.extend(child.children)
-    return found
+def _in_scope(child: "Node", start: int, removed: list[tuple[int, int]]) -> bool:
+    return child.start_byte >= start and not any(
+        s <= child.start_byte and child.end_byte <= e for s, e in removed
+    )
 
 
-def ansi_c_edits(
+def _word_normalizer_edits(
     node: "Node", removed: list[tuple[int, int]], start: int
 ) -> list[tuple[int, int, bytes]]:
-    """Edits that replace each `$'...'` in `node` with the word bash makes of it.
+    """Edits that normalize bash quoting inside `node`.
 
-    Spans inside `removed` (redirects dropped from the argv) are left alone, and
-    so is anything before `start` (the command name): `split` slices from there,
-    so a `$'..'` in a leading assignment would get a negative offset.
+    Combines `double_quote_edits` (dropping backslashes bash removes inside
+    `"..."`) with decoding `$'...'` ANSI-C strings and dropping the leading `$`
+    before `$"..."` locale strings. Spans inside `removed` (redirects dropped
+    from argv) and anything before `start` (the command name) are left alone:
+    `split` slices from `start`, so earlier edits would get a negative offset.
+    Quoted strings and heredoc bodies are not descended into so literal `$'...'`
+    text and nested substitutions inside double quotes stay intact.
     """
-    edits = []
-    for ansi in _ansi_c_nodes(node):
-        if ansi.start_byte < start:
+    edits = double_quote_edits(node, removed, start)
+    pending = [node]
+    while pending:
+        cur = pending.pop()
+        if cur.type == "ansi_c_string":
+            if _in_scope(cur, start, removed):
+                body = (cur.text or b"")[2:-1].decode(errors="replace")
+                quoted = shlex.quote(_decode_ansi_c(body)).encode(
+                    errors="surrogatepass"
+                )
+                edits.append((cur.start_byte, cur.end_byte, quoted))
             continue
-        if any(s <= ansi.start_byte and ansi.end_byte <= e for s, e in removed):
+        if cur.type in {"string", "raw_string", "heredoc_body"}:
             continue
-        body = (ansi.text or b"")[2:-1].decode(errors="replace")
-        quoted = shlex.quote(_decode_ansi_c(body)).encode(errors="surrogatepass")
-        edits.append((ansi.start_byte, ansi.end_byte, quoted))
+        children = cur.children
+        for idx, child in enumerate(children):
+            if child.type == "$" and idx + 1 < len(children):
+                nxt = children[idx + 1]
+                if (
+                    _in_scope(child, start, removed)
+                    and child.end_byte == nxt.start_byte
+                    and (nxt.text or b"").startswith(b'"')
+                ):
+                    edits.append((child.start_byte, child.end_byte, b""))
+            else:
+                pending.append(child)
     return edits

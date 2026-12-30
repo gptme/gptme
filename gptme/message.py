@@ -5,7 +5,8 @@ import re
 import shutil
 import sys
 import textwrap
-from collections.abc import Iterable
+import uuid
+from collections.abc import Iterable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -18,7 +19,7 @@ import tomlkit
 from dateutil.parser import isoparse
 from rich.markup import escape as escape_markup
 from rich.syntax import Syntax
-from rich.text import Text
+from rich.text import Span, Text
 from tomlkit._utils import escape_string
 from tomlkit.items import Item
 from typing_extensions import NotRequired, Required, Self
@@ -27,6 +28,7 @@ from .codeblock import Codeblock
 from .constants import role_color
 from .util import console
 from .util.rich_text import rich_to_str
+from .util.stdio import json_stdout
 from .util.tokens import len_tokens
 from .util.uri import URI, FilePath, parse_file_reference
 
@@ -276,10 +278,17 @@ class MessageMetadata(TypedDict, total=False):
     no_workspace: bool
     # Marks a persisted --persist pushback so later turns still see the instruction.
     persist_pushback: bool
+    # Marks the instruction to a silent ``complete`` to tell the user the result.
+    answer_pushback: bool
     model: str
     # Parser active when the assistant message was generated. Replay must not
     # infer executable syntax from examples in another tool format.
     tool_format: Literal["markdown", "xml", "tool"]
+    # The reply was cut where the model wrote a tool result itself, and the
+    # correction that a step appended for that or for an unbacked claim
+    # (gptme.util.unrun_results).
+    invented_result_removed: bool
+    unrun_correction: Literal["invented", "claim", "picture"]
     # The subprovider that actually served the request, in @provider suffix form
     # (e.g. "openrouter/deepseek/deepseek-v4-flash-0731@together"). Only set when
     # it differs from `model`, i.e. when OpenRouter auto-routed to a provider
@@ -330,19 +339,28 @@ class MessageMetadata(TypedDict, total=False):
     result_stubs: bool
     # Written by the CLI when GPTME_MAX_STEPS ends a turn; never inferred from text.
     max_steps_stop: bool
+    # Output a slash command printed for the user: the chat loop returns to the
+    # prompt instead of answering it. Set by handle_cmd, never inferred from text.
+    command_output: bool
     # Complete hook accepted a stop after verification (not the tool ack).
     session_stop_outcome: str
-    # Hidden marker: a headless turn ended on an empty reply after a tool
-    # result (chat.step). With `complete` loaded, auto_reply_hook reads it as a
-    # reply without a tool call.
+    # Hidden marker: the turn ended on an empty reply after a tool result (see
+    # complete.empty_reply_marker). In a headless run with `complete` loaded,
+    # auto_reply_hook reads it as a reply without a tool call.
     empty_reply: bool
     # Provider cut the response off (Responses `response.incomplete`, Chat
     # Completions `length`/`content_filter`):
     # an empty reply then is a cut-off, not the model ending its turn.
     incomplete: bool
+    # The provider closed a message whose text is empty (Responses API): the
+    # model had nothing to add, no output was lost.
+    empty_message: bool
     # Idle child/watch notice. Transparent to crash-recovery so a progress or
     # notification-only completion does not start an unrequested model turn.
     idle_notification: bool
+    # The note /backtrack leaves in the conversation. It can follow the system
+    # prompt directly, but is not part of it: /undo can take it back.
+    backtrack_summary: bool
     # Executor-generated return-to-input signal, distinct from tool output text.
     interrupt_marker: bool
     # Failed pre-commit or autocommit output consumes edits for both hooks,
@@ -413,6 +431,7 @@ class MessageMetadata(TypedDict, total=False):
     # Durable queue routing and same-user peer provenance (not authentication).
     branch: str
     steer: bool
+    client_id: str  # The sender's id, to recognise a prompt that is sent again
     peer_sender: str
     peer_sender_pid: int
     peer_message_id: str
@@ -427,11 +446,29 @@ class MessageMetadata(TypedDict, total=False):
     # profile) so repeated resumes replace the same message instead of
     # stacking duplicates or matching by content substring.
     resume_key: str
+    # Marks a resume-only message as belonging to one process's run (see
+    # ``RUN_SCOPE``). It is saved with the log but provider-visible only while
+    # that process runs, so a one-run setting leaves nothing behind.
+    run_scope: str
     # Signed Anthropic native-compaction block (compact-2026-09-04 beta),
     # round-tripped verbatim as the first content block of later requests.
     anthropic_compaction_block: dict[str, object]
     # Responses-only replay data. Consumers validate current content before use.
     responses_output: ResponsesOutput
+
+
+# Identifies this process. A resume message tagged with it (``run_scope``
+# metadata) is for this run only: a later process reads it as left over.
+RUN_SCOPE = uuid.uuid4().hex
+
+
+def is_other_run_msg(msg: "Message") -> bool:
+    """Whether ``msg`` was written for a run of another process.
+
+    Such a resume message stays in the log, but nothing may apply it again.
+    """
+    scope = msg.metadata.get("run_scope") if msg.metadata else None
+    return scope is not None and scope != RUN_SCOPE
 
 
 _TOKEN_KEYS = (
@@ -676,6 +713,10 @@ class Message:
             "content": self.content,
             "timestamp": self.timestamp.isoformat(),
         }
+        # ISO strings omit fold. Keep the second pass of a repeated local hour
+        # without making naive timestamps aware (which would break comparisons).
+        if self.timestamp.fold:
+            d["timestamp_fold"] = self.timestamp.fold
         if self.files:
             # Resolve Paths to absolute paths, keep URIs as-is
             d["files"] = [
@@ -798,6 +839,7 @@ class Message:
             + metadata_toml
             + "\n"
             + call_id_toml
+            + ("\ntimestamp_fold = 1" if self.timestamp.fold else "")
         ).strip()
 
         # Escape each real line separately: replacing escaped \\n globally also
@@ -841,7 +883,9 @@ timestamp = "{self.timestamp.isoformat()}"
             ephemeral_ttl=msg.get("ephemeral_ttl"),
             files=[parse_file_reference(f) for f in msg.get("files", [])],
             file_hashes=msg.get("file_hashes", {}),
-            timestamp=isoparse(msg["timestamp"]),
+            timestamp=isoparse(msg["timestamp"]).replace(
+                fold=msg.get("timestamp_fold", 0)
+            ),
             call_id=msg.get("call_id"),
             metadata=metadata,
         )
@@ -899,12 +943,49 @@ def _strip_think_sig(content: str) -> str:
     return "".join(parts)
 
 
-def _escape_code_markup(code: str) -> str:
+def _escape_markup_exact(text: str) -> str:
     # Rich's escape handles tags like \[red], but its renderer also consumes
     # one backslash before non-tags like \[0-9] or an unmatched bracket.
-    if r"\[" in code:
-        code = re.sub(r"\\\[(?![a-z#/@][^[]*?])", r"\\\\[", code)
-    return escape_markup(code)
+    if r"\[" in text:
+        text = re.sub(r"\\\[(?![a-z#/@][^[]*?])", r"\\\\[", text)
+    # Rich also doubles a trailing backslash, in case a tag follows. None does
+    # here, so the extra one would be shown; the newline keeps it from being added.
+    return escape_markup(text + "\n")[:-1]
+
+
+def _code_markup(code: str, label: str) -> str:
+    """``code`` as Rich markup with syntax colours, every character kept."""
+    lang, _, path = label.strip().partition(" ")
+    if lang in ("save", "append") and path:
+        lang = Syntax.guess_lexer(path.strip())
+    # The terminal's own colours, which stay readable on a light background.
+    # tab_size=0: expanding tabs would shift every later colour.
+    text = Syntax("", lang, theme="ansi_dark", tab_size=0).highlight(code)
+    if text.plain != code + "\n":  # e.g. "\r\n" was changed: colours would be off
+        return _escape_markup_exact(code)
+    # Neighbouring pieces with the same style are joined: a literal "[red]" must
+    # not be split, or its parts would be escaped as if they were no tag.
+    pieces: list[tuple[str, list[str]]] = []
+    end = 0
+    for span in [*text.spans, Span(len(code), len(code), "")]:
+        style = "" if str(span.style) == "none" else str(span.style)
+        for piece, piece_style in (
+            (code[end : span.start], ""),
+            (code[span.start : span.end], style),
+        ):
+            if piece and pieces and pieces[-1][0] == piece_style:
+                pieces[-1][1].append(piece)
+            elif piece:
+                pieces.append((piece_style, [piece]))
+        end = span.end
+
+    markup = []
+    for style, parts in pieces:
+        escaped = _escape_markup_exact("".join(parts))
+        # A tag follows every piece, and backslashes before a tag would escape it.
+        escaped += "\\" * (len(escaped) - len(escaped.rstrip("\\")))
+        markup.append(f"[{style or 'default'}]{escaped}[/]")
+    return "".join(markup)
 
 
 def format_msgs(
@@ -925,7 +1006,8 @@ def format_msgs(
     """
     # Import here to avoid circular import
     from .config import get_config
-    from .util.tool_display import ToolCallDisplay, ToolCodeDisplay
+    from .util.terminal import strip_terminal_controls
+    from .util.tool_display import ToolCallDisplay, ToolCodeDisplay, dump_arguments
 
     outputs = []
     for msg in msgs:
@@ -945,14 +1027,16 @@ def format_msgs(
             if terminal_projection and msg.terminal_display_content is not None
             else msg.content
         )
-        stripped_content = _strip_think_sig(content)
+        raw_content = _strip_think_sig(content)
+        # Before highlighting, whose own colour codes must reach the terminal.
+        stripped_content = strip_terminal_controls(raw_content)
         output = ""
         if oneline:
             content = (
                 _clip_for_echo(stripped_content) if echo_limits else stripped_content
             ).replace("\n", "\\n")
             if highlight:
-                content = escape_markup(content)
+                content = _escape_markup_exact(content)
             output += textwrap.shorten(content, width=max_len, placeholder="...")
             if len(output) < 20 and len(content) > max_len:
                 # shorten() collapsed to (almost) nothing, e.g. one very long word
@@ -962,8 +1046,16 @@ def format_msgs(
             output += "\n" + indent * " " if multiline else ""
             parts: list[str | Text | ToolCodeDisplay] = [stripped_content]
             if terminal_projection and msg.role == "assistant":
+                # Parse the raw text: stripping it first could change argument names.
                 display = ToolCallDisplay()
-                parts = [*display.feed(stripped_content), Text(display.finish())]
+                parts = [
+                    strip_terminal_controls(p)
+                    if isinstance(p, str)
+                    else Text(strip_terminal_controls(p.plain))
+                    if isinstance(p, Text)
+                    else p
+                    for p in [*display.feed(raw_content), Text(display.finish())]
+                ]
             budget = _ECHO_MAX_CHARS
             for part_index, part in enumerate(parts):
                 if echo_limits:
@@ -983,13 +1075,9 @@ def format_msgs(
                         # Fall back to bounded plain text only when a single rendered
                         # line exceeds _ECHO_MAX_LINE or the total exceeds part_budget.
                         if part.fallback is not None:
-                            arguments = json.dumps(
-                                part.fallback, indent=2, ensure_ascii=False
-                            )
+                            arguments = dump_arguments(part.fallback, indent=2)
                         elif part.arguments:
-                            arguments = "arguments: " + json.dumps(
-                                part.arguments, ensure_ascii=False
-                            )
+                            arguments = "arguments: " + dump_arguments(part.arguments)
                         else:
                             arguments = ""
                         if (
@@ -1035,7 +1123,7 @@ def format_msgs(
                     continue
                 if isinstance(part, Text):
                     output += textwrap.indent(
-                        escape_markup(part.plain) if highlight else part.plain,
+                        _escape_markup_exact(part.plain) if highlight else part.plain,
                         prefix=indent * " ",
                     )
                     continue
@@ -1043,7 +1131,7 @@ def format_msgs(
                     if i % 2 == 0:
                         # Escape Rich markup in non-code-block content
                         if highlight:
-                            block = escape_markup(block)
+                            block = _escape_markup_exact(block)
                         output += textwrap.indent(block, prefix=indent * " ")
                         continue
                     if highlight:
@@ -1052,14 +1140,9 @@ def format_msgs(
                         fmt = "underline blue"
                         # Escape label and newline together: escaping the label
                         # alone doubles a trailing backslash, which then renders.
-                        lang_line = escape_markup(lang + "\n")
-                        # Escape the rendered code, not the source: markup escapes
-                        # must not affect syntax highlighting or line wrapping.
-                        rendered = rich_to_str(
-                            Syntax(content.rstrip(), lang), force_terminal=False
-                        )
-                        block = f"[{fmt}]{lang_line}[/{fmt}]" + _escape_code_markup(
-                            rendered
+                        lang_line = _escape_markup_exact(lang + "\n")
+                        block = f"[{fmt}]{lang_line}[/{fmt}]" + _code_markup(
+                            content.rstrip(), lang
                         )
                     output += f"```{block.rstrip()}\n```"
 
@@ -1179,6 +1262,7 @@ def print_msg(
 
     # JSON output mode: emit line-delimited dicts to stdout
     if is_output_json():
+        out = json_stdout()
         shown = 0
         for m in msgs:
             if m.hide and not show_hidden:
@@ -1204,8 +1288,8 @@ def print_msg(
                 if isinstance(usage, dict):
                     meta_dict["usage"] = dict(usage)
                 event["metadata"] = meta_dict
-            sys.stdout.write(json.dumps(event, default=str) + "\n")
-        sys.stdout.flush()
+            out.write(json.dumps(event, default=str) + "\n")
+        out.flush()
         return shown
 
     msgstrs = format_msgs(msgs, highlight=highlight, oneline=oneline, echo_limits=True)
@@ -1281,7 +1365,9 @@ def toml_to_msgs(toml: str) -> list[Message]:
             hide=msg.get("hide", False),
             ui_only=msg.get("ui_only", False),
             ephemeral_ttl=msg.get("ephemeral_ttl"),
-            timestamp=isoparse(msg["timestamp"]),
+            timestamp=isoparse(msg["timestamp"]).replace(
+                fold=msg.get("timestamp_fold", 0)
+            ),
             files=[parse_file_reference(f) for f in msg.get("files", [])],
             file_hashes=dict(msg.get("file_hashes", {})),
             call_id=msg.get("call_id"),
@@ -1308,6 +1394,23 @@ def _transparent_system_notice(msg: Message) -> bool:
         or meta.get("idle_notification") is True
         or (msg.ui_only and msg.content.startswith("<!-- gptme:session-end "))
     )
+
+
+def conversation_start(msgs: Sequence[Message]) -> int:
+    """The index after the system prompt, the earliest point to go back to.
+
+    Without those messages the model has neither its instructions nor its tools.
+    """
+    for i, msg in enumerate(msgs):
+        meta = msg.metadata or {}
+        if (
+            msg.role != "system"
+            or meta.get("command_output")
+            or meta.get("backtrack_summary")
+            or meta.get("idle_notification")
+        ):
+            return i
+    return len(msgs)
 
 
 def turn_messages(msgs: Iterable[Message]) -> list[Message]:

@@ -9,6 +9,7 @@ field is additive and optional.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -38,9 +39,49 @@ class MemoryFrontmatterError(MemoryParseError):
     """Raised when strict parsing is required but the YAML is invalid."""
 
 
+# Zero-width and bidi characters can reorder or hide part of displayed text:
+# a file name with U+202E reads backwards in a confirmation prompt.
+_REORDERING = "\u200b\u2028-\u202e\u2060-\u2069\ufeff"
+# Joiners and direction marks. Persian, Hindi and emoji need them in prose, but
+# in a name they only make two different names look the same. So do the other
+# default-ignorable characters: soft hyphen, combining grapheme joiner, Arabic
+# letter mark, Mongolian vowel separator, Hangul fillers, variation selectors
+# and tag characters.
+_JOINING = "\u200c-\u200f\u00ad\u034f\u061c\u180e\u115f\u1160\u180b-\u180f\u3164\uffa0\ufe00-\ufe0f\U000e0000-\U000e007f\U000e0100-\U000e01ef"
+_UNSAFE_DISPLAY_RE = re.compile(f"[\x00-\x1f\x7f-\x9f{_REORDERING}{_JOINING}]")
+# A backslash that an escape could be mistaken for is doubled, so the six
+# characters ``\u202e`` typed into a name differ from a real U+202E. Other
+# backslashes, such as a Windows path, print as they are. A run is matched from
+# its first backslash only: without ``(?<!\\)`` the failing lookahead is retried
+# from every backslash of a long run, which is quadratic.
+DISGUISED_NAME_RE = re.compile(
+    "(?<!\\\\)\\\\+(?=u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|x[0-9a-fA-F]{2}"
+    f"|[{_REORDERING}{_JOINING}])"
+    f"|[{_REORDERING}{_JOINING}]"
+)
+DISGUISED_TEXT_RE = re.compile(f"[{_REORDERING}]")
+
+
+def printable(text: str, pattern: re.Pattern[str] = _UNSAFE_DISPLAY_RE) -> str:
+    """Show characters that could disguise displayed text as visible escapes."""
+    return pattern.sub(
+        lambda m: m.group().encode("unicode_escape").decode("ascii"), text
+    )
+
+
 def slugify(name: str) -> str:
-    """Convert a name to a safe filename slug (``My Fact!`` → ``my-fact``)."""
-    slug = re.sub(r"[^a-z0-9]+", "-", name.lower().strip()).strip("-")
+    """Convert a name to a safe filename slug (``My Fact!`` → ``my-fact``).
+
+    Letters of every script are kept (``Kaffe på morgonen`` →
+    ``kaffe-på-morgonen``).
+    """
+    # Combining marks belong to their letter (Hindi, Thai), so keep them too.
+    slug = "-".join(
+        "".join(
+            c if unicodedata.category(c)[0] in "LNM" else " "
+            for c in unicodedata.normalize("NFC", name.lower())
+        ).split()
+    )
     return slug or "memory"
 
 
@@ -81,8 +122,32 @@ class MemoryEntry:
     def is_living(self) -> bool:
         return self.status == DEFAULT_STATUS
 
+    @property
+    def text(self) -> str:
+        """Description followed by body, without a repeated description."""
+        body = self.body.strip()
+        if self.description_in_body:
+            return body
+        return f"{self.description.strip()}\n\n{body}".strip()
+
+    @property
+    def description_in_body(self) -> bool:
+        return self.description_in(self.body)
+
+    def description_in(self, text: str) -> bool:
+        """Whether ``text`` says the description, as whole words."""
+        description = " ".join(self.description.split()).casefold()
+        text = " ".join(text.split()).casefold()
+        # Compiling a regex per entry is slow, and most bodies don't have the text.
+        if description not in text:
+            return False
+        # Whole words: "Use uv" is not in "Use uvloop".
+        return re.search(rf"(?<!\w){re.escape(description)}(?!\w)", text) is not None
+
     def index_line(self) -> str:
-        return f"- [{self.index_title}]({self.filename}) — {self.description}"
+        line = f"- [{self.index_title}]({self.filename}) — {self.description}"
+        # A save finds and replaces its entry line by line.
+        return " ".join(line.splitlines())
 
     def to_markdown(self) -> str:
         """Render frontmatter + body. Field order is fixed so diffs stay small."""
@@ -136,7 +201,28 @@ class MemoryEntry:
 
 
 def _quote(value: str) -> str:
-    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    # Escape line breaks and other control characters too: a raw newline
+    # (e.g. one followed by "---") would end the frontmatter early and
+    # corrupt the fields after it.
+    escapes = {
+        "\\": "\\\\",
+        '"': '\\"',
+        "\n": "\\n",
+        "\r": "\\r",
+        "\t": "\\t",
+        "\x85": "\\N",
+        "\u2028": "\\L",
+        "\u2029": "\\P",
+    }
+    out = []
+    for ch in value:
+        if ch in escapes:
+            out.append(escapes[ch])
+        elif ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F:
+            out.append(f"\\x{ord(ch):02x}")
+        else:
+            out.append(ch)
+    return '"' + "".join(out) + '"'
 
 
 def _dump_block(data: dict[str, Any], indent: int) -> str:
@@ -153,6 +239,37 @@ def split_frontmatter(text: str) -> tuple[str, str] | None:
     if not m:
         return None
     return m.group(1), text[m.end() :]
+
+
+_NAME_KEY_RE = re.compile(r"name[\"']?\s*:")
+# A one-word name, quoted or not: no comment, continuation line, or YAML constant.
+# Only on the first line, since a later one can be inside a quoted string.
+_PLAIN_NAME_RE = re.compile(
+    r"\Aname: (?!(?i:true|false|null)$)([\"']?)([A-Za-z][\w-]{3,})\1$(?!\n[ \t\n#])",
+    re.MULTILINE | re.ASCII,
+)
+# Escapes that can spell a letter, and so hide a ``keywords`` or ``name`` key.
+_LETTER_ESCAPE_RE = re.compile(r"\\[xuU]")
+
+
+def name_if_no_keywords(text: str) -> str | None:
+    """The name of an entry that certainly has no keywords, without parsing YAML.
+
+    ``None`` means "parse it to find out": the frontmatter mentions keywords, or
+    is written in a way (escapes, several ``name:`` keys) this check can't read.
+    """
+    parts = split_frontmatter(text)
+    if parts is None:
+        return None
+    raw = parts[0]
+    if (
+        "keywords" in raw
+        or _LETTER_ESCAPE_RE.search(raw)
+        or len(_NAME_KEY_RE.findall(raw)) != 1
+    ):
+        return None
+    m = _PLAIN_NAME_RE.match(raw)
+    return m.group(2) if m else None
 
 
 def _lenient_load(raw: str) -> dict[str, Any]:

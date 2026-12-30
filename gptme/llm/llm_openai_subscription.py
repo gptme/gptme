@@ -17,7 +17,7 @@ For production or multi-user applications, use the OpenAI Platform API.
 
 Usage:
     1. First run: `gptme auth openai-subscription` to authenticate
-    2. Use model like: openai-subscription/gpt-5.2
+    2. Use model like: openai-subscription/gpt-6-astra
 
 Endpoint: https://chatgpt.com/backend-api/codex/responses
 
@@ -36,12 +36,13 @@ import logging
 import os
 import secrets
 import socket
+import sys
 import threading
 import time
 import webbrowser
 from base64 import urlsafe_b64decode
 from collections.abc import Callable, Generator
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from math import isfinite
 from pathlib import Path
@@ -55,6 +56,13 @@ from ..credentials import get_credentials_dir
 from ..message import Message, MessageMetadata
 from ..telemetry import record_llm_request
 from ..util.file_write import write_private_text
+from ..util.loopback_server import LoopbackHTTPServer
+from .oauth_signin import (
+    CANCEL_POLL_S,
+    CANCEL_READ_TIMEOUT_S,
+    DeferSave,
+    raise_if_cancelled,
+)
 from .openai_responses import (
     _extract_usage_token_counts,
     _messages_to_responses_input,
@@ -62,9 +70,16 @@ from .openai_responses import (
     _tool_spec_to_responses_tool,
     clamp_responses_instructions,
 )
+from .request_cancel import RequestAborted, request_aborted
 from .responses_phase import ResponsesPhaseCapture
+from .responses_reasoning import (
+    ReasoningCapture,
+    with_reasoning,
+    without_reasoning,
+)
 from .retry_abort import backoff_wait, current_generation
 from .retry_policy import is_quota_exhausted, retry_delay_for_error
+from .subagent_deadline import remaining_subagent_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -73,11 +88,24 @@ _http_session = requests.Session()
 
 # OAuth Configuration (from opencode)
 OAUTH_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
-OAUTH_AUTH_URL = "https://auth.openai.com/oauth/authorize"
-OAUTH_TOKEN_URL = "https://auth.openai.com/oauth/token"
+OAUTH_ISSUER = "https://auth.openai.com"
+OAUTH_AUTH_URL = f"{OAUTH_ISSUER}/oauth/authorize"
+OAUTH_TOKEN_URL = f"{OAUTH_ISSUER}/oauth/token"
 OAUTH_CALLBACK_PORT = 1455
 OAUTH_CALLBACK_PATH = "/auth/callback"
+OAUTH_REDIRECT_URI = f"http://localhost:{OAUTH_CALLBACK_PORT}{OAUTH_CALLBACK_PATH}"
 OAUTH_SCOPES = "openid profile email offline_access"
+
+# Device code login (for headless/SSH hosts), mirroring `codex login --device-auth`
+# (openai/codex: codex-rs/login/src/device_code_auth.rs). Not RFC 8628: the
+# token endpoint answers 403/404 while pending and, on approval, returns an
+# authorization code + PKCE verifier that goes through the normal code exchange.
+DEVICE_AUTH_USERCODE_URL = f"{OAUTH_ISSUER}/api/accounts/deviceauth/usercode"
+DEVICE_AUTH_TOKEN_URL = f"{OAUTH_ISSUER}/api/accounts/deviceauth/token"
+DEVICE_AUTH_VERIFICATION_URL = f"{OAUTH_ISSUER}/codex/device"
+DEVICE_AUTH_REDIRECT_URI = f"{OAUTH_ISSUER}/deviceauth/callback"
+DEVICE_AUTH_EXPIRES_IN = 15 * 60  # Codex gives up polling after 15 minutes
+DEVICE_AUTH_DEFAULT_INTERVAL = 5
 
 # ChatGPT backend API base URL
 CHATGPT_BASE_URL = "https://chatgpt.com"
@@ -88,6 +116,42 @@ CODEX_ENDPOINT = f"{CHATGPT_BASE_URL}/backend-api/codex/responses"
 # remaining system/context messages against a *token* budget and can still
 # join a few KB over this *character* cap (session 411c: 1,053,460 > 1,048,576).
 CODEX_INSTRUCTIONS_MAX_CHARS = 1_048_576
+
+
+# With a text tool format (markdown, xml) the request carries no API tool list.
+# The ChatGPT models are trained to treat that list as the whole truth about their
+# tools: with it empty, gpt-5.6-sol answered "the shell tool is unavailable" or made
+# up the output in 18 to 22 of 25 first replies, though the prompt described the tool.
+# This note, measured on 12 and 12 first replies, brought the tool call up from
+# 1 of 25 to 12 of 12 (xml) and was checked on markdown the same way.
+TEXT_TOOL_FORMAT_NOTE = (
+    "The API's own tool list is empty in this deployment on purpose, because it does "
+    "not carry your tools. Your tools are described in this prompt and every one of "
+    "them is available. To use a tool, write the call as text in your reply, in the "
+    "format shown in this prompt (never as a function call). If a task needs a tool, "
+    "call it in your first reply. Never say a tool is unavailable, and never guess "
+    "what a tool would have returned."
+)
+
+
+def _text_tool_format_note(tools: list[Any] | None, instructions: str | None) -> str:
+    """The note for a request that carries tools only as text, else ``""``.
+
+    The note says the tools are described in the prompt, so it is only sent when
+    ``instructions`` holds the tools overview: not for a title or summary request
+    built from its own short prompt while the session has tools loaded.
+    """
+    if tools:
+        return ""
+    from ..tools import get_tool_format, get_tools  # fmt: skip
+
+    tool_format = get_tool_format()
+    if tool_format == "tool" or not get_tools():
+        return ""
+    overview = "<tools>" if tool_format == "xml" else "# Tools Overview"
+    if not instructions or overview not in instructions:
+        return ""
+    return TEXT_TOOL_FORMAT_NOTE
 
 
 def _get_token_storage_path() -> Path:
@@ -180,7 +244,7 @@ def _load_tokens() -> SubscriptionAuth | None:
         return None
 
     try:
-        data = json.loads(token_path.read_text())
+        data = json.loads(token_path.read_text(encoding="utf-8"))
         return SubscriptionAuth(
             access_token=data["access_token"],
             refresh_token=data.get("refresh_token"),
@@ -195,6 +259,12 @@ def _load_tokens() -> SubscriptionAuth | None:
 def _is_port_available(port: int) -> bool:
     """Check if a port is available."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        # As http.server.HTTPServer binds: a TIME_WAIT left by a closed callback
+        # connection is not a listener and must not block the next sign-in.
+        # Not on Windows, where SO_REUSEADDR also lets a bind pass over a live
+        # listener, which would make this check always succeed.
+        if sys.platform != "win32":
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             s.bind(("127.0.0.1", port))
             return True
@@ -287,9 +357,72 @@ class _OAuthCallbackHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(html.encode())
 
 
+def _read_pasted_callback(
+    read_line: Callable[[], str],
+    expected_state: str,
+    stop: threading.Event | None = None,
+) -> None:
+    """Accept the browser's failed ``localhost:1455/auth/callback?...`` URL from the terminal.
+
+    When the browser runs on another machine (phone, laptop over SSH), the
+    OAuth redirect to localhost cannot reach this host's callback server. The
+    URL in the browser's address bar still carries the code, so let the user
+    paste it. Runs in a daemon thread alongside the callback server.
+
+    ``read_line`` should return ``""`` periodically when nothing was typed, so
+    the thread notices ``stop`` and exits once the login ends another way.
+    """
+    while (
+        (stop is None or not stop.is_set())
+        and _OAuthCallbackHandler.authorization_code is None
+        and _OAuthCallbackHandler.error is None
+    ):
+        try:
+            line = read_line().strip()
+        except (EOFError, OSError, ValueError):
+            print(
+                "   No longer reading a pasted URL; still waiting for the browser "
+                "(Ctrl+C cancels).",
+                flush=True,
+            )
+            return
+        if not line or (stop is not None and stop.is_set()):
+            continue
+        try:
+            params = parse_qs(urlparse(line).query)
+        except ValueError:  # e.g. an unmatched "[" in the host
+            params = {}
+        if not {"state", "code", "error"} & params.keys():
+            print(
+                "   ✗ That is not a callback URL. Paste the whole address the browser "
+                f"ended on: {OAUTH_REDIRECT_URI}?code=...&state=...",
+                flush=True,
+            )
+            continue
+        if params.get("state", [None])[0] != expected_state:
+            print(
+                "   ✗ That URL does not belong to this login attempt (state mismatch). "
+                "Paste the callback URL from this login.",
+                flush=True,
+            )
+            continue
+        if "code" in params:
+            _OAuthCallbackHandler.authorization_code = params["code"][0]
+            return
+        if "error" in params:
+            _OAuthCallbackHandler.error = params.get(
+                "error_description", params["error"]
+            )[0]
+            return
+        print("   ✗ No authorization code in that URL.", flush=True)
+
+
 def oauth_authenticate(
     timeout: float = 300.0,
     on_url_ready: Callable[[str], object] | None = None,
+    read_callback_url: Callable[[], str] | None = None,
+    cancel: threading.Event | None = None,
+    defer_save: DeferSave | None = None,
 ) -> SubscriptionAuth:
     """Perform OAuth authentication flow.
 
@@ -302,6 +435,15 @@ def oauth_authenticate(
         on_url_ready: Optional callback invoked with the auth URL before the
             browser is opened.  Return ``False`` to skip opening a browser
             while leaving the PKCE flow running.  Raise to abort the flow.
+        read_callback_url: Optional line reader returning ``""`` when nothing
+            was typed within a short poll interval (avoid a bare ``input``: a
+            thread stuck in it can hang interpreter exit). When given, the
+            user can paste the redirected
+            ``http://localhost:1455/auth/callback?...`` URL into the terminal
+            if their browser cannot reach this host's callback server.
+        cancel: Optional event that ends the flow with ``SignInCancelled``.
+        defer_save: Optional callback that receives the function storing the
+            tokens, instead of the tokens being stored here.
     """
     if not _is_port_available(OAUTH_CALLBACK_PORT):
         raise ValueError(
@@ -314,7 +456,7 @@ def oauth_authenticate(
 
     auth_params = {
         "client_id": OAUTH_CLIENT_ID,
-        "redirect_uri": f"http://localhost:{OAUTH_CALLBACK_PORT}{OAUTH_CALLBACK_PATH}",
+        "redirect_uri": OAUTH_REDIRECT_URI,
         "response_type": "code",
         "scope": OAUTH_SCOPES,
         "state": state,
@@ -335,7 +477,7 @@ def oauth_authenticate(
     _OAuthCallbackHandler.error = None
     _OAuthCallbackHandler.expected_state = state  # For CSRF validation
 
-    server = http.server.HTTPServer(
+    server = LoopbackHTTPServer(
         ("127.0.0.1", OAUTH_CALLBACK_PORT),
         _OAuthCallbackHandler,
     )
@@ -346,6 +488,8 @@ def oauth_authenticate(
 
         def open_browser() -> None:
             time.sleep(0.5)
+            if cancel is not None and cancel.is_set():
+                return
             if not webbrowser.open(auth_url):
                 logger.warning(
                     "webbrowser.open() returned False for OpenAI OAuth; URL: %s",
@@ -363,6 +507,20 @@ def oauth_authenticate(
         f"   Waiting for authentication callback on port {OAUTH_CALLBACK_PORT}...",
         flush=True,
     )
+    paste_stop = threading.Event()
+    paste_thread: threading.Thread | None = None
+    if read_callback_url is not None:
+        print(
+            f"   If the browser ends on an unreachable {OAUTH_REDIRECT_URI}?... page,\n"
+            "   copy that full URL from its address bar and paste it here:",
+            flush=True,
+        )
+        paste_thread = threading.Thread(
+            target=_read_pasted_callback,
+            args=(read_callback_url, state, paste_stop),
+            daemon=True,
+        )
+        paste_thread.start()
     # Monotonic deadline: wall-clock jumps must not extend or shrink the wait.
     # HTTPServer.timeout only bounds accept(); handler.timeout bounds reads on
     # an already-accepted socket so a stalled preconnect cannot hang the worker.
@@ -377,11 +535,23 @@ def oauth_authenticate(
                 raise TimeoutError(
                     f"OpenAI authentication timed out after {timeout:.0f} seconds."
                 )
+            raise_if_cancelled(cancel)
             poll = max(0.05, min(30.0, remaining))
+            # Wake up often enough to notice a pasted callback URL or a cancel.
             server.timeout = poll
-            _OAuthCallbackHandler.timeout = poll
+            if read_callback_url:
+                server.timeout = min(server.timeout, 0.5)
+            if cancel is not None:
+                server.timeout = min(server.timeout, CANCEL_POLL_S)
+            _OAuthCallbackHandler.timeout = (
+                poll if cancel is None else min(poll, CANCEL_READ_TIMEOUT_S)
+            )
             server.handle_request()
     finally:
+        paste_stop.set()
+        if paste_thread is not None:
+            # Otherwise it can take the answer to setup's next question.
+            paste_thread.join(timeout=2)
         _OAuthCallbackHandler.timeout = None
         server.server_close()
 
@@ -391,14 +561,37 @@ def oauth_authenticate(
     if not _OAuthCallbackHandler.authorization_code:
         raise ValueError("No authorization code received")
 
+    raise_if_cancelled(cancel)
     print("   Exchanging authorization code for tokens...", flush=True)
+    auth = _exchange_code_for_tokens(
+        _OAuthCallbackHandler.authorization_code,
+        redirect_uri=OAUTH_REDIRECT_URI,
+        code_verifier=code_verifier,
+        defer_save=defer_save,
+    )
+
+    return auth
+
+
+def _exchange_code_for_tokens(
+    code: str,
+    *,
+    redirect_uri: str,
+    code_verifier: str,
+    defer_save: DeferSave | None = None,
+) -> SubscriptionAuth:
+    """Exchange an authorization code for tokens and persist them.
+
+    With ``defer_save`` the tokens are handed to it as a function to call
+    instead of being stored here.
+    """
     token_response = requests.post(
         OAUTH_TOKEN_URL,
         data={
             "client_id": OAUTH_CLIENT_ID,
             "grant_type": "authorization_code",
-            "code": _OAuthCallbackHandler.authorization_code,
-            "redirect_uri": f"http://localhost:{OAUTH_CALLBACK_PORT}{OAUTH_CALLBACK_PATH}",
+            "code": code,
+            "redirect_uri": redirect_uri,
             "code_verifier": code_verifier,
         },
         headers={"Content-Type": "application/x-www-form-urlencoded"},
@@ -417,20 +610,115 @@ def oauth_authenticate(
     if not access_token:
         raise ValueError("No access token in response")
 
-    account_id = _extract_account_id(access_token)
-    expires_at = _get_token_expiry(access_token)
-
     auth = SubscriptionAuth(
         access_token=access_token,
         refresh_token=refresh_token,
-        account_id=account_id,
-        expires_at=expires_at,
+        account_id=_extract_account_id(access_token),
+        expires_at=_get_token_expiry(access_token),
+    )
+    if defer_save is None:
+        _save_tokens(auth)
+    else:
+        defer_save(lambda: _save_tokens(auth))
+    return auth
+
+
+class DeviceCodeUnavailable(ValueError):
+    """The server gave out no device code, so use another login."""
+
+
+@dataclass
+class DeviceCode:
+    """A pending device code login (see ``request_device_code``)."""
+
+    verification_url: str
+    user_code: str
+    device_auth_id: str
+    interval: int
+
+
+@dataclass
+class DeviceCodeGrant:
+    """What the device token endpoint returns once the user approves."""
+
+    authorization_code: str
+    code_verifier: str
+
+
+def _parse_device_interval(value: object) -> int:
+    # Codex sends the interval as a string ("5"); accept ints too.
+    try:
+        interval = int(str(value).strip())
+    except (TypeError, ValueError):
+        return DEVICE_AUTH_DEFAULT_INTERVAL
+    return interval if interval > 0 else DEVICE_AUTH_DEFAULT_INTERVAL
+
+
+def request_device_code(timeout: float = 15) -> DeviceCode:
+    """Start a device code login and return the code to show the user."""
+    resp = requests.post(
+        DEVICE_AUTH_USERCODE_URL,
+        json={"client_id": OAUTH_CLIENT_ID},
+        timeout=timeout,
+    )
+    if resp.status_code == 404:
+        raise DeviceCodeUnavailable("not enabled for this account")
+    if not 200 <= resp.status_code < 300:
+        raise DeviceCodeUnavailable(f"status {resp.status_code}")
+    try:
+        data = resp.json()
+    except ValueError as e:
+        raise DeviceCodeUnavailable("unexpected response") from e
+    user_code = data.get("user_code") or data.get("usercode")
+    device_auth_id = data.get("device_auth_id")
+    if not user_code or not device_auth_id:
+        raise DeviceCodeUnavailable("unexpected response")
+    return DeviceCode(
+        verification_url=DEVICE_AUTH_VERIFICATION_URL,
+        user_code=user_code,
+        device_auth_id=device_auth_id,
+        interval=_parse_device_interval(data.get("interval")),
     )
 
-    _save_tokens(auth)
 
-    print("✅ Authentication successful!", flush=True)
-    return auth
+def poll_device_code(
+    device_code: DeviceCode, timeout: float = 15
+) -> DeviceCodeGrant | None:
+    """Poll once. Returns ``None`` while the user has not approved yet.
+
+    Network errors propagate unchanged so the caller can retry them.
+    """
+    resp = requests.post(
+        DEVICE_AUTH_TOKEN_URL,
+        json={
+            "device_auth_id": device_code.device_auth_id,
+            "user_code": device_code.user_code,
+        },
+        timeout=timeout,
+    )
+    if resp.status_code in (403, 404):
+        return None  # authorization pending
+    if resp.status_code == 429 or resp.status_code >= 500:
+        return None  # server trouble; the code stays valid, so keep polling
+    if not 200 <= resp.status_code < 300:
+        raise ValueError(f"Device auth failed with status {resp.status_code}")
+    data = resp.json()
+    try:
+        return DeviceCodeGrant(
+            authorization_code=data["authorization_code"],
+            code_verifier=data["code_verifier"],
+        )
+    except KeyError as e:
+        raise ValueError(f"Unexpected device auth response (missing {e})") from e
+
+
+def complete_device_code_login(grant: DeviceCodeGrant) -> SubscriptionAuth:
+    """Exchange an approved device code grant for tokens and persist them."""
+    return _exchange_code_for_tokens(
+        grant.authorization_code,
+        redirect_uri=DEVICE_AUTH_REDIRECT_URI,
+        code_verifier=grant.code_verifier,
+    )
 
 
 def _refresh_access_token(
@@ -588,6 +876,7 @@ def _transform_to_codex_request(
         "input": input_items,
         "stream": stream,
         "store": False,
+        "include": ["reasoning.encrypted_content"],
         "reasoning": {
             "effort": reasoning_level,
         },
@@ -639,6 +928,70 @@ def _parse_sse_response(line: bytes | str) -> dict[str, Any] | None:
         return json.loads(data)
     except json.JSONDecodeError:
         return None
+
+
+def _subagent_time_left() -> float | None:
+    """Seconds until a thread-mode subagent's max_time; None outside of one.
+
+    Raises when the subagent was cancelled or its time is up.
+    """
+    if request_aborted():
+        raise RequestAborted("Subagent cancelled during provider request")
+    return remaining_subagent_timeout()
+
+
+def _response_socket(response: requests.Response) -> Any:
+    raw = getattr(response, "raw", None)
+    sock = getattr(getattr(raw, "connection", None), "sock", None)
+    if sock is None:
+        # Connection: close responses detach the socket from the connection,
+        # but the HTTPResponse's buffered reader still owns it.
+        reader = getattr(getattr(getattr(raw, "_fp", None), "fp", None), "raw", None)
+        sock = getattr(reader, "_sock", None)
+    return sock
+
+
+def _set_read_timeout(response: requests.Response, timeout: float) -> None:
+    """Change how long the next read of an open response may block."""
+    if (sock := _response_socket(response)) is not None:
+        sock.settimeout(timeout)
+
+
+@contextmanager
+def _response_deadline(response: requests.Response) -> Generator[bool, None, None]:
+    """Interrupt even a read buffering an unfinished SSE line or HTTP chunk."""
+    left = _subagent_time_left()
+    sock = _response_socket(response)
+    if left is None or sock is None:
+        yield False
+        return
+
+    def interrupt() -> None:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass  # The worker may already have closed the socket.
+
+    raw = response.raw
+    pool = getattr(raw, "_pool", None)
+    # urllib3 can release a connection at EOF before iter_lines yields. Keep
+    # this response out of the shared pool until the watchdog has stopped,
+    # so it cannot shut down a socket another request has already borrowed.
+    raw._pool = None
+    watchdog = threading.Timer(left, interrupt)
+    watchdog.daemon = True
+    watchdog.start()
+    try:
+        yield True
+    finally:
+        watchdog.cancel()
+        watchdog.join()
+        # Close before restoring the pool, then return its connection slot.
+        # Streaming subagent responses are closed rather than drained for reuse.
+        response.close()
+        raw._pool = pool
+        if pool is not None:
+            raw.release_conn()
 
 
 def _drain_completed_response(response: requests.Response) -> bool:
@@ -731,10 +1084,19 @@ def stream(
     """
     auth = get_auth()
 
-    instructions, api_messages = _messages_to_responses_input(messages)
+    from .models import get_model  # fmt: skip
 
+    base_model, _ = _codex_model_and_effort(model)
+    instructions, api_messages = _messages_to_responses_input(
+        messages, get_model(f"openai-subscription/{base_model}")
+    )
+
+    if note := _text_tool_format_note(tools, instructions):
+        instructions = f"{instructions}\n\n{note}" if instructions else note
+
+    reasoning_scope = f"{auth.account_id}:{base_model}"
     request_body = _transform_to_codex_request(
-        input_items=api_messages,
+        input_items=with_reasoning(api_messages, reasoning_scope),
         model=model,
         instructions=instructions,
         stream=True,
@@ -791,25 +1153,36 @@ def stream(
     max_stream_retries = max(0, min(max_stream_retries, 100))
     # reply() owns the recovery loop when active; nested adapter retries must
     # not multiply its request allowance. Keep the direct-adapter policy intact.
-    from .recovery import recovery_active, reserve_recovery_request
+    from .recovery import (
+        notify_retry,
+        recovery_active,
+        reserve_recovery_request,
+        retry_wait_aborted,
+    )
 
     if recovery_active():
         max_stream_retries = 0
 
     def _open_response() -> requests.Response:
+        # A thread-mode subagent must not wait for an answer past its max_time.
+        left = _subagent_time_left()
+        timeout = (30.0, read_timeout)
+        if left is not None:
+            timeout = (min(30.0, left), min(read_timeout, left))
         reserve_recovery_request()
         resp = _http_session.post(
             CODEX_ENDPOINT,
             json=request_body,
             headers=headers,
             stream=True,
-            timeout=(30, read_timeout),
+            timeout=timeout,
             # A 307/308 can resend the POST outside the physical-send budget.
             allow_redirects=not recovery_active(),
         )
         if resp.status_code != 200:
             try:
-                error_text = resp.text[:500]
+                with _response_deadline(resp):
+                    error_text = resp.text[:500]
             except BaseException:
                 # Reading the error body can itself time out or drop; close
                 # the response so each retry doesn't leak a socket.
@@ -824,8 +1197,21 @@ def stream(
                 response=resp,
             )
             resp.close()
+            items = request_body["input"]
+            if "invalid_encrypted_content" in error_text and any(
+                item.get("type") == "reasoning" for item in items
+            ):
+                # Replaying it is an optimization; don't end the session over it.
+                logger.warning("Backend refused earlier reasoning; retrying without it")
+                request_body["input"] = without_reasoning(items, reasoning_scope)
+                return _open_response()
             raise err
         return resp
+
+    def _hold_deadline(response: requests.Response) -> None:
+        # The read timeout starts anew with every read, so shorten it each time.
+        if (left := _subagent_time_left()) is not None:
+            _set_read_timeout(response, min(read_timeout, left))
 
     def _sse_events():
         # Captured when the request starts, so an interrupt that lands during
@@ -833,32 +1219,37 @@ def stream(
         generation = current_generation()
         attempts = 0
         yielded_any = False
+        reasoning = ReasoningCapture(reasoning_scope)
         response: requests.Response | None = None
         try:
             while True:
                 try:
                     response = _open_response()
-                    for line in response.iter_lines():
-                        if not line:
-                            continue
-                        data = _parse_sse_response(line)
-                        if data is None:
-                            continue
-                        if data.get("done"):
-                            # Preserve the subscription sentinel contract while
-                            # giving the shared parser an explicit terminal event.
-                            data = {"type": "response.done"}
-                        if data.get("type") in (
-                            "response.completed",
-                            "response.done",
-                            "response.incomplete",
-                        ):
-                            if _drain_completed_response(response):
-                                response = None
+                    with _response_deadline(response) as watched:
+                        _hold_deadline(response)
+                        for line in response.iter_lines():
+                            data = _parse_sse_response(line) if line else None
+                            if data is None:
+                                # Blank or a keep-alive comment: also ends a read.
+                                _hold_deadline(response)
+                                continue
+                            if data.get("done"):
+                                # Preserve the subscription sentinel contract while
+                                # giving the shared parser an explicit terminal event.
+                                data = {"type": "response.done"}
+                            if data.get("type") in (
+                                "response.completed",
+                                "response.done",
+                                "response.incomplete",
+                            ):
+                                if not watched and _drain_completed_response(response):
+                                    response = None
+                                yield data
+                                return
+                            _hold_deadline(response)
+                            yielded_any = True
+                            reasoning.feed(data)
                             yield data
-                            return
-                        yielded_any = True
-                        yield data
                     # The shared parser stops at completed/done/incomplete;
                     # closing this generator there (or on a consumer tool break)
                     # bypasses EOF validation. Only natural, unterminated EOF is
@@ -888,6 +1279,9 @@ def stream(
                     # Back off (honoring Retry-After) instead of re-sending at
                     # once: the backend is rate-limiting a shared quota.
                     delay = retry_delay_for_error(e, attempts)
+                    left = _subagent_time_left()
+                    if left is not None and delay >= left:
+                        raise
                     attempts += 1
                     logger.warning(
                         "Subscription request failed before first event (%s); "
@@ -897,7 +1291,8 @@ def stream(
                         attempts,
                         max_stream_retries,
                     )
-                    if backoff_wait(delay, generation):
+                    notify_retry(attempts, max_stream_retries + 1, e, delay)
+                    if backoff_wait(delay, generation, retry_wait_aborted):
                         raise
         finally:
             # Runs on every exit path: normal return, exception, or GeneratorExit
@@ -927,6 +1322,12 @@ def stream(
         nonlocal _incomplete
         _incomplete = True
 
+    _empty_message = False
+
+    def _capture_empty_message() -> None:
+        nonlocal _empty_message
+        _empty_message = True
+
     # The parser can raise while the event generator is suspended at yield.
     # Close it explicitly so retained exception tracebacks do not hold sockets.
     phases = ResponsesPhaseCapture()
@@ -937,6 +1338,7 @@ def stream(
             usage_callback=_capture_usage,
             model_callback=_capture_model,
             incomplete_callback=_capture_incomplete,
+            empty_message_callback=_capture_empty_message,
         ):
             output.append(chunk)
             yield chunk
@@ -955,6 +1357,8 @@ def stream(
     if _incomplete:
         # `response.incomplete`: an empty reply is a cut-off, not a finish.
         effort_meta["incomplete"] = True
+    if _empty_message:
+        effort_meta["empty_message"] = True
     effort_meta = phases.metadata(effort_meta, "".join(output)) or effort_meta
     if not _usage_holder:
         return effort_meta

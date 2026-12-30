@@ -19,7 +19,7 @@ def _create_eval_results(tmp_path: Path, runs: list[dict]) -> Path:
         run_dir = tmp_path / run["dir"]
         run_dir.mkdir(parents=True, exist_ok=True)
         csv_path = run_dir / "eval_results.csv"
-        with open(csv_path, "w", newline="") as f:
+        with open(csv_path, "w", encoding="utf-8", newline="") as f:
             writer = csv.DictWriter(
                 f,
                 fieldnames=[

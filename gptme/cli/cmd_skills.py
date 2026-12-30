@@ -1,6 +1,8 @@
 """CLI commands for skills and lessons management."""
 
 import re
+import shlex
+import subprocess
 import sys
 from pathlib import Path
 
@@ -207,7 +209,7 @@ def skills_search(query: str, limit: int):
 @skills.command("dirs")
 def skills_dirs():
     """Show directories searched for skills and lessons."""
-    from ..lessons.index import LessonIndex
+    from ..lessons.index import LessonIndex, _find_lesson_files
 
     index = LessonIndex()
 
@@ -216,7 +218,7 @@ def skills_dirs():
         exists = d.exists()
         count = 0
         if exists:
-            count = len(list(d.rglob("*.md"))) + len(list(d.rglob("*.mdc")))
+            count = len(_find_lesson_files(d))
         status = f"{count} files" if exists else "not found"
         icon = "+" if exists else "-"
         click.echo(f"  {icon} {d}  ({status})")
@@ -368,7 +370,12 @@ def skills_init(path: str, name: str | None, description: str, author: str, tags
     Example:
       gptme-util skills init ./my-skill --name my-skill -d "Does cool things"
     """
+    from ..lessons.index import LessonIndex
     from ..lessons.installer import init_skill
+
+    # A blank path would resolve to the current directory and make that the skill.
+    if not path.strip():
+        raise click.UsageError("PATH must not be blank.")
 
     target = Path(path).resolve()
     success, message = init_skill(
@@ -376,11 +383,24 @@ def skills_init(path: str, name: str | None, description: str, author: str, tags
     )
     if success:
         click.echo(f"  {message}")
+        # Quoted so the printed commands work for a path with spaces.
+        arg = (
+            subprocess.list2cmdline([str(target)])
+            if sys.platform == "win32"
+            else shlex.quote(str(target))
+        )
         click.echo("\n  Next steps:")
         click.echo(f"    1. Edit {target}/SKILL.md with your instructions")
         click.echo(f"    2. Add supporting scripts/files to {target}/")
-        click.echo(f"    3. Validate: gptme-util skills validate {target}")
-        click.echo(f"    4. Publish: gptme-util skills publish {target}")
+        click.echo(f"    3. Validate: gptme-util skills validate {arg}")
+        # Installing a skill gptme finds already would only make a second copy.
+        if any(target.is_relative_to(d.resolve()) for d in LessonIndex._default_dirs()):
+            click.echo("    4. Check that gptme finds it: gptme-util skills list")
+        else:
+            click.echo(
+                f"    4. Use it in every project: gptme-util skills install {arg}"
+            )
+        click.echo(f"    5. Publish: gptme-util skills publish {arg}")
     else:
         click.echo(f"Error: {message}", err=True)
         sys.exit(1)

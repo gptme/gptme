@@ -24,6 +24,9 @@ def test_file_to_display_path(tmp_path, monkeypatch):
 
     # Should show absolute path when outside workspace
     monkeypatch.chdir(tmp_path)
+    # A temp folder inside the home folder would be shown as ~/... instead
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     assert file_to_display_path(file, workspace) == file.absolute()
 
 
@@ -143,6 +146,91 @@ def test_use_fresh_context(monkeypatch):
     for value in ["0", "false", "no"]:
         monkeypatch.setenv("GPTME_FRESH", value)
         assert not use_fresh_context()
+
+
+@pytest.mark.parametrize(
+    ("project", "env", "expected"),
+    [
+        ({}, "1", True),
+        ({}, None, False),
+        ({"context": {"budget": 0.8}}, "1", True),
+        ({"context_selector": {"strategy": "rule"}}, "1", True),
+        ({"context": {"enabled": False}}, "1", False),
+        ({"context": {"enabled": True}}, "0", True),
+    ],
+)
+def test_project_config_only_overrides_gptme_fresh_when_set(
+    monkeypatch, project, env, expected
+):
+    """A gptme.toml that does not set context.enabled leaves GPTME_FRESH in effect."""
+    from gptme.config import Config, ProjectConfig
+    from gptme.util.context import use_fresh_context
+
+    monkeypatch.delenv("GPTME_FRESH", raising=False)
+    if env is not None:
+        monkeypatch.setenv("GPTME_FRESH", env)
+    config = Config(project=ProjectConfig.from_dict(project))
+    monkeypatch.setattr("gptme.util.context.get_config", lambda: config)
+
+    assert use_fresh_context() is expected
+
+
+@pytest.mark.parametrize(
+    ("project", "env", "user", "expected"),
+    [
+        # 1. Project config wins over GPTME_FRESH and the user config.
+        ({"context": {"enabled": False}}, "1", True, False),
+        ({"context": {"enabled": True}}, "0", False, True),
+        # 2. GPTME_FRESH wins over the user config, so one run can override it.
+        ({}, "0", True, False),
+        ({"context": {"budget": 0.8}}, "1", False, True),
+        # 3. The user config applies when neither of the above sets it.
+        ({}, None, True, True),
+        ({"context": {"budget": 0.8}}, None, True, True),
+        (None, None, True, True),
+        ({}, None, False, False),
+        # 4. Nothing set: off.
+        ({}, None, None, False),
+        (None, None, None, False),
+    ],
+)
+def test_use_fresh_context_resolution_order(monkeypatch, project, env, user, expected):
+    """Project config, then GPTME_FRESH, then the user config, then off."""
+    from gptme.config import Config, ProjectConfig, UserConfig
+    from gptme.context.config import ContextConfig
+    from gptme.util.context import use_fresh_context
+
+    monkeypatch.delenv("GPTME_FRESH", raising=False)
+    if env is not None:
+        monkeypatch.setenv("GPTME_FRESH", env)
+    config = Config(
+        user=UserConfig(context=ContextConfig(enabled=user)),
+        project=ProjectConfig.from_dict(project) if project is not None else None,
+    )
+    monkeypatch.setattr("gptme.util.context.get_config", lambda: config)
+
+    assert use_fresh_context() is expected
+
+
+def test_user_config_context_enabled_is_loaded(tmp_path):
+    """[context] enabled in the user config file reaches UserConfig.context."""
+    from gptme.config.user import load_user_config
+
+    path = tmp_path / "config.toml"
+    path.write_text("[context]\nenabled = true\n")
+    assert load_user_config(str(path)).context.enabled is True
+
+    path.write_text("[context]\nbudget = 0.5\n")
+    assert load_user_config(str(path)).context.enabled is None
+
+
+@pytest.mark.parametrize("value", ["false", 0])
+def test_project_context_enabled_must_be_a_boolean(value):
+    """A quoted "false" must not switch fresh mode on."""
+    from gptme.config import ProjectConfig
+
+    with pytest.raises(ValueError, match="context.enabled must be true or false"):
+        ProjectConfig.from_dict({"context": {"enabled": value}})
 
 
 def test_use_checks_explicit(monkeypatch, tmp_path):
@@ -287,21 +375,15 @@ def test_parse_prompt_files(tmp_path, monkeypatch):
 
 def test_parse_prompt_files_home_expansion(tmp_path, monkeypatch):
     """Test _parse_prompt_files with home directory expansion."""
-    import pathlib
-
     from gptme.util.context import _parse_prompt_files
 
     # Test home directory expansion
     home_file = tmp_path / "home_test.txt"
     home_file.write_text("content")
 
-    # Mock expanduser to return our test file
-    def mock_expanduser(self):
-        if str(self).startswith("~/"):
-            return tmp_path / str(self)[2:]
-        return self
-
-    monkeypatch.setattr(pathlib.Path, "expanduser", mock_expanduser)
+    # Point the home directory at tmp_path (USERPROFILE is used on Windows)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
 
     result = _parse_prompt_files("~/home_test.txt")
     assert result == tmp_path / "home_test.txt"
@@ -413,8 +495,8 @@ def test_stored_attachment_content_is_capped(tmp_path, monkeypatch):
 
 
 def test_read_text_capped_keeps_large_pdf_as_attachment(tmp_path, monkeypatch):
-    """A PDF is blocked by MIME type before any content is read, so even one
-    with an all-decodable prefix stays an attachment for provider handling."""
+    """A PDF is read as a document, never as text, even with an all-decodable
+    prefix. This one is not a valid PDF, so the model is told so."""
     from gptme.constants import CONTENT_SIZE_WARN_THRESHOLD
     from gptme.util.context import include_paths
 
@@ -424,8 +506,8 @@ def test_read_text_capped_keeps_large_pdf_as_attachment(tmp_path, monkeypatch):
     pdf.write_bytes(b"%PDF-1.7\n" + b"A" * (CONTENT_SIZE_WARN_THRESHOLD * 2) + b"\xff")
 
     msg = include_paths(Message("user", f"@{pdf}"))
-    assert msg.files == [pdf]
     assert "%PDF-1.7" not in msg.content
+    assert "Cannot read report.pdf" in msg.content
 
 
 def test_read_text_capped_large_prefix_then_invalid_utf8_is_text(tmp_path):
@@ -517,6 +599,7 @@ def test_read_text_capped_survives_path_removed_after_read(tmp_path, monkeypatch
 
 def test_binary_file_metadata(tmp_path):
     """Test that binary files return metadata instead of None."""
+
     from gptme.util.context import _binary_file_metadata, _human_readable_size
 
     # Create a binary file
@@ -533,7 +616,11 @@ def test_binary_file_metadata(tmp_path):
     zip_file.write_bytes(b"PK\x03\x04" + b"\x00" * 100)
     result = _binary_file_metadata(zip_file, str(zip_file))
     assert result is not None
-    assert "application/zip" in result
+    # Windows registers .zip as application/x-zip-compressed
+    assert any(
+        f"Type: {t}" in result
+        for t in ("application/zip", "application/x-zip-compressed")
+    )
 
     # Test non-existent file returns None
     missing = tmp_path / "missing.bin"
@@ -571,7 +658,7 @@ def test_resource_to_codeblock_skips_unreadable_fallback_word(tmp_path, monkeypa
     monkeypatch.chdir(tmp_path)
 
     def exists(path: Path) -> bool:
-        if str(path) == inaccessible:
+        if path == tmp_path / inaccessible:  # keeps the drive on Windows
             raise PermissionError
         return False
 
@@ -742,10 +829,15 @@ def test_dir_to_listing_bounds_directory_heavy_walk(tmp_path):
     tree = tmp_path / "dirs"
     tree.mkdir()
     cursor = tree
-    for i in range(80):
-        cursor = cursor / f"d{i:02d}"
+    # Keep nesting under Windows's 260-char MAX_PATH while still exceeding
+    # max_visited=12 along the chain to deep.txt, and add sibling dirs so an
+    # unbounded walk would still exceed 40 scandir calls.
+    for _ in range(15):
+        cursor = cursor / "d"
         cursor.mkdir()
     (cursor / "deep.txt").write_text("late")
+    for i in range(65):
+        (tree / f"b{i:02d}").mkdir()
     (tree / "early.txt").write_text("early")
 
     scandir_calls: list[str] = []
@@ -817,8 +909,9 @@ def test_dir_to_listing_bounds_excluded_entries(tmp_path):
     tree = tmp_path / "mixed"
     tree.mkdir()
     cursor = tree
-    for i in range(30):
-        cursor = cursor / f"dir_{i:02d}"
+    # Keep nesting under Windows's 260-char MAX_PATH while exceeding max_visited=10.
+    for _ in range(15):
+        cursor = cursor / "d"
         cursor.mkdir()
     (cursor / "late.txt").write_text("late")
     (tree / "only.txt").write_text("one")
@@ -1227,6 +1320,86 @@ def test_include_paths_url_content_is_marked_untrusted(monkeypatch):
     assert "[UNTRUSTED:" not in appended
 
 
+@pytest.mark.parametrize("failure", ["no browser", "error", "empty page"])
+def test_include_paths_tells_the_model_a_url_was_not_read(monkeypatch, failure):
+    """A failed fetch is stated in the message, not only logged to the terminal."""
+    from gptme.util import context
+
+    def read_url(_url: str) -> str:
+        if failure == "error":
+            raise RuntimeError("connection refused")
+        return ""
+
+    monkeypatch.setattr(
+        context, "has_tool", lambda name: name == "browser" and failure != "no browser"
+    )
+    monkeypatch.setattr("gptme.tools.browser.read_url", read_url)
+    original, expanded, _ = _expand_url_offline(monkeypatch, "")
+    assert expanded.content.startswith(original.content)
+    appended = expanded.content[len(original.content) :]
+    assert appended.strip().startswith(f"[Not included: {_ISSUE_URL} could not be read")
+    assert "[EXTERNAL CONTENT" not in appended
+
+
+def test_include_paths_reads_a_public_pr_without_gh_or_browser(monkeypatch):
+    """The code is read without gh when the browser tool is on but has no browser."""
+    from gptme.util import context
+
+    def no_browser(_url: str) -> str:
+        raise RuntimeError("Browser executable not found")
+
+    url = "https://github.com/example/synthetic/pull/2"
+    monkeypatch.setattr(context, "has_tool", lambda name: name == "browser")
+    monkeypatch.setattr("gptme.tools.browser._read_url_with_browser", no_browser)
+    monkeypatch.setattr(context, "get_github_pr_content", lambda _url: None)
+    monkeypatch.setattr(
+        "gptme.tools.browser._read_public_pr_diff", lambda _url: "+the changed line"
+    )
+    _, expanded, _ = _expand_url_offline(monkeypatch, "", prompt=f"Review {url}")
+    assert "+the changed line" in expanded.content
+    assert f"[EXTERNAL CONTENT from {url}" in expanded.content
+    assert "[Not included" not in expanded.content
+
+
+def test_include_paths_does_not_fetch_a_pr_with_the_browser_tool_off(monkeypatch):
+    """Turning the browser tool off also turns off the plain HTTP download."""
+    from gptme.util import context
+
+    url = "https://github.com/example/synthetic/pull/2"
+    fetched: list[str] = []
+
+    def request(_method: str, target: str, **_kwargs) -> None:
+        fetched.append(target)
+        raise OSError("no network in tests")
+
+    monkeypatch.setattr(context, "has_tool", lambda name: False)
+    monkeypatch.setattr(context, "get_github_pr_content", lambda _url: None)
+    monkeypatch.setattr("gptme.tools.browser._request_allowlisted", request)
+    _, expanded, _ = _expand_url_offline(monkeypatch, "", prompt=f"Review {url}")
+    assert fetched == []
+    assert f"[Not included: {url} could not be read" in expanded.content
+
+
+def test_include_paths_long_pr_page_leaves_room_for_the_code(monkeypatch):
+    """A very long discussion must not push the diff out of the prompt."""
+    from gptme.util import context
+
+    url = "https://github.com/example/synthetic/pull/2"
+    monkeypatch.delenv("GPTME_BROWSER_MAX_OUTPUT_CHARS", raising=False)
+    monkeypatch.setattr(context, "has_tool", lambda name: name == "browser")
+    monkeypatch.setattr(context, "get_github_pr_content", lambda _url: None)
+    monkeypatch.setattr(
+        "gptme.tools.browser._read_public_pr_diff", lambda _url: "+the changed line"
+    )
+    monkeypatch.setattr(
+        "gptme.tools.browser._read_url_with_browser",
+        lambda _url: "first comment " + "a long discussion " * 20_000,
+    )
+    _, expanded, _ = _expand_url_offline(monkeypatch, "", prompt=f"Review {url}")
+    assert "first comment" in expanded.content
+    assert "+the changed line" in expanded.content
+
+
 def test_include_paths_url_content_is_screened_for_injection(monkeypatch):
     """Injection patterns in fetched URL text get the same warning as tool output."""
     _, expanded, log_attempt = _expand_url_offline(monkeypatch, _CANARY, mode=None)
@@ -1396,3 +1569,65 @@ def test_codeblock_stripper_treats_tab_indented_fence_as_content():
     content = "```\n\t```\n@src/private.py\n```\n@src/outer.py\n"
     refs = _iter_discovered_paths(content, auto_include=False)
     assert [ref.path for ref in refs] == ["src/outer.py"]
+
+
+@pytest.mark.parametrize(
+    "fence", ["```", "~~~", "~~~~"], ids=["backtick", "tilde", "long-tilde"]
+)
+def test_include_paths_ignores_path_in_fenced_block(tmp_path, monkeypatch, fence):
+    from gptme.message import Message
+    from gptme.util.context import include_paths
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("GPTME_DISABLE_PATH_INCLUDE", raising=False)
+    (tmp_path / "notes.txt").write_text("FILE-BODY")
+
+    msg = Message("user", f"look:\n{fence}\n@notes.txt\n{fence}\n")
+
+    assert "FILE-BODY" not in include_paths(msg, tmp_path).content
+
+
+@pytest.mark.parametrize("ext", ["json", "yaml", "toml", "sql"])
+def test_application_mime_text_files_respect_budget(tmp_path, monkeypatch, ext):
+    from gptme.util.context import (
+        INCLUDE_PATHS_MAX_CONTENT,
+        embed_attached_file_content,
+        include_paths,
+    )
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("GPTME_DISABLE_PATH_INCLUDE", raising=False)
+    for i in range(10):
+        (tmp_path / f"d{i}.{ext}").write_text("x" * 80_000)
+    msg = Message("user", " ".join(f"@d{i}.{ext}" for i in range(10)))
+
+    sent = embed_attached_file_content(include_paths(msg, tmp_path), tmp_path)
+
+    assert len(sent.content) <= INCLUDE_PATHS_MAX_CONTENT
+
+
+@pytest.mark.parametrize("fresh", [False, True])
+def test_include_paths_fetches_confirmed_urls_in_fresh_context(
+    tmp_path, monkeypatch, fresh
+):
+    """Fresh context mode only refreshes local files, so URLs are still fetched."""
+    from unittest.mock import patch
+
+    from gptme.message import Message
+    from gptme.util.context import include_paths
+
+    monkeypatch.delenv("GPTME_DISABLE_PATH_INCLUDE", raising=False)
+    # Project config takes precedence over GPTME_FRESH; pin the mode directly.
+    monkeypatch.setattr("gptme.util.context.use_fresh_context", lambda: fresh)
+    msg = Message("user", "Summarize https://example.com")
+    fake_content = "Example page content"
+
+    with patch(
+        "gptme.util.context._resource_to_codeblock", return_value=fake_content
+    ) as mock_read:
+        result = include_paths(
+            msg, tmp_path, pre_confirmed_urls=["https://example.com"]
+        )
+
+    assert mock_read.called
+    assert fake_content in result.content

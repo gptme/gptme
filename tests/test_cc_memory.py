@@ -9,7 +9,8 @@ from unittest.mock import patch
 import pytest
 
 from gptme.dirs import _claude_project_dirname, get_cc_memory_dir, get_cc_memory_file
-from gptme.memory import MemoryRoot
+from gptme.memory import MemoryRoot, MemoryStore
+from gptme.memory.roots import MemoryLookupError, resolve_roots
 
 
 @pytest.fixture(autouse=True)
@@ -19,6 +20,7 @@ def _isolated_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("GPTME_AGENT_WORKSPACE", raising=False)
     monkeypatch.setattr("gptme.dirs._warned_claude_config_dirs", set(), raising=False)
 
 
@@ -186,13 +188,76 @@ class TestGetCcMemoryDir:
         (linked / ".git").write_text("gitdir: ../main/.git/worktrees/linked\n")
         assert get_cc_memory_dir(linked) == get_cc_memory_dir(main)
 
-    def test_ordinary_subdirectory_keeps_its_own_hash(self, tmp_path):
-        """Do not silently migrate memories saved from a nested workspace."""
+        # and so does a subfolder of the worktree
+        (linked / "src").mkdir()
+        assert get_cc_memory_dir(linked / "src") == get_cc_memory_dir(main)
+
+    def test_subfolder_shares_the_repository_dir(self, tmp_path):
+        """Subfolders of one repository share its memories, matching CC."""
         repo = tmp_path / "repo"
         (repo / ".git").mkdir(parents=True)
-        nested = repo / "pkg"
+        nested = repo / "pkg" / "src"
+        nested.mkdir(parents=True)
+        assert get_cc_memory_dir(nested) == get_cc_memory_dir(repo)
+
+    def test_subfolder_outside_a_repository_keeps_its_own_dir(self, tmp_path):
+        nested = tmp_path / "plain" / "sub"
+        nested.mkdir(parents=True)
+        assert get_cc_memory_dir(nested) != get_cc_memory_dir(nested.parent)
+
+    def test_the_next_chat_in_a_subfolder_reads_what_was_saved(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.delenv("GPTME_MEMORY_DIRS", raising=False)
+        from gptme.prompts.workspace import prompt_workspace
+
+        repo = tmp_path / "repo"
+        (repo / ".git").mkdir(parents=True)
+        nested = repo / "src"
         nested.mkdir()
-        assert get_cc_memory_dir(nested) != get_cc_memory_dir(repo)
+        MemoryStore.from_workspace(repo).save("deploy", "Never on Fridays.")
+        prompt = "".join(m.content for m in prompt_workspace(nested))
+        assert "Never on Fridays." in prompt
+
+    def test_a_chats_own_folder_offers_only_the_user_scope(self, tmp_path, monkeypatch):
+        """A note saved for one chat's folder would never be read again."""
+        monkeypatch.delenv("GPTME_MEMORY_DIRS", raising=False)
+        monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
+        own = tmp_path / "logs" / "2026-12-29-a-chat" / "workspace"
+        own.mkdir(parents=True)
+        store = MemoryStore.from_workspace(own)
+        assert [r.scope for r in store.roots] == ["user"]
+        with pytest.raises(MemoryLookupError, match=r"available: user"):
+            store.save("dates", "Write dates as 24.12.2026.")
+
+        # nor does a repository cloned into it, while a project that only lies
+        # somewhere under the logs keeps its memories
+        (own / "clone" / ".git").mkdir(parents=True)
+        (own / "clone" / "src").mkdir()
+        assert [r.scope for r in resolve_roots(own / "clone" / "src")] == ["user"]
+        notes = tmp_path / "logs" / "notes"
+        notes.mkdir()
+        assert [r.scope for r in resolve_roots(notes)] == ["cc", "user"]
+
+        # one directory for everything is read by other chats too
+        settings = Path.home() / ".claude" / "settings.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text(json.dumps({"autoMemoryDirectory": "~/notes"}))
+        assert [r.scope for r in resolve_roots(own)] == ["cc", "user"]
+        settings.unlink()
+
+        # a chosen folder is linked from there and keeps its own memories
+        project = tmp_path / "project"
+        project.mkdir()
+        chosen = tmp_path / "logs" / "2026-12-29-other" / "workspace"
+        chosen.parent.mkdir()
+        chosen.symlink_to(project)
+        assert [r.scope for r in resolve_roots(chosen)] == ["cc", "user"]
+
+    def test_an_unusable_logs_home_does_not_break_memory(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("GPTME_MEMORY_DIRS", raising=False)
+        monkeypatch.setenv("GPTME_LOGS_HOME", "~no-such-user-here/logs")
+        assert [r.scope for r in resolve_roots(tmp_path)] == ["cc", "user"]
 
 
 class TestGetCcMemoryFile:
@@ -601,6 +666,8 @@ class TestCcMemoryInWorkspacePrompt:
         )
         payload = memory_message.content.split("):\n\n", 1)[1]
         assert len(payload.encode("utf-8")) <= 50
+        # A correction has to be saved to the scope the memory came from.
+        assert ", scope: " in memory_message.content.split("):\n\n", 1)[0]
 
     def test_no_memory_when_no_roots_exist(self, tmp_path):
         """No memory message is emitted when no memory roots have files."""

@@ -10,6 +10,9 @@ export interface ServerConfig {
   lastUsedAt: number;
   isPreset?: boolean; // pre-configured servers can't be deleted
   isPageServer?: boolean; // discovered serving the web UI on its own origin
+  /** The desktop app pointed this entry at its own bundled server, on whatever port it got
+   *  that launch. Cleared when the URL is edited by hand. */
+  sidecarManaged?: boolean;
 }
 
 export interface ServerRegistry {

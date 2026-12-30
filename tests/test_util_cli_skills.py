@@ -1,7 +1,9 @@
 """Tests for the gptme-util skills CLI commands."""
 
+import shlex
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 
 from gptme.cli.util import main
@@ -412,6 +414,10 @@ def test_skills_dirs(tmp_path, mocker):
     skill_dir = tmp_path / "skills"
     skill_dir.mkdir()
     (skill_dir / "test.md").write_text("# Test")
+    # Not searched, so not counted
+    package = skill_dir / "node_modules" / "package"
+    package.mkdir(parents=True)
+    (package / "SKILL.md").write_text("# Package")
 
     mocker.patch(
         "gptme.lessons.index.LessonIndex._default_dirs",
@@ -520,3 +526,43 @@ Content.
     result = runner.invoke(main, ["skills", "list"])
     assert result.exit_code == 0
     assert "my-skill" in result.output
+
+
+@pytest.mark.parametrize(
+    ("directory", "found"),
+    [
+        (".config/gptme/skills", True),
+        (".claude/skills", True),
+        (".agents/skills", True),
+        ("my work", False),
+    ],
+)
+def test_skills_init_next_steps(tmp_path, monkeypatch, directory, found):
+    """The printed commands run as copied, and none copies a skill gptme finds."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.chdir(tmp_path)
+    target = tmp_path / directory / "demo"
+
+    result = CliRunner().invoke(main, ["skills", "init", str(target)])
+
+    assert result.exit_code == 0, result.output
+    if found:
+        assert "gptme-util skills list" in result.output
+        assert "skills install" not in result.output
+    else:
+        line = next(x for x in result.output.splitlines() if "skills install" in x)
+        command = line.split(": ", 1)[1]
+        assert shlex.split(command)[-1] == str(target.resolve())
+
+
+@pytest.mark.parametrize("path", ["", "  "])
+def test_skills_init_refuses_a_blank_path(tmp_path, monkeypatch, path):
+    """An unset variable must not turn the current directory into a skill."""
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(main, ["skills", "init", path])
+    assert result.exit_code == 2
+    assert "PATH must not be blank" in result.output
+    assert list(tmp_path.iterdir()) == []

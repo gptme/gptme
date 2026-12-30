@@ -138,9 +138,11 @@ export function AddMcpServer({
             'Restart running sessions to use it.'
         );
       } else {
-        toast.error(
-          `Added ${data.name}, but connecting failed: ${test.data.error}. ` +
-            'It stays configured; fix it below or remove it.'
+        // The reason can be long, and a toast is gone after a few seconds.
+        toast.error(`Added ${data.name}, but connecting failed.`);
+        setError(
+          `Added ${data.name}, but connecting failed: ${String(test.data.error).replace(/\.$/, '')}. ` +
+            'It stays configured. To change its URL or key, remove it below and add it again.'
         );
       }
     } catch (err) {

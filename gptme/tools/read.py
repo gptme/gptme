@@ -16,7 +16,19 @@ from pathlib import Path
 from ..message import Message
 from ..util.context import md_codeblock
 from ..util.context_savings import record_context_savings
+from ..util.documents import (
+    DocumentError,
+    attached_scan_note,
+    document_to_text,
+    is_document,
+)
 from ..util.output_storage import save_large_output
+from ..util.text_encoding import (
+    ENCODING_NAMES,
+    encoding_note,
+    guess_text,
+    is_garbled_utf8,
+)
 from ..util.tokens import len_tokens
 from ..util.workspace import current_workspace, resolve_in_workspace
 from .base import (
@@ -27,30 +39,18 @@ from .base import (
 from .pruner import plan_tool_output_prune
 
 instructions = """
-Read the content of one or more files, or list the contents of a directory.
-Paths can be relative or absolute.
-For files, output includes line numbers for easy reference.
-For directories, output shows a flat listing of immediate files and subdirectories.
-
-### When to use read
-
-Reading a file directly gives you its exact, current content with line numbers —
-eliminating guesswork from memory, file names, or comments. Prefer `read` over
-those shortcuts when the file itself is the source of truth.
-
-To read multiple files in a single call, put one path per line in the code block.
-Lines beginning with '#' are treated as comments and skipped.
-The line-range parameters (start_line, end_line) only apply when reading a single file.
-For files over 1 MiB, always supply start_line and end_line to read a section at a
-time; advance start_line to the next line after the shown range to paginate through
-the file. hashline_edit is not available for large-file ranged reads; use the save
-or patch tool to edit large files.
+Read current file contents with line numbers, or list immediate directory entries.
+Paths may be relative or absolute. PDF, Word, Excel and PowerPoint files are read as
+their extracted text (by page, sheet or slide). For files over 1 MiB, supply start_line/end_line
+and paginate from the next unseen line. Large-file ranges cannot support
+hashline_edit; use patch or save instead.
 """.strip()
 
 instructions_format = {
     "markdown": (
         "Use a code block with the language tag: `read <path>` to read a file. "
-        "For multiple files, place one path per line inside the code block."
+        "For multiple files, place one path per line inside the code block; "
+        "blank lines and # comments are skipped. Line ranges apply to single files only."
     ),
 }
 
@@ -86,6 +86,9 @@ def _get_read_paths(
     The kwargs and args entry points always carry a single path (tool-format
     callers and CLI invocations). The markdown code-block entry point may
     contain multiple newline-separated paths for batch reading.
+
+    A call that names nothing at all means the working directory: models make
+    one to look around, and asking the user to approve "{}" helps nobody.
     """
     if kwargs and kwargs.get("path"):
         return [Path(kwargs["path"]).expanduser()]
@@ -98,7 +101,9 @@ def _get_read_paths(
             if line.strip() and not line.strip().startswith("#")
         ]
         return paths
-    return []
+    if kwargs and ("start_line" in kwargs or "end_line" in kwargs):
+        return []  # lines of a file whose name is missing
+    return [Path(".")]
 
 
 _MAX_DIR_ENTRIES = 100
@@ -172,15 +177,38 @@ def _read_text_bounded(path: Path) -> str | None:
     return data.decode("utf-8").replace("\r\n", "\n")
 
 
+def _cap_lines(lines: list[str], start_idx: int) -> tuple[list[str], bool]:
+    """Keep the leading lines that fit the read limit with their line numbers."""
+    content_bytes = 0
+    for i, line in enumerate(lines):
+        content_bytes += len(line.encode())
+        # All numbers are padded to the last one; tab and newline are the other two.
+        width = len(str(start_idx + i + 1))
+        if content_bytes + (i + 1) * (width + 2) - 1 > _MAX_READ_BYTES:
+            return lines[:i], True
+    return lines, False
+
+
+def _mark_invalid(error: UnicodeError) -> tuple[str, int]:
+    """Decode what is no character to the first of the escapes for single bytes."""
+    if not isinstance(error, UnicodeDecodeError):
+        raise error
+    return "\udc80", error.end
+
+
+_MARK_INVALID = "gptme.mark_invalid"
+codecs.register_error(_MARK_INVALID, _mark_invalid)
+
+
 def _read_line_range(
-    path: Path, start_idx: int, end_line: int | None
+    path: Path, start_idx: int, end_line: int | None, codec: str = "utf-8"
 ) -> tuple[list[str], int, bool, bool, bool]:
     """Stream lines ``start_idx:end_line`` with bounded input and output.
 
     Line boundaries match ``str.splitlines()`` on the full content. Reading
     stops as soon as ``end_line`` or the output byte cap is reached, so neither
     a huge physical line nor the unselected remainder is buffered. The byte cap
-    includes rendered line-number prefixes and separators. Invalid UTF-8 bytes
+    includes rendered line-number prefixes and separators. Invalid bytes
     inside selected lines are shown as U+FFFD and reported.
     Returns (selected, total, truncated, total_exact, has_invalid_utf8).
     """
@@ -259,7 +287,9 @@ def _read_line_range(
                 pending_bytes += char_bytes
         return False, False
 
-    decoder = codecs.getincrementaldecoder("utf-8")(errors="surrogateescape")
+    # In UTF-16, not every byte that can't be decoded has an escape.
+    errors = _MARK_INVALID if codec == "utf-16" else "surrogateescape"
+    decoder = codecs.getincrementaldecoder(codec)(errors=errors)
     with path.open("rb") as f:
         while chunk := f.read(_READ_CHUNK_BYTES):
             stop, truncated = process(decoder.decode(chunk))
@@ -274,6 +304,20 @@ def _read_line_range(
         if stop:
             return selected, total, truncated, False, has_invalid_utf8
     return selected, total, False, True, has_invalid_utf8
+
+
+_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"})
+
+
+def _image_hint(path: Path) -> str:
+    """Point at the vision tool when a picture is read as text and vision is loaded."""
+    if path.suffix.lower() not in _IMAGE_SUFFIXES:
+        return ""
+    from . import has_tool
+
+    if not has_tool("vision"):
+        return ""
+    return " (an image: look at it with `view_image` from the vision tool)"
 
 
 def _current_logdir() -> Path | None:
@@ -351,6 +395,41 @@ def _read_one(
         yield Message("system", f"Not a file: {path}")
         return
 
+    document_note = ""
+    codec = "utf-8"
+    document_text: str | None = None
+    if is_document(path):
+        try:
+            doc = document_to_text(path)
+        except DocumentError as e:
+            yield Message("system", f"Cannot read {path}: {e}")
+            return
+        document_text = doc.text
+        if doc.scanned:
+            # Attached, its pages reach a model that can see as pictures.
+            yield Message(
+                "system", attached_scan_note(path, doc), files=[path.absolute()]
+            )
+            return
+        if (
+            start_line == 1
+            and end_line is None
+            and len(document_text.encode()) > _MAX_READ_BYTES
+        ):
+            yield Message(
+                "system",
+                f"The text of {path} is too large to read whole "
+                f"({len(document_text.splitlines())} lines, {doc.summary}). "
+                f"Pass start_line/end_line to read a range.",
+            )
+            return
+        document_note = (
+            f"Text extracted from {path.name} ({doc.summary}"
+            + (", truncated" if doc.truncated else "")
+            + "). Line numbers refer to this text; save and patch cannot edit "
+            "the original file."
+        )
+
     start_idx = max(0, start_line - 1)
     content: str | None = None
     range_truncated = False
@@ -358,14 +437,23 @@ def _read_one(
     has_invalid_utf8 = False
     try:
         try:
-            content = _read_text_bounded(path)
+            content = (
+                document_text if document_text is not None else _read_text_bounded(path)
+            )
         except UnicodeDecodeError:
-            if start_line == 1 and end_line is None:
+            # The file was within the limit, but it may have grown since.
+            with path.open("rb") as f:
+                data = f.read(_MAX_READ_BYTES + 1)
+            if len(data) <= _MAX_READ_BYTES and (guessed := guess_text(data)):
+                document_text = content = guessed[0].replace("\r\n", "\n")
+                document_note = encoding_note(guessed[1])
+            elif start_line == 1 and end_line is None:
                 raise
-            # Explicit ranges use the same bounded decoder for damaged small
-            # files as for large files. Unselected bytes must not reject the
-            # requested text; no full, exact snapshot exists in this case.
-            content = None
+            else:
+                # Explicit ranges use the same bounded decoder for damaged small
+                # files as for large files. Unselected bytes must not reject the
+                # requested text; no full, exact snapshot exists in this case.
+                content = None
         if content is None:
             if start_line == 1 and end_line is None:
                 size = path.stat().st_size
@@ -375,23 +463,51 @@ def _read_one(
                     f"{_MAX_READ_BYTES}). Pass start_line/end_line to read a range.",
                 )
                 return
+            # A file above the limit is judged by its start.
+            with path.open("rb") as f:
+                data = f.read(_MAX_READ_BYTES + 1)
+            if len(data) > _MAX_READ_BYTES and (
+                guessed := guess_text(data, complete=False)
+            ):
+                codec = guessed[1]
+                document_note = encoding_note(codec)
             selected, total_lines, range_truncated, total_exact, has_invalid_utf8 = (
-                _read_line_range(path, start_idx, end_line)
+                _read_line_range(path, start_idx, end_line, codec)
             )
-            if range_truncated and not selected:
-                yield Message(
-                    "system",
-                    f"The first line in the requested range exceeds the "
-                    f"{_MAX_READ_BYTES} byte read limit including line numbers "
-                    f"(the file may be minified or binary). Use a text editor "
-                    f"or binary tool to inspect it.",
+            if codec == "cp1252" and is_garbled_utf8("\n".join(selected), data):
+                # One damaged byte in the start of a UTF-8 file led to the guess.
+                document_note, codec = "", "utf-8"
+                (
+                    selected,
+                    total_lines,
+                    range_truncated,
+                    total_exact,
+                    has_invalid_utf8,
+                ) = _read_line_range(path, start_idx, end_line)
+            elif codec == "cp1252":
+                # Another range of the same file can still turn out to be UTF-8.
+                document_note += (
+                    "\n[Only the start of this large file and the lines shown were "
+                    "checked. It can also be UTF-8 with a few damaged bytes, so "
+                    "check all of it for UTF-8 letters before changing it.]"
                 )
-                return
         else:
             lines = content.splitlines()
             total_lines = len(lines)
+            selected = lines[start_idx:end_line]
+            if document_text is not None:
+                selected, range_truncated = _cap_lines(selected, start_idx)
+        if range_truncated and not selected:
+            yield Message(
+                "system",
+                f"The first line in the requested range exceeds the "
+                f"{_MAX_READ_BYTES} byte read limit including line numbers "
+                f"(the file may be minified or binary). Use a text editor "
+                f"or binary tool to inspect it.",
+            )
+            return
     except UnicodeDecodeError:
-        yield Message("system", f"Cannot read binary file: {path}")
+        yield Message("system", f"Cannot read binary file: {path}{_image_hint(path)}")
         return
     except PermissionError:
         yield Message("system", f"Permission denied: {path}")
@@ -402,9 +518,7 @@ def _read_one(
 
     # Apply line range
     end_idx = min(total_lines, end_line) if end_line is not None else total_lines
-    if content is not None:
-        selected = lines[start_idx:end_idx]
-    elif range_truncated:
+    if range_truncated:
         end_idx = start_idx + len(selected)
 
     # A range that selects nothing has to say why. An empty code block headed
@@ -495,12 +609,18 @@ def _read_one(
     # A streamed range of a large file is not the whole content, so it must not
     # become a hashline snapshot. Such a snapshot could not safely support
     # hashline_edit, whose stale-write check compares against the full file.
-    tag = notify_file_read(str(path), content) if content is not None else None
+    tag = (
+        notify_file_read(str(path), content)
+        if content is not None and document_text is None
+        else None
+    )
 
     if tag is not None:
         body = md_codeblock(f"{path}{range_info}", f"[{path}#{tag}]\n" + numbered)
     else:
         body = md_codeblock(f"{path}{range_info}", numbered)
+    if document_note:
+        body = document_note + "\n\n" + body
     if pruned_message_prefix:
         body = pruned_message_prefix + "\n\n" + body
     if range_truncated:
@@ -510,7 +630,7 @@ def _read_one(
         )
     if has_invalid_utf8:
         body += (
-            "\n\nWarning: the selected range contains invalid UTF-8 bytes "
+            f"\n\nWarning: the selected range contains invalid {ENCODING_NAMES[codec]} bytes "
             "(shown as \N{REPLACEMENT CHARACTER}). "
             "The displayed content does not exactly match the file."
         )
@@ -604,7 +724,7 @@ def execute_read(
 
 tool = ToolSpec(
     name="read",
-    desc="Read the content of one or more files, or list directory contents",
+    desc="Read files or list directories",
     instructions=instructions,
     instructions_format=instructions_format,
     examples=examples,
@@ -614,27 +734,23 @@ tool = ToolSpec(
         Parameter(
             name="path",
             type="string",
-            description="The path of the file or directory to read. "
-            "Optional when multiple paths are supplied in the code block (one per line).",
+            description="File or directory path (default: working directory).",
             required=False,
         ),
         Parameter(
             name="start_line",
             type="integer",
-            description="Line number to start reading from (1-indexed). "
-            "Ignored when reading multiple files.",
+            description="First line (1-indexed, default 1); single-file reads only.",
             required=False,
         ),
         Parameter(
             name="end_line",
             type="integer",
-            description="Line number to stop reading at (inclusive). "
-            "Ignored when reading multiple files.",
+            description="Last line (inclusive, default EOF); single-file reads only.",
             required=False,
         ),
     ],
     hints=frozenset({"file-ops", "read-only"}),
     read_only=True,
-    disabled_by_default=True,
 )
 __doc__ = tool.get_doc(__doc__)

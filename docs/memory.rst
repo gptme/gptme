@@ -251,11 +251,15 @@ confirmation and saving, even if the process directory changes. The shared write
 index under its existing policy and budget.
 
 Project ``memory/`` stays local to the selected workspace, including a temporary
-Git worktree. The ``cc`` scope at a registered linked worktree root instead uses
-the main checkout's CC memory directory, shared across worktrees of that
-repository. Ordinary subdirectory workspaces keep their own CC path. Use
-``project`` for worktree-local facts, ``user`` for cross-project feedback, or a
-configured ``agent`` root for agent-wide knowledge.
+Git worktree. The ``cc`` scope instead uses one CC memory directory for the whole
+repository, as Claude Code does: all its subfolders and registered linked
+worktrees share the main checkout's. Use ``project`` for worktree-local facts,
+``user`` for cross-project feedback, or a configured ``agent`` root for agent-wide
+knowledge.
+
+A chat for which no folder was chosen, as is usual in the web UI, works in an empty
+folder of its own. It has no ``cc`` scope, because no new chat would read what is
+saved there: use ``user``.
 
 If Claude Code's ``autoMemoryDirectory`` is set in user settings, the ``cc``
 scope uses that directory instead. gptme reads ``settings.json`` under
@@ -273,11 +277,11 @@ either can arrive in a clone or archive, and gptme does not have a separate
 approval flow for their memory redirects. Managed policy settings are not read.
 Existing entries in the default directory are not moved.
 
-Older gptme versions used the linked worktree's own path to select its CC
-memory directory. Existing entries there are not moved or deleted, but that
-old directory is no longer searched automatically from the worktree root.
+Older gptme versions used the own path of a linked worktree, and in the web UI
+that of a subfolder, to select its CC memory directory. Existing entries there are
+not moved or deleted, but that old directory is no longer searched automatically.
 To inspect those entries, set ``GPTME_MEMORY_DIRS`` to the old
-``~/.claude/projects/<worktree-path-hash>/memory/`` directory when running
+``~/.claude/projects/<path-hash>/memory/`` directory when running
 ``gptme-util memory list`` or ``gptme-util memory recall``. This override
 replaces the usual layered roots for that invocation. Before sharing an old
 entry, review whether it is worktree-specific; re-save shared facts with
@@ -287,8 +291,9 @@ worktree's project ``memory/``. No automatic migration or merging is performed.
 Saving is not the same as startup delivery: gptme loads the layered indexes
 within its shared prompt budget, not every full entry. Claude Code's native
 auto-load covers its project CC index, not an arbitrary user root; configure
-the recall hook below to search the other layers. Codex requires explicit
-recall instructions or an exported index in ``AGENTS.md`` as described below.
+the recall hook below to search the other layers. Codex loads no index: give it
+the hook, recall instructions, or an exported index in ``AGENTS.md`` as
+described below.
 A policy-managed entry may remain recall-only until selected for the index.
 
 Persistent index selection and budget
@@ -378,6 +383,35 @@ through the lenient read fallback. ``audit`` exits non-zero for malformed
 entries, duplicate names, dangling targets, or asymmetric links, making
 ``audit --quiet`` suitable for lifecycle hooks.
 
+Forgetting a memory
+~~~~~~~~~~~~~~~~~~~
+
+To correct a memory or remove just one fact, read it with ``gptme-util memory
+show <name>``, then save it again with the same name and scope, using the full
+corrected text and a new first-line summary. The scope is shown next to each
+folder where gptme lists the memories it loaded. The
+memory tool updates both the note and its line in ``MEMORY.md``. Do not patch
+or edit only the note file: that leaves the old index line for the next chat.
+For example, a memory saved with ``--scope user`` must be corrected with
+``--scope user`` too; omitting the scope can write a different copy in the
+project or CC root and leave the original unchanged.
+
+To forget a whole memory:
+
+.. code-block:: console
+
+   $ gptme-util memory delete old-server-name
+
+This shows the memory, asks, and deletes its file, its line in ``MEMORY.md`` and
+its place in ``.memory-index.json``. It cannot be undone. Scripts and agents pass
+``--yes``. When several memories have that name, it lists their files and deletes
+nothing; pass the path of the one you mean.
+
+In a chat, "forget that ..." works too: the agent runs this command.
+
+If a memory replaced another one, delete the replaced one first. To keep the old
+text for reference, use ``supersede`` instead.
+
 Recall
 ~~~~~~
 
@@ -392,6 +426,11 @@ With ``gptme-rag`` and its ``lexical`` extra installed, ``--backend auto`` uses
 its TF-IDF index. A minimal gptme installation falls back to a stdlib
 token-overlap scorer. Output always reports the backend that actually ran; use
 ``--backend tfidf`` when fallback would be unacceptable.
+
+The overlap scorer returns entries that share at least two words with the query,
+or one word when no entry shares two. A plural "s" makes no difference. With
+``--prompt``, as in a hook, two words are always required, so that a common word
+in a prompt does not inject a memory.
 
 Text search
 ~~~~~~~~~~~
@@ -527,6 +566,7 @@ out of it.
 .. code-block:: console
 
    $ gptme-util hooks install --global
+   $ gptme-util hooks install --codex     # Codex: ~/.codex/hooks.json; then approve with /hooks
    $ gptme-util hooks status
 
 Do not add a ``memory match`` hook on top of it: both would inject the same
@@ -590,7 +630,12 @@ second ``UserPromptSubmit`` hook next to ``memory recall``; with
 Codex / AGENTS.md integration
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Codex has no hook mechanism, so memory access is driven by instructions in
+**Hook.** ``gptme-util hooks install --codex`` installs the same hooks for Codex, into
+``~/.codex/hooks.json``; approve them with ``/hooks`` in Codex. The hook delivers
+memories that have keywords (and lessons) when a prompt matches them. ``codex exec``
+skips hooks you have not approved.
+
+**Instructions.** Everything else, saving included, is driven by instructions in
 ``AGENTS.md``. The gptme repository's own ``AGENTS.md`` already contains a
 ``## Memory`` section; copy or adapt it for any workspace that runs Codex
 sessions.
@@ -614,11 +659,20 @@ The two key patterns for Codex agents:
 Valid ``--type`` values match Claude Code's memory taxonomy: ``user``,
 ``feedback``, ``project``, ``reference``.
 
+Codex's sandbox lets commands write only inside the workspace, so this save fails
+with "Read-only file system" unless the project has a ``memory/`` directory. To
+save to the directory Claude Code reads, add the ``cc`` path that ``gptme-util
+memory roots`` prints to ``~/.codex/config.toml``, and create that directory:
+
+.. code-block:: toml
+
+   [sandbox_workspace_write]
+   writable_roots = ["~/.claude/projects/<workspace-hash>/memory"]
+
 The entry is written to project ``memory/`` when that directory exists,
-otherwise to ``~/.claude/projects/<workspace-hash>/memory/``. A registered
-linked git worktree uses the main checkout's hash, so gptme and Claude Code
-share one CC memory directory across worktrees of the same repository.
-Nested workspaces that are not linked worktrees still hash their own path.
+otherwise to ``~/.claude/projects/<workspace-hash>/memory/``. In a git
+repository the hash is that of the main checkout's root, so gptme and Claude Code
+share one CC memory directory across its subfolders and linked worktrees.
 The selector checks existence, not writability: an unwritable project
 directory makes ``save`` fail rather than falling back.
 

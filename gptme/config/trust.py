@@ -4,7 +4,8 @@ Project ``gptme.toml`` files can configure ``context_cmd`` and
 ``[[hooks.scripts]]`` which both execute arbitrary shell commands with the user's
 permissions. They can also spawn MCP stdio servers (``[mcp]``), load plugin
 code (``[plugins] paths``), override environment such as provider base URLs
-(``[env]``) and enable RAG (``[rag]``). A repository's
+(``[env]``), enable RAG (``[rag]``) and index lessons from directories outside
+the workspace (``[lessons] dirs``). A repository's
 ``.pre-commit-config.yaml`` likewise runs its hooks after every edit when
 pre-commit checks auto-enable.  This is safe when the user wrote the config themselves, but unsafe
 when they ``git clone`` a repository containing a pre-crafted ``gptme.toml`` —
@@ -32,14 +33,14 @@ import json
 import logging
 import os
 import re
+import shlex
 import stat
 import sys
 import threading
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from .models import ProjectConfig
 
 logger = logging.getLogger(__name__)
@@ -246,8 +247,41 @@ def sanitize_for_prompt(text: str, *, allow_newlines: bool = False) -> str:
     return _CONTROL_CHARS.sub(_escape, text)
 
 
+def _is_outside_workspace(dir_str: str, workspace: Path | None) -> bool:
+    """Whether a project directory setting leads out of *workspace*.
+
+    Symlinks are followed: a repository can ship one that points anywhere.
+    """
+    path = Path(dir_str)
+    if workspace is None:
+        return path.is_absolute() or ".." in path.parts
+    try:
+        root = workspace.resolve()
+        return not (root / path).resolve().is_relative_to(root)
+    except (OSError, RuntimeError, ValueError):
+        # Symlink loop, over-long name or NUL byte: not provably inside.
+        return True
+
+
+def _outside_lesson_dirs(project: ProjectConfig) -> list[str]:
+    return [
+        d for d in project.lessons.dirs if _is_outside_workspace(d, project._workspace)
+    ]
+
+
+def _without_outside_lesson_dirs(project: ProjectConfig) -> ProjectConfig:
+    outside = _outside_lesson_dirs(project)
+    if not outside:
+        return project
+    dirs = [d for d in project.lessons.dirs if d not in outside]
+    return dataclasses.replace(
+        project, lessons=dataclasses.replace(project.lessons, dirs=dirs)
+    )
+
+
 def _sensitive_extras(project: ProjectConfig) -> dict:
-    """Non-shell project settings that can run code or redirect credentials.
+    """Non-shell project settings that can run code, redirect credentials or read
+    files outside the workspace.
 
     Only non-empty surfaces are included, so a shell-only config keeps the hash
     it had before these surfaces were covered (existing approvals stay valid).
@@ -268,6 +302,8 @@ def _sensitive_extras(project: ProjectConfig) -> dict:
         extras["plugin_enabled"] = list(project.plugins.enabled)
     if project.rag.enabled:
         extras["rag"] = dataclasses.asdict(project.rag)
+    if outside := _outside_lesson_dirs(project):
+        extras["lesson_dirs"] = outside
     return extras
 
 
@@ -334,6 +370,10 @@ def _project_lines(content: dict) -> list[str]:
     )
     for key, value in content.get("rag", {}).items():
         lines.append(f"  rag {key}: {value}")
+    lines.extend(
+        f"  lessons from outside the workspace: {path}"
+        for path in content.get("lesson_dirs", [])
+    )
     return [sanitize_for_prompt(line) for line in lines]
 
 
@@ -600,6 +640,40 @@ def _record(shell_hash: str, approved: bool, workspace: Path | None) -> bool:
     return saved
 
 
+def _approved_hashes(db: dict) -> dict[str, list[str]]:
+    """The approved hashes of each workspace that has any."""
+    workspaces = db.get("workspaces")
+    if not isinstance(workspaces, dict):
+        return {}
+    approved = {
+        key: [
+            trust_hash
+            for trust_hash, entry in entries.items()
+            if isinstance(entry, dict) and entry.get("approved") is True
+        ]
+        for key, entries in workspaces.items()
+        if isinstance(entries, dict)
+    }
+    return {key: hashes for key, hashes in approved.items() if hashes}
+
+
+def approved_workspaces() -> list[str]:
+    """Paths of the workspaces with at least one stored approval."""
+    return sorted(key for key in _approved_hashes(_load_db()) if key)
+
+
+def revoke_approvals(workspace: Path) -> tuple[int, bool]:
+    """Turn every approval of *workspace* into a denial.
+
+    A denial rather than a deletion: running sessions drop a cached approval for
+    it, and an older approval of only the shell commands cannot take its place.
+    Returns how many approvals there were, and whether all changes were saved.
+    """
+    hashes = _approved_hashes(_load_db()).get(_workspace_key(workspace), [])
+    saved = [_record(trust_hash, False, workspace) for trust_hash in hashes]
+    return len(hashes), all(saved)
+
+
 def _prompt_user(
     lines: list[str],
     workspace: Path | None,
@@ -639,6 +713,16 @@ def _prompt_user(
             border_style="yellow",
         )
     )
+    if workspace:
+        # Name the directory: the approval may belong to a parent of the cwd.
+        # Not wrapped, so the command can be copied.
+        path = _workspace_key(workspace)
+        quoted = f'"{path}"' if os.name == "nt" else shlex.quote(path)
+        console.print(
+            Text(f"Undo later: gptme-util trust revoke {sanitize_for_prompt(quoted)}"),
+            style="dim",
+            soft_wrap=True,
+        )
     console.print(
         "[bold]Trust and run these commands?[/bold] "
         "([green]y[/green]es / [red]N[/red]o, stored per workspace): ",
@@ -660,11 +744,37 @@ def disable_prompts() -> None:
     _prompts_disabled = True
 
 
+def can_prompt() -> bool:
+    """True when a person can answer on this process's terminal; never in the server.
+
+    Unlike the trust question, callers here may read through prompt_toolkit, which
+    reads the terminal's file descriptor, so a write-only ``sys.stdin`` (set after
+    a piped prompt) still counts: only ``isatty()`` is required.
+    """
+    try:
+        return sys.stdin.isatty() and not _prompts_disabled
+    except (AttributeError, ValueError, OSError):
+        return False
+
+
+def _stdin_can_answer() -> bool:
+    """True when stdin is a terminal we can also read an answer from.
+
+    After reading a piped prompt the CLI sets ``sys.stdin = sys.stdout``: that is
+    a terminal, but a write-only one, so ``input()`` raises and the question
+    would be recorded as "denied by user" without anyone being asked.
+    """
+    try:
+        return sys.stdin.isatty() and sys.stdin.readable()
+    except (AttributeError, ValueError, OSError):
+        return False
+
+
 def _can_prompt(interactive: bool | None) -> bool:
     """True only when this process can actually ask the user."""
     if interactive is None:
-        interactive = sys.stdin.isatty()
-    return bool(interactive) and not _prompts_disabled and sys.stdin.isatty()
+        interactive = _stdin_can_answer()
+    return bool(interactive) and not _prompts_disabled and _stdin_can_answer()
 
 
 def _legacy_shell_approved(project: ProjectConfig, workspace: Path | None) -> bool:
@@ -805,51 +915,68 @@ def check_project_shell_trust(
     )
 
 
+def _earlier_versions(project: ProjectConfig) -> list[ProjectConfig]:
+    """*project* as approvals saw it before its newest surfaces were covered.
+
+    Lesson directories outside the workspace and an empty plugin allowlist (which
+    used to mean "all plugins") were once left out of the hash.
+    """
+    inside = _without_outside_lesson_dirs(project)
+    versions = [inside] if inside is not project else []
+    if project.plugins.enabled == []:
+        versions.extend(
+            dataclasses.replace(
+                version, plugins=dataclasses.replace(version.plugins, enabled=None)
+            )
+            for version in [project, *versions]
+        )
+    return versions
+
+
 def _project_denied(project: ProjectConfig, workspace: Path | None) -> bool:
     """Honor pre-upgrade denials too, unless the new full config was approved."""
     project = trust_source(project)
     current_hash = compute_project_hash(project)
     if _is_approved(current_hash, workspace):
         return False
-    if _is_denied(current_hash, workspace):
-        return True
-    if project.plugins.enabled == []:
-        previous = dataclasses.replace(
-            project, plugins=dataclasses.replace(project.plugins, enabled=None)
-        )
-        return _is_denied(compute_project_hash(previous), workspace)
-    return False
+    return any(
+        _is_denied(compute_project_hash(version), workspace)
+        for version in [project, *_earlier_versions(project)]
+    )
 
 
-def _approved_without_empty_allowlist(
+def _approved_earlier_version(
     project: ProjectConfig, workspace: Path | None
 ) -> ProjectConfig | None:
-    """*project* minus ``plugins.enabled = []``, if that much is already approved.
+    """*project* minus surfaces that became gated later, if the rest is approved.
 
-    An empty allowlist used to mean "all plugins" and was left out of the hash.
     Keep honouring such an approval for what it covered, and withhold only the
-    empty list, instead of dropping MCP, ``[env]`` and the rest of an unchanged
-    config. An explicit "no" to the full config still wins.
+    newly gated settings, instead of dropping MCP, ``[env]`` and the rest of an
+    unchanged config. An explicit "no" to the full config still wins.
     """
     project = trust_source(project)
-    if project.plugins.enabled != []:
+    versions = _earlier_versions(project)
+    if not versions or _project_denied(project, workspace):
         return None
-    if _project_denied(project, workspace):
-        return None
-    rest = dataclasses.replace(
-        project, plugins=dataclasses.replace(project.plugins, enabled=None)
-    )
-    rest_content = project_trust_content(rest)
-    if not _needs_trust(rest_content) or not _is_approved(
-        _hash_content(rest_content), workspace
-    ):
-        return None
-    explicit = rest._explicit_fields
-    if explicit is not None and not rest.plugins.paths:
-        explicit = explicit - {"plugins"}
-    return dataclasses.replace(
-        rest, _explicit_fields=explicit, _untrusted_original=project
-    )
+    for version in versions:
+        content = project_trust_content(version)
+        if not _needs_trust(content) or not _is_approved(
+            _hash_content(content), workspace
+        ):
+            continue
+        # Withheld fields must not count as set, or a merge clears the base's.
+        explicit = version._explicit_fields
+        if explicit is not None:
+            withheld = set()
+            if version.plugins != project.plugins and not version.plugins.paths:
+                withheld.add("plugins")
+            if version.lessons != project.lessons and not version.lessons.dirs:
+                withheld.add("lessons")
+            explicit = explicit - withheld
+        return dataclasses.replace(
+            version, _explicit_fields=explicit, _untrusted_original=project
+        )
+    return None
 
 
 def check_project_trust(
@@ -860,16 +987,23 @@ def check_project_trust(
 ) -> bool:
     """Gate every code-execution and credential surface of a project config.
 
-    Covers ``context_cmd``, hook commands, MCP servers, plugin paths, ``[env]``
-    and RAG enablement under one approval. May prompt.
+    Covers ``context_cmd``, hook commands, MCP servers, plugin paths, ``[env]``,
+    RAG enablement and lesson directories outside the workspace under one
+    approval. May prompt.
     """
     project = trust_source(project)
     content = project_trust_content(project)
     if not _needs_trust(content):
         return True
-    if not _can_prompt(interactive) and _approved_without_empty_allowlist(
-        project, workspace
-    ):
+    if not _can_prompt(interactive) and _approved_earlier_version(project, workspace):
+        outside = _outside_lesson_dirs(trust_source(project))
+        if outside and not is_project_trusted(project, workspace):
+            logger.warning(
+                "Ignoring [lessons] dirs outside the workspace %s until you approve "
+                "them by running gptme interactively once: %s",
+                workspace or "(unknown)",
+                sanitize_for_prompt(", ".join(outside)),
+            )
         return True
     if not _can_prompt(interactive) and _legacy_shell_approved(project, workspace):
         # An explicit full-config "no" wins over a pre-upgrade shell approval.
@@ -881,7 +1015,8 @@ def check_project_trust(
         if _sensitive_extras(project):
             logger.warning(
                 "Project gptme.toml in %s has a stored shell approval, but MCP, "
-                "plugins, [env] or RAG have not been approved yet. Keeping "
+                "plugins, [env], RAG or outside lesson dirs have not been "
+                "approved yet. Keeping "
                 "context_cmd/hooks and withholding the new surfaces until you "
                 "run gptme interactively once.",
                 workspace or "unknown workspace",
@@ -892,7 +1027,8 @@ def check_project_trust(
         _project_lines(content),
         workspace,
         interactive=interactive,
-        what="Project gptme.toml (shell commands, MCP servers, plugins, env, rag)",
+        what="Project gptme.toml (shell commands, MCP servers, plugins, env, rag, "
+        "lesson dirs)",
         title="Project wants to run code or change settings",
     )
 
@@ -938,11 +1074,19 @@ def approve_project_config(
     return approved
 
 
-def is_project_trusted(project: ProjectConfig, workspace: Path | None) -> bool:
-    """Non-prompting form of :func:`check_project_trust`."""
+def is_project_trusted(
+    project: ProjectConfig, workspace: Path | None, *, stored_only: bool = False
+) -> bool:
+    """Non-prompting form of :func:`check_project_trust`.
+
+    ``stored_only`` ignores this process's launcher override and session
+    decisions, to tell what another process (a scheduled run) will see.
+    """
     content = project_trust_content(project)
     if not _needs_trust(content):
         return True
+    if stored_only:
+        return is_trusted(_hash_content(content), workspace)
     return _is_approved(_hash_content(content), workspace)
 
 
@@ -970,16 +1114,17 @@ def withhold_untrusted(project: ProjectConfig) -> ProjectConfig:
     """Return *project* with untrusted non-shell surfaces removed.
 
     ``context_cmd`` and hooks stay visible because their call sites run their
-    own check (they also need the prompt). MCP servers, plugin paths, ``[env]``
-    and RAG enablement are dropped until the project is approved, so readers of
-    the loaded config (tool init, ``get_env``, lessons, ``/plugins``) never see
-    them. The full config stays reachable via :func:`trust_source` for the prompt.
+    own check (they also need the prompt). MCP servers, plugin paths, ``[env]``,
+    RAG enablement and lesson directories outside the workspace are dropped until
+    the project is approved, so readers of the loaded config (tool init,
+    ``get_env``, lessons, ``/plugins``) never see them. The full config stays
+    reachable via :func:`trust_source` for the prompt.
     """
     if not _sensitive_extras(project):
         return project
     if is_project_trusted(project, project._workspace):
         return project
-    if rest := _approved_without_empty_allowlist(project, project._workspace):
+    if rest := _approved_earlier_version(project, project._workspace):
         return rest
     mcp = project.mcp
     if mcp is not None and mcp.enabled is False and mcp.enabled_declared:
@@ -996,6 +1141,7 @@ def withhold_untrusted(project: ProjectConfig) -> ProjectConfig:
         # An untrusted enablement or server list must not leak. mcp=None
         # means this layer does not override the user's MCP config.
         mcp = None
+    inside = _without_outside_lesson_dirs(project)
     explicit = project._explicit_fields
     if explicit is not None:
         withheld_fields: set[str] = set()
@@ -1007,9 +1153,11 @@ def withhold_untrusted(project: ProjectConfig) -> ProjectConfig:
             withheld_fields.add("plugins")
         if project.rag.enabled:
             withheld_fields.add("rag")
+        if inside is not project and not inside.lessons.dirs:
+            withheld_fields.add("lessons")
         explicit = explicit - withheld_fields
     return dataclasses.replace(
-        project,
+        inside,
         env={},
         mcp=mcp,
         plugins=dataclasses.replace(project.plugins, paths=[], enabled=None),
@@ -1117,7 +1265,7 @@ def approve_precommit_config(
     # nested or symlinked cwd, and a different workspace key would miss the
     # approval recorded here.
     trust_workspace = config_path.parent
-    can_prompt = bool(interactive) and not server and sys.stdin.isatty()
+    can_prompt = bool(interactive) and not server and _stdin_can_answer()
     if not can_prompt:
         approved = check_precommit_trust(config_path, trust_workspace, prompt=False)
         if not approved:

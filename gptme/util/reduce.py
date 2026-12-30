@@ -84,59 +84,101 @@ def reduce_log(
             f" limit ~{int(limit) // 1000}k), reducing..."
         )
 
+    # Each pass truncates at most one message. Token counts, the tool-use
+    # classification and the "cannot be truncated" verdicts are all properties
+    # of one message's content, so they are computed once and only refreshed for
+    # the message a pass changed, instead of rescanning the whole log per pass.
+    log = list(log)
+    counts: list[int] = []
+    exhausted: set[int] = set()
+
+    def recount() -> bool:
+        """Recount every message on one basis; True if any count changed.
+
+        A tokenizer that finishes downloading mid-call switches ``len_tokens``
+        from estimates to real counts. Cached counts and "cannot be reduced"
+        verdicts from before the switch are then stale, so they are dropped.
+        """
+        nonlocal counts, tokens
+        fresh = [len_tokens(m.content, model.model) for m in log]
+        changed = fresh != counts
+        counts, tokens = fresh, sum(fresh)
+        if changed:
+            exhausted.clear()
+        return changed
+
+    recount()
     # Filter out pinned messages and assistant tool-call messages. Tool-call
     # messages must remain parseable so paired tool results keep their anchor.
-    non_pinned = [
-        (i, m)
-        for i, m in enumerate(log)
-        if not m.pinned and not message_contains_tool_use(m)
-    ]
-    if not non_pinned:
-        logger.warning(
-            "Cannot reduce log: all messages are pinned or protected tool calls"
-        )
-        if _initial_tokens is not None:
-            blocks_str = f", truncated {_truncations} block(s)" if _truncations else ""
-            console.log(
-                "[context] Could not reduce log further: all remaining messages "
-                f"are pinned or protected tool calls ({tokens // 1000}k tokens "
-                f"still exceeds limit ~{int(limit) // 1000}k{blocks_str})"
-            )
-        yield from log
-        return
+    protected = [m.pinned or message_contains_tool_use(m) for m in log]
 
-    # Try shorter candidates when the longest message cannot be reduced. Keep
-    # reasoning intact, matching compaction's protected inline reasoning tags.
-    for i, candidate in sorted(
-        non_pinned,
-        key=lambda t: len_tokens(t[1].content, model.model),
-        reverse=True,
-    ):
-        if candidate.role == "assistant" and any(
-            marker in candidate.content
-            for marker in ("<!-- think-sig:", "<think>", "<thinking>")
-        ):
-            continue
-        truncated = truncate_msg(candidate)
-        if truncated is not None:
-            candidate_log = log[:i] + [truncated] + log[i + 1 :]
-            if len_tokens(candidate_log, model.model) < tokens:
-                log = candidate_log
-                _truncations += 1
-                break
-
-    tokens = len_tokens(log, model.model)
-    if tokens <= limit:
-        if _initial_tokens is not None:
-            saved = _initial_tokens - tokens
-            blocks_str = f", truncated {_truncations} block(s)" if _truncations else ""
-            console.log(
-                f"[context] Reduced log by ~{saved // 1000}k tokens"
-                f" ({_initial_tokens // 1000}k → {tokens // 1000}k){blocks_str}"
+    while True:
+        eligible = [i for i, is_protected in enumerate(protected) if not is_protected]
+        if not eligible:
+            logger.warning(
+                "Cannot reduce log: all messages are pinned or protected tool calls"
             )
-        yield from log
-    else:
-        # recurse until we are below the limit
+            if _initial_tokens is not None:
+                blocks_str = (
+                    f", truncated {_truncations} block(s)" if _truncations else ""
+                )
+                console.log(
+                    "[context] Could not reduce log further: all remaining messages "
+                    f"are pinned or protected tool calls ({tokens // 1000}k tokens "
+                    f"still exceeds limit ~{int(limit) // 1000}k{blocks_str})"
+                )
+            yield from log
+            return
+
+        # Try shorter candidates when the longest message cannot be reduced. Keep
+        # reasoning intact, matching compaction's protected inline reasoning tags.
+        for i in sorted(eligible, key=counts.__getitem__, reverse=True):
+            if i in exhausted:
+                continue
+            candidate = log[i]
+            if candidate.role == "assistant" and any(
+                marker in candidate.content
+                for marker in ("<!-- think-sig:", "<think>", "<thinking>")
+            ):
+                exhausted.add(i)
+                continue
+            truncated = truncate_msg(candidate)
+            if truncated is not None:
+                new_count = len_tokens(truncated.content, model.model)
+                if new_count < counts[i]:
+                    tokens += new_count - counts[i]
+                    counts[i] = new_count
+                    log[i] = truncated
+                    protected[i] = message_contains_tool_use(truncated)
+                    exhausted.discard(i)
+                    _truncations += 1
+                    break
+            exhausted.add(i)
+
+        if tokens <= limit:
+            # Confirm on one counting basis before declaring success; the
+            # recursive version recounted on every pass.
+            recount()
+        elif prev_len == tokens and recount():
+            # Stalled, but the counts changed under us: earlier verdicts were
+            # made on a stale basis. Retry unless the log now fits.
+            prev_len = None
+            if tokens > limit:
+                continue
+        if tokens <= limit:
+            if _initial_tokens is not None:
+                saved = _initial_tokens - tokens
+                blocks_str = (
+                    f", truncated {_truncations} block(s)" if _truncations else ""
+                )
+                console.log(
+                    f"[context] Reduced log by ~{saved // 1000}k tokens"
+                    f" ({_initial_tokens // 1000}k → {tokens // 1000}k){blocks_str}"
+                )
+            yield from log
+            return
+
+        # keep going until we are below the limit
         # but if prev_len == tokens, we are not making progress, so just return the log as-is
         if prev_len == tokens:
             logger.warning("Not making progress, returning log as-is")
@@ -149,14 +191,8 @@ def reduce_log(
                     f" still exceeds limit ~{int(limit) // 1000}k{blocks_str})"
                 )
             yield from log
-        else:
-            yield from reduce_log(
-                log,
-                limit,
-                prev_len=tokens,
-                _initial_tokens=_initial_tokens,
-                _truncations=_truncations,
-            )
+            return
+        prev_len = tokens
 
 
 def truncate_msg(msg: Message, lines_pre=10, lines_post=10) -> Message | None:

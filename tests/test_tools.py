@@ -10,6 +10,7 @@ import pytest
 
 from gptme.message import Message
 from gptme.tools import (
+    _collect_tool_modules,
     _discover_tools,
     clear_tools,
     execute_msg,
@@ -123,17 +124,15 @@ def test_disabled_by_default_tool_error_includes_enable_hint():
     """Error for a disabled-by-default tool should tell the user how to enable it."""
     clear_tools()
     set_tool_format("tool")
-    # Init without 'read' — it's disabled_by_default and not in the allowlist
+    # Init without 'restart' — it's disabled_by_default and not in the allowlist
     init_tools(allowlist=["shell"])
 
-    results = list(
-        execute_msg(Message("assistant", '@read(call-read): {"path": "x.txt"}'))
-    )
+    results = list(execute_msg(Message("assistant", "@restart(call-restart): {}")))
 
     assert len(results) == 1
-    assert results[0].call_id == "call-read"
+    assert results[0].call_id == "call-restart"
     assert "not available for execution" in results[0].content
-    assert "--tools +read" in results[0].content
+    assert "--tools +restart" in results[0].content
 
 
 def test_disabled_tool_hint_uses_cache_not_rediscovery(monkeypatch):
@@ -147,13 +146,11 @@ def test_disabled_tool_hint_uses_cache_not_rediscovery(monkeypatch):
 
     monkeypatch.setattr("gptme.tools._discover_tools", boom)
 
-    results = list(
-        execute_msg(Message("assistant", '@read(call-read): {"path": "x.txt"}'))
-    )
+    results = list(execute_msg(Message("assistant", "@restart(call-restart): {}")))
 
     assert len(results) == 1
-    assert results[0].call_id == "call-read"
-    assert "--tools +read" in results[0].content
+    assert results[0].call_id == "call-restart"
+    assert "--tools +restart" in results[0].content
 
 
 def test_unavailable_tool_error_pairs_when_cache_empty():
@@ -195,8 +192,8 @@ def test_function_only_tool_without_ipython_is_called_directly(caplog):
     assert {tool.name for tool in tools} == {"shell", "subagent"}
     assert "called as Python functions" not in caplog.text
 
-    # The call now reaches the tool; a call without code explains the format
-    # instead of claiming the tool is unavailable.
+    # The call reaches the tool: a call without its required `code` argument is
+    # rejected by name instead of being claimed unavailable or run.
     results = list(
         execute_msg(Message("assistant", '@subagent(call-sub): {"agent_id": "beta"}'))
     )
@@ -204,7 +201,9 @@ def test_function_only_tool_without_ipython_is_called_directly(caplog):
     assert len(results) == 1
     assert results[0].call_id == "call-sub"
     assert "not available for execution" not in results[0].content
-    assert "No function call given" in results[0].content
+    assert "missing required argument(s) code" in results[0].content
+    # It also says what `code` is, with an example call.
+    assert "- `code`: Exactly one call" in results[0].content
     assert "subagent(" in results[0].content
     assert "--tools +subagent" not in results[0].content
 
@@ -974,6 +973,69 @@ def test_tool_loading_with_missing_package():
     assert not found
 
 
+def test_discover_tools_names_the_module_that_is_missing(tmp_path, monkeypatch, caplog):
+    """A tool module that imports a missing package was called "not found" itself."""
+    (tmp_path / "needs_nosuch.py").write_text("import nosuch_pkg\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(tmp_path)
+
+    assert _discover_tools(["needs_nosuch"]) == []
+    assert "Could not load tool module needs_nosuch" in caplog.text
+    assert "No module named 'nosuch_pkg'" in caplog.text
+    assert "To add nosuch_pkg" in caplog.text
+
+    caplog.clear()
+    assert _discover_tools(["nosuch_pkg.tools"]) == []
+    assert "Module or package nosuch_pkg.tools not found" in caplog.text
+
+
+@pytest.mark.parametrize("importer", ["tool.py", "__init__.py"])
+def test_discover_tools_knows_the_users_own_second_file(
+    tmp_path, monkeypatch, caplog, importer
+):
+    """`import helper` for mypkg/helper.py: not a package to install from PyPI."""
+    # A name for each case: Python keeps what it imported.
+    package = tmp_path / f"own_{importer.strip('_').partition('.')[0]}_tools"
+    package.mkdir()
+    for name in ("__init__.py", "tool.py", "nosuch_helper.py"):
+        (package / name).touch()
+    (package / importer).write_text("import nosuch_helper\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(tmp_path)
+
+    assert _discover_tools([f"{package.name}.tool"]) == []
+    assert f"nosuch_helper is next to {importer}" in caplog.text
+    assert f'Add "{package}" to PYTHONPATH' in caplog.text
+    assert "To add nosuch_helper" not in caplog.text
+
+
+def test_discover_tools_helps_with_a_package_of_tools(tmp_path, monkeypatch, caplog):
+    """An empty __init__.py and a file for each tool: the same help as for one module."""
+    package = tmp_path / "manytools"
+    package.mkdir()
+    (package / "__init__.py").touch()
+    (package / "search.py").write_text("import nosuch_pkg\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(tmp_path)
+
+    assert _discover_tools(["manytools"]) == []
+    assert "'nosuch_pkg' for module manytools.search" in caplog.text
+    assert "To add nosuch_pkg" in caplog.text
+
+
+def test_discover_tools_gives_no_command_for_gptmes_own_tools(monkeypatch, caplog):
+    """What they need comes with an extra of gptme, not with `--with`."""
+    import gptme.tools
+
+    def missing(name):
+        raise ModuleNotFoundError("No module named 'nosuch_pkg'", name="nosuch_pkg")
+
+    monkeypatch.setattr("gptme.tools.importlib.import_module", missing)
+    _collect_tool_modules("gptme.tools", gptme.tools)
+    assert "'nosuch_pkg' for module gptme.tools.save" in caplog.text
+
+    assert _discover_tools(["gptme.tools.save"]) == []
+    assert "Could not load tool module gptme.tools.save" in caplog.text
+    assert "To add nosuch_pkg" not in caplog.text
+
+
 def test_tool_loading_handles_mutating_module_members(monkeypatch):
     from gptme.tools.base import ToolSpec
 
@@ -1189,7 +1251,9 @@ sample_tool = ToolSpec(
 
 def test_load_from_file():
     """Test loading a ToolSpec from a .py file."""
-    with tempfile.NamedTemporaryFile(suffix=".py", mode="w", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", suffix=".py", mode="w", delete=False
+    ) as f:
         f.write(_SAMPLE_TOOL_PY)
         f.flush()
         path = Path(f.name)
@@ -1210,7 +1274,9 @@ def test_load_from_file_not_found():
 
 def test_load_from_file_not_py():
     """Test that loading a non-.py file raises ValueError."""
-    with tempfile.NamedTemporaryFile(suffix=".txt", mode="w", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", suffix=".txt", mode="w", delete=False
+    ) as f:
         f.write("not a tool")
         path = Path(f.name)
 
@@ -1223,7 +1289,9 @@ def test_load_from_file_not_py():
 
 def test_init_tools_with_file_path():
     """Test that init_tools supports .py file paths in the allowlist."""
-    with tempfile.NamedTemporaryFile(suffix=".py", mode="w", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", suffix=".py", mode="w", delete=False
+    ) as f:
         f.write(_SAMPLE_TOOL_PY)
         f.flush()
         path = Path(f.name)
@@ -1240,7 +1308,9 @@ def test_init_tools_with_file_path():
 
 def test_init_tools_mixed_names_and_files():
     """Test init_tools with both tool names and file paths."""
-    with tempfile.NamedTemporaryFile(suffix=".py", mode="w", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", suffix=".py", mode="w", delete=False
+    ) as f:
         f.write(_SAMPLE_TOOL_PY)
         f.flush()
         path = Path(f.name)
@@ -1437,25 +1507,29 @@ def test_normalize_tool_allowlist_does_not_warn_per_item():
     mock_warning.assert_not_called()
 
 
-def test_tool_descriptions_within_openai_limit():
-    """All tool descriptions must fit within OpenAI's 1024-char function description limit.
+def test_builtin_tool_descriptions_are_not_truncated(monkeypatch):
+    """A built-in tool's description must fit the cap, or its end is dropped.
 
-    When using --tool-format tool, descriptions > 1024 chars cause a WARNING and
-    are truncated, which can silently degrade tool quality. See #1697.
+    Every available tool is loaded, because ipython names the functions of all
+    of them. The names go into registries of their own: the real ones are shared
+    by the whole process, so tests before and after this one would see each other.
     """
-    init_tools()
-    MAX_CHARS = 1024
+    from gptme.tools import python as python_tool
+    from gptme.tools.base import MAX_TOOL_DESCRIPTION_LENGTH
+
+    monkeypatch.setattr(python_tool, "registered_functions", {})
+    monkeypatch.setattr(python_tool, "registered_function_tools", {})
+    available = get_available_tools(include_mcp=False)
+    init_tools([tool.name for tool in available if tool.is_available])
     # Mirror the composite expression used in _spec2tool (llm_openai.py) to catch
     # tools whose spec.desc alone would exceed the limit (e.g. no instructions set).
-    over_limit = [
-        (tool.name, len(tool.get_instructions("tool") or tool.desc or ""))
+    lengths = {
+        tool.name: len(tool.get_instructions("tool") or tool.desc or "")
         for tool in get_tools()
-        if len(tool.get_instructions("tool") or tool.desc or "") > MAX_CHARS
-    ]
-    assert not over_limit, (
-        f"Tools with descriptions exceeding {MAX_CHARS} chars: "
-        + ", ".join(f"{name} ({length})" for name, length in over_limit)
-    )
+    }
+    assert "ipython" in lengths
+    too_long = {n: c for n, c in lengths.items() if c > MAX_TOOL_DESCRIPTION_LENGTH}
+    assert not too_long
 
 
 def test_get_toolchain_nonstrict_skips_unavailable():

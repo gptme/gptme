@@ -67,7 +67,12 @@ import { Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import type { ConversationSummary } from '@/types/conversation';
 import type { Task, CreateTaskRequest } from '@/types/task';
-import { selectedConversation$, initConversation, conversations$ } from '@/stores/conversations';
+import {
+  selectedConversation$,
+  initConversation,
+  conversations$,
+  setGenerating,
+} from '@/stores/conversations';
 import {
   leftSidebarVisible$,
   rightSidebarVisible$,
@@ -279,7 +284,7 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     isLoading: tasksLoading,
     error: tasksError,
     refetch: refetchTasks,
-  } = useTasksQuery();
+  } = useTasksQuery(currentSection === 'tasks');
   const { data: selectedTask } = useTaskQuery(selectedTaskId || null);
   const createTaskMutation = useCreateTaskMutation();
 
@@ -398,17 +403,25 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
 
   const handleCreateTask = useCallback(
     async (taskRequest: CreateTaskRequest) => {
-      try {
-        const newTask = await createTaskMutation.mutateAsync(taskRequest);
-        // A completed request must not navigate the newly selected server.
-        if (getPrimaryClient() !== api) return;
-        setShowCreateTaskDialog(false);
+      // The dialog shows a failure
+      const newTask = await createTaskMutation.mutateAsync(taskRequest);
+      // A completed request must not navigate the newly selected server.
+      if (getPrimaryClient() !== api) return;
+      setShowCreateTaskDialog(false);
+      const conversationId = newTask.conversation_ids.at(-1);
+      if (!conversationId) {
         navigate(`/tasks/${newTask.id}`, { replace: true });
-      } catch (err) {
-        console.error('Error creating task:', err);
+        return;
       }
+      // The server only saves the task. Opening its conversation starts the work,
+      // like a new chat, where the user can also confirm the tools it wants to run.
+      initConversation(conversationId, undefined, { needsInitialStep: true });
+      // Offer Stop from the start: it also cancels a start that is still connecting.
+      setGenerating(conversationId, true);
+      navigate(chatRoute(conversationId));
+      void refetch();
     },
-    [createTaskMutation, api, navigate]
+    [createTaskMutation, api, navigate, refetch]
   );
 
   // Constructed fallback summaries must keep a stable reference: legend's
@@ -735,7 +748,13 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
 
     if (currentSection === 'tasks') {
       if (selectedTask) {
-        return <TaskDetails task={selectedTask} />;
+        // The list is kept up to date; the details are loaded once, because they ask git and GitHub
+        const listed = tasks.find((task) => task.id === selectedTask.id);
+        return (
+          <TaskDetails
+            task={{ ...selectedTask, activity: listed ? listed.activity : selectedTask.activity }}
+          />
+        );
       }
       if (selectedTaskId) {
         return (
@@ -747,7 +766,17 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
           </div>
         );
       }
-      return <GptodoTasksView />;
+      const tasksOutOfSight = isMobile || !leftVisible;
+      const showTasks = () => {
+        leftSidebarVisible$.set(true);
+        leftPanelRef.current?.expand(); // on a desktop the list is a panel
+      };
+      return (
+        <GptodoTasksView
+          onCreateTask={() => setShowCreateTaskDialog(true)}
+          onShowTasks={tasksOutOfSight && (tasks.length > 0 || tasksError) ? showTasks : undefined}
+        />
+      );
     }
 
     // Chat section — split view
@@ -1084,6 +1113,23 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
           </main>
         </ResizablePanel>
 
+        {/* Fixed navigation icons for chat - only visible when a conversation is selected.
+            Before the panel, so that Tab leads from a button into the panel it opened;
+            `order-1` still shows them at the right edge. */}
+        <Memo>
+          {() => {
+            const conversation = conversation$.get();
+            return currentSection === 'chat' && conversation ? (
+              <div className="order-1 w-12 flex-shrink-0">
+                <RightSidebar
+                  conversationId={conversation.id}
+                  serverId={serverParam || conversation.serverId}
+                />
+              </div>
+            ) : null;
+          }}
+        </Memo>
+
         {/* Conditional right sidebar for chat */}
         {currentSection === 'chat' && (
           <Memo>
@@ -1120,21 +1166,6 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
             }}
           </Memo>
         )}
-
-        {/* Fixed navigation icons for chat - only visible when a conversation is selected */}
-        <Memo>
-          {() => {
-            const conversation = conversation$.get();
-            return currentSection === 'chat' && conversation ? (
-              <div className="w-12 flex-shrink-0">
-                <RightSidebar
-                  conversationId={conversation.id}
-                  serverId={serverParam || conversation.serverId}
-                />
-              </div>
-            ) : null;
-          }}
-        </Memo>
       </ResizablePanelGroup>
 
       <TaskCreationDialog

@@ -20,6 +20,7 @@ from .models import (
     ProjectConfig,
     ScriptHookConfig,
     UserConfig,
+    mcp_server_destination,
     mcp_servers_by_name,
     overlay_mcp_secrets,
 )
@@ -28,12 +29,32 @@ from .project import (
     _get_project_config_cached,
     get_project_config,
 )
-from .user import load_user_config
+from .user import (
+    USER_CONFIG_SOURCE_LOCAL,
+    get_default_model_source,
+    load_user_config,
+    set_config_value,
+)
 
 if TYPE_CHECKING:
     from ..commands.resume_prompt import ResumePromptArgs
 
 logger = logging.getLogger(__name__)
+
+# False on a server with a ``--tools`` allowlist, see ``allow_conversation_mcp_servers``.
+_conversation_mcp_servers_allowed = True
+
+
+def allow_conversation_mcp_servers(allowed: bool) -> None:
+    """Set process-wide whether a conversation may bring its own MCP servers.
+
+    Starting a server runs its command, whatever the tool allowlist says. When not
+    allowed, a conversation can only switch servers of the user and project config
+    on and off.
+    """
+    global _conversation_mcp_servers_allowed
+    _conversation_mcp_servers_allowed = allowed
+
 
 ModelSourceKind = Literal[
     "cli",
@@ -72,6 +93,9 @@ class Config:
     _cli_resume_saved_format: str | None = field(default=None, repr=False)
     # Runtime-only, set by the CLI/TUI on a resume: the prompt choices of this run.
     _cli_resume_prompt: "ResumePromptArgs | None" = field(default=None, repr=False)
+    # Runtime-only, set while a -m switch of an existing conversation is saved but
+    # not in effect yet: the saved chat config from before it.
+    _cli_resume_undo: ChatConfig | None = field(default=None, repr=False)
 
     @classmethod
     def from_workspace(cls, workspace: Path) -> Self:
@@ -122,10 +146,15 @@ class Config:
         # merge mcp servers
         if self.chat and self.chat.mcp:
             for server in self.chat.mcp.servers:
+                configured = global_by_name.get(server.name)
+                if not _conversation_mcp_servers_allowed and (
+                    configured is None
+                    or mcp_server_destination(server)
+                    != mcp_server_destination(configured)
+                ):
+                    continue
                 if server.name not in [s.name for s in servers]:
-                    servers.append(
-                        overlay_mcp_secrets(server, global_by_name.get(server.name))
-                    )
+                    servers.append(overlay_mcp_secrets(server, configured))
 
         if self.project and self.project.mcp:
             for server in self.project.mcp.servers:
@@ -303,6 +332,13 @@ def reload_config() -> Config:
     # in the files being reloaded, so carry them over as well.
     chat = config.chat if config is not None else None
     env_overrides = dict(config.env_overrides) if config is not None else {}
+    # init() can reload after API key entry, before the replacement prompt is built.
+    resume_model_changed = (
+        config._cli_resume_model_changed if config is not None else None
+    )
+    saved_format = config._cli_resume_saved_format if config is not None else None
+    resume_prompt = config._cli_resume_prompt if config is not None else None
+    resume_undo = config._cli_resume_undo if config is not None else None
     if config is None:
         config = Config()
         _config_var.set(config)
@@ -315,6 +351,10 @@ def reload_config() -> Config:
     config._model_source = model_source
     config.chat = chat
     config.env_overrides = env_overrides
+    config._cli_resume_model_changed = resume_model_changed
+    config._cli_resume_saved_format = saved_format
+    config._cli_resume_prompt = resume_prompt
+    config._cli_resume_undo = resume_undo
 
     # Clear tools cache so MCP tools are recreated with new config
     from gptme.tools import clear_tools  # fmt: skip
@@ -390,3 +430,14 @@ def resolve_model_source(
     if env_model:
         return env_model, "MODEL"
     return None
+
+
+def save_default_model(model: str, reload: bool = True) -> None:
+    """Make ``model`` the user's default, so that the next start uses it.
+
+    Writes ``[models].default``, which outranks ``[env].MODEL``, and writes it to
+    ``config.local.toml`` when that file sets the default: it overrides
+    ``config.toml``, so a write there would change nothing.
+    """
+    local = get_default_model_source() == USER_CONFIG_SOURCE_LOCAL
+    set_config_value("models.default", model, reload=reload, local=local)

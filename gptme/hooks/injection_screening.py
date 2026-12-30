@@ -1,9 +1,9 @@
 """Injection screening hook for untrusted tool outputs.
 
-Screens tool outputs from shell, file reads, web, GitHub, MCP, and research
-sources for prompt injection patterns. When detected, appends an [UNTRUSTED]
-or [INJECTION BLOCKED] warning to the model context so the model treats the
-preceding tool output as untrusted.
+Screens tool outputs from shell, Python, file reads, web, GitHub, MCP, research, and
+terminal (tmux/watch) sources for prompt injection patterns. When detected,
+appends an [UNTRUSTED] or [INJECTION BLOCKED] warning to the model context so
+the model treats the preceding tool output as untrusted.
 
 **Modes** (set via the ``GPTME_INJECTION_HYGIENE`` env var):
   off   — no screening (disable entirely)
@@ -34,11 +34,14 @@ logger = logging.getLogger(__name__)
 _UNTRUSTED_SOURCE_TOOLS = frozenset(
     {
         "browser",  # Web page fetches
+        "ipython",  # read_url() and other browser calls, or any code that fetches content
         "read",  # File/URL reads (local files can embed injection payloads too)
         "gh",  # GitHub issue/PR bodies from non-collaborators
         "elicit",  # Web research
         "shell",  # Commands that read external content (curl, git log, pip show…)
         "mcp",  # MCP server responses (server-controlled content)
+        "tmux",  # Pane scrollback (curl output, pasted text, other users' processes)
+        "watch",  # Output of the commands and panes it monitors
     }
 )
 

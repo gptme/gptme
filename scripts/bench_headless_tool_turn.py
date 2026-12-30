@@ -472,7 +472,7 @@ def run_sample(
         workspace = root / "workspace"
         workspace.mkdir()
         for name, content in FIXTURES.items():
-            (workspace / name).write_text(content)
+            (workspace / name).write_text(content, encoding="utf-8")
         env = child_env(root, stub_url, trap.url, tiktoken_cache, offline=offline)
         cmd = [
             *gptme_command(args),
@@ -512,7 +512,8 @@ def run_sample(
             output = f"TIMEOUT after {args.timeout}s\n" + "".join(partial)
         t_exit = time.monotonic()
         log_text = "".join(
-            p.read_text(errors="replace") for p in root.rglob("conversation.jsonl")
+            p.read_text(errors="replace", encoding="utf-8")
+            for p in root.rglob("conversation.jsonl")
         )
 
     # A handler stamps ``done`` just after its last write; give a straggler a
@@ -836,10 +837,10 @@ def main() -> int:
     report["failures"] = failures
     text = json.dumps(report, indent=2)
     if args.output:
-        args.output.write_text(text + "\n")
+        args.output.write_text(text + "\n", encoding="utf-8")
     md = markdown(report)
     if args.markdown:
-        with args.markdown.open("a") as f:
+        with args.markdown.open("a", encoding="utf-8") as f:
             f.write(md)
     print(md)
     if failures:

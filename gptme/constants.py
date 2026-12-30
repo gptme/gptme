@@ -175,6 +175,10 @@ def prompt_assistant(name: str | None) -> str:
 
 INTERRUPT_CONTENT = "Interrupted by user"
 
+# Ends the saved text of a reply that the user stopped while it was streaming.
+# The web UI shows the same mark.
+INTERRUPTED_SUFFIX = " [INTERRUPTED]"
+
 # Content for when user declines execution (behaves like interrupt - returns to prompt)
 DECLINED_CONTENT = "Execution declined by user"
 
@@ -235,3 +239,8 @@ def is_supabase_service_url(url: str) -> bool:
     return any(
         stripped == u or stripped.startswith(u + "/") for u in SUPABASE_SERVICE_URLS
     )
+
+
+# Image types the providers accept, as file extensions. Attaching a file and
+# sending it must agree on these, or an attached image never arrives.
+IMAGE_EXTS = ("jpg", "jpeg", "png", "gif", "webp")

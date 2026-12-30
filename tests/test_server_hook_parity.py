@@ -6,6 +6,7 @@ explicit triggers, and guard against the two loops drifting apart again.
 """
 
 import re
+import threading
 from pathlib import Path
 from uuid import uuid4
 
@@ -22,6 +23,26 @@ from gptme.server.session_step import step
 from gptme.tools.complete import SessionCompleteException
 
 MODEL = "openai/gpt-4o-mini"
+
+
+@pytest.fixture(autouse=True)
+def keep_parity_hooks(monkeypatch):
+    """Each server step starts with a fresh hook registry, as plugins load again
+    (prepare_execution_environment). Carry this file's hooks into it, the way a
+    plugin's hooks come back."""
+    from gptme.hooks import registry
+
+    real_set = registry.set_registry
+
+    def set_keeping_parity_hooks(new):
+        old = registry.get_registry()
+        for hooks in old.hooks.values():
+            for h in hooks:
+                if h.name.startswith("parity_"):
+                    new.register(h.name, h.hook_type, h.func, priority=h.priority)
+        real_set(new)
+
+    monkeypatch.setattr(registry, "set_registry", set_keeping_parity_hooks)
 
 
 @pytest.fixture
@@ -58,7 +79,13 @@ def conversation(client, tmp_path, monkeypatch):
     monkeypatch.setattr(
         "gptme.server.session_step._try_auto_name_and_notify", lambda *a, **kw: None
     )
+    threads_before = set(threading.enumerate())
     yield name, session, manager
+    # A correction starts a continuation step on its own thread. Let it finish
+    # while this test's patches are still in place, or it runs inside the next
+    # test and takes that test's replies and hook messages.
+    for thread in set(threading.enumerate()) - threads_before:
+        thread.join(timeout=10)
     SessionManager.remove_session(session.id)
 
 
@@ -326,11 +353,11 @@ def test_server_step_post_observes_reply(conversation, monkeypatch) -> None:
     monkeypatch.setattr(
         "gptme.server.session_step._chat_complete", lambda *a, **kw: ("answer", None)
     )
-    register_hook("observe_step", HookType.STEP_POST, observe)
+    register_hook("parity_observe_step", HookType.STEP_POST, observe)
     try:
         run_step(conversation)
     finally:
-        unregister_hook("observe_step", HookType.STEP_POST)
+        unregister_hook("parity_observe_step", HookType.STEP_POST)
     assert seen == ["answer"]
     assert "step observer ran" in [
         m.content for m in LogManager.load(name, lock=False).log
@@ -499,3 +526,306 @@ def test_queued_step_post_precedes_dispatch(
         ) == 1
     else:
         assert events == ["post", "queued hook output", "checkpoint request"]
+
+
+def test_server_step_reports_retried_model_request(conversation, monkeypatch):
+    """An adapter retry is announced, and Stop ends its backoff."""
+    import requests
+
+    from gptme.llm.recovery import generation_gate_aborted, notify_retry
+
+    _, session, _ = conversation
+    gate: list[bool] = []
+
+    def flaky(messages, *a, **kw):
+        notify_retry(1, 5, requests.exceptions.ConnectionError("refused"), 2.0)
+        gate.append(generation_gate_aborted())
+        with session.step_lock:
+            session.interrupted = True
+        gate.append(generation_gate_aborted())
+        with session.step_lock:
+            session.interrupted = False
+        return "Hi there.", None
+
+    monkeypatch.setattr("gptme.server.session_step._chat_complete", flaky)
+    cursor = session.events_count
+    run_step(conversation)
+
+    assert gate == [False, True]
+    [retry] = [
+        e for e in session.get_events_since(cursor) if e["type"] == "generation_retry"
+    ]
+    assert (retry["attempt"], retry["max_attempts"], retry["delay"]) == (1, 5, 2.0)
+    assert retry["reason"]
+
+
+def _dropped_connection() -> Exception:
+    """What openai raises when the provider closes a stream halfway."""
+    import httpx
+
+    openai = pytest.importorskip("openai")
+    return openai.APIConnectionError(request=httpx.Request("POST", "http://x"))
+
+
+def _run_dropped_step(conversation, monkeypatch, attempts, on_backoff=None):
+    """Stream each of ``attempts`` (text, drops?) and return calls and events."""
+    name, session, manager = conversation
+    calls: list[int] = []
+
+    def flaky(messages, *a, **kw):
+        text, drops = attempts[len(calls)]
+        calls.append(len(messages))
+        yield text
+        if drops:
+            raise _dropped_connection()
+
+    def backoff(*args):
+        if on_backoff:
+            on_backoff()
+        return False
+
+    monkeypatch.delenv("GPTME_TEST_MAX_RETRIES", raising=False)
+    monkeypatch.setenv("GPTME_LLM_MAX_RETRIES", "2")
+    monkeypatch.setattr("gptme.llm.recovery.backoff_wait", backoff)
+    monkeypatch.setattr("gptme.server.session_step._stream", flaky)
+    cursor = session.events_count
+    session.generating = True
+    session.step_seq += 1
+    step(name, session, MODEL, manager.workspace, step_seq=session.step_seq)
+    events = [
+        e
+        for e in session.get_events_since(cursor)
+        if e["type"] in ("generation_progress", "generation_retry", "error")
+    ]
+    log = LogManager.load(name, lock=False).log.messages
+    return calls, events, [m.content for m in log if m.role == "assistant"]
+
+
+def test_reply_cut_off_by_the_provider_is_asked_again(conversation, monkeypatch):
+    hooks: list[bool] = []
+
+    def pre_hook(messages, **kwargs):
+        hooks.append(True)
+        yield Message("system", "context")
+
+    register_hook("parity_once", HookType.GENERATION_PRE, pre_hook)
+    try:
+        calls, events, replies = _run_dropped_step(
+            conversation, monkeypatch, [("Day 1:\n", True), ("Day 1: Alfama", False)]
+        )
+    finally:
+        unregister_hook("parity_once", HookType.GENERATION_PRE)
+
+    assert replies == ["Day 1: Alfama"]
+    assert len(calls) == 2 and calls[0] == calls[1]
+    assert hooks == [True]
+    retry = [e["type"] for e in events].index("generation_retry")
+    assert events[retry]["reason"] == "The reply broke off"
+    text = [
+        "".join(e.get("token", "") for e in part)
+        for part in (events[:retry], events[retry:])
+    ]
+    assert text == ["Day 1:\n", "Day 1: Alfama"]
+
+
+def test_reply_that_keeps_being_cut_off_ends_in_an_error(conversation, monkeypatch):
+    calls, events, replies = _run_dropped_step(
+        conversation, monkeypatch, [("Day 1:\n", True)] * 3
+    )
+
+    assert len(calls) == 2
+    assert events[-1]["type"] == "error"
+    assert replies == []
+    assert not conversation[1].generating
+
+
+def test_stop_while_waiting_to_ask_again_sends_nothing(conversation, monkeypatch):
+    from gptme.server.streamed_reply import interrupted_event
+
+    name, session, _ = conversation
+    stopped: list = []
+
+    def stop():
+        with SessionManager.conversation_lock(name):
+            with session.step_lock:
+                session.interrupted = True
+                session.step_seq += 1
+            stopped.append(interrupted_event(name))
+
+    calls, events, replies = _run_dropped_step(
+        conversation, monkeypatch, [("Day 1:\n", True)] * 3, on_backoff=stop
+    )
+
+    assert len(calls) == 1
+    assert "error" not in [e["type"] for e in events]
+    # The page dropped the half reply at the retry; the stop doesn't bring it back.
+    assert replies == [] and "message" not in stopped[0]
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+def test_adapter_retry_loop_notifies(provider, monkeypatch):
+    """The adapters' own retry loops report each retry to the bound consumer."""
+    import importlib
+
+    import httpx
+
+    from gptme.llm.recovery import recovery_notifications
+
+    module = importlib.import_module(f"gptme.llm.llm_{provider}")
+    sdk = pytest.importorskip(provider)
+    monkeypatch.delenv("GPTME_TEST_MAX_RETRIES", raising=False)
+    monkeypatch.setattr(module, "backoff_wait", lambda *a: False)
+    error = sdk.APIConnectionError(request=httpx.Request("POST", "http://x"))
+    notices: list = []
+    with recovery_notifications(notices.append, adapter_retries=True):
+        getattr(module, f"_handle_{provider}_transient_error")(error, 0, 3, 1.0)
+
+    [notice] = notices
+    assert (notice.attempt, notice.max_attempts, notice.error) == (1, 3, error)
+
+    # In the TUI such a loop belongs to a hook or tool, not to the reply.
+    with recovery_notifications(notices.append):
+        getattr(module, f"_handle_{provider}_transient_error")(error, 0, 3, 1.0)
+    assert notices == [notice]
+
+
+def test_server_step_names_the_rejected_key(conversation, monkeypatch):
+    """The web UI shows the same advice as the terminal."""
+    import httpx2
+    import openai
+
+    _, session, _ = conversation
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-very-secret")
+    monkeypatch.delenv("GPTME_OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("LLM_PROXY_API_KEY", raising=False)
+    monkeypatch.delenv("GPTME_LLM_PROXY_API_KEY", raising=False)
+
+    def rejected(*args, **kwargs):
+        raise openai.AuthenticationError(
+            "Error code: 401 - Incorrect API key provided.",
+            response=httpx2.Response(
+                401, request=httpx2.Request("POST", "https://example.com/v1")
+            ),
+            body={"message": "Incorrect API key provided."},
+        )
+
+    monkeypatch.setattr("gptme.server.session_step._chat_complete", rejected)
+    cursor = session.events_count
+    run_step(conversation)
+
+    [event] = [e for e in session.get_events_since(cursor) if e["type"] == "error"]
+    assert event["error"].startswith("openai rejected the API key (401: ")
+    assert "the OPENAI_API_KEY environment variable" in event["error"]
+    assert "sk-very-secret" not in event["error"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "corrected"),
+    [
+        ("All tests pass.", False),
+        ('@complete(call_1): {"result": "All tests pass."}', True),
+    ],
+)
+def test_a_wake_up_does_not_reopen_a_finished_answer(
+    conversation, monkeypatch, answer, corrected
+):
+    """Only a reply with tool calls is checked at the start of the next step."""
+    _, _, manager = conversation
+    # As a server step writes it; the process default may be another format.
+    manager.append(Message("assistant", answer, metadata={"tool_format": "tool"}))
+    manager.append(Message("system", "A background job finished."))
+    manager.write()
+    sent: list[Message] = []
+
+    def complete(messages, *a, **kw):
+        sent.extend(messages)
+        return "Noted.", None
+
+    monkeypatch.setattr("gptme.server.session_step._chat_complete", complete)
+    run_step(conversation)
+    assert sent
+    assert any("gptme check: " in m.content for m in sent) is corrected
+
+
+def test_a_turn_post_prompt_does_not_hide_an_unbacked_claim(conversation, monkeypatch):
+    """A hook may add a user-role message before the step ends."""
+    name, _, _ = conversation
+
+    def trigger(kind, *args, **kwargs):
+        if kind == HookType.TURN_POST:
+            yield Message("user", "Commit your changes.")
+
+    monkeypatch.setattr("gptme.server.session_step.trigger_hook", trigger)
+    monkeypatch.setattr(
+        "gptme.server.session_step._chat_complete",
+        lambda *a, **kw: ("All tests pass.", None),
+    )
+    run_step(conversation)
+    saved = [m.content for m in LogManager.load(name, lock=False).log.messages]
+    assert "Commit your changes." in saved
+    assert any(m.startswith("<system>gptme check: ") for m in saved)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        '@complete(call_1): {"result": "All tests pass."}',
+        "Running them.\n\n"
+        '@shell(call_1): {"command": "pytest"}\n\n'
+        "Ran command: `pytest`\n\n```stdout\n5 passed\n```\n",
+    ],
+    ids=["claim", "invented"],
+)
+def test_a_turn_post_prompt_does_not_hide_the_correction_of_a_tool_reply(
+    conversation, monkeypatch, reply
+):
+    """The step after the tools still corrects the reply the hook spoke after."""
+    name, session, _ = conversation
+    prompts = iter([Message("user", "Commit your changes.")])
+
+    def trigger(kind, *args, **kwargs):
+        if kind == HookType.TURN_POST:
+            yield from prompts
+
+    replies = iter([reply, "Noted."])
+    monkeypatch.setattr("gptme.server.session_step.trigger_hook", trigger)
+    monkeypatch.setattr(
+        "gptme.server.session_step._chat_complete",
+        lambda *a, **kw: (next(replies), None),
+    )
+    monkeypatch.setattr(
+        "gptme.server.session_step.start_tool_execution", lambda *a, **kw: None
+    )
+    run_step(conversation)
+    session.pending_tools.clear()  # as if the tool had run
+    run_step(conversation)
+    saved = [m.content for m in LogManager.load(name, lock=False).log.messages]
+    assert "Commit your changes." in saved
+    assert any(m.startswith("<system>gptme check: ") for m in saved)
+
+
+def test_a_replaced_step_does_not_write_a_correction(conversation, monkeypatch):
+    """Another step may take over while the hooks before the check run."""
+    name, session, manager = conversation
+    manager.append(
+        Message(
+            "assistant",
+            '@complete(call_1): {"result": "All tests pass."}',
+            metadata={"tool_format": "tool"},
+        )
+    )
+    manager.append(Message("user", "Go on.", metadata={"harness_nudge": True}))
+    manager.write()
+
+    def trigger(kind, *args, **kwargs):
+        if kind == HookType.TURN_PRE:
+            session.step_seq += 1
+        return []
+
+    monkeypatch.setattr("gptme.server.session_step.trigger_hook", trigger)
+    monkeypatch.setattr(
+        "gptme.server.session_step._chat_complete", lambda *a, **kw: ("Noted.", None)
+    )
+    run_step(conversation)
+    saved = [m.content for m in LogManager.load(name, lock=False).log.messages]
+    assert not any(m.startswith("<system>gptme check: ") for m in saved)

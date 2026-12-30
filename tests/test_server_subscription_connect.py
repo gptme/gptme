@@ -88,7 +88,11 @@ def client(tmp_path, monkeypatch, request):
         return worker
 
     # Replace only this module's thread constructor, not the stdlib globally.
-    monkeypatch.setattr(api_mod, "threading", SimpleNamespace(Thread=tracked_thread))
+    monkeypatch.setattr(
+        api_mod,
+        "threading",
+        SimpleNamespace(Thread=tracked_thread, Event=threading.Event),
+    )
     test_client = app.test_client()
     original_get = test_client.get
 
@@ -654,7 +658,7 @@ def test_openrouter_callback_server_closed_when_url_ready_raises(monkeypatch):
         servers.append(server)
         return server
 
-    monkeypatch.setattr(or_mod.http.server, "HTTPServer", _factory)
+    monkeypatch.setattr(or_mod, "LoopbackHTTPServer", _factory)
 
     def _boom(_url: str) -> None:
         raise RuntimeError("abort oauth")

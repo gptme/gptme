@@ -28,7 +28,7 @@ Everyday prompts that work well with gptme out of the box. gptme picks the right
     # pipe stdin for context
     git status -vv | gptme 'fix TODOs'
     git status -vv | gptme 'commit'
-    make test | gptme 'fix the failing tests'
+    make test 2>&1 | gptme 'fix the failing tests'
 
     # explore the workspace
     gptme 'explore'
@@ -206,7 +206,7 @@ gptme runs in scripts, cron jobs, and CI/CD pipelines with ``--non-interactive``
 .. code-block:: bash
 
     git diff | gptme --non-interactive 'review this diff for bugs and security issues'
-    gptme --non-interactive --model 'sonnet' 'generate a changelog to CHANGELOG.md from these commits' <<< "$(git log --oneline v1.0..HEAD)"
+    gptme --non-interactive --model anthropic/claude-sonnet-5-5 'generate a changelog to CHANGELOG.md from these commits' <<< "$(git log --oneline v1.0..HEAD)"
 
 See :doc:`automation` for code review bots, scheduled summaries, and composable shell pipelines, and :doc:`bot` to run gptme from GitHub issues and pull requests.
 

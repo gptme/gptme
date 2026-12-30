@@ -32,7 +32,7 @@ echo 'mkdir -p "$HOME/.local/bin"; cp "$HOME/uv-stub" "$HOME/.local/bin/uv"'
 
 def _write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     path.chmod(0o755)
 
 
@@ -50,11 +50,15 @@ def machine(tmp_path):
         "chmod",
         "cp",
         "dirname",
-        "readlink",
     ):
         path = shutil.which(tool)
         assert path
         (bin_dir / tool).symlink_to(path)
+    # As on macOS before 12.3: no -f.
+    _write(
+        bin_dir / "readlink",
+        f'#!/bin/sh\n[ "$1" != -f ] || exit 1\nexec {shutil.which("readlink")} "$@"\n',
+    )
     home = tmp_path / "home"
     home.mkdir()
 
@@ -136,6 +140,41 @@ def test_existing_uv_on_path_is_used_without_path_warning(machine):
     assert "curl" not in calls
     assert "uv tool install --upgrade --force --python >=3.11.5,<3.15 gptme\n" in calls
     assert "not on your PATH" not in result.stderr
+    # A symlink to the fresh install is the same gptme, not a shadowing one.
+    assert "another copy" not in result.stderr
+
+
+# "absent": the install dir is not on PATH at all, as after installing uv
+@pytest.mark.parametrize("install_dir_is", ["later", "absent", "first"])
+def test_warns_when_an_older_gptme_comes_first_on_path(machine, install_dir_is):
+    bin_dir, home, run = machine
+    _write(bin_dir / "uv", UV_STUB)
+    # An older gptme from another source (conda, Homebrew, pip --user elsewhere).
+    old_dir = home / "old" / "bin"
+    _write(old_dir / "gptme", "#!/bin/sh\necho 0.1.0\n")
+    install_dir = home / ".local" / "bin"
+    dirs = {
+        "later": [old_dir, install_dir],
+        "absent": [old_dir],
+        "first": [install_dir, old_dir],
+    }[install_dir_is]
+
+    result = run("--no-extras", PATH=":".join(map(str, [bin_dir, *dirs])))
+
+    assert result.returncode == 0, result.stderr
+    assert "gptme installed: 1.2.3" in result.stdout
+    assert "not on your PATH yet" not in result.stderr
+    if install_dir_is != "first":
+        assert (
+            f"runs another copy: {old_dir}/gptme, not {install_dir}/gptme"
+            in result.stderr
+        )
+        assert "shell profile" in result.stderr
+        assert f'export PATH="{install_dir}:$PATH"' in result.stderr
+        # Uninstalling the other copy would leave no gptme on PATH at all.
+        assert ("Uninstall that copy" in result.stderr) == (install_dir_is == "later")
+    else:
+        assert "another copy" not in result.stderr
 
 
 @pytest.mark.parametrize(("python_ok", "used"), [(True, "pipx"), (False, "uv")])
@@ -160,3 +199,32 @@ def test_pipx_is_used_only_with_a_supported_python(machine, python_ok, used):
         used == "pipx"
     )
     assert ("uv tool install" in calls) == (used == "uv")
+
+
+def test_resolve_ignores_cdpath(tmp_path: Path) -> None:
+    """resolve() must not search CDPATH or capture its stdout for relative paths."""
+    text = SCRIPT.read_text(encoding="utf-8")
+    start = text.index("resolve() (")
+    end = text.index("\n)\n", start) + len("\n)\n")
+    resolve_fn = text[start:end]
+
+    real_dir = tmp_path / "real"
+    target = real_dir / "bin" / "gptme"
+    _write(target, "#!/bin/sh\n")
+
+    cdpath_base = tmp_path / "cdpath_base"
+    (cdpath_base / "bin").mkdir(parents=True)
+
+    env = os.environ.copy()
+    env["CDPATH"] = str(cdpath_base)
+    result = subprocess.run(
+        ["sh", "-c", f"{resolve_fn}\nresolve 'bin/gptme'\n"],
+        cwd=real_dir,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert result.stdout.strip() == str(target.resolve())
+    assert "\n" not in result.stdout.strip()

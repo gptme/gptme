@@ -642,6 +642,132 @@ def test_device_flow_falls_back_to_verification_uri(capsys):
     assert "verification_uri_complete" not in out
 
 
+@pytest.mark.parametrize("payload", [None, [], "error", 123])
+def test_device_flow_authorize_nondict_json(payload):
+    """Non-dict JSON from /authorize raises RuntimeError instead of TypeError."""
+    from gptme.llm.llm_gptme import device_flow_authenticate
+
+    auth_resp = MagicMock()
+    auth_resp.status_code = 200
+    auth_resp.json.return_value = payload
+
+    with (
+        patch("requests.post", return_value=auth_resp),
+        pytest.raises(RuntimeError, match="Invalid device authorization response"),
+    ):
+        device_flow_authenticate()
+
+
+@pytest.mark.parametrize("payload", [None, [], "ok", 123])
+def test_device_flow_token_200_nondict_json(payload):
+    """Non-dict JSON from HTTP 200 /token raises RuntimeError instead of TypeError."""
+    from gptme.llm.llm_gptme import device_flow_authenticate
+
+    auth_resp, _ = _mock_device_flow_responses()
+    tok_resp = MagicMock()
+    tok_resp.status_code = 200
+    tok_resp.json.return_value = payload
+
+    with (
+        patch("requests.post", side_effect=[auth_resp, tok_resp]),
+        patch("gptme.llm.llm_gptme.time.sleep"),
+        pytest.raises(RuntimeError, match="Invalid token response"),
+    ):
+        device_flow_authenticate()
+
+
+@pytest.mark.parametrize("payload", [None, [], "bad request", 400])
+def test_device_flow_token_error_nondict_json(payload):
+    """Non-dict JSON from error /token falls back to HTTP status instead of AttributeError."""
+    from gptme.llm.llm_gptme import device_flow_authenticate
+
+    auth_resp, _ = _mock_device_flow_responses()
+    tok_resp = MagicMock()
+    tok_resp.status_code = 400
+    tok_resp.json.return_value = payload
+
+    with (
+        patch("requests.post", side_effect=[auth_resp, tok_resp]),
+        patch("gptme.llm.llm_gptme.time.sleep"),
+        pytest.raises(RuntimeError, match="Device flow failed: HTTP 400"),
+    ):
+        device_flow_authenticate()
+
+
+_UNUSABLE_NUMBERS: list[object] = [
+    "900",
+    None,
+    [],
+    {},
+    float("inf"),
+    float("nan"),
+    1e20,
+]
+
+
+@pytest.mark.parametrize("expires_in", [*_UNUSABLE_NUMBERS, 60, 0, -5])
+def test_device_flow_token_200_invalid_expires_in(expires_in):
+    """An unusable expires_in from HTTP 200 /token raises RuntimeError and saves nothing."""
+    from gptme.llm.llm_gptme import device_flow_authenticate
+
+    auth_resp, _ = _mock_device_flow_responses()
+    tok_resp = MagicMock()
+    tok_resp.status_code = 200
+    tok_resp.json.return_value = {
+        "access_token": "test-token",
+        "expires_in": expires_in,
+    }
+
+    with (
+        patch("requests.post", side_effect=[auth_resp, tok_resp]),
+        patch("gptme.llm.llm_gptme.time.sleep"),
+        pytest.raises(RuntimeError, match="Invalid token response"),
+    ):
+        device_flow_authenticate()
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        (field, value)
+        for field in ("expires_in", "interval")
+        for value in _UNUSABLE_NUMBERS
+    ]
+    + [("interval", -1), ("interval", 3600), ("expires_in", 0), ("expires_in", -5)],
+)
+def test_device_flow_authorize_invalid_number(field: str, value: object):
+    """An unusable number from /authorize raises RuntimeError before any polling."""
+    from gptme.llm.llm_gptme import device_flow_authenticate
+
+    auth_resp, _ = _mock_device_flow_responses()
+    auth_resp.json.return_value[field] = value
+
+    with (
+        patch("requests.post", return_value=auth_resp),
+        patch("gptme.llm.llm_gptme.time.sleep"),
+        pytest.raises(RuntimeError, match="Invalid device authorization response"),
+    ):
+        device_flow_authenticate()
+
+
+def test_device_flow_waits_between_polls_when_server_sends_zero():
+    """An interval of 0 must not turn polling into a tight request loop."""
+    from gptme.llm.llm_gptme import device_flow_authenticate
+
+    auth_resp, tok_resp = _mock_device_flow_responses()
+    auth_resp.json.return_value["interval"] = 0
+    pending = MagicMock(status_code=428)
+
+    with (
+        patch("requests.post", side_effect=[auth_resp, pending, tok_resp]),
+        patch("gptme.llm.llm_gptme._save_token"),
+        patch("gptme.llm.llm_gptme.time.sleep") as sleep,
+    ):
+        device_flow_authenticate()
+
+    assert [call.args[0] for call in sleep.call_args_list] == [1, 1]
+
+
 @pytest.mark.parametrize(
     "source", ["runtime", "process", "chat", "project", "user", "base-url"]
 )
@@ -680,7 +806,7 @@ def test_model_listing_ignores_url_overrides_with_device_token(
         trust_hash = trust_mod.compute_project_hash(trust_mod.trust_source(project))
         trust_mod._record(trust_hash, approved=True, workspace=tmp_path)
     elif source == "user":
-        isolate_user_config.write_text(env_toml)
+        isolate_user_config.write_text(env_toml, encoding="utf-8")
     elif source == "base-url":
         monkeypatch.setenv("GPTME_CLOUD_BASE_URL", url)
 

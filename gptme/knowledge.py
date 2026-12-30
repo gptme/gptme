@@ -95,7 +95,7 @@ def _exclusive_lock() -> Iterator[None]:
     try:
         import fcntl as _fcntl  # Unix only
 
-        with _thread_lock, lock_path.open("w") as lf:
+        with _thread_lock, lock_path.open("w", encoding="utf-8") as lf:
             _fcntl.flock(lf, _fcntl.LOCK_EX)
             try:
                 yield
@@ -147,7 +147,7 @@ def _load_entries() -> list[KnowledgeEntry]:
     # errors="replace" keeps a corrupted (non-UTF-8) store from crashing
     # list/search/save; invalid bytes become U+FFFD and those lines fail
     # json.loads and are skipped, matching the malformed-object policy.
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+    for line in path.read_text(encoding="utf-8", errors="replace").split("\n"):
         line = line.strip()
         if line:
             try:

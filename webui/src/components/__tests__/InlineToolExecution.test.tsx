@@ -1,6 +1,8 @@
 import '@testing-library/jest-dom';
 import { act, render, screen } from '@testing-library/react';
-import { observable } from '@legendapp/state';
+import { observable, type Observable } from '@legendapp/state';
+import { use$ } from '@legendapp/state/react';
+import { useLayoutEffect } from 'react';
 import { EXECUTING_CARD_DELAY_MS, InlineToolExecution } from '../InlineToolExecution';
 import type { ConversationState, ExecutingTool } from '@/stores/conversations';
 
@@ -184,6 +186,36 @@ describe('InlineToolExecution — one card for the turn (gptme/gptme#5736)', () 
     const { complete } = renderTurn();
     complete(900, false);
     expect(screen.getByText(/failed/)).toBeInTheDocument();
+  });
+
+  it('is gone from the very render that ends the turn', () => {
+    const executingTool$ = observable<ExecutingTool | null>(tool('tool-1', 'echo one'));
+    const turnOpen$ = observable(true);
+    // A layout effect sees each commit before passive effects run, which act()
+    // would otherwise flush ahead of any assertion.
+    const cardInCommit: boolean[] = [];
+    function AfterCommit({ open$ }: { open$: Observable<boolean> }) {
+      use$(open$);
+      useLayoutEffect(() => {
+        cardInCommit.push(screen.queryByTestId('tool-execution-card') !== null);
+      });
+      return null;
+    }
+    render(
+      <>
+        <InlineToolExecution executingTool$={executingTool$} turnOpen$={turnOpen$} />
+        <AfterCommit open$={turnOpen$} />
+      </>
+    );
+    act(() => {
+      jest.advanceTimersByTime(EXECUTING_CARD_DELAY_MS);
+    });
+    act(() => executingTool$.set(null));
+    expect(screen.getByTestId('tool-execution-card')).toBeInTheDocument();
+
+    cardInCommit.length = 0;
+    act(() => turnOpen$.set(false));
+    expect(cardInCommit).toEqual([false]);
   });
 
   it('leaves when the turn ends, and the next turn waits out the delay again', () => {

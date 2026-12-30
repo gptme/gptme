@@ -9,8 +9,11 @@ import { MergedUserMessage } from './MergedUserMessage';
 import { mergeUserRuns } from '@/utils/messageUtils';
 import { deriveTurnTicks, turnPreview, type TurnTick } from '@/utils/turnMinimap';
 import { ConversationMinimap } from './ConversationMinimap';
-import { ChatInput, type ChatOptions } from './ChatInput';
+import { ChatInput, type ChatOptions, type PickedModel } from './ChatInput';
 import { CollapsedStepGroup } from './CollapsedStepGroup';
+import { TurnFileChangesRow } from './TurnFileChangesRow';
+import { isCommandMessage, turnBefore, useTurnFileChanges } from '@/hooks/useTurnFileChanges';
+import type { TurnFileChanges } from '@/utils/fileChangesApi';
 import { describeToolResult } from '@/utils/toolResultRows';
 import {
   buildInlineToolFolds,
@@ -22,8 +25,9 @@ import {
   type ToolFoldView,
 } from '@/utils/inlineToolFolds';
 import { ToolFoldRow } from './ToolFoldRow';
-import { ViewedImageThumbnails } from './ViewedImageThumbnails';
+import { ReplyImages, ViewedImageThumbnails } from './ViewedImageThumbnails';
 import { useConversation } from '@/hooks/useConversation';
+import { useStableActions } from '@/hooks/useStableActions';
 import { useReadingAnchor } from '@/hooks/useReadingAnchor';
 import { BranchIndicator } from './BranchIndicator';
 import { computeForkPoints } from '@/utils/branchUtils';
@@ -39,19 +43,24 @@ import {
 } from '@/stores/sidebar';
 import type { Message } from '@/types/conversation';
 
+import { ChatAnnouncer } from './ChatAnnouncer';
 import { InlineToolConfirmation } from './InlineToolConfirmation';
 import { InlineElicitation } from './InlineElicitation';
 import { MessageSearchBar } from './MessageSearchBar';
 import { InlineToolExecution } from './InlineToolExecution';
 import { OpenConversationPathButton } from './OpenConversationPathButton';
+import { CloudInstanceNotice } from './CloudInstanceNotice';
+import { ConversationLoadError } from './ConversationLoadError';
+import { CloudSignInEndedBanner } from './CloudSignInEndedBanner';
 import { observable } from '@legendapp/state';
 import { Memo, use$, useObservable, useObserveEffect } from '@legendapp/state/react';
 import { useApi } from '@/contexts/ApiContext';
+import { useCloudInstance } from '@/hooks/useCloudInstance';
 import { useConnectionStatus } from '@/hooks/useConnectionStatus';
 import { useSettings } from '@/contexts/SettingsContext';
 import { useModels } from '@/hooks/useModels';
 import { appRoute, chatRoute } from '@/utils/routes';
-import { AlertTriangle, ArrowDown, ChevronUp, RefreshCw, WifiOff } from 'lucide-react';
+import { ArrowDown, ChevronUp, RefreshCw, WifiOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { isDemoMode } from '@/utils/connectionConfig';
 import { isLikelyChromeCorsPna } from '@/utils/api';
@@ -101,6 +110,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   const reconnectMaxAttempts = use$(() => conversation$?.reconnectMaxAttempts.get() ?? null);
   const reconnectRetryInMs = use$(() => conversation$?.reconnectRetryInMs.get() ?? null);
   const connectionError = use$(() => conversation$?.connectionError.get() ?? null);
+  const generationRetry = use$(() => conversation$?.generationRetry?.get() ?? null);
   const hasMoreBefore = use$(() => conversation$?.hasMoreBefore.get() ?? false);
   const elicitationSubmitting = use$(() => conversation$?.elicitationSubmitting.get() ?? false);
   // State to track when to auto-focus the input
@@ -108,6 +118,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // Store the previous conversation ID to detect changes
   const prevConversationIdRef = useRef<string | null>(null);
   const paneRef = useRef<HTMLElement | null>(null);
+  const pickedModelRef = useRef<PickedModel | undefined>(undefined);
   const paneOwnerRef = useRef<symbol>(Symbol('conversation-pane'));
 
   const { api, connectionConfig, connect, getClient } = useApi();
@@ -119,6 +130,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // Use the conversation's server client when serverId is provided, not the primary.
   const serverClient = serverId ? getClient(serverId) : api;
   const isConnected = use$(serverClient.isConnected$);
+  const signInEnded = use$(serverClient.signInEnded$);
   const lastConnectionResult = use$(serverClient.lastConnectionResult$);
   const serverConnectionStatus = useConnectionStatus(serverClient);
   const [isRetryingConnection, setIsRetryingConnection] = useState(false);
@@ -333,6 +345,16 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     return `${count}:${offset}:${revision}`;
   });
 
+  // Index of the last reply that names its model. Only this value (not the log)
+  // is read by the header, so streamed tokens don't re-render it.
+  const lastModelIndex$ = useObservable(() => {
+    const log = conversation$?.data.log.get() ?? [];
+    for (let i = log.length - 1; i >= 0; i--) {
+      if (log[i].role === 'assistant' && log[i].metadata?.model) return i;
+    }
+    return -1;
+  });
+
   // Recompute step roles when the message structure or visibility settings change.
   // Subscribes to logStructureKey$ (not the full log) so it does NOT re-run on
   // every streaming token — only when message count, logOffset, or settings change.
@@ -376,13 +398,17 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     // buildStepRoles emits absolute-indexed keys (localIdx + logOffset).
     // Convert to a plain Record so Legend State can do fine-grained key diffing;
     // rows subscribe to stepRoles$[absoluteIndex] and only re-render on their key changing.
+    const roles = buildStepRoles(messages as Message[], isHidden, logOffset);
     if (!doGroupTurns) {
-      stepRoles$.set({});
+      // Steps stay visible without grouping; only the images a reply is about
+      // still need their role, so keep those entries alone.
+      stepRoles$.set(
+        Object.fromEntries([...roles].filter(([, role]) => role.type === 'response' && role.viewed))
+      );
       stepGroupMembers$[conversationId].set({});
       stepGroupResponses$[conversationId].set({});
       return;
     }
-    const roles = buildStepRoles(messages as Message[], isHidden, logOffset);
     stepRoles$.set(Object.fromEntries(roles) as Record<number, StepRole>);
     stepGroupMembers$[conversationId].set(groupMemberIndices(roles));
     stepGroupResponses$[conversationId].set(
@@ -616,6 +642,24 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   const visibleMessageIndicesRef = useRef(visibleMessageIndices);
   const userRunsRef = useRef(userRuns);
   virtualizerRef.current = virtualizer;
+  const isGenerating = use$(() => conversation$?.isGenerating.get() ?? false);
+  const fileChanges = useTurnFileChanges(
+    conversationId,
+    serverId,
+    !isReadOnly && isConnected && !serverNotFound,
+    isGenerating ? 'working' : `idle:${visibleMessageIndices.length}`
+  );
+  const fileChangesRow = (changes: TurnFileChanges | undefined) =>
+    changes && (
+      <TurnFileChangesRow
+        key={changes.turn}
+        changes={changes}
+        conversationId={conversationId}
+        serverId={serverId}
+        disabled={isGenerating}
+        onRestored={fileChanges.reload}
+      />
+    );
   visibleMessageIndicesRef.current = visibleMessageIndices;
   userRunsRef.current = userRuns;
   const readingAnchorRef = useReadingAnchor(
@@ -661,15 +705,21 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       composerObserverRef.current?.disconnect();
       composerObserverRef.current = null;
       if (!el || typeof ResizeObserver === 'undefined') return;
-      const observer = new ResizeObserver(() => {
+      let viewportHeight = scrollContainerRef.current?.clientHeight;
+      const observer = new ResizeObserver((entries) => {
         const pane = paneRef.current;
         if (!pane) return;
         const container = scrollContainerRef.current;
         // Measure before the spacer changes: a reader at the bottom stays at
         // the bottom, so the newest message rises above the grown composer.
         const scrollTopBefore = container?.scrollTop ?? 0;
+        const viewportResized =
+          entries.some((entry) => entry.target === container) &&
+          container?.clientHeight !== viewportHeight;
+        if (viewportResized) viewportHeight = container?.clientHeight;
         const wasAtBottom =
-          !!container && container.scrollHeight - scrollTopBefore - container.clientHeight <= 1;
+          (viewportResized && !autoScrollAborted$.peek()) ||
+          (!!container && container.scrollHeight - scrollTopBefore - container.clientHeight <= 1);
         pane.style.setProperty('--composer-height', `${el.offsetHeight}px`);
         if (container) {
           if (wasAtBottom) {
@@ -681,9 +731,13 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         }
       });
       observer.observe(el);
+      // A phone's keyboard takes half the height and leaves scrollTop alone, which
+      // would put the newest message or the approval card behind the composer.
+      const viewport = scrollContainerRef.current;
+      if (viewport) observer.observe(viewport);
       composerObserverRef.current = observer;
     },
-    [paneRef, scrollContainerRef]
+    [autoScrollAborted$, paneRef, scrollContainerRef]
   );
 
   // Re-arm auto-scroll when a generation starts or ends, but only for a reader
@@ -711,16 +765,20 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     // the ongoing programmatic scroll as manual and abort auto-scroll.
     const gen = ++scrollGenRef.current;
     const jumpGen = jumpGenRef.current;
-    // Snapshot position before programmatic scroll.  scrollToIndex only moves the
-    // viewport downward (toward the last item); if scrollTop drops below this value
+    // Snapshot position before programmatic scroll.  scrollToEnd only moves the
+    // viewport downward (to the end of the list); if scrollTop drops below this value
     // in the first rAF, the user dragged the viewport up while isAutoScrolling$
     // blocked onScroll — honour their position instead of snapping to the bottom.
     const scrollTopSnapshot = scrollContainerRef.current?.scrollTop ?? 0;
     // Composer resizes move scrollTop without the user (gptme-cloud#1474);
     // discount those moves when comparing against the snapshot.
     const composerShiftAtSnapshot = composerScrollShiftRef.current;
-    // scrollToIndex ensures the last virtual item is rendered before measuring.
-    virtualizerRef.current.scrollToIndex(count - 1, { align: 'end' });
+    // scrollToEnd ensures the last virtual item is rendered before measuring.
+    // Not scrollToIndex(count - 1): the virtualizer re-aims an index scroll for
+    // a few frames, and once a new row arrives in that time the index is no
+    // longer the last one. It then moves up to that row's end, short of the
+    // bottom spacer, and the check below takes it for the user scrolling up.
+    virtualizerRef.current.scrollToEnd();
     // A second rAF scrolls the container to its true bottom so elements below
     // the virtual list (InlineToolExecution card, completion badge, bottom pad)
     // are also in view.  isAutoScrolling$ stays true across both frames so the
@@ -852,13 +910,17 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       });
     }
   });
-  // The card itself appears only after a show delay, so follow it again then.
-  const followExecutingCard = useCallback(() => {
+  // The executing card appears only after a show delay, so follow it again then.
+  const followToolCard = useCallback(() => {
     if (autoScrollAborted$.peek()) return;
     requestAnimationFrame(() => {
       if (!autoScrollAborted$.peek()) scrollToBottom();
     });
   }, [autoScrollAborted$, scrollToBottom]);
+
+  // The approval card also renders below the list. It can mount after the last log
+  // update was followed, and nothing else would bring its buttons into view.
+  useObserveEffect(conversation$?.pendingTool, () => followToolCard());
 
   // Scroll to bottom when switching conversations so the latest response is visible
   useEffect(() => {
@@ -1129,7 +1191,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     const count = visibleMessageIndicesRef.current.length;
     if (count > 0) {
       isAutoScrolling$.set(true);
-      virtualizerRef.current.scrollToIndex(count - 1, { align: 'end', behavior: 'smooth' });
+      virtualizerRef.current.scrollToEnd({ behavior: 'smooth' });
       const container = scrollContainerRef.current;
       if (container) {
         container.addEventListener('scrollend', () => isAutoScrolling$.set(false), {
@@ -1141,28 +1203,39 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     isScrolledUp$.set(false);
   };
 
-  const handleForkMessage = useCallback(
-    async (index: number) => {
-      const forkedConversationId = await forkConversation(index);
-      if (!forkedConversationId) return;
+  const handleForkMessage = async (index: number) => {
+    const forkedConversationId = await forkConversation(index);
+    if (!forkedConversationId) return;
 
-      await queryClient.invalidateQueries({
-        predicate: (query) => {
-          const key = query.queryKey[0];
-          return typeof key === 'string' && key.startsWith('conversation');
-        },
-      });
+    await queryClient.invalidateQueries({
+      predicate: (query) => {
+        const key = query.queryKey[0];
+        return typeof key === 'string' && key.startsWith('conversation');
+      },
+    });
 
-      const params = new URLSearchParams(window.location.search);
-      params.delete('split');
-      if (serverId) {
-        params.set('server', serverId);
-      } else {
-        params.delete('server');
-      }
-      navigate(chatRoute(forkedConversationId, params.toString()));
+    const params = new URLSearchParams(window.location.search);
+    params.delete('split');
+    if (serverId) {
+      params.set('server', serverId);
+    } else {
+      params.delete('server');
+    }
+    navigate(chatRoute(forkedConversationId, params.toString()));
+  };
+
+  // Every message row gets these as props. This view re-renders on each scroll
+  // step and row measurement, so new functions would re-render every row.
+  const messageActions = useStableActions(
+    {
+      onRetry: (message: Message) => retryMessage(message, pickedModelRef.current),
+      onEdit: editMessage,
+      onDelete: deleteMessage,
+      onRerun: rerunFromMessage,
+      onRegenerate: regenerateMessage,
+      onFork: handleForkMessage,
     },
-    [forkConversation, navigate, queryClient, serverId]
+    [conversationId, serverClient]
   );
 
   // Only surface the event-stream banner for a genuine problem: an established
@@ -1171,7 +1244,9 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // states show nothing, so opening a conversation no longer flashes the banner
   // during the normal idle → connecting → connected handshake.
   const showConnectionBanner =
-    !isReadOnly && (connectionStatus === 'reconnecting' || connectionStatus === 'disconnected');
+    !isReadOnly &&
+    !signInEnded &&
+    (connectionStatus === 'reconnecting' || connectionStatus === 'disconnected');
 
   // Top-of-view banner when the API server itself is unreachable (not in intentional demo mode).
   // This is distinct from the SSE-level reconnect banner above which fires after a successful
@@ -1186,12 +1261,23 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   const showServerDisconnectedBanner =
     (serverNotFound || serverConnectionStatus === 'disconnected') &&
     !hostHandlesConnection &&
+    !(signInEnded && !isReadOnly) &&
     !isDemoMode();
+  const cloudInstance = useCloudInstance(
+    serverClient,
+    showServerDisconnectedBanner && !serverNotFound
+      ? 'unreachable'
+      : showConnectionBanner
+        ? connectionStatus
+        : null
+  );
 
   // Classify failure reason to give actionable guidance (mirrors WelcomeView logic).
   const disconnectedDesc = (() => {
     if (!lastConnectionResult || lastConnectionResult.ok) return null;
-    const { reason, url } = lastConnectionResult;
+    const { reason, url, blocker, message } = lastConnectionResult;
+    // Both carry a message that names what the probe could and could not tell.
+    if (blocker === 'insecure_content' || blocker === 'cross_origin') return message;
     if (reason === 'cors') {
       return isLikelyChromeCorsPna(url)
         ? 'Chrome blocked this connection (Local Network Access). Allow the permission prompt, then retry.'
@@ -1259,20 +1345,13 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
 
   if (loadError && messageCount === 0) {
     return (
-      <div className="flex h-full items-center justify-center p-6">
-        <div className="flex max-w-md flex-col items-center gap-3 text-center">
-          <AlertTriangle className="h-8 w-8 text-destructive" />
-          <div className="font-medium">Failed to load conversation</div>
-          <div className="break-words text-sm text-muted-foreground">{loadError}</div>
-          <Button variant="outline" size="sm" onClick={() => void retryLoad()}>
-            <RefreshCw className="mr-2 h-4 w-4" />
-            Retry
-          </Button>
-          <Button variant="ghost" size="sm" onClick={() => navigate(appRoute('/chat'))}>
-            New chat
-          </Button>
-        </div>
-      </div>
+      <ConversationLoadError
+        error={loadError}
+        signInEnded={signInEnded && !isReadOnly}
+        cloudInstance={cloudInstance}
+        onRetry={retryLoad}
+        onNewChat={() => navigate(appRoute('/chat'))}
+      />
     );
   }
 
@@ -1300,7 +1379,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         }
       </Memo>
 
-      {showServerDisconnectedBanner && (
+      {showServerDisconnectedBanner && !cloudInstance.state && (
         <div className="flex shrink-0 items-center gap-3 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-sm">
           <WifiOff className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
           <span className="min-w-0 flex-1 text-amber-800 dark:text-amber-200">
@@ -1355,19 +1434,10 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       >
         <Memo>
           {() => {
-            const log = conversation$.data.log.get();
-            let activeModel: string | undefined;
-            let activeResolvedModel: string | undefined;
-            if (log) {
-              for (let i = log.length - 1; i >= 0; i--) {
-                const msg = log[i];
-                if (msg.role === 'assistant' && msg.metadata?.model) {
-                  activeModel = msg.metadata.model;
-                  activeResolvedModel = msg.metadata.resolved_model;
-                  break;
-                }
-              }
-            }
+            const index = lastModelIndex$.get();
+            const metadata = index >= 0 ? conversation$.data.log[index].metadata.get() : undefined;
+            const activeModel = metadata?.model;
+            const activeResolvedModel = metadata?.resolved_model;
             return (
               <OpenConversationPathButton
                 logdir={conversation$.data.logdir.get()}
@@ -1494,6 +1564,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
             const groupSummary =
               stepRole?.type === 'group-start' ? (
                 <CollapsedStepGroup
+                  // Same element collapsed and expanded, so its button keeps the focus.
+                  key="step-group"
                   count={stepRole.count}
                   tools={stepRole.tools}
                   steps={stepRole.steps}
@@ -1595,12 +1667,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
               agentAvatarUrl,
               agentName,
               agentColor,
-              onRetry: isReadOnly ? undefined : retryMessage,
-              onEdit: isReadOnly ? undefined : editMessage,
-              onDelete: isReadOnly ? undefined : deleteMessage,
-              onRerun: isReadOnly ? undefined : rerunFromMessage,
-              onRegenerate: isReadOnly ? undefined : regenerateMessage,
-              onFork: isReadOnly ? undefined : handleForkMessage,
+              ...(isReadOnly ? undefined : messageActions),
               messageIndex: absoluteIndex,
               hideAvatar:
                 (stepRole?.type === 'group-start' && expandedGroups.has(stepRole.groupId)) ||
@@ -1622,6 +1689,12 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
               >
                 {/* data-message-index is used by search highlight and branch indicator */}
                 <div data-message-index={absoluteIndex}>
+                  {/* What the turn before this message changed in files */}
+                  {msg$.peek()?.role === 'user' &&
+                    !isCommandMessage(msg$.peek()?.content ?? '') &&
+                    fileChangesRow(
+                      turnBefore(fileChanges.turns, conversation$.data.log.peek(), index)
+                    )}
                   {/* Show summary bar above first message when group is expanded */}
                   {groupSummary}
                   {foldRows}
@@ -1638,6 +1711,24 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
                     />
                   ) : (
                     <ChatMessage message$={msg$} {...messageProps} />
+                  )}
+                  {stepRole?.type === 'response' && stepRole.viewed && (
+                    <ReplyImages
+                      // The image arrives after the last scroll; follow it too.
+                      onImageLoad={followToolCard}
+                      images={stepRole.viewed}
+                      message$={msg$}
+                      // The last message may still turn out to be another step.
+                      isUnfinished={() =>
+                        !nextMessage$ &&
+                        (conversation$.isGenerating.get() ||
+                          !!conversation$.pendingTool.get() ||
+                          !!conversation$.executingTool.get() ||
+                          !!conversation$.pendingElicitation.get())
+                      }
+                      conversationId={conversationId}
+                      serverId={serverId}
+                    />
                   )}
                   {/* Branch indicator at fork points */}
                   <Memo>
@@ -1660,6 +1751,15 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
             );
           })}
         </div>
+
+        {/* What the newest turn changed in files */}
+        {fileChangesRow(
+          turnBefore(
+            fileChanges.turns,
+            conversation$?.data.log.peek() ?? [],
+            conversation$?.data.log.peek()?.length ?? 0
+          )
+        )}
 
         {/* Effective approval policy, revocable at any time (also mid-generation) */}
         {approvalPolicy === 'session' && !isReadOnly && (
@@ -1710,7 +1810,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
           executingTool$={conversation$?.executingTool}
           lastCompletedTool$={conversation$?.lastCompletedTool}
           turnOpen$={toolTurnOpen$}
-          onShown={followExecutingCard}
+          onShown={followToolCard}
         />
 
         {/* Reserve room for the floating composer: never less than the old
@@ -1737,18 +1837,22 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       <div
         ref={composerRef}
         data-testid="floating-composer"
-        className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-background via-background/80 to-transparent"
+        className="absolute bottom-0 left-0 right-0 z-10 bg-gradient-to-t from-background via-background/80 to-transparent"
       >
         <div className="mx-auto max-w-2xl p-4">
           {/* In flow, not absolute: an overlay covered the queued-message badge and
               its inline editor and swallowed clicks on Save while reconnecting. */}
-          {showConnectionBanner && (
+          {signInEnded && !isReadOnly && <CloudSignInEndedBanner />}
+          {cloudInstance.state && (
+            <CloudInstanceNotice state={cloudInstance.state} onWake={cloudInstance.wake} />
+          )}
+          {showConnectionBanner && !cloudInstance.state && (
             <div className="mb-2 rounded-md border border-border bg-background/95 px-3 py-2 text-sm shadow-sm">
               {connectionStatus === 'reconnecting' ? (
                 <div className="flex items-center gap-2 text-muted-foreground">
                   <RefreshCw className="h-4 w-4 shrink-0 animate-spin text-amber-500" />
-                  <span className="truncate">
-                    Reconnecting event stream
+                  <span className={connectionError ? 'min-w-0 break-words' : 'truncate'}>
+                    {connectionError ? `${connectionError} ` : ''}Reconnecting event stream
                     {reconnectAttempt && reconnectMaxAttempts
                       ? ` (${reconnectAttempt}/${reconnectMaxAttempts})`
                       : ''}
@@ -1758,12 +1862,29 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
               ) : (
                 <div className="flex items-center gap-2 text-muted-foreground">
                   <WifiOff className="h-4 w-4 shrink-0 text-destructive" />
-                  <span className="truncate">{connectionError || 'Event stream disconnected'}</span>
+                  <span className="min-w-0 break-words">
+                    {connectionError || 'Event stream disconnected'}
+                  </span>
                 </div>
               )}
             </div>
           )}
+          {generationRetry && (
+            <div
+              role="status"
+              className="mb-2 flex items-start gap-2 rounded-md border border-border bg-background/95 px-3 py-2 text-sm text-muted-foreground shadow-sm"
+            >
+              <RefreshCw className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-amber-500" />
+              <span className="min-w-0 break-words">
+                Model request failed:{' '}
+                {generationRetry.reason.replace(/[.?!]?$/, (end) => end || '.')} Retrying (attempt{' '}
+                {generationRetry.attempt + 1} of {generationRetry.maxAttempts}, pause{' '}
+                {Math.ceil(generationRetry.delay)}s).
+              </span>
+            </div>
+          )}
           <ChatInput
+            pickedModelRef={pickedModelRef}
             conversationId={conversationId}
             serverId={serverId}
             onSend={handleSendMessage}
@@ -1775,6 +1896,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
           />
         </div>
       </div>
+      <ChatAnnouncer conversation$={conversation$} isActivePane={isActivePane} />
     </main>
   );
 };

@@ -5,6 +5,7 @@ import os
 import shlex
 import subprocess
 import sys
+import traceback
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
@@ -57,7 +58,9 @@ def _uvx_package(*extras: str) -> str:
 def _uv_tool_requirements() -> list[dict[str, Any]]:
     """What gptme was installed with, from the receipt that `uv tool` keeps."""
     try:
-        receipt = tomllib.loads((Path(sys.prefix) / "uv-receipt.toml").read_text())
+        receipt = tomllib.loads(
+            (Path(sys.prefix) / "uv-receipt.toml").read_text(encoding="utf-8")
+        )
         requirements = receipt["tool"]["requirements"]
         return [r for r in requirements if isinstance(r["name"], str)]
     except (OSError, ValueError, KeyError, TypeError):
@@ -103,12 +106,15 @@ def _is_folder(requirement: dict[str, Any], folder: Path) -> bool:
 
 
 def _uv_install_command(
-    extras: tuple[str, ...] = (), upgrade: bool = False, plugin: Path | None = None
+    extras: tuple[str, ...] = (),
+    upgrade: bool = False,
+    plugin: Path | None = None,
+    package: str | None = None,
 ) -> str:
     """`uv tool install` replaces everything, so repeat what is there already.
 
     With ``upgrade``, a pinned version of gptme is the one thing left out.
-    ``plugin`` is a folder to install next to gptme.
+    ``plugin`` is a folder to install next to gptme, ``package`` a name on PyPI.
     """
     gptme: dict[str, Any] = {"name": "gptme"}
     plugin_extras: set[str] = set()
@@ -124,6 +130,8 @@ def _uv_install_command(
     if plugin:
         folder = {"editable": plugin, "extras": plugin_extras}
         command += f" --with-editable {_quote(_uv_requirement(folder))}"
+    if package:
+        command += f" --with {_quote(package)}"
     if "editable" in gptme:
         command += " --editable"
     gptme = {**gptme, "extras": {*extras, *gptme.get("extras", [])}}
@@ -179,6 +187,91 @@ def get_plugin_install_command(plugin: Path) -> str:
     return f"{_pip_install_command(env)} -e {folder}"
 
 
+def get_package_install_command(package: str) -> str:
+    """The command that adds a package from PyPI to this installation of gptme."""
+    name = _quote(package)
+    env = detect_install_environment()
+    if env == "uvx":
+        if _runs_from_uv_cache():
+            command = f'uvx --with {name} --from "{_uvx_package()}" gptme'
+            return f"{_START_NOTE}\n{command}"
+        try:
+            return _uv_install_command(package=package)
+        except (TypeError, ValueError, AttributeError):  # a receipt we can't read
+            return f'uv tool install --with {name} "gptme"'
+    if env == "pipx":
+        return f"pipx inject gptme {name}"
+    return f"{_pip_install_command(env)} {name}"
+
+
+# Imports whose package has another name, where the import's own name is a different
+# package on PyPI or none.
+_PYPI_NAMES = {
+    "bs4": "beautifulsoup4",
+    "Crypto": "pycryptodome",
+    "cv2": "opencv-python",
+    "docx": "python-docx",
+    "dotenv": "python-dotenv",
+    "PIL": "pillow",
+    "serial": "pyserial",
+    "sklearn": "scikit-learn",
+    "yaml": "pyyaml",
+}
+
+
+def _is_beside(module: str, tool_file: Path) -> bool:
+    """Whether the module is Python code of the user's own, next to the tool's file."""
+    folder = tool_file.parent
+    # wikipedia.py with `import wikipedia` wants the package, not itself.
+    sibling = folder / f"{module}.py"
+    return (sibling != tool_file and sibling.is_file()) or any(
+        (folder / module).glob("*.py")
+    )
+
+
+def _importing_file(error: BaseException) -> Path | None:
+    """The file with the import that failed, from the error's traceback."""
+    files = [
+        frame.f_code.co_filename for frame, _ in traceback.walk_tb(error.__traceback__)
+    ]
+    # Python's own import code is in "<frozen importlib._bootstrap>".
+    files = [name for name in files if not name.startswith("<")]
+    return Path(files[-1]) if files else None
+
+
+def missing_module_help(error: Exception, tool_file: Path | None = None) -> str:
+    """What to do when a tool imports a module that gptme doesn't have.
+
+    ``tool_file`` is the tool's own file, if it was loaded by its path. Without
+    it, the file that has the import counts.
+    Starts with a new line, or is empty if the error is a different one.
+    """
+    if not isinstance(error, ModuleNotFoundError) or not error.name:
+        return ""
+    module = error.name.partition(".")[0]
+    # Many packages share the name google, so finding it doesn't mean the right one is there.
+    shared = module == "google"
+    if not shared and (module in sys.modules or importlib.util.find_spec(module)):
+        return ""  # the package is there, a part of it isn't
+    tool_file = tool_file or _importing_file(error)
+    if tool_file and _is_beside(module, tool_file):
+        return (
+            f"\n{module} is next to {tool_file.name}, but gptme doesn't look there. "
+            f"Add {_quote(str(tool_file.parent))} to PYTHONPATH before you start gptme."
+        )
+    if detect_install_environment() in ("uvx", "pipx"):
+        where = "has a Python of its own, without the packages you installed elsewhere"
+    else:
+        where = f"runs with {sys.executable}"
+    if shared:
+        package = "<package>"
+        what = f"the package that has {error.name} (look up its name on PyPI)"
+    else:
+        package = _PYPI_NAMES.get(module, module)
+        what = f"{module} (check its name on PyPI, it can differ)"
+    return f"\ngptme {where}. To add {what}:\n{get_package_install_command(package)}"
+
+
 def _is_pinned(requirement: dict[str, Any]) -> bool:
     """Whether the version asked for at install time keeps `uv tool upgrade` back."""
     specifier = str(requirement.get("specifier", ""))
@@ -218,6 +311,11 @@ def get_browser_install_command(browser: str = "chromium-headless-shell") -> str
     on the PATH, and every version of it needs its own build of the browser.
     """
     return _shell_join([sys.executable, "-m", "playwright", "install", browser])
+
+
+def get_browser_deps_command(browser: str = "chromium-headless-shell") -> str:
+    """The command that installs a browser's system libraries (Debian and Ubuntu)."""
+    return _shell_join([sys.executable, "-m", "playwright", "install-deps", browser])
 
 
 def get_browser_setup_commands(browser: str = "chromium-headless-shell") -> str:

@@ -334,11 +334,33 @@ def _print_detailed_format(
         print("  (no models configured)")
 
 
+def get_configured_servers() -> list[str]:
+    """Get the providers that are ready by their address, not by a known API key.
+
+    The local server when its address is set, and ``[[providers]]`` entries that
+    don't miss their key.
+    """
+    from ...config import get_config  # fmt: skip
+
+    config = get_config()
+    servers = []
+    if config.get_env("OPENAI_API_BASE") or config.get_env("OPENAI_BASE_URL"):
+        servers.append("local")
+    for custom in config.user.providers:
+        key_env = None if custom.api_key else custom.api_key_env
+        if not key_env or config.get_env(key_env):
+            servers.append(custom.name)
+    return servers
+
+
 def _get_configured_providers() -> set[str]:
-    """Get the set of provider names that have API keys or OAuth configured."""
+    """Get the names of the providers that are ready to use."""
     from ...llm import list_available_providers  # fmt: skip
 
-    return {provider for provider, _ in list_available_providers()}
+    return {
+        *(provider for provider, _ in list_available_providers()),
+        *get_configured_servers(),
+    }
 
 
 def list_models(
@@ -407,7 +429,7 @@ def list_models(
             if (not provider_filter or provider == provider_filter)
             and (not available_only or provider in configured_set)
         ]
-
+        printed = False
         for provider, models in zip(
             selected, _fetch_models_parallel(selected, dynamic_fetch), strict=True
         ):
@@ -426,3 +448,13 @@ def list_models(
                 dynamic_fetch,
                 is_configured=is_configured,
             )
+            printed = True
+
+        if available_only and not printed:
+            if not configured_set:
+                print("  None. Run `gptme-onboard` to set up a provider.")
+            elif provider_filter and provider_filter not in configured_set:
+                print(f"  None: provider '{provider_filter}' is not set up.")
+            else:
+                names = provider_filter or ", ".join(sorted(configured_set))
+                print(f"  None: no matching models from {names}.")

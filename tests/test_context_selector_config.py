@@ -20,6 +20,8 @@ from gptme.context.selector.file_config import FileSelectorConfig
         ("max_input_bytes", -1),
         ("max_provider_requests", "1"),
         ("strategy", "rules"),
+        ("enabled", "false"),
+        ("lesson_use_yaml_metadata", "false"),
         ("llm_model", 4),
         ("lesson_priority_boost", "bad"),
         ("lesson_priority_boost", {"high": "2.0"}),
@@ -62,8 +64,24 @@ def test_accepts_valid_values():
     assert config.max_selected == 0
 
 
+def test_unknown_key_is_ignored_with_a_warning(caplog):
+    """``cost_limit_daily`` never limited anything; don't let it look like a cap."""
+    config = ContextSelectorConfig.from_dict(
+        {"cost_limit_daily": 0.3, "max_selected": 3}
+    )
+    assert config.max_selected == 3
+    assert "['cost_limit_daily'] (ignored)" in caplog.text
+
+
 def test_project_config_names_the_file(tmp_path):
     (tmp_path / "gptme.toml").write_text("[context.selector]\nmax_selected = -1\n")
 
     with pytest.raises(InvalidConfigError, match=r"gptme\.toml.*max_selected"):
         get_project_config(tmp_path)
+
+
+def test_default_selection_model_is_not_being_retired():
+    """Nobody chose this model, so nobody would notice when it is switched off."""
+    from gptme.llm.models import get_model
+
+    assert not get_model(ContextSelectorConfig().llm_model).deprecated

@@ -178,6 +178,8 @@ def pytest_configure(config):
     os.environ["GPTME_CHECK"] = "false"
     # Disable chat history context during tests for predictable prompts
     os.environ["GPTME_CHAT_HISTORY"] = "false"
+    # Conversations the suite starts (also in subprocesses) are not work
+    os.environ["GPTME_RUN_KIND"] = "test"
 
 
 def pytest_exception_interact(node, call, report):
@@ -343,6 +345,19 @@ def auth_headers():
     return {"Authorization": "Bearer test-token-for-server-thread"}
 
 
+@pytest.fixture(scope="session", autouse=True)
+def isolated_ipython_dir(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Give IPython shells a per-worker profile dir instead of ``~/.ipython``.
+
+    Otherwise every xdist worker (and the developer's own IPython) shares one
+    ``history.sqlite``; a busy machine then sees it locked and a test fails
+    while IPython cleans up.
+    """
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("IPYTHONDIR", str(tmp_path_factory.mktemp("ipython")))
+        yield
+
+
 @pytest.fixture(autouse=True)
 def restore_cwd():
     """Restore the process cwd after every test.
@@ -390,6 +405,30 @@ def restore_root_log_handlers() -> Iterator[None]:
     for handler in before:
         if handler not in root.handlers:
             root.addHandler(handler)
+
+
+@pytest.fixture(autouse=True)
+def letters_answer_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Don't wait in TUI dialogs for a letter to turn out to be a message.
+
+    ``test_tui_dialog_first_letter.py`` tests that wait. This doesn't import the
+    TUI for tests without one: a test that imports it itself and presses letters
+    in a dialog has to set the delay there.
+    """
+    if tui := sys.modules.get("gptme.tui.app"):
+        monkeypatch.setattr(tui.DialogScreen, "ANSWER_DELAY", 0)
+
+
+@pytest.fixture(autouse=True)
+def fresh_rich_console(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let each test create rich's global console itself.
+
+    ``rich.print`` keeps one console per process and decides about colours when
+    it is created. A test that printed first with colours on left them on for
+    every later test on the same xdist worker, so assertions on plain output
+    failed depending on run order.
+    """
+    monkeypatch.setattr("rich._console", None)
 
 
 @pytest.fixture(autouse=True)
@@ -875,6 +914,14 @@ def cleanup_subagents_after(isolate_worktree_base):
 
 
 @pytest.fixture(autouse=True)
+def no_leaked_current_log():
+    """Start without a current conversation: file writes are recorded for it."""
+    from gptme.logmanager.manager import _current_log_var
+
+    _current_log_var.set(None)
+
+
+@pytest.fixture(autouse=True)
 def cleanup_confirm_hooks():
     """Clear leaked interactive confirmation hooks before and after each test.
 
@@ -897,7 +944,9 @@ def temp_file():
     @contextmanager
     def _temp_file(content):
         # Create a temporary file with the given content
-        temporary_file = tempfile.NamedTemporaryFile(delete=False, mode="w+")
+        temporary_file = tempfile.NamedTemporaryFile(
+            encoding="utf-8", delete=False, mode="w+"
+        )
         try:
             temporary_file.write(content)
             temporary_file.flush()
@@ -1022,7 +1071,13 @@ def cleanup_tmux_sessions():
 
 
 @pytest.fixture
-def server_thread(monkeypatch):
+def server_state_home(tmp_path_factory, monkeypatch):
+    """Keep server-owned records (approvals, policies) out of the real state dir."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path_factory.mktemp("state")))
+
+
+@pytest.fixture
+def server_thread(monkeypatch, server_state_home):
     """Start a server in a thread for testing."""
     # Skip if flask not installed
     pytest.importorskip(
@@ -1110,7 +1165,7 @@ def server_error_records() -> Iterator[list[logging.LogRecord]]:
 
 
 @pytest.fixture
-def client(monkeypatch):
+def client(monkeypatch, server_state_home):
     pytest.importorskip("flask", reason="flask not installed; install -E server")
     from gptme.server.app import create_app  # fmt: skip
 
@@ -1249,6 +1304,8 @@ _LOCAL_TEXT_HTML = """\
 <body>
 <h1>Example Domain</h1>
 <p>This domain is for use in documentation examples.</p>
+<p><a href="#more">More information...</a></p>
+<p id="more">Anchor target.</p>
 </body>
 </html>
 """
@@ -1285,6 +1342,202 @@ def _serve_local_html(html: str):
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+_LOCAL_LINKS_HTML = """\
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Test Links</title></head>
+<body>
+<h1>Erik Bjäreholt</h1>
+<p>Projects: <a href="https://activitywatch.net/">ActivityWatch</a></p>
+</body>
+</html>
+"""
+
+
+def make_text_pdf(pages: int) -> bytes:
+    """Build a minimal PDF whose page ``n`` reads ``Page n of N. Abstract
+    introduction method result.`` (text that pypdf can extract)."""
+    objects: list[bytes] = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids ["
+        + b" ".join(f"{3 + 2 * i} 0 R".encode() for i in range(pages))
+        + f"] /Count {pages} >>".encode(),
+    ]
+    font_id = 3 + 2 * pages
+    for i in range(pages):
+        objects.append(
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 100] "
+            + f"/Contents {4 + 2 * i} 0 R /Resources << /Font << /F1 {font_id} 0 R >> >> >>".encode()
+        )
+        text = f"Page {i + 1} of {pages}. Abstract introduction method result."
+        stream = f"BT /F1 10 Tf 10 50 Td ({text}) Tj ET".encode()
+        objects.append(
+            f"<< /Length {len(stream)} >>\nstream\n".encode() + stream + b"\nendstream"
+        )
+    objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for n, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += f"{n} 0 obj\n".encode() + body + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
+    for offset in offsets:
+        out += f"{offset:010d} 00000 n \n".encode()
+    out += (
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+    ).encode()
+    return bytes(out)
+
+
+@contextmanager
+def _serve_local_resource(
+    body: bytes,
+    content_type: str,
+    head_status: int = 200,
+    extra_headers: dict[str, str] | None = None,
+    browsers_only: bool = False,
+    works_once: bool = False,
+    stall_browsers: bool = False,
+    browser_header_delay: float = 0,
+):
+    """Serve one fixed resource; HEAD answers ``head_status`` (with no body).
+
+    ``browsers_only``: python-requests gets a 403. ``works_once``: the first GET
+    gets it, later ones a 410. ``stall_browsers``: a browser gets half the
+    body and then nothing more; python-requests gets all of it.
+    """
+    gets: list[str] = []
+    closing = threading.Event()
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_HEAD(self):
+            self.send_response(head_status)
+            if head_status == 200:
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+            else:
+                self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def do_GET(self):
+            agent = self.headers.get("User-Agent", "")
+            if browsers_only and "python-requests" in agent:
+                self.send_error(403)
+                return
+            if works_once and self.path == "/file":
+                gets.append(agent)
+                if len(gets) > 1:
+                    self.send_error(410)
+                    return
+            if browser_header_delay and "python-requests" not in agent:
+                closing.wait(browser_header_delay)
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            for name, value in (extra_headers or {}).items():
+                self.send_header(name, value)
+            self.end_headers()
+            if stall_browsers and "python-requests" not in agent:
+                self.wfile.write(body[: len(body) // 2])
+                self.wfile.flush()
+                closing.wait(30)
+                return
+            self.wfile.write(body)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}/file"
+    finally:
+        closing.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+@pytest.fixture()
+def local_pdf_url():
+    """URL of a local 12-page PDF; stands in for a paper on arxiv.org."""
+    with _serve_local_resource(make_text_pdf(12), "application/pdf") as url:
+        yield url
+
+
+@pytest.fixture()
+def local_pdf_head_refused_url():
+    """Like ``local_pdf_url``, but the server answers HEAD with 403."""
+    with _serve_local_resource(
+        make_text_pdf(12), "application/pdf", head_status=403
+    ) as url:
+        yield url
+
+
+@pytest.fixture()
+def local_browsers_only_pdf_url():
+    """A PDF the server gives only to a browser; HEAD gets a 405."""
+    with _serve_local_resource(
+        make_text_pdf(3), "application/pdf", head_status=405, browsers_only=True
+    ) as url:
+        yield url
+
+
+@pytest.fixture(params=[0, 11.7], ids=["immediate-headers", "slow-headers"])
+def local_slow_pdf_url(request):
+    """A PDF that stalls in a browser, optionally using up its navigation budget."""
+    with _serve_local_resource(
+        make_text_pdf(3),
+        "application/pdf",
+        head_status=405,
+        stall_browsers=True,
+        browser_header_delay=request.param,
+    ) as url:
+        yield url
+
+
+@pytest.fixture()
+def local_one_time_pdf_url():
+    """A PDF behind a link that works once; HEAD gets a 405."""
+    with _serve_local_resource(
+        make_text_pdf(3), "application/pdf", head_status=405, works_once=True
+    ) as url:
+        yield url
+
+
+@pytest.fixture()
+def local_one_time_page_url():
+    """A web page behind a link that works once; HEAD gets a 405."""
+    with _serve_local_resource(
+        b"<html><body><h1>Address confirmed</h1></body></html>",
+        "text/html",
+        head_status=405,
+        works_once=True,
+    ) as url:
+        yield url
+
+
+@pytest.fixture()
+def local_download_head_refused_url():
+    """A URL that downloads a ZIP file; HEAD is answered with 503."""
+    with _serve_local_resource(
+        b"PK\x05\x06" + b"\x00" * 18,
+        "application/zip",
+        head_status=503,
+        extra_headers={"Content-Disposition": 'attachment; filename="a.zip"'},
+    ) as url:
+        yield url
+
+
+@pytest.fixture()
+def local_links_page():
+    """Serve a local page with a heading and an outbound link."""
+    with _serve_local_html(_LOCAL_LINKS_HTML) as url:
+        yield url
 
 
 @pytest.fixture()

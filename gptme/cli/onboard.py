@@ -33,6 +33,7 @@ from ..config.user import (
     get_user_config_paths,
 )
 from ..credentials import STORED_CREDENTIALS_SOURCE, get_stored_api_key
+from ..util.env_file import load_user_dotenv
 from ..util.stdio import allow_unencodable_stdout
 from ..util.terminal import set_env_hint
 
@@ -62,12 +63,13 @@ def _detect_providers() -> dict[str, tuple[bool, str | None]]:
     Detect which providers have API keys configured (in env or config file).
 
     Checks environment variables first, then falls back to the config file
-    for API keys stored in the ``[env]`` section or a model set in ``[chat]``.
+    for API keys stored in the ``[env]`` section and configured servers.
 
     Returns:
         Dict mapping provider name to (has_key, key_preview)
     """
     from ..llm import list_available_providers
+    from ..llm.models.listing import get_configured_servers
     from ..llm.validate import OAUTH_PROVIDERS
 
     results: dict[str, tuple[bool, str | None]] = {}
@@ -100,7 +102,7 @@ def _detect_providers() -> dict[str, tuple[bool, str | None]]:
             "OAuth credential check failed: %s — run `gptme auth` to re-authenticate", e
         )
 
-    # Also check config file for API keys and configured model
+    # Also check config file for API keys and configured servers
     try:
         from ..config import get_config
 
@@ -118,12 +120,9 @@ def _detect_providers() -> dict[str, tuple[bool, str | None]]:
                     )
                     results[provider] = (True, f"{preview} (config)")
 
-        # Check if a model is already configured (implies provider is available)
-        model = (config.chat.model if config.chat else None) or config.get_env("MODEL")
-        if model and "/" in model:
-            provider_name = model.split("/")[0]
-            if provider_name in results and not results[provider_name][0]:
-                results[provider_name] = (True, f"(model: {model})")
+        # Servers that are ready by their address: local and [[providers]]
+        for server in get_configured_servers():
+            results.setdefault(server, (True, "(config)"))
     except Exception:
         pass  # Config not available yet — env var detection is sufficient
 
@@ -133,11 +132,20 @@ def _detect_providers() -> dict[str, tuple[bool, str | None]]:
 def _test_provider(provider: str) -> tuple[bool, str]:
     """Test if a provider is working (checks env vars and config file)."""
     from ..llm import PROVIDER_API_KEYS, list_available_providers
+    from ..llm.models import PROVIDERS
+    from ..llm.models.listing import get_configured_servers
     from ..llm.validate import (
         OAUTH_PROVIDERS,
         ApiKeyValidationStatus,
         validate_api_key_status,
     )
+
+    # Only these can be such a server. Reading the config for the others would stop
+    # setup on a broken file, before it offers to replace it.
+    if (
+        provider == "local" or provider not in PROVIDERS
+    ) and provider in get_configured_servers():
+        return True, "Server address found (not contacted during onboarding)"
 
     if provider in OAUTH_PROVIDERS:
         try:
@@ -211,7 +219,7 @@ def _show_provider_status(providers: dict[str, tuple[bool, str | None]]) -> None
             preview_text = "-"
 
         docs_url = PROVIDER_DOCS.get(provider, "")
-        table.add_row(provider, status, preview_text, docs_url)
+        table.add_row(escape(provider), status, escape(preview_text), docs_url)
 
     console.print(table)
 
@@ -237,6 +245,10 @@ def _get_default_model(provider: str) -> str:
             return f"{provider}/{rec}"
         except ValueError:
             pass
+    else:
+        for custom in get_config().user.providers:
+            if custom.name == provider and custom.default_model:
+                return f"{provider}/{custom.default_model}"
     # Fallback: first model in the static MODELS dict, if any.
     # MODELS keys are Literal types; cast provider str to avoid the mypy overload mismatch.
     provider_models = list(MODELS.get(cast("BuiltinProvider", provider), {}).keys())
@@ -268,7 +280,7 @@ def _select_provider(providers: dict[str, tuple[bool, str | None]]) -> str | Non
                 # Provider doesn't have a recommended model configured
                 console.print(f"  {i}. {provider}")
         else:
-            console.print(f"  {i}. {provider}")
+            console.print(f"  {i}. {escape(provider)}")
 
     default_choice = "1" if available else ""
     while True:
@@ -346,7 +358,9 @@ def _back_up_corrupt_configs(paths: list[Path]) -> None:
                         tomlkit.dumps(_initial_config_data(str(path))),
                         exclusive=True,
                     )
-                console.print(f"[yellow]Moved corrupt config to: {backup}[/yellow]")
+                console.print(
+                    f"[yellow]Moved corrupt config to: {escape(str(backup))}[/yellow]"
+                )
 
 
 def _config_sets_non_table_models(path: Path) -> bool:
@@ -379,7 +393,9 @@ def _report_still_invalid(error: ValueError) -> None:
 
 
 def _refuse_non_table_models(path: Path, shadows_main: bool) -> None:
-    console.print(f"\n[red]{path} sets `models` to a value that is not a table.[/red]")
+    console.print(
+        f"\n[red]{escape(str(path))} sets `models` to a value that is not a table.[/red]"
+    )
     if shadows_main:
         reason = (
             "It replaces the whole [models] table from config.toml, so a default "
@@ -479,15 +495,19 @@ def _create_config(provider: str, model: str | None = None) -> Path | None:
         return None
 
     if current and current != model:
-        console.print(f"\n[yellow]Default model already set: {current}[/yellow]")
-        if not Confirm.ask(f"Replace it with {model}?"):
+        console.print(
+            f"\n[yellow]Default model already set: {escape(current)}[/yellow]"
+        )
+        if not Confirm.ask(f"Replace it with {escape(model)}?"):
             console.print("[dim]Keeping the existing default model.[/dim]")
             return None
 
     if in_local:
         conf_path = local_path
     set_config_value("models.default", model, local=in_local)
-    console.print(f"\n[green]✅ Default model saved to: {conf_path}[/green]")
+    console.print(
+        f"\n[green]✅ Default model saved to: {escape(str(conf_path))}[/green]"
+    )
 
     return conf_path
 
@@ -546,19 +566,21 @@ def _run_wizard(check_only: bool = False) -> int:
         console.print("[red]No provider selected.[/red]")
         return 1
 
-    console.print(f"\n[green]Selected: {selected}[/green]")
+    console.print(f"\n[green]Selected: {escape(selected)}[/green]")
 
     # Step 3: Test connectivity
-    console.print(f"\n[bold]Step 3: Testing {selected} connectivity...[/bold]")
+    console.print(f"\n[bold]Step 3: Testing {escape(selected)} connectivity...[/bold]")
     is_valid, error = _test_provider(selected)
 
     if is_valid:
         if error:
-            console.print(f"[yellow]⚠️ {error}[/yellow]")
+            console.print(f"[yellow]⚠️ {escape(error)}[/yellow]")
         else:
-            console.print(f"[green]✅ Successfully connected to {selected}![/green]")
+            console.print(
+                f"[green]✅ Successfully connected to {escape(selected)}![/green]"
+            )
     else:
-        console.print(f"[yellow]⚠️ Connection test failed: {error}[/yellow]")
+        console.print(f"[yellow]⚠️ Connection test failed: {escape(error)}[/yellow]")
         if not Confirm.ask("Continue anyway?"):
             return 1
 
@@ -588,7 +610,7 @@ def _run_wizard(check_only: bool = False) -> int:
         ):
             break
         console.print(
-            f"[red]Model must start with {selected}/ followed by a model name (e.g. {selected}/MODEL-NAME).[/red]"
+            f"[red]Model must start with {escape(selected)}/ followed by a model name (e.g. {escape(selected)}/MODEL-NAME).[/red]"
         )
 
     # Create config
@@ -603,9 +625,9 @@ def _run_wizard(check_only: bool = False) -> int:
     console.print(
         Panel.fit(
             f"[green]✅ Setup complete![/green]\n\n"
-            f"Provider: {selected}\n"
-            f"Model: {model}\n"
-            f"Config: {config_created}\n\n"
+            f"Provider: {escape(selected)}\n"
+            f"Model: {escape(model)}\n"
+            f"Config: {escape(str(config_created))}\n\n"
             f"Run [bold]gptme[/bold] to start chatting!",
             title="🎉 Ready to go!",
             border_style="green",
@@ -631,6 +653,9 @@ def main(check: bool = False, verbose: bool = False) -> None:
     allow_unencodable_stdout()
     if verbose:
         logging.basicConfig(level=logging.DEBUG)
+    # gptme reads keys from the user's .env files, so a key kept only there
+    # must count as configured here too (gptme/gptme#7672).
+    load_user_dotenv()
 
     try:
         sys.exit(_run_wizard(check_only=check))

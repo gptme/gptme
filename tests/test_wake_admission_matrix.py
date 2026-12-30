@@ -859,3 +859,93 @@ def test_kill_during_failed_wake_keeps_the_completion(
     finally:
         SessionManager.remove_session(session.id)
         _cleanup_job(cid, job)
+
+
+@pytest.mark.parametrize("waiting", [True, False])
+def test_subagent_result_read_by_a_wait_does_not_wake(
+    waiting, logs_dir, armed, tmp_path
+) -> None:
+    """A parent blocked in ``subagent_wait`` is busy: its notice is only queued,
+    and is dropped when the wait returns. An idle parent is woken."""
+    from gptme.tools.subagent.hooks import mark_result_delivered, notify_completion
+    from gptme.tools.subagent.types import Subagent, _completion_queue
+
+    _, started = armed
+    parent = logs_dir / f"matrix-subagent-wait-{waiting}"
+    run = Subagent("a", "x", None, tmp_path / "a", None, parent_logdir=parent)
+    session = SessionManager.create_session(parent.name)
+    try:
+        if waiting:
+            session._executing_tools.add("wait-call")
+        notify_completion("a", "success", "144", parent_logdir=parent, run=run)
+        assert started.call_count == (0 if waiting else 1)
+        if waiting:
+            assert run.queued_notice in _completion_queue.queue
+            mark_result_delivered(run)
+            session._executing_tools.clear()
+            SessionManager.retry_deferred_watch_wakes(parent.name)
+            started.assert_not_called()
+        assert all(item[0] != parent for item in _completion_queue.queue)
+    finally:
+        SessionManager.remove_session(session.id)
+
+
+def test_subagent_result_read_while_its_notice_is_sent_does_not_wake(
+    logs_dir, armed, tmp_path, monkeypatch
+) -> None:
+    """The wait returns after the notice was checked, but before the wake."""
+    from gptme.tools.subagent import hooks
+    from gptme.tools.subagent.types import Subagent, _completion_queue
+
+    _, started = armed
+    parent = logs_dir / "matrix-subagent-read-during-notice"
+    run = Subagent("a", "x", None, tmp_path / "a", None, parent_logdir=parent)
+    session = SessionManager.create_session(parent.name)
+    session._executing_tools.add("wait-call")
+
+    def finish_wait() -> None:
+        hooks.mark_result_delivered(run)
+        session._executing_tools.clear()
+
+    reader = threading.Thread(target=finish_wait)
+    real_notify_server = hooks._notify_server
+
+    def notify_server(*args, **kwargs):
+        reader.start()
+        reader.join(0.5)  # with the fix, the reader waits for the notice
+        return real_notify_server(*args, **kwargs)
+
+    monkeypatch.setattr(hooks, "_notify_server", notify_server)
+    try:
+        hooks.notify_completion("a", "success", "144", parent_logdir=parent, run=run)
+        reader.join(10)
+        assert not reader.is_alive()
+        SessionManager.retry_deferred_watch_wakes(parent.name)
+        started.assert_not_called()
+        assert all(item[0] != parent for item in _completion_queue.queue)
+    finally:
+        SessionManager.remove_session(session.id)
+
+
+@pytest.mark.parametrize("read_first", [True, False])
+def test_clients_see_a_completion_the_parent_already_read(
+    read_first, logs_dir, armed, tmp_path
+) -> None:
+    from gptme.tools.subagent.hooks import mark_result_delivered, notify_completion
+    from gptme.tools.subagent.types import Subagent
+
+    _, started = armed
+    parent = logs_dir / f"matrix-subagent-event-{read_first}"
+    run = Subagent("a", "x", None, tmp_path / "a", None, parent_logdir=parent)
+    session = SessionManager.create_session(parent.name)
+    session._executing_tools.add("wait-call")
+    try:
+        if read_first:
+            mark_result_delivered(run)
+            session._executing_tools.clear()
+        notify_completion("a", "success", "144", parent_logdir=parent, run=run)
+        mark_result_delivered(run)
+        assert [event["type"] for event in session.events] == ["watch_event"]
+        started.assert_not_called()
+    finally:
+        SessionManager.remove_session(session.id)

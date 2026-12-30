@@ -597,6 +597,20 @@ def _handle_pr_merge(
     owner = info["owner"]
     repo = info["repo"]
 
+    # Ask after resolving: the pull request may come from ``url`` or the
+    # current directory, and the prompt has to name what gets merged.
+    cmd = ["gh", "pr", "merge", str(pr_number), "--repo", f"{owner}/{repo}"]
+    cmd.append(f"--{method or 'squash'}")
+    if auto:
+        cmd.append("--auto")
+    if delete_branch:
+        cmd.append("--delete-branch")
+    if match_head:
+        cmd += ["--match-head-commit", match_head]
+    if refused := _refused_gh(cmd):
+        yield refused
+        return
+
     result = merge_github_pr(
         owner,
         repo,
@@ -664,9 +678,9 @@ def _failure_stream_preview(
     return _truncate_log_tail(text, max_chars, hint)
 
 
-# gh subcommands that make the CLI run a local program. The gh tool never asks
-# for confirmation, so letting these through would hand the model unconfirmed
-# local code execution outside the shell tool's confirmation and guardrails.
+# gh subcommands that make the CLI run a local program. Letting these through
+# would hand the model local code execution outside the shell tool's guardrails,
+# behind a prompt that shows only a gh command.
 _LOCAL_PROGRAM_CONFIG_KEYS = frozenset({"browser", "editor", "pager"})
 _SAFE_EXTENSION_ACTIONS = frozenset({"list", "ls", "search"})
 _EXTENSION_RUN_ACTIONS = frozenset({"browse", "create", "exec", "install", "upgrade"})
@@ -917,7 +931,9 @@ def _group_list_search(cmd: list[str]) -> None:
                 return
             continue
 
-        value_index = index if prefix else next(args, None)
+        value_index: int | None = index
+        if not prefix:
+            value_index = next(args, None)
         if is_search and value_index is not None:
             searches.append((value_index, prefix))
 
@@ -929,6 +945,103 @@ def _group_list_search(cmd: list[str]) -> None:
             # Keep parentheses separate from qualifiers such as is:closed,
             # which gh also inspects before it constructs the final query.
             cmd[index] = f"{prefix}( {query} )"
+
+
+# Read-only gh commands run without confirmation. Anything else (remote
+# mutations, and local file reads or writes such as `gist create FILE` or
+# `release download`) goes through the confirmation hook, as the same command
+# would through the shell tool. Unrecognized shapes count as not read-only.
+_READ_ONLY_DEFAULT = frozenset({"view", "list", "ls"})
+_READ_ONLY_ACTIONS = {
+    "pr": _READ_ONLY_DEFAULT | {"status", "checks", "diff"},
+    "issue": _READ_ONLY_DEFAULT | {"status"},
+    "run": _READ_ONLY_DEFAULT | {"watch"},
+    "auth": frozenset({"status"}),
+    "search": frozenset({"code", "commits", "issues", "prs", "repos"}),
+}
+# `gh api` sends GET unless a method or body flag is given.
+_API_READ_FLAGS = frozenset(
+    {"--include", "--paginate", "--silent", "--slurp", "--verbose"}
+)
+_API_READ_VALUE_FLAGS = frozenset(
+    {"--cache", "--header", "--jq", "--preview", "--template"}
+)
+
+# gh's built-in jq can print the environment, API keys included: `--jq env`.
+_JQ_FLAG = re.compile(r"--jq\b|-\w*q")
+# The filter may be attached to the flag: `-qenv`, `-iqenv`.
+_JQ_ENV = re.compile(r"(?:(?<![\w.$])|^-\w*?q)(?:env|\$ENV)\b")
+
+# `auth status` can print the token, and `--jq '... | @base64'` hides it from
+# the redaction of the output.
+_SHOW_TOKEN_FLAG = re.compile(r"--show-token|-\w*t")
+
+
+def _is_read_only(args: list[str]) -> bool:
+    if args[-1:] in (["--help"], ["-h"], ["--version"]) and not any(
+        a.startswith("-") for a in args[:-1]
+    ):
+        return True
+    if any(map(_JQ_FLAG.match, args)) and any(map(_JQ_ENV.search, args)):
+        return False
+    # The first two words name the command. A flag value in front of them can
+    # look like an action (`issue -R list -R o/r delete 5` deletes), so only the
+    # repository flag is skipped, together with its value.
+    words: list[str] = []
+    rest = iter(args)
+    for arg in rest:
+        if arg in ("-R", "--repo"):
+            next(rest, None)
+        elif arg.startswith(("-R", "--repo=")):
+            continue
+        elif arg.startswith("-"):
+            break
+        else:
+            words.append(arg)
+            if len(words) == 2 or arg == "api":
+                break
+    if words == ["api"]:
+        return _is_api_read(list(rest))
+    if len(words) < 2:
+        return words == ["status"]
+    group, action = words
+    if group == "auth" and any(map(_SHOW_TOKEN_FLAG.match, args)):
+        return False
+    return group in _GH_BUILTIN_COMMANDS and action in _READ_ONLY_ACTIONS.get(
+        group, _READ_ONLY_DEFAULT
+    )
+
+
+def _is_api_read(args: list[str]) -> bool:
+    """Whether ``gh api <args>`` is a GET to GitHub that sends no local data."""
+    rest = iter(args)
+    for arg in rest:
+        if arg.startswith("--"):
+            name, has_value, _ = arg.partition("=")
+            if name in _API_READ_VALUE_FLAGS:
+                if not has_value:
+                    next(rest, None)
+            elif name not in _API_READ_FLAGS:
+                return False
+        elif arg.startswith("-") and arg != "-":
+            # Short flags can be bundled: `-iXDELETE` is `-i -X DELETE`.
+            flags = arg[1:].lstrip("i")
+            if flags and flags[0] not in "Hpqt":
+                return False
+            if len(flags) == 1:
+                next(rest, None)
+        elif "://" in arg and not arg.startswith("https://api.github.com/"):
+            return False
+    return True
+
+
+def _refused_gh(cmd: list[str]) -> Message | None:
+    """Ask before running ``cmd``; return the result to report if refused."""
+    from ..hooks import ConfirmAction, get_confirmation
+    from ..hooks.confirm import declined_message
+
+    answer = get_confirmation(preview=f"Run `{shlex.join(cmd)}`?")
+    return None if answer.action == ConfirmAction.CONFIRM else declined_message(answer)
 
 
 def _passthrough_gh(
@@ -954,6 +1067,10 @@ def _passthrough_gh(
             f"Error: refused `{shlex.join(cmd)}`: {reason}. The gh tool does not "
             "run local programs; use the shell tool, which asks for confirmation.",
         )
+        return
+
+    if not _is_read_only(cmd[1:]) and (refused := _refused_gh(cmd)):
+        yield refused
         return
 
     _group_list_search(cmd)
@@ -1486,6 +1603,9 @@ EOF''',
 tool: ToolSpec = ToolSpec(
     name="gh",
     available=has_gh_tool(),
+    available_hint=(
+        "install the GitHub CLI (gh) from https://cli.github.com/ and run 'gh auth login'"
+    ),
     desc="Interact with GitHub",
     instructions=instructions,
     examples=examples,

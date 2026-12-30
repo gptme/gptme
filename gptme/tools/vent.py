@@ -46,6 +46,7 @@ from ..util.workspace import current_workspace
 from .base import (
     Parameter,
     ToolSpec,
+    ToolUse,
 )
 
 if TYPE_CHECKING:
@@ -175,6 +176,20 @@ def _reset_vent_limit(manager: LogManager) -> Generator[Message, None, None]:
     yield from ()
 
 
+def examples(tool_format):
+    message = """
+Stuck: test expects a dict but execute returns a plain string.
+No kwarg to change the return shape; need to rethink the API.
+Owner: self
+""".strip()
+    return f"""
+> User: fix the failing test
+> Assistant:
+{ToolUse("vent", [], message).to_output(tool_format)}
+> System: Friction signal recorded to /home/user/.local/share/gptme/friction-ledger.jsonl
+""".strip()
+
+
 tool = ToolSpec(
     name="vent",
     desc="Emit a real-time friction signal when stuck or frustrated",
@@ -194,16 +209,7 @@ imprecise guess is more useful than none. Using this tool creates a durable
 record so recurring blockers can be identified and fixed, improving your
 future performance on similar tasks.
 """.strip(),
-    examples="""
-> User: fix the failing test
-> Assistant:
-```vent
-Stuck: test expects a dict but execute returns a plain string.
-No kwarg to change the return shape; need to rethink the API.
-Owner: self
-```
-> System: Friction signal recorded to /home/user/.local/share/gptme/friction-ledger.jsonl
-""".strip(),
+    examples=examples,
     execute=execute_vent,
     block_types=["vent"],
     parameters=[

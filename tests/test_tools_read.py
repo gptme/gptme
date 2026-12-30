@@ -224,6 +224,18 @@ def test_read_binary_file(tmp_path: Path):
     assert "Cannot read binary file" in messages[0].content
 
 
+@pytest.mark.parametrize("vision_loaded", [True, False])
+def test_read_image_points_at_vision_when_loaded(tmp_path: Path, vision_loaded: bool):
+    """A picture read as text names view_image, but only when vision can show it."""
+    path = tmp_path / "photo.PNG"
+    path.write_bytes(b"\x89PNG\r\n\x1a\n\x00\xff\xfe")
+    with patch("gptme.tools.has_tool", side_effect=lambda name: vision_loaded):
+        messages = list(execute_read(None, [str(path)], None))
+    assert len(messages) == 1
+    assert "Cannot read binary file" in messages[0].content
+    assert ("view_image" in messages[0].content) == vision_loaded
+
+
 def test_read_file_query_prunes_output(tmp_path: Path):
     path = tmp_path / "test.txt"
     path.write_text("keep 1\ndrop 2\nkeep 3\ndrop 4\n")
@@ -270,9 +282,24 @@ def test_read_via_kwargs(tmp_path: Path):
     assert "world" in messages[0].content
 
 
-def test_read_no_path():
-    """Test reading with no path provided."""
-    messages = list(execute_read(None, None, None))
+@pytest.mark.parametrize("kwargs", [None, {}, {"path": ""}])
+def test_read_without_a_path_lists_the_working_directory(
+    tmp_path: Path, monkeypatch, kwargs
+):
+    """Models call read with ``{}`` to see what is in the folder."""
+    (tmp_path / "expenses.csv").write_text("a,b\n")
+    monkeypatch.chdir(tmp_path)
+
+    messages = list(execute_read(None, None, kwargs))
+    assert len(messages) == 1
+    assert "expenses.csv" in messages[0].content
+
+
+@pytest.mark.parametrize(
+    ("code", "kwargs"), [(None, {"start_line": "5"}), ("# just a comment", None)]
+)
+def test_read_with_the_path_missing(code, kwargs):
+    messages = list(execute_read(code, None, kwargs))
     assert len(messages) == 1
     assert "No path provided" in messages[0].content
 

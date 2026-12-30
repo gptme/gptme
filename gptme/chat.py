@@ -3,6 +3,7 @@ import logging
 import os
 import sys
 import threading
+import time
 from collections.abc import Callable, Generator, Iterable
 from contextlib import ExitStack
 from contextvars import ContextVar
@@ -20,9 +21,7 @@ from .constants import (
     MAX_PROMPT_QUEUE_SIZE,
     MAX_STEPS_STOP_PREFIX,
 )
-from .constants import (
-    prompt_user as prompt_user_styled,
-)
+from .constants import prompt_user as prompt_user_styled
 from .hooks import HookType, StopPropagation, trigger_hook
 from .init import init
 from .llm import (
@@ -30,13 +29,16 @@ from .llm import (
     is_llm_reply_error,
     reply,
 )
+from .llm.credential_errors import describe_provider_failure
 from .llm.models import get_default_model, get_model
+from .llm.partial_reply import save_partial_reply
 from .logmanager import Log, LogManager, prepare_messages
 from .message import (
     Message,
     MessageMetadata,
     MessageTimings,
     get_output_format,
+    is_other_run_msg,
     is_output_json,
     is_output_quiet,
     len_tokens,
@@ -52,13 +54,13 @@ from .tools import (
     execute_msg,
     get_native_tools,
     get_tool_format,
-    has_tool,
 )
 from .tools._url_safety import set_session_allow_hosts
 from .tools.base import unanswered_call_ids
 from .tools.complete import (
     SessionCompleteException,
     answered_auto_reply_nudge,
+    empty_reply_marker,
     is_turn_end_marker,
 )
 from .util import console, path_with_tilde
@@ -69,6 +71,7 @@ from .util.context_measurement import anchor_context_usage, input_log_digest
 from .util.cost import log_costs
 from .util.cost_display import print_inline_cost
 from .util.interrupt import clear_interruptible, set_interruptible
+from .util.piped_prompt import fit_piped_input
 from .util.program_status import (
     mark_turn_cancelled,
     mark_turn_done,
@@ -79,6 +82,9 @@ from .util.program_status import (
 from .util.reduce import ContextLimitError
 from .util.sound import print_bell
 from .util.terminal import flush_stdin, set_current_conv_name, terminal_state_title
+from .util.turn_state import has_pending_tooluse as _has_pending_tooluse
+from .util.turn_state import mid_turn_hook_msg, tool_uses
+from .util.unrun_results import correction_after_step
 
 logger = logging.getLogger(__name__)
 
@@ -99,9 +105,9 @@ _headless_run: ContextVar[bool] = ContextVar("headless_run", default=False)
 
 
 def _empty_reply_ends_turn(
-    messages: list[Message], output_schema: type | None = None
+    messages: list[Message], output_schema: type | None = None, arrived: bool = False
 ) -> bool:
-    """Whether an empty reply right now ends this headless turn.
+    """Whether an empty reply right now ends this turn: headless, or if it `arrived`.
 
     Models answer a last tool result (or an auto-reply nudge) with an empty
     message, and a replay repeats it until the run fails (#7024). Without
@@ -109,7 +115,7 @@ def _empty_reply_ends_turn(
     a reply without tools, so no empty assistant turn is kept (#4222). An
     `output_schema` request stays an error: an empty reply cannot satisfy it.
     """
-    if not _headless_run.get() or output_schema is not None:
+    if not (arrived or _headless_run.get()) or output_schema is not None:
         return False
     if answered_auto_reply_nudge(messages):
         return True
@@ -127,7 +133,7 @@ def _empty_reply_ends_turn(
                 msg.metadata or {}
             )
         if msg.role == "assistant":
-            if not any(True for _ in ToolUse.iter_from_content(msg.content)):
+            if not tool_uses(msg):
                 # The last reply has no tool call (nothing ran since), or an
                 # earlier tool-free reply already answered the last prompt.
                 return saw_tool_step
@@ -295,7 +301,10 @@ def _apply_resume_msgs(manager: LogManager, resume_msgs: list[Message]) -> None:
             (
                 m
                 for m in reversed(list(manager.log))
-                if key and m.metadata and m.metadata.get("resume_key") == key
+                if key
+                and m.metadata
+                and m.metadata.get("resume_key") == key
+                and not is_other_run_msg(m)
             ),
             None,
         )
@@ -337,9 +346,10 @@ def chat(
     output_format: str = "text",
     resume_msgs: list[Message] | None = None,
     stop_on_answer: bool = False,
-) -> None:
+    piped_input: str | None = None,
+) -> bool:
     """
-    Run the chat loop.
+    Run the chat loop. Returns True if a non-interactive run was interrupted.
 
     prompt_msgs: list of messages to execute in sequence.
     initial_msgs: list of history messages.
@@ -471,10 +481,11 @@ def chat(
             (logdir / "prompt-queue-closed").unlink(missing_ok=True)
 
         # Convert prompt_msgs to a queue for unified handling
-        prompt_queue = list(prompt_msgs)
+        prompt_queue = fit_piped_input(
+            list(prompt_msgs), piped_input, logdir, modelmeta
+        )
 
-        # main loop
-        _run_chat_loop(
+        interrupted = _run_chat_loop(
             manager,
             prompt_queue,
             stream,
@@ -489,6 +500,7 @@ def chat(
         # Includes session-end hook messages. A successful return is the
         # acknowledgement; previously streamed tokens are only provisional.
         manager.write(sync=True)
+        return interrupted
     except SessionCompleteException as e:
         # Trigger session end hooks
         if session_end_msgs := trigger_hook(
@@ -501,12 +513,8 @@ def chat(
             console.log(f"Autonomous mode: {e}. Exiting.")
     finally:
         skill_lifecycle.close()
-        # Safety-net sentinel write.  The primary writes happen inside
-        # _run_chat_loop at the actual break/raise points so the window between
-        # the final _drain_external_prompt_queue() call and the sentinel being
-        # visible is just a few bytecode instructions.  This finally block
-        # catches any exit path we didn't explicitly handle (exceptions, etc.).
-        # touch() is idempotent so double-writing is harmless.
+        # Safety-net sentinel write for exit paths not handled at the break/raise
+        # points inside _run_chat_loop. touch() is idempotent.
         if logdir is not None:
             (logdir / "prompt-queue-closed").touch()
         # Restore the caller's format so nested chat() calls (inline subagents)
@@ -519,6 +527,7 @@ def chat(
         # would not see the parent total across threads.
         _session_tokens.set(_prev_tokens)
         _idle_autowake_blocked.reset(idle_block_token)
+    return False
 
 
 def _run_chat_loop(
@@ -532,11 +541,11 @@ def _run_chat_loop(
     logdir=None,
     output_schema=None,
     stop_on_answer: bool = False,
-):
+) -> bool:
     """Main chat loop - extracted to allow clean exception handling."""
     headless_token = _headless_run.set(not interactive)
     try:
-        _run_chat_loop_inner(
+        return _run_chat_loop_inner(
             manager,
             prompt_queue,
             stream,
@@ -563,11 +572,12 @@ def _run_chat_loop_inner(
     logdir=None,
     output_schema=None,
     stop_on_answer: bool = False,
-):
+) -> bool:
     # After an exhausted interactive provider failure, skip drain/consume until
     # the user submits a normal (non-command) message. Slash commands must not
     # immediately retry parked work under a fresh budget.
     hold_queued_prompts = False
+    headless_interrupt = False  # stopped by Ctrl-C with no user: main exits 130
     parked_waiting = False
     # One bounded closing window per session for owned subagents still
     # running when a non-interactive prompt queue is exhausted.
@@ -586,8 +596,9 @@ def _run_chat_loop_inner(
                 msg = include_paths(msg, manager.workspace)
                 manager.append(msg)
 
-                # Handle user commands
-                if msg.role == "user" and execute_cmd(msg, manager):
+                if msg.role == "user" and execute_cmd(
+                    msg, manager, report_errors=interactive
+                ):
                     if parked_waiting:
                         hold_queued_prompts = True
                     continue
@@ -608,14 +619,12 @@ def _run_chat_loop_inner(
                     # A stopped response is not permission to keep waiting.
                     drain_window.closed = True
                     if _ended_on_user_interrupt(manager.log):
-                        # Ctrl-C stops the whole chain, as in the
-                        # KeyboardInterrupt handler below: queued prompts are
-                        # delivered, not dropped, and nothing generates until
-                        # the user's next message.
+                        # As in the KeyboardInterrupt handler below: deliver
+                        # queued prompts, then generate nothing more.
                         _flush_queued_prompts(manager, prompt_queue)
                         if not interactive:
-                            # No user will speak again: stop before the exit
-                            # drain re-consumes a late prompt.
+                            # No user will speak again: stop before the exit drain.
+                            headless_interrupt = True
                             break
                         hold_queued_prompts = True
                         parked_waiting = True
@@ -624,9 +633,8 @@ def _run_chat_loop_inner(
                 if not interactive:
                     logger.debug("Non-interactive and exhausted prompts")
                     if _await_owned_subagents(manager, drain_window, prompt_queue):
-                        # A child finished inside the closing window: deliver
-                        # it and permit one budgeted continuation, then fall
-                        # through to LOOP_CONTINUE like any other turn.
+                        # A child finished in the closing window: deliver it, permit
+                        # one budgeted continuation, then go on to LOOP_CONTINUE.
                         if _deliver_idle_notifications(manager) and (
                             _process_message_conversation(
                                 manager,
@@ -638,6 +646,10 @@ def _run_chat_loop_inner(
                             )
                         ):
                             drain_window.closed = True
+                            if _ended_on_user_interrupt(manager.log):
+                                _flush_queued_prompts(manager, prompt_queue)
+                                headless_interrupt = True
+                                break
                     else:
                         if prompt_queue:
                             # Accepted steering interrupts the wait without
@@ -718,9 +730,8 @@ def _run_chat_loop_inner(
                         msg = user_input
                         manager.append(msg)
 
-                        # Handle user commands
                         if msg.role == "user" and execute_cmd(
-                            msg, manager, from_user=True
+                            msg, manager, from_user=True, report_errors=True
                         ):
                             if parked_waiting:
                                 hold_queued_prompts = True
@@ -847,8 +858,8 @@ def _run_chat_loop_inner(
             # Signals end the closing window; teardown stays bounded.
             drain_window.closed = True
             if not interactive:
-                # A headless run has no next user message: stop now, or the
-                # exit drain generates again for a late prompt.
+                # No next user message: stop before the exit drain, as above.
+                headless_interrupt = True
                 break
             hold_queued_prompts = True
             parked_waiting = True
@@ -873,10 +884,9 @@ def _run_chat_loop_inner(
                 parked = 0
             if not interactive:
                 raise
-            logger.error("%s %s", LLM_REQUEST_FAILED_PREFIX, e)
-            if not is_output_json() and not is_output_quiet():
-                console.log(f"[red]{LLM_REQUEST_FAILED_PREFIX}[/red] {e}")
-            manager.append(Message("system", f"{LLM_REQUEST_FAILED_PREFIX} {e}"))
+            reason = describe_provider_failure(e)
+            logger.error("%s %s", LLM_REQUEST_FAILED_PREFIX, reason)
+            manager.append(Message("system", f"{LLM_REQUEST_FAILED_PREFIX} {reason}"))
             hold_queued_prompts = True
             parked_waiting = True
             if parked and not is_output_json() and not is_output_quiet():
@@ -897,6 +907,7 @@ def _run_chat_loop_inner(
     ):
         for msg in session_end_msgs:
             manager.append(msg)
+    return headless_interrupt
 
 
 def _park_remaining_prompts(
@@ -1012,6 +1023,9 @@ def _process_message_conversation(
 
     Note: Confirmation is now handled within ToolUse.execute() using the hook system.
     """
+    from .tools.subagent.stop import stop_turn_subagents
+
+    turn_started_at = time.time()
     interrupted = False
     max_steps: int | None = None
     max_steps_str = os.environ.get("GPTME_MAX_STEPS")
@@ -1084,11 +1098,14 @@ def _process_message_conversation(
             # failed run instead of the intended budget stop.
             _finish_stopped_turn(manager, exc)
             raise
-        except KeyboardInterrupt:
+        except KeyboardInterrupt as interrupt:
             if not is_output_json() and not is_output_quiet():
                 console.log("Interrupted during response generation.")
+            save_partial_reply(manager, interrupt)
             if not _close_interrupted_tool_calls(manager):
                 manager.append(Message("system", INTERRUPT_CONTENT))
+            clear_interruptible()  # a second Ctrl-C must not cut the cleanup short
+            stop_turn_subagents(manager, turn_started_at)
             interrupted = True
             _idle_autowake_blocked.set(True)
             break
@@ -1117,17 +1134,21 @@ def _process_message_conversation(
 
         # Tool execution can consume Ctrl-C itself and yield paired results.
         # Stop before compaction or another generation, just as for a decline.
-        if any(
-            msg.content == DECLINED_CONTENT
-            or (
-                msg.role == "system"
-                and not msg.call_id
-                and (msg.metadata or {}).get("interrupt_marker") is True
-            )
+        ctrl_c_consumed = any(
+            msg.role == "system"
+            and not msg.call_id
+            and (msg.metadata or {}).get("interrupt_marker") is True
             for msg in response_msgs
+        )
+        if ctrl_c_consumed or any(
+            msg.content == DECLINED_CONTENT for msg in response_msgs
         ):
             if not is_output_json() and not is_output_quiet():
                 console.log("Execution stopped, returning to prompt.")
+            # Declining a call alone is not a stop: sub-agents keep working then.
+            # A Ctrl-C in the same step is, whatever else the step declined.
+            if ctrl_c_consumed:
+                stop_turn_subagents(manager, turn_started_at)
             interrupted = True
             _idle_autowake_blocked.set(True)
             break
@@ -1135,7 +1156,7 @@ def _process_message_conversation(
         # The reply and all tool results are now visible to step observers.
         try:
             for post_msg in trigger_hook(HookType.STEP_POST, manager=manager):
-                manager.append(post_msg)
+                manager.append(mid_turn_hook_msg(post_msg))
         except SessionCompleteException as exc:
             _finish_stopped_turn(manager, exc)
             raise
@@ -1211,6 +1232,12 @@ def _process_message_conversation(
                 tooluse.is_runnable or tooluse.call_id
                 for tooluse in ToolUse.iter_from_content(last_content)
             )
+        # A reply that reports what no tool did gets one more step.
+        if not (mid_turn_compacted or checkpoint_requested) and (
+            correction := correction_after_step(manager.log.messages, manager.workspace)
+        ):
+            manager.append(correction)
+            has_runnable = True
         if not has_runnable:
             break
 
@@ -1324,22 +1351,6 @@ def _close_interrupted_tool_calls(manager: LogManager, *, quiet: bool = False) -
     return True
 
 
-def _has_pending_tooluse(log: Log) -> bool:
-    """True if the latest assistant message has a tool use whose result the model needs.
-
-    That is a runnable tool use, or any native call: one to a tool that isn't
-    runnable is answered with an error result.
-    """
-    last_content = next(
-        (m.content for m in reversed(log) if m.role == "assistant"),
-        "",
-    )
-    return any(
-        tooluse.is_runnable or tooluse.call_id
-        for tooluse in ToolUse.iter_from_content(last_content)
-    )
-
-
 def _run_post_tool_compaction(manager: LogManager) -> bool:
     """Run always-on compaction after tool results are on the CLI log.
 
@@ -1385,18 +1396,19 @@ def _should_prompt_for_input(log: Log, manager: LogManager | None = None) -> boo
     # Scan the whole suffix after the last assistant/user for control markers.
     # A later tool result must not mask a decline, interrupt, or provider error;
     # a newer user turn supersedes the marker. Tool output with a call_id is
-    # never itself a control marker, even if its text matches one.
+    # never one, even if its text matches; a native call that was denied can be.
     has_recent_return_to_prompt = False
     for msg in reversed(log):
         if msg.role in ("assistant", "user"):
             break
+        meta = msg.metadata or {}
         if (
             msg.role == "system"
-            and not msg.call_id
+            and (not msg.call_id or meta.get("tool_status") == "denied")
             and (
                 msg.content in (INTERRUPT_CONTENT, DECLINED_CONTENT)
                 or msg.content.startswith(LLM_REQUEST_FAILED_PREFIX)
-                or (msg.metadata or {}).get("max_steps_stop") is True
+                or meta.get("max_steps_stop") is True
                 or is_turn_end_marker(msg)
             )
         ):
@@ -1405,7 +1417,7 @@ def _should_prompt_for_input(log: Log, manager: LogManager | None = None) -> boo
 
     # Ask for input when:
     # - No messages at all
-    # - Last non-reminder message was from assistant
+    # - Last non-reminder message was from assistant, or command output for the user
     # - There was an interrupt, decline, or provider error after the last assistant
     # - Last message was pinned (except resume-only prompts like a re-applied
     #   agent profile: those are appended after saved turns, so treating them
@@ -1429,6 +1441,7 @@ def _should_prompt_for_input(log: Log, manager: LogManager | None = None) -> boo
     return (
         not effective_last
         or effective_last.role == "assistant"
+        or (effective_last.metadata or {}).get("command_output") is True
         or has_recent_return_to_prompt
         or (
             effective_last is not None
@@ -1830,23 +1843,16 @@ def step(
         except EmptyStreamError as exc:
             # Only a normal finish is the model ending its turn; a malformed or
             # cut-off response stays a provider error.
-            if not (empty_ends_turn and exc.normal_finish):
+            arrived = exc.empty_message
+            if not exc.normal_finish or not (
+                _empty_reply_ends_turn(log.messages, output_schema, arrived)
+            ):
                 raise
-            logger.warning(
-                "Model ended the run with an empty reply after a tool result"
-            )
+            level = logging.DEBUG if arrived else logging.WARNING
+            logger.log(level, "Model ended the turn with an empty reply")
             # End the turn through the normal loop (background jobs still get
-            # their wait) and leave a hidden stop marker so a resume returns to
-            # the prompt instead of regenerating. No empty assistant message.
-            yield Message(
-                "system",
-                "Model ended the turn with an empty reply.",
-                ui_only=True,
-                hide=True,
-                metadata={"empty_reply": True}  # auto_reply_hook decides
-                if has_tool("complete")
-                else {"session_stop_outcome": "completed"},
-            )
+            # their wait) and leave a hidden stop marker. No empty assistant message.
+            yield empty_reply_marker(headless=_headless_run.get())
             return
         # Retain the parser even for replies with no calls: XML examples in a
         # markdown explanation must not become writes after a format switch.

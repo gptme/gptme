@@ -1,6 +1,6 @@
 import { batch, mergeIntoObservable, observable } from '@legendapp/state';
 import type { ChatConfig, ConversationResponse } from '@/types/api';
-import type { Message, StreamingMessage, ToolUse } from '@/types/conversation';
+import type { GenerationRetry, Message, StreamingMessage, ToolUse } from '@/types/conversation';
 import { DEMO_AGENT, demoConversations, getDemoMessages } from '@/democonversations';
 
 export interface PendingTool {
@@ -65,8 +65,10 @@ export interface ConversationState {
   serverId?: string;
   // Whether this conversation is currently generating
   isGenerating: boolean;
+  /** Set while the server waits to repeat a failed model request. */
+  generationRetry?: GenerationRetry | null;
   // Accepted steering messages still waiting for the next tool boundary
-  pendingSteers?: string[];
+  pendingSteers?: { clientId: string; content: string }[];
   // Whether this conversation has an active event stream
   isConnected: boolean;
   // Generation of the pooled client that owns the current event subscription.
@@ -207,6 +209,14 @@ export function updateConversation(id: string, update: Partial<ConversationState
       isWindowHydrated: false,
     });
   }
+  // A retry notice belongs to one running generation; a start or an end drops it.
+  // A reconnect snapshot that only confirms the running generation keeps it.
+  if (
+    'isGenerating' in update &&
+    update.isGenerating !== conversations$.get(id)?.isGenerating.peek()
+  ) {
+    update = { ...update, generationRetry: null };
+  }
   if ('isGenerating' in update || 'pendingTool' in update || 'executingTool' in update) {
     update = {
       ...update,
@@ -330,20 +340,45 @@ export function removeMessage(id: string, timestamp: string) {
   }
 }
 
-/** Steering messages the server accepted but has not added to the log yet. */
-export function addPendingSteer(id: string, content: string) {
-  const conv = conversations$.get(id);
-  if (!conv) return;
-  conv.pendingSteers.set([...(conv.pendingSteers.peek() ?? []), content]);
+/**
+ * A step that ends without a reply (the model had nothing to add to a tool's
+ * result) would leave its placeholder saying "Thinking...".
+ */
+export function removeEmptyPlaceholder(id: string) {
+  const unanswered = [...(conversations$.get(id)?.data.log.peek() ?? [])]
+    .reverse()
+    .find((message) => 'isComplete' in message && !message.isComplete);
+  if (unanswered?.timestamp && unanswered.content === '') removeMessage(id, unanswered.timestamp);
 }
 
-export function removePendingSteer(id: string, content: string) {
+/** Steering messages the server accepted but has not added to the log yet. */
+export function addPendingSteer(id: string, content: string, clientId: string) {
+  const conv = conversations$.get(id);
+  if (!conv) return;
+  const pending = conv.pendingSteers.peek() ?? [];
+  if (!pending.some((item) => item.clientId === clientId)) {
+    conv.pendingSteers.set([...pending, { clientId, content }]);
+  }
+}
+
+/** Only claim a delivery when it matches a steer from this client. */
+export function removePendingSteer(id: string, content: string, clientId?: string): boolean {
   const conv = conversations$.get(id);
   const pending = conv?.pendingSteers.peek();
-  // The server stores the message trimmed.
-  const index = pending?.findIndex((item) => item.trim() === content.trim()) ?? -1;
-  if (conv && pending && index >= 0) {
-    conv.pendingSteers.set(pending.filter((_, i) => i !== index));
+  if (!conv || !pending) return false;
+  // Older servers return only the trimmed text.
+  const index = pending.findIndex((item) =>
+    clientId ? item.clientId === clientId : item.content.trim() === content.trim()
+  );
+  if (index < 0) return false;
+  conv.pendingSteers.set(pending.filter((_, i) => i !== index));
+  return true;
+}
+
+export function setGenerationRetry(id: string, generationRetry: GenerationRetry | null) {
+  // Called for every streamed token, so write only when there is something to change.
+  if (generationRetry || conversations$.get(id)?.generationRetry?.peek()) {
+    updateConversation(id, { generationRetry });
   }
 }
 
@@ -423,6 +458,33 @@ export function dropAnnouncedTool(id: string, toolId: string) {
       tools.filter((tool) => tool.id !== toolId)
     );
   }
+}
+
+// Approvals answered here or by another viewer, by tool id: a tool skipped here
+// may already run because another viewer approved it. Kept apart from
+// announcedTools, which holds only what the server still waits on: after a Skip
+// no start follows, and a leftover there would keep the turn from settling.
+// Most never start, so only the latest are kept.
+const answeredTools = new Map<string, ToolUse>();
+const MAX_ANSWERED_TOOLS = 20;
+
+/** Drop an answered approval, but remember its tool in case it starts anyway. */
+export function markAnswered(id: string, toolId: string, tooluse: ToolUse) {
+  dropAnnouncedTool(id, toolId);
+  answeredTools.delete(toolId);
+  answeredTools.set(toolId, tooluse);
+  if (answeredTools.size > MAX_ANSWERED_TOOLS) {
+    answeredTools.delete(answeredTools.keys().next().value!);
+  }
+}
+
+/** Take the tool-use of a tool that starts now, if this page knows it. */
+export function takeStartingTool(id: string, toolId: string): ToolUse | undefined {
+  const tools = conversations$.get(id)?.announcedTools?.peek() ?? [];
+  const tooluse = tools.find((tool) => tool.id === toolId)?.tooluse ?? answeredTools.get(toolId);
+  dropAnnouncedTool(id, toolId);
+  answeredTools.delete(toolId);
+  return tooluse;
 }
 
 export function setPendingElicitation(id: string, elicitation: PendingElicitation | null) {

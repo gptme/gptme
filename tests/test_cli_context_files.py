@@ -310,3 +310,16 @@ def test_context_files_reads_legacy_encoded_gptme_toml(tmp_path: Path):
     )
     assert result.exit_code == 0, result.output + result.stderr
     assert "## FILE: README.md" in result.output
+
+
+def test_context_files_survives_a_prompt_file_in_the_old_codec(tmp_path: Path):
+    """A file saved as cp1252 must not stop the export of the files after it."""
+    (tmp_path / "old.md").write_bytes("caf\u00e9\n".encode("cp1252"))
+    result = _invoke(
+        tmp_path,
+        'files = ["old.md", "next.md"]\n',
+        {"next.md": "still here\n"},
+    )
+    assert result.exit_code == 0, result.output + result.stderr
+    assert "## FILE: old.md" in result.output
+    assert "still here" in result.output

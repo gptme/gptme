@@ -611,12 +611,12 @@ def test_subagent_wait_basic(offline_agent):
         agent_id="test-wait-agent", prompt="Simple quick task", model=offline_agent
     )
 
-    # mock/echo replies once and never calls `complete`, so a finished agent is a
-    # `failure`. Pinning it means a still-running agent fails the test instead of
-    # outliving the isolation that offline_agent restores on teardown.
+    # mock/echo replies once in plain text, which is the agent's answer. Pinning
+    # the status means a still-running agent fails the test instead of outliving
+    # the isolation that offline_agent restores on teardown.
     result = subagent_wait("test-wait-agent", timeout=30)
     assert isinstance(result, dict)
-    assert result.get("status") == "failure", result
+    assert result.get("status") == "success", result
 
 
 @pytest.mark.slow
@@ -813,6 +813,7 @@ def test_subprocess_actual_process_creation(offline_agent):
             logdir=logdir,
             model=offline_agent,
             workspace=Path(tmpdir),
+            parent_allow_hosts=None,
         )
 
         try:
@@ -866,6 +867,7 @@ def test_subprocess_control_hook_delivers_queued_steer(
         logdir=logdir,
         model="mock/echo",
         workspace=tmp_path,
+        parent_allow_hosts=None,
     )
     assert process.wait(timeout=30) == 0
 
@@ -930,14 +932,14 @@ def test_subagent_wait_uses_monitor_outcome_after_process_exit(
             execution_mode="subprocess",
             timeout=1,
         )
-        join_monitor = monitor.join
+        is_alive = monitor.is_alive
 
-        def observe_join(timeout: float | None = None) -> None:
-            if timeout:
-                waiter_started.set()
-            join_monitor(timeout)
+        def observe_wait() -> bool:
+            if threading.current_thread() is not threading.main_thread():
+                waiter_started.set()  # the pool's subagent_wait
+            return is_alive()
 
-        monkeypatch.setattr(monitor, "join", observe_join)
+        monkeypatch.setattr(monitor, "is_alive", observe_wait)
         _subagents.append(sa)
         monitor.start()
         try:
@@ -960,7 +962,7 @@ def test_subagent_wait_uses_monitor_outcome_after_process_exit(
         finally:
             allow_completion.set()
             allow_notification.set()
-            join_monitor(timeout=10)
+            monitor.join(timeout=10)
             assert not monitor.is_alive()
 
 
@@ -988,6 +990,7 @@ def test_subprocess_crash_surfaces_real_stderr_tail(monkeypatch, tmp_path):
         logdir=logdir,
         model="mock/does-not-exist",
         workspace=tmp_path,
+        parent_allow_hosts=None,
     )
     subagent = Subagent(
         agent_id="crash-test",
@@ -1039,6 +1042,7 @@ def test_subprocess_command_includes_required_flags():
                 logdir=logdir,
                 model="test-model",
                 workspace=Path(tmpdir),
+                parent_allow_hosts=None,
             )
         stderr_path = Path(captured_kwargs["stderr"].name)
 
@@ -1088,6 +1092,7 @@ def test_subprocess_profile_preserves_profile_tools_and_adds_clarify():
                 model=None,
                 workspace=Path(tmpdir),
                 profile="explorer",
+                parent_allow_hosts=None,
             )
 
     assert "--agent-profile" in captured_cmd
@@ -1126,6 +1131,7 @@ def test_subprocess_no_profile_includes_complete_and_clarify():
                 model=None,
                 workspace=Path(tmpdir),
                 profile=None,
+                parent_allow_hosts=None,
             )
 
     assert "--tools" in captured_cmd
@@ -1173,6 +1179,7 @@ def test_subprocess_profile_without_toollist_includes_complete_and_clarify():
                 model=None,
                 workspace=Path(tmpdir),
                 profile="custom",
+                parent_allow_hosts=None,
             )
 
     assert "--tools" in captured_cmd
@@ -1208,6 +1215,7 @@ def test_subprocess_sets_progress_env_vars():
                 logdir=logdir,
                 model=None,
                 workspace=Path(tmpdir),
+                parent_allow_hosts=None,
             )
 
     assert "GPTME_SUBAGENT_AGENT_ID" in captured_env
@@ -1547,6 +1555,7 @@ def test_subprocess_working_directory(offline_agent):
             logdir=logdir,
             model=offline_agent,
             workspace=workspace,
+            parent_allow_hosts=None,
         )
 
         try:
@@ -1795,9 +1804,9 @@ def test_subprocess_mode_execution_basic(offline_agent):
     # Wait for completion with a reasonable timeout
     result = subagent_wait("test-subprocess-exec", timeout=60)
     assert isinstance(result, dict)
-    # mock/echo replies but never calls `complete`, which is reported as a failure
-    assert result["status"] == "failure", result
-    assert "did not complete properly" in str(result["result"])
+    # mock/echo replies in plain text, which is the agent's answer
+    assert result["status"] == "success", result
+    assert str(result["result"]).startswith("Echo: ")
     assert "Echo: " in (sa.logdir / "conversation.jsonl").read_text()
 
 
@@ -2080,6 +2089,7 @@ def test_profile_hard_tool_enforcement():
             context_include=None,
             workspace=Path("/tmp"),
             profile_name="explorer",
+            parent_allow_hosts=None,
         )
 
     # set_tools should have been called with only allowed tools
@@ -2139,6 +2149,7 @@ def test_profile_no_restriction_skips_set_tools():
             context_include=None,
             workspace=Path("/tmp"),
             profile_name="developer",
+            parent_allow_hosts=None,
         )
 
     # set_tools should NOT have been called (no restrictions to enforce)
@@ -2192,6 +2203,7 @@ def test_create_subagent_thread_loads_signal_tools_for_default_profile(tmp_path)
             context_include=None,
             workspace=tmp_path,
             profile_name=None,
+            parent_allow_hosts=None,
         )
 
     assert [call.args[0] for call in mock_load_tool.call_args_list] == [
@@ -2287,6 +2299,7 @@ def test_create_subagent_thread_warns_on_unknown_profile_tools(tmp_path):
             context_include=None,
             workspace=tmp_path,
             profile_name="test",
+            parent_allow_hosts=None,
         )
 
     mock_warn.assert_called_once()
@@ -2352,6 +2365,7 @@ def test_create_subagent_thread_profile_glob_filters_tools(tmp_path):
             context_include=None,
             workspace=tmp_path,
             profile_name="discord-reader",
+            parent_allow_hosts=None,
         )
 
     mock_warn.assert_not_called()
@@ -3383,6 +3397,7 @@ def test_hint_allowlist_filters_subagent_tools(
             context_include=None,
             workspace=tmp_path,
             profile_name="readonly",
+            parent_allow_hosts=None,
         )
 
     # set_tools must have been called with the hint-filtered tool list
@@ -3826,6 +3841,9 @@ def test_subagent_pipeline_timeout_is_total_deadline():
 
     from gptme.tools.subagent import subagent_pipeline
 
+    # Once per item the timeout adds up to 4 s, once in total it stays at 0.1 s. That
+    # leaves a slow machine plenty of time below the limit of 2 s.
+    items = [(f"item{i}", f"task {i}") for i in range(40)]
     release_waits = threading.Event()
     created_threads = []
     real_thread = threading.Thread
@@ -3836,7 +3854,7 @@ def test_subagent_pipeline_timeout_is_total_deadline():
         return thread
 
     def slow_wait(agent_id, **kwargs):
-        release_waits.wait(timeout=1)
+        release_waits.wait(timeout=10)
         return {"status": "success", "result": f"late {agent_id}"}
 
     try:
@@ -3847,9 +3865,9 @@ def test_subagent_pipeline_timeout_is_total_deadline():
         ):
             started = time.perf_counter()
             results = subagent_pipeline(
-                [("a", "task A"), ("b", "task B"), ("c", "task C")],
+                items,
                 lambda item, prev: item,
-                timeout=0.05,
+                timeout=0.1,
             )
             elapsed = time.perf_counter() - started
     finally:
@@ -3857,12 +3875,8 @@ def test_subagent_pipeline_timeout_is_total_deadline():
         for thread in created_threads:
             thread.join(timeout=1)
 
-    assert elapsed < 0.12
-    assert [item[0]["status"] for item in results] == [
-        "timeout",
-        "timeout",
-        "timeout",
-    ]
+    assert elapsed < 2
+    assert [item[0]["status"] for item in results] == ["timeout"] * len(items)
 
 
 def test_subagent_pipeline_timeout_result_is_stable_snapshot():
@@ -5326,6 +5340,7 @@ def _run_child_thread_capturing_tools(tmp_path, **kwargs) -> set[str]:
                 context_mode="full",
                 context_include=None,
                 workspace=tmp_path,
+                parent_allow_hosts=None,
                 **kwargs,
             )
         except BaseException as e:  # pragma: no cover - surfaced below
@@ -5386,7 +5401,12 @@ def _subprocess_tools_value(tmp_path, **kwargs) -> str:
     logdir.mkdir()
     with patch("gptme.tools.subagent.execution.subprocess.Popen", fake_popen):
         _run_subagent_subprocess(
-            prompt="task", logdir=logdir, model=None, workspace=tmp_path, **kwargs
+            prompt="task",
+            logdir=logdir,
+            model=None,
+            workspace=tmp_path,
+            parent_allow_hosts=None,
+            **kwargs,
         )
     return captured_cmd[captured_cmd.index("--tools") + 1]
 

@@ -85,7 +85,9 @@ and output. A rejected call is marked as failed and does not run.
 
 - **Default** asks the client for permission when a tool needs confirmation.
   You can allow or reject the call once, or remember the decision for that
-  kind of tool call in the current session.
+  kind of tool call in the current session. The question contains what
+  will run or be written, the file's name, and a warning when the call looks risky
+  (see :doc:`security`).
 - **Auto** skips permission prompts. Use it only when you trust the agent
   to run the available tools without asking, including file edits and shell
   commands.
@@ -100,7 +102,9 @@ so you can reopen a thread after restarting the client.
 When you reopen a thread, the client receives the visible user and assistant
 messages in order. The replay excludes hidden messages, system prompts, and
 tool output. Cancelling a turn stops further generation and tool calls.
-It does not undo changes a tool has already made.
+It does not undo changes a tool has already made. Your next message continues
+the same conversation. If the stopped command is still running, gptme waits
+for it to end first.
 
 Use gptme as a Python client
 ----------------------------
@@ -185,6 +189,8 @@ For ACP client developers, the main requests and notifications are:
 ``session/cancel``
     Interrupts the current turn. The pending prompt returns ``cancelled``.
     The worker checks for cancellation between tokens, tool calls, and steps.
+    The session stays usable: the next ``session/prompt`` continues it with the
+    same folder, MCP servers, mode, and remembered permissions.
 
 Troubleshooting
 ---------------

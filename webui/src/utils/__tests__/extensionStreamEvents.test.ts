@@ -63,6 +63,26 @@ describe('parseExtensionStreamLine', () => {
       type: 'tool_pending',
       tool: { toolId: 't1', title: 'shell', body: JSON.stringify({ command: 'ls' }, null, 2) },
     });
+    // What the server needs shown with the approval, e.g. what an MCP load will launch.
+    const header = "Load MCP server 'files'?\nCommand: npx files-server";
+    const load = { tool: 'mcp', content: 'load files', confirmation_header: header };
+    const tool = { toolId: 't1', title: 'mcp', body: 'load files', header };
+    expect(line({ type: 'tool_pending', tool_id: 't1', tooluse: load })).toEqual({
+      type: 'tool_pending',
+      tool,
+    });
+    expect(
+      line({
+        type: 'connected',
+        session_id: 's1',
+        pending_tools: [{ tool_id: 't1', tooluse: load }],
+      })
+    ).toMatchObject({ pendingTools: [tool] });
+    // Why the guardrails call it risky.
+    const read = { tool: 'shell', content: 'cat ~/.ssh/id_rsa', guardrail_warning: 'Secret path' };
+    expect(line({ type: 'tool_pending', tool_id: 't1', tooluse: read })).toMatchObject({
+      tool: { body: 'cat ~/.ssh/id_rsa', warning: 'Secret path' },
+    });
     expect(line({ type: 'tool_pending', tool_id: 't1', auto_confirm: true })).toEqual({
       type: 'tool_running',
       toolId: 't1',
@@ -88,6 +108,14 @@ describe('parseExtensionStreamLine', () => {
       executingTools: ['e1'],
       pendingTools: [{ toolId: 'p1', title: 'save a', body: 'x' }],
     });
+  });
+
+  it('reads a dropped reply being asked again as a retry', () => {
+    expect(
+      parseExtensionStreamLine(
+        'data: {"type":"generation_retry","attempt":2,"max_attempts":11,"delay":1,"reason":"The reply broke off"}'
+      )
+    ).toEqual({ type: 'retry' });
   });
 
   it('ignores non-data and malformed lines', () => {

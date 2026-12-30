@@ -4,6 +4,7 @@ Log is an immutable wrapper around a list of Messages with JSON serialization.
 LogManager handles conversation persistence, branching, views, and file locking.
 """
 
+import atexit
 import errno
 import hashlib
 import importlib
@@ -15,6 +16,7 @@ import stat
 import textwrap
 import threading
 import time
+import weakref
 from typing import Any
 
 try:
@@ -35,7 +37,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
-from io import FileIO
+from io import BytesIO, FileIO, TextIOWrapper
 from itertools import islice, zip_longest
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
@@ -47,6 +49,7 @@ from typing import (
 
 from dateutil.parser import isoparse
 from rich import print
+from rich.markup import escape
 
 from ..config import ChatConfig
 from ..dirs import get_logs_dir
@@ -54,21 +57,26 @@ from ..message import (
     Message,
     _migrate_metadata,
     attachment_hash_key,
+    is_other_run_msg,
     len_tokens,
     print_msg,
 )
 from ..tools import ToolUse
+from ..util.clock import isoformat_with_offset
 from ..util.content import is_message_command
 from ..util.context import enrich_messages_with_context
 from ..util.conversation_ids import conversation_id_error, validate_conversation_id
+from ..util.env_flag import env_flag
 from ..util.generate_name import display_name_from_id
 from ..util.reduce import (
     _drop_orphaned_tool_pairs,
     limit_log,
 )
+from ..util.terminal import strip_escape_sequences
 from ..util.uri import URI
 from . import eventlog
 from .durability import existing_parent, sync_directories, sync_directory
+from .lazy import LazyLogs, RawTranscript
 
 PathLike: TypeAlias = str | Path
 
@@ -120,6 +128,17 @@ def _reset_lock_owners_after_fork() -> None:
 if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_reset_lock_owners_after_fork)
 
+# Managers to unlock at exit. Weak on purpose: an exit callback per manager
+# would keep each one, its whole log and its lock alive until the process ends.
+_lock_holders: "weakref.WeakSet[LogManager]" = weakref.WeakSet()
+
+
+@atexit.register
+def _release_locks_at_exit() -> None:
+    for manager in list(_lock_holders):
+        manager._release_lock()
+
+
 # Field names accepted by Message.__init__, used to drop unknown keys when
 # reading stored logs (forward-compatibility with logs from newer versions).
 _MESSAGE_FIELD_NAMES = frozenset(
@@ -127,6 +146,21 @@ _MESSAGE_FIELD_NAMES = frozenset(
     for f in fields(Message)
     if f.name not in ("unknown_fields", "_unknown_fields_content")
 )
+
+
+def workspace_for_logdir(logdir: Path) -> Path:
+    """Workspace of the conversation in *logdir*, read without loading its log."""
+    ws = logdir / "workspace"
+    if ws.is_symlink() or ws.exists():
+        return ws.resolve()
+    # Fallback: if symlink creation failed (e.g. Windows without symlink privileges),
+    # retrieve the canonical workspace from the saved chat config.
+    try:
+        from ..config.chat import ChatConfig
+
+        return ChatConfig.from_logdir(logdir).workspace
+    except Exception:
+        return ws.resolve()
 
 
 def conversation_name_error(value: str) -> str | None:
@@ -410,10 +444,12 @@ class Log:
         return self.replace(messages=self.messages[:-1])
 
     @classmethod
-    def read_jsonl(cls, path: PathLike, limit=None) -> "Log":
+    def read_jsonl(
+        cls, path: PathLike, limit=None, *, raw: RawTranscript | None = None
+    ) -> "Log":
         output = Path(path).resolve()
         snapshot: list[os.stat_result] = []
-        gen: Iterator[Message] = _gen_read_jsonl(output, snapshot=snapshot)
+        gen: Iterator[Message] = _gen_read_jsonl(output, snapshot=snapshot, raw=raw)
         if limit:
             gen = islice(gen, limit)
         messages = list(gen)
@@ -1511,18 +1547,13 @@ def _is_backup_branch(name: str, branches: Iterable[str]) -> bool:
     return False
 
 
-def _legacy_alias_hash(file_hashes: dict[str, str], key: str) -> str | None:
-    """Return a hash stored under another spelling of the attachment at ``key``."""
-    for path, digest in file_hashes.items():
-        if path != key and attachment_hash_key(Path(path)) == key:
-            return digest
-    return None
-
-
-def _has_unclaimed_attachment(
+def _legacy_alias_hashes(
     files: list[Path | URI], file_hashes: dict[str, str]
-) -> bool:
-    """True if a local attachment has neither its own hash nor a legacy alias.
+) -> dict[str, str]:
+    """Map attachments to a hash stored under another spelling of their path.
+
+    Empty if a local attachment has neither its own hash nor a legacy alias.
+    Resolves each stored path once: a message can carry hundreds of files.
 
     A legacy log keeps one attach-time hash per file. An alias is matched by
     resolving it *today*, so a retargeted symlink can point at another attached
@@ -1531,10 +1562,21 @@ def _has_unclaimed_attachment(
     Missing or inaccessible attachments still count: they may have owned an
     alias when attached, regardless of whether they can be snapshotted today.
     """
-    keys = {attachment_hash_key(Path(path)) for path in file_hashes}
-    return any(
-        not isinstance(f, URI) and attachment_hash_key(f) not in keys for f in files
-    )
+    keys = {path: attachment_hash_key(Path(path)) for path in file_hashes}
+    claimed = set(keys.values())
+    if any(
+        not isinstance(f, URI) and attachment_hash_key(f) not in claimed for f in files
+    ):
+        return {}
+    aliases: dict[str, str] = {}
+    for path, key in keys.items():
+        if path != key:
+            aliases.setdefault(key, file_hashes[path])
+    return aliases
+
+
+class ConversationLockedError(RuntimeError):
+    """Another process holds the conversation's writer lock."""
 
 
 class LogManager:
@@ -1621,10 +1663,7 @@ class LogManager:
             )
             with gate:
                 self.logdir.mkdir(parents=True, exist_ok=True)
-                self._lockfile = self.logdir / ".lock"
-                self._lockfile.touch(exist_ok=True)
-                self._lock_fd = FileIO(self._lockfile, "r+")
-                self._acquire_lock()
+                self._open_lock()
         else:
             self.logdir.mkdir(parents=True, exist_ok=True)
 
@@ -1632,61 +1671,40 @@ class LogManager:
         # prompt files must stay byte-identical even if their live source changes.
         initial_messages = self.snapshot_message_files(log or [])
 
-        # load branches from adjacent files
-        self._branches = {self.current_branch: Log(initial_messages)}
-        if (self.logdir / "conversation.jsonl").exists():
-            _branch = "main"
-            if _branch not in self._branches:
-                self._branches[_branch] = self._load_snapshotted(
-                    self.logdir / "conversation.jsonl"
-                )
-        for file in self.logdir.glob("branches/*.jsonl"):
-            if file.name == self.logdir.name:
-                continue
-            _branch = file.stem
-            if _branch not in self._branches:
-                self._branches[_branch] = self._load_snapshotted(file)
-
-        # Remember unreadable sibling transcripts independently of the active
+        # Adjacent files are read here but parsed on first access: most
+        # callers only need the active branch or view.
+        # Unreadable transcripts are remembered independently of the active
         # branch. An empty parse is not permission to replace its source file.
-        self._unreadable_transcripts = {
-            name: path
-            for name, log in self._branches.items()
-            if (path := log.persisted_path) is not None
-            and not log.messages
-            and log.persisted_size
-        }
+        self._unreadable_transcripts: dict[str, Path] = {}
+        self._branches = LazyLogs(self._load_branch)
+        self._branches[self.current_branch] = Log(initial_messages)
+        main_path = self.logdir / "conversation.jsonl"
+        if "main" not in self._branches and main_path.exists():
+            self._branches.add_file("main", main_path)
+        for file in self.logdir.glob("branches/*.jsonl"):
+            if file.name != self.logdir.name and file.stem not in self._branches:
+                self._branches.add_file(file.stem, file)
 
-        # Load lossless snapshot (written by manual compaction to preserve full history)
-        self._lossless_log: Log | None = None
+        # Lossless snapshot (written by manual compaction to preserve full history)
+        self._main_lossless = LazyLogs(self._load_snapshotted)
         lossless_path = self.logdir / "lossless.jsonl"
         if lossless_path.exists():
-            self._lossless_log = self._load_snapshotted(lossless_path)
+            self._main_lossless.add_file("main", lossless_path)
 
         # Non-main archives belong to the branch, never the shared main history.
-        self._branch_lossless_logs: dict[str, Log] = {}
+        self._branch_lossless_logs = LazyLogs(self._load_snapshotted)
         # Retain reads of this PR's earlier layout; new writes use a separate
         # namespace so archive directories cannot collide with branch transcripts.
-        archives = {
-            archive.parent.name: archive
-            for archive in self.logdir.glob("branches/*/lossless.jsonl")
-        }
-        archives.update(
-            (archive.stem, archive)
-            for archive in self.logdir.glob("branch-archives/*.jsonl")
-        )
-        for branch, archive in archives.items():
-            self._branch_lossless_logs[branch] = self._load_snapshotted(archive)
+        for archive in self.logdir.glob("branches/*/lossless.jsonl"):
+            self._branch_lossless_logs.add_file(archive.parent.name, archive)
+        for archive in self.logdir.glob("branch-archives/*.jsonl"):
+            self._branch_lossless_logs.add_file(archive.stem, archive)
 
-        # Load view branches (compacted views stored in views/ directory)
-        self._views: dict[str, Log] = {}
+        # View branches (compacted views stored in views/ directory)
+        self._views = LazyLogs(self._load_snapshotted)
         self._view_branches = self._load_view_branches()
-        views_dir = self.logdir / "views"
-        if views_dir.exists():
-            for file in views_dir.glob("*.jsonl"):
-                view_name = file.stem
-                self._views[view_name] = self._load_snapshotted(file)
-                logger.debug(f"Loaded view branch: {view_name}")
+        for file in self.logdir.glob("views/*.jsonl"):
+            self._views.add_file(file.stem, file)
 
         # Restore the last active view unless the caller selected one.
         # Compaction switches are otherwise in-memory and lost on the next
@@ -1706,6 +1724,13 @@ class LogManager:
         # Publish only a fully initialized manager. In particular, a failed
         # lock acquisition must leave the caller's current log untouched.
         _current_log_var.set(self)
+
+    def _open_lock(self) -> None:
+        """Take the lifetime lock. Caller holds the lifecycle gate."""
+        self._lockfile = self.logdir / ".lock"
+        self._lockfile.touch(exist_ok=True)
+        self._lock_fd = FileIO(self._lockfile, "r+")
+        self._acquire_lock()
 
     def _acquire_lock_fd(self) -> bool:
         """Acquire the OS lock and record ownership; false means same-process reuse."""
@@ -1749,16 +1774,20 @@ class LogManager:
 
         Uses fcntl on Unix, msvcrt on Windows.
         """
-        import atexit
-
         assert self._lock_fd is not None, "_acquire_lock called without open fd"
 
         try:
             reused = not self._acquire_lock_fd()
-            atexit.register(self._release_lock)
+            _lock_holders.add(self)
             if reused:
                 return
-        except (BlockingIOError, OSError, PermissionError):
+        except (BlockingIOError, OSError, PermissionError) as e:
+            if e.errno in (errno.ENOSPC, errno.EDQUOT):
+                # We hold the lock but can't write our PID: the disk is full,
+                # and no other instance is involved.
+                self._lock_fd.close()
+                self._lock_fd = None
+                raise
             # Lock is held - check if it's us or another process
             lock_pid = self._read_lock_pid()
 
@@ -1775,11 +1804,11 @@ class LogManager:
                         self._acquire_lock_fd()
                     except (BlockingIOError, OSError, PermissionError):
                         continue
-                    atexit.register(self._release_lock)
+                    _lock_holders.add(self)
                     return
                 self._lock_fd.close()
                 self._lock_fd = None
-                raise RuntimeError(
+                raise ConversationLockedError(
                     f"Another gptme instance is using {self.logdir}"
                 ) from None
 
@@ -1790,7 +1819,7 @@ class LogManager:
                     # Process is alive - can't acquire lock
                     self._lock_fd.close()
                     self._lock_fd = None
-                    raise RuntimeError(
+                    raise ConversationLockedError(
                         f"Another gptme instance (PID {lock_pid}) is using "
                         f"{self.logdir}"
                     )
@@ -1804,7 +1833,7 @@ class LogManager:
                     self._lock_fd = FileIO(self._lockfile, "r+")
                     # Retry lock acquisition
                     reused = not self._acquire_lock_fd()
-                    atexit.register(self._release_lock)
+                    _lock_holders.add(self)
                     if reused:
                         return
                     return
@@ -1812,7 +1841,7 @@ class LogManager:
             # Could not read PID - fail with generic message
             self._lock_fd.close()
             self._lock_fd = None
-            raise RuntimeError(
+            raise ConversationLockedError(
                 f"Another gptme instance is using {self.logdir}"
             ) from None
 
@@ -1844,7 +1873,7 @@ class LogManager:
     def _read_lock_pid(self) -> int | None:
         """Read PID from lock file, or None if unreadable."""
         try:
-            with open(self._lockfile) as f:
+            with open(self._lockfile, encoding="utf-8") as f:
                 lock_pid_str = f.read().strip()
                 if lock_pid_str.isdigit():
                     return int(lock_pid_str)
@@ -1909,17 +1938,7 @@ class LogManager:
     @property
     def workspace(self) -> Path:
         """Path to workspace directory (resolves symlink if exists)."""
-        ws = self.logdir / "workspace"
-        if ws.is_symlink() or ws.exists():
-            return ws.resolve()
-        # Fallback: if symlink creation failed (e.g. Windows without symlink privileges),
-        # retrieve the canonical workspace from the saved chat config.
-        try:
-            from ..config.chat import ChatConfig
-
-            return ChatConfig.from_logdir(self.logdir).workspace
-        except Exception:
-            return ws.resolve()
+        return workspace_for_logdir(self.logdir)
 
     @property
     def log(self) -> Log:
@@ -2038,7 +2057,7 @@ class LogManager:
             self._branches[self.current_branch] = self._branches[
                 self.current_branch
             ].append(msg)
-            if self._lossless_log is not None and self.current_branch == "main":
+            if self.current_branch == "main" and self._lossless_log is not None:
                 self._lossless_log = self._lossless_log.append(msg)
             elif self.current_branch in self._branch_lossless_logs:
                 self._branch_lossless_logs[self.current_branch] = (
@@ -2051,7 +2070,7 @@ class LogManager:
             # Not on a view, append to current branch normally (no dual-write)
             self.log = self.log.append(msg)
             # Keep lossless snapshot current when on main (manual-compact path)
-            if self._lossless_log is not None and self.current_branch == "main":
+            if self.current_branch == "main" and self._lossless_log is not None:
                 self._lossless_log = self._lossless_log.append(msg)
             elif self.current_branch in self._branch_lossless_logs:
                 self._branch_lossless_logs[self.current_branch] = (
@@ -2078,8 +2097,10 @@ class LogManager:
 
         file_hashes = dict(msg.file_hashes)  # Start with existing hashes
         # Judged on the hashes as loaded: the loop adds snapshots as it goes.
-        trust_aliases = preserve_existing and not _has_unclaimed_attachment(
-            msg.files, msg.file_hashes
+        aliases = (
+            _legacy_alias_hashes(msg.files, msg.file_hashes)
+            if preserve_existing
+            else {}
         )
         for filepath in msg.files:
             # Skip URIs - they can't be stored locally
@@ -2087,16 +2108,15 @@ class LogManager:
                 continue
             try:
                 key = attachment_hash_key(filepath)
-                if trust_aliases:
-                    # Before #5991 the attach-time hash was keyed by the path
-                    # as typed, so a reload missed it and snapshotted the
-                    # file's current content under the resolved key. That
-                    # alias is the version the user attached: adopt it.
-                    alias_hash = _legacy_alias_hash(file_hashes, key)
-                    if alias_hash and get_stored_path(
-                        self.logdir, alias_hash, filepath.suffix
-                    ):
-                        file_hashes[key] = alias_hash
+                # Before #5991 the attach-time hash was keyed by the path as
+                # typed, so a reload missed it and snapshotted the file's
+                # current content under the resolved key. That alias is the
+                # version the user attached: adopt it.
+                alias_hash = aliases.get(key)
+                if alias_hash and get_stored_path(
+                    self.logdir, alias_hash, filepath.suffix
+                ):
+                    file_hashes[key] = alias_hash
                 existing_hash = file_hashes.get(key)
                 if (
                     preserve_existing
@@ -2119,8 +2139,8 @@ class LogManager:
         # Return message with updated hashes (Message is frozen, so replace)
         return replace(msg, file_hashes=file_hashes)
 
-    def _load_snapshotted(self, path: Path) -> Log:
-        """Read a transcript and snapshot its attachments.
+    def _load_snapshotted(self, _name: str, raw: RawTranscript) -> Log:
+        """Parse a transcript and snapshot its attachments.
 
         Snapshotting can replace a message object (a legacy row without file
         hashes, or a deleted store entry) without changing what is on disk, so
@@ -2129,9 +2149,23 @@ class LogManager:
         write() would rewrite it from this stale copy over other managers'
         appends.
         """
-        log = Log.read_jsonl(path)
+        log = Log.read_jsonl(raw.path, raw=raw)
         messages = self.snapshot_message_files(log.messages)
         return log.replace(messages=messages, loaded=tuple(messages))
+
+    def _load_branch(self, name: str, raw: RawTranscript) -> Log:
+        log = self._load_snapshotted(name, raw)
+        if not log.messages and log.persisted_size:
+            self._unreadable_transcripts[name] = raw.path
+        return log
+
+    @property
+    def _lossless_log(self) -> Log | None:
+        return self._main_lossless.get("main")
+
+    @_lossless_log.setter
+    def _lossless_log(self, log: Log) -> None:
+        self._main_lossless["main"] = log
 
     def snapshot_message_files(self, msgs: list[Message]) -> list[Message]:
         """Snapshot message attachments while preserving valid existing hashes."""
@@ -2140,6 +2174,7 @@ class LogManager:
     def _require_writable_transcript(self, branch: str | None = None) -> None:
         if branch is None:
             branch = self.current_branch
+        self._branches.get(branch)  # parse it: that is what finds it unreadable
         if path := self._unreadable_transcripts.get(branch):
             raise UnreadableConversationError(path)
 
@@ -2179,8 +2214,13 @@ class LogManager:
 
         # Persist the recall archive before advancing the active transcript.
         # A failed archive write must leave the on-disk conversation unchanged.
-        if self._lossless_log is not None and self.logdir:
-            lossless_path = self.logdir / "lossless.jsonl"
+        # A sibling nobody looked up has no local changes: its file is only synced.
+        lossless_path = self.logdir / "lossless.jsonl"
+        if self.current_branch != "main" and self._main_lossless.nothing_to_write(
+            "main", lossless_path
+        ):
+            paths.add(lossless_path)
+        elif self._lossless_log is not None and self.logdir:
             if self.current_branch == "main" or not _unchanged_since_persisted(
                 self._lossless_log, lossless_path
             ):
@@ -2189,13 +2229,20 @@ class LogManager:
                 )
             paths.add(lossless_path)
 
-        for branch, archive in self._branch_lossless_logs.items():
+        for branch in self._branch_lossless_logs:
             if not branches and branch != self.current_branch:
                 continue
             archive_path = self.logdir / "branch-archives" / f"{branch}.jsonl"
             # A prior append may have written without syncing. Keep unchanged
             # archives in the final durability barrier without rewriting them.
             paths.add(archive_path)
+            # One still in the legacy layout is not at archive_path: migrate it.
+            if (
+                branch != self.current_branch
+                and self._branch_lossless_logs.nothing_to_write(branch, archive_path)
+            ):
+                continue
+            archive = self._branch_lossless_logs[branch]
             # A loaded, locally unchanged archive is not ours to rewrite: another
             # manager may have appended since load. Disk-size drift must not turn
             # this no-op into a stale full rewrite via Log._can_append(). An
@@ -2235,7 +2282,14 @@ class LogManager:
         if branches:
             branches_dir = self.logdir / "branches"
             branches_dir.mkdir(parents=True, exist_ok=True)
-            for branch, log in self._branches.items():
+            for branch in self._branches:
+                stored = self.logdir / "conversation.jsonl"
+                if branch != "main":
+                    stored = branches_dir / f"{branch}.jsonl"
+                if self._branches.nothing_to_write(branch, stored):
+                    paths.add(stored)
+                    continue
+                log = self._branches[branch]
                 if branch in self._unreadable_transcripts:
                     continue
                 if branch == "main":
@@ -2261,9 +2315,12 @@ class LogManager:
             if self._views:
                 views_dir = self.logdir / "views"
                 views_dir.mkdir(parents=True, exist_ok=True)
-                for view_name, log in self._views.items():
+                for view_name in self._views:
                     view_path = views_dir / f"{view_name}.jsonl"
                     paths.add(view_path)
+                    if self._views.nothing_to_write(view_name, view_path):
+                        continue
+                    log = self._views[view_name]
                     if view_name == self.current_view or not _unchanged_since_persisted(
                         log, view_path
                     ):
@@ -2313,6 +2370,7 @@ class LogManager:
             return None
         trace_path = self.logdir / self._TRACE_FILENAME
         with NamedTemporaryFile(
+            encoding="utf-8",
             mode="w",
             dir=self.logdir,
             prefix=f".{self._TRACE_FILENAME}.",
@@ -2341,7 +2399,7 @@ class LogManager:
         if not trace_path.exists():
             return None
         try:
-            data = json.loads(trace_path.read_text())
+            data = json.loads(trace_path.read_text(encoding="utf-8"))
             return ModelSelectionTrace.from_dict(data)
         except (json.JSONDecodeError, ValueError):
             logger.warning(
@@ -2490,7 +2548,7 @@ class LogManager:
         self._branches[branch] = inserted(self._branches[branch])
         if self.current_view is not None and self.current_view in self._views:
             self._views[self.current_view] = inserted(self._views[self.current_view])
-        if self._lossless_log is not None and branch == "main":
+        if branch == "main" and self._lossless_log is not None:
             self._lossless_log = inserted(self._lossless_log)
         if branch in self._branch_lossless_logs:
             self._branch_lossless_logs[branch] = inserted(
@@ -2557,7 +2615,7 @@ class LogManager:
         ]
         for name in views:
             self._views[name] = updated(self._views[name])
-        if self._lossless_log is not None and branch == "main":
+        if branch == "main" and self._lossless_log is not None:
             self._lossless_log = updated(self._lossless_log)
         if branch in self._branch_lossless_logs:
             self._branch_lossless_logs[branch] = updated(
@@ -2578,22 +2636,31 @@ class LogManager:
             lambda messages: [update(m) for m in messages], write=write
         )
 
-    def revise(self, match: Callable[[Message], bool], content: str) -> bool:
+    def revise(
+        self,
+        match: Callable[[Message], bool],
+        content: str,
+        metadata: Callable[[Message], dict | None] | None = None,
+    ) -> bool:
         """Set the content of the messages ``match`` selects, in place.
 
         For a revised transcript (a longer final text for an utterance that
         was already posted), not a user edit: no backup branch is saved.
         Every stored copy of the current branch is updated (see
         ``update_messages``), so switching views afterwards keeps the
-        revision. Returns whether anything changed.
+        revision. *metadata*, if given, maps a revised message to its new
+        metadata. Returns whether anything changed.
         """
-        changed = self.update_messages(
-            lambda msg: (
-                msg.replace(content=content)
-                if match(msg) and msg.content != content
-                else msg
-            )
-        )
+
+        def revise_message(msg: Message) -> Message:
+            if not match(msg):
+                return msg
+            new_metadata = metadata(msg) if metadata else msg.metadata
+            if msg.content == content and msg.metadata == new_metadata:
+                return msg
+            return msg.replace(content=content, metadata=new_metadata)
+
+        changed = self.update_messages(revise_message)
         if changed:
             # The event log sits beside the branch file: record the branch.
             self._write_event_log(
@@ -2766,9 +2833,15 @@ class LogManager:
             undid = updated[-1]
             updated = updated.pop()
             if not quiet:
-                print(
-                    f"[red]  {undid.role}: {textwrap.shorten(undid.content.strip(), width=50, placeholder='...')}[/]",
+                # The model's or a tool's text: no sequence or markup of its own.
+                start = escape(
+                    textwrap.shorten(
+                        strip_escape_sequences(undid.content),
+                        width=50,
+                        placeholder="...",
+                    )
                 )
+                print(f"[red]  {undid.role}: {start}[/]")
             peek = updated[-1] if updated else None
         self._reconcile_branch_history(previous, updated)
         self.log = self._mark_deleted_acp_prompts(previous, updated)
@@ -3133,7 +3206,9 @@ class LogManager:
             self.logdir,
             logsdir / name,
             symlinks=True,
-            ignore=lambda d, _: [".lock"] if Path(d) == self.logdir else [],
+            ignore=lambda d, _: (
+                [".lock", "file-history"] if Path(d) == self.logdir else []
+            ),
         )
         self.logdir = logsdir / name
         self._sync_root = sync_root
@@ -3141,20 +3216,23 @@ class LogManager:
         self.write()
 
     def to_dict(self, branches=False) -> dict:
-        """Returns a dict representation of the log."""
+        """Returns a dict representation of the log, for clients of the server."""
+
+        def rows(msgs: Iterable[Message]) -> list[dict]:
+            return [
+                {**msg.to_dict(), "timestamp": isoformat_with_offset(msg.timestamp)}
+                for msg in msgs
+            ]
+
         d: dict[str, Any] = {
             "id": self.chat_id,
             "name": self.name,
-            "log": [msg.to_dict() for msg in self.log],
+            "log": rows(self.log),
             "logfile": str(self.logfile),
         }
         if branches:
             d["branches"] = {
-                branch: (
-                    [msg.to_dict() for msg in self.log]
-                    if branch == self.current_branch
-                    else [msg.to_dict() for msg in msgs]
-                )
+                branch: rows(self.log if branch == self.current_branch else msgs)
                 for branch, msgs in self._branches.items()
             }
         return d
@@ -3328,6 +3406,8 @@ def _hoist_resume_msgs(msgs: list[Message]) -> list[Message]:
     /tools switch carried the profile into the replacement prompt) is dropped —
     sending both copies would duplicate the instructions in model context.
     """
+    # A message written for another process's run stays on disk but is not sent.
+    msgs = [m for m in msgs if not (m.metadata and is_other_run_msg(m))]
     latest: dict[str, Message] = {}
     for msg in msgs:
         key = msg.metadata.get("resume_key") if msg.metadata else None
@@ -3541,7 +3621,7 @@ def prepare_messages(
 
     # Evidence replay: re-inject relevant earlier messages lost to compaction.
     # Enabled with GPTME_EVIDENCE_REPLAY=1. Only activates when logdir is known.
-    if os.environ.get("GPTME_EVIDENCE_REPLAY") and logdir is not None:
+    if env_flag("GPTME_EVIDENCE_REPLAY") and logdir is not None:
         master_logfile = logdir / "conversation.jsonl"
         if master_logfile.exists():
             from ..util.replay import inject_relevant_evidence  # fmt: skip
@@ -3610,14 +3690,21 @@ def _conversation_logdir(output: Path) -> Path:
 
 
 def _gen_read_jsonl(
-    path: PathLike, *, snapshot: list[os.stat_result] | None = None
+    path: PathLike,
+    *,
+    snapshot: list[os.stat_result] | None = None,
+    raw: RawTranscript | None = None,
 ) -> Generator[Message, None, None]:
     # errors="replace": a log truncated mid-character or otherwise corrupted must
     # not make the conversation (and every listing that reads it) unreadable.
-    with open(path, encoding="utf-8", errors="replace") as file:
+    with (
+        TextIOWrapper(BytesIO(raw.data), encoding="utf-8", errors="replace")
+        if raw is not None
+        else open(path, encoding="utf-8", errors="replace")
+    ) as file:
         # Bind the cursor to the descriptor whose messages we read, never to a
         # pathname that another writer may have replaced after the read.
-        info = os.fstat(file.fileno())
+        info = raw.info if raw is not None else os.fstat(file.fileno())
         if snapshot is not None:
             snapshot.append(info)
         _file_mtime = datetime.fromtimestamp(info.st_mtime, tz=timezone.utc)
@@ -3745,7 +3832,9 @@ def _message_from_json_line(line: str, path: PathLike, file_mtime: datetime) -> 
     files = [parse_file_reference(f) for f in json_data.pop("files", [])]
     file_hashes = json_data.pop("file_hashes", {})
     if "timestamp" in json_data:
-        json_data["timestamp"] = _parse_iso_timestamp(json_data["timestamp"])
+        json_data["timestamp"] = _parse_iso_timestamp(json_data["timestamp"]).replace(
+            fold=json_data.pop("timestamp_fold", 0)
+        )
     else:
         # Old messages lack timestamps; use file mtime instead of
         # datetime.now() (the Message default) to avoid making old

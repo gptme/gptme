@@ -1,3 +1,4 @@
+import codecs
 import errno
 import json
 import locale
@@ -23,6 +24,7 @@ from ..config import get_config
 from ..constants import (
     CONTENT_SIZE_INFO_THRESHOLD,
     CONTENT_SIZE_WARN_THRESHOLD,
+    IMAGE_EXTS,
     INCLUDE_PATHS_MAX_CONTENT,
 )
 from ..message import Message, attachment_hash_key
@@ -35,7 +37,8 @@ from .gh import (
     parse_github_url,
     transform_github_url,
 )
-from .git_cmd import git_inspect_cmd
+from .git_cmd import git_inspect_cmd, git_inspect_env
+from .text_encoding import encoding_note, guess_text
 from .uri import URI
 
 logger = logging.getLogger(__name__)
@@ -191,6 +194,9 @@ def _check_content_size(content: str, source: str) -> str:
     return content
 
 
+_BINARY_MIME_TYPES = ("application/octet-stream", "application/pdf")
+
+
 def _read_head(f: Path, encoding: str, max_chars: int) -> tuple[str, int]:
     with f.open(encoding=encoding) as fh:
         head = fh.read(max_chars + 1)
@@ -200,12 +206,18 @@ def _read_head(f: Path, encoding: str, max_chars: int) -> tuple[str, int]:
 
 
 def read_text_prefix(f: Path, max_chars: int) -> tuple[str, int, bool]:
+    """``_read_text_prefix`` without the codec."""
+    return _read_text_prefix(f, max_chars)[:3]
+
+
+def _read_text_prefix(f: Path, max_chars: int) -> tuple[str, int, bool, str | None]:
     """Read at most ``max_chars`` characters from a text file.
 
-    Returns ``(head, size_bytes, truncated)`` where ``truncated`` is True when
-    the file exceeds ``max_chars`` characters. Raises ``UnicodeDecodeError``
-    for definitively binary MIME types, undecodable files, or prefixes
-    containing a NUL byte.
+    Returns ``(head, size_bytes, truncated, codec)`` where ``truncated`` is True
+    when the file exceeds ``max_chars`` characters, and ``codec`` is the machine's
+    own encoding if the file was read with that instead of UTF-8. Raises
+    ``UnicodeDecodeError`` for definitively binary MIME types, undecodable files,
+    or prefixes containing a NUL byte.
     """
     mime, _ = mimetypes.guess_type(str(f))
     # Block only MIME types that are definitively non-text and whose prefix may
@@ -214,7 +226,7 @@ def read_text_prefix(f: Path, max_chars: int) -> tuple[str, int, bool]:
     # legitimate text formats such as image/svg+xml and video/mp2t (.ts files
     # on some platforms).  For everything else let the capped read + NUL-byte
     # check + Python's UTF-8 codec determine whether the file is binary.
-    if mime in ("application/octet-stream", "application/pdf"):
+    if mime in _BINARY_MIME_TYPES:
         raise UnicodeDecodeError("utf-8", b"", 0, 1, f"binary MIME type: {mime}")
 
     # UTF-8 first, whatever the machine locale: a cp936 box reads a UTF-8
@@ -223,15 +235,34 @@ def read_text_prefix(f: Path, max_chars: int) -> tuple[str, int, bool]:
     # attachment is a raw byte copy (``store_file`` uses ``copy2``), so the
     # file really may be in the locale encoding — hence the fallback rather
     # than a hard-coded UTF-8.
+    codec = None
     try:
         head, size = _read_head(f, "utf-8", max_chars)
     except UnicodeDecodeError:
-        head, size = _read_head(f, locale.getpreferredencoding(False), max_chars)
+        codec = codecs.lookup(locale.getpreferredencoding(False)).name
+        head, size = _read_head(f, codec, max_chars)
     if "\x00" in head:
         # cp1252 and friends decode nearly any byte, and ASCII-with-NUL
         # prefixes decode as UTF-8; a NUL byte still marks binary content.
         raise UnicodeDecodeError("utf-8", b"", 0, 1, "NUL byte")
-    return head, size, len(head) > max_chars
+    return head, size, len(head) > max_chars, codec
+
+
+def _guess_text_prefix(f: Path, max_chars: int) -> tuple[str, int, bool, str] | None:
+    """Like ``read_text_prefix`` for text in another encoding, plus its codec."""
+    if mimetypes.guess_type(str(f))[0] in _BINARY_MIME_TYPES:
+        return None
+    # UTF-16 needs up to four bytes for a character, and two for its mark.
+    limit = 4 * (max_chars + 1) + 2
+    with f.open("rb") as fh:
+        data = fh.read(limit)
+        size = os.fstat(fh.fileno()).st_size
+    guessed = guess_text(data, complete=len(data) < limit)
+    if guessed is None:
+        return None
+    text, codec = guessed
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return text[: max_chars + 1], size, len(text) > max_chars, codec
 
 
 def _read_text_capped(f: Path) -> str:
@@ -246,9 +277,16 @@ def _read_text_capped(f: Path) -> str:
     types or a NUL byte), including files under the cap, so every caller leaves
     such content to provider binary handling rather than embedding it as text.
     """
-    head, size, truncated = read_text_prefix(f, CONTENT_SIZE_WARN_THRESHOLD)
-    if not truncated:
-        return head
+    try:
+        head, size, truncated, codec = _read_text_prefix(f, CONTENT_SIZE_WARN_THRESHOLD)
+    except UnicodeDecodeError:
+        guessed = _guess_text_prefix(f, CONTENT_SIZE_WARN_THRESHOLD)
+        if guessed is None:
+            raise
+        head, size, truncated, codec = guessed
+    encoding = f"\n\n{encoding_note(codec)}" if codec else ""
+    if not truncated and len(head) + len(encoding) <= CONTENT_SIZE_WARN_THRESHOLD:
+        return head + encoding
     logger.warning(
         f"Content from {f} is very large ({size:,} bytes), "
         f"truncating to {CONTENT_SIZE_WARN_THRESHOLD:,} chars"
@@ -256,12 +294,12 @@ def _read_text_capped(f: Path) -> str:
     note = (
         f"\n\n[Content truncated to {CONTENT_SIZE_WARN_THRESHOLD:,} characters "
         f"(file is {size:,} bytes)]"
-    )
+    ) + encoding
     return head[: CONTENT_SIZE_WARN_THRESHOLD - len(note)] + note
 
 
 def _read_stored_content_capped(
-    logdir: Path, file_hash: str, suffix: str
+    logdir: Path, file_hash: str, suffix: str, name: str
 ) -> str | None:
     """Like ``read_stored_content``, but reads at most the content cap."""
     from .file_storage import get_stored_path
@@ -269,6 +307,11 @@ def _read_stored_content_capped(
     stored_path = get_stored_path(logdir, file_hash, suffix)
     if stored_path is None:
         return None
+    from .documents import DOCUMENT_SUFFIXES  # fmt: skip
+
+    if suffix.lower() in DOCUMENT_SUFFIXES:
+        # The snapshot taken when the message was written, not the live file.
+        return _document_text(stored_path, name)
     try:
         return _read_text_capped(stored_path)
     except (UnicodeDecodeError, OSError):
@@ -289,22 +332,24 @@ def use_fresh_context() -> bool:
         [context]
         enabled = true  # Opt-in (default: false)
 
-    Backward compatibility:
-        - Checks GPTME_FRESH env var if [context] config not available
-        - Defaults to False (opt-in) if neither is set
+    Resolution order, first one set wins:
+        1. ``[context] enabled`` in the project config (gptme.toml)
+        2. The ``GPTME_FRESH`` env var, so one run can override the user default
+        3. ``[context] enabled`` in the user config
+        4. False (opt-in)
     """
     config = get_config()
 
-    # Check new unified config first
-    if config.project and config.project.context:
+    if config.project and config.project.context.enabled is not None:
         return config.project.context.enabled
 
-    # Backward compatibility: check GPTME_FRESH env var
     flag: str | None = config.get_env("GPTME_FRESH")
     if flag is not None:
         return flag.lower() in ("1", "true", "yes")
 
-    # Default: opt-in (false)
+    if config.user.context.enabled is not None:
+        return config.user.context.enabled
+
     return False
 
 
@@ -376,12 +421,50 @@ def md_codeblock(lang: str | Path, content: str) -> str:
     return f"{fence}{lang}\n{content}\n{fence}"
 
 
+def document_as_codeblock(path: Path, display_path: Path | str | None = None) -> str:
+    """The text of a PDF, Word, Excel or PowerPoint file as a codeblock.
+
+    The first line says what was extracted ("3 pages"), or why nothing could be.
+    """
+    label = display_path if display_path is not None else path
+    return md_codeblock(label, _document_text(path, path.name))
+
+
+def _scan_images(path: Path) -> list[Path]:
+    """Pictures of the pages of a scanned PDF, if the model can see pictures."""
+    from ..llm.models import get_default_model  # fmt: skip
+    from .documents import is_scanned_pdf, pdf_page_images  # fmt: skip
+
+    model = get_default_model()
+    if model is None or not model.supports_vision or not is_scanned_pdf(path):
+        return []
+    return pdf_page_images(path)
+
+
+def _document_text(path: Path, name: str) -> str:
+    from .documents import DocumentError, document_to_text  # fmt: skip
+
+    try:
+        doc = document_to_text(path)
+    except DocumentError as e:
+        # A saved copy is named after its hash, which means nothing to the user.
+        return f"Cannot read {name}: {str(e).replace(path.name, name)}"
+    header = f"Text extracted from {name} ({doc.summary}"
+    header += ", truncated)" if doc.truncated else ")"
+    text = doc.text.replace(path.name, name) if doc.scanned else doc.text
+    return header + "\n\n" + _check_content_size(text, name)
+
+
 def textfile_as_codeblock(
     path: Path, *, display_path: Path | None = None
 ) -> str | None:
     """Include file content as a codeblock."""
+    from .documents import is_document  # fmt: skip
+
     try:
         if path.exists() and path.is_file():
+            if is_document(path):
+                return document_as_codeblock(path, display_path)
             try:
                 return md_codeblock(
                     display_path if display_path is not None else path,
@@ -428,6 +511,7 @@ def embed_attached_file_content(
     logdir = manager.logdir if manager else None
 
     read_paths: dict[Path, Path] = {}
+    scan_images: list[Path] = []
     for orig_f, f in files_with_originals:
         read_path = orig_f.expanduser()
         if not read_path.is_absolute():
@@ -437,6 +521,8 @@ def embed_attached_file_content(
         read_paths[orig_f] = read_path
         # Try to read from content-addressed storage first (if available)
         stored_content = None
+        stored_path = None
+        images: list[Path] = []
         if logdir and msg.file_hashes:
             # Hashes are keyed by the resolved path (as persisted); fall back
             # to the path as typed for messages snapshotted before #5991.
@@ -454,12 +540,17 @@ def embed_attached_file_content(
             )
             if file_hash:
                 stored_content = _read_stored_content_capped(
-                    logdir, file_hash, f.suffix
+                    logdir, file_hash, f.suffix, f.name
                 )
+                from .file_storage import get_stored_path  # fmt: skip
+
+                stored_path = get_stored_path(logdir, file_hash, f.suffix)
 
         if stored_content is not None:
             # Use stored content (preserves original version)
             files_text[orig_f] = md_codeblock(f, stored_content)
+            if stored_path:
+                images = _scan_images(stored_path)
         else:
             # Fall back to reading from original path
             try:
@@ -482,6 +573,7 @@ def embed_attached_file_content(
                     # Non-text file, skip
                     continue
                 files_text[orig_f] = content
+                images = _scan_images(read_path)
             else:
                 if not file_stat:
                     files_text[orig_f] = md_codeblock(
@@ -491,15 +583,24 @@ def embed_attached_file_content(
                     files_text[orig_f] = md_codeblock(
                         f, "<file was modified after message>"
                     )
+        if images:
+            files_text[orig_f] += (
+                f"\n\n{len(images)} page picture(s) of {f.name} are attached: read them, "
+                "and say so if some pages or parts are missing."
+            )
+            scan_images += images
     # Provider handlers still need readable paths for unembedded attachments.
     file_content = "\n\n".join(files_text.values())
     return replace(
         msg,
         content=msg.content + ("\n\n" + file_content if file_content else ""),
         files=[
-            read_paths[orig_f]
-            for orig_f, _ in files_with_originals
-            if orig_f not in files_text
+            *(
+                read_paths[orig_f]
+                for orig_f, _ in files_with_originals
+                if orig_f not in files_text
+            ),
+            *scan_images,
         ],
     )
 
@@ -514,6 +615,7 @@ def git_branch() -> str | None:
                 text=True,
                 check=True,
                 timeout=10,
+                env=git_inspect_env(),
             )
             return branch.stdout.strip()
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
@@ -570,22 +672,19 @@ def git_status() -> str | None:
     """Get git status if in a repository."""
     try:
         git_status = subprocess.run(
-            [*git_inspect_cmd(), "status"],
+            [*git_inspect_cmd("."), "status", "--ignore-submodules=dirty"],
             capture_output=True,
             text=True,
             check=True,
             timeout=10,
+            env=git_inspect_env(),
         )
         logger.debug("Including git status in context")
         output = git_status.stdout
         if len(output) > 10000:
             output = output[:10000] + "\n... (truncated)"
         return md_codeblock("git status", output)
-    except (
-        subprocess.CalledProcessError,
-        subprocess.TimeoutExpired,
-        FileNotFoundError,
-    ):
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
         logger.debug("Not in a git repository or git not available")
     return None
 
@@ -655,14 +754,21 @@ def get_changed_files() -> list[Path]:
     """Returns a list of changed files based on git diff."""
     try:
         p = subprocess.run(
-            [*git_inspect_cmd(), "diff", "--name-only", "HEAD"],
+            [
+                *git_inspect_cmd("."),
+                "diff",
+                "--name-only",
+                "--ignore-submodules=dirty",
+                "HEAD",
+            ],
             capture_output=True,
             text=True,
             check=True,
             timeout=10,
+            env=git_inspect_env(),
         )
         return [Path(f) for f in p.stdout.splitlines()]
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
         logger.debug(f"Error getting git diff files: {e}")
         return []
 
@@ -686,6 +792,38 @@ def enrich_messages_with_context(
     ]
 
     return msgs
+
+
+_WRITTEN_FILE_SUFFIXES = frozenset(
+    ".csv .htm .html .ini .ipynb .json .log .md .py .rst .sh .sql .toml .ts "
+    ".tsx .txt .xml .yaml .yml .doc .xls .ppt .rtf .heic .bmp .svg .tif .tiff".split()
+)
+
+
+def _names_a_file(name: str) -> bool:
+    """True for ``invioce.pdf`` and ``*.png``, not for a handle or ``@app.route``."""
+    from .documents import is_document  # fmt: skip
+
+    path = Path(name)
+    suffix = path.suffix.lower()
+    return (
+        suffix in _WRITTEN_FILE_SUFFIXES
+        or suffix[1:] in IMAGE_EXTS
+        or is_document(path)
+    )
+
+
+def _warn_about_missing_files(names: list[str]) -> None:
+    """Name the ``@`` references that match no file.
+
+    Without a word the user believes that the model has the file.
+    """
+    hint = ""
+    if any(c in name for name in names for c in "*?"):
+        hint = " (wildcards don't work after @: name each file)"
+    logger.warning(
+        "Not attached, no such file: %s%s", ", ".join(f"@{n}" for n in names), hint
+    )
 
 
 def _prompt_file_path(prompt: str) -> Path:
@@ -778,7 +916,10 @@ def _include_paths(
         "yes",
         "on",
     )
-    discovered = _iter_discovered_paths(msg.content, auto_include=auto_include)
+    missing: list[str] = []
+    discovered = _iter_discovered_paths(
+        msg.content, auto_include=auto_include, missing=missing
+    )
     potential_paths = [ref.path for ref in discovered]
     explicit_paths = {ref.path for ref in discovered if ref.explicit}
 
@@ -817,6 +958,17 @@ def _include_paths(
     files = []
     total_content_size = 0
     skipped_paths: list[str] = []
+    skipped_documents: list[str] = []
+
+    def skip(word: str) -> None:
+        from .documents import is_document  # fmt: skip
+
+        skipped_paths.append(word)
+        try:
+            if (f := _prompt_file_path(word)).is_file() and is_document(f):
+                skipped_documents.append(word)
+        except OSError:
+            pass
 
     # Process file paths
     for word in file_paths:
@@ -825,7 +977,7 @@ def _include_paths(
         if not use_fresh_context():
             if total_content_size >= INCLUDE_PATHS_MAX_CONTENT:
                 # Budget exhausted: skip entirely (text and binary alike)
-                skipped_paths.append(word)
+                skip(word)
                 continue
             try:
                 f = _prompt_file_path(word)
@@ -853,8 +1005,13 @@ def _include_paths(
                                 total_content_size += content_size
                                 append_msg += "\n\n" + stripped
                     continue
+                from .documents import is_document  # fmt: skip
+
+                # A document is counted by its extracted text below, not by its
+                # file size: a large PDF can hold little text and vice versa.
                 over_budget = (
                     f.is_file()
+                    and not is_document(f)
                     and min(f.stat().st_size, CONTENT_SIZE_WARN_THRESHOLD)
                     + total_content_size
                     > INCLUDE_PATHS_MAX_CONTENT
@@ -870,8 +1027,24 @@ def _include_paths(
                 raise
             if over_budget:
                 mime, _ = mimetypes.guess_type(str(f))
-                if not mime or mime.startswith("text/"):
-                    skipped_paths.append(word)
+                is_text = not mime or mime.startswith("text/")
+                if not is_text:
+                    # application/json, application/toml, ... are text too: read
+                    # them like the under-budget path does.
+                    try:
+                        try:
+                            read_text_prefix(f, CONTENT_SIZE_WARN_THRESHOLD)
+                            is_text = True
+                        except UnicodeDecodeError:
+                            is_text = (
+                                _guess_text_prefix(f, CONTENT_SIZE_WARN_THRESHOLD)
+                                is not None
+                            )
+                    except OSError:
+                        logger.warning("Skipping unreadable file: %s", word)
+                        continue
+                if is_text:
+                    skip(word)
                     continue  # text file: skip binary handling too
                 # Binary/image file: fall through so it still gets attached via msg.files
                 # (binary attachments are not counted against the text budget)
@@ -880,7 +1053,7 @@ def _include_paths(
             ):
                 content_size = len(contents)
                 if total_content_size + content_size > INCLUDE_PATHS_MAX_CONTENT:
-                    skipped_paths.append(word)
+                    skip(word)
                     continue  # text file: skip binary handling
                 total_content_size += content_size
                 append_msg += "\n\n" + contents
@@ -910,25 +1083,38 @@ def _include_paths(
             logger.debug(f"Skipping unconfirmed URL: {url}")
             continue
         logger.debug(f"potential url: {url=}")
-        if not use_fresh_context():
-            # Early exit: skip network fetch entirely if budget already exhausted
-            if total_content_size >= INCLUDE_PATHS_MAX_CONTENT:
+        # Fresh context mode only re-reads local files; fetched URL content is
+        # never refreshed by it, so confirmed URLs are always fetched here.
+        # Early exit: skip network fetch entirely if budget already exhausted
+        if total_content_size >= INCLUDE_PATHS_MAX_CONTENT:
+            skipped_paths.append(url)
+            continue
+        if contents := _resource_to_codeblock(url, confirmed_urls=confirmed_urls):
+            # The resource reader includes provenance and screening warnings.
+            content_size = len(contents)
+            if total_content_size + content_size > INCLUDE_PATHS_MAX_CONTENT:
                 skipped_paths.append(url)
                 continue
-            if contents := _resource_to_codeblock(url, confirmed_urls=confirmed_urls):
-                # The resource reader includes provenance and screening warnings.
-                content_size = len(contents)
-                if total_content_size + content_size > INCLUDE_PATHS_MAX_CONTENT:
-                    skipped_paths.append(url)
-                    continue
-                total_content_size += content_size
-                append_msg += "\n\n" + contents
+            total_content_size += content_size
+            append_msg += "\n\n" + contents
+
+    if missing:
+        _warn_about_missing_files(list(dict.fromkeys(missing)))
 
     if skipped_paths:
         logger.warning(
             f"include_paths: per-message content budget reached "
             f"({total_content_size}/{INCLUDE_PATHS_MAX_CONTENT} chars used); "
             f"skipped {len(skipped_paths)} path(s) to stay within limit: {skipped_paths}"
+        )
+
+    if skipped_documents:
+        # A document the model never saw must not be answered from the others:
+        # "how much do I pay in total?" over a partial set of invoices.
+        append_msg += (
+            "\n\nNot included, because this message is over its size limit: "
+            + ", ".join(skipped_documents)
+            + ". Say that these were left out instead of answering as if you had read them."
         )
 
     if files:
@@ -1068,9 +1254,12 @@ def _strip_trailing_prose_punctuation(word: str) -> str:
 
 
 def _iter_discovered_paths(
-    content: str, *, auto_include: bool = True
+    content: str, *, auto_include: bool = True, missing: list[str] | None = None
 ) -> list[_DiscoveredPath]:
-    """Discover local/URL references and whether each was an explicit ``@path``."""
+    """Discover local/URL references and whether each was an explicit ``@path``.
+
+    ``missing`` collects the ``@name.ext`` references that match nothing.
+    """
     # Remove code blocks to avoid matching paths inside them. The fence length
     # varies (md_codeblock grows it past any backtick run in the content), so
     # match the closing fence by backreference instead of a fixed length.
@@ -1085,8 +1274,8 @@ def _iter_discovered_paths(
     # block content, not a fence — matching it as a closer would end the block
     # early and expose the ``@path`` lines that follow it.
     re_codeblock = (
-        r"(?m)^ {0,3}(`{3,})[^\n]*\n"
-        r"(?:[^\n]*\n)*? {0,3}\1`*[ \t]*\r?$"
+        r"(?m)^ {0,3}((`|~)\2{2,})[^\n]*\n"
+        r"(?:[^\n]*\n)*? {0,3}\1\2*[ \t]*\r?$"
     )
     assert re.match(re_codeblock, md_codeblock("test", "test")), (
         "Code block regex should match the md_codeblock format"
@@ -1200,12 +1389,30 @@ def _iter_discovered_paths(
         seen_paths[path] = len(refs)
         refs.append(_DiscoveredPath(path, explicit))
 
+    def _note_missing(word: str) -> None:
+        name = word.removeprefix("@")
+        if missing is None or name == word or "://" in name:
+            return
+        # Quoted code such as `@fixture in conftest.py` is not one file name
+        if any(c.isspace() for c in name) or not _names_a_file(name):
+            return
+        try:
+            _prompt_file_path(name).stat()
+        except OSError as e:
+            # EINVAL: Windows allows no file name with "*" or "?" in it.
+            # Anything else may well exist and is only unreadable from here.
+            if e.errno in (errno.ENOENT, errno.ENOTDIR, errno.EINVAL):
+                missing.append(name)
+        except (RuntimeError, ValueError):
+            pass
+
     # First find backtick-wrapped content
     for match in re.finditer(r"`([^`]+)`", content_no_xml):
         word = match.group(1).strip()
         # Backticks already mark where the reference ends; only trim the
         # sentence punctuation that was always trimmed here.
         word = _strip_trailing_punctuation(word)
+        _note_missing(word)
         if is_path_like(word):
             _add_path(word)
         elif not auto_include:
@@ -1230,6 +1437,7 @@ def _iter_discovered_paths(
         if not word:
             continue
 
+        _note_missing(word)
         if is_path_like(word):
             _add_path(word)
 
@@ -1386,7 +1594,7 @@ def _fallback_dir_listing(
                     rel = Path(entry.path).relative_to(path)
                 except ValueError:
                     continue
-                entries.append(str(rel))
+                entries.append(rel.as_posix())  # same separators as git
                 if len(entries) >= max_entries:
                     truncated = True
                     return True
@@ -1434,6 +1642,7 @@ def _dir_to_listing(
             errors="replace",
             timeout=5,
             check=False,
+            env=git_inspect_env(),
         )
         if result.returncode == 0:
             git_entries = sorted(line for line in result.stdout.split("\n") if line)
@@ -1493,6 +1702,12 @@ def _resource_to_codeblock(
         # check if prompt is a path, if so, replace it with the contents of that file
         f = _prompt_file_path(prompt)
         if f.exists() and f.is_file():
+            from .documents import is_document  # fmt: skip
+
+            if is_document(f):
+                # A scan is attached as a file, so its pages reach the model as
+                # pictures (embed_attached_file_content).
+                return None if _scan_images(f) else document_as_codeblock(f, prompt)
             file_content = _check_content_size(_read_text_capped(f), str(f))
             return md_codeblock(prompt, file_content)
         if f.exists() and f.is_dir():
@@ -1523,7 +1738,7 @@ def _resource_to_codeblock(
         # Binary file — return metadata instead of contents
         # Skip visual formats (images, PDF) already handled via msg.files
         f = _prompt_file_path(prompt)
-        if f.suffix[1:].lower() not in ("png", "jpg", "jpeg", "gif", "webp", "pdf"):
+        if f.suffix[1:].lower() not in (*IMAGE_EXTS, "pdf"):
             return _binary_file_metadata(f, prompt)
         return None
 
@@ -1590,15 +1805,19 @@ def _resource_to_codeblock(
         # If GitHub handling failed or not a GitHub issue/PR, fall back to browser
         if not content and has_tool("browser"):
             try:
-                from ..tools.browser import (
-                    read_url,  # deferred to avoid circular import
+                from ..tools.browser import (  # deferred to avoid circular import
+                    read_pr_without_gh,
+                    read_url,
                 )
 
                 # Transform GitHub blob URLs to raw URLs
                 transformed_url = transform_github_url(url)
                 if transformed_url != url:
                     logger.debug(f"Transformed GitHub URL: {url} -> {transformed_url}")
-                content = read_url(transformed_url)
+                if github_info and github_info["type"] == "pull":
+                    content = read_pr_without_gh(url)
+                else:
+                    content = read_url(transformed_url)
             except Exception as e:
                 logger.warning(f"Failed to read URL {url}: {e}")
         elif not content and not has_tool("browser"):
@@ -1609,6 +1828,13 @@ def _resource_to_codeblock(
             content = _check_content_size(content, url)
             # Label at the fetch boundary: prose/path fallback can reach URLs too.
             result += _mark_external_content(url, md_codeblock(url, content))
+        else:
+            # The warnings above reach only the terminal. Without a note here the
+            # model can answer as if it had read the page.
+            result += (
+                f"[Not included: {url} could not be read. Its content is unknown; "
+                "don't answer as if you had read it.]"
+            )
 
     return result
 
@@ -1630,7 +1856,9 @@ def _parse_prompt_files(prompt: str) -> Path | None:
             return p
         except UnicodeDecodeError:
             # If not text, check if supported binary format
-            if p.suffix[1:].lower() in ["png", "jpg", "jpeg", "gif", "pdf"]:
+            from .documents import is_document  # fmt: skip
+
+            if p.suffix[1:].lower() in (*IMAGE_EXTS, "pdf") or is_document(p):
                 return p
             return None
     except PermissionError:

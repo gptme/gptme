@@ -103,6 +103,19 @@ class TestSchema:
             "metadata:\n  type: feedback\n  originSessionId: abc-123" in e.to_markdown()
         )
 
+    def test_frontmatter_fields_with_newlines_round_trip(self):
+        # A newline followed by "---" must not end the frontmatter early
+        # and swallow the fields after it.
+        e = MemoryEntry(
+            name="x",
+            title="first\n---\nsecond",
+            description="before\n---\nstatus: superseded",
+            body="body",
+        )
+        again = entry_from_text(e.to_markdown())
+        assert again.to_dict() == e.to_dict()
+        assert again.body == "body"
+
     def test_optional_fields_round_trip(self):
         e = MemoryEntry(
             name="x",
@@ -1434,7 +1447,8 @@ class TestRecall:
         store = MemoryStore([MemoryRoot("explicit", tmp_path)])
         self._entry(tmp_path, "one", "Useful memory", "line one\n" + "x" * 80)
         result = recall(store, "one useful memory", backend="overlap")
-        rendered = render_recall(result, body_chars=20)
+        # "Useful memory" takes 13 of the 33 characters.
+        rendered = render_recall(result, body_chars=33)
         assert "line one xxxxxxxx..." in rendered
         assert "line one\n" not in rendered
 
@@ -1444,12 +1458,9 @@ class TestRecall:
         result = recall(store, "one useful memory", backend="overlap")
         for body_chars in (1, 2, 3):
             tiny = render_recall(result, body_chars=body_chars)
-            body_line = next(
-                line
-                for line in tiny.splitlines()
-                if line.startswith("  ") and not line.startswith("  Match:")
-            )
-            assert len(body_line[2:]) <= body_chars
+            # The description comes first and takes the whole budget.
+            assert f"one: {'Useful memory'[:body_chars]} (score" in tiny
+            assert "line one" not in tiny
             assert "x" * 10 not in tiny
 
 
@@ -1659,9 +1670,9 @@ class TestCli:
         # Match by body
         r = runner.invoke(util_main, ["memory", "search", "smoke tests"])
         assert r.exit_code == 0 and "deploy-rule" in r.output
-        # No match returns empty output, exit 0
+        # No match: empty stdout (the note is on stderr), exit 0
         r = runner.invoke(util_main, ["memory", "search", "xyzzy-notfound"])
-        assert r.exit_code == 0 and r.output.strip() == ""
+        assert r.exit_code == 0 and r.stdout == ""
 
     def test_search_json_flag(self, env):
         runner = CliRunner()

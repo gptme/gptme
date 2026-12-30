@@ -110,15 +110,27 @@ back. Both thread-mode and subprocess subagents get ``complete``, ``clarify``,
 - ``max_time`` (seconds) — a watchdog timer that marks the subagent result as
   ``"timeout"`` after the specified duration and delivers a timeout status
   notification. In subprocess mode the child process is terminated. In thread
-  mode the watchdog signals the worker to stop at its next step boundary.
-  An in-flight call may still finish before the worker reaches that boundary.
+  mode the command or provider read in progress is stopped, and the worker ends
+  at its next step boundary.
+
+- **Stop and Ctrl+C** also stop the sub-agents started in the current turn,
+  with the commands they are running. Their status is ``cancelled``, with the result
+  ``Stopped by the user``. Sub-agents from an earlier turn, which were left to work
+  in the background, keep running; ask for ``subagent_cancel(id)`` to end one. A
+  reply that starts by itself because background work reported back is a turn too. An
+  ACP sub-agent is marked as cancelled, but its external program may work on for a
+  while. Declining a tool call stops no sub-agent.
+
+- Ending a thread-mode sub-agent (Stop, ``subagent_cancel`` or ``max_time``) also
+  ends the sub-agents it started itself.
 
 - ``timeout`` (default 1800 s) — subprocess monitor kills the child process after
   this many seconds. Only applies in subprocess mode.
 
 - The parent does not block waiting for subagents. Completion is delivered via the
   ``LOOP_CONTINUE`` hook, which re-enters the parent's loop with a notification
-  message.
+  message. There is no notification for a result the parent has already read, for
+  example with ``subagent_wait()`` or ``subagent_status()``.
 
 **4. Child transcript and result delivery**
 
@@ -129,7 +141,8 @@ message history by default. The result/transcript lifecycle:
   conversation as context.
 
 - On completion the subagent calls the ``complete`` signal tool with a summary; this
-  is queued back to the parent via the ``LOOP_CONTINUE`` hook.
+  is queued back to the parent via the ``LOOP_CONTINUE`` hook. A final plain-text
+  answer without a tool call counts too, unless ``output_schema`` is set.
 
 - ``subagent_read_log(agent_id)`` — retrieve the full child transcript from the parent
   after the subagent completes.

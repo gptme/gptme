@@ -36,6 +36,19 @@ def _noop_execute(
     yield  # make it a generator
 
 
+@pytest.fixture(autouse=True)
+def isolated_hooks():
+    """MCP servers retain the registry; do not leak their approvals to later tests."""
+    from gptme.hooks import HookRegistry, get_registry, set_registry
+
+    previous = get_registry()
+    set_registry(HookRegistry())
+    try:
+        yield
+    finally:
+        set_registry(previous)
+
+
 @pytest.fixture
 def simple_tool() -> ToolSpec:
     """A minimal ToolSpec for use in schema tests."""
@@ -290,6 +303,36 @@ class TestMCPServerHandlers:
         assert any("hello from tool" in c.text for c in content if hasattr(c, "text"))
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("returned", "text", "is_error"),
+        [
+            ("42 EUR", "42 EUR", False),
+            ({"price": 42}, "not dict", True),
+            (["42 EUR"], "not list", True),
+        ],
+    )
+    async def test_call_tool_takes_text_but_no_other_values(
+        self, server_with_mock_tools: GptmeMCPServer, returned, text, is_error
+    ) -> None:
+        import mcp.types as types
+
+        server_with_mock_tools._loaded_tools[0] = ToolSpec(
+            name="shell", desc="Shell.", execute=lambda code, args, kwargs: returned
+        )
+        req = types.CallToolRequest(
+            method="tools/call",
+            params=types.CallToolRequestParams(name="shell", arguments={}),
+        )
+        result = await server_with_mock_tools._server.request_handlers[
+            types.CallToolRequest
+        ](req)
+        assert isinstance(result.root, types.CallToolResult)
+        assert result.root.isError is is_error
+        [content] = result.root.content
+        assert isinstance(content, types.TextContent)
+        assert text in content.text
+
+    @pytest.mark.asyncio
     async def test_shell_session_reused_across_calls(
         self, server_with_mock_tools: GptmeMCPServer
     ) -> None:
@@ -308,7 +351,7 @@ class TestMCPServerHandlers:
         from gptme.tools.shell import _shell_var
 
         # Use a MagicMock so we avoid spawning a real bash subprocess in tests.
-        mock_session = MagicMock()
+        mock_session = MagicMock(_closed=False)
         server_with_mock_tools._shell_session = mock_session
 
         captured_sessions: list[object] = []

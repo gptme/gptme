@@ -5,6 +5,7 @@ LLM-related commands: model, tools, context, tokens, btw.
 import re
 from collections import defaultdict
 from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
@@ -76,6 +77,7 @@ def _replacement_prompt(
     model: str,
     tool_format: "ToolFormat",
     previous_messages: "Iterable[Message]",
+    system_prompt: str | None = None,
     context_mode: "ContextMode | None" = None,
     context_include: list[str] | None = None,
 ) -> list["Message"]:
@@ -83,6 +85,8 @@ def _replacement_prompt(
 
     The prompt choices recorded with the conversation (``--system``,
     ``--no-workspace``, ``--context-include``) carry over unless overridden.
+    ``--system`` replaces the base prompt. ``chat_config.system_prompt``, which
+    the server saves, is added to it, as when the conversation was created.
     """
     from ..config import (  # fmt: skip
         get_config,
@@ -90,8 +94,10 @@ def _replacement_prompt(
         load_user_config,
         set_config,
     )
+    from ..message import Message  # fmt: skip
     from ..profiles import get_profile  # fmt: skip
     from ..prompts import get_prompt  # fmt: skip
+    from ..prompts.workspace import mark_no_workspace  # fmt: skip
     from ..tools import get_tools  # fmt: skip
     from .resume_prompt import (  # fmt: skip
         ResumePromptArgs,
@@ -100,10 +106,13 @@ def _replacement_prompt(
     )
 
     previous_messages = list(previous_messages)
-    saved = saved_prompt_args(previous_messages)
+    saved = saved_prompt_args(
+        previous_messages, chat_system_prompt=chat_config.system_prompt
+    )
     if context_mode is None:
         context_mode, context_include = saved.context_mode, saved.context_include
-    system_prompt = chat_config.system_prompt or saved.system_prompt
+    if system_prompt is None:
+        system_prompt = saved.system_prompt
     # A full reload would clear loaded tools and discard the active chat config.
     set_config(replace(get_config(), user=load_user_config()))
     project_config = get_project_config(chat_config.workspace)
@@ -116,6 +125,7 @@ def _replacement_prompt(
     profile = (
         get_profile(chat_config.agent_profile) if chat_config.agent_profile else None
     )
+    generation = uuid4().hex
     messages = get_prompt(
         get_tools(),
         prompt=prompt,
@@ -127,9 +137,35 @@ def _replacement_prompt(
         profile=profile,
         context_mode=context_mode,
         context_include=context_include,
-        prompt_generation=uuid4().hex,
+        prompt_generation=generation,
         previous_messages=previous_messages,
     )
+    added = chat_config.system_prompt
+    # The server's own message with this text is not pinned, so it stays in the
+    # history when the startup prompt is replaced. Don't send it twice, and don't
+    # add it to an explicit --system that already is this text.
+    if (
+        added
+        and added != system_prompt
+        and not any(
+            msg.role == "system"
+            and not msg.pinned
+            and msg.content == added
+            and "prompt_generation" not in (msg.metadata or {})
+            for msg in previous_messages
+        )
+    ):
+        messages.append(
+            Message(
+                "system",
+                added,
+                hide=True,
+                pinned=True,
+                metadata={"prompt_generation": generation},
+            )
+        )
+    if context_mode == "selective" and context_include == []:
+        messages = mark_no_workspace(messages)
     return stamp_prompt_args(
         messages, ResumePromptArgs(system_prompt, context_mode, context_include)
     )
@@ -249,16 +285,26 @@ def cmd_tools(ctx: CommandContext):
         /tools <name>       Show detailed info for a specific tool
         /tools --all        Show all available tools including unloaded
         /tools load <name>  Load a tool into the current conversation
+        /tools load <file>  Load your own tool from a Python file
     """
     from ..config import ChatConfig  # fmt: skip
     from ..llm.models import get_default_model  # fmt: skip
-    from ..tools import get_available_tools, get_tool, get_tools, load_tool  # fmt: skip
+    from ..tools import (  # fmt: skip
+        get_available_tools,
+        get_tool,
+        get_tools,
+        load_tool,
+        load_tools_from_file,
+        unavailable_tools,  # fmt: skip
+    )
+    from ..tools._allowlist import is_tool_file_path  # fmt: skip
     from ..tools.base import get_tool_format  # fmt: skip
     from ..util.tool_format import (  # fmt: skip
         escape_for_display,
         format_tool_info,
         format_tools_list,
     )
+    from ..util.workspace import resolve_in_workspace  # fmt: skip
 
     show_all = ctx.args and ctx.args[0] == "--all"
     args = [a for a in ctx.args if a != "--all"] if ctx.args else []
@@ -266,7 +312,7 @@ def cmd_tools(ctx: CommandContext):
     # Handle /tools load <name>
     if args and args[0] == "load":
         if len(args) < 2:
-            print("Usage: /tools load <name>")
+            print("Usage: /tools load <name or path to a .py file>")
             print("Available unloaded tools:")
             loaded_names = {t.name for t in get_tools()}
             for t in sorted(get_available_tools(), key=lambda t: t.name):
@@ -277,19 +323,36 @@ def cmd_tools(ctx: CommandContext):
             return
 
         tool_name = args[1]
+        new_files: list[str] = []
         try:
-            new_tool = load_tool(tool_name, allow_required=True)
-        except ValueError as e:
+            if is_tool_file_path(tool_name):
+                path = resolve_in_workspace(Path(tool_name))
+                new_tools = load_tools_from_file(path)
+                new_files = [str(path)]
+            else:
+                new_tools = [load_tool(tool_name, allow_required=True)]
+        except (ValueError, OSError, RuntimeError) as e:
             print(f"Error: {escape_for_display(str(e))}")
             return
 
-        print(f"Tool '{escape_for_display(str(new_tool.name))}' loaded successfully.")
+        for new_tool in new_tools:
+            print(
+                f"Tool '{escape_for_display(str(new_tool.name))}' loaded successfully."
+            )
 
         # The tool overview is part of the generated startup prompt. Replace the
         # full generation so the provider sees one authoritative tool set.
         tool_format = get_tool_format()
         chat_config = ChatConfig.from_logdir(ctx.manager.logdir)
-        chat_config.tools = [tool.name for tool in get_tools()]
+        # Keep saved tools that cannot run here, so they return where they can.
+        kept = unavailable_tools(chat_config._saved_tools)
+        # A tool from a file is only found again by its path, not by its name.
+        files = [t for t in chat_config.tools or [] if is_tool_file_path(t)] + new_files
+        names = [t.name for t in get_tools()]
+        if files:
+            known = {t.name for t in get_available_tools()}
+            names = [name for name in names if name in known]
+        chat_config.tools = list(dict.fromkeys([*files, *names, *kept]))
         chat_config.save()
         model = get_default_model()
         if model is None:

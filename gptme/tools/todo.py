@@ -186,8 +186,8 @@ def _write_operations(tooluse: ToolUse) -> list[str]:
 
     Handles the positional form (``@todo write`` plus a body) and the
     single-string form that native tool calls use (``{"command": "write add
-    ..."}``), including a write operation sent without the ``write``
-    subcommand.
+    ..."}``), including write operations sent without the ``write``
+    subcommand, as the argument or as the body of a bare ``todo`` block.
     """
     if tooluse.args:
         if tooluse.args[0].lower() != "write":
@@ -198,6 +198,10 @@ def _write_operations(tooluse: ToolUse) -> list[str]:
         if not isinstance(command, str):
             # A malformed call (e.g. {"command": null}) is skipped, not fatal.
             return []
+        if not command.strip():
+            command = tooluse.content or ""
+            if _split_command(command)[0] not in (*_WRITE_OPS, "write"):
+                return []
         subcommand, body = _split_command(command)
         if subcommand != "write":
             if subcommand not in _WRITE_OPS:
@@ -211,6 +215,125 @@ def _replay_lines(tooluse: ToolUse) -> list[str]:
     return _write_operations(tooluse)
 
 
+def _refused_repeated_write(
+    call: ToolUse,
+    messages: list[Message],
+    index: int,
+    call_index: int,
+    todos: dict[str, dict],
+) -> bool:
+    """Did ``call`` in ``messages[index]`` run before a repeated ``write`` worked?
+
+    Only those versions wrote this error (see ``_todowrite``). The refused lines
+    added nothing, so replaying them now would shift the IDs that later calls
+    refer to.
+    """
+    legacy_output: str | None = None
+    for msg in messages[index + 1 :]:
+        if msg.role == "assistant":
+            return False
+        if call.call_id and msg.call_id and msg.call_id != call.call_id:
+            continue  # another call's output, which may quote the error
+        provenance = (msg.metadata or {}).get("tool_call")
+        if provenance is not None and provenance != call_index:
+            continue
+        if msg.role != "system" or not any(
+            line.startswith("Error: Unknown operation 'write'")
+            for line in msg.content.splitlines()
+        ):
+            continue
+        # Old markdown/XML results have neither an ID nor tool provenance.
+        # Match the entire old result, not an error quoted in shell output.
+        if legacy_output is None:
+            old_todos = {key: dict(value) for key, value in todos.items()}
+            results = []
+            for line in _write_operations(call):
+                try:
+                    parts = shlex.split(line)
+                except ValueError:
+                    return False  # execution raised before yielding any result
+                if parts:
+                    results.append(_apply_write(old_todos, parts[0], *parts[1:]))
+            legacy_output = "\n".join(results)
+        if msg.content == legacy_output:
+            return True
+    return False
+
+
+def _is_bare_write_body(call: ToolUse) -> bool:
+    """Is ``call`` a bare ``todo`` block whose body starts with ``write``?"""
+    if call.args:
+        return False
+    command = (call.kwargs or {}).get("command", "")
+    if not isinstance(command, str) or command.strip():
+        return False
+    return _split_command(call.content or "")[0] == "write"
+
+
+def _read_by_an_old_version(
+    call: ToolUse,
+    messages: list[Message],
+    index: int,
+    call_index: int,
+    calls: list[ToolUse],
+) -> bool:
+    """Did a bare ``write ...`` block in ``messages[index]`` run as a read?
+
+    Before gptme/gptme#7671 such a block showed the list and stored nothing, so
+    replaying its lines now would add items that never existed and shift the
+    IDs that later calls refer to. Its output was the list; a write's output
+    never is.
+    """
+    if not _is_bare_write_body(call):
+        return False
+    results = []
+    list_prefixes = ("Todo List:", "📝 Todo list is empty")
+    for msg in messages[index + 1 :]:
+        if msg.role == "assistant":
+            break
+        if msg.role != "system":
+            continue
+        provenance = (msg.metadata or {}).get("tool_call")
+        if call.call_id:
+            if msg.call_id == call.call_id:
+                return msg.content.startswith(list_prefixes)
+        elif provenance == call_index:
+            return msg.content.startswith(list_prefixes)
+        # Old logs may retain the tool name even without a call occurrence.
+        tool = (msg.metadata or {}).get("tool")
+        if tool == "todo" or (
+            tool is None
+            and (
+                msg.content.startswith(list_prefixes)
+                or re.match(
+                    r"(?:Added todo \d+:|Updated todo \d+ (?:state|text) to:|"
+                    r"Removed todo \d+:|Cleared \d+ (?:completed )?todos(?:\n|$)|"
+                    r"Error: (?:Todo [\s\S]*? not found(?:\n|$)|(?:add|update|remove) requires |"
+                    r"Missing operation\.|Unknown (?:operation|subcommand|todo command)|"
+                    r"todo (?:read|write) ))",
+                    msg.content,
+                )
+            )
+        ):
+            results.append(msg)
+
+    # Each todo call yields one result. Match only todo-shaped legacy outputs,
+    # in todo-call order, so unrelated tools can emit any number of messages.
+    # An ambiguous count is not evidence that this write ran as a read.
+    todo_calls = [tooluse for tooluse in calls if tooluse.tool == "todo"]
+    if (
+        not call.call_id
+        and len(results) == len(todo_calls)
+        and all(
+            not msg.call_id and (msg.metadata or {}).get("tool_call") is None
+            for msg in results
+        )
+    ):
+        todo_index = sum(tooluse.tool == "todo" for tooluse in calls[:call_index])
+        return results[todo_index].content.startswith(list_prefixes)
+    return False
+
+
 def _call_identity(call: ToolUse) -> tuple:
     return call.tool, call.args, call.content, call.kwargs, call.call_id
 
@@ -221,7 +344,7 @@ def _restore_todos(
     """Rebuild into a private store so replay cannot touch another conversation."""
     todos: dict[str, dict] = {}
     restored = False
-    for msg in messages:
+    for index, msg in enumerate(messages):
         # System prompts contain examples, not executed assistant instructions.
         if msg.role != "assistant":
             continue
@@ -301,7 +424,7 @@ def _restore_todos(
             )
         else:
             calls = native_calls
-        for tooluse in calls:
+        for call_index, tooluse in enumerate(calls):
             if (
                 stop_before is not None
                 and stop_before._source_content is msg.content
@@ -321,9 +444,16 @@ def _restore_todos(
                 return todos, restored
             if tooluse.tool != "todo":
                 continue
+            if _read_by_an_old_version(tooluse, messages, index, call_index, calls):
+                continue
+            refused = _refused_repeated_write(
+                tooluse, messages, index, call_index, todos
+            )
             for line in _write_operations(tooluse):
                 try:
                     parts = shlex.split(line)
+                    if not refused:
+                        parts = _drop_repeated_write(parts)
                     if parts:
                         _apply_write(todos, parts[0], *parts[1:])
                         restored = True
@@ -459,12 +589,25 @@ def _todoread() -> str:
     return _format_todo_list()
 
 
+def _drop_repeated_write(parts: list[str]) -> list[str]:
+    """Drop the subcommand from the front of a parsed operation line.
+
+    Models often repeat it on every line: ``write add "a"``, ``write add "b"``.
+    """
+    while parts and parts[0].lower() == "write":
+        parts = parts[1:]
+    return parts
+
+
 def _todowrite(operation: str, *args: str) -> str:
     """Helper function for todo write - used by tests and execute function."""
     if LogManager.get_current_log() is None:
         raise RuntimeError("Todo writes require an active conversation")
+    parts = _drop_repeated_write([operation, *args])
+    if not parts:
+        return "Error: Missing operation. Use: add, update, remove, clear"
     with _todo_lock:
-        return _apply_write(_get_todos(), operation, *args)
+        return _apply_write(_get_todos(), *parts)
 
 
 def _apply_write(todos: dict[str, dict], operation: str, *args: str) -> str:
@@ -573,6 +716,35 @@ def execute_todo(
                 subcommand, body = "write", command.strip()
             args = [subcommand]
             code = body
+
+    if not args and code and code.strip():
+        # A markdown block without a subcommand (```todo): its body is the
+        # command, as for structured calls. Write operations imply `write`;
+        # a leading `write` or `read` names the subcommand.
+        first, rest = _split_command(code)
+        if first in _WRITE_OPS:
+            args = ["write"]
+        elif first == "write":
+            args, code = ["write"], rest
+        elif first == "read":
+            if rest.strip():
+                # Showing the list would let the caller believe it was saved.
+                yield Message(
+                    "system",
+                    "Error: todo read takes no operations; nothing was saved. "
+                    'To edit, use: write add "todo text" | update ID state | '
+                    "remove ID | clear",
+                )
+                return
+            args = ["read"]
+        else:
+            # Showing the list here would let the caller believe it was saved.
+            yield Message(
+                "system",
+                f"Error: Unknown todo command '{first}'. Use: read | "
+                'write add "todo text" | update ID state | remove ID | clear',
+            )
+            return
 
     if not args:
         # Default to read if no subcommand

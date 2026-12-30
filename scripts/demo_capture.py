@@ -475,7 +475,7 @@ def generate_summary(output_dir: Path, results: dict[str, list[Path | None]]) ->
     }
 
     summary_path = output_dir / "summary.json"
-    with open(summary_path, "w") as fh:
+    with open(summary_path, "w", encoding="utf-8") as fh:
         json.dump(summary, fh, indent=2)
 
     print(f"\nSummary written to: {summary_path}")

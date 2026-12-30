@@ -1,6 +1,7 @@
 """Complete tool - signals that the autonomous session is finished."""
 
 import contextlib
+import itertools
 import json
 import logging
 import os
@@ -33,6 +34,7 @@ from ..util.completion_verification import (
     unsnapshotted_sources_match,
     uses_approved_snapshot,
 )
+from ..util.win_pipe import taskkill_path
 from ._stuck_detect import (  # noqa: F401  (re-exported for import compatibility)
     STUCK_MARKER,
     _classify_stuck_reason,
@@ -82,6 +84,26 @@ def _nudge_metadata() -> MessageMetadata:
 
 def _is_empty_reply_marker(m: "Message") -> bool:
     return m.role == "system" and (m.metadata or {}).get("empty_reply") is True
+
+
+def empty_reply_marker(headless: bool) -> "Message":
+    """What an empty last reply leaves in the log instead of an empty message.
+
+    A resume then returns to the prompt instead of generating again. Only a
+    headless run without `complete` is finished by it: with `complete`,
+    auto_reply_hook decides, and a chat just goes back to the user.
+    """
+    from . import has_tool  # fmt: skip
+
+    return Message(
+        "system",
+        "Model ended the turn with an empty reply.",
+        ui_only=True,
+        hide=True,
+        metadata={"session_stop_outcome": "completed"}
+        if headless and not has_tool("complete")
+        else {"empty_reply": True},
+    )
 
 
 def is_turn_end_marker(m: "Message") -> bool:
@@ -384,7 +406,9 @@ def _run_verify_cmd(
         fd, snapshot_path = tempfile.mkstemp(prefix="gptme-verify-", suffix=".sh")
         try:
             os.fchmod(fd, 0o700)
-            with os.fdopen(fd, "w") as snapshot:
+            with os.fdopen(
+                fd, "w", encoding="utf-8", errors="surrogateescape"
+            ) as snapshot:
                 snapshot.write(script_content)
         except BaseException:
             with contextlib.suppress(OSError):
@@ -432,7 +456,7 @@ def _run_verify_cmd(
                 # plain proc.terminate() only kills the immediate shell.
                 with contextlib.suppress(OSError, FileNotFoundError):
                     subprocess.run(
-                        ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                        [taskkill_path(), "/F", "/T", "/PID", str(proc.pid)],
                         capture_output=True,
                         check=False,
                     )
@@ -639,7 +663,17 @@ def _complete_hook(
             # compacted view that lost the anchor and earlier pushbacks.
             owner = _owning_manager(messages, kwargs.get("manager"))
             history = _history_messages(messages, owner)
+            # The answer with this call is being corrected: one more step
+            # (gptme.util.unrun_results).
+            from ..util.unrun_results import awaits_correction
+
+            if awaits_correction(history):
+                return
             episode = current_episode(history)
+            from ..util.final_answer import (
+                count_answer_pushbacks,
+                missing_answer_pushback,
+            )
             from ..util.persist import (
                 already_pushed_back,
                 count_pushbacks,
@@ -661,12 +695,30 @@ def _complete_hook(
                     # yields live only in this generation's copy (gptme#6427).
                     if not already_pushed_back(episode):
                         owner.append(pushback)
-                    # A retry of this same complete rebuilds from the log, which
-                    # already has the instruction. Yield only when this snapshot
-                    # dropped it (compaction). Returning without raising still
-                    # continues the session.
-                    if not already_pushed_back(messages, prepared=True):
+                        # First pushback for this complete: messages was
+                        # prepared before owner.append, so it cannot already
+                        # contain pushback even if a tool result echoed the
+                        # instruction literals.
                         yield pushback
+                    elif not already_pushed_back(messages, prepared=True):
+                        # A retry of this same complete rebuilds from the log,
+                        # which already has the instruction. Yield only when
+                        # this snapshot dropped it (compaction). Returning
+                        # without raising still continues the session.
+                        yield pushback
+                    return
+                ask = missing_answer_pushback(episode)
+                if ask is not None:
+                    logger.info("No answer for the user yet; pushing back on complete")
+                    if ask not in episode:
+                        owner.append(ask)
+                    # Only after this complete: an earlier request may have
+                    # been asked with the same words.
+                    after_complete = itertools.takewhile(
+                        lambda m: m.role != "assistant", reversed(messages)
+                    )
+                    if not any(ask.content in m.content for m in after_complete):
+                        yield ask
                     return
             # Run completion verification if configured or safely inferred.
             verify_cfg = _select_verify_command(messages, workspace)
@@ -721,7 +773,12 @@ def _complete_hook(
                     # Snapshot the script before confirmation so the content that
                     # the user approves is exactly what gets validated and run.
                     try:
-                        script_content = Path(verify_cmd).read_text()
+                        # surrogateescape keeps bytes of a script saved in
+                        # another codec; text-mode reading keeps the \r\n -> \n
+                        # translation, so the snapshot stays runnable.
+                        script_content = Path(verify_cmd).read_text(
+                            encoding="utf-8", errors="surrogateescape"
+                        )
                     except OSError:
                         logger.warning(
                             "Completion verification script could not be read; "
@@ -815,9 +872,13 @@ def _complete_hook(
                 )
                 # Subtract 1 to exclude the current attempt's own marker
                 # (already present before GENERATION_PRE fires), and every
-                # complete that --persist pushed back: it never ran verification.
+                # complete that was pushed back: it never ran verification.
                 prior_attempts = max(
-                    0, _episode_count - 1 - count_pushbacks(_verify_episode)
+                    0,
+                    _episode_count
+                    - 1
+                    - count_pushbacks(_verify_episode)
+                    - count_answer_pushbacks(_verify_episode),
                 )
                 if prior_attempts < max_retries:
                     try:
@@ -959,7 +1020,7 @@ def _auto_reply_nudge_interactive(
             # Stop counting when we hit an assistant message with tools
             if list(ToolUse.iter_from_content(msg.content)):
                 break
-        else:
+        elif msg.role == "user":  # a hook's system messages don't reset the count
             break
 
     # Only nudge once — if a nudge was already injected, don't pile on
@@ -1073,7 +1134,7 @@ def auto_reply_hook(
             # Stop counting when we hit an assistant message with tools
             if list(ToolUse.iter_from_content(msg.content)):
                 break
-        elif not _is_empty_reply_marker(msg):
+        elif msg.role == "user":  # a hook's system messages don't reset the count
             break
 
     # Exit after 2 consecutive auto-replies without tools
@@ -1376,6 +1437,15 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def examples(tool_format):
+    return f"""
+> User: Everything done, just complete
+> Assistant: Fixed the bug and added a regression test; all tests pass.
+{ToolUse("complete", [], "").to_output(tool_format)}
+> System: Task complete. Autonomous session finished.
+"""
+
+
 tool = ToolSpec(
     name="complete",
     desc="Signal that the autonomous session is finished",
@@ -1391,13 +1461,7 @@ Use only after all requested work is done and committed. Do not call it mid-task
 
 Call it in the same message as your final summary. By default, a final message without a tool call is answered with a confirmation prompt, so ending that way costs an extra round trip.
 """,
-    examples="""
-> User: Everything done, just complete
-> Assistant: Fixed the bug and added a regression test; all tests pass.
-```complete
-```
-> System: Task complete. Autonomous session finished.
-""",
+    examples=examples,
     execute=execute_complete,
     block_types=["complete"],
     parameters=[

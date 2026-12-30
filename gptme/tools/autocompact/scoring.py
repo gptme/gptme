@@ -18,10 +18,15 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections import deque
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
+from ...context.adaptive_compressor import extract_code_blocks
+
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from ...message import Message
 
 
@@ -293,28 +298,6 @@ def _score_reference_potential(sentence: str) -> float:
     return score
 
 
-def extract_code_blocks(content: str) -> tuple[str, list[tuple[str, str]]]:
-    """
-    Extract code blocks from content, returning cleaned content and blocks.
-
-    Args:
-        content: Message content with potential code blocks
-
-    Returns:
-        Tuple of (content without code blocks, list of (marker, code block) tuples)
-    """
-    code_blocks: list[tuple[str, str]] = []
-    code_block_pattern = r"```[\s\S]*?```"
-
-    def replacer(match):
-        marker = f"__CODE_BLOCK_{len(code_blocks)}__"
-        code_blocks.append((marker, match.group(0)))
-        return marker
-
-    cleaned = re.sub(code_block_pattern, replacer, content)
-    return cleaned, code_blocks
-
-
 # Inline reasoning blocks (<think>…</think> / <thinking>…</thinking>). Their
 # provider signature is computed over the exact bytes, so they must survive
 # compression verbatim and be treated as opaque text.
@@ -403,6 +386,79 @@ def score_sentence(sentence: str, position: int, total: int) -> float:
     return score
 
 
+# The pointers to the full text that the engine appended to a compressed message
+# (see create_master_context_reference). Only whole ones at the very end count:
+# an answer can also quote one.
+_RECOVERY_REFERENCES_RE = re.compile(
+    r"(?:\n\n\[Content truncated - \d+ tokens\]\nMaster context: [^\n]+"
+    r"(?:\nPreview: [^\n]*)?\nTo recover: [^\n]+)+\Z"
+)
+
+# Whitespace between two sentences, or before a list item: items often have no
+# full stop, and a whole list must not count as one sentence.
+_SENTENCE_GAP_RE = re.compile(
+    r"((?<=[.!?])\s+|\n\s{0,80}(?=(?:[-*+]|\d{1,9}[.)])[ \t]))"
+)
+
+# An indented list item: the gap before it, joined with its marker.
+_NESTED_ITEM_RE = re.compile(r"\n(?:[ ]{2,}|[ ]*\t[ \t]*)(?:[-*+]|\d{1,9}[.)])(?:\s|$)")
+
+_LIST_ITEM_RE = re.compile(r"[ \t]*(?:[-*+]|\d{1,9}[.)])(?:\s|$)")
+
+# The number of an ordered-list item, alone on its line.
+_LIST_NUMBER_RE = re.compile(r"(?:^|\n)[ \t]*\d+\.$")
+
+
+def _split_sentences(text: str) -> tuple[list[str], list[str]]:
+    """Split text into sentences and list items, with the whitespace before each.
+
+    A list item stays whole, with its number, all its sentences and the indented
+    items below it: a part alone would seem to belong to another item.
+    """
+    parts = _SENTENCE_GAP_RE.split(text)
+    sentences = [parts[0]]
+    separators = [""]
+    for separator, sentence in zip(parts[1::2], parts[2::2]):
+        starts_item = "\n" in separator and _LIST_ITEM_RE.match(sentence)
+        continues_item = (
+            not starts_item
+            and _LIST_ITEM_RE.match(sentences[-1])
+            # A sentence on the same line is part of the item; one on a new line
+            # only if indented. Otherwise all the text after a single list line
+            # would become one long item that compression never shortens.
+            and ("\n" not in separator or separator.endswith(("  ", "\t")))
+        )
+        if (
+            continues_item
+            or _LIST_NUMBER_RE.search(sentences[-1])
+            or _NESTED_ITEM_RE.search(separator + sentence[:12])
+        ):
+            sentences[-1] += separator + sentence
+        else:
+            sentences.append(sentence)
+            separators.append(separator)
+    return sentences, separators
+
+
+def _join_kept(kept: list[tuple[int, str]], separators: list[str]) -> str:
+    """Join the kept sentences with the line and paragraph breaks between them."""
+    pieces: list[str] = []
+    prev = -1
+    for i, sentence in kept:
+        if pieces:
+            separator = separators[i]
+            breaks = max(sep.count("\n") for sep in separators[prev + 1 : i + 1])
+            if separator.count("\n") < breaks:
+                # The break came before a dropped sentence; keep the indentation
+                # of this one if it starts a line itself.
+                _, newline, indent = separator.rpartition("\n")
+                separator = "\n" * breaks + (indent if newline else "")
+            pieces.append(separator)
+        pieces.append(sentence)
+        prev = i
+    return "".join(pieces)
+
+
 def compress_content(content: str, target_ratio: float = 0.7) -> str:
     """
     Compress content using extractive summarization.
@@ -410,7 +466,8 @@ def compress_content(content: str, target_ratio: float = 0.7) -> str:
     Preserves:
     - Code blocks (always kept)
     - Important sentences based on scoring
-    - Overall structure
+    - Line breaks, paragraphs and list numbers
+    - The pointer to the full text left by an earlier compression
 
     Args:
         content: Content to compress
@@ -419,13 +476,19 @@ def compress_content(content: str, target_ratio: float = 0.7) -> str:
     Returns:
         Compressed content
     """
+    # A message compressed before ends with the pointer to its full text. Scoring
+    # could drop it, and then the removed sentences could not be found again.
+    match = _RECOVERY_REFERENCES_RE.search(content)
+    reference = match.group() if match else ""
+    body = content.removesuffix(reference)
+
     # Extract and preserve code and reasoning blocks. Reasoning blocks are
     # opaque: rewriting them destroys the provider signature.
-    cleaned, code_blocks = extract_code_blocks(content)
+    cleaned, code_blocks = extract_code_blocks(body)
     cleaned, think_blocks = extract_think_blocks(cleaned)
 
     # Split into sentences (simple split on . ! ?)
-    sentences = re.split(r"(?<=[.!?])\s+", cleaned)
+    sentences, separators = _split_sentences(cleaned)
     if len(sentences) <= 3:
         # Too few sentences to compress meaningfully
         return content
@@ -457,15 +520,16 @@ def compress_content(content: str, target_ratio: float = 0.7) -> str:
     all_selected.sort(key=lambda x: x[0])
 
     # Reconstruct compressed content
-    compressed = " ".join(sent for _, sent in all_selected)
+    compressed = _join_kept(all_selected, separators)
 
-    # Restore code and reasoning blocks
-    for marker, code_block in code_blocks:
-        compressed = compressed.replace(marker, code_block)
+    # Restore reasoning blocks first: they were extracted last, so they can
+    # contain the marker of a code block.
     for marker, think_block in think_blocks:
         compressed = compressed.replace(marker, think_block)
+    for marker, code_block in code_blocks:
+        compressed = compressed.replace(marker, code_block)
 
-    return compressed
+    return compressed + reference
 
 
 # ---------------------------------------------------------------------------
@@ -515,6 +579,165 @@ def _extract_file_paths(content: str) -> set[str]:
         | set(_RELATIVE_FILE_PATH_PATTERN.findall(content))
         | bare_paths
     )
+
+
+# Maximal run of characters that can appear in any path returned by
+# _extract_file_paths(). Since no extracted path contains whitespace or
+# newlines, `p in "\n".join(later)` holds iff `p` is a substring of some
+# maximal run in a later message.
+_PATH_RUN_PATTERN = re.compile(r"[A-Za-z0-9_\-./~:\\]+")
+
+# 1-entry cache so back-to-back callers on the same log (should_auto_compact ->
+# shadow_prune_stale_tool_outputs -> prune_stale_tool_outputs) reuse the scores
+# without retaining references to message content strings.
+_LAST_SCORES_CACHE: tuple[bytes, frozenset[int], dict[int, float]] | None = None
+
+
+def _log_scoring_digest(log: list[Message]) -> bytes:
+    """Content digest of the fields that affect relevance scoring."""
+    h = hashlib.blake2b(digest_size=16)
+    h.update(f"{len(log)}\0".encode())
+    for msg in log:
+        # Length-prefix every field so content containing NUL bytes cannot
+        # shift a message boundary and collide with a different log.
+        role = msg.role.encode()
+        content = msg.content.encode("utf-8", errors="surrogatepass")
+        h.update(f"{len(role)}\0".encode())
+        h.update(role)
+        h.update(b"\x01" if msg.pinned else b"\x00")
+        h.update(f"{len(content)}\0".encode())
+        h.update(content)
+    return h.digest()
+
+
+def _last_seen_path_indices(
+    log: list[Message],
+    all_paths: set[str],
+    min_idx: int,
+) -> dict[str, int]:
+    """Find for every path in ``all_paths`` the last message index > ``min_idx`` containing it.
+
+    Uses an Aho-Corasick automaton over ``all_paths`` in a single reverse pass
+    over unique path-character runs so the scan is linear in total text length
+    instead of quadratic in the number of messages and paths.
+    """
+    goto: list[dict[str, int]] = [{}]
+    out: list[list[str]] = [[]]
+
+    for path in all_paths:
+        state = 0
+        for ch in path:
+            nxt = goto[state].get(ch)
+            if nxt is None:
+                nxt = len(goto)
+                goto[state][ch] = nxt
+                goto.append({})
+                out.append([])
+            state = nxt
+        out[state].append(path)
+
+    fail = [0] * len(goto)
+    queue: deque[int] = deque(goto[0].values())
+    while queue:
+        r = queue.popleft()
+        for ch, u in goto[r].items():
+            queue.append(u)
+            f = fail[r]
+            while f and ch not in goto[f]:
+                f = fail[f]
+            fail[u] = goto[f].get(ch, 0)
+            if out[fail[u]]:
+                out[u].extend(out[fail[u]])
+
+    last_seen: dict[str, int] = {}
+    seen_runs: set[str] = set()
+    remaining = len(all_paths)
+
+    for j in range(len(log) - 1, min_idx, -1):
+        if remaining == 0:
+            break
+        for run in _PATH_RUN_PATTERN.findall(log[j].content):
+            if run in seen_runs:
+                continue
+            seen_runs.add(run)
+            state = 0
+            for ch in run:
+                while state and ch not in goto[state]:
+                    state = fail[state]
+                state = goto[state].get(ch, 0)
+                if out[state]:
+                    for path in out[state]:
+                        if path not in last_seen:
+                            last_seen[path] = j
+                            remaining -= 1
+
+    return last_seen
+
+
+def score_tool_outputs_relevance(
+    log: list[Message],
+    indices: Iterable[int] | None = None,
+) -> dict[int, float]:
+    """Batch-score tool-output messages in a single pass over ``log``.
+
+    Returns ``{idx: score}`` with the exact same values as calling
+    :func:`score_tool_output_relevance` for each ``idx``.
+    """
+    global _LAST_SCORES_CACHE
+
+    log_length = len(log)
+    target_indices = (
+        frozenset(range(log_length)) if indices is None else frozenset(indices)
+    )
+    if not target_indices:
+        return {}
+
+    digest = _log_scoring_digest(log)
+    # Read the shared slot once: server conversations run in separate threads
+    # and another one may replace the entry between the check and the copy.
+    cached = _LAST_SCORES_CACHE
+    if cached is not None and cached[0] == digest and cached[1] == target_indices:
+        return dict(cached[2])
+
+    scores: dict[int, float] = {}
+    pending: dict[int, set[str]] = {}
+
+    for idx in sorted(target_indices):
+        msg = log[idx]
+        if msg.role != "system" or msg.pinned:
+            scores[idx] = 5.0
+            continue
+
+        distance_from_end = log_length - idx - 1
+        if distance_from_end < _PRUNE_MIN_AGE:
+            scores[idx] = 5.0
+            continue
+
+        if any(pattern.search(msg.content) for pattern in _ERROR_INDICATOR_PATTERNS):
+            scores[idx] = 5.0
+            continue
+
+        own_paths = _extract_file_paths(msg.content)
+        if not own_paths:
+            scores[idx] = 0.0 - min(distance_from_end * 0.15, 2.0)
+            continue
+
+        pending[idx] = own_paths
+
+    if pending:
+        all_paths: set[str] = set()
+        for paths in pending.values():
+            all_paths |= paths
+        last_seen = _last_seen_path_indices(log, all_paths, min(pending))
+        for idx, own_paths in pending.items():
+            if any(last_seen.get(p, -1) > idx for p in own_paths):
+                scores[idx] = 5.0
+            else:
+                distance_from_end = log_length - idx - 1
+                scores[idx] = 0.0 - min(distance_from_end * 0.15, 2.0)
+
+    _LAST_SCORES_CACHE = (digest, target_indices, dict(scores))
+    return scores
 
 
 def score_tool_output_relevance(

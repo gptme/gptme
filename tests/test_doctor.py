@@ -3,6 +3,8 @@
 import importlib
 import json
 import logging
+import os
+import subprocess
 import sys
 import time
 import types
@@ -45,7 +47,10 @@ from gptme.cli.doctor import (
 )
 from gptme.config import Config, MCPConfig, MCPServerConfig, ModelsConfig, UserConfig
 from gptme.credentials import STORED_CREDENTIALS_SOURCE
-from gptme.util.install import get_browser_install_command
+from gptme.util.install import (
+    get_browser_install_command,
+    get_extras_install_command,
+)
 
 
 def _details_blob(details: str | list[str] | None) -> str:
@@ -288,6 +293,18 @@ class TestCheckBrowser:
         assert result.fix_hint is not None
         assert result.fix_hint.endswith("playwright install firefox")
 
+    @patch(
+        "importlib.util.find_spec",
+        side_effect=lambda name, *_: None if name == "markdownify" else True,
+    )
+    def test_missing_markdownify_is_reported(self, mock_find, tmp_path):
+        """An upgrade without the extra leaves playwright, but not the converter."""
+        with patch.dict("os.environ", {"PLAYWRIGHT_BROWSERS_PATH": str(tmp_path)}):
+            result = _check_browser()[0]
+            assert result.status == CheckStatus.WARNING
+            assert result.name == "Browser: markdownify"
+            assert result.fix_hint == get_extras_install_command("browser")
+
     @patch("importlib.util.find_spec", return_value=True)
     def test_playwright_with_browsers(self, mock_find, tmp_path):
         """Test OK when playwright has browsers installed."""
@@ -393,6 +410,47 @@ class TestCheckTools:
         assert len(python_results) == 1
         assert python_results[0].status == CheckStatus.OK
 
+    @patch("gptme.cli.doctor.subprocess.run")
+    @patch("shutil.which", return_value="/usr/bin/gh")
+    def test_gh_without_login_warns(self, _mock_which, mock_run):
+        """gh on PATH without a login is a warning that says how to log in."""
+        mock_run.return_value = subprocess.CompletedProcess(
+            [], 1, stdout="You are not logged into any GitHub hosts.\n"
+        )
+        gh = next(r for r in _check_tools() if r.name == "Tool: gh")
+        assert gh.status == CheckStatus.WARNING
+        assert gh.fix_hint == "Run: gh auth login"
+        assert mock_run.call_args.args[0][1:] == ["auth", "status"]
+
+        mock_run.return_value = subprocess.CompletedProcess([], 0)
+        gh = next(r for r in _check_tools() if r.name == "Tool: gh")
+        assert gh.status == CheckStatus.OK
+
+    @patch("gptme.cli.doctor.subprocess.run")
+    @patch("shutil.which", return_value="/usr/bin/gh")
+    def test_gh_login_that_cannot_be_checked_is_not_a_missing_login(
+        self, _mock_which, mock_run
+    ):
+        """Offline, `gh auth status` fails for a stored Enterprise login too."""
+        mock_run.return_value = subprocess.CompletedProcess(
+            [], 1, stdout="X Failed to log in to ghe.example.com account me\n"
+        )
+        gh = next(r for r in _check_tools() if r.name == "Tool: gh")
+        assert gh.status == CheckStatus.OK
+
+    @patch("gptme.cli.doctor.subprocess.run")
+    @patch("shutil.which", return_value="/usr/bin/gh")
+    def test_gh_without_auth_token_command_is_not_a_missing_login(
+        self, _mock_which, mock_run
+    ):
+        """An older gh has no `auth token`, and an Enterprise-only login fails it:
+        `gh auth status` decides, so neither gets the "not logged in" warning."""
+        mock_run.side_effect = lambda cmd, **_kw: subprocess.CompletedProcess(
+            cmd, 1 if cmd[2] == "token" else 0
+        )
+        gh = next(r for r in _check_tools() if r.name == "Tool: gh")
+        assert gh.status == CheckStatus.OK
+
     @patch("shutil.which")
     def test_missing_tool_warning(self, mock_which):
         """Test that missing optional tools produce warnings."""
@@ -413,6 +471,18 @@ class TestCheckTools:
         ]
         for r in optional_results:
             assert r.status in (CheckStatus.WARNING, CheckStatus.OK)
+
+    @patch("shutil.which")
+    def test_missing_vips_hint_is_not_apt_brew_only(self, mock_which):
+        """The vips hint must point somewhere usable on Windows too."""
+        mock_which.side_effect = lambda t: (
+            f"/usr/bin/{t}" if t in ("python3", "git") else None
+        )
+
+        vips = next(r for r in _check_tools() if r.name == "Tool: vips")
+
+        assert vips.fix_hint is not None
+        assert "https://www.libvips.org/install.html" in vips.fix_hint
 
     @patch("shutil.which")
     def test_missing_required_tool_error(self, mock_which):
@@ -1084,7 +1154,7 @@ class TestCLI:
         assert "--fix cannot be used with --json" in result.output
         mock_diagnostics.assert_not_called()
 
-    @patch("gptme.config.set_config_value")
+    @patch("gptme.config.save_default_model")
     @patch(
         "gptme.llm.models.get_model",
         return_value=SimpleNamespace(model="gpt-5.6-sol"),
@@ -1104,7 +1174,7 @@ class TestCLI:
         mock_blocking_override,
         mock_setup,
         mock_get_model,
-        mock_set_config,
+        mock_save_model,
     ):
         mock_diagnostics.side_effect = [
             self._no_provider_diagnostics(),
@@ -1115,7 +1185,7 @@ class TestCLI:
 
         assert result.exit_code == 0
         mock_setup.assert_called_once_with(require_default_model=True)
-        mock_set_config.assert_called_once_with("models.default", "openai/gpt-5.6-sol")
+        mock_save_model.assert_called_once_with("openai/gpt-5.6-sol")
         assert mock_diagnostics.call_count == 2
         assert mock_print.call_count == 2
 
@@ -1180,7 +1250,7 @@ class TestCLI:
         mock_setup.assert_not_called()
         mock_diagnostics.assert_called_once_with(False)
 
-    @patch("gptme.config.set_config_value")
+    @patch("gptme.config.save_default_model")
     @patch("gptme.llm.models.get_recommended_model", return_value="gpt-6-astra")
     @patch("gptme.cli.doctor._validate_oauth_for_repair")
     @patch("gptme.cli.doctor._model_override_blocking_repair", return_value=None)
@@ -1200,7 +1270,7 @@ class TestCLI:
         mock_blocking_override,
         mock_oauth_validation,
         mock_recommended,
-        mock_set_config,
+        mock_save_model,
     ):
         broken = (
             [
@@ -1220,9 +1290,7 @@ class TestCLI:
         result = CliRunner().invoke(main, ["--fix"], input="y\n")
 
         assert result.exit_code == 0
-        mock_set_config.assert_called_once_with(
-            "models.default", "openai-subscription/gpt-6-astra"
-        )
+        mock_save_model.assert_called_once_with("openai-subscription/gpt-6-astra")
         assert mock_diagnostics.call_count == 2
 
     @patch("gptme.cli.setup.ask_for_api_key", side_effect=RuntimeError("login failed"))
@@ -2204,7 +2272,7 @@ class TestModelOverrideRepair:
         ):
             assert _model_override_blocking_repair() is None
 
-    def test_local_default_blocks_main_config_repair(self, tmp_path, monkeypatch):
+    def test_local_default_can_be_replaced(self, tmp_path, monkeypatch):
         config_path = tmp_path / "config.toml"
         config_path.write_text('[models]\ndefault = "openai/gpt-4o"\n')
         (tmp_path / "config.local.toml").write_text(
@@ -2223,7 +2291,7 @@ class TestModelOverrideRepair:
                 )
             ),
         ):
-            assert _model_override_blocking_repair() == "config.local.toml"
+            assert _model_override_blocking_repair() is None
 
     def test_runtime_default_does_not_block_main_config_repair(
         self, tmp_path, monkeypatch
@@ -4203,3 +4271,43 @@ class TestCheckFolderPlugins:
         warning = next(r for r in found if r.status == CheckStatus.WARNING)
         assert f"{tmp_path / shadowed / pkg} is not validated" in warning.message
         assert str(tmp_path / active / pkg) in warning.message
+
+
+def test_cli_loads_home_dotenv_before_diagnosing(monkeypatch, tmp_path):
+    """gptme reads ~/.env, so gptme-doctor must diagnose with it (gptme/gptme#7672)."""
+    import gptme.cli.doctor as doctor_module
+    from gptme.util import env_file
+
+    # Keep the real loader, but exclude the developer's checkout .env and
+    # restore all loaded variables, including ones we do not know to clear.
+    original_env = os.environ
+    original_values = dict(original_env)
+    monkeypatch.setattr(os, "environ", original_values.copy())
+    monkeypatch.delenv("GPTME_DOTENV_TEST_EXTRA", raising=False)
+    monkeypatch.setattr(
+        env_file, "__file__", str(tmp_path / "install/gptme/util/env_file.py")
+    )
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    # Would turn the load into a no-op and the test into a false pass.
+    monkeypatch.delenv("PYTHON_DOTENV_DISABLED", raising=False)
+    # delenv records the unset state, so teardown also removes the variable
+    # the command loads from the file.
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    (tmp_path / ".env").write_text(
+        "OPENAI_API_KEY=sk-made-up\nGPTME_DOTENV_TEST_EXTRA=from-home-test\n",
+        encoding="utf-8",
+    )
+    seen: list[str | None] = []
+
+    def fake_doctor(verbose=False, output_json=False, fix=False):
+        seen.append(os.environ.get("OPENAI_API_KEY"))
+        return 0
+
+    monkeypatch.setattr(doctor_module, "doctor", fake_doctor)
+    result = CliRunner().invoke(main, [])
+
+    assert result.exit_code == 0
+    assert seen == ["sk-made-up"]
+    assert os.environ["GPTME_DOTENV_TEST_EXTRA"] == "from-home-test"
+    assert dict(original_env) == original_values

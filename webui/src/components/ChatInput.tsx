@@ -1,20 +1,8 @@
-import {
-  Settings,
-  X,
-  Bot,
-  Clock,
-  Paperclip,
-  File,
-  ChevronDown,
-  SlidersHorizontal,
-  Bookmark,
-  BookmarkCheck,
-  Brain,
-  Pencil,
-} from 'lucide-react';
+import { X, Bot, Clock, Paperclip, SlidersHorizontal, Brain, Pencil } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { PromptTextarea } from '@/components/PromptTextarea';
-import { SubmitButton, WorkspaceBadge } from '@/components/ChatInputControls';
+import { AttachedFileBadge, OptionsButton, SubmitButton } from '@/components/ChatInputControls';
+import { NewChatFolder } from '@/components/NewChatFolder';
 import {
   useState,
   useEffect,
@@ -22,7 +10,9 @@ import {
   useId,
   useCallback,
   useImperativeHandle,
+  useLayoutEffect,
   type Ref,
+  type RefObject,
   type FC,
   type Dispatch,
   type FormEvent,
@@ -35,6 +25,7 @@ import { serverRegistry$ } from '@/stores/servers';
 import { getClientForServer } from '@/stores/serverClients';
 import { AgentAvatar, AgentBadge, type AgentAvatarClientResolver } from '@/components/AgentAvatar';
 import { composerDraftKey } from '@/utils/composerDraft';
+import { unconfirmedSteerId } from '@/utils/conversationTurnActions';
 import { isDefaultLocalServerUrl } from '@/utils/localServer';
 import { useComposerDraft } from '@/hooks/useComposerDraft';
 import { useMessageQueue, type QueuedMessage } from '@/hooks/useMessageQueue';
@@ -42,12 +33,9 @@ import { useControlledDraftRevision, useSteerSubmission } from '@/hooks/useSteer
 import { AttachmentUploadError } from '@/utils/api';
 import { useConnectionStatus } from '@/hooks/useConnectionStatus';
 import { Badge } from '@/components/ui/badge';
-import { ModelPicker } from '@/components/ModelPicker';
-import { ModelGallery } from '@/components/ModelGallery';
-import { Dialog } from '@/components/ui/dialog';
-import { ProviderIcon } from '@/components/ProviderIcon';
+import { ModelBadge } from '@/components/ModelBadge';
+import { useProviderConfigured } from '@/hooks/useProviderConfigured';
 
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
 import { type Observable } from '@legendapp/state';
@@ -60,9 +48,9 @@ import {
 } from '@/stores/conversations';
 import { isTurnRunning } from '@/utils/turnState';
 import { selectedAgent$, rightSidebarVisible$, rightSidebarActiveTab$ } from '@/stores/sidebar';
-import { useWorkspaces } from '@/hooks/useWorkspaces';
+import { useNewChatWorkspaces } from '@/hooks/useNewChatWorkspaces';
 import { useWorkspaceSelection } from '@/hooks/useWorkspaceSelection';
-import { WorkspaceSelector } from '@/components/WorkspaceSelector';
+import { ServerDefaultWorkspaceSelector } from '@/components/WorkspaceSelector';
 import type { WorkspaceProject, Agent } from '@/utils/workspaceUtils';
 import { useModels } from '@/hooks/useModels';
 import { useToast } from '@/components/ui/use-toast';
@@ -111,8 +99,13 @@ export interface ChatInputHandle {
   submitSeed: (expectedMessage: string) => void;
 }
 
+/** A model picked in the composer that nothing was sent with yet. */
+export type PickedModel = Pick<ChatOptions, 'model' | 'reasoningEffort'>;
+
 interface Props {
   ref?: Ref<ChatInputHandle>;
+  /** Holds this composer's picked model, so Retry in the same pane can use it. */
+  pickedModelRef?: RefObject<PickedModel | undefined>;
   conversationId?: string;
   /** Server that owns the conversation; defaults to the primary server. */
   serverId?: string;
@@ -124,7 +117,7 @@ interface Props {
    * Add a message to the turn in progress (delivered at its next tool boundary).
    * Resolves false when the server cannot steer it; the caller then queues it.
    */
-  onSteer?: (message: string) => Promise<boolean>;
+  onSteer?: (message: string, queuedId?: string) => Promise<boolean>;
   isReadOnly?: boolean;
   defaultModel?: string;
   autoFocus$: Observable<boolean>;
@@ -251,7 +244,7 @@ const ChatOptionsPanel: FC<ChatOptionsProps> = ({
     )}
 
     {showWorkspaceSelector && (
-      <WorkspaceSelector
+      <ServerDefaultWorkspaceSelector
         selectedWorkspace={selectedWorkspace}
         onWorkspaceChange={setSelectedWorkspace}
         workspaces={availableWorkspaces}
@@ -354,197 +347,6 @@ const StreamingToggle: FC<{
       disabled={isDisabled}
     />
   </div>
-);
-
-const ModelBadge: FC<{
-  model?: string;
-  catalog: ReturnType<typeof useModels>;
-  onModelChange: (model: string) => void;
-  isDisabled: boolean;
-  isLoading?: boolean;
-}> = ({ model, catalog, onModelChange, isDisabled, isLoading }) => {
-  const [open, setOpen] = useState(false);
-  const [galleryOpen, setGalleryOpen] = useState(false);
-  const openingGallery = useRef(false);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const { defaultModel, saveDefaultModel } = catalog;
-  const { toast } = useToast();
-  const [saving, setSaving] = useState(false);
-  const handleSetDefault = async (id: string) => {
-    setSaving(true);
-    const { ok, restartRequired } = await saveDefaultModel(id);
-    setSaving(false);
-    if (ok) {
-      toast({
-        title: 'Default model updated',
-        description: restartRequired
-          ? 'Restart the gptme server for it to take full effect.'
-          : 'New chats will use this model.',
-      });
-    } else {
-      toast({ variant: 'destructive', title: 'Failed to set default model' });
-    }
-  };
-  const modelInfo = catalog.models.find((m) => m.id === model);
-  const displayName = modelInfo?.model || model?.split('/').pop() || model || 'Server default';
-
-  // Show a skeleton pill while the conversation's chatConfig is still loading,
-  // so we never display the wrong fallback model to the user.
-  if (isLoading) {
-    return (
-      <div
-        data-testid="model-selector"
-        className="h-5 w-24 animate-pulse rounded-sm bg-muted"
-        aria-label="Loading model..."
-      />
-    );
-  }
-
-  return (
-    <>
-      <Popover open={open} onOpenChange={setOpen}>
-        <PopoverTrigger asChild>
-          <Button
-            ref={triggerRef}
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-5 max-w-[200px] rounded-sm px-1.5 text-[10px] text-muted-foreground transition-all hover:bg-accent hover:text-muted-foreground hover:opacity-100"
-            disabled={isDisabled}
-            data-testid="model-selector"
-            aria-label={`Model: ${displayName}`}
-          >
-            {modelInfo?.provider && <ProviderIcon provider={modelInfo.provider} size={10} />}
-            <span className="ml-1 truncate">{displayName}</span>
-            <ChevronDown className="ml-0.5 h-2 w-2 flex-shrink-0" />
-          </Button>
-        </PopoverTrigger>
-        <PopoverContent
-          className="w-80 p-0"
-          align="start"
-          onCloseAutoFocus={(event) => {
-            // Do not steal focus back from the dialog when moving between layers.
-            if (openingGallery.current) {
-              event.preventDefault();
-              openingGallery.current = false;
-            }
-          }}
-        >
-          <ModelPicker
-            catalog={catalog}
-            value={model}
-            onSelect={(id) => {
-              onModelChange(id);
-              setOpen(false);
-            }}
-          />
-          <div className="border-t p-1">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="h-8 w-full justify-start text-xs"
-              onClick={() => {
-                openingGallery.current = true;
-                setOpen(false);
-                setGalleryOpen(true);
-              }}
-            >
-              Browse all models
-            </Button>
-            {model && (
-              <SetDefaultModelFooter
-                isDefault={defaultModel === model}
-                saving={saving}
-                onSave={() => void handleSetDefault(model)}
-              />
-            )}
-          </div>
-        </PopoverContent>
-      </Popover>
-      <Dialog open={galleryOpen} onOpenChange={setGalleryOpen}>
-        {galleryOpen && (
-          <ModelGallery
-            catalog={catalog}
-            value={model}
-            onSelect={(id) => {
-              onModelChange(id);
-              setGalleryOpen(false);
-            }}
-            onSetDefault={(id) => void handleSetDefault(id)}
-            defaultSaving={saving}
-            onCloseAutoFocus={(event) => {
-              event.preventDefault();
-              triggerRef.current?.focus();
-            }}
-          />
-        )}
-      </Dialog>
-    </>
-  );
-};
-
-/** Footer in the model dropdown to make the current model the default for new chats.
- *
- * Uses a Bookmark icon (not the Star used for favorites) so the two controls
- * are visually distinct: ⭐ = add to favorites, 🔖 = set as default model.
- */
-const SetDefaultModelFooter: FC<{ isDefault: boolean; saving: boolean; onSave: () => void }> = ({
-  isDefault,
-  saving,
-  onSave,
-}) => {
-  // Use Bookmark/BookmarkCheck (distinct from the Star used for favorites)
-  // so users can tell the two controls apart at a glance.
-  const DefaultIcon = isDefault ? BookmarkCheck : Bookmark;
-  const title = isDefault ? 'This is already your default model' : 'Set as default for new chats';
-
-  return (
-    <div>
-      {/* Title lives on a non-disabled wrapper. Button uses
-          `disabled:pointer-events-none`, so a title on the button itself
-          cannot appear when this model is already the default. */}
-      <span className="block w-full" title={title}>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="h-7 w-full justify-start text-xs font-normal"
-          disabled={isDefault || saving}
-          data-testid="set-default-model"
-          onClick={onSave}
-        >
-          <DefaultIcon
-            className={`mr-2 h-3.5 w-3.5 ${isDefault ? 'fill-current text-primary' : ''}`}
-          />
-          {isDefault ? 'Default for new chats' : 'Set as default for new chats'}
-        </Button>
-      </span>
-    </div>
-  );
-};
-
-const OptionsButton: FC<{ isDisabled: boolean; children: React.ReactNode }> = ({
-  isDisabled,
-  children,
-}) => (
-  <Popover>
-    <PopoverTrigger asChild>
-      <Button
-        variant="ghost"
-        size="sm"
-        className="h-5 rounded-sm px-1.5 text-[10px] text-muted-foreground transition-all hover:bg-accent hover:text-muted-foreground hover:opacity-100"
-        disabled={isDisabled}
-        aria-label="More chat options"
-      >
-        <Settings className="mr-0.5 h-2.5 w-2.5" />
-        <span className="hidden sm:inline">Options</span>
-      </Button>
-    </PopoverTrigger>
-    <PopoverContent className="w-80" align="start">
-      {children}
-    </PopoverContent>
-  </Popover>
 );
 
 const QueuedMessageBadge: FC<{
@@ -669,36 +471,6 @@ const QueuedMessageBadge: FC<{
   );
 };
 
-const AttachedFileBadge: FC<{
-  name: string;
-  previewUrl?: string;
-  onRemove: () => void;
-  disabled?: boolean;
-}> = ({ name, previewUrl, onRemove, disabled }) => (
-  <Badge variant="secondary" className="flex items-center gap-1.5 pr-1">
-    <div className="flex items-center gap-1.5">
-      {previewUrl ? (
-        <img src={previewUrl} alt={name} className="h-6 w-6 rounded object-cover" />
-      ) : (
-        <File className="h-3 w-3" />
-      )}
-      <span className="max-w-[120px] truncate text-xs" title={name}>
-        {name}
-      </span>
-    </div>
-    <Button
-      variant="ghost"
-      size="sm"
-      onClick={onRemove}
-      className="h-4 w-4 p-0 hover:bg-destructive/20"
-      aria-label={`Remove file ${name}`}
-      disabled={disabled}
-    >
-      <X className="h-2.5 w-2.5" />
-    </Button>
-  </Badge>
-);
-
 export const ChatInput: FC<Props> = ({
   conversationId,
   serverId,
@@ -709,6 +481,7 @@ export const ChatInput: FC<Props> = ({
   isReadOnly,
   defaultModel = '',
   ref,
+  pickedModelRef,
   autoFocus$,
   value,
   onChange,
@@ -718,7 +491,7 @@ export const ChatInput: FC<Props> = ({
   onEditCancel,
 }) => {
   const { api, isConnected$, connectionConfig } = useApi();
-  const { hideLocalConnectionHelp } = useEmbeddedContext();
+  const { hideLocalConnectionHelp, getSendBlockedReason } = useEmbeddedContext();
   // Avatars are fetched with the owning server's auth: an <img src> can't send
   // the bearer token, so it 401s on authenticated servers (gptme#5738).
   const agentAvatarClient = useCallback<AgentAvatarClientResolver>(
@@ -733,6 +506,7 @@ export const ChatInput: FC<Props> = ({
   // Use dynamic models instead of static list
   const catalog = useModels();
   const { models: modelInfos, defaultModel: apiDefaultModel, isLoading: isModelsLoading } = catalog;
+  const providerConfigured = useProviderConfigured(serverId);
 
   // Get conversation config to read the actual model.
   // chatConfig uses a three-value sentinel:
@@ -789,9 +563,10 @@ export const ChatInput: FC<Props> = ({
 
   const configuredModel = conversationModel || defaultModel || apiDefaultModel;
   // Leave a new chat's server default unknown until it resolves.
-  const effectiveModel = hasExplicitModelSelection
-    ? selectedModel
-    : configuredModel || (conversationId ? fallbackModel : undefined);
+  // Without a provider the hardcoded fallback is a model that cannot answer.
+  const unpickedModel =
+    configuredModel || (conversationId && providerConfigured !== false ? fallbackModel : undefined);
+  const effectiveModel = hasExplicitModelSelection ? selectedModel : unpickedModel;
 
   const [effortDraft, setEffortDraft] = useComposerDraft(
     storageKey ? `${storageKey}-effort` : null,
@@ -872,6 +647,14 @@ export const ChatInput: FC<Props> = ({
     }
   }, [topP, conversationId]);
 
+  useEffect(() => {
+    if (!pickedModelRef || !hasExplicitModelSelection) return;
+    pickedModelRef.current = { model: selectedModel, reasoningEffort };
+    return () => {
+      pickedModelRef.current = undefined;
+    };
+  }, [pickedModelRef, hasExplicitModelSelection, selectedModel, reasoningEffort, conversationId]);
+
   const [selectedWorkspace, setSelectedWorkspace] = useState<string>(
     // For new conversations, use the selected workspace from sidebar, otherwise default to '.'
     !conversationId && sidebarSelectedWorkspace
@@ -888,6 +671,7 @@ export const ChatInput: FC<Props> = ({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const inputHelpId = useId();
+  const blockedId = useId();
   // Stable string key derived from editFiles — prevents the useEffect below from
   // firing on every render due to new array references from the parent.
   const editFileKey = editFiles?.join('\0') ?? '';
@@ -980,7 +764,7 @@ export const ChatInput: FC<Props> = ({
   const connectionStatus = useConnectionStatus();
 
   // Get available workspaces and agents using reusable hooks
-  const { workspaces: availableWorkspaces, addCustomWorkspace } = useWorkspaces(false);
+  const newChatWorkspaces = useNewChatWorkspaces(!conversationId);
   const { agents: availableAgents } = useAgents(false);
 
   // File autocomplete for @ mentions
@@ -1038,10 +822,20 @@ export const ChatInput: FC<Props> = ({
   // Announced tools cover an auto-confirmed tool the server has yet to start.
   const awaitsTool = !!conversation?.pendingTool || !!conversation?.announcedTools?.length;
   const isBusy = isGenerating || awaitsTool || !!conversation?.pendingElicitation;
+  // The host knows the server would refuse the next message. Typing, files and
+  // the model menu stay usable; only what starts or steers a turn waits.
+  const hostBlockFor = (model: string | undefined) =>
+    getSendBlockedReason?.(draftOwner?.baseUrl ?? '', model);
   // Steering joins the running turn at its next tool boundary. While the turn
   // waits on the user (tool approval, elicitation) there is no boundary coming.
+  // It runs on that turn's model, whatever the menu shows now.
   const canSteer =
-    !!onSteer && !editMode && isGenerating && !awaitsTool && !conversation?.pendingElicitation;
+    !!onSteer &&
+    !editMode &&
+    isGenerating &&
+    !awaitsTool &&
+    !conversation?.pendingElicitation &&
+    !hostBlockFor(unpickedModel);
   const pendingSteers = conversation?.pendingSteers ?? [];
   // A live voice call in this conversation: typed messages go to the call.
   const voiceCall = useOptionalVoiceCall();
@@ -1062,9 +856,18 @@ export const ChatInput: FC<Props> = ({
           ? 'Connect to gptme to send messages'
           : "What's on your mind...";
 
-  // Don't disable input while waiting for session - let users type
-  // Session will be established by the time they finish typing
-  const isDisabled = isReadOnly || !isConnected || isUploading;
+  // A reconnect (every token refresh is one) must not swallow typing: only sending waits for it.
+  const isTypingDisabled = isReadOnly || isUploading;
+  const isDisabled = isTypingDisabled || !isConnected;
+
+  const hostBlock = hostBlockFor(effectiveModel);
+  // A queued message goes to the model it was written for; one queued without a
+  // pick runs on the conversation's own model, whatever the menu shows now.
+  const queueBlocked = !!hostBlockFor(messageQueue[0]?.options.model ?? unpickedModel);
+  // Text for a live voice call does not go through the refused server request.
+  const shownBlock = voiceCallHere && attachedFiles.length === 0 ? undefined : hostBlock;
+  // Saving an edit sends nothing; only its re-run waits.
+  const sendBlocked = !!shownBlock && !editMode;
 
   // Focus the textarea when autoFocus is true and component is interactive
   useEffect(() => {
@@ -1076,20 +879,45 @@ export const ChatInput: FC<Props> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoFocus, isReadOnly, isConnected]);
 
+  // A disabled field loses the focus, and so does one that is replaced (WelcomeView
+  // does that when the account becomes known). Without this, whoever types in the first
+  // second of a new chat types the rest into nothing.
+  const focusLost = useRef(false);
+  useLayoutEffect(() => {
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    if (isDisabled) {
+      focusLost.current = document.activeElement === textarea;
+    } else if (focusLost.current) {
+      focusLost.current = false;
+      if (!document.activeElement || document.activeElement === document.body) textarea.focus();
+    }
+  }, [isDisabled]);
+  useLayoutEffect(() => {
+    const textarea = textareaRef.current;
+    return () => {
+      if (textarea && document.activeElement === textarea) autoFocus$.set(true);
+    };
+  }, [autoFocus$]);
+
   // Track previous busy state to detect when the whole step (generation +
   // tool execution/confirmation) completes.
-  const previousStorageKey = useRef(storageKey);
+  const resume = useRef({ key: null as string | null, pending: false });
 
   // Conversation change disarms wasBusy so A's queue cannot flush through B.
   // Returning to idle A with a surviving sendable queue must re-arm, or the
-  // messages sit forever with no Retry control.
+  // messages sit forever with no Retry control. Until A's event stream is back,
+  // idle may only mean that the running turn isn't known yet. If the stream was
+  // given up, try anyway: a send that fails gets its Retry.
+  const streamReady =
+    conversation?.isConnected !== false || conversation.connectionStatus === 'disconnected';
   useEffect(() => {
-    const switched = previousStorageKey.current !== storageKey;
-    previousStorageKey.current = storageKey;
-    if (!switched || isBusy) return;
-    if (!messageQueue.some((queued: QueuedMessage) => !queued.uploadFailed)) return;
+    if (resume.current.key !== storageKey) resume.current = { key: storageKey, pending: true };
+    if (!resume.current.pending || (!isBusy && !streamReady)) return;
+    resume.current.pending = false;
+    if (isBusy || !messageQueue.some((queued: QueuedMessage) => !queued.uploadFailed)) return;
     wasBusy.current = true;
-  }, [storageKey, isBusy, messageQueue]);
+  }, [storageKey, isBusy, messageQueue, streamReady]);
 
   // After a 409 requeue the busy→idle transition may already have happened (the
   // 100ms fallback timer can beat the server's release), so a transition-driven
@@ -1106,6 +934,8 @@ export const ChatInput: FC<Props> = ({
   // Send next queued message once the step is fully done (not just paused for a
   // tool confirmation, which would flush mid-step).
   useEffect(() => {
+    // Held, not dropped: wasBusy stays armed, so the queue goes on after the block.
+    if (queueBlocked && !isBusy) return;
     if (wasBusy.current && !isBusy && !editingQueuedMessage && messageQueue.length > 0) {
       const sendKey = storageKey ?? '';
       if (!onSend || queueSendInFlight.current.has(sendKey)) return;
@@ -1157,6 +987,15 @@ export const ChatInput: FC<Props> = ({
       };
       const send = async () => {
         try {
+          if (nextMessage.retrySteerId) {
+            if (!onSteer) throw new Error('Cannot confirm the queued steer');
+            if (await onSteer(nextMessage.text, nextMessage.retrySteerId)) {
+              // Confirmation starts no turn, so nothing else will wake the next item.
+              if (currentDraftKey.current === storageKey) wasBusy.current = true;
+              settle((prev) => prev.filter((item) => item.id !== nextMessage.id));
+              return;
+            }
+          }
           let persisted: PersistenceOutcome | undefined;
           await onSend(nextMessage.text, {
             ...nextMessage.options,
@@ -1211,7 +1050,18 @@ export const ChatInput: FC<Props> = ({
       void send();
     }
     if (!editingQueuedMessage) wasBusy.current = isBusy;
-  }, [isBusy, messageQueue, onSend, toast, setMessageQueue, editingQueuedMessage, storageKey]);
+  }, [
+    isBusy,
+    messageQueue,
+    onSend,
+    onSteer,
+    toast,
+    setMessageQueue,
+    editingQueuedMessage,
+    storageKey,
+    queueBlocked,
+    streamReady,
+  ]);
 
   // Sync workspace from sidebar/agent selection (only for new conversations).
   // Sidebar workspace selections sync both ways. Agent default applies only when
@@ -1270,6 +1120,7 @@ export const ChatInput: FC<Props> = ({
     sendSource: UserMessageSource = 'composer',
     delivery: 'steer' | 'queue' = 'steer'
   ) => {
+    if (!isConnected) return; // the text stays in the box
     // In edit mode, save instead of send
     if (editMode) {
       if (message.trim() || attachedFiles.length > 0) {
@@ -1295,6 +1146,9 @@ export const ChatInput: FC<Props> = ({
       return;
     }
 
+    // An empty composer may still stop the running turn below.
+    if (sendBlocked && (message.trim() || attachedFiles.length > 0)) return;
+
     // Files are always buffered locally — pass raw File objects for upload on send
     const pendingFiles =
       attachedFiles.length > 0
@@ -1304,31 +1158,28 @@ export const ChatInput: FC<Props> = ({
     const uploadedPaths =
       attachedFiles.length > 0 ? attachedFiles.filter((f) => f.path).map((f) => f.path) : undefined;
 
+    const plainText =
+      attachedFiles.length === 0 && message.trim() && !message.trimStart().startsWith('/');
+    const retrySteerId =
+      onSteer && storageKey && plainText ? unconfirmedSteerId(storageKey, message) : undefined;
+    if (onSteer && plainText && ((delivery === 'steer' && canSteer) || (!isBusy && retrySteerId))) {
+      await submitSteer(
+        message,
+        {
+          model: hasExplicitModelSelection ? effectiveModel : undefined,
+          reasoningEffort,
+          stream: streamingEnabled,
+          workspace: selectedWorkspace || undefined,
+          maxTokens,
+          temperature,
+          topP,
+        },
+        onSteer
+      );
+      return;
+    }
+
     if (isBusy) {
-      // Plain text mid-turn steers the running turn. Attachments, commands and
-      // an explicit Alt+Enter wait in the queue until the turn is done.
-      if (
-        delivery === 'steer' &&
-        canSteer &&
-        message.trim() &&
-        !message.trimStart().startsWith('/') &&
-        attachedFiles.length === 0
-      ) {
-        await submitSteer(
-          message,
-          {
-            model: hasExplicitModelSelection ? effectiveModel : undefined,
-            reasoningEffort,
-            stream: streamingEnabled,
-            workspace: selectedWorkspace || undefined,
-            maxTokens,
-            temperature,
-            topP,
-          },
-          onSteer!
-        );
-        return;
-      }
       // If there's a message, queue it instead of interrupting
       if (message.trim() || attachedFiles.length > 0) {
         console.log('[ChatInput] Queueing message for after generation completes', {
@@ -1340,6 +1191,11 @@ export const ChatInput: FC<Props> = ({
             ...prev,
             {
               text: message,
+              // Only the first queued copy retries the original send.
+              retrySteerId:
+                retrySteerId && !prev.some((item) => item.retrySteerId === retrySteerId)
+                  ? retrySteerId
+                  : undefined,
               options: {
                 model: hasExplicitModelSelection ? effectiveModel : undefined,
                 reasoningEffort,
@@ -1490,6 +1346,22 @@ export const ChatInput: FC<Props> = ({
         void submitMessage('composer', 'queue');
         return true;
       }
+      // Enter in an empty composer never stops the turn: the Stop button and
+      // Escape do. With an approval card open, the keypress goes on to the
+      // card, which says "Press Enter to execute".
+      if (
+        e.key === 'Enter' &&
+        !e.shiftKey &&
+        !e.nativeEvent.isComposing &&
+        !editMode &&
+        isBusy &&
+        !message.trim() &&
+        attachedFiles.length === 0
+      ) {
+        // A held key must not send a message and then approve its first tool.
+        if (e.repeat || !conversation?.pendingTool) e.preventDefault();
+        return true;
+      }
       return false;
     }
     const handled = fileAutocomplete.handleKeyDown(e);
@@ -1561,7 +1433,7 @@ export const ChatInput: FC<Props> = ({
   // Auto-resize is handled by PromptTextarea itself; this only updates
   // message state and the file autocomplete popup.
   const handleTextareaValueChange = (newValue: string, cursorPos: number) => {
-    if (isDisabled) return;
+    if (isTypingDisabled) return;
     setMessage(newValue);
     fileAutocomplete.handleInputChange(newValue, cursorPos);
   };
@@ -1613,9 +1485,9 @@ export const ChatInput: FC<Props> = ({
         {/* Steering messages the server accepted but has not added to the turn yet */}
         {pendingSteers.length > 0 && (
           <div className="flex flex-wrap items-center gap-1" data-testid="pending-steers">
-            {pendingSteers.map((text, index) => (
+            {pendingSteers.map(({ clientId, content: text }) => (
               <Badge
-                key={`${index}:${text}`}
+                key={clientId}
                 variant="outline"
                 className="flex items-center gap-1.5 border-amber-500 bg-amber-50 dark:bg-amber-950"
                 title={text}
@@ -1676,7 +1548,11 @@ export const ChatInput: FC<Props> = ({
                 }}
                 onEdit={(text) => {
                   const saved = setMessageQueue((prev) =>
-                    prev.map((item) => (item.id === msg.id ? { ...item, text } : item))
+                    prev.map((item) =>
+                      item.id === msg.id && item.text !== text
+                        ? { ...item, text, retrySteerId: undefined }
+                        : item
+                    )
                   );
                   if (!saved)
                     toast({
@@ -1719,6 +1595,11 @@ export const ChatInput: FC<Props> = ({
             ))}
           </div>
         )}
+        {shownBlock && (
+          <p id={blockedId} className="px-3 text-xs text-muted-foreground">
+            {shownBlock}
+          </p>
+        )}
         <div className="flex">
           <Computed>
             {() => (
@@ -1750,6 +1631,7 @@ export const ChatInput: FC<Props> = ({
                   ref={textareaRef}
                   value={message}
                   data-testid={editMode ? 'edit-input' : 'chat-input'}
+                  data-chat-composer={editMode ? undefined : ''}
                   onValueChange={handleTextareaValueChange}
                   onSubmit={() => void submitMessage()}
                   onEscape={handleEscape}
@@ -1757,13 +1639,13 @@ export const ChatInput: FC<Props> = ({
                   onPaste={handlePaste}
                   placeholder={editMode ? 'Edit message...' : placeholder}
                   aria-label={editMode ? 'Edit message' : 'Chat message'}
-                  aria-describedby={inputHelpId}
+                  aria-describedby={shownBlock ? `${inputHelpId} ${blockedId}` : inputHelpId}
                   className={
                     editMode
-                      ? 'max-h-[min(42vh,300px)] min-h-[60px] resize-none overflow-y-auto pb-12 sm:pb-8'
-                      : 'max-h-[min(42vh,400px)] min-h-[60px] resize-none overflow-y-auto rounded-[1.2rem] pb-9'
+                      ? 'max-h-[min(42vh,300px)] min-h-[60px] resize-none overflow-y-auto pb-12 coarse:pb-14 sm:pb-8 coarse:sm:pb-14'
+                      : 'max-h-[min(42vh,400px)] min-h-[60px] resize-none overflow-y-auto rounded-[1.2rem] pb-9 coarse:min-h-[84px] coarse:pb-12'
                   }
-                  disabled={isDisabled}
+                  disabled={isTypingDisabled}
                   autoFocus={editMode}
                 />
 
@@ -1774,19 +1656,20 @@ export const ChatInput: FC<Props> = ({
                       type="button"
                       variant="ghost"
                       size="sm"
-                      className="h-5 rounded-sm px-1.5 text-[10px] text-muted-foreground transition-all hover:bg-accent hover:text-muted-foreground hover:opacity-100"
+                      className="h-5 rounded-sm px-1.5 text-[10px] text-muted-foreground transition-all hover:bg-accent hover:text-muted-foreground hover:opacity-100 coarse:h-11 coarse:min-w-9"
                       onClick={() => fileInputRef.current?.click()}
-                      title="Attach files"
+                      title="Attach files (PDF, Word, Excel and PowerPoint are read as text)"
+                      aria-label="Attach files"
                       disabled={isDisabled}
                     >
-                      <Paperclip className="mr-0.5 h-2.5 w-2.5" />
-                      Attach
+                      <Paperclip className="mr-0.5 h-2.5 w-2.5 coarse:mr-0 coarse:h-4 coarse:w-4" />
+                      <span className="hidden sm:inline">Attach</span>
                     </Button>
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-0.5 sm:gap-1">
                       <Button
                         type="button"
                         size="sm"
-                        className="h-6 px-2 text-xs"
+                        className="h-6 px-2 text-xs coarse:h-11"
                         onClick={() => void handleEditSave(false)}
                         disabled={isDisabled || (!message.trim() && attachedFiles.length === 0)}
                       >
@@ -1796,9 +1679,13 @@ export const ChatInput: FC<Props> = ({
                         type="button"
                         size="sm"
                         variant="secondary"
-                        className="h-6 px-2 text-xs"
+                        className="h-6 px-2 text-xs coarse:h-11"
                         onClick={() => void handleEditSave(true)}
-                        disabled={isDisabled || (!message.trim() && attachedFiles.length === 0)}
+                        disabled={
+                          isDisabled ||
+                          !!hostBlock ||
+                          (!message.trim() && attachedFiles.length === 0)
+                        }
                       >
                         Save & Re-run
                       </Button>
@@ -1806,18 +1693,29 @@ export const ChatInput: FC<Props> = ({
                         type="button"
                         size="sm"
                         variant="ghost"
-                        className="h-6 px-2 text-xs"
+                        className="h-6 px-2 text-xs coarse:h-11"
                         onClick={onEditCancel}
+                        aria-label="Cancel"
                       >
-                        <X className="mr-0.5 h-3 w-3" />
-                        Cancel
+                        <X className="h-3 w-3 coarse:h-4 coarse:w-4 sm:mr-0.5" />
+                        <span className="hidden sm:inline">Cancel</span>
                       </Button>
                     </div>
                   </div>
                 ) : (
-                  /* Normal mode: full toolbar */
-                  <div className="absolute bottom-1 left-1.5 right-1 flex items-center gap-2">
-                    <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-x-auto overflow-y-hidden pr-1 sm:gap-2">
+                  /* Normal mode: full toolbar. It lies over the textarea: opaque, so long
+                     text does not show behind the controls, and a tap between them
+                     focuses the textarea. A disabled button must catch its own tap, or
+                     it would count as a gap. Popovers bubble their clicks here too. */
+                  <div
+                    className="absolute bottom-px left-px right-px flex items-center gap-2 rounded-b-[1.2rem] bg-background pb-[3px] pl-[5px] pr-[3px] [&_button:disabled]:pointer-events-auto"
+                    data-testid="composer-toolbar"
+                    onClick={({ target, currentTarget }) => {
+                      if (!(target instanceof Element) || !currentTarget.contains(target)) return;
+                      if (!target.closest('button')) textareaRef.current?.focus();
+                    }}
+                  >
+                    <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-x-auto overflow-y-hidden pr-1 coarse:gap-0.5 sm:gap-2">
                       {(!hideLocalConnectionHelp ||
                         !isDefaultLocalServerUrl(draftOwner?.baseUrl || connectionConfig.baseUrl) ||
                         isConnected ||
@@ -1834,6 +1732,7 @@ export const ChatInput: FC<Props> = ({
                           }}
                           isDisabled={isDisabled}
                           isLoading={isChatConfigLoading}
+                          noProvider={providerConfigured === false && !effectiveModel}
                         />
                       )}
                       {/* Models that report no effort levels get no control; an
@@ -1851,7 +1750,7 @@ export const ChatInput: FC<Props> = ({
                                 ? `${requestedEffort} is unsupported by this model. Using Default (inherit).`
                                 : `Reasoning effort: ${reasoningEffort || 'Default (inherits server configuration)'}`
                             }
-                            className="h-5 w-auto shrink-0 gap-1 border-0 px-1.5 text-[10px] text-muted-foreground shadow-none [&>svg:last-child]:h-3 [&>svg:last-child]:w-3"
+                            className="h-5 w-auto shrink-0 gap-1 border-0 px-1.5 text-[10px] text-muted-foreground shadow-none coarse:h-11 coarse:min-w-10 coarse:shrink-0 [&>svg:last-child]:h-3 [&>svg:last-child]:w-3"
                           >
                             <Brain className="h-3 w-3" aria-hidden="true" />
                             {/* Default shows the icon only; an explicit level shows its name. */}
@@ -1880,13 +1779,13 @@ export const ChatInput: FC<Props> = ({
                         type="button"
                         variant="ghost"
                         size="sm"
-                        className="h-5 rounded-sm px-1.5 text-[10px] text-muted-foreground transition-all hover:bg-accent hover:text-muted-foreground hover:opacity-100"
+                        className="h-5 rounded-sm px-1.5 text-[10px] text-muted-foreground transition-all hover:bg-accent hover:text-muted-foreground hover:opacity-100 coarse:h-11 coarse:min-w-10 coarse:shrink-0"
                         disabled={isDisabled}
                         onClick={() => fileInputRef.current?.click()}
-                        title="Attach files"
+                        title="Attach files (PDF, Word, Excel and PowerPoint are read as text)"
                         aria-label="Attach files"
                       >
-                        <Paperclip className="mr-0.5 h-2.5 w-2.5" />
+                        <Paperclip className="mr-0.5 h-2.5 w-2.5 coarse:mr-0 coarse:h-4 coarse:w-4" />
                         <span className="hidden sm:inline">Attach</span>
                       </Button>
 
@@ -1906,12 +1805,12 @@ export const ChatInput: FC<Props> = ({
                           setTemperature={setTemperature}
                           topP={topP}
                           setTopP={setTopP}
-                          availableWorkspaces={availableWorkspaces}
+                          availableWorkspaces={newChatWorkspaces.workspaces}
                           isDisabled={isDisabled}
                           showWorkspaceSelector={!conversationId}
                           onAddWorkspace={(path: string) => {
                             console.log('[ChatInput] Adding new workspace:', path);
-                            addCustomWorkspace(path);
+                            newChatWorkspaces.addCustomWorkspace(path);
                           }}
                           onOpenChatSettings={
                             conversationId
@@ -1933,16 +1832,17 @@ export const ChatInput: FC<Props> = ({
                         />
                       )}
 
-                      {/* Workspace badge for new conversations */}
-                      {!conversationId &&
-                        selectedWorkspace &&
-                        selectedWorkspace !== '.' &&
-                        workspaceExplicitlySelected && (
-                          <WorkspaceBadge
-                            workspace={selectedWorkspace}
-                            onRemove={() => handleWorkspaceChange('.')}
-                          />
-                        )}
+                      {!conversationId && (
+                        <NewChatFolder
+                          workspace={selectedWorkspace}
+                          isExplicit={workspaceExplicitlySelected}
+                          serverDirectory={newChatWorkspaces.serverDirectory}
+                          serverDefault={newChatWorkspaces.serverDefault}
+                          chooseFolder={newChatWorkspaces.chooseFolder}
+                          isDisabled={isDisabled}
+                          onChange={handleWorkspaceChange}
+                        />
+                      )}
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1">
@@ -1969,8 +1869,8 @@ export const ChatInput: FC<Props> = ({
                         <Button
                           type="button"
                           variant="ghost"
-                          className="h-7 shrink-0 rounded-full px-2 text-xs"
-                          disabled={isDisabled || isSteering}
+                          className="h-7 shrink-0 rounded-full px-2 text-xs coarse:h-11"
+                          disabled={isDisabled || isSteering || sendBlocked}
                           title="Queue until the turn is done (Alt+Enter)"
                           aria-label="Queue message"
                           onClick={() => void submitMessage('composer', 'queue')}
@@ -1981,7 +1881,11 @@ export const ChatInput: FC<Props> = ({
                       )}
                       <SubmitButton
                         isBusy={isBusy}
-                        isDisabled={isDisabled || isSteering}
+                        isDisabled={
+                          isDisabled ||
+                          isSteering ||
+                          (sendBlocked && (!!message.trim() || attachedFiles.length > 0))
+                        }
                         hasText={!!message.trim() || attachedFiles.length > 0}
                         steers={canSteer && !attachedFiles.length}
                       />

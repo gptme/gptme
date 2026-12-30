@@ -127,6 +127,7 @@ jobs:
             - 'gptme/**'
             # conftest and the shared helpers it loads
             - 'tests/!(test_)*.py'
+            - 'tests/test_bash_cmd.py'
             - 'tests/test_dirs.py'
             - 'tests/test_cmd_init_junctions.py'
             - 'tests/test_logmanager_locking.py'
@@ -655,6 +656,7 @@ jobs:
         MODEL: local/test
       run: |
         uv run pytest -v `
+          tests/test_bash_cmd.py `
           tests/test_dirs.py `
           tests/test_cmd_init_junctions.py `
           tests/test_logmanager_locking.py `
@@ -773,7 +775,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - model: 'openai/gpt-4o-mini'
+          - model: 'openai/gpt-6-luna'
           - model: 'openrouter/anthropic/claude-haiku-4-5'
           # - model: 'openrouter/minimax/minimax-m2.5'  # disabled: too brittle (SSL errors, inconsistent stop reasons)
           #   experimental: true

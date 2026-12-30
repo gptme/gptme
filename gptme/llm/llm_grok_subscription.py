@@ -28,6 +28,7 @@ import json
 import logging
 import os
 import stat
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -38,6 +39,13 @@ import requests
 
 from ..credentials import get_credentials_dir
 from ..util.file_write import fsync_directory, write_private_text
+from ..util.loopback_server import LoopbackHTTPServer
+from .oauth_signin import (
+    CANCEL_POLL_S,
+    CANCEL_READ_TIMEOUT_S,
+    DeferSave,
+    raise_if_cancelled,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -131,7 +139,7 @@ def _load_grok_cli_tokens_with_key() -> tuple[str, SubscriptionAuth] | None:
         return None
 
     try:
-        data = json.loads(grok_path.read_text())
+        data = json.loads(grok_path.read_text(encoding="utf-8"))
 
         key = _find_grok_cli_key(data)
         entry = data.get(key) if key is not None else None
@@ -176,7 +184,7 @@ def _load_stored_tokens() -> SubscriptionAuth | None:
     """Load tokens stored by gptme (from a previous ``gptme auth grok-subscription``)."""
     try:
         token_path = _get_token_storage_path()
-        data = json.loads(token_path.read_text())
+        data = json.loads(token_path.read_text(encoding="utf-8"))
         return SubscriptionAuth(
             access_token=data["access_token"],
             refresh_token=data.get("refresh_token"),
@@ -228,12 +236,12 @@ def _update_grok_cli_tokens(
     lock_path = grok_path.parent / (grok_path.name + ".lock")
     tmp_path: Path | None = None
     try:
-        lock_fd = open(lock_path, "a")
+        lock_fd = open(lock_path, "a", encoding="utf-8")
         try:
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
             if not grok_path.exists():
                 return
-            data = json.loads(grok_path.read_text())
+            data = json.loads(grok_path.read_text(encoding="utf-8"))
             key = source_key if source_key is not None else _find_grok_cli_key(data)
             if key is None or key not in data:
                 return
@@ -339,6 +347,8 @@ def _refresh_access_token(
 def oauth_authenticate(
     timeout: float = 300.0,
     on_url_ready: Callable[[str], object] | None = None,
+    cancel: threading.Event | None = None,
+    defer_save: DeferSave | None = None,
 ) -> SubscriptionAuth:
     """Authenticate via xAI OAuth PKCE flow and return tokens.
 
@@ -352,12 +362,14 @@ def oauth_authenticate(
         on_url_ready: Optional callback invoked with the auth URL before the
             browser is opened.  Return ``False`` to skip opening a browser
             while leaving the PKCE flow running.  Raise to abort the flow.
+        cancel: Optional event that ends the flow with ``SignInCancelled``.
+        defer_save: Optional callback that receives the function storing the
+            tokens, instead of the tokens being stored here.
     """
     import base64
     import hashlib
     import http.server
     import secrets
-    import threading
     import time
     import webbrowser
     from urllib.parse import parse_qs, urlencode, urlparse
@@ -386,6 +398,10 @@ def oauth_authenticate(
     should_open_browser = True
     if on_url_ready is not None:
         should_open_browser = on_url_ready(auth_url) is not False
+    else:
+        from ..util.headless import is_headless
+
+        should_open_browser = not is_headless()
 
     result: dict = {}
 
@@ -418,7 +434,7 @@ def oauth_authenticate(
             self.wfile.write(body)
 
     try:
-        server = http.server.HTTPServer(("127.0.0.1", OAUTH_CALLBACK_PORT), _Handler)
+        server = LoopbackHTTPServer(("127.0.0.1", OAUTH_CALLBACK_PORT), _Handler)
     except OSError as e:
         raise RuntimeError(
             f"Could not start callback server on port {OAUTH_CALLBACK_PORT}: {e}"
@@ -429,6 +445,8 @@ def oauth_authenticate(
 
         def _open() -> None:
             time.sleep(0.5)
+            if cancel is not None and cancel.is_set():
+                return
             if not webbrowser.open(auth_url):
                 logger.warning(
                     "webbrowser.open() returned False for xAI OAuth; URL: %s",
@@ -437,10 +455,23 @@ def oauth_authenticate(
 
         threading.Thread(target=_open, daemon=True).start()
     else:
-        logger.info(
-            "Headless host: skipping browser open for xAI authentication (url: %s)",
-            auth_url,
-        )
+        if on_url_ready is not None:
+            logger.info(
+                "Headless host: skipping browser open for xAI authentication (url: %s)",
+                auth_url,
+            )
+        else:
+            from ..util.headless import headless_oauth_hint
+
+            print(
+                f"\n🔐 Headless host — open this URL to authenticate:\n   {auth_url}",
+                flush=True,
+            )
+            print(f"   {headless_oauth_hint(OAUTH_CALLBACK_PORT)}", flush=True)
+            print(
+                f"   Waiting for authentication callback on port {OAUTH_CALLBACK_PORT}...",
+                flush=True,
+            )
 
     # Monotonic deadline + accepted-socket timeout: HTTPServer.timeout only
     # bounds accept(), not a stalled client on an already-accepted connection.
@@ -452,9 +483,12 @@ def oauth_authenticate(
                 raise TimeoutError(
                     f"xAI authentication timed out after {timeout:.0f} seconds."
                 )
+            raise_if_cancelled(cancel)
             poll = max(0.05, min(30.0, remaining))
-            server.timeout = poll
-            _Handler.timeout = poll
+            server.timeout = poll if cancel is None else min(poll, CANCEL_POLL_S)
+            _Handler.timeout = (
+                poll if cancel is None else min(poll, CANCEL_READ_TIMEOUT_S)
+            )
             server.handle_request()
     finally:
         server.server_close()
@@ -462,6 +496,7 @@ def oauth_authenticate(
     if "error" in result:
         raise RuntimeError(f"xAI authentication failed: {result['error']}")
 
+    raise_if_cancelled(cancel)
     token_resp = requests.post(
         OAUTH_TOKEN_URL,
         data={
@@ -490,7 +525,10 @@ def oauth_authenticate(
         refresh_token=refresh_token,
         expires_at=time.time() + expires_in,
     )
-    _save_tokens(auth)
+    if defer_save is None:
+        _save_tokens(auth)
+    else:
+        defer_save(lambda: _save_tokens(auth))
     return auth
 
 

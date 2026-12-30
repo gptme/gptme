@@ -237,7 +237,7 @@ def _build_conformance_cases() -> list[ModuleConformance]:
             import inspect
 
             src_file = inspect.getfile(mod)
-            source = Path(src_file).read_text()
+            source = Path(src_file).read_text(encoding="utf-8")
         except (TypeError, OSError):
             continue
         spec_read_keys = {

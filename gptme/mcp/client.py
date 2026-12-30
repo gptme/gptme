@@ -35,9 +35,10 @@ from mcp.client.streamable_http import (
 from gptme.circuit_breaker import CircuitBreaker
 from gptme.config import Config, get_config
 from gptme.dirs import get_state_dir
+from gptme.util.output_scope import detach_output
 
 from .connectors import with_stored_secrets
-from .imports import needs_scrub, scrub_error
+from .imports import _session_workspace, needs_scrub, scrub_error
 from .oauth import (
     DEFAULT_FLOW_TIMEOUT_S,
     OAUTH_ENV_VAR,
@@ -57,9 +58,29 @@ ElicitationCallback = Callable[
 
 logger = logging.getLogger(__name__)
 
+
+def _shorten_stdout_noise(record: logging.LogRecord) -> bool:
+    """Make one line of the SDK's traceback for a non-protocol line on stdout.
+
+    Many servers print a greeting there. The SDK skips the line and goes on, but
+    logs it as an error with a pydantic traceback that contains the line.
+    """
+    if record.msg == "Failed to parse JSONRPC message from server":
+        record.levelno, record.levelname = logging.WARNING, "WARNING"
+        record.msg = (
+            "Ignored a line from an MCP server that is not an MCP message "
+            "(servers should print such output to stderr)"
+        )
+        record.exc_info = record.exc_text = None
+    return True
+
+
+logging.getLogger("mcp.client.stdio").addFilter(_shorten_stdout_noise)
+
 # Bound close() waits for the in-flight operation and for transport teardown.
 MCP_CLOSE_TIMEOUT_S = 5.0
-# How long close() waits for leftover cleanup tasks, and again once cancelled.
+# How long close() waits for leftover cleanup tasks, and again once cancelled;
+# twice this for all of them together.
 _SETTLE_TIMEOUT_S = 0.5
 # The session DELETE is a courtesy to the server; never let it hold up a close.
 MCP_SESSION_DELETE_TIMEOUT_S = 2.0
@@ -71,6 +92,10 @@ _Connection = tuple[types.ListToolsResult, ClientSession]
 # case gets the flow timeout plus room for the token exchange.
 MCP_INITIALIZE_TIMEOUT_S = 5.0
 MCP_INITIALIZE_OAUTH_TIMEOUT_S = DEFAULT_FLOW_TIMEOUT_S + 30.0
+# A stdio server may first be downloaded by npx/uvx, or sign the user in itself.
+MCP_INITIALIZE_STDIO_TIMEOUT_S = 60.0
+# After this long, say which server gptme is waiting for.
+MCP_SLOW_START_NOTICE_S = 5.0
 
 # Event-loop passes given to the stdio reader before a request is sent, so an
 # EOF that arrived while the loop was stopped closes the stream first. A pending
@@ -440,6 +465,22 @@ _HTTP_OAUTH_METADATA_NOTE = (
 )
 
 
+def _refused_headers_note(error: Exception, headers: dict[str, str] | None) -> str:
+    """Name configured headers without assuming they are rejected credentials.
+
+    A server can require OAuth alongside headers used for metadata or an API key.
+    A token-file error comes before any request, so it says nothing about the
+    headers. Names only: the values may be secrets.
+    """
+    if not headers or isinstance(error, OSError):
+        return ""
+    return (
+        f"The request included the configured {', '.join(headers)} headers. "
+        "If one supplies an API key, check its value and permissions; "
+        "OAuth sign-in may still be required. OAuth sign-in failed: "
+    )
+
+
 def _describe_oauth_error(error: Exception) -> str:
     """Name the OAuth stage that failed instead of blaming a cached token."""
     if isinstance(error, OAuthRegistrationError):
@@ -573,6 +614,8 @@ _STDERR_READ_CHUNK_BYTES = 64 * 1024
 # How long close() or a failed connect waits for the pump to log a stopped
 # server's last output (often the error worth reading) before moving on.
 MCP_STDERR_DRAIN_TIMEOUT_S = 1.0
+# How much of a server's last output is kept to explain a failed start.
+_STDERR_TAIL_BYTES = 8 * 1024
 # After the log could not be opened, how often the pump tries again.
 _STDERR_REOPEN_INTERVAL_S = 5.0
 
@@ -602,6 +645,9 @@ class _StdioServerErrlog:
     def __init__(self, server_name: str) -> None:
         self.server_name = server_name
         self.path = get_stdio_server_errlog_path(server_name)
+        # (is it cut, last output): one tuple, because another thread reads it
+        self._tail = (False, b"")
+        self.logged = False  # whether any of the server's output is in the log
         self._warned = False
         self._last_open_attempt = 0.0
         read_fd, write_fd = os.pipe()
@@ -610,6 +656,7 @@ class _StdioServerErrlog:
         self._thread = threading.Thread(
             target=self._pump, name=f"mcp-stderr-{server_name}", daemon=True
         )
+        detach_output(self._thread)  # outlives the call that starts the server
         self._thread.start()
 
     def close_writer(self) -> None:
@@ -622,6 +669,17 @@ class _StdioServerErrlog:
     def wait(self, timeout: float = MCP_STDERR_DRAIN_TIMEOUT_S) -> None:
         """Wait (bounded) for the pump to log everything the server wrote."""
         self._thread.join(timeout)
+
+    def tail(self) -> str:
+        """The last output of this server (not that of an earlier start).
+
+        Holds whole lines only: half a line could hold half a credential, which
+        scrubbing would not recognize. "…" stands for what was left out.
+        """
+        cut, tail = self._tail
+        if cut:
+            tail = "…\n".encode() + tail.partition(b"\n")[2]
+        return tail.decode("utf-8", errors="replace")
 
     def _stale(self, out: BinaryIO) -> bool:
         """True if ``out`` is no longer the file at ``self.path``.
@@ -667,6 +725,32 @@ class _StdioServerErrlog:
         except OSError:
             logger.debug("MCP stderr log close failed", exc_info=True)
 
+    def _log(self, out: BinaryIO | None, chunk: bytes) -> BinaryIO | None:
+        """Write ``chunk`` to the log; returns the file to use for the next one."""
+        if out is None:
+            # Keep draining so the server never blocks, and retry the log now
+            # and then in case the problem was transient.
+            if time.monotonic() - self._last_open_attempt < _STDERR_REOPEN_INTERVAL_S:
+                return None
+            out = self._open()
+            if out is None:
+                return None
+        try:
+            if self._stale(out):
+                self._close_log(out)
+                out = self._open()
+                if out is None:
+                    return None
+            out.write(chunk)
+            out.flush()
+            self.logged = True
+            if out.tell() > MCP_STDERR_LOG_MAX_BYTES:
+                self._close_log(out)
+                out = self._open()
+        except OSError:
+            logger.debug("MCP stderr log write failed", exc_info=True)
+        return out
+
     def _pump(self) -> None:
         out = self._open()
         try:
@@ -684,30 +768,15 @@ class _StdioServerErrlog:
             for chunk in iter(
                 lambda: self._reader.read1(_STDERR_READ_CHUNK_BYTES), b""
             ):
-                if out is None:
-                    # Keep draining so the server never blocks, and retry the
-                    # log now and then in case the problem was transient.
-                    if (
-                        time.monotonic() - self._last_open_attempt
-                        < _STDERR_REOPEN_INTERVAL_S
-                    ):
-                        continue
-                    out = self._open()
-                    if out is None:
-                        continue
-                try:
-                    if self._stale(out):
-                        self._close_log(out)
-                        out = self._open()
-                        if out is None:
-                            continue
-                    out.write(chunk)
-                    out.flush()
-                    if out.tell() > MCP_STDERR_LOG_MAX_BYTES:
-                        self._close_log(out)
-                        out = self._open()
-                except OSError:
-                    logger.debug("MCP stderr log write failed", exc_info=True)
+                out = self._log(out, chunk)
+                # After the log, so that whoever sees the output here can rely
+                # on `logged`, also while the server's children keep the pipe open.
+                cut, tail = self._tail
+                tail += chunk
+                self._tail = (
+                    cut or len(tail) > _STDERR_TAIL_BYTES,
+                    tail[-_STDERR_TAIL_BYTES:],
+                )
         finally:
             if out is not None:
                 self._close_log(out)
@@ -718,6 +787,19 @@ def _open_stdio_server_errlog(server_name: str) -> _StdioServerErrlog:
     errlog = _StdioServerErrlog(server_name)
     logger.debug(f"{server_name}: server stderr -> {errlog.path}")
     return errlog
+
+
+def _stdio_server_cwd(config: Config) -> Path | None:
+    """Where a stdio server without a pinned directory starts.
+
+    Servers can start before gptme changes into the workspace, and a resumed
+    conversation's workspace need not be the launch directory. ``None`` means
+    the process cwd, also if the workspace is gone (reported elsewhere).
+    """
+    workspace = _session_workspace(config)
+    if workspace == Path.cwd() or not workspace.is_dir():
+        return None
+    return workspace
 
 
 class MCPClient:
@@ -733,6 +815,11 @@ class MCPClient:
         # already using it.
         self._op_lock = threading.Lock()
         self._closing = threading.Event()
+        # Set once close() gives up waiting for _op_lock; the last operation to
+        # release the lock finishes teardown in that case. Not set while close()
+        # is still waiting: doing the teardown here keeps its interrupts and
+        # cleanup errors on the caller's thread.
+        self._teardown_deferred = threading.Event()
         # Set while close() or Ctrl-C interrupts an in-flight call. close()
         # clears it before transport teardown so queued callbacks cannot cancel it.
         self._interrupt_ops = threading.Event()
@@ -778,6 +865,11 @@ class MCPClient:
         self._oauth_provider: OAuthHandler | None = None
         # Where a stdio server's stderr goes; released in close().
         self._errlog: _StdioServerErrlog | None = None
+        # What a stdio server printed before connect() failed. Written by the
+        # server: for the person at the terminal, not for the model.
+        self.failed_server_output = ""
+        # The log that has this output, or None if it could not be written.
+        self.failed_server_log: Path | None = None
 
     def _cancel_operation(self) -> None:
         """Cancel the active request without interrupting transport teardown."""
@@ -795,50 +887,59 @@ class MCPClient:
         when the user interrupts a conversation. Serialized with close() so
         ACP cancel cannot race this loop from another thread.
         """
-        with self._op_lock:
-            if self._closing.is_set() or self.loop.is_closed():
-                coro.close()
-                raise MCPNotConnectedError("MCP client is closed")
-            self._operation = coro
+        try:
+            with self._op_lock:
+                return self._run_async_locked(coro)
+        finally:
+            # Check after releasing the lock, so close() cannot time out between
+            # our final check and release and leave nobody to do the teardown.
+            self._finish_deferred_teardown()
+
+    def _run_async_locked(self, coro: Coroutine[Any, Any, _T]) -> _T:
+        """Body of _run_async(); the caller holds ``_op_lock``."""
+        if self._closing.is_set() or self.loop.is_closed():
+            coro.close()
+            raise MCPNotConnectedError("MCP client is closed")
+        self._operation = coro
+        try:
+            logger.debug(f"_run_async start - Loop ID: {id(self.loop)}")
+            result = self.loop.run_until_complete(coro)
+            logger.debug(f"_run_async end - Loop ID: {id(self.loop)}")
+            return result
+        except asyncio.CancelledError:
+            raise RuntimeError("MCP client is closed") from None
+        except KeyboardInterrupt:
+            # Cancel the pending task gracefully instead of letting the interrupt
+            # propagate and potentially kill the MCP server process
+            logger.info("MCP operation interrupted by user")
+            # Mark this as a user cancellation before tasks unwind, so an
+            # interrupted HTTP connection cannot start a fresh TLS probe.
+            self._interrupt_ops.set()
+            self._cancel_operation()
+            # Give tasks a chance to clean up
             try:
-                logger.debug(f"_run_async start - Loop ID: {id(self.loop)}")
-                result = self.loop.run_until_complete(coro)
-                logger.debug(f"_run_async end - Loop ID: {id(self.loop)}")
-                return result
-            except asyncio.CancelledError:
-                raise RuntimeError("MCP client is closed") from None
-            except KeyboardInterrupt:
-                # Cancel the pending task gracefully instead of letting the interrupt
-                # propagate and potentially kill the MCP server process
-                logger.info("MCP operation interrupted by user")
-                # Mark this as a user cancellation before tasks unwind, so an
-                # interrupted HTTP connection cannot start a fresh TLS probe.
-                self._interrupt_ops.set()
-                self._cancel_operation()
-                # Give tasks a chance to clean up
-                try:
-                    self.loop.run_until_complete(asyncio.sleep(0.1))
-                except (asyncio.CancelledError, KeyboardInterrupt):
-                    pass
-                finally:
-                    self._interrupt_ops.clear()
-                # Raise a regular exception instead of re-raising KeyboardInterrupt
-                # This prevents the interrupt from propagating to the stdio_client
-                # context manager and killing the server process
-                raise MCPInterruptedError("MCP operation interrupted by user") from None
-            except Exception as e:
-                if _is_connection_error(e):
-                    logger.info(
-                        "MCP connection error (will retry): "
-                        f"{scrub_error(e, self._server_name)}"
-                    )
-                else:
-                    logger.error(
-                        f"Unexpected MCP error: {scrub_error(e, self._server_name)}"
-                    )
-                raise
+                self.loop.run_until_complete(asyncio.sleep(0.1))
+            except (asyncio.CancelledError, KeyboardInterrupt):
+                pass
             finally:
-                self._operation = None
+                self._interrupt_ops.clear()
+            # Raise a regular exception instead of re-raising KeyboardInterrupt
+            # This prevents the interrupt from propagating to the stdio_client
+            # context manager and killing the server process
+            raise MCPInterruptedError("MCP operation interrupted by user") from None
+        except Exception as e:
+            if _is_connection_error(e):
+                logger.info(
+                    "MCP connection error (will retry): "
+                    f"{scrub_error(e, self._server_name)}"
+                )
+            else:
+                logger.error(
+                    f"Unexpected MCP error: {scrub_error(e, self._server_name)}"
+                )
+            raise
+        finally:
+            self._operation = None
 
     async def _open_connection(
         self, setup: Callable[[], Coroutine[Any, Any, _Connection]]
@@ -1037,7 +1138,15 @@ class MCPClient:
 
             # Some MCP servers require initialization (e.g. OAuth flows)
             # So we give some leeway for user to have time to complete that
-            await asyncio.wait_for(self.session.initialize(), timeout=60.0)
+            try:
+                await asyncio.wait_for(
+                    self.session.initialize(), timeout=MCP_INITIALIZE_STDIO_TIMEOUT_S
+                )
+            except asyncio.TimeoutError:
+                # wait_for's own error has no text
+                raise TimeoutError(
+                    f"no answer within {MCP_INITIALIZE_STDIO_TIMEOUT_S:.0f} seconds"
+                ) from None
             tools = await _list_all_tools(self.session)
             self.tools = tools  # Assign after await
 
@@ -1179,7 +1288,10 @@ class MCPClient:
                 else None
             )
             if oauth_error is not None:
-                raise RuntimeError(_describe_oauth_error(oauth_error)) from None
+                raise RuntimeError(
+                    _refused_headers_note(oauth_error, headers)
+                    + _describe_oauth_error(oauth_error)
+                ) from None
             tls_message = await asyncio.to_thread(_diagnose_https_tls_failure, url)
             if tls_message:
                 raise RuntimeError(tls_message) from None
@@ -1202,6 +1314,8 @@ class MCPClient:
     def connect(self, server_name: str) -> tuple[types.ListToolsResult, ClientSession]:
         """Connect to an MCP server by name"""
         self._server_name = server_name
+        self.failed_server_output = ""
+        self.failed_server_log = None
         if not self.config.mcp.enabled:
             raise RuntimeError(
                 "MCP is not enabled in config (set `enabled = true` under `[mcp]`)"
@@ -1263,7 +1377,8 @@ class MCPClient:
                     ),
                 ):
                     raise RuntimeError(
-                        f"{server_name}: MCP OAuth failed: {e}"
+                        f"{server_name}: {_refused_headers_note(e, server.headers)}"
+                        f"MCP OAuth failed: {e}"
                     ) from None
                 raise
         else:
@@ -1274,10 +1389,22 @@ class MCPClient:
                 command=server.command,
                 args=server.args,
                 env=env,
-                cwd=getattr(self, "_cwd", None),
+                cwd=getattr(self, "_cwd", None) or _stdio_server_cwd(self.config),
             )
             self._close_errlog()
             errlog = self._errlog = _open_stdio_server_errlog(server_name)
+            # gptme starts its servers before the first prompt, so without this a
+            # server that hangs looks like gptme hanging.
+            notice = None
+            # call_later raises on a closed loop; leave that to _run_async.
+            if not self.loop.is_closed():
+                notice = self.loop.call_later(
+                    MCP_SLOW_START_NOTICE_S,
+                    logger.warning,
+                    "Still waiting for MCP server %s to start "
+                    "(Ctrl+C to go on without it)",
+                    server_name,
+                )
             try:
                 tools, session = self._run_async(
                     self._setup_stdio_connection(params, errlog=errlog.writer)
@@ -1287,8 +1414,13 @@ class MCPClient:
                 # error) reach the log before pointing the user at it.
                 errlog.close_writer()
                 errlog.wait()
+                self.failed_server_output = errlog.tail()
+                self.failed_server_log = errlog.path if errlog.logged else None
                 logger.info(f"{server_name}: server stderr is in {errlog.path}")
                 raise
+            finally:
+                if notice is not None:
+                    notice.cancel()
             # The server holds its own copy of the writer now; once it exits,
             # the pump sees EOF and stops.
             errlog.close_writer()
@@ -1319,36 +1451,79 @@ class MCPClient:
             except RuntimeError:
                 pass
 
-        acquired = self._op_lock.acquire(timeout=MCP_CLOSE_TIMEOUT_S)
-        try:
-            if not acquired:
+        if not self._op_lock.acquire(timeout=MCP_CLOSE_TIMEOUT_S):
+            # Arm the handoff for the operation that is still holding the lock,
+            # then retry once without waiting. In the usual case that operation
+            # has finished by now, so close() closes the stack and loop itself
+            # and its caller sees the cleanup errors; otherwise the operation
+            # thread owns the teardown in the deferred path.
+            self._teardown_deferred.set()
+            if not self._op_lock.acquire(blocking=False):
                 logger.warning(
-                    "MCP client close timed out waiting for in-flight operation"
+                    "MCP client close timed out waiting for in-flight operation; "
+                    "deferring teardown until it finishes"
                 )
                 return
-            self._interrupt_ops.clear()
-            connected = not self.loop.is_closed() and (
-                self._connection_task is not None or self.stack is not None
+        try:
+            self._teardown()
+        finally:
+            self._op_lock.release()
+
+    def _finish_deferred_teardown(self) -> None:
+        """Run the teardown a timed-out close() left behind.
+
+        Called after releasing ``_op_lock``. Only a close() that already gave up
+        waiting sets the flag; if another operation or close() acquired the lock
+        first, that owner finishes the teardown instead.
+        """
+        if not self._teardown_deferred.is_set():
+            return
+        if not self._op_lock.acquire(blocking=False):
+            return
+        try:
+            if self._teardown_deferred.is_set():
+                try:
+                    self._teardown()
+                except (asyncio.CancelledError, KeyboardInterrupt, Exception):
+                    # Deferred cleanup must not replace the operation's result
+                    # or exception. Direct close() still propagates interrupts.
+                    logger.debug(
+                        "MCP deferred teardown raised",
+                        exc_info=not needs_scrub(self._server_name),
+                    )
+        finally:
+            self._op_lock.release()
+
+    def _teardown(self) -> None:
+        """Close the stack, errlog and loop. Caller holds ``_op_lock``."""
+        self._teardown_deferred.clear()
+        self._interrupt_ops.clear()
+        connected = not self.loop.is_closed() and (
+            self._connection_task is not None or self.stack is not None
+        )
+        try:
+            if connected:
+                self.loop.run_until_complete(self._close_connection())
+        except TimeoutError:
+            logger.warning("MCP client transport close timed out")
+        except (asyncio.CancelledError, Exception):
+            logger.debug(
+                "MCP stack close raised",
+                exc_info=not needs_scrub(self._server_name),
             )
+        finally:
+            self.stack = None
+            self.session = None
+            self.tools = None
+            self._read_stream = None
+            self._streamable_http_client = None
             try:
-                if connected:
-                    self.loop.run_until_complete(self._close_connection())
-            except TimeoutError:
-                logger.warning("MCP client transport close timed out")
-            except (asyncio.CancelledError, Exception):
-                logger.debug(
-                    "MCP stack close raised",
-                    exc_info=not needs_scrub(self._server_name),
-                )
+                try:
+                    close_oauth_provider(self._oauth_provider)
+                finally:
+                    self._oauth_provider = None
+                    self._close_errlog(wait=True)
             finally:
-                self.stack = None
-                self.session = None
-                self.tools = None
-                self._read_stream = None
-                self._streamable_http_client = None
-                close_oauth_provider(self._oauth_provider)
-                self._oauth_provider = None
-                self._close_errlog(wait=True)
                 if not self.loop.is_closed():
                     try:
                         if connected:
@@ -1357,9 +1532,6 @@ class MCPClient:
                         logger.debug("MCP loop cleanup raised", exc_info=True)
                     finally:
                         self.loop.close()
-        finally:
-            if acquired:
-                self._op_lock.release()
 
     @staticmethod
     async def _settle_loop() -> None:
@@ -1367,19 +1539,29 @@ class MCPClient:
 
         The SDK's HTTP streams can leave a generator's cleanup behind. Closing
         the loop on it prints "Task was destroyed but it is pending!".
+
+        Finishing one generator can drop the one it was reading from, whose
+        cleanup then gets a task of its own, so look again until none is left.
         """
-        await asyncio.sleep(0)  # cleanup of a just dropped generator gets its task
-        tasks = asyncio.all_tasks() - {asyncio.current_task()}
-        if not tasks:
-            return
-        _, pending = await asyncio.wait(tasks, timeout=_SETTLE_TIMEOUT_S)
-        for task in pending:
-            task.cancel()
-        if pending:
-            await asyncio.wait(pending, timeout=_SETTLE_TIMEOUT_S)
-        for task in tasks:
-            if task.done() and not task.cancelled() and task.exception():
-                logger.debug("MCP cleanup task failed: %s", type(task.exception()))
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 2 * _SETTLE_TIMEOUT_S
+
+        def time_left() -> float:
+            return max(0.0, min(_SETTLE_TIMEOUT_S, deadline - loop.time()))
+
+        while time_left():
+            await asyncio.sleep(0)  # cleanup of a just dropped generator gets its task
+            tasks = asyncio.all_tasks() - {asyncio.current_task()}
+            if not tasks:
+                return
+            _, pending = await asyncio.wait(tasks, timeout=time_left())
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.wait(pending, timeout=time_left())
+            for task in tasks:
+                if task.done() and not task.cancelled() and task.exception():
+                    logger.debug("MCP cleanup task failed: %s", type(task.exception()))
 
     async def _unless_transport_closed(self, coro: Coroutine[Any, Any, Any]) -> Any:
         """Await ``coro``, failing fast if the stdio server's stdout closes.

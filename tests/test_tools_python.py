@@ -1,5 +1,7 @@
 import os
 import sys
+import time
+from importlib.machinery import PathFinder
 from pathlib import Path
 from typing import Literal, TypeAlias
 from unittest.mock import patch
@@ -183,6 +185,61 @@ def test_get_venv_site_packages_missing(tmp_path):
     """Should return None if no lib dir."""
     result = _get_venv_site_packages(tmp_path)
     assert result is None
+
+
+def test_setup_venv_paths_keeps_own_packages_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A .pth file that prepends to sys.path must not shadow gptme's packages."""
+    # Look up a fresh import even if pytest has already loaded packaging.
+    own = PathFinder.find_spec("packaging")
+    assert own is not None
+    sp = tmp_path / "Lib" / "site-packages"
+    sp.mkdir(parents=True)
+    (sp / "project_only.py").touch()
+    extra = tmp_path / "src"
+    extra.mkdir()
+    (extra / "packaging.py").write_text('__version__ = "0.1"')
+    (extra / "extra_only.py").touch()
+    # What virtualenvwrapper's add2virtualenv writes
+    (sp / "_virtualenv_path_extensions.pth").write_text(
+        "import sys; sys.__plen = len(sys.path)\n"
+        f"{extra}\n"
+        "import sys; new=sys.path[sys.__plen:]; del sys.path[sys.__plen:]; "
+        "p=getattr(sys,'__egginsert',0); sys.path[p:p]=new; "
+        "sys.__egginsert = p+len(new)\n"
+    )
+    monkeypatch.setattr(sys, "__plen", 0, raising=False)
+    monkeypatch.setattr(sys, "__egginsert", 0, raising=False)
+    monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path))
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+
+    _setup_venv_paths()
+
+    selected = PathFinder.find_spec("packaging")
+    assert selected is not None and selected.origin == own.origin
+    assert PathFinder.find_spec("project_only") is not None
+    assert PathFinder.find_spec("extra_only") is not None
+
+
+def test_setup_venv_paths_twice_keeps_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gptme calls this at startup and again when it builds the shell."""
+    sp = tmp_path / "Lib" / "site-packages"
+    sp.mkdir(parents=True)
+    editable = tmp_path / "src"
+    editable.mkdir()
+    (sp / "project.pth").write_text(f"{editable}\n")
+    monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path))
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+
+    _setup_venv_paths()
+    first = sys.path.copy()
+    assert first[-2:] == [str(sp.resolve()), str(editable)]
+    _setup_venv_paths()
+
+    assert sys.path == first
 
 
 def test_setup_venv_paths_adds_to_sys_path(tmp_path):
@@ -430,6 +487,81 @@ from gptme.message import Message
     # Should fall through to repr output, not yield 2 items of mixed type
     assert len(msgs) == 1, f"Expected 1 repr output message, got {len(msgs)}: {msgs}"
     assert "not-a-message" in msgs[0].content
+
+
+_TWO_PICTURES = """\
+from gptme.message import Message
+def look(name):
+    return Message("system", f"picture {name}")
+"""
+
+
+@pytest.fixture
+def in_process(monkeypatch):
+    """Not the Jupyter kernel, which gptme picks where ipykernel is installed."""
+    monkeypatch.setattr("gptme.tools.python._resolve_kernel_backend", lambda: False)
+
+
+@pytest.mark.parametrize("cell", ['look("a")\nlook("b")', '[look("a"), look("b")]'])
+def test_every_message_of_a_cell_is_shown(cell, in_process):
+    """Of two view_image() calls the model used to see the second one only."""
+    msgs = list(execute_python(_TWO_PICTURES + cell, [], None))
+    assert [m.content for m in msgs] == ["picture a", "picture b"]
+
+
+def test_messages_keep_what_the_cell_printed(in_process):
+    """Else "page error: ..." before view_image() never reaches the model."""
+    cell = _TWO_PICTURES + 'print("page error: x is not defined")\nlook("a")'
+    first, second = execute_python(cell, [], None)
+    assert first.content == "picture a"
+    assert "page error: x is not defined" in second.content
+    assert "Message" not in second.content
+
+
+def test_messages_before_an_error_or_a_result(in_process, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    cell = _TWO_PICTURES + 'look("a")\n'
+    first, second = execute_python(cell + "1 / 0", [], None)
+    assert first.content == "picture a"
+    assert "ZeroDivisionError" in second.content
+    first, second = execute_python(cell + "6 * 7", [], None)
+    assert first.content == "picture a"
+    assert "42" in second.content
+    # A plot saved by the last line keeps its preview.
+    plot = "from pathlib import Path\nx = Path('p.png').write_bytes(b'png')"
+    first, second = execute_python(cell + plot, [], None)
+    assert first.content == "picture a"
+    assert (second.metadata or {}).get("artifacts")
+    # Nothing is left over for the next cell, and other calls stay unshown.
+    (only,) = execute_python("len('abcde')\nx = 1", [], None)
+    assert only.content.strip() == "Executed code block."
+
+
+def test_messages_survive_a_reset_of_the_shell(in_process):
+    """`%reset` drops the hook the transformer calls; two lines must still run."""
+    list(execute_python("%reset -f", [], None))
+    msgs = list(execute_python(_TWO_PICTURES + 'look("a")\nlook("b")', [], None))
+    assert [m.content for m in msgs] == ["picture a", "picture b"]
+    # Also a reset in the middle of a cell.
+    msgs = list(
+        execute_python(
+            _TWO_PICTURES
+            + '%reset -f\nprint("ok")\nfrom gptme.message import Message\n'
+            'Message("system", "last")',
+            [],
+            None,
+        )
+    )
+    assert any("ok" in m.content for m in msgs)
+
+
+def test_messages_kept_when_the_cell_times_out(in_process, monkeypatch):
+    """A picture loaded before the timeout is not lost to the timeout message."""
+    monkeypatch.setenv("GPTME_IPYTHON_TIMEOUT", "0.5")
+    cell = _TWO_PICTURES + 'look("a")\nimport time\nwhile True:\n    time.sleep(0.01)'
+    first, second = execute_python(cell, [], None)
+    assert first.content == "picture a"
+    assert "timed out" in second.content
 
 
 @pytest.mark.slow
@@ -750,11 +882,17 @@ def test_teeio_write_reports_full_length_when_truncating():
         "from time import sleep\nsleep(30)",
         "import subprocess\nsubprocess.run(['sleep', '30'])",
         "while True: pass",
+        # the first interrupt is swallowed by the cell's own handler ...
+        "import time\ntry:\n    time.sleep(30)\nexcept:\n    pass\ntime.sleep(30)",
+        # ... or by Python, which discards exceptions raised in weakref callbacks
+        "import time, weakref\nclass K: pass\nk = K()\n"
+        "ref = weakref.ref(k, lambda _: time.sleep(30))\ndel k\ntime.sleep(30)",
     ],
 )
 def test_execute_python_times_out(code, tmp_path):
     """GPTME_IPYTHON_TIMEOUT interrupts a blocked cell, including one waiting
-    in time.sleep or on a subprocess (which is killed)."""
+    in time.sleep or on a subprocess (which is killed), and one that loses the
+    first interrupt."""
     import subprocess
 
     # A fresh interpreter is required: pausing coverage after IPython has run
@@ -763,8 +901,10 @@ def test_execute_python_times_out(code, tmp_path):
     script = """
 import sys
 import time
+from gptme.tools import python
 from gptme.tools.python import execute_python
 
+python._TIMEOUT_RETRY_S = 0.5
 start = time.monotonic()
 msgs = list(execute_python(sys.argv[1], [], None))
 assert time.monotonic() - start < 5
@@ -822,6 +962,32 @@ def test_execute_python_timeout_before_result(monkeypatch):
     assert "timed out after 1s" in output
     assert "setup started" in output
     assert "42" in run("6 * 7")
+
+
+def test_execute_python_timeout_spares_output_restore(monkeypatch):
+    """The timeout covers the cell only, not putting stdout back afterwards."""
+    from contextlib import contextmanager
+
+    from gptme.tools import python as python_tool
+
+    monkeypatch.setattr(python_tool, "_IPYTHON_BACKEND", "inprocess")
+    monkeypatch.setenv("GPTME_IPYTHON_TIMEOUT", "0.5")
+    run("1")  # start IPython outside the timed part
+    real_capture = python_tool.capture_and_display
+    restored = []
+
+    @contextmanager
+    def slow_restore():
+        with real_capture() as captured:
+            yield captured
+            end = time.monotonic() + 1
+            while time.monotonic() < end:
+                time.sleep(0.01)
+            restored.append(True)
+
+    monkeypatch.setattr(python_tool, "capture_and_display", slow_restore)
+    assert "42" in run("6 * 7")
+    assert restored == [True]
 
 
 def test_execute_python_reraises_cli_termination(monkeypatch):

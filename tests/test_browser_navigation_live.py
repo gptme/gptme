@@ -262,6 +262,40 @@ def test_read_url_returns_page_that_never_reaches_network_idle(
     assert "polling page loaded" in pw.read_url(polling_server)
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize("read", ["read_url", "open_page", "aria_snapshot"])
+def test_page_filled_by_a_script_after_load(
+    read: str, live_browser: bt.BrowserThread
+) -> None:
+    """open_page and snapshot_url returned "Loading" where read_url had the text."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(
+                b"<title>Prices</title><p id='p'>Loading</p><script>setTimeout(() => {"
+                b"document.getElementById('p').textContent = 'kettle ' + 17 * 21"
+                b"}, 300)</script>"
+            )
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    set_session_allow_hosts(["127.0.0.1"])
+    try:
+        content = getattr(pw, read)(f"http://127.0.0.1:{server.server_port}/")
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+    assert "kettle 357" in content
+
+
 @pytest.fixture
 def stalled_load_server() -> Iterator[str]:
     """A page whose load event is held open by an image that never finishes."""

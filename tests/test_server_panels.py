@@ -32,9 +32,6 @@ pytestmark = [pytest.mark.timeout(10)]
 def test_ipython_preview_panel_persists_in_registry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from IPython.core.interactiveshell import InteractiveShell
-    from traitlets.config import Config
-
     from gptme.logmanager import LogManager
     from gptme.tools import python as python_tool
     from gptme.tools.python import execute_python
@@ -42,11 +39,7 @@ def test_ipython_preview_panel_persists_in_registry(
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path))
     monkeypatch.setenv("GPTME_SANDBOX", "none")
-    monkeypatch.setattr(
-        python_tool,
-        "_ipython",
-        InteractiveShell(config=Config({"HistoryManager": {"enabled": False}})),
-    )
+    monkeypatch.setattr(python_tool, "_ipython", python_tool._new_ipython())
     code = """\
 from gptme.message import Message
 Message("system", "App ready.", metadata={"panel_hints": [{

@@ -39,6 +39,9 @@ Show the conversation log.
    /log           # Show visible messages
    /log --hidden  # Include hidden system messages
 
+The TUI already shows the conversation, so ``/log --hidden`` there does the same as
+``/display hidden on``.
+
 /edit
 ^^^^^
 
@@ -60,13 +63,31 @@ remove it from that backup.
 ^^^^^
 
 Remove the last message(s) from the conversation, then wait for your next message.
-Your messages, the assistant's and tool results each count as one. Files changed by
-tools stay changed.
+Your messages, the assistant's and tool results each count as one. A number larger
+than the conversation goes back to its start; gptme's own instructions stay. Files changed by
+tools stay changed unless you take them back when asked.
 
 .. code-block:: text
 
    /undo      # Undo last message
    /undo 3    # Undo last 3 messages
+
+If the undone turns changed files with gptme's own file tools (save, append,
+patch, patch_many, morph, hashline edit), ``/undo`` names them and offers to take
+them back too; without a terminal it only names them. Files go back only with a
+whole turn: a plain ``/undo`` that removes only its last message says which
+``/undo N`` takes all of it back. A file you changed since is not overwritten
+unless you say so, and a file gptme created is removed. Commands and MCP tools
+that may have changed files are named, because they can't be taken back. So are
+edits from before a ``/fork``, whose earlier versions stay with the original
+conversation.
+
+In the web UI and the desktop app, the line under an answer says how many files
+it changed, shows the differences, and has "Take back" and "Put back".
+
+Which one to use: ``/undo`` takes back one turn's file edits in any folder;
+``/checkpoint`` returns a clean git repository to a commit; ``/snapshot`` (a
+plugin) records the whole folder, including what commands changed.
 
 /rename
 ^^^^^^^
@@ -241,6 +262,7 @@ Manage and inspect tools in the current session.
    /tools --all        # Show all available tools, including unloaded
    /tools <name>       # Show detailed info for a specific tool
    /tools load <name>  # Load a tool into the current conversation
+   /tools load <file>  # Load your own tool from a Python file
 
 The ``/tools load`` subcommand lets you add tools mid-conversation without restarting.
 When a tool is loaded, its system prompt is injected as a message so the assistant
@@ -250,6 +272,7 @@ becomes immediately aware of the new capability.
 
    /tools load browser    # Enable the browser tool mid-session
    /tools load screenshot # Add screenshot capability
+   /tools load ./hello.py # Add a tool you wrote yourself
 
 Tab completion is available for tool names.
 
@@ -323,6 +346,10 @@ Browse and read the skills and lessons available in the current workspace.
    /skills list                # List available skills
    /skills all                 # List skills and lessons together
    /skills read <name>         # Read a skill or lesson without invoking it
+
+The output of ``/skills``, ``/lesson``, ``/mcp`` and ``/compact`` stays in the
+conversation, but the model does not reply to it. Your next
+message can refer to it.
 
 /skill:<name>
 ^^^^^^^^^^^^^
@@ -514,7 +541,8 @@ Saves named markers in the conversation log so you can undo a bad exchange and
 retry with a corrective hint.  Unlike ``/checkpoint`` and ``/snapshot``, this
 does **not** touch filesystem state — only the in-memory message log is
 rewound.  Use ``/checkpoint`` or ``/snapshot`` if you also need to restore
-files.
+files.  gptme's own instructions always stay: ``/backtrack 0`` goes back to the
+start of the conversation.
 
 .. code-block:: text
 
@@ -623,7 +651,8 @@ For more on lessons, see :doc:`lessons`.
 /pre-commit (precommit)
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-Manually run pre-commit checks on the repository.
+Manually run pre-commit checks on the repository. Needs ``pre-commit`` or
+``prek`` on your ``PATH``; without either, the command does not exist.
 
 .. code-block:: text
 
@@ -699,6 +728,7 @@ These shortcuts work in the interactive prompt:
      - Insert a newline without executing (for multi-line input)
    * - ``Ctrl+C``
      - Cancel current input or interrupt running operation
+       (the text of a stopped reply stays in the conversation)
    * - ``Ctrl+D``
      - Exit gptme (same as ``/exit``)
    * - ``Tab``

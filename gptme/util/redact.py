@@ -24,11 +24,15 @@ if TYPE_CHECKING:
 
     from ..message import Message
 
+# The patterns below look ahead for the keyword and then take the name once. Matching
+# the name around the keyword would read the rest of a long word again for every
+# keyword in it, which takes minutes for a few hundred kilobytes.
+
 # Pattern for YAML/TOML colon-style assignments (key: value)
 _COLON_ASSIGN_RE = re.compile(
     r"""(?ix)
     ^(\s*)                                    # group 1: optional leading whitespace
-    (                                         # group 2: variable name with secret keyword
+    (?=                                       # the name has a secret keyword
         [\w\-]*?
         (?:
             api[-_]?key|apikey
@@ -40,8 +44,8 @@ _COLON_ASSIGN_RE = re.compile(
             |access[-_]key
             |credential
         )
-        [\w\-]*
     )
+    ([\w\-]+)                                 # group 2: variable name
     (\s*:\s*)                                 # group 3: colon separator
     (["']?)                                   # group 4: optional opening quote
     (.+?)                                     # group 5: the value
@@ -55,8 +59,8 @@ _COLON_ASSIGN_RE = re.compile(
 _ENV_ASSIGN_RE = re.compile(
     r"""(?ix)
     ^(\s*(?:export\s+)?)                     # optional leading whitespace and/or 'export'
-    (                                        # group 2: variable name
-        [\w\-]*?                             # zero or more chars before keyword
+    (?=                                      # the name has a secret keyword
+        [\w\-]*?
         (?:
             api[-_]?key|apikey
             |token
@@ -67,8 +71,8 @@ _ENV_ASSIGN_RE = re.compile(
             |access[-_]key
             |credential
         )
-        [\w\-]*                              # trailing name chars
     )
+    ([\w\-]+)                                # group 2: variable name
     (\s*[=]\s*)                              # group 3: assignment
     (["']?)                                  # group 4: opening quote
     (.+?)                                    # group 5: the value
@@ -135,15 +139,15 @@ _SECRET_VALUE_PREFIX_RE = re.compile(
 # Assignment-shaped path segment: ``<secret-named-key><sep><value>``.
 _PATH_ASSIGN_RE = re.compile(
     r"""(?ix)
-    ^(
+    ^(?=
         [\w\-]*?
         (?:
             api[-_]?key|apikey|token|secret|password|passwd
             |private[-_]key|privkey|auth[-_]?(?:key|token)
             |access[-_]key|credential
         )
-        [\w\-]*
     )
+    ([\w\-]+)
     (\s*[=:]\s*)
     (.+)$
     """,
@@ -567,6 +571,67 @@ def _redact_live_literals(
     return "".join(parts), True
 
 
+# Lowercase substrings, at least one of which any line the output redactor can
+# change must contain: the secret keywords (``_EMBEDDED_SECRET_NAME_RE``, which
+# the line-leading and mid-line assignment rules also require in the name),
+# every vendor prefix in ``_EMBEDDED_VENDOR_LITERAL_RE``, and the ``://`` of a
+# URL userinfo password. An ASCII line containing none of them is returned
+# unchanged without running the per-line regexes, which dominate the cost on
+# long build and test logs. Only ASCII lines take this shortcut: under
+# IGNORECASE, non-ASCII characters such as U+017F match ``s``.
+# Keep this in sync with those patterns when adding a rule.
+_OUTPUT_LINE_MARKERS = (
+    # _EMBEDDED_SECRET_NAME_RE
+    "api-key",
+    "api_key",
+    "apikey",
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "private-key",
+    "private_key",
+    "privkey",
+    "authkey",
+    "auth-key",
+    "auth_key",
+    "access-key",
+    "access_key",
+    "credential",
+    # _EMBEDDED_VENDOR_LITERAL_RE
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+    "sk-",
+    "xox",
+    "akia",
+    "asia",
+    "glpat-",
+    "aiza",
+    "gsk_",
+    "ya29.",
+    "npm_",
+    "dckr_pat_",
+    "k_live_",
+    "k_test_",
+    "pplx-",
+    "eyj",
+    # _iter_url_password_spans
+    "://",
+)
+
+
+def _output_line_may_change(body: str) -> bool:
+    """False only when the output redactor cannot change *body*."""
+    if not body.isascii():
+        return True
+    lowered = body.lower()
+    return any(marker in lowered for marker in _OUTPUT_LINE_MARKERS)
+
+
 def redact_secret_values_from_output(
     content: str, *, live_literals: list[str] | None = None
 ) -> tuple[str, int]:
@@ -598,6 +663,9 @@ def redact_secret_values_from_output(
     out: list[str] = []
     for line in content.splitlines(keepends=True):
         body = line.splitlines()[0] if line else ""
+        if not literals and not _output_line_may_change(body):
+            out.append(line)
+            continue
         ending = line[len(body) :]
         match = _ENV_ASSIGN_RE.search(body) or _COLON_ASSIGN_RE.search(body)
         opening = match.group(4) if match else ""

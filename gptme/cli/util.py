@@ -12,6 +12,7 @@ Command groups are split into separate modules for maintainability:
 - cmd_skills.py: Skills and lessons (list, show, search, install, validate, etc.)
 - cmd_snapshot.py: Workspace snapshot management (list snapshots outside a session)
 - cmd_sound.py: Play notification sounds (e.g. the ding from Claude Code hooks)
+- cmd_trust.py: Approvals of project gptme.toml files (list, revoke)
 
 Inline command groups (smaller, live in this file):
 - context: RAG index/retrieve plus workspace/git/journal context generation
@@ -30,6 +31,7 @@ warnings.filterwarnings(
 import fnmatch
 import glob
 import importlib
+import inspect
 import io
 import json
 import locale
@@ -38,11 +40,13 @@ import os
 import subprocess
 import sys
 import time
+import traceback
 from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePath
-from typing import TYPE_CHECKING, NamedTuple, TypeVar, cast
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar, cast, get_type_hints
 
 import click
 
@@ -80,6 +84,7 @@ _LAZY_COMMANDS: dict[str, tuple[str, str]] = {
     "stats": (".cmd_stats", "stats"),
     "status": (".cmd_status", "status"),
     "dataset": (".cmd_dataset", "dataset"),
+    "trust": (".cmd_trust", "trust"),
 }
 
 # Short help for lazy commands, so --help and shell completion do not import every
@@ -94,7 +99,7 @@ _LAZY_HELP: dict[str, str] = {
     "dataset": "Build fine-tuning datasets from gptme session trajectories.",
     "explain": "Explain a gptme concept, offline.",
     "guard": "Pre-execution command guards.",
-    "hooks": "Integrate gptme lessons with Claude Code via hooks.",
+    "hooks": "Integrate gptme lessons with Claude Code and Codex via hooks.",
     "mcp": "Commands for managing MCP servers.",
     "memory": "Cross-harness memory store: CC-compatible entries, layered roots.",
     "resume": "Rehydrate a <<RESUMED SESSION>> prompt from a prior session trajectory.",
@@ -106,6 +111,7 @@ _LAZY_HELP: dict[str, str] = {
     "sound": "Play gptme notification sounds from other harnesses' hooks.",
     "stats": "Show global LLM usage and cost statistics across all conversation logs.",
     "status": "Generate a portable operator handoff / session-status document.",
+    "trust": "Show and take back approvals of project gptme.toml files.",
 }
 
 # Inline groups defined via @main.group() in this file
@@ -162,9 +168,15 @@ class LazyGroup(click.Group):
     _describing = False
 
     def invoke(self, ctx: click.Context) -> object:
-        """Report a broken config file as a one-line error, not a traceback."""
+        """Report a broken config or logs directory as one line, not a traceback."""
         try:
             return super().invoke(ctx)
+        except OSError as e:
+            from ..dirs import LogsDirError
+
+            if isinstance(e, LogsDirError):
+                raise click.ClickException(str(e)) from e
+            raise
         except ValueError as e:
             # Imported only on failure: this module stays free of tomlkit at
             # import time (see the per-script --help import budget).
@@ -172,9 +184,9 @@ class LazyGroup(click.Group):
 
             if isinstance(e, InvalidConfigError):
                 raise click.ClickException(str(e)) from e
-            # A TOOL_ALLOWLIST (env or [env]) naming an unknown tool makes
-            # init_tools() raise; gptme reports it as a usage error, so do the
-            # same here rather than printing a traceback.
+            # A TOOL_ALLOWLIST (env or [env]) that is invalid or names an unknown
+            # tool makes init_tools() raise; gptme reports it as a usage error, so
+            # do the same here rather than printing a traceback.
             from ..tools import UnknownToolError
 
             if isinstance(e, UnknownToolError):
@@ -470,14 +482,25 @@ def providers_test(provider_name: str):
     click.echo()
 
     # Try to connect and list models
+    from ..llm.credential_errors import redact_keys  # fmt: skip
+
     try:
-        from openai import OpenAI  # fmt: skip
+        from openai import NotFoundError, OpenAI  # fmt: skip
 
         client = OpenAI(api_key=api_key, base_url=provider_cfg.base_url, timeout=10)
 
         click.echo("   Connecting...")
         start = time.monotonic()
-        models_response = client.models.list()
+        try:
+            models_response = client.models.list()
+        except (NotFoundError, AttributeError) as e:
+            # Not found, or a web page, which the SDK trips over (AttributeError).
+            click.echo("   ❌ The server answers, but not with a list of models.")
+            if isinstance(e, NotFoundError):
+                click.echo(f"      It says: {redact_keys(str(e), [api_key])}")
+            if not provider_cfg.base_url.rstrip("/").endswith("/v1"):
+                click.echo("      Check the base URL: it usually ends in /v1.")
+            sys.exit(1)
         elapsed = time.monotonic() - start
         model_list = list(models_response)
 
@@ -504,7 +527,8 @@ def providers_test(provider_name: str):
                 )
 
     except Exception as e:
-        click.echo(f"   ❌ Connection failed: {e}")
+        # Some servers repeat the key they refused
+        click.echo(f"   ❌ Connection failed: {redact_keys(str(e), [api_key])}")
         sys.exit(1)
 
 
@@ -513,7 +537,8 @@ def providers_add():
     """Interactively add a custom OpenAI-compatible provider.
 
     Prompts for provider name, base URL, API key, and default model, then
-    writes the configuration to gptme.toml.
+    writes them to config.toml in your user config folder (~/.config/gptme), or
+    to config.local.toml there if you enter an API key.
 
     Example providers: Ollama (http://localhost:11434/v1), LM Studio
     (http://localhost:1234/v1), vLLM, or any OpenAI-compatible relay.
@@ -625,8 +650,13 @@ def context_index(path: str):
     init()
 
     # Index the file/directory
-    n_docs = rag_index(path)
-    print(f"Indexed {n_docs} documents")
+    click.echo("Indexing. This can take minutes for hundreds of files.", err=True)
+    try:
+        output = rag_index(path)
+    except RuntimeError as e:
+        click.echo(f"Error: {e}", err=True)
+        sys.exit(1)
+    print(output)
 
 
 @context.command("retrieve")
@@ -1250,7 +1280,16 @@ def context_files(config: str | None):
             seen.add(resolved)
             rel = relative.as_posix() if relative is not None else str(fpath)
             print(f"## FILE: {rel}\n")
-            print(fpath.read_text())
+            raw = fpath.read_bytes()
+            try:
+                print(raw.decode("utf-8"))
+            except UnicodeDecodeError:
+                # A prompt file saved in the machine's codec before gptme wrote UTF-8
+                print(
+                    raw.decode(
+                        locale.getpreferredencoding(False) or "utf-8", errors="replace"
+                    )
+                )
             print("---\n")
 
 
@@ -1471,6 +1510,41 @@ def tools():
     """Tool-related utilities."""
 
 
+def _load_tool_plugins() -> None:
+    """Register plugins the way a chat does, so their tools are found."""
+    from ..init import _init_plugins  # fmt: skip
+
+    # A broken plugin must not take the built-in tools down with it, and what a
+    # plugin prints while loading must not mix with output that scripts parse.
+    try:
+        with redirect_stdout(sys.stderr):
+            _init_plugins()
+    except Exception as exc:
+        click.echo(f"Warning: could not load plugins: {exc}", err=True)
+
+
+def _init_tools_with_plugins(quiet: bool = False) -> None:
+    """Initialize tools, including those from plugins.
+
+    *quiet* keeps everything printed or logged meanwhile out of JSON on stdout. Log
+    handlers can hold the real stdout, so redirecting alone does not catch them.
+    """
+    from ..tools import init_tools  # fmt: skip
+
+    if not quiet:
+        _load_tool_plugins()
+        init_tools()
+        return
+    previous = logging.root.manager.disable
+    logging.disable(logging.CRITICAL)
+    try:
+        _load_tool_plugins()  # its failure warning goes to stderr
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            init_tools()
+    finally:
+        logging.disable(previous)
+
+
 @tools.command("list")
 @click.option(
     "--available/--all", default=True, help="Show only available tools or all tools"
@@ -1484,19 +1558,14 @@ def tools_list(available: bool, langtags: bool, compact: bool, as_json: bool):
     By default shows only available tools (dependencies installed).
     Use --all to include unavailable tools as well.
     """
-    from ..tools import get_available_tools, init_tools  # fmt: skip
+    from ..tools import get_available_tools  # fmt: skip
     from ..util.tool_format import (  # fmt: skip
         format_langtags,
         format_tools_list,
         tool_to_dict,
     )
 
-    # Suppress console output during init for JSON mode (e.g. rich console.log)
-    if as_json:
-        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            init_tools()
-    else:
-        init_tools()
+    _init_tools_with_plugins(quiet=as_json)
 
     # get_available_tools() returns all discovered tools (loaded or not)
     tools = get_available_tools()
@@ -1538,15 +1607,11 @@ def tools_info(
 
     Output is truncated by default. Use -v for full output.
     """
-    from ..tools import get_available_tools, get_tool, init_tools  # fmt: skip
+    from ..tools import get_available_tools, get_tool  # fmt: skip
+    from ..tools.base import _loaded_tool_names, render_tool_conditionals  # fmt: skip
     from ..util.tool_format import format_tool_info, tool_to_dict  # fmt: skip
 
-    # Suppress console output during init for JSON mode (e.g. rich console.log)
-    if as_json:
-        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            init_tools()
-    else:
-        init_tools()
+    _init_tools_with_plugins(quiet=as_json)
 
     # Look in both loaded and all available tools
     tool = get_tool(tool_name)
@@ -1579,7 +1644,9 @@ def tools_info(
     if as_json:
         d = tool_to_dict(tool)
         # Include full instructions and examples for info output
-        d["instructions"] = tool.instructions.strip() if tool.instructions else ""
+        d["instructions"] = render_tool_conditionals(
+            tool.instructions or "", _loaded_tool_names()
+        ).strip()
         examples = tool.get_examples()
         d["examples"] = examples.strip() if examples else ""
         print(json.dumps(d, indent=2))
@@ -1595,6 +1662,48 @@ def tools_info(
     )
 
 
+def _parse_call_arg(fn: Callable[..., Any], key: str, value: str) -> Any:
+    """Convert a ``key=value`` string to the type ``fn`` declares for ``key``.
+
+    Lists, tuples and dicts are given as JSON. A value stays a string when the
+    parameter accepts one, or when its type is unknown.
+
+    Raises:
+        ValueError: the value does not fit the declared type.
+    """
+    from pydantic import TypeAdapter, ValidationError  # fmt: skip
+    from pydantic.errors import PydanticUserError  # fmt: skip
+
+    fn = inspect.unwrap(fn)
+    annotation = getattr(fn, "__annotations__", {}).get(key)
+    if annotation is None:
+        return value
+    try:
+        # One parameter at a time: another annotation may name a type that is
+        # only imported for type checking.
+        hint = get_type_hints(
+            SimpleNamespace(__annotations__={key: annotation}),
+            globalns=getattr(fn, "__globals__", {}),
+        )[key]
+        adapter = TypeAdapter(hint)
+    except (NameError, TypeError, PydanticUserError):
+        return value
+
+    try:
+        return adapter.validate_python(value)
+    except ValidationError as e:
+        error = e.errors()[0]
+    try:
+        return adapter.validate_json(value)
+    except ValidationError as e:
+        # The JSON was read, so its error names what is wrong inside it.
+        if e.errors()[0]["type"] != "json_invalid":
+            error = e.errors()[0]
+    where = "".join(f"[{part!r}]" for part in error["loc"])
+    prefix = f"{where}: " if where else ""
+    raise ValueError(f"{prefix}{error['msg']}, got: {value}")
+
+
 @tools.command("call")
 @click.argument("tool_name")
 @click.argument("function_name")
@@ -1602,7 +1711,8 @@ def tools_info(
     "--arg",
     "-a",
     multiple=True,
-    help="Arguments to pass to the function. Format: key=value",
+    help="Arguments to pass to the function. Format: key=value "
+    "(lists and dicts as JSON)",
 )
 def tools_call(tool_name: str, function_name: str, arg: list[str]):
     """Call a tool with the given arguments."""
@@ -1622,6 +1732,7 @@ def tools_call(tool_name: str, function_name: str, arg: list[str]):
     # when the tool is available (has its runtime deps installed); tools that
     # are discovered but unavailable (is_available=False) fall through to the
     # default init so get_toolchain's strict-mode dep check is never hit.
+    _load_tool_plugins()
     available_names = {t.name for t in get_available_tools() if t.is_available}
     if tool_name in available_names:
         init_tools(allowlist=[tool_name])
@@ -1674,12 +1785,23 @@ def tools_call(tool_name: str, function_name: str, arg: list[str]):
                 )
                 sys.exit(1)
             key, value = arg_str.split("=", 1)
-            kwargs[key] = value
+            try:
+                kwargs[key] = _parse_call_arg(function[0].fn, key, value)
+            except ValueError as e:
+                click.echo(f"Error: Argument '{key}': {e}", err=True)
+                sys.exit(1)
         try:
             return_val = function[0].fn(**kwargs)
-            print(return_val)
-        except TypeError as e:
-            click.echo(f"Error calling function: {e}", err=True)
+            # Functions that print their result themselves return nothing.
+            if return_val is not None:
+                print(return_val)
+        except Exception as e:
+            # A refused URL or a missing file is the caller's to fix.
+            if click.get_current_context().find_root().params.get("verbose"):
+                traceback.print_exc()
+            click.echo(
+                f"Error calling function: {str(e) or type(e).__name__}", err=True
+            )
             sys.exit(1)
 
 
@@ -1860,7 +1982,7 @@ def _init_model_plugins() -> None:
 @click.option(
     "--available",
     is_flag=True,
-    help="Only show models from providers with configured API keys",
+    help="Only show models from providers that are set up",
 )
 @click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
 def models_list(
@@ -1899,19 +2021,12 @@ def models_list(
         logging.disable(logging.CRITICAL)
         try:
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-                from ..llm import list_available_providers  # fmt: skip
+                from ..llm.models.listing import _get_configured_providers  # fmt: skip
 
                 # Config loading in provider discovery can warn; keep it inside the
                 # JSON protection so the payload stays parseable.
                 validate_provider()
-                configured = (
-                    {
-                        configured_provider
-                        for configured_provider, _ in list_available_providers()
-                    }
-                    if available
-                    else None
-                )
+                configured = _get_configured_providers() if available else None
                 models = get_model_list(
                     provider_filter=provider,
                     vision_only=vision,
@@ -2088,7 +2203,7 @@ def models_test(model_name: str | None, as_json: bool):
     # Resolve model name
     if model_name is None:
         config = get_config()
-        model_name = config.get_env("MODEL") or "anthropic/claude-haiku-4-5"
+        model_name = config.get_env("MODEL") or _PROVIDER_DEFAULT_MODELS["anthropic"]
         if not as_json:
             click.echo(f"No model specified, using: {model_name}")
 
@@ -2109,6 +2224,12 @@ def models_test(model_name: str | None, as_json: bool):
         model_name = _PROVIDER_DEFAULT_MODELS[provider]
         if not as_json:
             click.echo(f"Using default model for {provider}: {model_name}")
+    elif "/" not in model_name:
+        custom = {p.name: p for p in get_config().user.providers}.get(model_name)
+        if custom and custom.default_model:
+            model_name = f"{custom.name}/{custom.default_model}"
+            if not as_json:
+                click.echo(f"Using default model for {custom.name}: {model_name}")
 
     result: dict = {"model": model_name, "success": False}
 
@@ -2150,20 +2271,29 @@ def models_test(model_name: str | None, as_json: bool):
         click.echo("   Sending test message...")
 
     # Make a minimal API call
+    # Imported out here: init_llm raises too, and the handler needs it.
+    from ..llm.credential_errors import without_sent_key  # fmt: skip
+
     try:
         init_llm(provider)
         from ..llm import _chat_complete  # fmt: skip
+        from ..llm.retry_policy import limit_attempts  # fmt: skip
+        from ..llm.sent_keys import capture_sent_keys  # fmt: skip
 
         start = time.monotonic()
-        response, metadata = _chat_complete(
-            [
-                Message("system", "You are a test assistant."),
-                Message("user", "Reply with exactly: OK"),
-            ],
-            model_name,
-            tools=None,
-            max_tokens=5,
-        )
+        # A chat waits out an outage for minutes. A test has to say what's wrong.
+        with limit_attempts(2), capture_sent_keys():
+            response, metadata = _chat_complete(
+                [
+                    Message("system", "You are a test assistant."),
+                    Message("user", "Reply with exactly: OK"),
+                ],
+                model_name,
+                tools=None,
+                # Thinking counts as output: a tight limit can use it all up
+                # before the answer, and a working model looks broken.
+                max_tokens=2048,
+            )
         elapsed = time.monotonic() - start
 
         result["success"] = True
@@ -2180,11 +2310,17 @@ def models_test(model_name: str | None, as_json: bool):
             click.echo(f"✅ Model {model_name!r} is working correctly")
 
     except Exception as e:
-        result["error"] = str(e)
+        # Some servers repeat the key they refused
+        result["error"] = without_sent_key(str(e), str(provider), e)
         if as_json:
             click.echo(json.dumps(result, indent=2))
         else:
-            click.echo(f"   ❌ Request failed: {e}")
+            click.echo(f"   ❌ Request failed: {result['error']}")
+            from ..llm.llm_openai import NotAChatReplyError  # fmt: skip
+
+            if isinstance(e, NotAChatReplyError):
+                # It says what is wrong: the generic list would point elsewhere.
+                sys.exit(1)
             click.echo()
             click.echo("Common causes:")
             click.echo("  • Invalid or expired API key")
@@ -2211,6 +2347,7 @@ def profile_group():
 def profile_list():
     """List available agent profiles."""
     from rich.console import Console
+    from rich.markup import escape
     from rich.table import Table
 
     from ..profiles import list_profiles as list_available_profiles
@@ -2235,7 +2372,9 @@ def profile_list():
             behavior_flags.append("confirm-writes")
         behavior_str = ", ".join(behavior_flags) if behavior_flags else "default"
 
-        table.add_row(name, prof.description, tools_str, behavior_str)
+        table.add_row(
+            escape(name), escape(prof.description), escape(tools_str), behavior_str
+        )
 
     console.print(table)
 
@@ -2245,6 +2384,7 @@ def profile_list():
 def profile_show(name: str):
     """Show details for a specific profile."""
     from rich.console import Console
+    from rich.markup import escape
     from rich.panel import Panel
 
     from ..profiles import get_profile
@@ -2253,7 +2393,7 @@ def profile_show(name: str):
     prof = get_profile(name)
 
     if not prof:
-        console.print(f"[red]Unknown profile: {name}[/red]")
+        console.print(f"[red]Unknown profile: {escape(name)}[/red]")
         console.print("Use 'gptme-util profile list' to see available profiles.")
         sys.exit(1)
 
@@ -2268,16 +2408,16 @@ def profile_show(name: str):
         behavior_flags.append("confirm-writes")
     behavior_str = ", ".join(behavior_flags) if behavior_flags else "none (default)"
 
-    content = f"""[cyan]Name:[/cyan] {prof.name}
-[cyan]Description:[/cyan] {prof.description}
-[cyan]Tools:[/cyan] {tools_str}
+    content = f"""[cyan]Name:[/cyan] {escape(prof.name)}
+[cyan]Description:[/cyan] {escape(prof.description)}
+[cyan]Tools:[/cyan] {escape(tools_str)}
 [cyan]Behavior:[/cyan] {behavior_str}
 """
 
     if prof.system_prompt:
-        content += f"\n[cyan]System Prompt:[/cyan]\n{prof.system_prompt}"
+        content += f"\n[cyan]System Prompt:[/cyan]\n{escape(prof.system_prompt)}"
 
-    console.print(Panel(content, title=f"Profile: {name}"))
+    console.print(Panel(content, title=f"Profile: {escape(name)}"))
 
     console.print(
         "\n[dim]Note: Tool restrictions are hard-enforced in subagent and CLI mode. "
@@ -2293,6 +2433,7 @@ def profile_validate():
     Checks that tool names specified in profiles match actual loaded tools.
     """
     from rich.console import Console
+    from rich.markup import escape
 
     from ..profiles import list_profiles as list_available_profiles
     from ..tools import get_available_tools
@@ -2307,16 +2448,18 @@ def profile_validate():
         if unknown:
             has_errors = True
             console.print(
-                f"[red]Profile '{name}': unknown tools: {', '.join(unknown)}[/red]"
+                f"[red]Profile '{escape(name)}': unknown tools: {escape(', '.join(unknown))}[/red]"
             )
         else:
             tools_desc = (
                 f"{len(prof.tools)} tools" if prof.tools is not None else "all tools"
             )
-            console.print(f"[green]Profile '{name}': OK ({tools_desc})[/green]")
+            console.print(f"[green]Profile '{escape(name)}': OK ({tools_desc})[/green]")
 
     if has_errors:
-        console.print(f"\n[dim]Available tools: {', '.join(sorted(available))}[/dim]")
+        console.print(
+            f"\n[dim]Available tools: {escape(', '.join(sorted(available)))}[/dim]"
+        )
         sys.exit(1)
     else:
         console.print("\n[green]All profiles valid.[/green]")

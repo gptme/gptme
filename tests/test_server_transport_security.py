@@ -101,7 +101,7 @@ def test_upload_rejects_foreign_origin_cookie_request(app, tmp_path, monkeypatch
     (logdir / "attachments").mkdir(parents=True)
     manager = MagicMock()
     manager.logdir = logdir
-    monkeypatch.setattr(workspace_api.LogManager, "load", lambda *a, **k: manager)
+    monkeypatch.setattr(workspace_api, "_find_conversation", lambda *a, **k: manager)
 
     client = _client_with_auth_cookie(app)
     resp = client.post(
@@ -294,7 +294,7 @@ def upload_logdir(tmp_path, monkeypatch):
     (logdir / "attachments").mkdir(parents=True)
     manager = MagicMock()
     manager.logdir = logdir
-    monkeypatch.setattr(workspace_api.LogManager, "load", lambda *a, **k: manager)
+    monkeypatch.setattr(workspace_api, "_find_conversation", lambda *a, **k: manager)
     return logdir
 
 

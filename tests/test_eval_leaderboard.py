@@ -75,7 +75,7 @@ def _create_eval_results(tmp_path: Path, runs: list[dict]) -> Path:
         run_dir = tmp_path / run["dir"]
         run_dir.mkdir(parents=True, exist_ok=True)
         csv_path = run_dir / "eval_results.csv"
-        with open(csv_path, "w", newline="") as f:
+        with open(csv_path, "w", encoding="utf-8", newline="") as f:
             writer = csv.DictWriter(
                 f,
                 fieldnames=[
@@ -1055,7 +1055,7 @@ def test_per_test_and_summary_pick_same_format(tmp_path):
         for i in range(20)
     ]
 
-    with open(csv_path, "w", newline="") as f:
+    with open(csv_path, "w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(
             f, fieldnames=["Model", "Test", "Passed", "Tool Format"]
         )
@@ -1094,7 +1094,7 @@ def test_json_output_includes_ranking_score(tmp_path):
         }
         for i in range(5)
     ]
-    with open(csv_path, "w", newline="") as f:
+    with open(csv_path, "w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(
             f, fieldnames=["Model", "Test", "Passed", "Tool Format"]
         )

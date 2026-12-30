@@ -17,6 +17,7 @@ import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from unittest.mock import call as mock_call
 
 import pytest
 
@@ -230,6 +231,50 @@ def test_perplexity_quoted_fence_line_does_not_close_a_plain_fence(monkeypatch):
     assert result == f"{content}\n\nSources:\n[2] https://b.example"
 
 
+def test_perplexity_crlf_fence_close_keeps_later_citations(monkeypatch):
+    """A CRLF answer's closing fence line ends in ``\\r`` and still closes."""
+    content = "First.[1]\r\n\r\n~~~python\r\nx = 1\r\n~~~\r\nSecond.[2]"
+    result = _perplexity_answer(
+        monkeypatch,
+        content,
+        citations=["https://a.example", "https://b.example"],
+    )
+    assert result == (
+        f"{content}\n\nSources:\n[1] https://a.example\n[2] https://b.example"
+    )
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "````\nx\n````\nParis.[2]",
+        "````md\n```py\nx[1]\n```\n````\nParis.[2]",
+        "~~~~\nx[1]\n~~~~~\nParis.[2]",
+        "```\nx\n```~\ny[1]\n```\nParis.[2]",
+        "> ```\n> x\n> ```~\n> y[1]\n> ```\nParis.[2]",
+    ],
+)
+def test_perplexity_longer_fence_closes_on_a_run_at_least_as_long(monkeypatch, content):
+    """Only a run of the opener's character, at least as long, closes a block."""
+    result = _perplexity_answer(
+        monkeypatch,
+        content,
+        citations=["https://a.example", "https://b.example"],
+    )
+    assert result == f"{content}\n\nSources:\n[2] https://b.example"
+
+
+def test_perplexity_triple_backtick_span_at_line_start_is_not_a_fence(monkeypatch):
+    """```` ```x``` ```` on one line is inline code, so later markers still count."""
+    content = "```x[1]``` is inline.\nParis.[2]"
+    result = _perplexity_answer(
+        monkeypatch,
+        content,
+        citations=["https://a.example", "https://b.example"],
+    )
+    assert result == f"{content}\n\nSources:\n[2] https://b.example"
+
+
 def test_perplexity_deleting_code_does_not_join_a_marker(monkeypatch):
     """``[`x`2]`` is not the citation ``[2]`` once the span is removed."""
     result = _perplexity_answer(
@@ -326,6 +371,27 @@ class TestIsPdfUrl:
             )
             mock_req.RequestException = Exception
             assert _is_pdf_url("https://example.com/page") is False
+
+    def test_head_refused_defers_to_browser(
+        self, local_pdf_head_refused_url, monkeypatch
+    ):
+        """A refused HEAD must not consume the GET before either backend reads it."""
+        monkeypatch.setattr("gptme.tools.browser.browser", "lynx")
+        assert _is_pdf_url(local_pdf_head_refused_url) is False
+
+    def test_head_refused_but_labelled_pdf(self):
+        """A refused HEAD that still names a PDF is enough, even without a browser."""
+        with patch("gptme.tools.browser.requests") as mock_req:
+            mock_resp = MagicMock(ok=False, status_code=405)
+            mock_resp.url = "https://example.com/document"
+            mock_resp.headers = {"Content-Type": "application/pdf"}
+            mock_req.Session.return_value.request.return_value = mock_resp
+            mock_req.RequestException = Exception
+            assert _is_pdf_url("https://example.com/document") is True
+
+    def test_head_refused_non_pdf(self, local_download_head_refused_url, monkeypatch):
+        monkeypatch.setattr("gptme.tools.browser.browser", "lynx")
+        assert _is_pdf_url(local_download_head_refused_url) is False
 
     def test_pdf_extension_with_query_params(self):
         # .pdf?v=2 doesn't end with .pdf, so it falls through to HEAD check — mock it
@@ -1010,6 +1076,7 @@ class TestPdfToImages:
             "HTTP://example.com/x.pdf",
             timeout=60,
             allow_redirects=False,
+            stream=False,
         )
 
     @patch("gptme.tools.browser.requests")
@@ -1039,6 +1106,7 @@ class TestPdfToImages:
             "HTTP://example.com/doc.pdf",
             timeout=60,
             allow_redirects=False,
+            stream=False,
         )
 
     @patch("gptme.tools.browser.requests")
@@ -2018,10 +2086,15 @@ class TestOpenPageSessionReuse:
         assert bp._current_context is ctx
 
     @pytest.mark.parametrize(
-        ("commit_finished", "remaining_ms"), [(110.0, 6000.0), (116.5, 1.0)]
+        ("commit_finished", "load_finished", "remaining_ms", "idle_ms"),
+        [
+            (110.0, 111.0, 6000.0, 3000),
+            (110.0, 115.0, 6000.0, 1000.0),
+            (116.5, 116.5, 1.0, None),
+        ],
     )
-    def test_commit_and_load_share_navigation_budget(
-        self, commit_finished, remaining_ms
+    def test_navigation_waits_share_one_budget(
+        self, commit_finished, load_finished, remaining_ms, idle_ms
     ):
         from gptme.tools import _browser_playwright as bp
 
@@ -2031,7 +2104,9 @@ class TestOpenPageSessionReuse:
         with (
             # Patch the module's local alias, not the stdlib module: replacing
             # time.monotonic globally would affect every thread in the process.
-            patch.object(bp, "_monotonic", side_effect=[100.0, commit_finished]),
+            patch.object(
+                bp, "_monotonic", side_effect=[100.0, commit_finished, load_finished]
+            ),
             patch.object(bp, "_page_snapshot", return_value="snapshot"),
         ):
             assert bp._goto_and_snapshot(page.url) == "snapshot"
@@ -2039,7 +2114,78 @@ class TestOpenPageSessionReuse:
         page.goto.assert_called_once_with(
             page.url, wait_until="commit", timeout=bp.INTERACTIVE_NAVIGATION_TIMEOUT_MS
         )
-        page.wait_for_load_state.assert_called_once_with("load", timeout=remaining_ms)
+        waits = [mock_call("load", timeout=remaining_ms)]
+        if idle_ms is not None:
+            waits.append(mock_call("networkidle", timeout=idle_ms))
+        assert page.wait_for_load_state.call_args_list == waits
+
+    def test_blocked_redirect_is_rejected_before_the_network_idle_wait(self):
+        """A landing page outside the allowlist must not get seconds of extra scripts."""
+        from gptme.tools import _browser_playwright as bp
+
+        page = MagicMock()
+        page.is_closed.return_value = False
+        page.url = "http://internal.example/admin"
+        bp._current_page = page
+
+        def validate(url: str) -> None:
+            if "internal" in url:
+                raise ValueError("blocked host")
+
+        with (
+            patch.object(bp, "_validate_page_url", side_effect=validate),
+            pytest.raises(ValueError, match="blocked host"),
+        ):
+            bp._goto_and_snapshot("https://allowed.example/")
+
+        assert page.wait_for_load_state.call_args_list == [
+            mock_call("load", timeout=pytest.approx(16_000, rel=0.5))
+        ]
+
+    def test_aria_snapshot_rejects_a_blocked_redirect_before_the_network_idle_wait(
+        self,
+    ):
+        from gptme.tools import _browser_playwright as bp
+
+        page = MagicMock()
+        page.url = "http://internal.example/admin"
+        managed = MagicMock(page=page)
+
+        def validate(url: str) -> None:
+            if "internal" in url:
+                raise ValueError("blocked host")
+
+        with (
+            patch.object(bp, "_create_page", return_value=managed),
+            patch.object(bp, "_validate_page_url", side_effect=validate),
+            pytest.raises(ValueError, match="blocked host"),
+        ):
+            bp._get_aria_snapshot(MagicMock(), "https://allowed.example/")
+
+        page.wait_for_load_state.assert_not_called()
+        managed.close.assert_called_once_with()
+
+    def test_read_url_rejects_a_blocked_redirect_before_the_network_idle_wait(self):
+        from gptme.tools import _browser_playwright as bp
+
+        page = MagicMock()
+        page.url = "http://internal.example/admin"
+        managed = MagicMock(page=page)
+
+        def validate(url: str) -> None:
+            if "internal" in url:
+                raise ValueError("blocked host")
+
+        with (
+            patch.object(bp, "_create_page", return_value=managed),
+            patch.object(bp, "get_context_options", return_value={}),
+            patch.object(bp, "_validate_page_url", side_effect=validate),
+            pytest.raises(ValueError, match="blocked host"),
+        ):
+            bp._load_page(MagicMock(), "https://allowed.example/")
+
+        page.wait_for_load_state.assert_not_called()
+        managed.close.assert_called_once_with()
 
     def test_load_timeout_before_commit_drops_tab_and_keeps_session(self):
         """A stalled commit must not leave an ambiguous tab live for later actions.
@@ -2632,3 +2778,201 @@ def test_search_duckduckgo_url_encodes_query(monkeypatch):
         "https://html.duckduckgo.com/html?q=c%2B%2B+%26+python+%231%3Fa%3Db"
     )
     managed.close.assert_called_once()
+
+
+def test_browser_tool_has_available_hint():
+    from gptme.tools.browser import tool
+
+    assert tool.available_hint
+    assert "gptme[browser]" in tool.available_hint
+
+
+_PR_URL = "https://github.com/example/shop/pull/7"
+_DIFF = "diff --git a/cart.py b/cart.py\n+total = 1\n"
+
+
+def _response(status=200, content_type="text/plain; charset=utf-8", body=_DIFF):
+    return MagicMock(
+        status_code=status,
+        headers={"Content-Type": content_type},
+        iter_content=lambda chunk_size: iter([body.encode()]),
+    )
+
+
+@patch("gptme.tools.browser.get_github_pr_content", return_value=None)
+@patch("gptme.tools.browser._is_pdf_url", return_value=False)
+class TestPrWithoutGh:
+    """What a PR's link gives when the GitHub CLI is missing or not signed in."""
+
+    def test_without_a_browser_the_code_is_read(self, _, __):
+        with (
+            patch(
+                "gptme.tools.browser._request_allowlisted", return_value=_response()
+            ) as request,
+            patch(
+                "gptme.tools.browser._read_url_with_browser",
+                side_effect=RuntimeError("Browser executable not found"),
+            ),
+        ):
+            result = read_url(f"{_PR_URL}/files")
+        request.assert_called_once_with(
+            "GET", f"{_PR_URL}.diff", timeout=30, stream=True
+        )
+        assert _DIFF.strip() in result
+        assert "page could not be read" in result
+
+    def test_with_a_browser_the_page_and_the_code_are_read(self, _, __):
+        with (
+            patch("gptme.tools.browser._request_allowlisted", return_value=_response()),
+            patch(
+                "gptme.tools.browser._read_url_with_browser",
+                return_value="Fixes the total",
+            ),
+        ):
+            result = read_url(_PR_URL)
+        assert result.index("Fixes the total") < result.index(_DIFF.strip())
+        assert "could not be read" not in result
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            _response(status=404, body="Not Found"),  # private, or no such PR
+            _response(content_type="text/html; charset=utf-8"),  # an issue's number
+            _response(body="\n"),
+        ],
+        ids=["not found", "issue", "empty"],
+    )
+    @patch("gptme.tools.browser._read_url_with_browser", return_value="the page")
+    def test_without_a_diff_only_the_page_is_read(self, _, __, ___, response):
+        with patch("gptme.tools.browser._request_allowlisted", return_value=response):
+            assert read_url(_PR_URL) == "the page"
+
+    @pytest.mark.parametrize("subpage", ["checks", "commits/0a1b2c3"])
+    @patch("gptme.tools.browser._read_url_with_browser", return_value="the page")
+    def test_other_pages_of_a_pr_are_read_as_before(self, _, __, ___, subpage):
+        with patch("gptme.tools.browser._request_allowlisted") as request:
+            assert read_url(f"{_PR_URL}/{subpage}") == "the page"
+        request.assert_not_called()
+
+    @patch("gptme.tools.browser._read_url_with_browser", return_value="the page")
+    def test_allowed_hosts_are_respected(self, _, __, ___, caplog):
+        from gptme.tools._url_safety import set_session_allow_hosts
+
+        set_session_allow_hosts(["example.com"])
+        try:
+            with patch("gptme.tools.browser._request_allowlisted") as request:
+                assert read_url(_PR_URL) == "the page"
+            request.assert_not_called()
+        finally:
+            set_session_allow_hosts(None)
+        assert "not in the session's allowed-hosts list" in caplog.text
+
+    @pytest.mark.parametrize("status", [200, 404], ids=["with diff", "without diff"])
+    def test_the_page_is_cleaned_and_bounded_before_the_code(
+        self, _, __, status, monkeypatch
+    ):
+        """URLs in a prompt call this directly, not through read_url's wrapper."""
+        from gptme.tools.browser import read_pr_without_gh
+
+        monkeypatch.setenv("GPTME_BROWSER_MAX_OUTPUT_CHARS", "1000")
+        page = "\x1b]0;title\x07" + "a long discussion " * 1000
+        with (
+            patch(
+                "gptme.tools.browser._request_allowlisted",
+                return_value=_response(status=status),
+            ),
+            patch("gptme.tools.browser._read_url_with_browser", return_value=page),
+        ):
+            result = read_pr_without_gh(_PR_URL)
+        assert result is not None
+        assert "\x1b" not in result
+        assert len(result) < 3000
+        assert result.endswith(_DIFF.strip()) == (status == 200)
+
+    @pytest.mark.parametrize("status", [200, 404], ids=["with diff", "without diff"])
+    def test_a_long_page_keeps_the_marker_of_its_cut(self, _, __, status, monkeypatch):
+        """read_url bounds its result too; that must not cut out the first marker."""
+        monkeypatch.setenv("GPTME_BROWSER_MAX_OUTPUT_CHARS", "1000")
+        page = "x" * 20_000
+        with (
+            patch(
+                "gptme.tools.browser._request_allowlisted",
+                return_value=_response(status=status, body="+a line\n" * 1000),
+            ),
+            patch("gptme.tools.browser._read_url_with_browser", return_value=page),
+        ):
+            result = read_url(_PR_URL)
+        # Beside the code the page gets half of the 1000 characters
+        omitted = 19_500 if status == 200 else 19_000
+        assert f"[... {omitted} characters omitted" in result
+        assert result.count("characters omitted") == (2 if status == 200 else 1)
+
+    @pytest.mark.parametrize("page_length", [20, 50_000], ids=["short", "long"])
+    def test_the_first_files_of_a_long_diff_stay(self, _, __, page_length, monkeypatch):
+        """read_url keeps the start and end of a result; the code begins between."""
+        monkeypatch.setenv("GPTME_BROWSER_MAX_OUTPUT_CHARS", "10000")
+        diff = "diff --git a/first.py b/first.py\n" + "+a line\n" * 5000 + "+the end"
+        with (
+            patch(
+                "gptme.tools.browser._request_allowlisted",
+                return_value=_response(body=diff),
+            ),
+            patch(
+                "gptme.tools.browser._read_url_with_browser",
+                return_value="x" * page_length,
+            ),
+        ):
+            result = read_url(_PR_URL)
+        assert "## Code changes of this PR\n\ndiff --git a/first.py" in result
+        assert result.endswith("+the end")
+        assert len(result) <= 10_000
+        cuts = 2 if page_length == 50_000 else 1
+        assert result.count("characters omitted") == cuts
+
+    def test_a_redirect_to_a_host_that_is_not_allowed_is_not_followed(
+        self, _, __, caplog
+    ):
+        from gptme.tools._url_safety import set_session_allow_hosts
+        from gptme.tools.browser import _read_public_pr_diff
+
+        redirect = MagicMock(
+            status_code=302,
+            url=f"{_PR_URL}.diff",
+            headers={"Location": "https://patch-diff.githubusercontent.com/7.diff"},
+        )
+        set_session_allow_hosts(["github.com"])
+        try:
+            with patch("requests.Session.request", return_value=redirect) as request:
+                assert _read_public_pr_diff(_PR_URL) is None
+        finally:
+            set_session_allow_hosts(None)
+        assert [call.args[1] for call in request.call_args_list] == [f"{_PR_URL}.diff"]
+        redirect.close.assert_called()
+        assert "patch-diff.githubusercontent.com" in caplog.text
+
+    @pytest.mark.parametrize("limit", ["size", "time"])
+    def test_a_very_large_or_slow_diff_is_read_in_part(self, _, __, limit, monkeypatch):
+        from gptme.tools import browser
+
+        if limit == "size":
+            monkeypatch.setattr(browser, "_MAX_PR_DIFF_BYTES", 2500)
+        else:
+            monkeypatch.setattr(browser, "_MAX_PR_DIFF_SECONDS", -1)
+        sent = []
+
+        def endless(chunk_size):
+            while True:
+                sent.append(1)
+                yield b"+a line\n" * 125
+
+        response = _response()
+        response.iter_content = endless
+        with patch("gptme.tools.browser._request_allowlisted", return_value=response):
+            result = browser._read_public_pr_diff(_PR_URL)
+        assert result is not None
+        assert len(sent) == (3 if limit == "size" else 1)
+        response.close.assert_called_once()
+        kept = "2,500" if limit == "size" else "1,000"
+        assert result.startswith("[This diff is incomplete")
+        assert result.endswith("Files may be missing.]")
+        assert result.count(f"first {kept} bytes") == 2

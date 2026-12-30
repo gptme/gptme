@@ -7,7 +7,7 @@ therefore slower than the in-process tests.
 """
 
 import os
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -191,6 +191,30 @@ def test_kernel_interrupt_via_timeout(backend):
 # ---------------------------------------------------------------------------
 # Shutdown / restart
 # ---------------------------------------------------------------------------
+
+
+def test_drain_keeps_text_printed_before_an_interrupt(backend):
+    """The kernel flushes prints with a delay, so they can arrive after the stop."""
+    backend._active_execute_msg_id = "cell"
+    parent = {"msg_id": "cell"}
+    messages = [
+        ("stream", parent, {"name": "stdout", "text": "late\n"}),
+        ("stream", {"msg_id": "other"}, {"name": "stdout", "text": "foreign\n"}),
+        ("stream", parent, {"name": "stderr", "text": "warning\n"}),
+        ("status", parent, {"execution_state": "idle"}),
+    ]
+    backend._kc = Mock()
+    backend._kc.get_iopub_msg.side_effect = [
+        {"msg_type": kind, "parent_header": header, "content": content}
+        for kind, header, content in messages
+    ]
+    try:
+        backend._drain_until_idle()
+        partial = backend.partial_output()
+    finally:
+        backend._kc = None
+    assert partial.stdout == "late\n"
+    assert partial.stderr == "warning\n"
 
 
 @pytest.mark.slow
@@ -593,6 +617,20 @@ def test_kernel_bridge_preserves_single_message(backend):
     assert backend._bridge.messages == [message]
     backend.execute("42")
     assert not backend._bridge.messages
+
+
+def test_kernel_shows_every_message_of_a_cell(backend):
+    from gptme.message import Message
+
+    def look(name):
+        return Message("system", f"picture {name}")
+
+    backend.register_bridge_function(look)
+    result = backend.execute('look("a")\nlen("abc")\nlook("b")\nprint("saved")')
+    assert result.error is None
+    assert result.result_text is None
+    assert result.stdout.strip() == "saved"
+    assert [m.content for m in backend._bridge.messages] == ["picture a", "picture b"]
 
 
 @pytest.mark.slow
@@ -1379,10 +1417,46 @@ def test_ensure_started_uses_project_python_when_ipykernel_present(
     assert "ipykernel_launcher" in cmd
 
 
+@pytest.fixture
+def offline_uv_ipykernel(monkeypatch, tmp_path):
+    """Let ``uv run --with ipykernel`` resolve and install without a network.
+
+    uv gets a stand-in ``ipykernel`` wheel holding only a ``.pth`` file that
+    points at the ipykernel (and its dependencies) of the running tests. The
+    empty cache keeps a real, previously downloaded ipykernel out of the result.
+    """
+    import zipfile
+    from pathlib import Path
+
+    import ipykernel
+
+    installed = Path(ipykernel.__file__).parent.parent
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+    info = "ipykernel-9999.dist-info"
+    files = {
+        "installed_ipykernel.pth": f"{installed}\n",
+        f"{info}/METADATA": "Metadata-Version: 2.1\nName: ipykernel\nVersion: 9999\n",
+        f"{info}/WHEEL": (
+            "Wheel-Version: 1.0\nGenerator: gptme-tests\n"
+            "Root-Is-Purelib: true\nTag: py3-none-any\n"
+        ),
+    }
+    record = f"{info}/RECORD"
+    files[record] = "".join(f"{name},,\n" for name in [*files, record])
+    with zipfile.ZipFile(wheels / "ipykernel-9999-py3-none-any.whl", "w") as wheel:
+        for name, content in files.items():
+            wheel.writestr(name, content)
+
+    monkeypatch.setenv("UV_FIND_LINKS", str(wheels))
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "uv-cache"))
+    monkeypatch.setenv("UV_OFFLINE", "1")
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("lock_state", ["missing", "stale"])
 def test_uv_kernel_preserves_lock_and_active_environment(
-    monkeypatch, tmp_path, lock_state
+    monkeypatch, tmp_path, offline_uv_ipykernel, lock_state
 ):
     """Launch a real uv kernel with a non-default venv and an uninstalled package."""
     import shutil

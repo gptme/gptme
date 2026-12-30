@@ -47,6 +47,39 @@ def test_explicit_noninteractive_tools_remain_restricted(tmp_path, selection):
     assert "shell" not in boundary
 
 
+@pytest.mark.parametrize("resume", [False, True])
+@pytest.mark.parametrize(
+    ("selection", "stop_on_answer", "expected"),
+    [
+        ("", True, []),  # --tools none
+        ("", False, ["complete"]),
+        ("read", True, ["read", "complete"]),
+    ],
+)
+def test_a_run_without_tools_that_stops_on_the_answer_gets_no_complete(
+    tmp_path, selection, stop_on_answer, expected, resume
+):
+    """As the only tool, `complete` was called instead of answering."""
+    from gptme.config import setup_config_from_cli
+    from gptme.tools import clear_tools, get_tools, init_tools
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    for tool_allowlist in [selection, None] if resume else [selection]:
+        config = setup_config_from_cli(
+            workspace=workspace,
+            logdir=tmp_path / "chat",
+            interactive=False,
+            tool_allowlist=tool_allowlist,
+            stop_on_answer=stop_on_answer,
+        )
+    assert config.chat is not None
+    assert config.chat.tools == expected
+    clear_tools()
+    init_tools(config.chat.tools, include_mcp=False)
+    assert {tool.name for tool in get_tools()} == set(expected)
+
+
 @pytest.mark.parametrize("continuation", [False, True])
 def test_default_noninteractive_parent_can_launch_and_continue_acp(
     tmp_path, monkeypatch, continuation
