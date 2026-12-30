@@ -26,7 +26,7 @@ def _resp(status: int = 200, body: dict | None = None) -> MagicMock:
     return r
 
 
-def _login(posts: list):
+def _login(posts: list, args: list[str] | None = None):
     """Run `login` with the given sequence of requests.post results/exceptions."""
     runner = CliRunner()
     with (
@@ -37,7 +37,7 @@ def _login(posts: list):
     ):
         result = runner.invoke(
             main,
-            ["login", "--url", "https://svc.test", "--no-browser"],
+            ["login", "--url", "https://svc.test", "--no-browser"] + (args or []),
         )
     return result, post, sleep, save
 
@@ -135,6 +135,18 @@ def test_authorize_timeout_exits_cleanly():
     assert result.exit_code == 1
     assert "Timed out" in result.output
     assert not isinstance(result.exception, requests.exceptions.Timeout)
+
+
+def test_schemeless_auth_url_exits_cleanly():
+    """A --auth-url without a scheme is a bad argument, not a crash (#7731)."""
+    result, _, _, _ = _login(
+        [requests.exceptions.MissingSchema("no scheme")],
+        args=["--auth-url", "example.com"],
+    )
+    assert result.exit_code == 1
+    assert not isinstance(result.exception, requests.exceptions.MissingSchema)
+    assert "example.com" in result.output
+    assert "Check your --auth-url argument" in result.output
 
 
 def test_persistent_network_error_stops_at_deadline_and_reports_cause():

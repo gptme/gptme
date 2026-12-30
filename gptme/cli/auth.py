@@ -261,6 +261,14 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
         status = e.response.status_code if e.response is not None else "unknown"
         console.print(f"[red]✗ Authorization request failed: {status}[/red]")
         sys.exit(1)
+    except requests.exceptions.RequestException as e:
+        # MissingSchema, InvalidURL, and other bad-argument faults the
+        # specific catches above don't cover: a clean exit, not a traceback (#7731)
+        console.print(
+            f"[red]✗ Could not reach {escape(auth_base)}: {escape(str(e))}[/red]"
+        )
+        console.print("  Check your --auth-url argument.")
+        sys.exit(1)
 
     try:
         data = resp.json()
