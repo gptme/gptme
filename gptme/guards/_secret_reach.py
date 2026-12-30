@@ -479,7 +479,7 @@ def _parse_grep(
                 path = (
                     os.path.join(workspace, value) if workspace is not None else value
                 )
-                fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+                fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
                 with os.fdopen(fd, "rb") as stream:
                     data = stream.read(65537)
             except OSError:
@@ -1184,8 +1184,8 @@ _READ_LIMIT = 65536
 
 
 def _read_start(path: str) -> str:
-    # O_NONBLOCK avoids blocking if a file is replaced with a FIFO.
-    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    # O_NONBLOCK avoids blocking if a file is replaced with a FIFO. Windows has neither.
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
     with os.fdopen(fd, errors="replace", newline="") as stream:
         return stream.read(_READ_LIMIT)
 
