@@ -1881,7 +1881,7 @@ def step(
             workspace=workspace,
         ):
             for msg in generation_post_msgs:
-                logger.debug(f"Generation post hook yielded: {msg}")
+                logger.debug(f"Generation post hook yielded: {msg!r}")
 
         # log response and run tools
         if msg_response:
