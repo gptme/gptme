@@ -1188,8 +1188,9 @@ _READ_LIMIT = 65536
 
 
 def _read_start(path: str) -> str:
+    # Without a byte order mark, as rg drops it before it matches ``^API_KEY``.
     fd = os.open(path, _READ_FLAGS)
-    with os.fdopen(fd, encoding="utf-8", errors="replace", newline="") as stream:
+    with os.fdopen(fd, encoding="utf-8-sig", errors="replace", newline="") as stream:
         return stream.read(_READ_LIMIT)
 
 
@@ -1301,7 +1302,7 @@ def _matches_values(grep: _Grep, path: str) -> bool:
         text = _read_start(path)
     except OSError:
         return False
-    if "\0" in text and "z" not in grep.flags:
+    if "\0" in text:
         # Probably UTF-16, as PowerShell writes it. rg reads that, this check doesn't.
         return True
     lines = text.split("\0") if "z" in grep.flags else text.split("\n")

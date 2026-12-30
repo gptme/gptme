@@ -47,8 +47,17 @@ def test_guard_does_not_trust_what_it_cannot_read(tmp_path, monkeypatch, encodin
     # Windows PowerShell writes UTF-16, and rg finds words in it.
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".env").write_bytes("API_KEY=made-up\n".encode(encoding))
-    assert _find_secret_path_in_cmd("rg --hidden made .", tmp_path)
-    assert not is_allowlisted("rg --hidden made .", cwd=tmp_path)
+    for command in ("rg --hidden made .", "rg --hidden --null-data made ."):
+        assert _find_secret_path_in_cmd(command, tmp_path)
+        assert not is_allowlisted(command, cwd=tmp_path)
+
+
+def test_guard_ignores_a_byte_order_mark(tmp_path, monkeypatch):
+    # rg drops it, so its first line starts with API_KEY.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_bytes(b"\xef\xbb\xbfAPI_KEY=made-up\n")
+    assert _find_secret_path_in_cmd("rg --hidden ^API_KEY .", tmp_path)
+    assert not is_allowlisted("rg --hidden ^API_KEY .", cwd=tmp_path)
 
 
 def test_guard_loads_and_reads_without_nonblock(tmp_path):
