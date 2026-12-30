@@ -1440,6 +1440,10 @@ def _excludes_operand(grep: _Grep, path: str, operand: str) -> bool:
     names = {f"{name}/" if operand.endswith("/") else name}
     if set("$`") & set(operand):  # the slash can come out of a variable
         names = {name, f"{name}/"}
+    # BSD grep walks with fts(3), whose fts_load() cuts the name to what follows the
+    # last slash. So `--exclude-dir=sub` skips `./sub` and `src/sub` there as well.
+    # With a slash at the end that name is empty, and only the path as typed is left.
+    # Tried with grep 2.6.0-FreeBSD on macOS 26.7.
     if _MAY_BE_BSD_GREP and operand.endswith("/"):
         names.add(operand)  # there `s*` skips `sub/`, but not `./sub/`
     return any(
