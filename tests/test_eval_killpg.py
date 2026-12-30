@@ -121,9 +121,10 @@ def test_cleanup_takes_over_exit_status_of_group_children(
 
     gptme/gptme#7879: a child that failed (exit 3) reads as 0 afterwards. That is
     accepted because ``act_process`` is the only caller, runs it after the eval
-    result is stored, and reads no child status afterwards. Children of
-    ``execenv`` start their own session, so they are outside the group and keep
-    their status. A new caller that needs a status must read it first.
+    result is stored, and reads no child status afterwards. The local shell of
+    ``execenv`` starts its own session and is outside the group. Its
+    ``docker exec`` clients are in the group, but their status is read before
+    ``act()`` returns. A new caller that needs a status must read it first.
     """
     p = subprocess.run(
         [sys.executable, "-c", _STATUS_SCRIPT, placement],

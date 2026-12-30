@@ -339,9 +339,10 @@ def _graceful_killpg(pgrp: int, grace_period: float = 2.0) -> None:
     the agent holds as ``subprocess.Popen``. A later ``wait()``/``poll()`` on
     one gets ECHILD, which Python reports as status 0, so a child that failed
     reads as a success. Its only caller, ``act_process``, runs it after the
-    eval result is stored and reads no child status afterwards. Children of
-    ``execenv`` start their own session and are outside the group. Read a
-    status before calling this if a caller ever needs it.
+    eval result is stored and reads no child status afterwards. The local shell
+    of ``execenv`` starts its own session and is outside the group. Its
+    ``docker exec`` clients are in the group, but their status is read before
+    ``act()`` returns. Read a status before calling this if a caller ever needs it.
     """
     try:
         if os.getpgrp() == pgrp:
