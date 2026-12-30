@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApi } from '@/contexts/ApiContext';
+import { useEmbeddedContext } from '@/contexts/EmbeddedContext';
 import { useToast } from '@/components/ui/use-toast';
 import type { Message, StreamingMessage } from '@/types/conversation';
 import { conversationTurnActions, ownDeliveredSteer } from '@/utils/conversationTurnActions';
@@ -90,6 +91,10 @@ export function useConversation(conversationId: string, serverId?: string) {
   const topP = use$(() => conversation$?.topP.get());
 
   const messageJustCompleted = useRef(false);
+  // A ref, so a host passing a new function doesn't resubscribe the event stream.
+  const { getCreditPurchaseUrl } = useEmbeddedContext();
+  const getCreditPurchaseUrlRef = useRef(getCreditPurchaseUrl);
+  getCreditPurchaseUrlRef.current = getCreditPurchaseUrl;
   // Replace a possibly stale card only without executing IDs or successful replay.
   // Authoritative snapshots reconcile exactly instead.
   const reconcileExecutionRef = useRef(false);
@@ -943,6 +948,9 @@ export function useConversation(conversationId: string, serverId?: string) {
               conversation$?.generationPrompt.set(undefined);
               conversation$?.pendingGenerationPrompt.set(undefined);
 
+              // The host explains its own credit refusals, and the message keeps
+              // the error. A toast would be a third notice on top of both.
+              if (getCreditPurchaseUrlRef.current?.(error, api.baseUrl)) return;
               toast({
                 variant: 'destructive',
                 title,

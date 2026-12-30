@@ -2,6 +2,7 @@ import { observable } from '@legendapp/state';
 import { act, render, renderHook, screen, fireEvent, waitFor } from '@testing-library/react';
 import { InlineElicitation } from '@/components/InlineElicitation';
 import { useApi } from '@/contexts/ApiContext';
+import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
 import { getClientForServer } from '@/stores/serverClients';
 import { getActiveServer, serverRegistry$ } from '@/stores/servers';
 import {
@@ -3062,6 +3063,40 @@ describe('useConversation', () => {
       jest.useRealTimers();
     }
   );
+
+  it('leaves a credit refusal to the host that explains it, and toasts every other error', async () => {
+    conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+    const outOfCredits = 'Error code: 402 - Your free daily allowance is used up.';
+    const { result } = renderHook(() => useConversation('chat-placeholder'), {
+      wrapper: ({ children }) => (
+        <EmbeddedContextProvider
+          getCreditPurchaseUrl={(error, serverUrl) =>
+            error === outOfCredits && serverUrl === getActiveServer()!.baseUrl
+              ? '/account/credits'
+              : undefined
+          }
+        >
+          {children}
+        </EmbeddedContextProvider>
+      ),
+    });
+    await act(async () => {
+      await result.current.sendMessage({ message: 'Draw a chart' });
+    });
+    mockToast.mockClear();
+
+    act(() => eventHandlers!.onError!(outOfCredits));
+    const prompt = conversations$
+      .get('chat-placeholder')!
+      .data.log.get()
+      .find((message) => message.content === 'Draw a chart')!;
+    expect(prompt._status).toBe('failed');
+    expect(prompt._error).toBe(outOfCredits);
+    expect(mockToast).not.toHaveBeenCalled();
+
+    act(() => eventHandlers!.onError!('Error code: 402 - Key limit exceeded'));
+    expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Payment required' }));
+  });
 
   it('allows successive refusal diagnostics but does not blame a late upload', async () => {
     conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
