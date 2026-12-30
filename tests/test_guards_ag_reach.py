@@ -424,6 +424,26 @@ def test_a_later_word_can_take_the_file_away_again(project: Path) -> None:
     assert not reads_secret("grep -rv --exclude *.py 3", project)
 
 
+@pytest.mark.parametrize("folders", ["*/", "*/.", "./*/", "*//"])
+def test_a_slash_at_the_end_of_a_glob_leaves_only_folders(
+    tmp_path: Path, folders: str
+) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "README.md").write_text("x\n")
+    (tmp_path / ".env").write_text("API_KEY=synthetic\n")
+    # One folder, so nothing moves up: `--exclude-dir src/ API_KEY` searches here.
+    for command in (
+        f"grep -r --exclude-dir {folders} API_KEY",
+        f"grep -r -e API_KEY --exclude-dir {folders}",
+        f"grep -rv {folders}",
+    ):
+        assert reads_secret(command, tmp_path)
+        assert not is_allowlisted(command, cwd=tmp_path)
+    # With two, the second is the pattern and API_KEY a file.
+    (tmp_path / "lib").mkdir()
+    assert not reads_secret(f"grep -r --exclude-dir {folders} API_KEY", tmp_path)
+
+
 @pytest.mark.parametrize("word", ["$X", "${X}", '"$@"', "$(true)", "`true`", "{,}"])
 def test_a_word_that_may_vanish_names_no_file(
     project: Path, monkeypatch: pytest.MonkeyPatch, word: str

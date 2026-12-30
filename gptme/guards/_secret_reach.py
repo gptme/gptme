@@ -987,6 +987,9 @@ def _expand(
                 if os.path.lexists(candidate):
                     next_paths.append(candidate)
         paths = next_paths
+    if pattern.endswith(("/", "/.")):
+        # `*/` names folders only, and links to them.
+        paths = [path for path in paths if os.path.isdir(path)]
     yield from paths
 
 
