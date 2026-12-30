@@ -1075,19 +1075,20 @@ def _include_paths(
             logger.debug(f"Skipping unconfirmed URL: {url}")
             continue
         logger.debug(f"potential url: {url=}")
-        if not use_fresh_context():
-            # Early exit: skip network fetch entirely if budget already exhausted
-            if total_content_size >= INCLUDE_PATHS_MAX_CONTENT:
+        # Fresh context mode only re-reads local files; fetched URL content is
+        # never refreshed by it, so confirmed URLs are always fetched here.
+        # Early exit: skip network fetch entirely if budget already exhausted
+        if total_content_size >= INCLUDE_PATHS_MAX_CONTENT:
+            skipped_paths.append(url)
+            continue
+        if contents := _resource_to_codeblock(url, confirmed_urls=confirmed_urls):
+            # The resource reader includes provenance and screening warnings.
+            content_size = len(contents)
+            if total_content_size + content_size > INCLUDE_PATHS_MAX_CONTENT:
                 skipped_paths.append(url)
                 continue
-            if contents := _resource_to_codeblock(url, confirmed_urls=confirmed_urls):
-                # The resource reader includes provenance and screening warnings.
-                content_size = len(contents)
-                if total_content_size + content_size > INCLUDE_PATHS_MAX_CONTENT:
-                    skipped_paths.append(url)
-                    continue
-                total_content_size += content_size
-                append_msg += "\n\n" + contents
+            total_content_size += content_size
+            append_msg += "\n\n" + contents
 
     if missing:
         _warn_about_missing_files(list(dict.fromkeys(missing)))
