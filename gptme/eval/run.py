@@ -716,6 +716,14 @@ def execute(
                 p.join(timeout=1)
                 # Force kill if still alive to prevent race condition on sync_dict
                 if p.is_alive():
+                    # The handler may be stuck in workspace cleanup before its
+                    # group teardown. Kill its dedicated group from the parent
+                    # too, but never signal an inherited group if setpgrp failed.
+                    try:
+                        if p.pid is not None and os.getpgid(p.pid) == p.pid:
+                            os.killpg(p.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass  # The worker already exited.
                     p.kill()
                     p.join()  # Wait for forced termination
 

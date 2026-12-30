@@ -90,8 +90,11 @@ survives is deliberately limited:
   An agent that needs a resource released after a timeout must not rely on
   Python cleanup code; write files unbuffered or flush them as it goes.
 
-The eval's child processes are terminated as a group, and the agent's
-``workspace_dir`` and ``log_dir`` are kept for inspection.
+The eval's child processes are terminated as a group. If the signal handler
+stalls, the parent also force-kills the worker's dedicated process group. If
+creating that group failed, the parent kills only the worker rather than signal
+an inherited group containing unrelated processes. The agent's ``workspace_dir``
+and ``log_dir`` are kept for inspection.
 
 Policy-governed sandboxes
 -------------------------

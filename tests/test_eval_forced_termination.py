@@ -3,6 +3,8 @@
 import multiprocessing
 import os
 import shutil
+import signal
+import subprocess
 import sys
 import time
 from collections.abc import Iterator
@@ -41,6 +43,24 @@ class HangingAgent(Agent):
         atexit.register(lambda: (marker_dir / "atexit").write_text("ran"))
         store = FileStore()
         (marker_dir / "temp_workspace").write_text(str(store.working_dir))
+        # A real agent command can outlive the worker, including when it ignores
+        # SIGTERM. Signal readiness only once the descendant has its handler.
+        descendant = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import os, signal, sys, time; from pathlib import Path; "
+                    "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                    "Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(120)"
+                ),
+                str(marker_dir / "descendant"),
+            ],
+            cwd=store.working_dir,
+        )
+        while not (marker_dir / "descendant").exists():
+            assert descendant.poll() is None, "descendant exited before readiness"
+            time.sleep(0.01)
         if self.slow_cleanup:
 
             def slow_cleanup(cls: type[FileStore]) -> None:
@@ -116,6 +136,20 @@ def test_execute_timeout_forced_termination_guarantees(
     result = execute(test=test, agent=agent, timeout=2, parallel=True)
 
     temp_workspace = Path((tmp_path / "temp_workspace").read_text())
+    descendant_pid = int((tmp_path / "descendant").read_text())
+
+    def descendant_running() -> bool:
+        # An orphan can briefly remain as a zombie until init reaps it. ps works
+        # on Linux and macOS; kill(pid, 0) alone mistakes a zombie for live work.
+        state = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(descendant_pid)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert state.returncode in (0, 1), state.stderr
+        return bool(state.stdout.strip()) and not state.stdout.lstrip().startswith("Z")
+
     try:
         assert result.status == "timeout"
         assert result.gen_stdout == "partial-output-without-newline"
@@ -124,7 +158,16 @@ def test_execute_timeout_forced_termination_guarantees(
         assert (tmp_path / "cleanup_started").exists() == slow_cleanup
         assert not (tmp_path / "atexit").exists()
         assert not (tmp_path / "finally").exists()
+        deadline = time.monotonic() + 2
+        while descendant_running() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert not descendant_running(), "agent descendant survived the timeout"
     finally:
+        # Also clean up when checking a pre-fix implementation that leaks it.
+        try:
+            os.kill(descendant_pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
         # The blocked-cleanup case intentionally leaves its workspace behind.
         shutil.rmtree(temp_workspace, ignore_errors=True)
 
