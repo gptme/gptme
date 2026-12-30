@@ -55,6 +55,14 @@ runs:
             exit $?
           fi
           echo "::warning::apt update/download attempt ${attempt}/3 failed or timed out"
+          # apt leaves the first mirror only on an error, not when it crawls (seen
+          # on westcentralus runners), so drop the Azure mirror when the image's
+          # list has another one. Finished and partial downloads are kept.
+          mirrors=/etc/apt/apt-mirrors.txt
+          if grep -qs 'azure\.' "$mirrors" && grep -qv 'azure\.' "$mirrors"; then
+            echo "::warning::dropping the Azure apt mirror for the next try"
+            sudo sed -i '/azure\./d' "$mirrors"
+          fi
           sleep 5
         done
         echo "::error::apt gave up after 3 attempts"
