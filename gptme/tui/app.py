@@ -482,8 +482,27 @@ def _tool_call_renderable(call_text: str) -> tuple[str, str, str]:
         return _patch_many_renderable(args.get("patches"))
     path = args.get("path")
     text = args.get("content") or args.get("patch") or args.get("edit")
-    if isinstance(text, str) and path:
-        return _tool_renderable(tool_name, str(path), text)
+    # a text argument beside others that aren't shown: those come first, as JSON
+    other = {k: v for k, v in args.items() if k != "content"}
+    content = args.get("content")
+    titled_by_path = tool_name in (*_FILE_CONTENT_TOOLS, "patch")
+    if isinstance(text, str) and path and (titled_by_path or text != content):
+        title, body, lang = _tool_renderable(tool_name, str(path), text)
+        if titled_by_path:
+            other.pop("path")
+        if other and text == content:
+            body = f"{json.dumps(other, indent=2)}\n\n{body}"
+        return title, body, lang
+    if (
+        isinstance(content, str)
+        and content.strip()
+        and not {"patch", "edit"} & other.keys()
+    ):
+        # the same key as in the line while the call streams in
+        named_by = path or args.get("file") or content
+        title, _, _ = _tool_renderable(tool_name, None, str(named_by).strip())
+        prefix = f"{json.dumps(other, indent=2)}\n\n" if other else ""
+        return title, prefix + content, "text"
     # unknown shape: title by path if any, expand to all arguments
     title, _, _ = _tool_renderable(tool_name, None, str(path or json_body))
     return title, json.dumps(args, indent=2), "json"
@@ -705,6 +724,9 @@ def _streaming_tool_stub(tool_body: str) -> str:
             keys = ("command",)
         elif tool_name in ("ipython", "py"):
             keys = ("code",)
+        elif tool_name not in (*_FILE_CONTENT_TOOLS, "patch"):
+            # a file tool's text can arrive before the path that names the call
+            keys += ("content",)
         # the whole call, not its first line: the JSON can be spread over several
         # patch_many has a path per patch: the first stays, as in the finished line
         args: dict[str, str] = {}
@@ -809,7 +831,9 @@ def _split_streaming_xml_tool_calls(text: str) -> list[tuple[bool, str]]:
     return out
 
 
-_NATIVE_ARG_RE = re.compile(r'"(command|code|path|file)"\s*:\s*"((?:[^"\\]|\\.)*)')
+_NATIVE_ARG_RE = re.compile(
+    r'"(command|code|path|file|content)"\s*:\s*"((?:[^"\\]|\\.)*)'
+)
 
 
 def _xml_call_spans(
