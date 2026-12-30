@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { QueryClient } from '@tanstack/react-query';
 import { composerDraftKey } from '@/utils/composerDraft';
-import { findOrCreateServerByUrl, removeServer, serverRegistry$ } from '@/stores/servers';
+import { findOrCreateServerByUrl, serverRegistry$ } from '@/stores/servers';
 import {
   conversationsCredentialsScope,
   conversationsDataQueryKey,
@@ -107,9 +107,7 @@ describe('conversationsQueryKey', () => {
       });
 
     afterEach(() => {
-      for (const s of serverRegistry$.get().servers) {
-        if (s.baseUrl.includes('gptme.ai')) removeServer(s.id);
-      }
+      serverRegistry$.set({ servers: [], activeServerId: '', connectedServerIds: [] });
     });
 
     it('keeps the unsent message when the same account signs in again with a new pass', () => {
@@ -125,6 +123,12 @@ describe('conversationsQueryKey', () => {
       const first = composerDraftKey(owner('gptme_pat_first'), 'chat-1');
       signIn('gptme_pat_second', 'account-2');
       expect(composerDraftKey(owner('gptme_pat_second'), 'chat-1')).not.toBe(first);
+    });
+
+    it('keeps the account when the same pass is opened again without one', () => {
+      signIn('gptme_pat_first', 'account-1');
+      findOrCreateServerByUrl(INSTANCE, { authToken: 'gptme_pat_first', useAuthToken: true });
+      expect(conversationsCredentialsScope(owner('gptme_pat_first'))).toBe('user-account-1');
     });
 
     it('hashes a pass that no sign-in named an account for', () => {

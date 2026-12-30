@@ -681,8 +681,11 @@ export function findOrCreateServerByUrl(
         // server removes INSTANCE_TOKEN_SECRET and re-auth returns no sseToken).
         // Only undefined (field absent) is treated as "no change".
         ...(defaults.sseToken !== undefined && { sseToken: defaults.sseToken }),
-        // A new token drops the account the old one was made for, unless the sign-in names one.
-        ...(defaults?.authToken !== undefined && { passAccount: defaults.passAccount ?? null }),
+        // A different token drops the account the old one was made for, unless the sign-in names one.
+        ...(defaults?.authToken !== undefined &&
+          (defaults.authToken !== existing.authToken || defaults.passAccount !== undefined) && {
+            passAccount: defaults.passAccount ?? null,
+          }),
       });
     }
     return serverRegistry$.get().servers.find((s) => s.id === existing.id)!;
