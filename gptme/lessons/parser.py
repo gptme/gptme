@@ -218,6 +218,20 @@ def _frontmatter_name(frontmatter: dict) -> str | None:
     return None if name is None or isinstance(name, (list, dict)) else str(name)
 
 
+def _frontmatter_description(frontmatter: dict) -> str | None:
+    """Return a scalar frontmatter ``description`` as a string.
+
+    YAML parses ``description: 12345`` or ``description: true`` as int/bool;
+    downstream code (``/lesson search``, ``/skill:<name>`` registration) calls
+    string methods on it. Collection values are malformed descriptions, so
+    leave them unset rather than exposing their Python repr.
+    """
+    description = frontmatter.get("description")
+    if description is None or isinstance(description, (list, dict)):
+        return None
+    return str(description)
+
+
 def _translate_cursor_metadata(frontmatter: dict) -> LessonMetadata:
     """Translate Cursor .mdc frontmatter to gptme LessonMetadata.
 
@@ -229,7 +243,7 @@ def _translate_cursor_metadata(frontmatter: dict) -> LessonMetadata:
     """
     # Start with basic fields
     name = _frontmatter_name(frontmatter)
-    description = frontmatter.get("description")
+    description = _frontmatter_description(frontmatter)
 
     # Translate globs to keywords
     # Note: YAML parses empty values (e.g., "globs:") as None, not missing
@@ -555,7 +569,7 @@ def parse_lesson(path: Path) -> Lesson:
                         # Standard gptme lesson or Anthropic skill format
                         # Extract Anthropic skill format fields
                         name = _frontmatter_name(frontmatter)
-                        description = frontmatter.get("description")
+                        description = _frontmatter_description(frontmatter)
                         lesson_id = frontmatter.get("id")
 
                         # Extract lesson format fields
