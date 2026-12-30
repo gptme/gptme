@@ -1068,6 +1068,16 @@ class TestFileToolSecretPaths:
         assert "id_work" not in out
         assert "Secret path access blocked" in out
 
+        # A caller such as the MCP server shows the arguments as the preview.
+        from gptme.hooks.guardrails import guardrail_hook
+
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        for preview in (None, "", "{}", "# read", str(tmp_path / "notes.txt")):
+            call = ToolUse("read", None, None, {})
+            assert guardrail_hook(call, preview) is not None, preview
+        monkeypatch.chdir(tmp_path)
+        assert guardrail_hook(ToolUse("read", None, None, {}), "{}") is None
+
     def test_hashline_edit_secret_path_denied(self, tmp_path, monkeypatch):
         from gptme.tools import load_tool
 
