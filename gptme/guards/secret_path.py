@@ -961,7 +961,7 @@ _CD = re.compile(
     r"(?:^|(?<=[;&|(\n]))[ \t]*"
     r"(?:(?:[{!]|then|do|else|if|elif|while|until|builtin|command)[ \t]+)*"
     r"cd(?:[ \t]+-[LPe@]+)*(?:[ \t]+--)?"
-    r"(?:[ \t]+('[^'\n]*'|\"[^\"\n]*\"|[^\s;&|<>()'\"]+))??"
+    r"(?:[ \t]+('[^'\n]*'|\"[^\"\n]*\"|\$\([^()\n]*\)|`[^`\n]*`|[^\s;&|<>()'\"]+))??"
     # A number is part of the redirection only after a space; ``a2>b`` is ``a2 >b``.
     r"(?:(?:[ \t]*|[ \t]+[\d&])>{1,2}&?[ \t]*[^\s;&|<>()]+){0,8}[ \t]*(?:&&|\|\||;|\n)"
 )
