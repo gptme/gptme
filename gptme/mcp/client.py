@@ -39,7 +39,7 @@ from gptme.dirs import get_state_dir
 from gptme.util.output_scope import detach_output
 
 from .connectors import with_stored_secrets
-from .description_lint import _display, warn_suspicious_tool_metadata
+from .description_lint import _display
 from .imports import _session_workspace, needs_scrub, scrub_error
 from .oauth import (
     DEFAULT_FLOW_TIMEOUT_S,
@@ -51,6 +51,7 @@ from .oauth import (
     has_authorization_header,
     static_oauth_client,
 )
+from .tool_changes import _snapshot_tools, audit_changed_tools
 
 # Type alias for elicitation callback
 ElicitationCallback = Callable[
@@ -151,21 +152,6 @@ async def _paginate_list(
                 items.append(item)
         cursor = page.nextCursor
     return result.model_copy(update={attr: items, "nextCursor": None})
-
-
-def _tool_fingerprint(tool: types.Tool) -> tuple[str | None, str]:
-    """Return a comparable snapshot key for a tool's linted metadata."""
-    schema = getattr(tool, "inputSchema", None)
-    try:
-        schema_key = json.dumps(schema, sort_keys=True, default=str)
-    except Exception:
-        schema_key = repr(schema)
-    return (tool.description, schema_key)
-
-
-def _snapshot_tools(tools: Iterable[types.Tool]) -> dict[str, tuple[str | None, str]]:
-    """Build a name -> fingerprint snapshot of server-supplied tools."""
-    return {tool.name: _tool_fingerprint(tool) for tool in tools}
 
 
 async def _list_all_tools(session: ClientSession) -> types.ListToolsResult:
@@ -1172,45 +1158,15 @@ class MCPClient:
         new_snapshot = _snapshot_tools(new_tools.tools)
         self._audited_tools = new_snapshot
 
-        changed_tools: list[types.Tool] = []
-        modified_names: list[str] = []
-        for tool in new_tools.tools:
-            old_fp = prev_snapshot.get(tool.name)
-            if old_fp is None:
-                changed_tools.append(tool)
-            elif old_fp != new_snapshot[tool.name]:
-                modified_names.append(tool.name)
-                changed_tools.append(tool)
-
-        server_label = self._server_name or "MCP server"
-        for tool_name in modified_names:
-            logger.warning(
-                "MCP server %s modified tool %s metadata after connect (tools/list_changed)",
-                _display(server_label),
-                _display(tool_name),
-            )
-
-        if changed_tools:
-            merged_known: set[str] = set(known_tools)
-            if self._known_tools_provider is not None:
-                try:
-                    merged_known.update(self._known_tools_provider())
-                except Exception:
-                    logger.debug(
-                        "Failed to collect known MCP tool names", exc_info=True
-                    )
-            changed_names = {t.name for t in changed_tools}
-            for tool in new_tools.tools:
-                if tool.name not in changed_names:
-                    merged_known.add(tool.name)
-                if self._server_name:
-                    merged_known.discard(f"{self._server_name}.{tool.name}")
-                if tool.name in changed_names:
-                    merged_known.discard(tool.name)
-            warn_suspicious_tool_metadata(
-                server_label, changed_tools, logger, known_tools=merged_known
-            )
-
+        merged_known: set[str] = set(known_tools)
+        if self._known_tools_provider is not None:
+            try:
+                merged_known.update(self._known_tools_provider())
+            except Exception:
+                logger.debug("Failed to collect known MCP tool names", exc_info=True)
+        audit_changed_tools(
+            self._server_name, prev_snapshot, new_tools.tools, merged_known, logger
+        )
         return True
 
     def refresh_tools_if_changed(self, *, known_tools: Iterable[str] = ()) -> bool:
