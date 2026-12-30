@@ -75,6 +75,7 @@ read_receipt() {
   receipt=$1
   shift
   "$@" -I - "$receipt" 2>/dev/null <<'PY'
+import os
 import sys
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
@@ -106,16 +107,25 @@ def spell(r):
 # Without its index, a private package would be looked up by name on PyPI, where
 # anybody can register that name. In variables, as every user of the machine can see the
 # arguments of a program, and an address can have a password in it.
+# What the user has set in these variables now comes first.
 def sources(options):
+    def both(name, kept, separator=" "):
+        now = [v for v in os.environ.get(name, "").split(separator) if v]
+        return name, separator.join(dict.fromkeys(now + kept))
+
     indexes = [i for i in options.get("index", []) if not i.get("explicit")]
     named = [(i["name"] + "=" if i.get("name") else "") + i["url"] for i in indexes]
-    yield "UV_DEFAULT_INDEX", " ".join(n for n, i in zip(named, indexes) if i.get("default"))
-    yield "UV_INDEX", " ".join(n for n, i in zip(named, indexes) if not i.get("default"))
-    yield "UV_INDEX_URL", options.get("index-url", "")
-    yield "UV_EXTRA_INDEX_URL", " ".join(options.get("extra-index-url", []))
-    yield "UV_FIND_LINKS", ",".join(options.get("find-links", []))
-    yield "UV_INDEX_STRATEGY", options.get("index-strategy", "")
-    yield "UV_KEYRING_PROVIDER", options.get("keyring-provider", "")
+    # Two names for the same setting: an old mirror in one would hide the new one in the other.
+    if not (os.environ.get("UV_DEFAULT_INDEX") or os.environ.get("UV_INDEX_URL")):
+        yield "UV_DEFAULT_INDEX", " ".join(n for n, i in zip(named, indexes) if i.get("default"))
+        yield "UV_INDEX_URL", options.get("index-url", "")
+    # Added to, not replaced: a kept package may be only in the earlier ones.
+    yield both("UV_INDEX", [n for n, i in zip(named, indexes) if not i.get("default")])
+    yield both("UV_EXTRA_INDEX_URL", options.get("extra-index-url", []))
+    yield both("UV_FIND_LINKS", options.get("find-links", []), ",")
+    for option in ("index-strategy", "keyring-provider"):
+        name = "UV_" + option.upper().replace("-", "_")
+        yield name, os.environ.get(name) or options.get(option, "")
 
 
 with open(sys.argv[1], "rb") as f:
@@ -231,9 +241,10 @@ if [ "$INSTALLER" = "uv" ]; then
   TOOL="$TOOL/gptme"
   if [ -f "$TOOL/uv-receipt.toml" ]; then
     # The installed gptme's own Python, as the machine may have no other. If that one is
-    # gone, any that uv finds, or gets if the user agrees.
+    # gone, any that uv finds, or gets if the user agrees. If it runs, it is the receipt
+    # that can't be read, and another Python would not help.
     if KEPT=$(read_receipt "$TOOL/uv-receipt.toml" "$TOOL/bin/python") ||
-      { find_python && KEPT=$(read_receipt "$TOOL/uv-receipt.toml" uv run --no-project --python "$UV_PYTHON_RANGE" python); }; then
+      { ! "$TOOL/bin/python" -c "" 2>/dev/null && find_python && KEPT=$(read_receipt "$TOOL/uv-receipt.toml" uv run --no-project --python "$UV_PYTHON_RANGE" python); }; then
       KEPT_EXTRAS=
       FIRST=1
       while IFS= read -r line; do

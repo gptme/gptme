@@ -200,7 +200,38 @@ def test_update_keeps_what_was_added(updating, args, package):
     assert "wikipedia" in result.stdout
 
 
-def test_update_keeps_where_packages_came_from(updating):
+@pytest.mark.parametrize(
+    ("env", "changed"),
+    [
+        ({}, {}),
+        # A mirror that has moved: the old one must not win, under either name.
+        (
+            {"UV_INDEX_URL": "https://new.example/simple"},
+            {"DEFAULT_INDEX": "", "INDEX_URL": "https://new.example/simple"},
+        ),
+        (
+            {"UV_DEFAULT_INDEX": "https://new.example/simple"},
+            {"DEFAULT_INDEX": "https://new.example/simple", "INDEX_URL": ""},
+        ),
+        # The earlier ones stay: a kept package may be only there.
+        (
+            {
+                "UV_INDEX": "https://new.example/simple",
+                "UV_EXTRA_INDEX_URL": "https://extra.example/simple",
+                "UV_FIND_LINKS": "/new wheels",
+                "UV_INDEX_STRATEGY": "first-index",
+                "UV_KEYRING_PROVIDER": "disabled",
+            },
+            {
+                "INDEX": "https://new.example/simple acme=https://acme.example/simple",
+                "FIND_LINKS": "/new wheels,file:///home/sam/my%20wheels",
+                "INDEX_STRATEGY": "first-index",
+                "KEYRING_PROVIDER": "disabled",
+            },
+        ),
+    ],
+)
+def test_update_keeps_where_packages_came_from(updating, env, changed):
     """Else a private package is looked up on PyPI, where anybody can take its name."""
     tool, home, run = updating
     options = """
@@ -225,21 +256,23 @@ no-index = true
     done"""
     _write(stub, stub.read_text().replace('"tool install"*)', log))
 
-    result = run()
+    result = run(**env)
 
     assert result.returncode == 0, result.stderr
     calls = (home / "calls").read_text().splitlines()
     start = calls.index("/home/sam/my plugin") + 1
     assert calls[start : calls.index("--with-requirements")] == ["--no-index"]
-    assert (home / "sources").read_text().splitlines() == [
-        "https://mirror.example/simple",
-        "acme=https://acme.example/simple",
-        "https://sam:secret@old.example/simple",
-        "https://extra.example/simple",
-        "file:///home/sam/my%20wheels",
-        "unsafe-best-match",
-        "subprocess",
-    ]
+    expected = {
+        "DEFAULT_INDEX": "https://mirror.example/simple",
+        "INDEX": "acme=https://acme.example/simple",
+        "INDEX_URL": "https://sam:secret@old.example/simple",
+        "EXTRA_INDEX_URL": "https://extra.example/simple",
+        "FIND_LINKS": "file:///home/sam/my%20wheels",
+        "INDEX_STRATEGY": "unsafe-best-match",
+        "KEYRING_PROVIDER": "subprocess",
+    }
+    sources = (home / "sources").read_text().splitlines()
+    assert sources == list((expected | changed).values())
     # Other users of the machine can see the arguments.
     assert not any("secret" in call for call in calls)
     assert "wikipedia" in result.stdout
@@ -385,7 +418,10 @@ def test_update_says_so_when_it_cannot_read_what_was_added(updating):
 
     assert result.returncode == 0, result.stderr
     assert "Could not read what you added" in result.stderr
-    assert "gptme[browser]" in (home / "calls").read_text().splitlines()
+    calls = (home / "calls").read_text().splitlines()
+    assert "gptme[browser]" in calls
+    # Its Python works, so another one would not help and must not be downloaded.
+    assert "--no-project" not in calls
 
 
 def test_update_that_fails_says_how_to_start_over(updating):
