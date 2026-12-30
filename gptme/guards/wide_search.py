@@ -1,0 +1,356 @@
+"""Rule: don't search the whole disk, a home folder or a large repository.
+
+``find / -name x`` reads every directory on the machine to answer a question
+that a narrower lookup answers in a second. It often outlives the tool call and
+keeps loading the disk after the agent has moved on.
+
+Denied when the search starts at ``/``, ``/Users``, ``/home`` or a home folder
+(also as ``.`` after ``cd ~``, in ``ssh host '...'`` and in ``bash -c '...'``):
+
+* ``find``, ``fd``, ``tree`` and ``rg`` without a depth limit of 3 or less
+* ``grep -r`` and ``ls -R``
+* ``du``, unless ``timeout`` ends it within 30 seconds: what fills a disk is a
+  fair question, and there is no index to ask
+
+Also denied: ``grep -r`` from the top of a large git repository, where it reads
+virtualenvs, submodules, ``.git`` and ignored logs too. In a repository with
+112,000 files it took 23 seconds, ``git grep`` and ``rg`` under one.
+
+This is about a slow habit, not about safety, so what the rule cannot read it
+allows. Ported from gptme-contrib's ``wide-search-guard.py``.
+"""
+
+from __future__ import annotations
+
+import os
+import posixpath
+import re
+from typing import TYPE_CHECKING
+
+from .shell import Heredoc, Op, strip_wrappers, tokenize
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator, Sequence
+
+RULE = "wide-search"
+
+MAX_DEPTH = 3
+MAX_DU_SECONDS = 30
+BIG_INDEX = 2_000_000  # bytes of .git/index, about 20,000 files
+_MAX_NESTING = 3  # bash -c inside ssh inside ...
+
+_BROAD = frozenset({"/", "/System/Volumes/Data", "/Users", "/home", "/root"})
+_HOME_RE = re.compile(r"/(?:Users|home)/[^/]+")
+_REMOTE_HOME = "/home/~"  # stands for the unknown home folder behind ssh
+_SUBSTITUTED = "$(...)"  # stands for a process substitution, `<(...)`
+
+REASON = (
+    "Blocked: `{cmd}` searches {root}, which can take minutes and loads the disk. "
+    "Name the folders it is likely in (`fd name ~/code ~/Downloads`) or list the top "
+    f"levels first (`find ~ -maxdepth 2`, up to {MAX_DEPTH}). In a repository use "
+    "`git ls-files '*name*'` or `git grep`, for a program `command -v`, for disk use "
+    f"`df -h` or `timeout {MAX_DU_SECONDS} du ...`. If none of these fit, ask the user "
+    "where to look."
+)
+REPO_REASON = (
+    "Blocked: `{cmd}` reads everything under {root}, a large repository, with its "
+    "virtualenvs, submodules, .git and ignored logs. `git grep -n pattern` (tracked "
+    "files) or `rg pattern .` (new files too) take about a second. For ignored files, "
+    "name the file or folder."
+)
+
+# Options that take a separate argument, per program.
+_VALUES: dict[str, frozenset[str]] = {
+    "grep": frozenset(
+        "-e -f -m -A -B -C -d -D --regexp --file --directories --max-count --include "
+        "--exclude --exclude-dir --after-context --before-context --context".split()
+    ),
+    "rg": frozenset(
+        "-e -f -g -t -T -m -A -B -C -j -M -d -r -E --regexp --file --glob --iglob "
+        "--type --type-not --max-count --after-context --before-context --context "
+        "--threads --max-columns --max-depth --replace --encoding --sort --sortr "
+        "--max-filesize --ignore-file".split()
+    ),
+    "fd": frozenset(
+        "-t -e -E -S -d -c -j -o --type --extension --exclude --size --max-depth "
+        "--min-depth --exact-depth --color --threads --owner --max-results "
+        "--changed-within --changed-before --ignore-file --search-path "
+        "--base-directory --format".split()
+    ),
+    "du": frozenset(
+        "-d -t -B -I --max-depth --threshold --block-size --exclude".split()
+    ),
+    "ls": frozenset("-I -w -T --ignore --width".split()),
+    "tree": frozenset("-L -I -P -o --filelimit".split()),
+}
+_SSH_VALUES = frozenset(f"-{c}" for c in "bcDEeFIiJLlmOopQRSWw")
+_DEPTH = {
+    "rg": ("-d", "--max-depth"),
+    "fd": ("-d", "--max-depth", "--exact-depth"),
+    "tree": ("-L",),
+}
+_NAMES = {
+    "gfind": "find",
+    "fdfind": "fd",
+    "gdu": "du",
+    "gls": "ls",
+    "egrep": "grep",
+    "fgrep": "grep",
+    "ggrep": "grep",
+}
+_SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish"})
+_SCREEN_RE = re.compile(r"find|fd|rg|grep|du|ls|tree")
+_SECONDS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
+
+
+def _commands(
+    tokens: Sequence[str],
+) -> Iterator[tuple[tuple[int, ...], bool, list[str]]]:
+    """``(subshell, reads a pipe, words)`` of each simple command.
+
+    A subshell is the numbers of the parentheses around it, outermost first.
+    """
+    shell: tuple[int, ...] = ()
+    outer: list[tuple[bool, list[str]]] = []  # commands cut in two by <(...)
+    words: list[str] = []
+    piped, opened = False, 0
+    previous: str | None = None
+    for token in [*tokens, Op(";")]:
+        if not isinstance(token, Op):
+            words.append(token)
+        elif token == "(":
+            opened += 1
+            shell += (opened,)
+            outer.append((piped, words))
+            words, piped = [], False
+        else:
+            if words:
+                yield shell, piped, words
+            words, piped = [], token in ("|", "|&")
+            if token == ")" and outer:
+                shell = shell[:-1]
+                piped, words = outer.pop()
+                # `name()` starts a function; anything else goes on after `<(...)`.
+                if words:
+                    words = [] if previous == "(" else [*words, _SUBSTITUTED]
+        previous = token if isinstance(token, Op) else None
+
+
+def _unwrap(words: list[str]) -> tuple[list[str], float | None]:
+    """The command behind its wrappers, and its ``timeout`` in seconds."""
+    args = strip_wrappers(words)
+    before = words[: len(words) - len(args)]
+    names = [posixpath.basename(w) for w in before]
+    if (
+        "xargs" in names  # its folders come from the pipe
+        or any(re.match(r"-C|--chdir", w) for w in before)  # another folder
+        or ("command" in names and any(re.match(r"-p?[vV]$", w) for w in before))
+    ):
+        return [], None
+    limit = None
+    for name in ("timeout", "gtimeout"):
+        if name in names:
+            for word in before[names.index(name) + 1 :]:
+                if m := re.fullmatch(r"(\d+(?:\.\d+)?)([smhd]?)", word):
+                    limit = float(m[1]) * _SECONDS[m[2]] or None  # 0 is no limit
+    return args, limit
+
+
+def _resolve(path: str, cwd: str | None, home: str) -> str | None:
+    """Absolute folder a path argument starts from, or None when it isn't known."""
+    path = re.sub(r"^(?:~|\$HOME|\$\{HOME\})(?=/|$)", lambda _: home, path)
+    path = re.sub(r"(?:^|(?<=/))\*{1,2}$", "", path) or (
+        "/" if path.startswith("/") else "."
+    )
+    if "$" in path or "`" in path or (not path.startswith("/") and cwd is None):
+        return None
+    return "/" + posixpath.normpath(posixpath.join(cwd or "/", path)).lstrip("/")
+
+
+def _options(prog: str, args: list[str]) -> tuple[list[str], list[tuple[str, str]]]:
+    """Positional arguments, and options with their values ("" when they take none)."""
+    positional: list[str] = []
+    options: list[tuple[str, str]] = []
+    takes = _VALUES[prog]
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "--":
+            positional += args[i:]
+            break
+        if prog == "fd" and a in ("-x", "-X", "--exec", "--exec-batch"):
+            break  # the rest is the command to run
+        if a.startswith("--"):
+            name, eq, value = a.partition("=")
+            if not eq and name in takes and i < len(args):
+                value = args[i]
+                i += 1
+            options.append((name, value))
+        elif a.startswith("-") and len(a) > 1:
+            for j, ch in enumerate(a[1:], start=1):
+                if f"-{ch}" in takes:
+                    value = a[j + 1 :]
+                    if not value and i < len(args):
+                        value = args[i]
+                        i += 1
+                    options.append((f"-{ch}", value))
+                    break
+                options.append((f"-{ch}", ""))
+        else:
+            positional.append(a)
+    return positional, options
+
+
+def _shallow(values: list[str]) -> bool:
+    return any(v.isdecimal() and int(v) <= MAX_DEPTH for v in values)
+
+
+def _roots(prog: str, args: list[str], reads_stdin: bool) -> list[str]:
+    """Where an unlimited recursive search starts; empty when it is not one."""
+    if prog == "find":
+        while args and re.fullmatch(r"-(?:[HLPEXxds]+|O\d?)", args[0]):
+            args = args[1:]
+        end = next(
+            (i for i, a in enumerate(args) if a[0:1] in ("-", "(", "!")), len(args)
+        )
+        depth = [args[i + 1] for i, a in enumerate(args[:-1]) if a == "-maxdepth"]
+        return [] if _shallow(depth) else args[:end] or ["."]
+
+    positional, options = _options(prog, args)
+    names = {name for name, _ in options}
+    if _shallow([v for name, v in options if name in _DEPTH.get(prog, ())]):
+        return []
+    if prog == "ls":
+        return (positional or ["."]) if names & {"-R", "--recursive"} else []
+    if prog in ("du", "tree"):
+        return positional or ["."]
+    if prog == "fd":
+        named = [
+            v for name, v in options if name in ("--search-path", "--base-directory")
+        ]
+        return named or positional[1:] or ["."]
+    if prog == "grep" and not (
+        names & {"-r", "-R", "--recursive", "--dereference-recursive"}
+        or {("-d", "recurse"), ("--directories", "recurse")} & set(options)
+    ):
+        return []
+    if not names & {"-e", "-f", "--regexp", "--file", "--files"}:
+        positional = positional[1:]  # the pattern
+    if prog == "rg" and reads_stdin and not positional:
+        return []
+    return positional or ["."]
+
+
+def _broad_name(path: str, home: str) -> str | None:
+    if path in ("/", "/System/Volumes/Data"):
+        return "the whole disk"
+    if path in ("/Users", "/home"):
+        return "every home folder"
+    if path in _BROAD or path == home or _HOME_RE.fullmatch(path):
+        return "the home folder"
+    return None
+
+
+def _is_big_repo(path: str) -> bool:
+    """True for the top folder of a git repository or worktree with a large index."""
+    git = os.path.join(path, ".git")
+    try:
+        if os.path.isfile(git):  # a linked worktree or submodule
+            with open(git, encoding="utf-8") as f:
+                git = os.path.join(path, f.read(4096).partition("gitdir:")[2].strip())
+        return os.path.getsize(os.path.join(git, "index")) >= BIG_INDEX
+    except (OSError, ValueError):
+        return False
+
+
+def _script(args: list[str], fed: str | None) -> str | None:
+    """What a shell runs: its ``-c``, or the heredoc *fed* to it."""
+    for option, script in zip(args, args[1:]):
+        if re.fullmatch(r"-[a-z]*c", option):
+            return script
+    file = any(not a.startswith("-") for a in args)
+    return None if file and "-s" not in args else fed
+
+
+def _find_wide(
+    command: str,
+    cwd: str | None,
+    home: str,
+    outer: float | None = None,
+    level: int = 0,
+) -> str | None:
+    """Why the first search that is too wide is denied.
+
+    *outer* is the ``timeout`` in seconds around the shell that runs *command*.
+    """
+    if level > _MAX_NESTING:
+        return None
+    tokens = tokenize(command, keep_heredocs=True)
+    if tokens is None:
+        return None
+    fed: str | None = None  # the heredoc that reaches this command
+    # A cd in a subshell ends with it.
+    folders: dict[tuple[int, ...], str | None] = {(): cwd}
+    for shell, piped, words in _commands(tokens):
+        cwd = next(
+            folders[shell[:n]]
+            for n in range(len(shell), -1, -1)
+            if shell[:n] in folders
+        )
+        own = [w for w in words if isinstance(w, Heredoc)]
+        fed = own[-1] if own else fed if piped else None
+        args, limit = _unwrap([w for w in words if not isinstance(w, Heredoc)])
+        if not args:
+            continue
+        limit = min((x for x in (limit, outer) if x is not None), default=None)
+        head = posixpath.basename(args[0])
+        prog, rest = _NAMES.get(head, head), args[1:]
+        if prog == "popd":
+            folders[shell] = None
+        elif prog in ("cd", "pushd"):
+            where = [a for a in rest if not a.startswith("-") or a == "-"]
+            to = where[0] if where else "~"
+            folders[shell] = None if to == "-" else _resolve(to, cwd, home)
+        elif prog in _SHELLS:
+            script = _script(rest, fed)
+            if script and (hit := _find_wide(script, cwd, home, limit, level + 1)):
+                return hit
+        elif prog == "ssh":
+            i = 0
+            while i < len(rest) and rest[i].startswith("-"):
+                i += 2 if rest[i] in _SSH_VALUES else 1
+            remote = " ".join(rest[i + 1 :])
+            run = strip_wrappers(remote.split())
+            shell_there = not run or posixpath.basename(run[0]) in _SHELLS
+            if fed and shell_there and _script(run[1:], fed) is fed:
+                remote = fed  # the heredoc is the script, not data
+            # A timeout around ssh ends ssh, not what it started on the other host.
+            if hit := _find_wide(remote, _REMOTE_HOME, _REMOTE_HOME, None, level + 1):
+                return hit
+        elif prog in _VALUES or prog == "find":
+            if {"--version", "--help"} & set(rest):
+                continue
+            if prog == "du" and limit is not None and limit <= MAX_DU_SECONDS:
+                continue
+            cmd = " ".join(args)[:80]
+            for root in _roots(prog, rest, piped or "<" in command):
+                path = _resolve(root, cwd, home)
+                if path is None:
+                    continue
+                if name := _broad_name(path, home):
+                    return REASON.format(cmd=cmd, root=name)
+                if prog == "grep" and home != _REMOTE_HOME and _is_big_repo(path):
+                    return REPO_REASON.format(cmd=cmd, root=path)
+    return None
+
+
+def detect(command: str, cwd: str | None = None, home: str | None = None) -> str | None:
+    """Return a deny reason if *command* searches far more than it needs to."""
+    if not _SCREEN_RE.search(command.translate(str.maketrans("", "", "'\"\\\n"))):
+        return None
+    home = posixpath.normpath(home or os.path.expanduser("~"))
+    try:
+        return _find_wide(command, cwd, home)
+    except RecursionError:  # substitutions nested very deep
+        return None

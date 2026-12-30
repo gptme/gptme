@@ -544,11 +544,12 @@ class TestGuardrailHookEnforceMode:
             _make_tool_use("shell", cmd), preview=cmd, workspace=home
         )
 
-        if excluded:
-            assert result is None
-        else:
-            assert isinstance(result, ConfirmationResult)
-            assert result.action == ConfirmAction.SKIP
+        # Not a secret-path block when excluded; wide-search still objects to a
+        # recursive grep of the home folder.
+        assert isinstance(result, ConfirmationResult)
+        assert result.action == ConfirmAction.SKIP
+        rule = "wide-search" if excluded else "secret-path"
+        assert f"[rule: {rule}]" in (result.message or "")
 
     def test_shell_workspace_overrides_process_cwd(self, monkeypatch, tmp_path):
         home = tmp_path / "home"

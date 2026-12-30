@@ -47,6 +47,9 @@ if TYPE_CHECKING:
     from . import (
         verify_pipe as verify_pipe,
     )
+    from . import (
+        wide_search as wide_search,
+    )
 
 __all__ = ["ALLOW", "Decision", "Rule", "check", "register_rule"]
 
@@ -62,6 +65,7 @@ def __getattr__(name: str) -> ModuleType:
         "secret_path",
         "tmux",
         "verify_pipe",
+        "wide_search",
     }:
         from importlib import import_module
 
@@ -156,12 +160,22 @@ def _verify_pipe_rule(
     return Decision("deny", reason, verify_pipe.RULE) if reason else None
 
 
+def _wide_search_rule(
+    command: str, cwd: Path, env: Mapping[str, str]
+) -> Decision | None:
+    from . import wide_search
+
+    reason = wide_search.detect(command, str(cwd), env.get("HOME"))
+    return Decision("deny", reason, wide_search.RULE) if reason else None
+
+
 register_rule("shell-denylist", _denylist_rule)
 register_rule("credential-output", _credential_output_rule)
 register_rule("secret-path", _secret_path_rule)
 register_rule("verify-pipe", _verify_pipe_rule)
 register_rule("tmux-server", _tmux_rule)
 register_rule("gh-quoting", _gh_rule)
+register_rule("wide-search", _wide_search_rule)
 
 
 def _plugin_entry_points() -> Iterable[EntryPoint]:

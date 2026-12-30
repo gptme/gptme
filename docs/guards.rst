@@ -64,6 +64,13 @@ warning, unless you set ``GPTME_GUARDRAILS=enforce`` (see `Inside gptme`_).
        using redirections, substitutions or wrappers. Use single quotes or
        ``--body-file``.
        Commands whose ``gh`` calls all only read are allowed in any syntax.
+   * - ``wide-search``
+     - Searches that read far more than they need to: ``find``, ``fd``, ``rg``,
+       ``grep -r``, ``du``, ``ls -R`` and ``tree`` over the whole disk or a home
+       folder, also over ``ssh`` and inside ``bash -c '...'``, and ``grep -r`` from the
+       top of a large git repository. Allowed: a depth limit of 3 or less, ``du``
+       under ``timeout 30`` or less, and any folder further down. This is about slow
+       commands, not safety, so what the rule cannot read it allows.
 
 Inside gptme
 ------------
