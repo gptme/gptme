@@ -93,6 +93,19 @@ from gptme.tools.hashline_edit import _resolve_block_end
             "object Next",
             id="scala trait with a brace in a comment",
         ),
+        # A loop label after `break`/`continue` is a lifetime, not a string.
+        pytest.param(
+            "fn find(xs: &[u8]) {\n'outer: for x in xs {\n"
+            "if *x > 3 { break 'outer; }\n}\n}",
+            "fn main() {}",
+            id="rust break with a loop label",
+        ),
+        pytest.param(
+            "fn find(xs: &[u8]) {\n'outer: for x in xs {\n"
+            "if *x > 3 { continue 'outer; }\n}\n}",
+            "fn main() {}",
+            id="rust continue with a loop label",
+        ),
         # Rust raw strings: no escapes, quotes stay inside.
         pytest.param(
             'fn first() {\n    let sep = r"\\";\n    g();\n}',

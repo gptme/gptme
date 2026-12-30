@@ -360,9 +360,12 @@ _NON_HASH_INTERPRETERS = frozenset({"node", "nodejs", "deno", "bun"})
 # `function`, Scala `def`, so this is what tells a Rust trait from theirs.
 _RE_RUST_FN_DECL = re.compile(r"\bfn\s+\w+\s*[<(]")
 # A quote can only open a lifetime after one of these: `&'a`, `Vec<'a>`, `<'a, 'b>`,
-# `where 'a: 'b`, `Box<dyn T + 'a>`. An opening paren, bracket or `=` is how PHP and
-# Scala write a string, so there the quote stays a string (gptme#7786).
-_RE_RUST_LIFETIME_PRECEDER = re.compile(r"(?:[&<,:+=]|\b(?:where|for|impl|dyn))\s*$")
+# `where 'a: 'b`, `Box<dyn T + 'a>`, and the loop labels `break 'outer` /
+# `continue 'outer`. An opening paren, bracket or `=` is how PHP and Scala write a
+# string, so there the quote stays a string (gptme#7786).
+_RE_RUST_LIFETIME_PRECEDER = re.compile(
+    r"(?:[&<,:+=]|\b(?:where|for|impl|dyn|break|continue))\s*$"
+)
 # A raw string opener: `r"`, `r#"`, `br##"`. The scanner only needs the terminator,
 # because the `r` and the `#`s before the quote were already read as code.
 _RE_RUST_RAW_PREFIX = re.compile(r"[bBcC]?[rR](#*)$")
@@ -392,7 +395,8 @@ def _starts_rust_lifetime(line: str, i: int) -> bool:
     lifetime pattern, but ``'Saving user'`` looks like a lifetime up to its first
     space, so PHP's ``write('Saving user')`` was read as one. What follows the
     quote is also where they differ: a lifetime follows ``&``, ``<``, ``,``,
-    ``:``, ``+`` or ``=``, while a string follows an operator or a word.
+    ``:``, ``+`` or ``=`` (or the ``break``/``continue`` of a loop label), while
+    a string follows an operator or a word.
     """
     j = i - 1
     while j >= 0 and line[j] in " \t":
