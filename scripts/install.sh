@@ -266,9 +266,12 @@ case "$INSTALLER" in
       # that Python, `install --force --python` too; this one moves gptme and what was
       # added to it. It removes the old environment first. So if it fails after that, an
       # install with options can still start anew.
-      pipx reinstall --python python3 gptme ||
-        { [ "$UPDATE" -eq 0 ] && [ ! -d "$PIPX_ENV" ]; } ||
-        die "pipx could not move gptme to a newer Python (its reason is above)."
+      if ! pipx reinstall --python python3 gptme; then
+        [ ! -d "$PIPX_ENV" ] ||
+          die "pipx could not move gptme to a newer Python (its reason is above)."
+        [ "$UPDATE" -eq 0 ] ||
+          die "pipx removed gptme, but could not install it again (its reason is above). Your chats and settings are still there. Run this installer again to install gptme; extras and packages you added have to be added again."
+      fi
     fi
     if [ "$UPDATE" -eq 1 ]; then
       pipx upgrade gptme

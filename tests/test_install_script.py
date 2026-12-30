@@ -420,7 +420,7 @@ def test_a_failed_move_to_another_python(from_pipx, args, removed):
     _write(
         bin_dir / "pipx",
         '#!/bin/sh\necho "pipx $*" >> "$HOME/calls"\n[ "$1" = reinstall ] || exit 0\n'
-        + (f'/bin/rm -r "{env}"\n' if removed else "")
+        + (f'{shutil.which("rm")} -r "{env}"\n' if removed else "")
         + "exit 1\n",
     )
 
@@ -433,7 +433,9 @@ def test_a_failed_move_to_another_python(from_pipx, args, removed):
         calls += "pipx install --force --python python3 gptme[server]\n"
     else:
         assert result.returncode != 0
-        assert "could not move gptme" in result.stderr
+        expected = "pipx removed gptme" if removed else "could not move gptme"
+        assert expected in result.stderr
+        assert ("Run this installer again" in result.stderr) == removed
     assert (home / "calls").read_text() == calls
 
 
