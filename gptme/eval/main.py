@@ -20,7 +20,7 @@ from collections import defaultdict
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, cast, get_args
+from typing import TYPE_CHECKING, TextIO, cast, get_args
 
 import click
 
@@ -1099,16 +1099,30 @@ _RESULT_COLUMNS = frozenset(
 )
 
 
+@contextmanager
+def _results_reader(
+    csvfile: TextIO, filename: str
+) -> Generator[csv.DictReader[str], None, None]:
+    """Yield the rows of a results file; errors name the file and the line."""
+    reader = csv.DictReader(csvfile)
+    if missing := _RESULT_COLUMNS.difference(reader.fieldnames or ()):
+        raise ValueError(
+            f"'{filename}' is not a gptme-eval results file "
+            f"(missing columns: {', '.join(sorted(missing))})."
+        )
+    try:
+        yield reader
+    except (ValueError, TypeError) as e:  # TypeError: a row that was cut off
+        raise ValueError(f"Can't read '{filename}', line {reader.line_num}: {e}") from e
+
+
 def read_results_from_csv(filename: str) -> dict[ModelConfig, list[EvalResult]]:
     model_results: dict[ModelConfig, list[EvalResult]] = defaultdict(list)
     results_dir = Path(filename).parent
-    with open(filename, encoding="utf-8", errors="replace", newline="") as csvfile:
-        reader = csv.DictReader(csvfile)
-        if missing := _RESULT_COLUMNS.difference(reader.fieldnames or ()):
-            raise ValueError(
-                f"'{filename}' is not a gptme-eval results file "
-                f"(missing columns: {', '.join(sorted(missing))})."
-            )
+    with (
+        open(filename, encoding="utf-8", errors="replace", newline="") as csvfile,
+        _results_reader(csvfile, filename) as reader,
+    ):
         for row in reader:
             model_name = row["Model"]
             tool_format = row.get("Tool Format", "")

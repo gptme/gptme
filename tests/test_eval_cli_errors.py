@@ -63,6 +63,14 @@ def test_csv_that_is_not_a_results_file(run, tmp_path, content, count):
     assert "'other0.csv' is not a gptme-eval results file" in run(*names)
 
 
+@pytest.mark.parametrize("bad_row", ["m,hello,true,n/a,1,1", "m,hello,true"])
+def test_damaged_row_names_the_file_and_line(run, tmp_path, bad_row):
+    header = "Model,Test,Passed,Generation Time,Run Time,Eval Time"
+    (tmp_path / "good.csv").write_text(f"{header}\nm,hello,true,1,1,1\n")
+    (tmp_path / "cut.csv").write_text(f"{header}\nm,hello,true,1,1,1\n{bad_row}\n")
+    assert "Can't read 'cut.csv', line 3:" in run("good.csv", "cut.csv")
+
+
 @pytest.mark.parametrize(
     ("name", "content", "message"),
     [
