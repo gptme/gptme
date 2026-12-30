@@ -1481,3 +1481,16 @@ def test_auth_status_calls_a_token_without_expiry_expired(saved_sign_in):
 
     with pytest.raises(GptmeAuthError, match="sign-in has expired"):
         get_api_key(_mock_config())
+
+
+def test_listing_calls_a_token_without_expiry_expired(saved_sign_in, caplog):
+    """The model listing must not add "not logged in" to an expired sign-in."""
+    from gptme.llm.llm_gptme import _get_token_path, get_api_key
+    from gptme.llm.models.listing import _get_models_for_provider
+
+    _get_token_path().write_text(json.dumps({"access_token": "tok"}))
+
+    with patch("gptme.llm.get_available_models", lambda _: get_api_key(_mock_config())):
+        assert _get_models_for_provider("gptme") == []
+
+    assert "not logged in" not in caplog.text
