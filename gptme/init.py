@@ -540,6 +540,7 @@ def _maybe_authenticate_gptme_interactively(
         DEFAULT_SERVICE_URL,
         device_flow_authenticate,
         is_supabase_service_url,
+        sign_in_expired,
     )
 
     # Managed login cannot supply credentials for a custom chat or model endpoint.
@@ -554,8 +555,13 @@ def _maybe_authenticate_gptme_interactively(
     if not interactive or is_output_json():
         return False
 
+    problem = (
+        "Your gptme.ai sign-in has expired."
+        if sign_in_expired()
+        else "No gptme.ai login found."
+    )
     response = console.input(
-        "[yellow]No gptme.ai login found.[/yellow] Start device-flow login now? [Y/n] "
+        f"[yellow]{problem}[/yellow] Start device-flow login now? [Y/n] "
     ).strip()
     if response and response.lower() not in {"y", "yes"}:
         return False

@@ -64,7 +64,7 @@ from .tools.complete import (
     is_turn_end_marker,
 )
 from .util import console, path_with_tilde
-from .util.auto_naming import MAX_ASSISTANT_MSGS_FOR_NAMING, try_auto_name
+from .util.auto_naming import in_naming_window, try_auto_name
 from .util.content import is_message_command
 from .util.context import include_paths
 from .util.context_measurement import anchor_context_usage, input_log_digest
@@ -187,14 +187,13 @@ def maybe_start_auto_naming(
     """Auto-name the conversation in the background, if it is time to.
 
     Shared by the CLI chat loop and the TUI; call after each step. The naming
-    itself is :func:`gptme.util.auto_naming.try_auto_name`. Pre-checks the
-    assistant count so no thread is spawned (or config read) once the naming
-    window (``MAX_ASSISTANT_MSGS_FOR_NAMING``) has closed. *on_named* gets the
+    itself is :func:`gptme.util.auto_naming.try_auto_name`. Pre-checks
+    :func:`gptme.util.auto_naming.in_naming_window` so no thread is spawned (or
+    config read) outside it. *on_named* gets the
     new name, on the naming thread.
     """
     current_model = get_default_model()
-    assistant_count = sum(1 for m in messages if m.role == "assistant")
-    if not current_model or not 1 <= assistant_count <= MAX_ASSISTANT_MSGS_FOR_NAMING:
+    if not current_model or not in_naming_window(messages):
         return
     chat_config = ChatConfig.from_logdir(logdir)
     # One naming call per conversation: the thread runs across several loop
@@ -1881,7 +1880,7 @@ def step(
             workspace=workspace,
         ):
             for msg in generation_post_msgs:
-                logger.debug(f"Generation post hook yielded: {msg}")
+                logger.debug(f"Generation post hook yielded: {msg!r}")
 
         # log response and run tools
         if msg_response:
