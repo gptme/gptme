@@ -4,8 +4,8 @@ An ordinary Windows computer has no bash, so the shell tool could not run a
 single command until the user installed Git for Windows. Instead, gptme asks once
 and downloads the portable edition of Git for Windows into its own data directory.
 Nothing else on the computer changes: no PATH entry, no registry key, no admin
-rights. The desktop app's uninstaller removes the directory again
-(``tauri/src-tauri/windows/hooks.nsh``).
+rights. The desktop app's ``.exe`` uninstaller removes the directory again
+(``tauri/src-tauri/windows/hooks.nsh``); the ``.msi`` has no such step.
 
 Why this edition: MinGit is smaller (52 instead of 70 MB) but lacks everyday
 programs such as ``sleep``, ``tee``, ``chmod`` and ``which``, and MinGit-busybox
