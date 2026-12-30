@@ -3598,6 +3598,48 @@ def test_patch_preview_preserves_literal_comments(prefix, tool_name, mixed):
     assert f"+    {prefix} ... new explanation" in code
 
 
+_CONTENT_CASES = json.loads(
+    (Path(__file__).parent / "fixtures" / "tool_content_previews.json").read_text(
+        encoding="utf-8"
+    )
+)["cases"]
+
+
+@pytest.mark.parametrize("case", _CONTENT_CASES, ids=lambda case: case["name"])
+def test_tool_call_with_its_text_in_content(case):
+    """The text is shown, not the JSON around it (gptme/gptme#7862)."""
+    kwargs = case["kwargs"]
+    call = f"@{case['tool']}(c1): {json.dumps(kwargs)}"
+    title, code, lang = _tool_call_renderable(call)
+    assert title == f"▶ {case['tool']}: {case['title']}"
+    if case["text"] is None:
+        assert (json.loads(code), lang) == (kwargs, "json")
+        return
+    assert code.endswith(case["text"])
+    other = code[: -len(case["text"])]
+    assert (json.loads(other) if other else {}) == case["other"]
+
+
+def test_tool_call_with_path_and_content_shows_the_other_arguments():
+    args = {"path": "a.py", "content": "x = 1", "mode": "0755"}
+    title, code, _ = _tool_call_renderable(f"@save(c1): {json.dumps(args)}")
+    assert title == "▶ save: a.py"
+    assert code == '{\n  "mode": "0755"\n}\n\nx = 1'
+
+
+def test_tool_call_with_a_patch_and_content_shows_all_arguments():
+    args = {"patch": "x", "content": "hello"}
+    _, code, lang = _tool_call_renderable(f"@sample_plugin(c1): {json.dumps(args)}")
+    assert (json.loads(code), lang) == (args, "json")
+
+
+def test_streaming_tool_call_shows_content_but_not_a_files_text():
+    assert _streaming_tool_stub('@watch(c1): {"content":"li') == "▶ watch: li…"
+    call = '@save(c1): {"content": "x = 1", "path": "a.py"}'
+    assert _streaming_tool_stub(call[: call.index(", ")]) == "▶ save…"
+    assert _streaming_tool_stub(call) == "▶ save: a.py…"
+
+
 def test_tool_format_title_non_string_path():
     """A numeric path must still render instead of crashing the TUI."""
     title, code, _lang = _tool_call_renderable(
