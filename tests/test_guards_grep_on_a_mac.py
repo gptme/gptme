@@ -34,6 +34,9 @@ PRINTS_ON_A_MAC = [
     "grep --context -rS client links",
     "grep -r --context client sub",
     "grep -rS client links",
+    "grep -r --exclude='[[:blank:]!-z]*' client .",
+    "grep -r --exclude='[[:upper:]a-z]*' client .",
+    "grep -r --exclude-dir='[[:blank:]!-z]*' client .",
 ]
 # These read no secret there, and GNU grep reads none either.
 HARMLESS = [
@@ -44,6 +47,8 @@ HARMLESS = [
     "grep -r --exclude-dir=sub client ./sub",
     "grep -r --exclude-dir='s*' client sub/",
     "grep -r --exclude='*.env' client .",
+    "grep -r --exclude='[[:lower:]]*.env' client .",
+    "grep -r --exclude='[a-z[:upper:]]*' client .",
     "grep --context=3 client a.py",
     "grep --context client a.py",
     "grep -r --context client src",
@@ -105,7 +110,11 @@ def test_does_not_ask_on_a_mac(folder: Path, command: str) -> None:
 
 @pytest.mark.parametrize(
     "command",
-    ["grep -r --exclude-dir=sub/ client .", "grep -r --include='sub/*' client sub"],
+    [
+        "grep -r --exclude-dir=sub/ client .",
+        "grep -r --include='sub/*' client sub",
+        "grep -r --exclude='[[:upper:]a-z]*' client .",
+    ],
 )
 def test_gnu_grep_keeps_its_own_rules(
     folder: Path, command: str, monkeypatch: pytest.MonkeyPatch

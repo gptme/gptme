@@ -3,6 +3,7 @@
 import ctypes
 import itertools
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -16,6 +17,9 @@ from gptme.guards._glob_reading import (
 from gptme.guards._secret_reach import _glob_patterns, _may_give_option
 from gptme.guards.secret_path import reads_secret
 from gptme.tools.shell_validation import is_allowlisted
+
+# The C library that the tests compare with is the one that grep uses here.
+BSD = sys.platform == "darwin"
 
 
 @pytest.fixture
@@ -85,7 +89,8 @@ def _prints_secret(folder: Path, command: str) -> bool:
     ],
 )
 def test_pattern_that_python_reads_differently(folder: Path, command: str) -> None:
-    assert _prints_secret(folder, command)
+    if sys.platform == "linux":  # some of them print nothing on a Mac
+        assert _prints_secret(folder, command)
     assert reads_secret(command, folder)
     assert not is_allowlisted(command, folder)
 
@@ -134,7 +139,8 @@ def test_file_named_like_the_option_that_follows_links(tmp_path: Path) -> None:
     (folder / "leak").symlink_to(tmp_path / "prod.env")
     (folder / "-R").touch()
     command = "grep client [-]R"
-    assert _prints_secret(folder, command)
+    if sys.platform == "linux":  # it prints nothing on a Mac
+        assert _prints_secret(folder, command)
     assert reads_secret(command, folder)
     assert not is_allowlisted(command, folder)
 
@@ -304,7 +310,7 @@ def test_filters_match_as_in_the_c_library() -> None:
         (name, pattern)
         for name in names
         for pattern in patterns
-        if filter_matches(name, pattern, include=True)
+        if filter_matches(name, pattern, include=True, bsd=BSD)
         != (libc.fnmatch(pattern.encode(), name.encode(), 0) == 0)
     ]
     assert different == []
@@ -323,9 +329,9 @@ def test_no_filter_hides_a_file_that_the_c_library_keeps() -> None:
     for pattern in patterns:
         for name in names:
             matches = libc.fnmatch(pattern.encode(), name.encode(), 0) == 0
-            if not matches and filter_matches(name, pattern, include=False):
+            if not matches and filter_matches(name, pattern, include=False, bsd=BSD):
                 wrong.append((name, pattern, "exclude"))
-            if matches and not filter_matches(name, pattern, include=True):
+            if matches and not filter_matches(name, pattern, include=True, bsd=BSD):
                 wrong.append((name, pattern, "include"))
     assert wrong == []
 

@@ -49,6 +49,9 @@ _UNCLEAR_IN_GREP = re.compile(
     r"\[[.=](?!\])|\[[!^]?\]?[^\]\[]*\[[.=]|-\[:|:\]-(?!\])|\[\^\]|-.!"
     r"|\[:(?!(?:alnum|alpha|blank|cntrl|digit|graph|lower|print|punct|space|upper|xdigit):\])"
 )
+# In brackets with a class and after it a range, such as `[[:upper:]a-z]`, the C library
+# of macOS doesn't find every character that is in the range.
+_UNCLEAR_IN_BSD_GREP = re.compile(r":\][^\]]*[^\]]-[^\]]")
 
 
 # Brackets that `bash_glob_pattern` turns into `*`, and `is_unclear_in_grep` finds.
@@ -153,14 +156,18 @@ def glob_matches(name: str, component: str, *, widest: bool = False) -> bool:
     return fnmatch.fnmatchcase(name, component)
 
 
-def filter_matches(name: str, pattern: str, *, include: bool) -> bool:
+def filter_matches(name: str, pattern: str, *, include: bool, bsd: bool) -> bool:
     """Whether a file name filter of grep counts for *name*.
 
     `[^a]` is "not a", but with POSIXLY_CORRECT set, which can't be seen here, it is
     "^ or a". An include counts in either reading, an exclude only in both. So it is
     with what is not read here, such as a backslash: `\\p*` is `p*` for grep. The locale
     says whether `é` is a letter, and whether it is one character or two.
+
+    ``bsd`` is for a grep that may be the one of macOS or the BSDs.
     """
+    if bsd and not include and _UNCLEAR_IN_BSD_GREP.search(pattern):
+        return False
     if is_unclear_in_grep(pattern) or (
         not name.isascii() and any(char in pattern for char in "[?")
     ):

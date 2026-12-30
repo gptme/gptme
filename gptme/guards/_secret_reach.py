@@ -1308,7 +1308,7 @@ def _selected(grep: _Grep, path: str, root: str, operand: str) -> bool:
     selected = not grep.filters or not grep.filters[0][0]
     for include, pattern in grep.filters:
         if any(
-            filter_matches(n, pattern, include=include)
+            filter_matches(n, pattern, include=include, bsd=_MAY_BE_BSD_GREP)
             for n in (names if include else [basename])
         ):
             selected = include
@@ -1316,7 +1316,9 @@ def _selected(grep: _Grep, path: str, root: str, operand: str) -> bool:
         return False
     dirs = Path(below).parts[:-1]
     return not any(
-        filter_matches(d, p, include=False) for d in dirs for p in grep.exclude_dirs
+        filter_matches(d, p, include=False, bsd=_MAY_BE_BSD_GREP)
+        for d in dirs
+        for p in grep.exclude_dirs
     )
 
 
@@ -1353,7 +1355,7 @@ def _named_file_selected(grep: _Grep, path: str, operand: str) -> bool:
     selected = not grep.filters or not grep.filters[0][0]
     for include, pattern in grep.filters:
         if any(
-            filter_matches(n, pattern, include=include)
+            filter_matches(n, pattern, include=include, bsd=_MAY_BE_BSD_GREP)
             for n in (names if include else [os.path.basename(path)])
         ):
             selected = include
@@ -1410,7 +1412,7 @@ def _excludes_operand(grep: _Grep, path: str, operand: str) -> bool:
     if _MAY_BE_BSD_GREP and operand.endswith("/"):
         names.add(operand)  # there `s*` skips `sub/`, but not `./sub/`
     return any(
-        all(filter_matches(n, p, include=False) for n in names)
+        all(filter_matches(n, p, include=False, bsd=_MAY_BE_BSD_GREP) for n in names)
         for p in grep.exclude_dirs
     )
 
