@@ -1229,6 +1229,112 @@ def test_decline_not_masked_by_later_tool_result(with_reminder):
     assert _should_prompt_for_input(Log(messages)) is False
 
 
+@pytest.mark.parametrize("call_id", [None, "call_1"])
+@pytest.mark.parametrize("tool", ["shell", "save", "ipython"])
+def test_no_to_a_tool_call_returns_to_the_prompt(tmp_path, monkeypatch, tool, call_id):
+    """gptme/gptme#7684: the model answered at once after the person said no."""
+    from gptme.chat import _should_prompt_for_input
+    from gptme.hooks import HookType, clear_hooks, register_hook
+    from gptme.hooks.confirm import ConfirmationResult
+    from gptme.logmanager import Log
+    from gptme.message import Message
+    from gptme.tools import ToolUse, init_tools
+
+    monkeypatch.chdir(tmp_path)
+    init_tools([tool])
+    clear_hooks()
+    decline = ConfirmationResult.skip("Declined by user")
+    register_hook(
+        "test_decline", HookType.TOOL_CONFIRM, lambda *_args, **_kwargs: decline
+    )
+    args = ["made.txt"] if tool == "save" else []
+    content = "touch made.txt" if tool == "shell" else "open('made.txt', 'w')"
+    try:
+        result = list(ToolUse(tool, args, content, call_id=call_id).execute())
+        # A hook's own reason is for the model to read.
+        decline = ConfirmationResult.skip("Blocked: use another folder")
+        blocked = list(ToolUse(tool, args, content, call_id=call_id).execute())
+    finally:
+        clear_hooks()
+
+    asked = [Message("user", "do it"), Message("assistant", "calling the tool")]
+    assert _should_prompt_for_input(Log([*asked, *result])) is True
+    assert all((m.metadata or {}).get("tool_status") == "denied" for m in result)
+    assert not (tmp_path / "made.txt").exists()
+    if tool != "ipython":  # its decline follows the reason, see decline_messages()
+        assert [m.content for m in blocked] == ["Blocked: use another folder"]
+        assert _should_prompt_for_input(Log([*asked, *blocked])) is False
+
+
+@pytest.mark.parametrize("call_id", [None, "call_1"])
+@pytest.mark.parametrize(
+    ("tool", "args", "content", "yes_first"),
+    [
+        ("save", ["missing/new.txt"], "hi", 1),
+        ("append", ["missing/new.txt"], "hi", 1),
+        ("append", ["new.txt"], "hi", 1),
+        ("gh", ["issue", "close", "5"], "", 0),
+        ("mcp", [], "unload some-server", 0),
+        ("restart", [], "", 0),
+    ],
+)
+def test_no_to_a_tools_own_question_returns_to_the_prompt(
+    tmp_path, monkeypatch, tool, args, content, yes_first, call_id
+):
+    """The same for a question that a tool asks itself, often after a first yes."""
+    from gptme.chat import _should_prompt_for_input
+    from gptme.hooks import HookType, clear_hooks, register_hook
+    from gptme.hooks.confirm import ConfirmationResult
+    from gptme.logmanager import Log
+    from gptme.message import Message
+    from gptme.tools import ToolUse, init_tools
+    from gptme.tools.gh import tool as gh_tool
+
+    monkeypatch.chdir(tmp_path)
+    # Whether gh is installed is decided at import; the spec itself is frozen.
+    monkeypatch.setitem(vars(gh_tool), "available", True)
+    monkeypatch.setattr("gptme.tools.gh.subprocess.run", None)  # must not be reached
+    init_tools([tool])
+
+    def run(refusal: str) -> list[Message]:
+        answers = [ConfirmationResult.confirm()] * yes_first
+        answers.append(ConfirmationResult.skip(refusal))
+        clear_hooks()
+        register_hook(
+            "test_answer", HookType.TOOL_CONFIRM, lambda *_, **__: answers.pop(0)
+        )
+        result = list(ToolUse(tool, args, content, call_id=call_id).execute())
+        assert not answers
+        assert all((m.metadata or {}).get("tool_status") == "denied" for m in result)
+        return result
+
+    try:
+        declined = run("Declined by user")
+        blocked = run("Blocked: use another folder")
+    finally:
+        clear_hooks()
+
+    asked = [Message("user", "do it"), Message("assistant", "calling the tool")]
+    assert _should_prompt_for_input(Log([*asked, *declined])) is True
+    assert [m.content for m in blocked] == ["Blocked: use another folder"]
+    assert _should_prompt_for_input(Log([*asked, *blocked])) is False
+    assert not list(tmp_path.rglob("new.txt"))
+
+
+def test_tool_output_that_quotes_a_decline_goes_to_the_model():
+    from gptme.chat import _should_prompt_for_input
+    from gptme.constants import DECLINED_CONTENT
+    from gptme.logmanager import Log
+    from gptme.message import Message
+
+    messages = [
+        Message("user", "print it"),
+        Message("assistant", "calling the tool"),
+        Message("system", DECLINED_CONTENT, call_id="call_1"),
+    ]
+    assert _should_prompt_for_input(Log(messages)) is False
+
+
 @pytest.mark.parametrize("context_limit", [False, True])
 def test_interactive_survives_provider_error(tmp_path, context_limit):
     """A 429 returns control to the user, not a crash or retry loop.

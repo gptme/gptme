@@ -35,7 +35,10 @@ warning, unless you set ``GPTME_GUARDRAILS=enforce`` (see `Inside gptme`_).
        login files such as ``.npmrc``, ``.netrc`` and ``credentials.json``,
        ``.pem``/``.key``-style files and globs that expand to them, also inside
        ``bash -c '...'``. A recursive search is denied only if it would print a
-       value from such a file.
+       value from such a file. Inside gptme, the file tools (``read``, ``save``,
+       ``append``, ``patch`` and the like) may open files in the ``memory``,
+       ``lessons`` and ``skills`` folders of ``~/.config/gptme``. Shell commands,
+       Python code and ``rag_index`` may not.
    * - ``credential-output``
      - Commands that print credentials: shell xtrace (``bash -x``, ``set -x``),
        environment dumps (``env``, ``printenv``, bare ``set``/``export -p``) and
@@ -146,6 +149,17 @@ Agent-specific policy belongs in your own package. Register a rule through the
 
 A rule that raises denies the command. A plugin that fails to load is logged and
 skipped. Keep rules import-light: they run on every shell command.
+
+Built-in rule implementations load when they are first evaluated. A hook using
+``--only`` avoids importing the other implementations, except shared helpers
+its selected rules need. Plugin discovery and loading still run, including for
+``--only`` calls; a plugin's imports therefore contribute to hook startup cost.
+Accessing a built-in module through the package (for example,
+``guards.verify_pipe``) also loads it lazily. For ordinary wheel installs, only
+distributions declaring guard entry points are parsed. Duplicate distribution
+names and legacy metadata use importlib's full discovery path when a guard
+plugin is declared; otherwise the scan skips importing metadata. Archives and
+custom distribution finders always use the full discovery path.
 
 Verification policy plugins
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~

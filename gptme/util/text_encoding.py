@@ -1,0 +1,84 @@
+"""Read text that is not UTF-8, such as a CSV from a bank or from Excel."""
+
+from __future__ import annotations
+
+import codecs
+import re
+
+# Never in text, but nearly always in a picture, an archive or a program.
+# Tab, line breaks, form feed and escape (terminal colours) are fine.
+_NOT_TEXT = re.compile(r"[\x00-\x08\x0e-\x1a\x1c-\x1f\x7f-\x9f\ufeff\ufffe\uffff]")
+
+_PLAIN = re.compile(r"[0-9A-Za-z]")
+
+_NAMES = {"utf-16": "UTF-16", "cp1252": "Windows-1252"}
+
+
+def _special(text: str) -> int:
+    """How many characters are not ASCII."""
+    return len(text) - len(text.encode("ascii", "ignore"))
+
+
+def _only_cut_short(data: bytes) -> bool:
+    try:
+        codecs.getincrementaldecoder("utf-8")().decode(data)
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def guess_text(data: bytes, *, complete: bool = True) -> tuple[str, str] | None:
+    """Decode bytes that are not valid UTF-8, or return None if they aren't text.
+
+    Returns ``(text, codec)``. Only two encodings are tried: UTF-16, which says so
+    in its first two bytes, and Windows-1252, what Windows programs in Western
+    Europe and America write. The second is a guess, so it is made only where it is
+    likely; where this returns None, the caller treats the data as before.
+    ``complete=False`` allows a character to be cut in half at the end.
+    """
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        try:
+            text = codecs.getincrementaldecoder("utf-16")().decode(data, complete)
+        except UnicodeDecodeError:
+            return None
+        # Any two bytes make some character. Real text has a space or a line break.
+        if _NOT_TEXT.search(text) or not any(c.isascii() for c in text):
+            return None
+        return text, "utf-16"
+
+    # The start of a PDF can be all text.
+    if data.startswith(b"%PDF-"):
+        return None
+    # Windows-1252 has "ÿ" there, which hardly any word needs. In Windows-1251 it is
+    # the Russian "я", and in binary data it is common.
+    if b"\xff" in data:
+        return None
+    # UTF-8 with a broken byte, or cut in the middle of a character, is still UTF-8:
+    # read as Windows-1252, its good characters would be garbled too. One of them is
+    # enough to tell, because in Windows-1252 they are pairs such as "Ã¤".
+    if _special(data.decode("utf-8", "ignore")) or _only_cut_short(data):
+        return None
+    try:
+        text = data.decode("cp1252")
+    except UnicodeDecodeError:
+        return None
+    if _NOT_TEXT.search(text):
+        return None
+    # Russian, Greek or Japanese text consists mostly of bytes above 127. Languages
+    # written with Windows-1252 use such letters now and then.
+    if _special(text) > len(_PLAIN.findall(text)):
+        return None
+    return text, "cp1252"
+
+
+def encoding_note(codec: str, what: str = "file") -> str:
+    """What the model has to know about text read with `guess_text`."""
+    note = f"This {what} is not UTF-8. It is shown as {_NAMES[codec]}"
+    if codec == "cp1252":
+        note += ", which is a guess: if letters look wrong, it is another encoding"
+    if what == "file":
+        note += (
+            f". To change it, use a script that opens it with encoding='{codec}', "
+            "not save, append or patch"
+        )
+    return f"[{note}.]"
