@@ -60,6 +60,8 @@ dependencies = [
     # datascience essentials
     "pillow>=10.1",  # non-optional, needed for image scaling in vision
     # Reads HEIC, the format of iPhone photos. Only where it has a wheel: building it needs libheif.
+    # Termux is left out, too: its Python reports 'android' since 3.13, not 'linux'. Where the glibc is
+    # too old for this wheel, the current Pillow has none either.
     "pi-heif>=1.4; python_version < '3.15' and (sys_platform == 'darwin' or (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')) or (sys_platform == 'win32' and platform_machine == 'AMD64'))",
 
     # server (also imported at module scope by the Anthropic provider)
