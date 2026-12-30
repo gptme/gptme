@@ -352,7 +352,16 @@ def process_image_file(
                     }
                 )
                 return None
-            logger.debug("Could not convert %s: %s", f.name, e)  # said below
+            # pi-heif has no wheel for this Python, or can't read this file
+            logger.warning("%s was not sent: can't convert it (%s)", f.name, e)
+            content_parts.append(
+                {
+                    "type": "text",
+                    "text": f"{f.name} can't be shown: it is a HEIC/HEIF picture that this "
+                    "installation of gptme can't convert. Convert it to PNG or JPEG first.",
+                }
+            )
+            return None
         else:
             why = "" if heif else " to fit"
             content_parts.append(

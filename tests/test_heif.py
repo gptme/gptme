@@ -105,6 +105,6 @@ def test_without_pi_heif_the_reason_is_said(
     parts: list[dict] = []
 
     assert process_image_file(photo, parts, max_size_mb=max_size_mb) is None
-    assert "Convert other pictures to PNG or JPEG" in parts[-1]["text"]
+    assert "a HEIC/HEIF picture that this installation" in parts[-1]["text"]
     with pytest.raises(UnidentifiedImageError, match="Convert other pictures"):
         view_image(photo)
