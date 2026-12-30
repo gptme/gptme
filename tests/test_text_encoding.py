@@ -55,20 +55,6 @@ def test_reads_text_in_another_encoding(data: bytes, codec: str) -> None:
             "José → ok\n".encode() + b"caf\xe9\nna\xefve\nr\xe9sum\xe9\n" * 9,
             id="one-utf8-line-among-many-others",
         ),
-        pytest.param("«\u00a0été\u00a0»\n".encode() + b"\xe9\n", id="french-utf8"),
-        pytest.param("sœur\n".encode() + b"\xe9\n", id="utf8-oe"),
-        pytest.param("Constanța\n".encode() + b"\xe9\n", id="utf8-romanian"),
-        pytest.param("Nguyễn SƠN\n".encode() + b"\xe9\n", id="utf8-vietnamese"),
-        pytest.param("są\n".encode() + b"\xe9\n", id="utf8-polish"),
-        pytest.param("привет\n".encode() + b"\xe9\n", id="utf8-russian"),
-        # Directly after a capital, where Windows-1252 has "É’" and the like.
-        pytest.param("SŒUR\n".encode() + b"\xe9\n", id="utf8-oe-capital"),
-        pytest.param("SĄ\n".encode() + b"\xe9\n", id="utf8-polish-capital"),
-        pytest.param("Są\n".encode() + b"\xe9\n", id="utf8-polish-after-capital"),
-        pytest.param("AБ\n".encode() + b"\xe9\n", id="utf8-russian-after-capital"),
-        pytest.param("VΔ\n".encode() + b"\xe9\n", id="utf8-greek-after-capital"),
-        pytest.param("Aב\n".encode() + b"\xe9\n", id="utf8-hebrew-after-capital"),
-        pytest.param("Oʻzbekiston\n".encode() + b"\xe9\n", id="utf8-uzbek"),
         pytest.param("notes”".encode()[:-1], id="utf8-cut-in-a-character"),
         pytest.param("notes é".encode()[:-1], id="utf8-cut-after-one-byte"),
         pytest.param(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj\n", id="pdf"),
@@ -80,6 +66,37 @@ def test_reads_text_in_another_encoding(data: bytes, codec: str) -> None:
 )
 def test_leaves_everything_else_alone(data: bytes) -> None:
     assert guess_text(data) is None
+
+
+@pytest.mark.parametrize(
+    "word",
+    [
+        "«\u00a0été\u00a0»",
+        "sœur",
+        "Constanța",
+        "Nguyễn",
+        "SƠN",
+        "są",
+        "привет",
+        # Directly after a capital, where Windows-1252 has "É’" and the like.
+        "SŒUR",
+        "SĄ",
+        "Są",
+        "AБ",
+        "VΔ",
+        "Aב",
+        "Dǒng",
+        "LǓ",
+        "Oț",
+        "Kɔfi",
+        "Oʻzbekiston",
+    ],
+)
+def test_one_word_shows_that_a_damaged_file_is_utf8(word: str) -> None:
+    # Without the plain words, the file would be refused for having too few of them.
+    text = f"Some plain words around {word}\n"
+    assert guess_text(text.encode() + b"\xe9\n") is None
+    assert guess_text(b"Some plain words around it\n\xe9\n") is not None
 
 
 def test_a_character_cut_by_the_limit_is_no_error() -> None:
