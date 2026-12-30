@@ -68,6 +68,13 @@ def _prints_secret(folder: Path, command: str) -> bool:
         "cat sub/[[=!=]p]*",
         "cat sub/[[.hyphen.]p]*",
         "cat sub/[![:nothing:]]*",
+        # A range up to a class ends at its `[`, and the next `]` ends the brackets.
+        "cat sub/[o-[:alpha:]*[v]",
+        "cat sub/[o-[=p=]*[v]",
+        "cat sub/[x-[:alpha:][.r.]od.env",
+        "cat [r-[:space:]*[b]/prod.env",
+        "grep client sub/[o-[:alpha:]*[v]",
+        "cat sub/[[=p=][:a-[..]]*",
         "cat sub/[[:alpha:]]*",
         "cat s[[:lower:]]b/p*",
         "grep client sub/[![:upper:]]*",

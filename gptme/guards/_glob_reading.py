@@ -32,6 +32,11 @@ _FIRST_MEMBER = r"(?:\]|(?!\]))"
 _BRACKETS = re.compile(
     rf"\[({_NEGATION})({_FIRST_MEMBER}(?:{_CLASS_IN_BRACKETS}|[^\]])*)\]", re.DOTALL
 )
+_KNOWN_CLASS = re.compile(rf"\[:({'|'.join(_CHARACTER_CLASSES)}):\]")
+# Bash ends a range up to a class at its `[`, and the brackets at the next `]`:
+# `[o-[:alpha:]*[v]` is `[o-[:alpha:]`, then `*`, then `[v]`. It has more such rules for
+# `[=a=]`, `[.a.]` and for a class that doesn't exist or doesn't end.
+_UNCLEAR_END = re.compile(rf"-\[[:=]|(?!{_KNOWN_CLASS.pattern})\[[:.=]")
 _DASH_AFTER_CLASS = re.compile(r"[:=]\]-.", re.DOTALL)
 _PLAIN_BRACKETS = re.compile(rf"\[(?:{_NEGATION}){_FIRST_MEMBER}[^\]]*\]")
 # grep has no `[:word:]` or `[:ascii:]`, and `[=a=]`, `[.a.]` and a range up to a class
@@ -65,42 +70,29 @@ def is_unclear_in_grep(pattern: str) -> bool:
 def bash_glob_pattern(pattern: str, *, caret_negates: bool = True) -> str:
     """Write the brackets of a glob the way Python's fnmatch reads them.
 
-    It knows neither `[^a]` for "not a" nor classes such as `[[:lower:]]`. Brackets
-    that can't be written for it become `?`, which matches more. The locale isn't known
-    here, so a character beyond ASCII is in `[[:alpha:]]` and in `[![:alpha:]]`.
+    It knows neither `[^a]` for "not a" nor classes such as `[[:lower:]]`. Where it isn't
+    clear which `]` ends the brackets, they and all that follows become `*`, which matches
+    more. The locale isn't known here, so a character beyond ASCII is in `[[:alpha:]]` and
+    in `[![:alpha:]]`.
     """
 
-    def members(match: re.Match[str]) -> str | None:
-        text = match[0]
-        inside = text[2:-2]
-        if text[1] == ":":
-            return _CHARACTER_CLASSES.get(inside)
-        # Bare, these would negate the brackets, make a range or end them.
-        return None if len(inside) > 1 or inside in "!-^]" else inside
-
     def brackets(match: re.Match[str]) -> str:
-        negation = "!" if match[1] == "^" and caret_negates else match[1]
-        # A range up to a class has rules of its own, and a `-` after one makes no range.
-        if (
-            "-[:" in match[2]
-            or _DASH_AFTER_CLASS.search(match[2])
-            or any(
-                members(found) is None
-                for found in re.finditer(_CLASS_IN_BRACKETS, match[2], re.DOTALL)
-            )
-        ):
+        # A `-` after a class makes no range, but would once the class is written out.
+        if _DASH_AFTER_CLASS.search(match[2]):
             return "?"
+        negation = "!" if match[1] == "^" and caret_negates else match[1]
 
         def written(found: re.Match[str]) -> str:
-            wide = not negation and found[0][1] == ":"
-            wide = wide and found[0][2:-2] not in _ASCII_ONLY
-            return (_BEYOND_ASCII if wide else "") + (members(found) or "")
+            wide = not negation and found[1] not in _ASCII_ONLY
+            return (_BEYOND_ASCII if wide else "") + _CHARACTER_CLASSES[found[1]]
 
-        inside = re.sub(_CLASS_IN_BRACKETS, written, match[2], flags=re.DOTALL)
-        return f"[{negation}{inside}]"
+        return f"[{negation}{_KNOWN_CLASS.sub(written, match[2])}]"
 
     # After the last `]` nothing ends a bracket. Looking there for each `[` is slow.
     end = pattern.rfind("]") + 1
+    for match in _BRACKETS.finditer(pattern, 0, end):
+        if _UNCLEAR_END.search(match[2]):
+            return _BRACKETS.sub(brackets, pattern[: match.start()]) + "*"
     return _BRACKETS.sub(brackets, pattern[:end]) + pattern[end:]
 
 
