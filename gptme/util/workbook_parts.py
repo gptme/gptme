@@ -12,6 +12,7 @@ import io
 import os
 import re
 import shutil
+import stat
 import time
 import zipfile
 from collections.abc import Iterator
@@ -70,16 +71,25 @@ def _sandbox() -> Path | None:
     return get_sandbox_root() if confined else None
 
 
+def _open(path: str, flags: int) -> int:
+    # Without O_NONBLOCK, a named pipe would block for good.
+    return os.open(path, flags | getattr(os, "O_NONBLOCK", 0))
+
+
 def _read(path: Path, limit: int) -> bytes | None:
     """The file's content, or None if it is too large or not for us to read."""
     try:
-        sandbox = _sandbox()
-        if sandbox and not path.resolve().is_relative_to(sandbox):
-            return None
-        # A named pipe would block for good.
-        if not path.is_file() or path.stat().st_size > limit:
-            return None
-        with path.open("rb") as file:
+        with open(path, "rb", opener=_open) as file:
+            info = os.fstat(file.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+                return None
+            # Ask where the open file is, not where the path leads: a process
+            # that a command left behind can change that at any time. Both
+            # sandboxes exist only on Linux, and so does /proc.
+            if sandbox := _sandbox():
+                place = Path(os.readlink(f"/proc/self/fd/{file.fileno()}"))
+                if not place.is_relative_to(sandbox.resolve()):
+                    return None
             data = file.read(limit + 1)
     except (OSError, RuntimeError, ValueError):
         return None

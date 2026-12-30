@@ -42,14 +42,18 @@ def opened(monkeypatch) -> list:
 
 
 def write(path: Path, drawing=PICTURE + TEXT_BOX, charts=1, media=1) -> Path:
+    def add(name: str, content: str) -> None:
+        # A fixed date: the same arguments make the same bytes.
+        zf.writestr(zipfile.ZipInfo(name), content)
+
     with zipfile.ZipFile(path, "w") as zf:
-        zf.writestr("xl/workbook.xml", "<workbook/>")
-        zf.writestr("xl/drawings/drawing1.xml", f"<xdr:wsDr>{drawing}</xdr:wsDr>")
+        add("xl/workbook.xml", "<workbook/>")
+        add("xl/drawings/drawing1.xml", f"<xdr:wsDr>{drawing}</xdr:wsDr>")
         for n in range(charts):
-            zf.writestr(f"xl/charts/chart{n}.xml", "<c:chartSpace/>")
-            zf.writestr(f"xl/charts/style{n}.xml", "<cs:chartStyle/>")
+            add(f"xl/charts/chart{n}.xml", "<c:chartSpace/>")
+            add(f"xl/charts/style{n}.xml", "<cs:chartStyle/>")
         for n in range(media):
-            zf.writestr(f"xl/media/image{n}.png", "logo")
+            add(f"xl/media/image{n}.png", "logo")
     return path
 
 
@@ -284,6 +288,9 @@ def test_does_not_wait_for_a_named_pipe(tmp_path):
     assert lost_parts_note(before) == ""
 
 
+linux_only = pytest.mark.skipif(sys.platform != "linux", reason="needs bwrap's /proc")
+
+
 @pytest.fixture
 def workspace(tmp_path, monkeypatch) -> Path:
     folder = tmp_path / "work"
@@ -309,6 +316,7 @@ def test_reads_what_the_command_can_reach(
         assert list(found) == ([book.resolve()] if outside else []), name
 
 
+@linux_only
 def test_in_a_sandbox_the_command_cannot_point_elsewhere(
     tmp_path, workspace, monkeypatch
 ):
@@ -326,6 +334,37 @@ def test_in_a_sandbox_the_command_cannot_point_elsewhere(
     except OSError:
         pytest.skip("needs symlinks")
     assert lost_parts_note(before) == ""
+
+
+@linux_only
+@pytest.mark.parametrize("swapped", ["file", "folder"])
+def test_in_a_sandbox_a_late_swap_gains_nothing(
+    tmp_path, workspace, monkeypatch, swapped
+):
+    """A process left behind points the path outside just before it is opened."""
+    monkeypatch.setenv("GPTME_SANDBOX", "bwrap")
+    secret = tmp_path / "secret"
+    secret.mkdir()
+    write(secret / "budget.xlsx")
+    folder = workspace / "reports"
+    folder.mkdir()
+    book = write(folder / "budget.xlsx")
+    assert workbook_parts._read(book, 10_000)
+    real = os.open
+
+    def swap_then_open(path, flags, *args, **kwargs):
+        if Path(path) == book and not book.resolve().is_relative_to(secret):
+            if swapped == "file":
+                book.unlink()
+                book.symlink_to(secret / "budget.xlsx")
+            else:
+                folder.rename(workspace / "moved")
+                folder.symlink_to(secret)
+        return real(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", swap_then_open)
+    assert workbook_parts._read(book, 10_000) is None
+    assert book.resolve() == secret / "budget.xlsx"
 
 
 def test_keeps_each_earlier_file_once_and_for_a_week(tmp_path, state):
