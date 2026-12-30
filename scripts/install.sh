@@ -30,6 +30,7 @@ OPTIONS:
   --dev         Install latest git master instead of the PyPI release
   --extras E    Comma-separated extras to include (default: browser)
                 Available: browser, datascience, server, all
+                An update with uv keeps the extras you have and adds these
   --no-extras   Install without any extras
   --yes, -y     Non-interactive (skip confirmation prompts)
   --help, -h    Show this help
