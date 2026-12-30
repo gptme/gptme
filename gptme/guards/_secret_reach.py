@@ -1716,6 +1716,7 @@ def find_secret_reach(
                     # An unknown name is left out: "" would match the name of ".".
                     # These names are kept without a slash at the end (`s*/`).
                     folder = word.rstrip("/")
+                    value = only if "/" in folder else os.path.basename(only)
                     grep.exclude_dirs = [
                         value if name == folder else name
                         for name in grep.exclude_dirs

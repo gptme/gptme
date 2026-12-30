@@ -557,3 +557,55 @@ def test_repeated_glob_is_expanded_once(
     (tmp_path / "notes.txt").write_text("a\n")
     assert not reads_secret("grep " + "-e 'a*' " * 200 + "notes.txt", tmp_path)
     assert 0 < calls.count("a[*]") < 10
+
+
+def test_a_recursive_search_compares_an_include_with_the_file_name(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "prod.env").write_text("client_secret=synthetic\n")
+    # No file name has a slash, so grep reads nothing here.
+    for command in (
+        "grep -r --include='sub/*' client",
+        "grep -r --include=sub/* client sub",
+    ):
+        assert not reads_secret(command, tmp_path)
+        assert is_allowlisted(command, cwd=tmp_path)
+    assert reads_secret("grep -r --include='*.env' client sub", tmp_path)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # The shell makes `sub` of it, and that is not the name `sub/`.
+        "grep -R client sub/ --exclude-dir s*",
+        "grep -r client sub/ --exclude-dir s*/",
+        "bash -c 'grep -r client sub/ --exclude-dir s*'",
+    ],
+)
+def test_exclude_dir_glob_does_not_skip_a_folder_with_a_slash(
+    tmp_path: Path, command: str
+) -> None:
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "prod.env").write_text("client_secret=synthetic\n")
+    assert reads_secret(command, tmp_path)
+    assert not is_allowlisted(command, cwd=tmp_path)
+
+
+def test_exclude_dir_glob_with_a_slash_excludes_one_folder(tmp_path: Path) -> None:
+    for name in ("src", "sub"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "sub" / "prod.env").write_text("client_secret=synthetic\n")
+    # grep gets `--exclude-dir src/ sub/ zz .`: only src is left out.
+    assert reads_secret("grep -rv --exclude-dir s*/ zz .", tmp_path)
+    assert not reads_secret("grep -rv --exclude-dir su*/ zz .", tmp_path)
+
+
+def test_the_same_command_after_cd_is_judged_again(tmp_path: Path) -> None:
+    for name in ("sub", "sub/new", "sub/nib"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "nib").mkdir()
+    (tmp_path / "nib" / "prod.env").write_text("client_secret=synthetic\n")
+    search = "grep -r --exclude-dir n* client_secret ."
+    assert not reads_secret(search, tmp_path)
+    assert reads_secret(f"{search} | bash -c 'cd sub; {search}'", tmp_path)
