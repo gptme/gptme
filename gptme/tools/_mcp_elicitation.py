@@ -45,7 +45,7 @@ def _mcp_params_to_elicitation_request(
         )
 
     schema = getattr(params, "requestedSchema", None)
-    if not isinstance(schema, dict) or not schema.get("properties"):
+    if not isinstance(schema, dict) or not isinstance(schema.get("properties"), dict) or not schema["properties"]:
         return ElicitationRequest(type="confirmation", prompt=prompt, default=False)
     properties = schema["properties"]
 
