@@ -21,7 +21,7 @@ from ._brace_expansion import expand_braces
 from ._credential_captured_stdin import hoisted_operands
 from ._credential_output import _SHELLS, _command_string, _last_command, _unwrap
 from ._credential_words import _hoisted_words, _split_words, argument_word
-from ._glob_reading import bash_glob_pattern, glob_matches
+from ._glob_reading import bash_glob_pattern, glob_matches, is_unclear_in_grep
 
 _LIMIT = 256
 # Names a command's globs may list after the entry budget runs out. Every
@@ -1052,7 +1052,9 @@ def _may_give_option(patterns: Iterable[str], workspace: Path | None) -> bool:
     first_parts = {bash_glob_pattern(part) for part in parts if glob.has_magic(part)}
     if not first_parts:
         return False
-    names = _matching_names(str(workspace or "."), "-?*", _Budget()) or []
+    names = _matching_names(str(workspace or "."), "-?*", _Budget())
+    if names is None:
+        return True  # too many to list, so one of them may be
     return any(
         glob_matches(os.path.basename(name), part, widest=True)
         for name in names
@@ -1335,9 +1337,9 @@ def _filter_matches(name: str, pattern: str, *, include: bool) -> bool:
 
     `[^a]` is "not a", but with POSIXLY_CORRECT set, which can't be seen here, it is
     "^ or a". An include counts in either reading, an exclude only in both. So it is
-    with a backslash, which is not read here: `\\p*` is `p*` for grep.
+    with what is not read here, such as a backslash: `\\p*` is `p*` for grep.
     """
-    if "\\" in pattern:
+    if is_unclear_in_grep(pattern):
         return include
     readings = {bash_glob_pattern(pattern, caret_negates=c) for c in (True, False)}
     matches = [fnmatch.fnmatchcase(name, reading) for reading in readings]

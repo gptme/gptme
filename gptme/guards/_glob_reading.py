@@ -21,25 +21,59 @@ _CHARACTER_CLASSES = {
     "word": "a-zA-Z0-9_",
     "xdigit": "0-9a-fA-F",
 }
-_CLASS_IN_BRACKETS = r"\[:\w+:\]|\[=.=\]|\[\..\.\]"
+_CLASS_IN_BRACKETS = r"\[:\w+:\]|\[=.=\]|\[\.(?:.|[\w-]+)\.\]"
 _BRACKETS = re.compile(rf"\[([!^]?)(\]?(?:{_CLASS_IN_BRACKETS}|[^\]])*)\]", re.DOTALL)
+# grep has no `[:word:]` or `[:ascii:]`, and `[=a=]`, `[.a.]` and a range up to a class
+# have rules of their own.
+_UNCLEAR_IN_GREP = re.compile(
+    r"\[[.=](?!\])|\[[^\]\[]*\[[.=]|-\[:"
+    r"|\[:(?!(?:alnum|alpha|blank|cntrl|digit|graph|lower|print|punct|space|upper|xdigit):\])"
+)
+
+
+def is_unclear_in_grep(pattern: str) -> bool:
+    """Whether grep may read a file name filter differently from `bash_glob_pattern`."""
+    if "\\" in pattern:
+        return True
+    if "[" not in pattern:
+        return False
+    if _UNCLEAR_IN_GREP.search(pattern):
+        return True
+    if "[:" not in pattern:
+        return False
+    # `[[:lower:]*` never ends its first bracket, so grep takes that one literally.
+    rest = re.sub(r"\[:\w+:\]", "a", pattern)
+    if _UNCLEAR_IN_GREP.search(rest):
+        return True
+    end = rest.rfind("]") + 1
+    return "[" in re.sub(r"\[[!^]?\]?[^\]]*\]", "", rest[:end]) + rest[end:]
 
 
 def bash_glob_pattern(pattern: str, *, caret_negates: bool = True) -> str:
     """Write the brackets of a glob the way Python's fnmatch reads them.
 
-    It knows neither `[^a]` for "not a" nor classes such as `[[:lower:]]`.
+    It knows neither `[^a]` for "not a" nor classes such as `[[:lower:]]`. Brackets
+    that can't be written for it become `?`, which matches more.
     """
 
-    def members(match: re.Match[str]) -> str:
+    def members(match: re.Match[str]) -> str | None:
         text = match[0]
+        inside = text[2:-2]
         if text[1] == ":":
-            return _CHARACTER_CLASSES.get(text[2:-2], "")
-        return text[2]
+            return _CHARACTER_CLASSES.get(inside)
+        # Bare, these would negate the brackets, make a range or end them.
+        return None if len(inside) > 1 or inside in "!-^]" else inside
 
     def brackets(match: re.Match[str]) -> str:
         negation = "!" if match[1] == "^" and caret_negates else match[1]
-        inside = re.sub(_CLASS_IN_BRACKETS, members, match[2], flags=re.DOTALL)
+        if any(
+            members(found) is None
+            for found in re.finditer(_CLASS_IN_BRACKETS, match[2], re.DOTALL)
+        ):
+            return "?"
+        inside = re.sub(
+            _CLASS_IN_BRACKETS, lambda m: members(m) or "", match[2], flags=re.DOTALL
+        )
         return f"[{negation}{inside}]"
 
     # After the last `]` nothing ends a bracket. Looking there for each `[` is slow.

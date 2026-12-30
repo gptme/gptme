@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from gptme.guards._glob_reading import bash_glob_pattern
-from gptme.guards._secret_reach import _filter_matches
+from gptme.guards._glob_reading import bash_glob_pattern, is_unclear_in_grep
+from gptme.guards._secret_reach import _filter_matches, _may_give_option
 from gptme.guards.secret_path import reads_secret
 from gptme.tools.shell_validation import is_allowlisted
 
@@ -43,6 +43,18 @@ def _prints_secret(folder: Path, command: str) -> bool:
         "grep -r --exclude='[[:upper:]]*' client .",
         r"grep -r --exclude='\P*' client .",
         "grep -r --exclude-dir='[[:digit:]]*' client .",
+        # grep has no such class, and reads `!` and `-` here as themselves.
+        "grep -r --exclude='[[:word:]]*' client .",
+        "grep -r --exclude='[[:ascii:]]*' client .",
+        "grep -r --exclude-dir='[[:word:]]*' client .",
+        "grep -r --exclude='[[=!=]x]*' client .",
+        "grep -r --exclude='[[.!.]x]*' client .",
+        "grep -r --exclude='[a[=-=]z]*' client .",
+        "grep -r --exclude='[!*[:digit:]*' client .",
+        "grep -r --exclude='[[:lower:]=[.]rod.env' client .",
+        "cat sub/[[=!=]p]*",
+        "cat sub/[[.hyphen.]p]*",
+        "cat sub/[![:nothing:]]*",
         "cat sub/[[:alpha:]]*",
         "cat s[[:lower:]]b/p*",
         "grep client sub/[![:upper:]]*",
@@ -88,6 +100,14 @@ def test_file_named_like_an_option(folder: Path, name: str, command: str) -> Non
     assert not is_allowlisted(command, folder)
 
 
+def test_too_many_files_to_look_for_an_option(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (folder / "-m").touch()
+    monkeypatch.setattr("gptme.guards._secret_reach._NAME_LIMIT", 1)
+    assert _may_give_option(["[-]m"], folder)
+
+
 @pytest.mark.parametrize(
     "command", ["grep client ./*", "grep client *.py", "grep -r client *.py"]
 )
@@ -121,9 +141,15 @@ def test_filters_match_as_in_the_c_library() -> None:
 
 @pytest.mark.parametrize(
     "pattern",
-    ["]" + "[[:lower" * 8000, "[" * 40000 + "]", "[" + "[:a:]" * 8000 + "["],
+    [
+        "]" + "[[:lower" * 8000,
+        "[" * 40000 + "]",
+        "[" + "[:a:]" * 8000 + "[",
+        "[" * 40000,
+    ],
 )
 def test_long_pattern_is_read_quickly(pattern: str) -> None:
     start = time.process_time()
     bash_glob_pattern(pattern)
+    is_unclear_in_grep(pattern)
     assert time.process_time() - start < 1
