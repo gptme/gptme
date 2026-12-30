@@ -45,25 +45,27 @@ _JSON_CHARS = frozenset(' \t\r\n{}[]:,"+-.0123456789' + "truefalsenullNaNInfinit
 
 
 def call_body(arguments: dict[str, Any]) -> str:
-    """What a native call runs or writes, for a person to read."""
-    for name in _BODY_ARGS:
-        if isinstance(body := arguments.get(name), str):
+    """What a native call runs or writes, for a person to read.
+
+    With other arguments, all of them: they can say whom a message goes to.
+    """
+    if len(arguments) == 1:
+        [(name, body)] = arguments.items()
+        if name in _BODY_ARGS and isinstance(body, str):
             return body
     return json.dumps(arguments, indent=2, ensure_ascii=False) if arguments else ""
 
 
 def _call_block(tool: str, arguments: dict[str, Any]) -> str:
-    body, info = call_body(arguments), tool
     path = arguments.get("path")
-    # Without a body argument, the path is in the JSON already.
-    if isinstance(path, str) and any(name in arguments for name in _BODY_ARGS):
+    rest = {name: value for name, value in arguments.items() if name != "path"}
+    if isinstance(path, str) and len(rest) == 1 and call_body(rest) in rest.values():
         if path.isprintable() and "`" not in path:
-            info = f"{tool} {path}"
-        else:
-            # The model chooses the path: a line break or a backtick in it would
-            # end the block's first line or the block, and pass for text around it.
-            body = json.dumps(arguments, indent=2)
-    return md_codeblock(info, body) + "\n"
+            return md_codeblock(f"{tool} {path}", call_body(rest)) + "\n"
+        # The model chooses the path: a line break or a backtick in it would
+        # end the block's first line or the block, and pass for text around it.
+        return md_codeblock(tool, json.dumps(arguments, indent=2)) + "\n"
+    return md_codeblock(tool, call_body(arguments)) + "\n"
 
 
 class NativeCallText:
