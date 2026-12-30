@@ -1,0 +1,15 @@
+
+--- Start of generation ---
+[08:57:04] Using model: openai/gpt-6-luna                                       
+           Using logdir:                                                        
+           ~/.local/share/gptme/logs/2026-12-30-gptme-evals-openai--gpt-6-luna-x
+           ml-e936cb93                                                          
+           Using workspace:                                                     
+           ~/.local/share/gptme/logs/2026-12-30-gptme-evals-openai--gpt-6-luna-x
+           ml-e936cb93/workspace                                                
+Skipped 5 hidden system messages (/log --hidden to show)
+User: write a script hello.py which prints "Hello, world!"
+Assistant: Thinking...                                                                                Assistant: 
+I’ll create `hello.py` in the workspace.                                                                                [08:57:07] Session: $0.00 | 1 turns | 1k context | 0% cached                    
+--- Finished generation ---
+

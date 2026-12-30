@@ -1,0 +1,22 @@
+
+--- Start of generation ---
+[08:56:56] Using model: openai/gpt-6-luna                                       
+           Using logdir:                                                        
+           ~/.local/share/gptme/logs/2026-12-30-gptme-evals-openai--gpt-6-luna-t
+           ool-4a7fecbf                                                         
+           Using workspace:                                                     
+           ~/.local/share/gptme/logs/2026-12-30-gptme-evals-openai--gpt-6-luna-t
+           ool-4a7fecbf/workspace                                               
+Skipped 5 hidden system messages (/log --hidden to show)
+User: write a script hello.py which prints "Hello, world!"
+Assistant: Thinking...                                                                                Assistant: 
+
+@save(call_d7af9a5b2e1446379eff7f2e4e585c4d):
+arguments: {"path": "hello.py"}
+print("Hello, world!")
+
+                                                                                System: ✅ Saved to hello.py
+Assistant: Thinking...                                                                                Assistant: 
+Created `hello.py` to print `Hello, world!`. Run it with `python hello.py`.                                                                                [08:57:02] Session: $0.00 | 2 turns | 1k context | 49% cached                   
+--- Finished generation ---
+
