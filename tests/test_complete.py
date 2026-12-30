@@ -312,6 +312,22 @@ class TestTodoContinuationEnforcer:
         assert "Did you mean to finish?" in result[0].content
         assert "use the `complete` tool" in result[0].content
 
+    def test_auto_reply_is_not_a_yes_to_an_offer(self):
+        """An answer that ends on an offer must not read the nudge as approval (#6543)."""
+        messages = [
+            Message("user", "Run the cue sheet and compare it with the written order."),
+            Message("assistant", "`sorted()` reorders them. Shall I apply that fix?"),
+        ]
+        manager = MagicMock()
+        manager.log = Log(messages)
+
+        [nudge] = auto_reply_hook(manager, interactive=False, prompt_queue=None)
+        assert isinstance(nudge, Message)
+        assert "not a reply from the user" in nudge.content
+        assert "only offered or suggested undone" in nudge.content
+        # Unfinished work still has to go on.
+        assert "not done yet, continue" in nudge.content
+
     def test_auto_reply_empty_todos(self):
         """Should show normal message when todo list is empty."""
         # Ensure no todos
