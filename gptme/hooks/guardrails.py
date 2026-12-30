@@ -183,12 +183,15 @@ def _read_secret_path_reason(
     the live one, so it is not used as the anchor.
     """
     path_candidates = _read_paths_from_tool_use(tool_use)
-    if preview:
-        path_candidates = path_candidates or [
+    if not path_candidates:
+        path_candidates = [
             line.strip()
-            for line in preview.splitlines()
+            for line in (preview or "").splitlines()
             if line.strip() and not line.strip().startswith("#")
         ]
+        # Without a path, read lists the working directory. The preview doesn't say
+        # so: it can be the arguments themselves, "{}".
+        path_candidates = [*path_candidates, "."]
     from ..tools.read import _configured_read_root
     from ..util.workspace import current_workspace
 
