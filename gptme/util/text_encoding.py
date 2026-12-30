@@ -39,7 +39,7 @@ _QUOTATION = re.compile(
     b"|".join(
         rb"(?:^|(?<=[\s(]))%(open)b[ \xa0]?(?=[A-Za-z\xc0-\xfe])"
         rb"[^%(open)b%(close)b\r\n]*"
-        rb"(?:(?<=[A-Z\xc0-\xde]{2})\xc9"
+        rb"(?:(?<=[A-Z\xc0-\xde]{2})\xc9[\x85\x91-\x97\x9b\xa0]?"
         rb"|(?<=[a-z\xe0-\xfe])[\xe0\xe1\xe3-\xef][\x85\x91-\x97\x9b\xa0])"
         rb"%(close)b(?![0-9A-Za-z])" % {b"open": pair[:1], b"close": pair[1:]}
         # „“ “” ‚‘ ‘’ «» ‹›
