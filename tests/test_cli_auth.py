@@ -227,11 +227,27 @@ def test_openrouter_saves_key_without_reloading_broken_main_config(
     assert isolate_user_config.read_text(encoding="utf-8") == main_config
 
 
+@pytest.fixture
+def stdout_isatty(monkeypatch: pytest.MonkeyPatch):
+    """Make the CliRunner's captured stdout report a terminal (or not)."""
+    import click.testing
+
+    def set_tty(value: bool) -> None:
+        monkeypatch.setattr(
+            click.testing._NamedTextIOWrapper, "isatty", lambda self: value
+        )
+
+    return set_tty
+
+
 @pytest.mark.parametrize(
     "error", [PermissionError("read-only"), ValueError("bad toml")]
 )
-def test_openrouter_config_write_failure_keeps_minted_key(error: Exception) -> None:
-    """If saving fails, the freshly minted key is printed instead of being lost."""
+def test_openrouter_config_write_failure_keeps_minted_key(
+    error: Exception, stdout_isatty
+) -> None:
+    """If saving fails at a terminal, the freshly minted key is printed, not lost."""
+    stdout_isatty(True)
     with (
         patch("gptme.cli.auth._is_headless", return_value=False),
         patch(
@@ -245,6 +261,26 @@ def test_openrouter_config_write_failure_keeps_minted_key(error: Exception) -> N
     assert "OPENROUTER_API_KEY=sk-or-v1-minted-key" in result.output
     assert str(error) in result.output
     assert "Authentication successful" not in result.output
+
+
+def test_openrouter_config_write_failure_does_not_print_key_off_terminal(
+    stdout_isatty,
+) -> None:
+    """Off a terminal (agent shell tool, file, pipe) the key must not be printed."""
+    stdout_isatty(False)
+    with (
+        patch("gptme.cli.auth._is_headless", return_value=False),
+        patch(
+            "gptme.llm.llm_openrouter_subscription.oauth_get_api_key",
+            return_value="sk-or-v1-minted-key",
+        ),
+        patch("gptme.config.set_config_value", side_effect=PermissionError("ro")),
+    ):
+        result = CliRunner().invoke(main, ["openrouter"])
+    assert result.exit_code == 1
+    assert "sk-or-v1-minted-key" not in result.output
+    assert "not saved" in result.output
+    assert "https://openrouter.ai/settings/keys" in result.output
 
 
 @pytest.mark.parametrize(

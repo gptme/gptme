@@ -826,21 +826,30 @@ def auth_openrouter(no_browser: bool):
         set_config_value("env.OPENROUTER_API_KEY", api_key, local=True, reload=False)
     except Exception as exc:
         # The OAuth exchange already minted a permanent key on the user's
-        # OpenRouter account; the only copy is in memory. Print it so it is
-        # not lost along with the failed write.
+        # OpenRouter account; the only copy is in memory. Show it only to a
+        # person at a terminal: when an agent runs this in a shell tool, or the
+        # output goes to a file or pipe, the key would land in the conversation
+        # (and at the model provider) or in a log.
         console.print(
             f"\n[red bold]✗ Could not save the API key to your gptme config:"
             f" {escape(str(exc))}[/red bold]"
         )
-        console.print(
-            "\nYour new OpenRouter API key was created but not saved. Keep it"
-            " safe, then either fix the config file and add it manually as"
-            " [cyan]env.OPENROUTER_API_KEY[/cyan] (e.g. in"
-            " [cyan]config.local.toml[/cyan]), or export it:"
-        )
-        console.print(
-            f"\n  OPENROUTER_API_KEY={api_key}\n", markup=False, highlight=False
-        )
+        if sys.stdout.isatty():
+            console.print(
+                "\nYour new OpenRouter API key was created but not saved. Keep it"
+                " safe, then either fix the config file and add it manually as"
+                " [cyan]env.OPENROUTER_API_KEY[/cyan] (e.g. in"
+                " [cyan]config.local.toml[/cyan]), or export it:"
+            )
+            console.print(
+                f"\n  OPENROUTER_API_KEY={api_key}\n", markup=False, highlight=False
+            )
+        else:
+            console.print(
+                "\nYour new OpenRouter API key was created but not saved. It is not"
+                " printed because stdout is not a terminal; run `gptme-auth"
+                " openrouter` again from a terminal after fixing the config file."
+            )
         console.print(
             "You can revoke the key at https://openrouter.ai/settings/keys"
             " if you do not need it."
