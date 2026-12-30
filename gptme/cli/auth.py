@@ -261,6 +261,17 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
         status = e.response.status_code if e.response is not None else "unknown"
         console.print(f"[red]✗ Authorization request failed: {status}[/red]")
         sys.exit(1)
+    except (
+        requests.exceptions.MissingSchema,
+        requests.exceptions.InvalidSchema,
+        requests.exceptions.InvalidURL,
+    ):
+        console.print(f"[red]✗ Invalid auth URL: {escape(auth_base)}[/red]")
+        console.print("  Include the scheme, e.g. --auth-url https://example.com")
+        sys.exit(1)
+    except requests.exceptions.RequestException as e:
+        console.print(f"[red]✗ Authorization request failed: {escape(str(e))}[/red]")
+        sys.exit(1)
 
     try:
         data = resp.json()

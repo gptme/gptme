@@ -137,6 +137,24 @@ def test_authorize_timeout_exits_cleanly():
     assert not isinstance(result.exception, requests.exceptions.Timeout)
 
 
+@pytest.mark.parametrize("auth_url", ["example.com", "ftp://example.com", "http://"])
+def test_login_invalid_auth_url_exits_cleanly(auth_url):
+    """A schemeless/unsupported --auth-url is a clean CLI error, not a traceback."""
+    # No requests.post mock: requests itself rejects the URL before any I/O.
+    result = CliRunner().invoke(main, ["login", "--auth-url", auth_url, "--no-browser"])
+    assert result.exit_code == 1
+    assert "Invalid auth URL" in result.output
+    assert "https://" in result.output
+    assert not isinstance(result.exception, requests.exceptions.RequestException)
+
+
+def test_authorize_other_request_error_exits_cleanly():
+    result, _, _, _ = _login([requests.exceptions.TooManyRedirects("loop")])
+    assert result.exit_code == 1
+    assert "Authorization request failed" in result.output
+    assert not isinstance(result.exception, requests.exceptions.RequestException)
+
+
 def test_persistent_network_error_stops_at_deadline_and_reports_cause():
     """Repeated transient failures end at the device-code deadline, nonzero, with the cause."""
     clock = {"t": 0.0}
