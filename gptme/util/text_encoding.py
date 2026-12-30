@@ -9,6 +9,10 @@ import re
 # Tab, line breaks, form feed and escape (terminal colours) are fine.
 _NOT_TEXT = re.compile(r"[\x00-\x08\x0e-\x1a\x1c-\x1f\x7f-\x9f\ufeff\ufffe\uffff]")
 
+# UTF-8 read as Windows-1252, where nobody writes this: a capital letter and a symbol
+# after a small letter, as in "CafÃ©", or "â€", the start of every curly quote.
+_GARBLED = re.compile(rb"[a-z][\xc2-\xd6\xd8-\xde][\x80-\xbf]|\xe2\x80[\x80-\xbf]")
+
 _PLAIN = re.compile(r"[0-9A-Za-z]")
 
 ENCODING_NAMES = {"utf-8": "UTF-8", "utf-16": "UTF-16", "cp1252": "Windows-1252"}
@@ -86,12 +90,17 @@ def guess_text(data: bytes, *, complete: bool = True) -> tuple[str, str] | None:
     return text, "cp1252"
 
 
+def _high_bytes(data: bytes) -> int:
+    return sum(byte > 127 for byte in data)
+
+
 def is_garbled_utf8(text: str, start: bytes = b"") -> bool:
     """Whether text decoded as Windows-1252 is UTF-8, with "Ã¤" for every "ä".
 
     ``start`` is the start of the file, which was taken for Windows-1252. Real
     Windows-1252 has such pairs too, as in French "é »" with a hard space. So the
     UTF-8 characters must outnumber the bytes that are none, here and in ``start``.
+    Where the pairs can't be Windows-1252, a few bytes in ``start`` say nothing.
     """
     # Five bytes mean nothing in Windows-1252. The usual one is the end of "”".
     data = b"\x9d".join(
@@ -103,9 +112,10 @@ def is_garbled_utf8(text: str, start: bytes = b"") -> bool:
         for c in data.decode("utf-8", "ignore")
         if not c.isascii() and not "\u07c0" <= c <= "\u07ff"
     ]
-    high_bytes = sum(byte > 127 for byte in data + start)
-    others = high_bytes - sum(len(c.encode()) for c in characters)
-    return len(characters) > others
+    others = _high_bytes(data) - sum(len(c.encode()) for c in characters)
+    return len(_GARBLED.findall(data)) > others or len(
+        characters
+    ) > others + _high_bytes(start)
 
 
 def encoding_note(codec: str, what: str = "file") -> str:

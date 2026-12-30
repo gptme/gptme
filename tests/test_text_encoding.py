@@ -164,6 +164,19 @@ def test_one_damaged_byte_does_not_garble_a_large_utf8_file(
     assert "contains invalid UTF-8 bytes" in content
 
 
+@pytest.mark.parametrize("line", ["Café", "it’s", "10 m² für Käse", "say “hi”"])
+def test_a_few_damaged_bytes_do_not_garble_one_letter_far_down(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: str
+) -> None:
+    monkeypatch.setattr("gptme.tools.read._MAX_READ_BYTES", 1001)
+    path = tmp_path / "app.log"
+    path.write_bytes(b"it\x92s\n" * 5 + b"plain\n" * 300 + line.encode())
+    lines = {"path": str(path), "start_line": "306", "end_line": "306"}
+    content = next(iter(execute_read(None, None, lines))).content
+    assert f"306\t{line}\n" in content
+    assert "guess" not in content
+
+
 @pytest.mark.parametrize(
     "line", ["Er rief „Gruß“ und ging.", "Maß…", "Straße–Köln", "mangé\u00a0» dit-il"]
 )
