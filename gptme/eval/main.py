@@ -814,7 +814,8 @@ def main(
             results_files.append(str(p / "eval_results.csv"))
         elif p.suffix == ".csv":
             if not p.is_file():
-                raise click.UsageError(f"Results file '{f}' not found.")
+                problem = "is not a file" if p.exists() else "not found"
+                raise click.UsageError(f"Results file '{f}' {problem}.")
             results_files.append(f)
         else:
             eval_names.append(f)
@@ -1095,7 +1096,7 @@ def _read_case_results(cases_file: Path) -> list[CaseResult]:
     if not cases_file.exists() or not cases_file.stat().st_size:
         return []
     with (
-        open(cases_file, encoding="utf-8", newline="") as csvfile,
+        open(cases_file, encoding="utf-8", errors="replace", newline="") as csvfile,
         _csv_rows(csvfile, cases_file, _CASE_COLUMNS) as rows,
     ):
         return [

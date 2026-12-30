@@ -50,8 +50,10 @@ def test_unknown_eval_names_the_closest_one(run):
     assert "--list" in output
 
 
-def test_missing_results_file(run):
+def test_missing_results_file(run, tmp_path):
     assert "Results file 'nope.csv' not found" in run("nope.csv")
+    (tmp_path / "dir.csv").mkdir()
+    assert "Results file 'dir.csv' is not a file" in run("dir.csv")
 
 
 @pytest.mark.parametrize("content", ["", "a,b\n1,2\n"])
@@ -77,7 +79,7 @@ def test_damaged_row_names_the_file_and_line(run, tmp_path, bad_row):
         (b"Case,Passed,Duration\nc,true,n/a\n", "line 2:"),
         (b"Case,Passed,Duration\nc,true\n", "line 2:"),
         (b"Case,Passed\nc,true\n", "missing columns: Duration"),
-        (b"\xff\xfe", "line"),
+        (b"\xff\xfe", "missing columns: Case, Duration, Passed"),
     ],
 )
 def test_damaged_cases_file_is_the_one_named(run, tmp_path, cases, message):
