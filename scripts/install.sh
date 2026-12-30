@@ -68,13 +68,19 @@ resolve() (
 )
 
 # What an earlier `uv tool install` put into gptme: its extras on the first line, then
-# the options for the packages added with --with. $1 is the folder of the installed gptme.
-# Its own Python reads the receipt; the machine may have no other.
+# the options for the packages added with --with. $1 is the receipt, the rest is the
+# Python to read it with.
 read_receipt() {
-  "$1/bin/python" -I - "$1/uv-receipt.toml" 2>/dev/null <<'PY'
+  receipt=$1
+  shift
+  "$@" -I - "$receipt" 2>/dev/null <<'PY'
 import sys
-import tomllib
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
+
+try:
+    import tomllib
+except ImportError:  # Python 3.10, where gptme itself brings tomlkit
+    import tomlkit as tomllib
 
 
 def spell(r):
@@ -182,7 +188,10 @@ if [ "$INSTALLER" = "uv" ]; then
   TOOL=$(uv tool dir 2>/dev/null) || TOOL="${UV_TOOL_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/uv/tools}"
   TOOL="$TOOL/gptme"
   if [ -f "$TOOL/uv-receipt.toml" ]; then
-    if KEPT=$(read_receipt "$TOOL"); then
+    # The installed gptme's own Python, as the machine may have no other. If that one is
+    # gone, any that uv finds or gets: the install below needs it too.
+    if KEPT=$(read_receipt "$TOOL/uv-receipt.toml" "$TOOL/bin/python") ||
+      KEPT=$(read_receipt "$TOOL/uv-receipt.toml" uv run --no-project --python "$UV_PYTHON_RANGE" python); then
       KEPT_EXTRAS=
       FIRST=1
       while IFS= read -r line; do

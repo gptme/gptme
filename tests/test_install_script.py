@@ -137,7 +137,8 @@ def updating(machine):
         bin_dir / "uv",
         UV_STUB.replace('echo "uv $*"', "printf '%s\\n' uv \"$@\"").replace(
             '"tool dir --bin")',
-            '"tool dir") echo "$HOME/tools" ;;\n  "tool dir --bin")',
+            # No Python to be had from uv, unless a test gives it one.
+            '"tool dir") echo "$HOME/tools" ;;\n  "run "*) exit 2 ;;\n  "tool dir --bin")',
         ),
     )
     tool = home / "tools" / "gptme"
@@ -189,6 +190,44 @@ def test_update_keeps_what_was_added_when_uv_is_not_on_path(updating):
     default = home / ".local" / "share" / "uv" / "tools"
     default.mkdir(parents=True)
     tool.rename(default / "gptme")
+
+    result = run()
+
+    assert result.returncode == 0, result.stderr
+    calls = (home / "calls").read_text().splitlines()
+    assert "wikipedia" in calls
+    assert "gptme[browser,server]" in calls
+
+
+def test_update_keeps_what_was_added_on_python_3_10(updating):
+    """It has no tomllib. gptme's own tomlkit reads the receipt."""
+    tool, home, run = updating
+    python = tool / "bin" / "python"
+    python.unlink()
+    hide = "import sys; sys.modules['tomllib'] = None; sys.argv = sys.argv[2:]; exec(sys.stdin.read())"
+    _write(python, f'#!/bin/sh\nexec "{sys.executable}" -c "{hide}" "$@"\n')
+
+    result = run()
+
+    assert result.returncode == 0, result.stderr
+    calls = (home / "calls").read_text().splitlines()
+    assert "wikipedia" in calls
+    assert "gptme[browser,server]" in calls
+
+
+def test_update_keeps_what_was_added_when_its_python_is_gone(updating):
+    tool, home, run = updating
+    python = tool / "bin" / "python"
+    python.unlink()
+    python.symlink_to(home / "removed-python")
+    stub = home.parent / "bin" / "uv"
+    # uv run --no-project --python RANGE python ARGS...
+    _write(
+        stub,
+        stub.read_text().replace(
+            '"run "*) exit 2', f'"run "*) shift 5; exec "{sys.executable}" "$@"'
+        ),
+    )
 
     result = run()
 
