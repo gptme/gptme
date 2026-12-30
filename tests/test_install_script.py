@@ -150,31 +150,9 @@ def test_last_lines_start_gptme_in_the_same_terminal(machine, installer):
         "gptme",
     ]
     assert _type(commands, home, str(bin_dir)) == "1.2.3\n"
-
-
-@pytest.mark.parametrize(
-    ("env", "profile_done"),
-    [
-        ({}, True),
-        ({"UV_INSTALL_DIR": "uv"}, False),
-        ({"UV_NO_MODIFY_PATH": "1"}, False),
-    ],
-)
-def test_new_terminals_after_installing_uv(machine, env, profile_done):
-    """The uv installer only adds uv's own directory to the shell profile."""
-    bin_dir, home, run = machine
-    _write(home / "uv-stub", UV_STUB)
-    curl = BOOTSTRAP_CURL
-    if "UV_INSTALL_DIR" in env:
-        env = {"UV_INSTALL_DIR": str(home / "uv")}
-        curl = curl.replace("$HOME/.local/bin", "$HOME/uv")
-    _write(bin_dir / "curl", curl)
-
-    result = run("--no-extras", **env)
-
-    assert result.returncode == 0, result.stderr
-    assert ("In a new terminal, gptme is enough" in result.stdout) == profile_done
-    assert "export line" in result.stdout
+    assert ("If a new terminal does not find gptme" in result.stdout) == (
+        installer == "none"
+    )
 
 
 def test_finds_uv_installed_next_to_xdg_data_home(machine):

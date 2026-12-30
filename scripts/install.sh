@@ -240,14 +240,8 @@ else
   printf '\nTo start gptme in this terminal, run:\n'
   printf '  %s\n  \033[1mgptme\033[0m\n\n' "export PATH=\"$BIN_DIR:\$PATH\""
   if [ "$FOUND" = missing ] && [ "$BOOTSTRAP_UV" -eq 1 ]; then
-    # The uv installer adds uv's own directory to the profiles of the usual shells. With
-    # UV_INSTALL_DIR that is not the one gptme is in.
-    if [ "$(command -v uv)" = "$BIN_DIR/uv" ] && [ -z "${UV_NO_MODIFY_PATH:-}" ]; then
-      printf 'In a new terminal, gptme is enough. If it is not found there, add the export line\n'
-      printf 'to your shell profile.\n\n'
-    else
-      printf 'So that new terminals find gptme, add the export line to your shell profile.\n\n'
-    fi
+    # The uv installer usually did this, but not with UV_INSTALL_DIR or UV_NO_MODIFY_PATH.
+    printf 'If a new terminal does not find gptme, add the export line to your shell profile.\n\n'
   fi
 fi
 printf 'Docs: https://gptme.org/docs/getting-started.html\n'
