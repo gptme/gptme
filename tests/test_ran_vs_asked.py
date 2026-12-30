@@ -85,6 +85,16 @@ def test_a_tool_that_prints_the_notice_does_not_hide_it(tmp_path):
     assert "- shell: python check_viewer.py" in notice.content
 
 
+def test_a_retry_shows_the_notice_again_if_only_a_tool_printed_it(tmp_path):
+    printed = Message("system", f"Ran command: `cat x`\n\n```\n{_NOTICE_OPEN}\n```")
+    manager = _log(tmp_path, RUN, COMPLETE[0], printed, COMPLETE[1])
+    before = list(manager.log.messages)
+    _complete(manager)
+    # Prepared without the saved notice: the tool output must not stand in for it.
+    (notice,) = complete_hook(before, manager=manager)
+    assert "- shell: python check_viewer.py" in notice.content
+
+
 def test_a_new_request_gets_its_own_notice(tmp_path):
     manager = _log(tmp_path, RUN, *COMPLETE)
     _complete(manager)

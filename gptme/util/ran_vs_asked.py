@@ -90,14 +90,17 @@ def shows_notice(messages: list[Message]) -> bool:
     """Whether a snapshot from ``prepare_messages`` still shows that notice.
 
     Preparing can merge system messages and drop the metadata, so the text
-    counts too. A tool result with a ``call_id`` never does.
+    counts too. A tool result with a ``call_id`` never does, nor do the words in
+    a code block, where a tool printed them.
     """
+    from .unrun_results import has_own_line
+
     return any(
         _is_notice(m)
         or (
             m.role == "system"
             and m.call_id is None
-            and _NOTICE_OPEN in (m.content or "")
+            and has_own_line(m.content or "", _NOTICE_OPEN)
         )
         for m in _after_last_assistant(messages)
     )
