@@ -181,6 +181,121 @@ class TestUninstallSkill:
         manifest = get_manifest()
         assert "test-skill" not in manifest.skills
 
+    @pytest.mark.parametrize(
+        "entry_kind", ["directory", "symlink", "dangling", "missing"]
+    )
+    @pytest.mark.parametrize("failure", ["replace", "mkstemp"])
+    def test_uninstall_preserves_skill_when_manifest_save_fails(
+        self,
+        skill_dir: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        entry_kind: str,
+        failure: str,
+    ) -> None:
+        import errno
+        import os
+        import shutil
+        import tempfile
+
+        from gptme.lessons.installer import get_manifest_path
+
+        assert install_skill(str(skill_dir))[0]
+        installed = get_skills_dir() / "test-skill"
+        content = (installed / "SKILL.md").read_bytes()
+        if entry_kind != "directory":
+            shutil.rmtree(installed)
+            if entry_kind == "symlink":
+                installed.symlink_to(skill_dir, target_is_directory=True)
+            elif entry_kind == "dangling":
+                installed.symlink_to(skill_dir / "missing", target_is_directory=True)
+        manifest_path = get_manifest_path()
+        before = manifest_path.read_bytes()
+
+        def fail_replace(src: Path, dst: Path) -> None:
+            raise OSError(errno.EBUSY, "Device or resource busy", str(dst))
+
+        def fail_mkstemp(*args: object, **kwargs: object) -> None:
+            raise PermissionError(
+                errno.EACCES, "Permission denied", str(manifest_path.parent)
+            )
+
+        if failure == "replace":
+            monkeypatch.setattr(os, "replace", fail_replace)
+        else:
+            monkeypatch.setattr(tempfile, "mkstemp", fail_mkstemp)
+
+        success, message = uninstall_skill("test-skill")
+
+        assert not success
+        assert "Failed to uninstall" in message
+        assert manifest_path.read_bytes() == before
+        assert "test-skill" in get_manifest().skills
+        assert [p.name for p in get_skills_dir().iterdir()] == (
+            [] if entry_kind == "missing" else ["test-skill"]
+        )
+        if entry_kind in ("symlink", "dangling"):
+            assert installed.is_symlink()
+        if entry_kind in ("directory", "symlink"):
+            assert (installed / "SKILL.md").read_bytes() == content
+        assert (skill_dir / "SKILL.md").read_bytes() == content
+        assert not list(manifest_path.parent.glob(".installed-skills.yaml.*.tmp"))
+
+    def test_uninstall_with_readonly_manifest_directory(self, skill_dir: Path) -> None:
+        import os
+        import stat
+
+        from gptme.lessons.installer import get_manifest_path
+
+        if os.geteuid() == 0:
+            pytest.skip("root bypasses directory write permissions")
+        assert install_skill(str(skill_dir))[0]
+        manifest_path = get_manifest_path()
+        before = manifest_path.read_bytes()
+        original_mode = stat.S_IMODE(manifest_path.parent.stat().st_mode)
+        manifest_path.parent.chmod(0o500)
+        try:
+            success, message = uninstall_skill("test-skill")
+            assert not success
+            assert "Permission denied" in message
+            assert manifest_path.read_bytes() == before
+            assert (get_skills_dir() / "test-skill" / "SKILL.md").is_file()
+            assert [p.name for p in get_skills_dir().iterdir()] == ["test-skill"]
+        finally:
+            manifest_path.parent.chmod(original_mode)
+
+    def test_uninstall_retains_backup_when_rollback_fails(
+        self, skill_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import os
+
+        from gptme.lessons.installer import get_manifest_path
+
+        assert install_skill(str(skill_dir))[0]
+        manifest_path = get_manifest_path()
+        before = manifest_path.read_bytes()
+        original_rename = Path.rename
+
+        def fail_replace(src: Path, dst: Path) -> None:
+            raise OSError("manifest is busy")
+
+        def fail_restore(src: Path, dst: Path) -> Path:
+            if src.name == "old":
+                raise OSError("cannot restore")
+            return original_rename(src, dst)
+
+        monkeypatch.setattr(os, "replace", fail_replace)
+        monkeypatch.setattr(Path, "rename", fail_restore)
+        success, message = uninstall_skill("test-skill")
+
+        assert not success
+        assert "Rollback failed" in message
+        assert manifest_path.read_bytes() == before
+        (staging,) = get_skills_dir().glob(".skill-uninstall-*")
+        assert str(staging) in message
+        assert (staging / "old" / "SKILL.md").read_bytes() == (
+            skill_dir / "SKILL.md"
+        ).read_bytes()
+
     def test_uninstall_nonexistent(self):
         success, msg = uninstall_skill("nonexistent")
         assert not success
