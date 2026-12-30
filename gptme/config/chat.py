@@ -205,12 +205,17 @@ _SAMPLING_MAX = {"temperature": 2.0, "top_p": 1.0}
 _OWNED_SECTIONS = frozenset({"chat", "env", "mcp"})
 
 
-def _title_from_text(text: str) -> ChatTitle:
-    """The title in config.toml text; none if the text is not valid TOML."""
+def _title_from_text(text: str) -> ChatTitle | None:
+    """The title in config.toml text, or None if the text cannot be parsed.
+
+    Same parser as from_logdir: tomlkit may refuse text that tomllib reads.
+    """
     try:
+        if tomllib is not None:
+            return read_title(tomllib.loads(text))
         return read_title(tomlkit.loads(text))
-    except (TOMLKitError, RecursionError):
-        return ChatTitle()
+    except _CHAT_CONFIG_LOAD_ERRORS:
+        return None
 
 
 def _restore_unowned(
@@ -1085,7 +1090,9 @@ class ChatConfig:
                 # rather than replace a file we could not see.
                 doc = tomlkit.parse(tomlkit.dumps(config_dict))
                 _restore_unowned(doc, existing_text, keep_raw, self)
-            title = self._apply_title(doc, _title_from_text(existing_text))
+            title = self._apply_title(
+                doc, _title_from_text(existing_text) or self.title
+            )
         else:
             doc = tomlkit.parse(tomlkit.dumps(config_dict))
             if self._title_change is not None:

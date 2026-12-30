@@ -317,6 +317,8 @@ def try_auto_name(
     # A rename, pin or undo while the name is generated makes it stale, also when
     # the conversation is unnamed again by then.
     title = getattr(config, "_title", None)
+    if title is not None and title.pinned:
+        return None
     revision = title.revision if title is not None else None
 
     assistant_count = sum(1 for m in messages if m.role == "assistant")

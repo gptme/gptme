@@ -275,3 +275,35 @@ def test_slash_rename_records_who_chose_the_name(logs, monkeypatch):
     monkeypatch.setattr(auto_naming, "generate_llm_name", slow)
     _rename(manager, "auto")
     assert _title(logdir).name == "from the sidebar"
+
+
+def test_pinned_without_a_name_is_not_named(logs, monkeypatch):
+    logdir = _chat(logs)
+    update_conversation_title(logdir.name, pinned=True)
+    assert _auto_name(logdir, monkeypatch) is None
+    assert (_title(logdir).name, _title(logdir).pinned) == (None, True)
+    update_conversation_title(logdir.name, pinned=False)
+    assert _auto_name(logdir, monkeypatch) == "Generated"
+
+
+def test_settings_save_keeps_the_title_when_tomlkit_cannot_parse(logs, monkeypatch):
+    import tomlkit
+
+    from gptme.config import chat as chat_module
+
+    logdir = _chat(logs)
+    rename_conversation(logdir.name, "Mine")
+    before = _title(logdir)
+    config = ChatConfig.from_logdir(logdir)
+    config.model = "a/b"
+
+    def refuse(text):
+        raise chat_module.TOMLKitError("unparseable for tomlkit")
+
+    with monkeypatch.context() as m:
+        m.setattr(tomlkit, "loads", refuse)
+        config.save()
+    saved = ChatConfig.from_logdir(logdir)
+    assert (saved.name, saved.model) == ("Mine", "a/b")
+    if chat_module.tomllib is not None:  # else nothing could read the table
+        assert saved.title == before
