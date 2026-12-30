@@ -32,6 +32,10 @@ BANK = "Empfänger;Betrag\r\nBäckerei Größenwahn;-7,40 €\r\nCafé Köln;-12
         # The last byte could also be the first of a longer UTF-8 character.
         ("Name;Ort\r\nJosé".encode("cp1252"), "cp1252"),
         ("CAFÉ".encode("cp1252"), "cp1252"),
+        # A letter and a closing quote can be one character in UTF-8.
+        ("Er schrieb „Gruß“ und ‚Spaß‘ – mehr nicht.\n".encode("cp1252"), "cp1252"),
+        ("«\u00a0C’est mangé\u00a0», dit Zoé…\n".encode("cp1252"), "cp1252"),
+        ("LE CAFÉ’S\n".encode("cp1252"), "cp1252"),
     ],
 )
 def test_reads_text_in_another_encoding(data: bytes, codec: str) -> None:
@@ -50,6 +54,12 @@ def test_reads_text_in_another_encoding(data: bytes, codec: str) -> None:
             "José → ok\n".encode() + b"caf\xe9\nna\xefve\nr\xe9sum\xe9\n" * 9,
             id="one-utf8-line-among-many-others",
         ),
+        pytest.param("«\u00a0été\u00a0»\n".encode() + b"\xe9\n", id="french-utf8"),
+        pytest.param("sœur\n".encode() + b"\xe9\n", id="utf8-oe"),
+        pytest.param("Constanța\n".encode() + b"\xe9\n", id="utf8-romanian"),
+        pytest.param("Nguyễn SƠN\n".encode() + b"\xe9\n", id="utf8-vietnamese"),
+        pytest.param("są\n".encode() + b"\xe9\n", id="utf8-polish"),
+        pytest.param("привет\n".encode() + b"\xe9\n", id="utf8-russian"),
         pytest.param("notes”".encode()[:-1], id="utf8-cut-in-a-character"),
         pytest.param("notes é".encode()[:-1], id="utf8-cut-after-one-byte"),
         pytest.param(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj\n", id="pdf"),

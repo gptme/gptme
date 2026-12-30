@@ -22,6 +22,17 @@ _GARBLED = re.compile(
     rb"|\xf0\x9f[\x80-\xbf]{2}"
 )
 
+# The other way round, Windows-1252 that happens to be valid UTF-8: the last letter of a
+# word and closing quotes, dashes, dots or hard spaces, as in "„Gruß“", "CAFÉ’S" or
+# French "« été »". Capitals up to "Æ" and "â" are left out: in UTF-8, "à", "ą", "Ơ" and
+# the lines of a table start with them. "»" comes last, or it would be "ễ" in "Nguyễn".
+_WORD_AND_QUOTE = re.compile(
+    rb"(?<=[a-z\xe0-\xfe])\xdf[\x85\x91-\x97\x9b\xa0\xab\xbb]"
+    rb"|(?<=[A-Z\xc0-\xde])[\xc7-\xde][\x85\x91-\x97\x9b\xa0\xab\xbb]"
+    rb"|(?<=[a-z\xe0-\xfe])[\xe0\xe1\xe3-\xef]"
+    rb"[\x85\x91-\x97\x9b\xa0][\x85\x91-\x97\x9b\xa0\xab\xbb]"
+)
+
 _PLAIN = re.compile(r"[0-9A-Za-z]")
 
 ENCODING_NAMES = {"utf-8": "UTF-8", "utf-16": "UTF-16", "cp1252": "Windows-1252"}
@@ -82,7 +93,8 @@ def guess_text(data: bytes, *, complete: bool = True) -> tuple[str, str] | None:
     # UTF-8 with a broken byte, or cut in the middle of a character, is still UTF-8:
     # read as Windows-1252, its good characters would be garbled too. One of them is
     # enough to tell, because in Windows-1252 they are pairs such as "Ã¤".
-    if _special(data.decode("utf-8", "ignore")) or _only_cut_short(
+    rest = _WORD_AND_QUOTE.sub(b" ", data)
+    if _special(rest.decode("utf-8", "ignore")) or _only_cut_short(
         data, complete=complete
     ):
         return None
