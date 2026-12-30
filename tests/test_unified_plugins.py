@@ -868,6 +868,346 @@ class TestUnifiedRegistry:
         assert errors[0][0] == "bad_init"
         assert isinstance(errors[0][1], RuntimeError)
 
+    def test_concurrent_discovery_inits_plugin_once(self):
+        """Concurrent discover_all_plugins() calls run a plugin's init() once."""
+        import threading
+        import time
+
+        init_calls = 0
+        init_calls_lock = threading.Lock()
+
+        def slow_init(config):
+            nonlocal init_calls
+            with init_calls_lock:
+                init_calls += 1
+            time.sleep(0.05)
+
+        plugin = GptmePlugin(name="concurrent-plugin", init=slow_init)
+        barrier = threading.Barrier(4)
+        results: list[list[GptmePlugin]] = []
+        failures: list[BaseException] = []
+
+        def worker():
+            try:
+                barrier.wait()
+                results.append(discover_all_plugins())
+            except BaseException as exc:  # pragma: no cover - reported below
+                failures.append(exc)
+
+        with (
+            patch(
+                "gptme.plugins.registry.discover_entrypoint_plugins",
+                return_value=(plugin,),
+            ),
+            patch(
+                "gptme.plugins.registry._discover_legacy_provider_plugins",
+                return_value=[],
+            ),
+            patch("gptme.config.get_config") as mock_config,
+        ):
+            mock_config.return_value = MagicMock()
+            threads = [threading.Thread(target=worker) for _ in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+
+        assert not failures
+        assert len(results) == 4
+        assert init_calls == 1
+
+    @pytest.mark.slow
+    def test_init_may_reenter_discovery(self):
+        """Unconditional nested discovery initializes each plugin once, without deadlock."""
+        import subprocess
+        import textwrap
+
+        # Keep a deadlocked registry and its patches out of the pytest process:
+        # subprocess.run kills and waits for the child if the timeout expires.
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                textwrap.dedent(
+                    """\
+                    from unittest.mock import MagicMock, patch
+                    from gptme.plugins.plugin import GptmePlugin
+                    from gptme.plugins.registry import clear_registry, discover_all_plugins
+
+                    calls = {"first": 0, "second": 0}
+                    errors = []
+
+                    def init(name):
+                        def reentrant_init(config):
+                            calls[name] += 1
+                            discover_all_plugins(errors=errors)
+                        return reentrant_init
+
+                    plugins = tuple(GptmePlugin(name=name, init=init(name)) for name in calls)
+                    with (
+                        patch("gptme.plugins.registry.discover_entrypoint_plugins", return_value=plugins),
+                        patch("gptme.plugins.registry._discover_legacy_provider_plugins", return_value=[]),
+                        patch("gptme.config.get_config", return_value=MagicMock()),
+                    ):
+                        assert discover_all_plugins(errors=errors) == list(plugins)
+                        assert discover_all_plugins(errors=errors) == list(plugins)
+                        assert calls == {"first": 1, "second": 1}, calls
+                        assert not errors, errors
+                    clear_registry()
+                    """
+                ),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    def test_clear_registry_waits_for_in_flight_discovery(self):
+        """A reset cannot interleave with a running discovery, and re-inits after it."""
+        import threading
+
+        entered = threading.Event()
+        release = threading.Event()
+        clear_blocked = threading.Event()
+        clear_done = threading.Event()
+        init_calls = 0
+
+        class ObservedLock:
+            """Signal actual contention, not just that a thread was started."""
+
+            def __init__(self):
+                self.lock = threading.RLock()
+
+            def __enter__(self):
+                if not self.lock.acquire(blocking=False):
+                    clear_blocked.set()
+                    self.lock.acquire()
+                return self
+
+            def __exit__(self, *args):
+                self.lock.release()
+
+        def blocking_init(config):
+            nonlocal init_calls
+            init_calls += 1
+            entered.set()
+            release.wait(5)
+
+        plugin = GptmePlugin(name="blocking-plugin", init=blocking_init)
+
+        def run_discovery():
+            discover_all_plugins()
+
+        def run_clear():
+            clear_registry()
+            clear_done.set()
+
+        with (
+            patch("gptme.plugins.registry._discovery_lock", ObservedLock()),
+            patch(
+                "gptme.plugins.registry.discover_entrypoint_plugins",
+                return_value=(plugin,),
+            ),
+            patch(
+                "gptme.plugins.registry._discover_legacy_provider_plugins",
+                return_value=[],
+            ),
+            patch("gptme.config.get_config", return_value=MagicMock()),
+        ):
+            worker = threading.Thread(target=run_discovery)
+            clearer = threading.Thread(target=run_clear)
+            worker.start()
+            try:
+                assert entered.wait(5), "discovery never reached the plugin init"
+                clearer.start()
+                assert clear_blocked.wait(5), (
+                    "reset never contended on discovery's lock"
+                )
+                assert not clear_done.is_set(), "reset interleaved with discovery"
+            finally:
+                release.set()
+                worker.join(5)
+                if clearer.ident is not None:
+                    clearer.join(5)
+
+            assert not worker.is_alive()
+            assert not clearer.is_alive()
+            assert clear_done.is_set(), "clear_registry() never completed"
+            assert get_all_plugins() == []
+
+            # The in-progress marker did not survive the reset, so discovery
+            # initializes the plugin again instead of skipping it forever.
+            assert discover_all_plugins() == [plugin]
+            assert get_all_plugins() == [plugin]
+
+        assert init_calls == 2
+
+    def test_clear_registry_keeps_lock_through_entrypoint_cache_reset(self):
+        """Discovery must not acquire the lock before cache invalidation finishes."""
+        import threading
+
+        from gptme.plugins import registry
+
+        acquired: list[bool] = []
+
+        def try_discovery_lock():
+            locked = registry._discovery_lock.acquire(blocking=False)
+            acquired.append(locked)
+            if locked:
+                registry._discovery_lock.release()
+
+        def clearing_cache():
+            # Probe from a different thread: the lock is reentrant on this one.
+            worker = threading.Thread(target=try_discovery_lock)
+            worker.start()
+            worker.join(5)
+            assert not worker.is_alive()
+
+        with patch(
+            "gptme.plugins.entrypoints.clear_entrypoint_cache",
+            side_effect=clearing_cache,
+        ):
+            clear_registry()
+
+        assert acquired == [False], "discovery could enter before the cache was reset"
+
+    def test_reentrant_discovery_initializes_plugins_it_adds(self):
+        """A nested discovery from an init() initializes newly added plugins once."""
+        import threading
+
+        initialized: list[str] = []
+        initialized_lock = threading.Lock()
+
+        def record(name):
+            with initialized_lock:
+                initialized.append(name)
+
+        calls = 0
+
+        def entrypoints(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            # The first (outer) discovery sees only ``a``; the nested call that
+            # ``a.init()`` triggers sees both ``a`` and ``b``.
+            return (reentrant_a,) if calls == 1 else (reentrant_a, reentrant_b)
+
+        def init_b(config):
+            record("b")
+
+        def init_a(config):
+            record("a")
+            discover_all_plugins()
+
+        reentrant_a = GptmePlugin(name="reentrant-a", init=init_a)
+        reentrant_b = GptmePlugin(name="reentrant-b", init=init_b)
+
+        with (
+            patch(
+                "gptme.plugins.registry.discover_entrypoint_plugins",
+                side_effect=entrypoints,
+            ),
+            patch(
+                "gptme.plugins.registry._discover_legacy_provider_plugins",
+                return_value=[],
+            ),
+            patch("gptme.config.get_config", return_value=MagicMock()),
+        ):
+            assert discover_all_plugins() == [reentrant_a]
+
+        # ``a`` is skipped by the nested call (its init is on the stack), ``b``
+        # is initialized there, and neither runs a second time afterwards.
+        assert initialized == ["a", "b"]
+
+    @pytest.mark.parametrize("reenter", [False, True])
+    def test_reentrant_same_name_keeps_existing_initialization_policy(self, reenter):
+        """Nested discovery retains name-based, not instance-based, init deduplication."""
+        second_init = MagicMock()
+        second = GptmePlugin(name="shared-name", init=second_init)
+        first_init = MagicMock(
+            side_effect=(lambda config: discover_all_plugins()) if reenter else None
+        )
+        first = GptmePlugin(name="shared-name", init=first_init)
+        with (
+            patch(
+                "gptme.plugins.registry.discover_entrypoint_plugins",
+                side_effect=[(first,), (second,), (second,)]
+                if reenter
+                else [(first,), (second,)],
+            ),
+            patch(
+                "gptme.plugins.registry._discover_legacy_provider_plugins",
+                return_value=[],
+            ),
+            patch("gptme.config.get_config", return_value=MagicMock()),
+        ):
+            assert discover_all_plugins() == [first]
+            assert discover_all_plugins() == [second]
+
+        first_init.assert_called_once()
+        second_init.assert_not_called()
+
+    @pytest.mark.parametrize("nested_discovery", [False, True])
+    def test_reset_during_init_invalidates_in_flight_discovery(self, nested_discovery):
+        """An init that resets the registry cannot republish pre-reset success."""
+        init_calls = 0
+
+        def resetting_init(config):
+            nonlocal init_calls
+            init_calls += 1
+            if init_calls == 1:
+                clear_registry()
+                if nested_discovery:
+                    # The on-stack init must still be skipped to avoid recursion.
+                    discover_all_plugins()
+
+        plugin = GptmePlugin(name="resetting", init=resetting_init)
+        with (
+            patch(
+                "gptme.plugins.registry.discover_entrypoint_plugins",
+                return_value=(plugin,),
+            ),
+            patch(
+                "gptme.plugins.registry._discover_legacy_provider_plugins",
+                return_value=[],
+            ),
+            patch("gptme.config.get_config", return_value=MagicMock()),
+        ):
+            discover_all_plugins()
+            assert init_calls == 1
+            if not nested_discovery:
+                assert get_all_plugins() == []
+            discover_all_plugins()
+            discover_all_plugins()
+
+        assert init_calls == 2, "the reset must invalidate the old init's success"
+        assert get_all_plugins() == [plugin]
+
+    def test_failed_init_can_be_retried(self):
+        """An in-progress guard is removed on failure, not treated as success."""
+        init = MagicMock(side_effect=[RuntimeError("try again"), None])
+        plugin = GptmePlugin(name="retry-plugin", init=init)
+        errors: list[tuple[str, Exception]] = []
+        with (
+            patch(
+                "gptme.plugins.registry.discover_entrypoint_plugins",
+                return_value=(plugin,),
+            ),
+            patch(
+                "gptme.plugins.registry._discover_legacy_provider_plugins",
+                return_value=[],
+            ),
+            patch("gptme.config.get_config", return_value=MagicMock()),
+        ):
+            for _ in range(3):
+                assert discover_all_plugins(errors=errors) == [plugin]
+
+        assert init.call_count == 2
+        assert len(errors) == 1
+        assert errors[0][0] == plugin.name
+        assert isinstance(errors[0][1], RuntimeError)
+
 
 # --- Provider plugin backward compatibility ---
 

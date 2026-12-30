@@ -95,11 +95,25 @@ class RecallResult:
         return {"backend": self.backend, "hits": [hit.to_dict() for hit in self.hits]}
 
 
+class _WordChars(dict[int, int]):
+    """``str.translate`` table: every character that is not part of a word → space.
+
+    Filled as characters turn up, so each one is classified once per process and
+    not once per occurrence: a recall reads the full text of every memory.
+    """
+
+    def __missing__(self, char: int) -> int:
+        in_word = unicodedata.category(chr(char))[0] in "LNM"
+        self[char] = char if in_word else ord(" ")
+        return self[char]
+
+
+_WORD_CHARS = _WordChars()
+
+
 def _words(text: str) -> list[str]:
     """Runs of letters, digits and combining marks (``re`` splits Hindi at the marks)."""
-    return "".join(
-        c if unicodedata.category(c)[0] in "LNM" else " " for c in text
-    ).split()
+    return text.translate(_WORD_CHARS).split()
 
 
 # Scripts written without spaces (Chinese, Japanese) or with particles joined to
@@ -157,9 +171,11 @@ def _tokens(text: str) -> dict[str, str]:
     A plural ``s`` is ignored, so "answer" finds "answers" and the reverse.
     """
     text = unicodedata.normalize("NFC", text.lower())
-    tokens = {pair: pair for run in _CJK_RUN.findall(text) for pair in _pairs(run)}
-    text = _CJK_RUN.sub(" ", text)
-    for word in _words(text):
+    runs = [] if text.isascii() else _CJK_RUN.findall(text)
+    tokens = {pair: pair for run in runs for pair in _pairs(run)}
+    if runs:
+        text = _CJK_RUN.sub(" ", text)
+    for word in dict.fromkeys(_words(text)):
         if len(word) < 3 or word in STOPWORDS:
             continue
         plural = len(word) > 3 and word.endswith("s") and not word.endswith("ss")

@@ -5,7 +5,8 @@ import re
 import shutil
 import sys
 import textwrap
-from collections.abc import Iterable
+import uuid
+from collections.abc import Iterable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -18,7 +19,7 @@ import tomlkit
 from dateutil.parser import isoparse
 from rich.markup import escape as escape_markup
 from rich.syntax import Syntax
-from rich.text import Text
+from rich.text import Span, Text
 from tomlkit._utils import escape_string
 from tomlkit.items import Item
 from typing_extensions import NotRequired, Required, Self
@@ -289,7 +290,7 @@ class MessageMetadata(TypedDict, total=False):
     # correction that a step appended for that or for an unbacked claim
     # (gptme.util.unrun_results).
     invented_result_removed: bool
-    unrun_correction: Literal["invented", "claim"]
+    unrun_correction: Literal["invented", "claim", "picture"]
     # The subprovider that actually served the request, in @provider suffix form
     # (e.g. "openrouter/deepseek/deepseek-v4-flash-0731@together"). Only set when
     # it differs from `model`, i.e. when OpenRouter auto-routed to a provider
@@ -345,17 +346,23 @@ class MessageMetadata(TypedDict, total=False):
     command_output: bool
     # Complete hook accepted a stop after verification (not the tool ack).
     session_stop_outcome: str
-    # Hidden marker: a headless turn ended on an empty reply after a tool
-    # result (chat.step). With `complete` loaded, auto_reply_hook reads it as a
-    # reply without a tool call.
+    # Hidden marker: the turn ended on an empty reply after a tool result (see
+    # complete.empty_reply_marker). In a headless run with `complete` loaded,
+    # auto_reply_hook reads it as a reply without a tool call.
     empty_reply: bool
     # Provider cut the response off (Responses `response.incomplete`, Chat
     # Completions `length`/`content_filter`):
     # an empty reply then is a cut-off, not the model ending its turn.
     incomplete: bool
+    # The provider closed a message whose text is empty (Responses API): the
+    # model had nothing to add, no output was lost.
+    empty_message: bool
     # Idle child/watch notice. Transparent to crash-recovery so a progress or
     # notification-only completion does not start an unrequested model turn.
     idle_notification: bool
+    # The note /backtrack leaves in the conversation. It can follow the system
+    # prompt directly, but is not part of it: /undo can take it back.
+    backtrack_summary: bool
     # Executor-generated return-to-input signal, distinct from tool output text.
     interrupt_marker: bool
     # Failed pre-commit or autocommit output consumes edits for both hooks,
@@ -441,11 +448,29 @@ class MessageMetadata(TypedDict, total=False):
     # profile) so repeated resumes replace the same message instead of
     # stacking duplicates or matching by content substring.
     resume_key: str
+    # Marks a resume-only message as belonging to one process's run (see
+    # ``RUN_SCOPE``). It is saved with the log but provider-visible only while
+    # that process runs, so a one-run setting leaves nothing behind.
+    run_scope: str
     # Signed Anthropic native-compaction block (compact-2026-09-04 beta),
     # round-tripped verbatim as the first content block of later requests.
     anthropic_compaction_block: dict[str, object]
     # Responses-only replay data. Consumers validate current content before use.
     responses_output: ResponsesOutput
+
+
+# Identifies this process. A resume message tagged with it (``run_scope``
+# metadata) is for this run only: a later process reads it as left over.
+RUN_SCOPE = uuid.uuid4().hex
+
+
+def is_other_run_msg(msg: "Message") -> bool:
+    """Whether ``msg`` was written for a run of another process.
+
+    Such a resume message stays in the log, but nothing may apply it again.
+    """
+    scope = msg.metadata.get("run_scope") if msg.metadata else None
+    return scope is not None and scope != RUN_SCOPE
 
 
 _TOKEN_KEYS = (
@@ -690,6 +715,10 @@ class Message:
             "content": self.content,
             "timestamp": self.timestamp.isoformat(),
         }
+        # ISO strings omit fold. Keep the second pass of a repeated local hour
+        # without making naive timestamps aware (which would break comparisons).
+        if self.timestamp.fold:
+            d["timestamp_fold"] = self.timestamp.fold
         if self.files:
             # Resolve Paths to absolute paths, keep URIs as-is
             d["files"] = [
@@ -812,6 +841,7 @@ class Message:
             + metadata_toml
             + "\n"
             + call_id_toml
+            + ("\ntimestamp_fold = 1" if self.timestamp.fold else "")
         ).strip()
 
         # Escape each real line separately: replacing escaped \\n globally also
@@ -855,7 +885,9 @@ timestamp = "{self.timestamp.isoformat()}"
             ephemeral_ttl=msg.get("ephemeral_ttl"),
             files=[parse_file_reference(f) for f in msg.get("files", [])],
             file_hashes=msg.get("file_hashes", {}),
-            timestamp=isoparse(msg["timestamp"]),
+            timestamp=isoparse(msg["timestamp"]).replace(
+                fold=msg.get("timestamp_fold", 0)
+            ),
             call_id=msg.get("call_id"),
             metadata=metadata,
         )
@@ -921,6 +953,41 @@ def _escape_markup_exact(text: str) -> str:
     # Rich also doubles a trailing backslash, in case a tag follows. None does
     # here, so the extra one would be shown; the newline keeps it from being added.
     return escape_markup(text + "\n")[:-1]
+
+
+def _code_markup(code: str, label: str) -> str:
+    """``code`` as Rich markup with syntax colours, every character kept."""
+    lang, _, path = label.strip().partition(" ")
+    if lang in ("save", "append") and path:
+        lang = Syntax.guess_lexer(path.strip())
+    # The terminal's own colours, which stay readable on a light background.
+    # tab_size=0: expanding tabs would shift every later colour.
+    text = Syntax("", lang, theme="ansi_dark", tab_size=0).highlight(code)
+    if text.plain != code + "\n":  # e.g. "\r\n" was changed: colours would be off
+        return _escape_markup_exact(code)
+    # Neighbouring pieces with the same style are joined: a literal "[red]" must
+    # not be split, or its parts would be escaped as if they were no tag.
+    pieces: list[tuple[str, list[str]]] = []
+    end = 0
+    for span in [*text.spans, Span(len(code), len(code), "")]:
+        style = "" if str(span.style) == "none" else str(span.style)
+        for piece, piece_style in (
+            (code[end : span.start], ""),
+            (code[span.start : span.end], style),
+        ):
+            if piece and pieces and pieces[-1][0] == piece_style:
+                pieces[-1][1].append(piece)
+            elif piece:
+                pieces.append((piece_style, [piece]))
+        end = span.end
+
+    markup = []
+    for style, parts in pieces:
+        escaped = _escape_markup_exact("".join(parts))
+        # A tag follows every piece, and backslashes before a tag would escape it.
+        escaped += "\\" * (len(escaped) - len(escaped.rstrip("\\")))
+        markup.append(f"[{style or 'default'}]{escaped}[/]")
+    return "".join(markup)
 
 
 def format_msgs(
@@ -1076,13 +1143,8 @@ def format_msgs(
                         # Escape label and newline together: escaping the label
                         # alone doubles a trailing backslash, which then renders.
                         lang_line = _escape_markup_exact(lang + "\n")
-                        # Escape the rendered code, not the source: markup escapes
-                        # must not affect syntax highlighting or line wrapping.
-                        rendered = rich_to_str(
-                            Syntax(content.rstrip(), lang), force_terminal=False
-                        )
-                        block = f"[{fmt}]{lang_line}[/{fmt}]" + _escape_markup_exact(
-                            rendered
+                        block = f"[{fmt}]{lang_line}[/{fmt}]" + _code_markup(
+                            content.rstrip(), lang
                         )
                     output += f"```{block.rstrip()}\n```"
 
@@ -1305,7 +1367,9 @@ def toml_to_msgs(toml: str) -> list[Message]:
             hide=msg.get("hide", False),
             ui_only=msg.get("ui_only", False),
             ephemeral_ttl=msg.get("ephemeral_ttl"),
-            timestamp=isoparse(msg["timestamp"]),
+            timestamp=isoparse(msg["timestamp"]).replace(
+                fold=msg.get("timestamp_fold", 0)
+            ),
             files=[parse_file_reference(f) for f in msg.get("files", [])],
             file_hashes=dict(msg.get("file_hashes", {})),
             call_id=msg.get("call_id"),
@@ -1332,6 +1396,23 @@ def _transparent_system_notice(msg: Message) -> bool:
         or meta.get("idle_notification") is True
         or (msg.ui_only and msg.content.startswith("<!-- gptme:session-end "))
     )
+
+
+def conversation_start(msgs: Sequence[Message]) -> int:
+    """The index after the system prompt, the earliest point to go back to.
+
+    Without those messages the model has neither its instructions nor its tools.
+    """
+    for i, msg in enumerate(msgs):
+        meta = msg.metadata or {}
+        if (
+            msg.role != "system"
+            or meta.get("command_output")
+            or meta.get("backtrack_summary")
+            or meta.get("idle_notification")
+        ):
+            return i
+    return len(msgs)
 
 
 def turn_messages(msgs: Iterable[Message]) -> list[Message]:

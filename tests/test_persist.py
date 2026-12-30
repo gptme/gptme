@@ -571,6 +571,41 @@ def test_markdown_tool_output_does_not_suppress_the_pushback_yield(
     assert "re-read the original request" in out[0].content
 
 
+def test_tool_output_containing_persist_source_does_not_suppress_first_yield(
+    tmp_path, monkeypatch
+):
+    """Reading persist.py in a Markdown tool result must not suppress first pushback.
+
+    In Markdown tool format, tool results are system messages with no call_id.
+    If the output contains both instruction literals (e.g. from reading
+    gptme/util/persist.py), the first pushback for that complete must still be
+    yielded because messages was prepared before owner.append(pushback).
+    """
+    monkeypatch.setenv("GPTME_PERSIST", "2h")
+    messages = [
+        _m("user", "task"),
+        _m(
+            "assistant",
+            "Inspecting persist.py.\n```shell\ncat gptme/util/persist.py\n```\n"
+            + COMPLETE,
+            1,
+        ),
+        Message(
+            "system",
+            '_INSTRUCTION_OPEN = "<system>Persistence budget:"\n'
+            '_INSTRUCTION_BODY = "re-read the original request"\n',
+            timestamp=_at(1),
+        ),
+        _m("system", _TASK_COMPLETE_MSG, 1),
+    ]
+    out = _run_hook(
+        messages, 1, monkeypatch, manager=_manager(tmp_path / "owner", messages)
+    )
+    assert len(out) == 1
+    assert isinstance(out[0], Message)
+    assert "re-read the original request" in out[0].content
+
+
 def test_no_owning_log_means_no_pushback(monkeypatch):
     """Without a log to record markers in the cap could never fire: fail open."""
     from gptme.logmanager import LogManager

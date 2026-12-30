@@ -130,7 +130,11 @@ def test_runtime_replacement_keeps_fragments_and_chat_prompt(
         tool_format="markdown",
         previous_messages=[],
     )
-    assert messages[0].content.startswith("Conversation rules.")
+    # The conversation's own prompt is added to the base prompt, not swapped for it.
+    assert messages[0].content.startswith("You are gptme")
+    assert messages[-1].content == "Conversation rules."
+    generations = {(m.metadata or {}).get("prompt_generation") for m in messages}
+    assert len(generations) == 1
     assert (
         messages[0].content.count(fragment_config.user.prompt.fragments["preview"]) == 1
     )

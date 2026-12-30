@@ -1,4 +1,7 @@
 import { observe } from '@legendapp/state';
+import { serverRegistry$ } from '@/stores/servers';
+import { composerDraftKey } from '@/utils/composerDraft';
+import { isTurnRunning } from '@/utils/turnState';
 import { ApiClientError, type IApiClient, type ElicitationResponse } from '@/utils/api';
 import {
   addPendingSteer,
@@ -50,7 +53,7 @@ export class SteerUnconfirmedError extends Error {
   }
 }
 
-/** Steers whose answer was lost, by conversation and text: the same text sent again is that message. */
+/** Steers whose answer was lost, scoped like the draft and its queue. */
 type UnconfirmedSteer = {
   id: string;
   forget: (delivered?: boolean) => void;
@@ -58,19 +61,23 @@ type UnconfirmedSteer = {
   handOver: () => () => void;
 };
 const unconfirmedSteers = new Map<string, UnconfirmedSteer>();
-const steerKey = (conversationId: string, text: string) => `${conversationId}\0${text}`;
+const steerKey = (draftKey: string, text: string) => `${draftKey}\0${text}`;
+
+/** An idle draft can retry for 30 minutes. A queued retry keeps its own ID until sent or edited. */
+export function unconfirmedSteerId(draftKey: string, text: string): string | undefined {
+  return unconfirmedSteers.get(steerKey(draftKey, text))?.id;
+}
 
 /** After this, with no turn running, a message with the same text is taken for a new one. */
 const UNCONFIRMED_STEER_MS = 30 * 60_000;
 
 function watchUnconfirmedSteer(
   conversationId: string,
-  text: string,
+  key: string,
   id: string,
   arrived: () => boolean,
   slotAtStart?: UnconfirmedSteer
 ): Promise<void> {
-  const key = steerKey(conversationId, text);
   const current = unconfirmedSteers.get(key);
   // A request that fails late does not displace a retry that failed after it started.
   const yields = !!current && current !== slotAtStart;
@@ -127,49 +134,97 @@ export function conversationTurnActions(api: IApiClient, conversationId: string)
   const conversation$ = conversations$.get(conversationId);
 
   /** Add to the running turn. False: the server can't steer it, so keep it queued. */
-  const steerMessage = async (message: string): Promise<boolean> => {
-    // Added first: message_added can arrive before the POST response.
-    addPendingSteer(conversationId, message);
-    const earlier = unconfirmedSteers.get(steerKey(conversationId, message));
-    const id = earlier?.id ?? crypto.randomUUID();
-    // The server stores the message trimmed. A deleted conversation has no log.
-    // Older history loaded later is not this message arriving.
-    const start = conversation$?.logOffset.peek() ?? 0;
-    const copies = () => {
-      const older = Math.max(0, start - (conversation$?.logOffset.get() ?? 0));
-      const log = conversation$?.data.log.get() ?? [];
-      return log
-        .slice(older)
-        .filter((row) => row.role === 'user' && row.content.trim() === message.trim()).length;
+  const steerMessage = async (message: string, queuedId?: string): Promise<boolean> => {
+    // While a retry waited in the queue, its original may have arrived and
+    // a different message with the same text may now own the slot.
+    const authToken = api.authHeader?.replace(/^Bearer /, '') ?? null;
+    const draftKey = composerDraftKey(
+      { baseUrl: api.baseUrl, authToken, useAuthToken: !!authToken },
+      conversationId
+    );
+    const key = steerKey(draftKey, message);
+    const current = unconfirmedSteers.get(key);
+    const earlier = queuedId && current?.id !== queuedId ? undefined : current;
+    const retryId = queuedId ?? earlier?.id;
+    // An idle retry can confirm a message already in the log. No message_added
+    // event will follow to clear a new pending badge in that case.
+    const turn = conversation$?.peek();
+    const showPending = !retryId || (turn && isTurnRunning(turn));
+    // A bare conversation ID can be reused by another server or account.
+    // Only the original draft's log can acknowledge this request.
+    const owner = turn?.serverId;
+    const ownsLog = () => {
+      if (conversation$?.serverId.peek() !== owner) return false;
+      if (owner === undefined) return true;
+      const server = serverRegistry$.servers.peek().find((s) => s.id === owner);
+      return !!server && composerDraftKey(server, conversationId) === draftKey;
     };
-    const before = copies();
+    const id = retryId ?? crypto.randomUUID();
+    // Added first: message_added can arrive before the POST response.
+    if (showPending) addPendingSteer(conversationId, message, id);
+    // A log can outlive an account switch. Attribute a message when it arrives,
+    // even if the POST fails only after the original user returns.
+    const start = conversation$?.logOffset.peek() ?? 0;
+    const text = message.trim();
+    let initial: number | undefined;
+    let before = 0;
+    let receivedById = false;
+    let receivedByText = false;
+    const arrived = () => {
+      if (receivedById) return true;
+      const log = conversation$?.data.log.get() ?? [];
+      const older = Math.max(0, start - (conversation$?.logOffset.get() ?? 0));
+      let count = 0;
+      for (let i = log.length - 1; i >= older; i--) {
+        const row = log[i];
+        if (row.role !== 'user') continue;
+        const clientId = row._sendId ?? row.metadata?.client_id;
+        if (clientId === id) {
+          receivedById = ownsLog();
+          return receivedById;
+        }
+        // Older servers don't save IDs. Never count another sender's ID as ours.
+        if (!clientId && row.content.trim() === text) count++;
+      }
+      // Restoring a cleared log can bring back copies that predate this send.
+      initial ??= count;
+      receivedByText ||= count > Math.max(initial, before) && ownsLog();
+      before = count;
+      return receivedByText;
+    };
+    // A log refresh can clear the row again before the retry returns.
+    const stop = observe((event) => {
+      if (arrived() && (!retryId || receivedById)) event.cancel = true;
+    });
     try {
       await api.steerConversation(conversationId, message, id);
       // The server has the message: settle the entry now holding it too, which another
       // retry may have put in place of the one captured at start. A newer message with
       // the same text has its own id and is not this one.
-      const held = unconfirmedSteers.get(steerKey(conversationId, message));
+      const held = unconfirmedSteers.get(key);
       if (held?.id === id) held.forget(true);
       earlier?.forget(true);
       return true;
     } catch (error) {
-      removePendingSteer(conversationId, message);
+      if (showPending && ownsLog()) removePendingSteer(conversationId, message, id);
       // Rejected before queueing: no running turn, a command, or an older server.
       if (
         ApiClientError.isApiError(error) &&
         [400, 401, 403, 404, 405, 409].includes(error.status ?? 0)
       ) {
-        earlier?.forget();
-        return false;
+        if (retryId && error.status !== 409) throw error;
+        // Use the ID seen while this account owned the log. The current log
+        // may already be empty or belong to a different session.
+        const delivered = !!retryId && receivedById;
+        earlier?.forget(delivered);
+        return delivered;
       }
-      const delivered = watchUnconfirmedSteer(
-        conversationId,
-        message,
-        id,
-        () => copies() > before,
-        earlier
-      );
+      // The queued item already holds its ID. Don't put it back on a fresh draft.
+      if (queuedId) throw error;
+      const delivered = watchUnconfirmedSteer(conversationId, key, id, arrived, earlier);
       throw new SteerUnconfirmedError(error, delivered);
+    } finally {
+      stop();
     }
   };
 

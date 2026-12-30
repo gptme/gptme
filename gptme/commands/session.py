@@ -187,7 +187,10 @@ def cmd_delete(ctx: CommandContext) -> None:
             response = input(
                 f"Delete conversation '{conv_id}'? This cannot be undone. [y/N] "
             )
-        except (EOFError, KeyboardInterrupt):
+        except EOFError:  # Ctrl-D, or nobody to ask (the TUI)
+            print(f"Cancelled. To delete without asking: /delete --force {conv_id}")
+            return
+        except KeyboardInterrupt:
             print("Cancelled.")
             return
         confirmed = response.lower().strip() in ("y", "yes")
@@ -212,7 +215,7 @@ def cmd_edit(ctx: CommandContext) -> None:
 def cmd_undo(ctx: CommandContext) -> None:
     """Undo the last action(s)."""
     from ..config.trust import sanitize_for_prompt  # fmt: skip
-    from ..message import turn_messages  # fmt: skip
+    from ..message import conversation_start, turn_messages  # fmt: skip
 
     # auto_undo already removed the '/undo' command itself
     # if int, undo n messages. Restrict to ASCII decimals: str.isdigit() is also
@@ -224,6 +227,18 @@ def cmd_undo(ctx: CommandContext) -> None:
     from ..util.content import is_message_command  # fmt: skip
 
     messages = ctx.manager.log.messages
+    # What a command printed in the web UI is not a step to take back by itself.
+    for i, m in enumerate(reversed(messages)):
+        if i >= n:
+            break
+        if m.ui_only and (m.metadata or {}).get("command_output"):
+            n += 1
+    start = conversation_start(messages)
+    if messages:
+        if start == len(messages):
+            print("Nothing to undo.")
+            return
+        n = min(n, len(messages) - start)
     cut = len(messages) - n
     # A list printed by /skills, /mcp, ... goes together with the command.
     if (

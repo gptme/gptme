@@ -10,6 +10,7 @@ import asyncio
 import contextvars
 import logging
 import os
+import re
 import threading
 import time
 from dataclasses import dataclass, field, replace
@@ -21,10 +22,17 @@ from typing import TYPE_CHECKING, Any
 from weakref import WeakValueDictionary
 
 from ..config import ChatConfig, MCPServerConfig, get_config, get_project_config
+from ..config.chat import declared_run_kind
 from ..constants import INTERRUPT_CONTENT
 from ..dirs import get_logs_dir
 from ..hooks import HookType, register_hook
+from ..hooks.cli_confirm import _get_lang_for_tool
 from ..hooks.confirm import ConfirmationResult
+from ..hooks.guardrails import (
+    _FILE_PATH_TOOLS,
+    _file_tool_paths,
+    guardrail_warning,
+)
 from ..hooks.registry import HookRegistry, get_registry, set_registry
 from ..hooks.types import emit_turn_blocked
 from ..init import init
@@ -39,6 +47,7 @@ from ..util.auto_naming import generate_conversation_id
 from ..util.context import md_codeblock
 from ..util.install import get_extras_install_command
 from ..util.interrupt import ToolInterrupt
+from ..util.terminal import show_terminal_controls
 from ..util.unrun_results import correction_after_step
 from . import reopen
 from .adapter import (
@@ -144,7 +153,42 @@ def _acp_confirm_hook(
     turn = _acp_turn.get()
     if turn is None:
         return None  # Not an ACP turn: leave it to other hooks or the default.
-    return turn.agent._confirm_tool_use(turn, tool_use)
+    return turn.agent._confirm_tool_use(turn, tool_use, preview)
+
+
+def _permission_content(
+    tool_use: ToolUse, preview: str | None, warning: str | None
+) -> list[dict[str, Any]]:
+    """What the client should show with the question: what will run, then the warning.
+
+    Editors don't have to show ``rawInput``: Zed leaves it out for commands and
+    edits, and then only the title ("Executing shell") says what is approved.
+    """
+    parts = []
+    if tool_use.confirmation_question:
+        parts.append(tool_use.confirmation_question)
+    # The model chooses the paths, so none of them may pass for text around the call.
+    details = []
+    if tool_use.tool in _FILE_PATH_TOOLS:
+        details = [path.replace("\n", "\\n") for path in _file_tool_paths(tool_use)]
+    if tool_use.confirmation_header:
+        details.append(tool_use.confirmation_header)
+    if details:
+        text = show_terminal_controls("\n".join(details))
+        parts.append(md_codeblock("text", text))
+    if body := preview or tool_use.preview_content:
+        lang = _get_lang_for_tool(tool_use.tool, body)
+        parts.append(md_codeblock(lang, show_terminal_controls(body)))
+    # Last: an editor scrolls to the buttons, past the start of a long command.
+    if warning:
+        # It quotes paths: as Markdown, or on a line of their own, those could
+        # speak in gptme's name.
+        text = show_terminal_controls(warning).replace("\n", "\\n")
+        text = re.sub(r"([\\`*_\[\]<>!#|~])", r"\\\1", text)
+        parts.append(f"Warning: {text}")
+    return [
+        {"type": "content", "content": {"type": "text", "text": part}} for part in parts
+    ]
 
 
 def _call_code(tool_use: ToolUse) -> str:
@@ -611,6 +655,7 @@ class GptmeAgent:
                     "toolCallId": tool_call.tool_call_id,
                     "title": tool_call.title,
                     "rawInput": tool_call.raw_input,
+                    **({"content": tool_call.content} if tool_call.content else {}),
                 },
                 options=[opt.to_dict() for opt in options],
             )
@@ -637,7 +682,7 @@ class GptmeAgent:
             return False
 
     def _confirm_tool_use(
-        self, turn: _AcpTurn, tool_use: ToolUse
+        self, turn: _AcpTurn, tool_use: ToolUse, preview: str | None = None
     ) -> ConfirmationResult:
         """Ask the client whether a call may run (called from the executor thread).
 
@@ -723,11 +768,14 @@ class GptmeAgent:
 
         # A progress preview can omit the target and truncate the command.
         # Show the actual operation being confirmed, including nested calls.
+        warning = guardrail_warning(tool_use)
         tool_call = replace(
             tool_call,
             # Clients can merge permission requests into the original card.
             # Keep its title stable and include the question with the inputs.
             raw_input={
+                # First, for clients that show the inputs from the top.
+                **({"warning": warning} if warning else {}),
                 "tool": tool_use.tool,
                 "question": tool_use.confirmation_question,
                 "args": tool_use.args,
@@ -735,6 +783,7 @@ class GptmeAgent:
                 "content": tool_use.content,
                 "header": tool_use.confirmation_header,
             },
+            content=_permission_content(tool_use, preview, warning),
         )
         try:
             allowed = send(
@@ -1144,6 +1193,7 @@ class GptmeAgent:
             chat_cfg = ChatConfig(
                 _logdir=logdir,
                 workspace=Path(cwd).resolve(),
+                run_kind=declared_run_kind(),  # the log already exists
             )
             try:
                 chat_cfg.save()

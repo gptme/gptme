@@ -122,7 +122,7 @@ def _drain_toolbreak_stream(stream: "_StreamWithMetadata") -> None:
 # no universal default — users must supply a full model name.
 # Imported by gptme.cli.util and gptme.server.constants to avoid duplication.
 PROVIDER_DEFAULT_MODELS: dict[str, str] = {
-    "anthropic": "anthropic/claude-haiku-4-5",
+    "anthropic": "anthropic/claude-haiku-5-5",
     "openai": "openai/gpt-6-luna",
     "openrouter": "openrouter/anthropic/claude-haiku-5.5",
     # Not gpt-6-luna: we reach Requesty over Chat Completions, where OpenAI takes
@@ -464,11 +464,11 @@ def is_llm_reply_error(e: BaseException) -> bool:
     """Whether an exception deliberately represents a failed LLM reply."""
     if not getattr(e, _LLM_REPLY_ORIGIN_ATTR, False):
         return False
-    from .llm_openai import DegenerationDetected  # fmt: skip
+    from .llm_openai import DegenerationDetected, NotAChatReplyError  # fmt: skip
     from .recovery import RecoveryBudgetExceeded
 
     return is_provider_error(e) or isinstance(
-        e, (DegenerationDetected, RecoveryBudgetExceeded)
+        e, (DegenerationDetected, NotAChatReplyError, RecoveryBudgetExceeded)
     )
 
 

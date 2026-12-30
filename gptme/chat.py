@@ -38,6 +38,7 @@ from .message import (
     MessageMetadata,
     MessageTimings,
     get_output_format,
+    is_other_run_msg,
     is_output_json,
     is_output_quiet,
     len_tokens,
@@ -53,13 +54,13 @@ from .tools import (
     execute_msg,
     get_native_tools,
     get_tool_format,
-    has_tool,
 )
 from .tools._url_safety import set_session_allow_hosts
 from .tools.base import unanswered_call_ids
 from .tools.complete import (
     SessionCompleteException,
     answered_auto_reply_nudge,
+    empty_reply_marker,
     is_turn_end_marker,
 )
 from .util import console, path_with_tilde
@@ -70,6 +71,7 @@ from .util.context_measurement import anchor_context_usage, input_log_digest
 from .util.cost import log_costs
 from .util.cost_display import print_inline_cost
 from .util.interrupt import clear_interruptible, set_interruptible
+from .util.piped_prompt import fit_piped_input
 from .util.program_status import (
     mark_turn_cancelled,
     mark_turn_done,
@@ -81,7 +83,7 @@ from .util.reduce import ContextLimitError
 from .util.sound import print_bell
 from .util.terminal import flush_stdin, set_current_conv_name, terminal_state_title
 from .util.turn_state import has_pending_tooluse as _has_pending_tooluse
-from .util.turn_state import mid_turn_hook_msg
+from .util.turn_state import mid_turn_hook_msg, tool_uses
 from .util.unrun_results import correction_after_step
 
 logger = logging.getLogger(__name__)
@@ -103,9 +105,9 @@ _headless_run: ContextVar[bool] = ContextVar("headless_run", default=False)
 
 
 def _empty_reply_ends_turn(
-    messages: list[Message], output_schema: type | None = None
+    messages: list[Message], output_schema: type | None = None, arrived: bool = False
 ) -> bool:
-    """Whether an empty reply right now ends this headless turn.
+    """Whether an empty reply right now ends this turn: headless, or if it `arrived`.
 
     Models answer a last tool result (or an auto-reply nudge) with an empty
     message, and a replay repeats it until the run fails (#7024). Without
@@ -113,7 +115,7 @@ def _empty_reply_ends_turn(
     a reply without tools, so no empty assistant turn is kept (#4222). An
     `output_schema` request stays an error: an empty reply cannot satisfy it.
     """
-    if not _headless_run.get() or output_schema is not None:
+    if not (arrived or _headless_run.get()) or output_schema is not None:
         return False
     if answered_auto_reply_nudge(messages):
         return True
@@ -131,7 +133,7 @@ def _empty_reply_ends_turn(
                 msg.metadata or {}
             )
         if msg.role == "assistant":
-            if not any(True for _ in ToolUse.iter_from_content(msg.content)):
+            if not tool_uses(msg):
                 # The last reply has no tool call (nothing ran since), or an
                 # earlier tool-free reply already answered the last prompt.
                 return saw_tool_step
@@ -299,7 +301,10 @@ def _apply_resume_msgs(manager: LogManager, resume_msgs: list[Message]) -> None:
             (
                 m
                 for m in reversed(list(manager.log))
-                if key and m.metadata and m.metadata.get("resume_key") == key
+                if key
+                and m.metadata
+                and m.metadata.get("resume_key") == key
+                and not is_other_run_msg(m)
             ),
             None,
         )
@@ -341,6 +346,7 @@ def chat(
     output_format: str = "text",
     resume_msgs: list[Message] | None = None,
     stop_on_answer: bool = False,
+    piped_input: str | None = None,
 ) -> bool:
     """
     Run the chat loop. Returns True if a non-interactive run was interrupted.
@@ -475,7 +481,9 @@ def chat(
             (logdir / "prompt-queue-closed").unlink(missing_ok=True)
 
         # Convert prompt_msgs to a queue for unified handling
-        prompt_queue = list(prompt_msgs)
+        prompt_queue = fit_piped_input(
+            list(prompt_msgs), piped_input, logdir, modelmeta
+        )
 
         interrupted = _run_chat_loop(
             manager,
@@ -1388,18 +1396,19 @@ def _should_prompt_for_input(log: Log, manager: LogManager | None = None) -> boo
     # Scan the whole suffix after the last assistant/user for control markers.
     # A later tool result must not mask a decline, interrupt, or provider error;
     # a newer user turn supersedes the marker. Tool output with a call_id is
-    # never itself a control marker, even if its text matches one.
+    # never one, even if its text matches; a native call that was denied can be.
     has_recent_return_to_prompt = False
     for msg in reversed(log):
         if msg.role in ("assistant", "user"):
             break
+        meta = msg.metadata or {}
         if (
             msg.role == "system"
-            and not msg.call_id
+            and (not msg.call_id or meta.get("tool_status") == "denied")
             and (
                 msg.content in (INTERRUPT_CONTENT, DECLINED_CONTENT)
                 or msg.content.startswith(LLM_REQUEST_FAILED_PREFIX)
-                or (msg.metadata or {}).get("max_steps_stop") is True
+                or meta.get("max_steps_stop") is True
                 or is_turn_end_marker(msg)
             )
         ):
@@ -1834,23 +1843,16 @@ def step(
         except EmptyStreamError as exc:
             # Only a normal finish is the model ending its turn; a malformed or
             # cut-off response stays a provider error.
-            if not (empty_ends_turn and exc.normal_finish):
+            arrived = exc.empty_message
+            if not exc.normal_finish or not (
+                _empty_reply_ends_turn(log.messages, output_schema, arrived)
+            ):
                 raise
-            logger.warning(
-                "Model ended the run with an empty reply after a tool result"
-            )
+            level = logging.DEBUG if arrived else logging.WARNING
+            logger.log(level, "Model ended the turn with an empty reply")
             # End the turn through the normal loop (background jobs still get
-            # their wait) and leave a hidden stop marker so a resume returns to
-            # the prompt instead of regenerating. No empty assistant message.
-            yield Message(
-                "system",
-                "Model ended the turn with an empty reply.",
-                ui_only=True,
-                hide=True,
-                metadata={"empty_reply": True}  # auto_reply_hook decides
-                if has_tool("complete")
-                else {"session_stop_outcome": "completed"},
-            )
+            # their wait) and leave a hidden stop marker. No empty assistant message.
+            yield empty_reply_marker(headless=_headless_run.get())
             return
         # Retain the parser even for replies with no calls: XML examples in a
         # markdown explanation must not become writes after a format switch.

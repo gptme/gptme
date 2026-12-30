@@ -76,3 +76,22 @@ def test_get_lang_for_append_plus_only_diff() -> None:
     """Append to empty file produces plus-only diff — should detect as diff."""
     content = "+line1\n+line2\n+line3"
     assert _get_lang_for_tool("append", content) == "diff"
+
+
+def test_ctrl_d_at_the_question_declines(monkeypatch) -> None:
+    """gptme/gptme#7675: Ctrl-D was logged as a tool error without a reason."""
+    from gptme.hooks import cli_confirm
+    from gptme.hooks.confirm import ConfirmAction
+    from gptme.tools import ToolUse
+
+    def ctrl_d(_prompt: str) -> str:
+        raise EOFError
+
+    monkeypatch.setattr(cli_confirm, "prompt_alert", ctrl_d)
+    monkeypatch.setattr(cli_confirm, "flush_stdin", lambda: None)
+    cli_confirm.reset_auto_confirm()
+
+    result = cli_confirm.cli_confirm_hook(ToolUse("shell", [], "echo hi"))
+
+    assert result.action == ConfirmAction.SKIP
+    assert result.message == "Declined by user"

@@ -132,7 +132,7 @@ def test_long_lists_keep_the_last_commands():
 def test_denied_calls_are_not_reported_as_run(native, tool, monkeypatch, tmp_path):
     """Use execute_msg's actual denial results, including per-message indices."""
     from gptme.hooks import HookType
-    from gptme.tools import execute_msg
+    from gptme.tools import execute_msg, get_tool
     from gptme.tools.base import ToolSpec
 
     executed = []
@@ -155,9 +155,11 @@ def test_denied_calls_are_not_reported_as_run(native, tool, monkeypatch, tmp_pat
         return []
 
     monkeypatch.setattr("gptme.hooks.trigger_hook", hooks)
+    fake = ToolSpec(name=tool, desc="test", execute=execute)
+    # Only the tool under test: `complete` must stay `complete`.
     monkeypatch.setattr(
         "gptme.tools.get_tool",
-        lambda name: ToolSpec(name=tool, desc="test", execute=execute),
+        lambda name: fake if name == tool else get_tool(name),
     )
     set_tool_format("tool" if native else "markdown")
     try:

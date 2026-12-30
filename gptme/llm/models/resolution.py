@@ -362,6 +362,10 @@ def _find_closest_model(
         family_props.pop("context_budget", None)
         return best[0], family_props
 
+    # Requesty serves many vendors: its recommended model says nothing about another's
+    if provider == "requesty":
+        return None
+
     # Fall back to the recommended model's properties for this provider
     try:
         rec_name = get_recommended_model(provider)

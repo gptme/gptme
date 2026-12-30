@@ -769,6 +769,20 @@ def get_github_pr_list(
         return None
 
 
+def _gh_failure_reason(
+    error: subprocess.CalledProcessError | subprocess.TimeoutExpired,
+) -> str:
+    """Say why a gh call failed, in words the user can act on."""
+    if isinstance(error, subprocess.CalledProcessError):
+        # gh exits with 4 when it needs a login
+        if error.returncode == 4:
+            return "the GitHub CLI is not signed in. Run: gh auth login (in CI: set GH_TOKEN)"
+        stderr = error.stderr.strip() if isinstance(error.stderr, str) else ""
+        if stderr:
+            return redact_gh_output(stderr.splitlines()[0])
+    return str(error)
+
+
 def get_github_issue_content(owner: str, repo: str, number: str) -> str | None:
     """Get GitHub issue content with comments and linked PRs using gh CLI.
 
@@ -814,7 +828,7 @@ def get_github_issue_content(owner: str, repo: str, number: str) -> str | None:
 
         return content
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-        logger.warning(f"Failed to get GitHub issue content: {e}")
+        logger.warning(f"Failed to get GitHub issue content: {_gh_failure_reason(e)}")
         return None
 
 
@@ -994,6 +1008,8 @@ def get_github_pr_content(url: str) -> str | None:
         ):
             try:
                 review_comments = json.loads(review_comments_result.stdout)
+                if not isinstance(review_comments, list):
+                    review_comments = []
 
                 # Get resolved thread IDs if available
                 resolved_thread_ids = set()
@@ -1003,48 +1019,56 @@ def get_github_pr_content(url: str) -> str | None:
                 ):
                     try:
                         graphql_response = json.loads(review_threads_result.stdout)
+                        if not isinstance(graphql_response, dict):
+                            graphql_response = {}
                         review_threads_data = (
-                            graphql_response.get("data", {})
-                            .get("repository", {})
-                            .get("pullRequest", {})
-                            .get("reviewThreads", {})
-                        )
-                        review_threads = review_threads_data.get("nodes", [])
+                            (
+                                (graphql_response.get("data") or {}).get("repository")
+                                or {}
+                            ).get("pullRequest")
+                            or {}
+                        ).get("reviewThreads") or {}
+                        review_threads = review_threads_data.get("nodes") or []
 
                         for thread in review_threads:
+                            if not isinstance(thread, dict):
+                                continue
                             if thread.get("isResolved", False):
                                 # Add all comment IDs from this resolved thread
-                                thread_comments = thread.get("comments", {}).get(
-                                    "nodes", []
-                                )
+                                thread_comments = (thread.get("comments") or {}).get(
+                                    "nodes"
+                                ) or []
                                 for comment in thread_comments:
+                                    if not isinstance(comment, dict):
+                                        continue
                                     comment_id = comment.get("databaseId")
                                     if comment_id:
                                         resolved_thread_ids.add(comment_id)
-                    except (json.JSONDecodeError, KeyError):
+                    except (json.JSONDecodeError, KeyError, AttributeError, TypeError):
                         logger.debug("Failed to parse review threads GraphQL response")
 
                 # Filter out resolved comments
                 unresolved_comments = [
                     comment
                     for comment in review_comments
-                    if comment.get("id") not in resolved_thread_ids
+                    if isinstance(comment, dict)
+                    and comment.get("id") not in resolved_thread_ids
                 ]
 
                 if unresolved_comments:
                     content += "\n\n## Review Comments (Unresolved)\n"
                     for comment in unresolved_comments:
                         user = (comment.get("user") or {}).get("login") or "unknown"
-                        original_body = comment.get("body", "")
+                        original_body = comment.get("body") or ""
                         body = _truncate_body(original_body)
-                        path = comment.get("path", "")
+                        path = comment.get("path") or ""
                         comment_id = comment.get("id")
                         # Get line numbers (prefer current, fallback to original)
                         line = comment.get("line") or comment.get("original_line")
                         start_line = comment.get("start_line") or comment.get(
                             "original_start_line"
                         )
-                        diff_hunk = comment.get("diff_hunk", "")
+                        diff_hunk = comment.get("diff_hunk") or ""
 
                         # Format line reference (handle multi-line comments)
                         if line and start_line and start_line != line:
@@ -1103,24 +1127,28 @@ def get_github_pr_content(url: str) -> str | None:
                                     in_suggestion = False
                                 elif in_suggestion:
                                     suggestion_lines.append(line)
-            except (json.JSONDecodeError, KeyError):
+            except (json.JSONDecodeError, KeyError, AttributeError, TypeError):
                 logger.debug("Failed to parse review comments JSON")
 
         # Add GitHub Actions status last (chronologically latest)
         if pr_details_result.returncode == 0 and pr_details_result.stdout.strip():
             try:
                 pr_details = json.loads(pr_details_result.stdout)
-                head_sha = pr_details.get("head", {}).get("sha")
+                head_sha = (
+                    (pr_details.get("head") or {}).get("sha")
+                    if isinstance(pr_details, dict)
+                    else None
+                )
                 if head_sha:
                     status_content = _get_github_actions_status(owner, repo, head_sha)
                     if status_content:
                         content += f"\n\n## GitHub Actions Status\n{status_content}"
-            except (json.JSONDecodeError, KeyError):
+            except (json.JSONDecodeError, KeyError, AttributeError, TypeError):
                 logger.debug("Failed to parse PR details JSON")
 
         return content
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-        logger.warning(f"Failed to get GitHub PR content: {e}")
+        logger.warning(f"Failed to get GitHub PR content: {_gh_failure_reason(e)}")
         return None
 
 

@@ -1,11 +1,16 @@
 import logging
+import os
 import uuid
 from abc import abstractmethod
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from gptme import Message, get_prompt
 from gptme import chat as gptme_chat
+from gptme.config import ChatConfig
 from gptme.dirs import get_logs_dir
 from gptme.executor import prepare_execution_environment
 from gptme.util.auto_naming import generate_conversation_id
@@ -19,6 +24,20 @@ if TYPE_CHECKING:
     from gptme.util.uri import FilePath
 
 logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def _declare_eval() -> Iterator[None]:
+    """Record conversations started here, also by child processes, as evals."""
+    before = os.environ.get("GPTME_RUN_KIND")
+    os.environ["GPTME_RUN_KIND"] = "eval"
+    try:
+        yield
+    finally:
+        if before is None:
+            del os.environ["GPTME_RUN_KIND"]
+        else:
+            os.environ["GPTME_RUN_KIND"] = before
 
 
 class Agent:
@@ -170,21 +189,28 @@ class GPTMe(Agent):
         # embeds the exact scenario inputs instead of relying on incidental
         # workspace reads or provider-specific behavior.
         user_files = [self.workspace_dir / name for name in files] if files else []
-        try:
-            gptme_chat(
-                [Message("user", prompt, files=cast("list[FilePath]", user_files))],
-                prompt_sys_msgs,
-                logdir=self.log_dir,
-                model=self.model,
-                no_confirm=True,
-                interactive=False,
-                workspace=self.workspace_dir,
-                tool_format=self.tool_format,
-                tool_allowlist=self.tools,
-            )
-        # don't exit on sys.exit()
-        except (SystemExit, KeyboardInterrupt):
-            pass
+        with _declare_eval():
+            try:
+                gptme_chat(
+                    [Message("user", prompt, files=cast("list[FilePath]", user_files))],
+                    prompt_sys_msgs,
+                    logdir=self.log_dir,
+                    model=self.model,
+                    no_confirm=True,
+                    interactive=False,
+                    workspace=self.workspace_dir,
+                    tool_format=self.tool_format,
+                    tool_allowlist=self.tools,
+                )
+            # don't exit on sys.exit()
+            except (SystemExit, KeyboardInterrupt):
+                pass
+            # After the chat, so that it still started as a new conversation.
+            try:
+                config = ChatConfig.load_or_create(self.log_dir)
+                replace(config, run_kind="eval").save()
+            except (OSError, ValueError, RuntimeError) as e:
+                logger.warning("Could not record %s as an eval: %s", self.log_dir, e)
         print("--- Finished generation ---\n")
 
         return store.download()

@@ -18,7 +18,6 @@ import re
 import shlex
 import shutil
 import subprocess
-import tempfile
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -173,8 +172,11 @@ def create_workspace_from_template(
     if fork_command:
         fork_script = parse_fork_script(fork_command)
 
-    # Clone to temp directory first
-    temp_dir = Path(tempfile.gettempdir()) / str(uuid.uuid4())
+    # Clone beside the destination, not into the system's temp folder: that is
+    # often mounted noexec, and the fork script runs from the clone. One level
+    # down, so that ``detect_workspaces`` doesn't take the clone for an agent.
+    temp_root = path.with_name(f".{path.name}.{uuid.uuid4()}")
+    temp_dir = temp_root / "template"
     temp_dir.mkdir(parents=True, exist_ok=True)
 
     _success = False
@@ -266,10 +268,9 @@ def create_workspace_from_template(
     except subprocess.TimeoutExpired as e:
         raise WorkspaceError(f"Operation timed out: {e}") from e
     finally:
-        if temp_dir.exists():
-            # The fork script copies out of the clone, so the clone is left over
-            # after a successful run too.
-            shutil.rmtree(temp_dir, ignore_errors=True)
+        # The fork script copies out of the clone, so the clone is left over
+        # after a successful run too.
+        shutil.rmtree(temp_root, ignore_errors=True)
         if owns_path and not _success and path.exists():
             # If a step failed after something was written to the destination,
             # clean up the partially-created workspace so callers can retry

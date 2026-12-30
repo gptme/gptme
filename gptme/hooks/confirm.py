@@ -227,6 +227,22 @@ def skip_reason(result: ConfirmationResult) -> str | None:
     return message
 
 
+def declined_message(result: ConfirmationResult) -> "Message":
+    """Return the one result message for a call or follow-up question refused.
+
+    A plain "no" reports DECLINED_CONTENT, on which the chat loop and the TUI
+    stop the turn. A hook's own reason is for the model to read, so it goes on.
+    """
+    from ..constants import DECLINED_CONTENT
+    from ..message import Message
+
+    return Message(
+        "system",
+        skip_reason(result) or DECLINED_CONTENT,
+        metadata={"tool_status": "denied"},
+    )
+
+
 def decline_messages(result: ConfirmationResult) -> "Generator[Message, None, None]":
     """Yield what a tool reports for a call that was not confirmed.
 
@@ -241,7 +257,7 @@ def decline_messages(result: ConfirmationResult) -> "Generator[Message, None, No
     if reason:
         yield Message("system", reason, metadata={"tool_status": "denied"})
     if result.ends_turn or not reason:
-        yield Message("system", DECLINED_CONTENT)
+        yield Message("system", DECLINED_CONTENT, metadata={"tool_status": "denied"})
 
 
 def get_confirmation(
@@ -572,7 +588,9 @@ def subagent_server_read_pre_hook(data: Any) -> Generator[Any, None, None]:
         # Relative paths open in the session's live directory, which the child's
         # shell may have moved out of the workspace.
         cwd = current_workspace()
-        workspace = getattr(data, "workspace", None) or get_session_workspace() or cwd
+        # The session's fixed root first: ``data.workspace`` comes from the child's
+        # log folder, which is not the directory the parent gave it to work in.
+        workspace = get_session_workspace() or getattr(data, "workspace", None) or cwd
         allowed = assess_tool_risk(tool_use, workspace, cwd=cwd) is not None
     except Exception:
         logger.exception("Could not check a subagent's %s; denying it", name)

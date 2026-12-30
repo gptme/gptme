@@ -732,7 +732,7 @@ def print_chat(
             raise ValueError(
                 f"{', '.join(unsupported)} not supported for another harness's "
                 "session; it reads the most recent messages (use max_results, "
-                "full and max_chars)"
+                "full=True and max_chars)"
             )
         for ext in external.read(max_results):
             text = str(ext.get("content") or "")

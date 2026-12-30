@@ -353,6 +353,8 @@ def setup_config_from_cli(
     # True when tool_allowlist came from the environment: it limits this run,
     # but a resumed conversation keeps its saved tools.
     tools_for_this_run: bool = False,
+    # True when a plain text answer ends a non-interactive run.
+    stop_on_answer: bool = False,
 ) -> Config:
     """
     Initialize and return a complete config from CLI arguments and workspace.
@@ -657,7 +659,10 @@ def setup_config_from_cli(
     if not interactive and not tool_preset_selected and config.chat.tools is not None:
         # Copy rather than mutate saved lists; preserve hint/glob filters.
         tools = list(config.chat.tools)
-        if not _excludes_complete(allowlist_spec):
+        # Without tools, the answer is all there is to wait for. As the only tool,
+        # `complete` can get called instead of answering.
+        answer_only = stop_on_answer and not tools
+        if not answer_only and not _excludes_complete(allowlist_spec):
             tools = _add_noninteractive_complete(tools)
         # Only remove a default we actually recorded adding. Saved lists with
         # no provenance predate this feature and remain explicit boundaries.
@@ -670,6 +675,11 @@ def setup_config_from_cli(
     # replacement system prompt, as /model does, or the persisted prompt keeps
     # instructions for the previous model and tool format.
     config._cli_resume_model_changed = cli_model_changed if cli_resume_model else None
+    # A saved config with an empty log is a first start that failed. There is no
+    # conversation to keep on its old model, and no replacement prompt follows.
+    log_file = logdir / "conversation.jsonl"
+    if cli_model_changed and log_file.exists() and log_file.stat().st_size > 0:
+        config._cli_resume_undo = existing_chat_config
     if existing_chat_config is not None:
         # The server leaves a defaulted format unsaved; name the one it used.
         config._cli_resume_saved_format = (

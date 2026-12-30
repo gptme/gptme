@@ -111,9 +111,8 @@ def test_onboard_unknown_provider_without_key_still_rejected():
 
 def test_onboard_unsupported_provider_does_not_claim_connection(monkeypatch):
     """An offered stored key is not evidence of a live connection."""
-    monkeypatch.delenv("OPENCODE_GO_API_KEY", raising=False)
-    set_stored_api_key("opencode-go", "test-opencode-key")
-    ok, msg = _test_provider("opencode-go")
+    set_stored_api_key("plugin-llm", "test-plugin-key")
+    ok, msg = _test_provider("plugin-llm")
     assert ok
     assert "not validated" in msg
 
@@ -123,10 +122,10 @@ def test_onboard_unsupported_provider_does_not_claim_connection(monkeypatch):
 
     console = Console(record=True)
     monkeypatch.setattr(onboard, "console", console)
-    monkeypatch.setattr(onboard, "_select_provider", lambda _: "opencode-go")
-    monkeypatch.setattr(onboard, "_get_default_model", lambda _: "opencode-go/test")
+    monkeypatch.setattr(onboard, "_select_provider", lambda _: "plugin-llm")
+    monkeypatch.setattr(onboard, "_get_default_model", lambda _: "plugin-llm/test")
     monkeypatch.setattr(
-        onboard.Prompt, "ask", lambda *args, **kwargs: "opencode-go/test"
+        onboard.Prompt, "ask", lambda *args, **kwargs: "plugin-llm/test"
     )
     monkeypatch.setattr(onboard, "_create_config", lambda *args: Path("config.toml"))
     assert onboard._run_wizard() == 0

@@ -16,6 +16,7 @@ from ..constants import INTERRUPT_CONTENT
 from ..message import Message
 from ..plugins import get_plugin_tool_modules
 from ..telemetry import trace_function
+from ..util.install import missing_module_help
 from ..util.interrupt import (
     clear_interruptible,
     enter_tool_window,
@@ -159,6 +160,11 @@ def _set_available_tools_cache(tools: list[ToolSpec] | None) -> None:
     _available_tools_var.set(tools)
 
 
+def _missing_module_help(tool_module: str, error: ModuleNotFoundError) -> str:
+    """What to do about it, but not for gptme's own tools: their packages are extras."""
+    return "" if tool_module.startswith("gptme.") else missing_module_help(error)
+
+
 def _collect_tool_modules(
     module_name: str,
     module: ModuleType,
@@ -176,9 +182,10 @@ def _collect_tool_modules(
             submodule = importlib.import_module(full_submodule_name)
         except ModuleNotFoundError as e:
             logger.warning(
-                "Missing dependency '%s' for module %s",
+                "Missing dependency '%s' for module %s%s",
                 e.name,
                 full_submodule_name,
+                _missing_module_help(full_submodule_name, e),
             )
             continue
         except Exception:
@@ -201,8 +208,16 @@ def _discover_tools(module_names: list[str]) -> list[ToolSpec]:
         try:
             # Dynamically import the package or module
             module = importlib.import_module(module_name)
-        except ModuleNotFoundError:
-            logger.warning("Module or package %s not found", module_name)
+        except ModuleNotFoundError as err:
+            if f"{module_name}.".startswith(f"{err.name}."):
+                logger.warning("Module or package %s not found", module_name)
+            else:  # it is there, but something it imports isn't
+                logger.warning(
+                    "Could not load tool module %s: %s%s",
+                    module_name,
+                    err,
+                    _missing_module_help(module_name, err),
+                )
             continue
         except Exception:
             logger.exception("Failed to import tool module %s", module_name)
@@ -714,8 +729,11 @@ def init_tools(
             from .base import load_from_file
 
             for file_path in file_paths:
-                path = Path(file_path).expanduser()
-                file_tools.extend(load_from_file(path))
+                try:
+                    path = Path(file_path).expanduser()
+                    file_tools.extend(load_from_file(path))
+                except (RuntimeError, ValueError) as e:
+                    raise UnknownToolError(str(e)) from e
             available = [*file_tools, *get_available_tools(include_mcp=include_mcp)]
             permitted = [*(tool.name for tool in file_tools), *tool_names]
             file_tools = _add_required_tools(file_tools, available, allowlist=permitted)
@@ -827,10 +845,11 @@ def _unavailable_message(tool_name: str, matched_tools: list[ToolSpec]) -> str:
 class UnknownToolError(ValueError):
     """A tool allowlist entry names a tool that cannot be provided.
 
-    Covers a name that matches nothing, a discovered-but-unavailable tool, and a
-    companion tool that is missing or not permitted by the allowlist. Subclasses
-    ValueError so existing handlers keep working; CLI entry points catch it to
-    report a one-line error instead of a traceback.
+    Covers a name that matches nothing, a tool file that is missing or cannot be
+    loaded, a discovered-but-unavailable tool, and a companion tool that is
+    missing or not permitted by the allowlist. Subclasses ValueError so existing
+    handlers keep working; CLI entry points catch it to report a one-line error
+    instead of a traceback.
     """
 
 
@@ -1614,47 +1633,111 @@ def load_tool(tool_name: str, *, allow_required: bool = False) -> ToolSpec:
         if not requested_spec.is_available:
             raise ValueError(_unavailable_message(tool_name, [requested_spec]))
 
-        allowlist = None if allow_required else get_session_allowlist()
-        to_load = _add_required_tools(
+        return _load_with_companions(
             [requested_spec],
             list(available.values()),
-            allowlist=allowlist,
-            already_loaded={spec.name for spec in get_tools()},
-        )
-        if is_read_only_session():
-            for spec in to_load:
-                if _denied_for_read_only(spec):
-                    raise ValueError(
-                        f"Tool '{spec.name}' is not allowed in a read-only session"
-                    )
-        # Initialize the full closure before publishing any of it to the active
-        # toolset.  A companion failure must not leave the requested tool loaded
-        # without its dependency (or make a retry fail as "already loaded").
-        initialized: list[ToolSpec] = []
-        requested: ToolSpec | None = None
-        # _add_required_tools appends dependencies after their dependants, so
-        # reverse the closure: companions must initialize before the tool that
-        # requires them.
-        for spec in reversed(to_load):
-            if has_tool(spec.name):
-                continue
-            initialized_spec = _init_single_tool(spec)
-            initialized.append(initialized_spec)
-            if spec is requested_spec:
-                requested = initialized_spec
+            allowlist=None if allow_required else get_session_allowlist(),
+        )[0]
 
-        assert requested is not None
-        if _read_only_session_var.get():
-            initialized = restrict_tools_for_read_only(initialized)
-            requested_name = requested.name
-            requested = next(t for t in initialized if t.name == requested_name)
-        if not has_tool(FUNCTION_CALL_TOOL):
-            initialized = with_direct_function_calls(initialized)
-            requested_name = requested.name
-            requested = next(t for t in initialized if t.name == requested_name)
 
-        _get_loaded_tools().extend(initialized)
-        for spec in initialized:
-            logger.info("Loaded tool '%s' mid-conversation", spec.name)
+def load_tools_from_file(path: Path) -> list[ToolSpec]:
+    """Load every tool a Python file defines mid-conversation.
 
-        return requested
+    For an explicit user action, ``/tools load path/to/tool.py``: it runs the file.
+
+    Raises:
+        ValueError: If the file can't be loaded, or one of its tools can't.
+    """
+    from .base import load_from_file
+
+    with _tools_init_lock:
+        if is_read_only_session():  # reading the file already runs its code
+            raise ValueError("A tool file can't be loaded in a read-only session")
+        hooks, commands = _copy_hook_registry(), _copy_command_registry()
+        try:
+            # `alias = tool` in the file gives the same tool twice.
+            specs = list({spec.name: spec for spec in load_from_file(path)}.values())
+            if not specs:
+                raise ValueError(f"No tools found in {path}")
+            for spec in specs:
+                if has_tool(spec.name):
+                    raise ValueError(f"Tool '{spec.name}' is already loaded")
+                if not spec.is_available:
+                    raise ValueError(_unavailable_message(spec.name, [spec]))
+            # A file's own companion wins over one of ours with the same name.
+            own = {spec.name for spec in specs}
+            others = [t for t in get_available_tools() if t.name not in own]
+            return _load_with_companions(specs, [*specs, *others], allowlist=None)
+        except (Exception, SystemExit) as err:  # a file may call sys.exit()
+            # Both module execution and init() can register hooks and commands.
+            _restore_hook_registry(hooks)
+            _restore_command_registry(commands)
+            if isinstance(err, ValueError):
+                raise
+            raise ValueError(
+                f"Could not load tool file {path}: {type(err).__name__}: {err}"
+            ) from err
+
+
+def _load_with_companions(
+    requested: list[ToolSpec],
+    available: list[ToolSpec],
+    *,
+    allowlist: list[str] | None,
+) -> list[ToolSpec]:
+    """Add tools and what they require to the loaded ones; return the requested.
+
+    The caller holds ``_tools_init_lock``.
+    """
+    to_load = _add_required_tools(
+        list(requested),
+        available,
+        allowlist=allowlist,
+        already_loaded={spec.name for spec in get_tools()},
+    )
+    if is_read_only_session():
+        for spec in to_load:
+            if _denied_for_read_only(spec):
+                raise ValueError(
+                    f"Tool '{spec.name}' is not allowed in a read-only session"
+                )
+    # Initialize the full closure before publishing any of it to the active
+    # toolset.  A companion failure must not leave the requested tool loaded
+    # without its dependency (or make a retry fail as "already loaded").
+    initialized: list[ToolSpec] = []
+    names: dict[int, str] = {}
+    # Companions initialize before the tools that require them. In a cycle there
+    # is no such order: take the last one, as _add_required_tools appends them.
+    pending = [spec for spec in reversed(to_load) if not has_tool(spec.name)]
+    loaded = _get_loaded_tools()
+    published = len(loaded)
+    try:
+        while pending:
+            waiting = {spec.name for spec in pending}
+            index = next(
+                (
+                    i
+                    for i, s in enumerate(pending)
+                    if waiting.isdisjoint(s.requires_tools)
+                ),
+                0,
+            )
+            spec = pending.pop(index)
+            initialized.append(_init_single_tool(spec))
+            names[id(spec)] = initialized[-1].name
+            # Visible to the tools initialized after it, as at startup.
+            loaded.append(initialized[-1])
+    finally:
+        del loaded[published:]
+
+    if _read_only_session_var.get():
+        initialized = restrict_tools_for_read_only(initialized)
+    if not has_tool(FUNCTION_CALL_TOOL):
+        initialized = with_direct_function_calls(initialized)
+
+    _get_loaded_tools().extend(initialized)
+    for spec in initialized:
+        logger.info("Loaded tool '%s' mid-conversation", spec.name)
+
+    by_name = {spec.name: spec for spec in initialized}
+    return [by_name[names[id(spec)]] for spec in requested]

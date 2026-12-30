@@ -1668,6 +1668,48 @@ def test_force_preserves_work_dir_with_percent(tmp_path: Path) -> None:
     assert "%%%%" not in service_text
 
 
+def _force_init_with_working_directory(tmp_path: Path, value: str):
+    """Run init, put ``value`` in the unit by hand, and run init --force."""
+    args = ["init", "--name", "testagent", "--output-dir", str(tmp_path / "units")]
+    args += ["--platform", "linux"]
+    runner = CliRunner()
+    first = runner.invoke(cli, [*args, "--work-dir", str(tmp_path / "first")])
+    assert first.exit_code == 0, first.output
+    unit = tmp_path / "units" / "testagent.service"
+    old = f"WorkingDirectory={(tmp_path / 'first').resolve()}"
+    text = unit.read_text()
+    assert old in text
+    unit.write_text(text.replace(old, f"WorkingDirectory={value}"))
+    return runner.invoke(cli, [*args, "--force"]), unit
+
+
+@pytest.mark.parametrize("prefix", ["", "-"])
+def test_force_reads_systemd_forms_of_work_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prefix: str
+) -> None:
+    """'%h' is the home directory and a leading '-' is not part of the path."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(tmp_path)
+    result, unit = _force_init_with_working_directory(tmp_path, f"{prefix}%h/agent")
+    assert result.exit_code == 0, result.output
+    assert f"WorkingDirectory={(home / 'agent').resolve()}\n" in unit.read_text()
+    assert not (tmp_path / "%h").exists()
+    assert not (tmp_path / "-").exists()
+
+
+def test_force_refuses_a_work_dir_only_systemd_can_expand(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unknown specifier asks for --work-dir and leaves the unit alone."""
+    monkeypatch.chdir(tmp_path)
+    result, unit = _force_init_with_working_directory(tmp_path, "/srv/%i")
+    assert result.exit_code == 2
+    assert "--work-dir" in result.output
+    assert "WorkingDirectory=/srv/%i" in unit.read_text()
+
+
 def test_force_preserves_every_on_calendar(tmp_path: Path) -> None:
     """systemd runs at each OnCalendar= line, so --force must keep them all."""
     args = ["init", "--name", "testagent", "--platform", "linux"]

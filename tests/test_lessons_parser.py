@@ -481,7 +481,7 @@ class TestNullFrontmatterFields:
             "match:\n  keywords: [ok]\n  patterns:\n",  # null patterns
             "match:\n",  # null match block
             "match: patch\n",  # scalar match block
-            "match:\n  keywords: 5\n  patterns: 7\n",  # scalar keywords/patterns
+            "match:\n  keywords: true\n  patterns: false\n",  # bool keywords/patterns
             "name: my-skill\ndescription: d\nmatch:\n",  # skill with empty match
             "- just\n- a list\n",  # non-mapping frontmatter
         ],

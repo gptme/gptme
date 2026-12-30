@@ -12,15 +12,37 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from threading import Lock
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+from .openai_responses import _obj_get
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Iterator
 
 MAX_CALLS = 2000
 
 # (scope, call ID) -> reasoning items before the reply's text, and before the call.
-# A scope is whoever can decrypt an item: account and model.
+# A scope is whoever can decrypt an item: account/provider/base URL and model.
 Items = list[dict[str, Any]]
 _by_call: OrderedDict[tuple[str, str], tuple[Items, Items]] = OrderedDict()
 _lock = Lock()
+
+
+def _serialize_summary(summary: Any) -> list[dict[str, Any]]:
+    if not summary:
+        return []
+    out: list[dict[str, Any]] = []
+    for part in summary:
+        if isinstance(part, dict):
+            out.append(part)
+        elif hasattr(part, "model_dump"):
+            out.append(part.model_dump())
+        else:
+            text = _obj_get(part, "text")
+            part_type = _obj_get(part, "type", "summary_text")
+            if isinstance(text, str):
+                out.append({"type": part_type, "text": text})
+    return out
 
 
 class ReasoningCapture:
@@ -31,35 +53,51 @@ class ReasoningCapture:
         self._before_text: Items = []
         self._pending: Items = []
 
-    def feed(self, event: dict[str, Any]) -> None:
-        kind = event.get("type")
-        if kind not in ("response.output_item.added", "response.output_item.done"):
-            return
-        item = event.get("item") or {}
-        if item.get("type") == "message":
+    def _record_item(self, item: Any, *, done: bool) -> None:
+        item_type = _obj_get(item, "type")
+        if item_type == "message":
             self._before_text += self._pending
             self._pending = []
-        elif item.get("type") == "reasoning":
+        elif item_type == "reasoning":
             # Only the finished item has the complete content.
-            if kind.endswith("done") and item.get("encrypted_content"):
+            encrypted = _obj_get(item, "encrypted_content")
+            if done and encrypted:
                 self._pending.append(
                     {
                         "type": "reasoning",
-                        "summary": item.get("summary") or [],
-                        "encrypted_content": item["encrypted_content"],
+                        "summary": _serialize_summary(_obj_get(item, "summary")),
+                        "encrypted_content": encrypted,
                     }
                 )
-        elif item.get("type") == "function_call" and item.get("call_id"):
-            # Already on "added": the caller may stop reading at the first call.
-            if self._before_text or self._pending:
+        elif item_type == "function_call":
+            call_id = _obj_get(item, "call_id")
+            if call_id and (self._before_text or self._pending):
                 with _lock:
-                    _by_call[(self.scope, item["call_id"])] = (
+                    _by_call[(self.scope, str(call_id))] = (
                         self._before_text,
                         self._pending,
                     )
                     while len(_by_call) > MAX_CALLS:
                         _by_call.popitem(last=False)
                 self._before_text, self._pending = [], []
+
+    def feed(self, event: Any) -> None:
+        kind = _obj_get(event, "type")
+        if kind not in ("response.output_item.added", "response.output_item.done"):
+            return
+        item = _obj_get(event, "item")
+        if item is not None:
+            self._record_item(item, done=kind.endswith("done"))
+
+    def output_item(self, item: Any) -> None:
+        """Record one completed output item from a non-streaming response."""
+        self._record_item(item, done=True)
+
+    def events(self, events: Iterable[Any]) -> Iterator[Any]:
+        """Observe a Responses API event stream while yielding every event."""
+        for event in events:
+            self.feed(event)
+            yield event
 
 
 def with_reasoning(input_items: Items, scope: str) -> Items:

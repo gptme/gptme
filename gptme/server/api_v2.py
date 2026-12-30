@@ -24,11 +24,11 @@ from collections import deque
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait as futures_wait
-from dataclasses import asdict, replace
+from dataclasses import asdict, fields, replace
 from datetime import datetime, timezone
 from itertools import islice
 from pathlib import Path, PurePath
-from typing import TYPE_CHECKING, BinaryIO, Literal, NamedTuple, cast, get_args
+from typing import TYPE_CHECKING, Any, BinaryIO, Literal, NamedTuple, cast, get_args
 
 import flask
 import tomlkit
@@ -66,6 +66,7 @@ from gptme.llm.models import (
 )
 from gptme.llm.models.types import is_custom_provider
 from gptme.llm.oauth_signin import raise_if_cancelled
+from gptme.llm.recovery import restore_provider_reason
 from gptme.llm.validate import (
     ApiKeyValidationStatus,
     validate_api_key_status,
@@ -73,6 +74,7 @@ from gptme.llm.validate import (
 from gptme.prompts import _loaded_agent_files_var, get_prompt
 
 from ..commands import handle_cmd
+from ..commands.base import as_command_output
 from ..config import get_project_config
 from ..config.chat import chat_config_lock
 from ..config.models import (
@@ -156,6 +158,7 @@ from .api_v2_common import (
 from .api_v2_sessions import SessionManager, _publish_tool_state, sessions_api
 from .approval_policy import clear_approval_policy
 from .auth import is_authenticated, require_auth
+from .command_output import capture_printed, printed_note
 from .conversation_listing import ConversationListing
 from .external_sessions import (
     CLIExternalSessionProvider,
@@ -226,6 +229,9 @@ if TYPE_CHECKING:
     from .session_catalog import ExternalScanCache, ExternalSessionInput, RuntimeState
 
 logger = logging.getLogger(__name__)
+
+# Commands that ask when given no argument, and take the answer as one.
+_COMMANDS_TAKING_THE_ANSWER = {"/fork", "/impersonate", "/rename", "/replay"}
 
 # Raster image extensions allowed for user avatars.
 # SVG excluded: can embed <script> tags (XSS via crafted SVG).
@@ -3589,6 +3595,7 @@ def api_conversation_post(conversation_id: str):
                 return chat_config
             if error := _init_request_tools(chat_config):
                 return error
+        shown = list(log.log.messages)  # what an open page shows
         msg = log.append(msg)
         _remember_client_id(conversation_id, client_id, branch, None)
         running = True
@@ -3597,6 +3604,7 @@ def api_conversation_post(conversation_id: str):
         def _emit(m: Message) -> None:
             m = log.append(m)
             responses.append(m)
+            shown.append(m)
             SessionManager.add_event(
                 conversation_id,
                 {
@@ -3614,17 +3622,22 @@ def api_conversation_post(conversation_id: str):
         _cmd_name = msg.content.strip().split()[0].lstrip("/")
         _is_skill = is_skill_command(_cmd_name)
         if not _is_skill:
+            shown.append(msg)
             SessionManager.add_event(
                 conversation_id,
                 message_added(msg, log),
             )
 
+        note: Message | None = None
+        failed = False
         try:
-            for resp in handle_cmd(msg.content, log, from_user=True):
-                _emit(resp)
+            with capture_printed() as printed:
+                for resp in handle_cmd(msg.content, log, from_user=True):
+                    _emit(resp)
             # For skill commands: emit only when the handler did not undo the
             # message (log length stayed at or above the pre-responses baseline).
             if _is_skill and len(log.log.messages) >= _len_after_cmd_append:
+                shown.append(msg)
                 SessionManager.add_event(
                     conversation_id,
                     message_added(msg, log),
@@ -3635,6 +3648,10 @@ def api_conversation_post(conversation_id: str):
             # here so the next /step sees the prompt as a normal user message.
             for queued in drain_prompt_queue(log.logdir, branch=log.current_branch):
                 _emit(queued)
+            # A command that answers with messages prints only its progress, or
+            # the same text once more (`/shell`).
+            if not responses:
+                note = printed_note(_cmd_name, printed.getvalue())
         except Exception as e:
             logger.exception("Error executing command: %s", msg.content)
             # Discard any prompt queued by a handler that raised, so stale
@@ -3644,16 +3661,23 @@ def api_conversation_post(conversation_id: str):
                 list(drain_prompt_queue(log.logdir, branch=log.current_branch))
             except Exception:
                 pass
-            error_msg = Message("system", f"Command error: {e}")
-            log.append(error_msg)
-            responses.append(error_msg)
-            SessionManager.add_event(
-                conversation_id,
-                {
-                    "type": "message_added",
-                    "message": msg2dict(error_msg, log.workspace, log.logdir),
-                },
-            )
+            text = f"Command error: {e}"
+            if isinstance(e, EOFError) and str(e) in {"", "EOF when reading a line"}:
+                # Only the name: the arguments may hold a secret, and the line
+                # that held them is removed below.
+                text = f"`/{_cmd_name}` asks a question, which can't be answered here. "
+                if (line := msg.content.strip()) in _COMMANDS_TAKING_THE_ANSWER:
+                    text += f"Put the answer after the command: `{line} <answer>`."
+                else:
+                    text += "Use it in the terminal."
+            # As in the terminal, the model gets neither the failure to answer nor
+            # the command's own line.
+            if log.log.messages[-1:] == [msg]:
+                log.undo(1, quiet=True)
+            note = as_command_output(Message("system", text, ui_only=True))
+            failed = True
+        if note:
+            responses.append(note)
         from ..chat import _should_prompt_for_input  # fmt: skip
 
         answer = {
@@ -3664,13 +3688,42 @@ def api_conversation_post(conversation_id: str):
             # model to answer. The terminal's decision is not enough alone:
             # /commit and /pre-commit remove their own line, so their work
             # may be in a log with no user message left.
-            "awaiting_reply": not _should_prompt_for_input(log.log)
-            or bool(
-                responses
-                and responses[-1].role == "system"
-                and not (responses[-1].metadata or {}).get("command_output")
+            "awaiting_reply": not failed
+            and (
+                not _should_prompt_for_input(log.log)
+                or bool(
+                    responses
+                    and responses[-1].role == "system"
+                    and not (responses[-1].metadata or {}).get("command_output")
+                )
             ),
         }
+        if log.logdir != logdir:  # `/fork` went on in the copy
+            log = LogManager.load(logdir, branch=branch, lock=False)
+        # The page has shown the command's line, but most commands remove it, and
+        # `/undo` removes more. Without this, the page would count its messages
+        # differently from the server, and an edit could hit the wrong one.
+        if shown != log.log.messages:
+            log_dict = log.to_dict(branches=True)
+            SessionManager.add_event(
+                conversation_id,
+                {
+                    "type": "conversation_edited",
+                    "index": len(log.log.messages),
+                    "truncated": True,
+                    "log": log_dict.get("log", []),
+                    "branches": log_dict.get("branches", {}),
+                },
+            )
+        if note:
+            note = log.append(note)
+            SessionManager.add_event(
+                conversation_id,
+                {
+                    "type": "message_added",
+                    "message": msg2dict(note, log.workspace, log.logdir),
+                },
+            )
         return flask.jsonify(answer)
     finally:
         if running:
@@ -4232,6 +4285,21 @@ def api_conversation_fork(conversation_id: str):
             ).save()
         except BaseException:
             shutil.rmtree(new_logdir, ignore_errors=True)
+            # lstat, not exists(): from Python 3.14 exists() hides stat errors.
+            try:
+                new_logdir.lstat()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                logger.warning(
+                    "Could not verify cleanup of partial fork directory %s",
+                    new_logdir,
+                    exc_info=True,
+                )
+            else:
+                logger.warning(
+                    "Failed to clean up partial fork directory %s", new_logdir
+                )
             # A cold-cache listing may have scanned the half-made fork; drop
             # it so that it cannot publish a phantom entry.
             _invalidate_conversations_cache()
@@ -4479,6 +4547,27 @@ def _probe_provider(provider_name: str) -> dict:
             models = get_available_models(provider)
             if not models:
                 raise RuntimeError(f"No models returned from {provider_name}")
+            # OpenRouter lists its models without a key. A proxy has its own key.
+            if provider_name == "openrouter" and not get_config().get_env(
+                "LLM_PROXY_URL"
+            ):
+                from ..llm.llm_openai import _get_provider_api_key  # fmt: skip
+
+                key = _get_provider_api_key(
+                    get_config(), provider, PROVIDER_API_KEYS[provider_name]
+                )
+                time_left = _PROVIDER_HEALTH_TIMEOUT - (time.monotonic() - start)
+                key_status, message = validate_api_key_status(
+                    key, provider_name, timeout=max(1, int(time_left))
+                )
+                if key_status is ApiKeyValidationStatus.INVALID:
+                    raise RuntimeError(message)
+                if key_status is not ApiKeyValidationStatus.VALID:  # not checked
+                    return {
+                        "status": "configured",
+                        "latency_ms": elapsed_ms(),
+                        "error": message,
+                    }
 
         elif provider_name == "anthropic":
             from ..llm.llm_anthropic import (
@@ -4509,8 +4598,9 @@ def _probe_provider(provider_name: str) -> dict:
             "xai",
             "groq",
             "deepseek",
-            "nvidia",
             "moonshot",
+            "opencode-go",
+            "requesty",
         ):
             from ..llm.llm_openai import get_client as get_openai_client  # fmt: skip
             from ..llm.llm_openai import has_client  # fmt: skip
@@ -4537,12 +4627,14 @@ def _probe_provider(provider_name: str) -> dict:
             get_grok_auth(timeout=_PROVIDER_HEALTH_TIMEOUT)
 
         else:
-            # Plugin or unknown provider — key is configured but no live check
+            # Plugin or unknown provider — key is configured but no live check.
+            # NVIDIA too: it lists its models without looking at the key.
             return {"status": "configured", "latency_ms": elapsed_ms(), "error": None}
 
         return {"status": "ok", "latency_ms": elapsed_ms(), "error": None}
 
     except Exception as e:
+        restore_provider_reason(e)  # xAI's would be a bare "Error code: 400"
         return {"status": "error", "latency_ms": elapsed_ms(), "error": str(e)}
 
 
@@ -5040,10 +5132,14 @@ def api_conversation_config_patch(conversation_id: str):
         try:
             chat_config = ChatConfig.load_or_create(logdir, request_config)
             if reset_fields:
-                chat_config = replace(
-                    chat_config,
-                    **{f: getattr(request_config, f) for f in reset_fields},
-                )
+                # Null means the default. Resolve it here: the saved file does so
+                # on reload, but the prompt and response below use this object.
+                resets: dict[str, Any] = {}
+                for f in fields(ChatConfig):
+                    if f.name in reset_fields:
+                        value = getattr(request_config, f.name)
+                        resets[f.name] = f.default if value is None else value
+                chat_config = replace(chat_config, **resets)
             if env_in_patch:
                 chat_config = replace(chat_config, env=request_config.env)
             effective_model = _effective_model_for_effort_validation(chat_config)

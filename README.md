@@ -101,6 +101,12 @@ development.
 
 ## 📢 News
 
+- **2026-12-29** - [v0.41.2](https://github.com/gptme/gptme/releases/tag/v0.41.2): pictures and scanned documents reach the model when you are signed in with ChatGPT, text piped into gptme is no longer cut off at a pause, and in `gptme-tui` the message you are writing no longer answers an open question
+- **2026-12-26** - [v0.41.1](https://github.com/gptme/gptme/releases/tag/v0.41.1): typing ahead in `gptme-tui` no longer approves a command by accident, the `read` tool is on in new chats, the web UI counts the cost of a whole chat, and gptme stops choosing the OpenAI models that are switched off on 14 January
+- **2026-12-26** - [v0.41.0](https://github.com/gptme/gptme/releases/tag/v0.41.0): Stop and Ctrl+C really end a running command, a restart or a lost connection no longer loses what you wrote, files that gptme changed can be taken back, and gptme reads PDF, Word, Excel and PowerPoint files
+- **2026-12-26** - [v0.40.2](https://github.com/gptme/gptme/releases/tag/v0.40.2): gptme asks in more cases before something runs, is read or is changed (the `gh` tool, shell reads through variables, login files), a new task in the web UI starts at once, and fixes for Moonshot-only setups, Gemini instructions and WebP pictures
+- **2026-12-25** - [v0.40.1](https://github.com/gptme/gptme/releases/tag/v0.40.1): fixes for Windows consoles (`gptme --help` and commands whose output the console can't print), Enter in the web UI accepting a Japanese or Chinese word without sending, model replies shown as written, `/undo` and `/rename`
+- **2026-12-24** - [v0.40.0](https://github.com/gptme/gptme/releases/tag/v0.40.0): Fewer confirmation prompts and clickable file names in the web UI, `/btw` for side questions, and clearer errors with local models
 - **2026-12-02** - [v0.39.0](https://github.com/gptme/gptme/releases/tag/v0.39.0): MCP tools for coding agents (`ask_model` and `search_chats`), realtime voice gateway mode, attention hooks for blocked turns, and fixes for MCP configuration, ACP sessions, and shell safety
 - **2026-09** - [v0.34.0](https://github.com/gptme/gptme/releases/tag/v0.34.0): Cross-harness memory (`gptme-util memory`, Claude Code & Codex integration), skills as slash commands, `gptme service init` for headless agents, context-scout pre-pass
 - **2026-08** - [v0.33.0](https://github.com/gptme/gptme/releases/tag/v0.33.0): Hashline edit format, sandboxed Python/shell execution (Docker, Wasmtime), non-interactive exit taxonomy, `gptme explain`, server auth hardening
@@ -351,7 +357,7 @@ For quick setup of a gptme agent as a persistent systemd service on any Linux ma
 
 ```sh
 # Generate a complete headless agent setup
-gptme service init --name Ada --model anthropic/claude-haiku-4-5 --work-dir ~/ada
+gptme service init --name Ada --model anthropic/claude-haiku-5-5 --work-dir ~/ada
 
 # Install and start on a daily timer
 systemctl --user daemon-reload
@@ -487,7 +493,7 @@ gptme 'convert to h265 and adjust the volume' @video.mp4
 git diff | gptme 'complete the TODOs in this diff'
 
 # Fix failing tests
-make test | gptme 'fix the failing tests'
+make test 2>&1 | gptme 'fix the failing tests'
 
 # Auto-approve tool confirmations (user can still watch and interrupt)
 gptme -y 'run the test suite and fix any failing tests'
