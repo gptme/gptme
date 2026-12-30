@@ -548,6 +548,12 @@ class MCPRegistry:
             response.raise_for_status()
 
             data = response.json()
+            if not isinstance(data, dict):
+                logger.warning(
+                    "Failed to parse registry response: expected JSON object, "
+                    f"got {type(data).__name__}"
+                )
+                return []
             results = []
 
             # The API returns servers in a 'servers' array
