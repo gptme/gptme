@@ -22,8 +22,16 @@ def list_processes() -> list[tuple[int, int, int]]:
             except OSError:  # exited since the listing, or hidden from us
                 continue
             # The parenthesised command name may contain spaces or ")".
-            fields = stat.rpartition(b")")[2].split()
-            processes.append((int(entry), int(fields[1]), int(fields[2])))
+            _, sep, rest = stat.rpartition(b")")
+            if not sep:
+                continue
+            fields = rest.split()
+            if len(fields) < 3:
+                continue
+            try:
+                processes.append((int(entry), int(fields[1]), int(fields[2])))
+            except ValueError:
+                continue
         return processes
     listing = subprocess.run(
         ["ps", "-A", "-o", "pid=,ppid=,pgid="],
