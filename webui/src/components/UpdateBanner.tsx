@@ -87,6 +87,8 @@ export const UpdateBanner: FC = () => {
         if (!active) return;
         setDownloading(false);
         setReadyVersion(version);
+        // "Check for updates" sends it again after the panel was closed.
+        setDismissed(false);
       }),
     ]).then((fns) => {
       if (!active) {

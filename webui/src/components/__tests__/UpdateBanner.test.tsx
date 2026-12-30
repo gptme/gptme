@@ -59,6 +59,28 @@ describe('UpdateBanner', () => {
     expect(invokeMock).toHaveBeenCalledWith('restart_app');
   });
 
+  it('comes back when a later check finds the update that is ready', async () => {
+    jest.spyOn(tauri, 'isTauriEnvironment').mockReturnValue(true);
+    jest.spyOn(tauri, 'isTauriAndroid').mockReturnValue(false);
+    const listeners: Record<string, (payload: unknown) => void> = {};
+    jest.spyOn(tauri, 'listenTauri').mockImplementation(async (event, cb) => {
+      listeners[event] = cb as (payload: unknown) => void;
+      return () => {};
+    });
+    jest.spyOn(tauri, 'invokeTauri').mockResolvedValue({
+      current_version: '0.40.2',
+      available: null,
+      ready_version: '0.41.0',
+    });
+
+    render(<UpdateBanner />);
+
+    fireEvent.click(await screen.findByRole('button', { name: "When I'm done" }));
+    expect(screen.queryByRole('button', { name: 'Restart now' })).not.toBeInTheDocument();
+    act(() => listeners['gptme-update-ready']('0.41.0'));
+    expect(screen.getByRole('button', { name: 'Restart now' })).toBeInTheDocument();
+  });
+
   it('reads the status after the listeners are there', async () => {
     jest.spyOn(tauri, 'isTauriEnvironment').mockReturnValue(true);
     jest.spyOn(tauri, 'isTauriAndroid').mockReturnValue(false);

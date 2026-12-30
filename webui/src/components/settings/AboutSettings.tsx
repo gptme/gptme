@@ -6,6 +6,7 @@ import { invokeTauri, isTauriAndroid, isTauriEnvironment } from '@/utils/tauri';
 
 interface UpdateCheckResponse {
   available: boolean;
+  ready: boolean;
   current_version: string;
   version: string | null;
   notes: string | null;
@@ -45,7 +46,9 @@ export const AboutSettings: FC<AboutSettingsProps> = ({
     setCheckError(null);
     try {
       const res = await invokeTauri<UpdateCheckResponse>('check_for_update');
-      if (res.available && res.version) {
+      if (res.ready && res.version) {
+        setCheckMessage(`v${res.version} is ready. It starts with the next restart.`);
+      } else if (res.available && res.version) {
         setCheckMessage(`Update available: v${res.version}`);
       } else {
         setCheckMessage(`You are up to date (v${res.current_version}).`);

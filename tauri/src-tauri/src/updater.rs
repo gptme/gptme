@@ -27,6 +27,8 @@ pub(crate) struct UpdateInfo {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct UpdateCheckResponse {
     pub available: bool,
+    /// `version` is already downloaded and only waits for a restart.
+    pub ready: bool,
     pub current_version: String,
     pub version: Option<String>,
     pub notes: Option<String>,
@@ -206,6 +208,20 @@ async fn run_update_check(
         Ok(Some(update)) => {
             let version = update.version.clone();
             let notes = short_notes(update.body.as_deref().unwrap_or(""));
+            // The running app is still the old version until the restart, so the
+            // check finds the update again that is already waiting for it.
+            let ready_version = state.ready_version.lock().ok().and_then(|g| g.clone());
+            if ready_version.as_deref() == Some(version.as_str()) {
+                let _ = app.emit(UPDATE_READY_EVENT, &version);
+                return Ok(UpdateCheckResponse {
+                    available: false,
+                    ready: true,
+                    current_version,
+                    version: Some(version),
+                    notes: Some(notes),
+                    unsupported_reason: None,
+                });
+            }
             let info = UpdateInfo {
                 version: version.clone(),
                 current_version: current_version.clone(),
@@ -221,6 +237,7 @@ async fn run_update_check(
             let _ = app.emit(UPDATE_AVAILABLE_EVENT, &info);
             Ok(UpdateCheckResponse {
                 available: true,
+                ready: false,
                 current_version,
                 version: Some(version),
                 notes: Some(notes),
@@ -229,6 +246,7 @@ async fn run_update_check(
         }
         Ok(None) => Ok(UpdateCheckResponse {
             available: false,
+            ready: false,
             current_version,
             version: None,
             notes: None,
@@ -252,6 +270,7 @@ pub(crate) async fn check_for_update(
 pub(crate) async fn check_for_update() -> Result<UpdateCheckResponse, String> {
     Ok(UpdateCheckResponse {
         available: false,
+        ready: false,
         current_version: env!("CARGO_PKG_VERSION").to_string(),
         version: None,
         notes: None,

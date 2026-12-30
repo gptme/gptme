@@ -27,6 +27,26 @@ describe('AboutSettings', () => {
     });
   });
 
+  it('says that an update already waits for the restart', async () => {
+    jest.spyOn(tauri, 'isTauriEnvironment').mockReturnValue(true);
+    jest.spyOn(tauri, 'isTauriAndroid').mockReturnValue(false);
+    jest.spyOn(tauri, 'invokeTauri').mockImplementation(async (cmd) => {
+      if (cmd === 'check_for_update') {
+        return { available: false, ready: true, current_version: '0.40.2', version: '0.41.0' };
+      }
+      return '0.40.2';
+    });
+
+    render(
+      <AboutSettings serverVersion="0.40.2" onRerunSetup={jest.fn()} onResetSettings={jest.fn()} />
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /check for updates/i }));
+    expect(
+      await screen.findByText('v0.41.0 is ready. It starts with the next restart.')
+    ).toBeInTheDocument();
+  });
+
   it('shows release download link on Android Tauri', async () => {
     jest.spyOn(tauri, 'isTauriEnvironment').mockReturnValue(true);
     jest.spyOn(tauri, 'isTauriAndroid').mockReturnValue(true);

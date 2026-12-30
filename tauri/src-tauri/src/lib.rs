@@ -25,6 +25,8 @@ mod computer_permissions;
 mod deep_link_handler;
 mod downloads;
 mod lan_access;
+#[cfg(target_os = "macos")]
+mod macos_quit;
 #[cfg(desktop)]
 mod mei_cleanup;
 mod private_dirs;
@@ -940,6 +942,10 @@ pub fn run() {
             if let Err(e) = window.set_background_color(Some(background)) {
                 log::warn!("Could not set the window background: {}", e);
             }
+            #[cfg(target_os = "macos")]
+            if let Err(e) = macos_quit::quit_by_closing_the_window(app.handle()) {
+                log::warn!("Could not replace the Quit menu item: {}", e);
+            }
 
             #[cfg(desktop)]
             if cfg!(any(debug_assertions, target_os = "linux")) {
@@ -1113,9 +1119,10 @@ pub fn run() {
             //    call prevent_exit() + exit(0), which creates an infinite loop
             //    (exit(0) → RequestExit → ExitRequested → exit(0) → …).
             //
-            // 2. RunEvent::Exit (LoopDestroyed) — fires on macOS Cmd+Q /
-            //    dock-quit.  tao does NOT implement applicationShouldTerminate:,
-            //    so macOS calls applicationWillTerminate: → AppState::exit() →
+            // 2. RunEvent::Exit (LoopDestroyed) — fires on macOS dock-quit, and
+            //    on Cmd+Q if macos_quit could not take it over. tao does NOT
+            //    implement applicationShouldTerminate:, so macOS calls
+            //    applicationWillTerminate: → AppState::exit() →
             //    Event::LoopDestroyed → RunEvent::Exit directly, bypassing
             //    ExitRequested entirely.  This was the root cause of #2260
             //    surviving every previous fix: the cleanup code never ran.
