@@ -123,6 +123,8 @@ class _Grep:
     patterns: list[str] = field(default_factory=list)
     raw_patterns: list[str] = field(default_factory=list)
     files: list[str] = field(default_factory=list)
+    # The words after a `--`, which can't be options.
+    never_options: list[str] = field(default_factory=list)
     filters: list[tuple[bool, str]] = field(default_factory=list)
     exclude_dirs: list[str] = field(default_factory=list)
     pattern_file: bool = False
@@ -367,7 +369,8 @@ def _parse_grep(
 ) -> _Grep:
     result = _Grep(ripgrep=ripgrep)
     operands: list[tuple[str, str]] = []
-    args_iter = iter(_raw_arguments(args, node, extra_args))
+    arguments = _raw_arguments(args, node, extra_args)
+    args_iter = iter(arguments)
     long_flags = {
         "--recursive": "r",
         "--dereference-recursive": "R",
@@ -514,7 +517,12 @@ def _parse_grep(
 
     for arg, raw in args_iter:
         if arg == "--":
-            operands.extend(args_iter)
+            rest = list(args_iter)
+            before = arguments[: len(arguments) - len(rest)]
+            # What the shell expands before the `--` can take it as a value.
+            if not any(set("$`*?[{") & set(raw) for _, raw in before):
+                result.never_options = [word for word, _ in rest]
+            operands.extend(rest)
             break
         if arg.startswith("--"):
             name, eq, value = arg.partition("=")
@@ -1615,8 +1623,15 @@ def find_secret_reach(
                     [p for p in expanded_patterns if glob.has_magic(p)]
                 )
         if grep:
+            never_options = Counter(grep.never_options)
             if _may_give_option(
-                (p for g in argument_globs.values() for place in g for p in place),
+                (
+                    p
+                    for word, places in argument_globs.items()
+                    if len(places) > never_options[word]
+                    for place in places
+                    for p in place
+                ),
                 workspace,
             ):
                 if grep.silver_searcher:

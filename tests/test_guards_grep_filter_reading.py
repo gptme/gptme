@@ -115,6 +115,9 @@ def test_class_that_leaves_the_secret_file_out(folder: Path, command: str) -> No
         ("-e", "grep -r zzz [-]e client ."),
         ("-e", "grep -r client [-]e --exclude=*.env -e client ."),
         ("-e", "grep -r client [-]e -l -e client ."),
+        # The first glob is before the `--`, or takes it as its value.
+        ("-r", "grep client [-]r -- s*"),
+        ("-e", "grep -r [-]e -- [-]e client ."),
     ],
 )
 def test_file_named_like_an_option(folder: Path, name: str, command: str) -> None:
@@ -192,7 +195,14 @@ def test_too_many_files_to_look_for_an_option(
 
 
 @pytest.mark.parametrize(
-    "command", ["grep client ./*", "grep client *.py", "grep -r client *.py"]
+    "command",
+    [
+        "grep client ./*",
+        "grep client *.py",
+        "grep -r client *.py",
+        "grep -l -- client *",
+        "grep -- client [-]m",
+    ],
 )
 def test_file_named_like_an_option_is_not_matched(folder: Path, command: str) -> None:
     (folder / "-m").touch()
