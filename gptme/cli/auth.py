@@ -841,8 +841,13 @@ def auth_openrouter(no_browser: bool):
                 " [cyan]env.OPENROUTER_API_KEY[/cyan] (e.g. in"
                 " [cyan]config.local.toml[/cyan]), or export it:"
             )
+            # soft_wrap: a real key is longer than 80 columns with the prefix,
+            # and a hard wrap would split it across lines (and past redaction).
             console.print(
-                f"\n  OPENROUTER_API_KEY={api_key}\n", markup=False, highlight=False
+                f"\n  OPENROUTER_API_KEY={api_key}\n",
+                markup=False,
+                highlight=False,
+                soft_wrap=True,
             )
         else:
             console.print(

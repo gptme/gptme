@@ -263,6 +263,26 @@ def test_openrouter_config_write_failure_keeps_minted_key(
     assert "Authentication successful" not in result.output
 
 
+def test_openrouter_config_write_failure_does_not_wrap_key_on_narrow_terminal(
+    stdout_isatty, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A real-length key stays on one line at 80 columns so it can be copied whole."""
+    stdout_isatty(True)
+    monkeypatch.setenv("COLUMNS", "80")
+    key = "sk-or-v1-" + "0123456789abcdef" * 4  # real keys: prefix + 64 hex chars
+    with (
+        patch("gptme.cli.auth._is_headless", return_value=False),
+        patch(
+            "gptme.llm.llm_openrouter_subscription.oauth_get_api_key",
+            return_value=key,
+        ),
+        patch("gptme.config.set_config_value", side_effect=PermissionError("ro")),
+    ):
+        result = CliRunner().invoke(main, ["openrouter"])
+    assert result.exit_code == 1
+    assert f"OPENROUTER_API_KEY={key}\n" in result.output
+
+
 def test_openrouter_config_write_failure_does_not_print_key_off_terminal(
     stdout_isatty,
 ) -> None:
