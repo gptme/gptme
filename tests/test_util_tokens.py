@@ -571,3 +571,47 @@ def test_a_very_long_run_of_blanks_is_counted(blank):
         pytest.skip("tokenizer data not available")
     text = "start" + blank * 1_500_000 + "end"
     assert 1_500_000 / 128 <= len_tokens(text, "gpt-4o") < 1_500_000
+
+
+def test_len_tokens_concurrent_eviction_on_full_cache(monkeypatch):
+    """Concurrent writes/evictions on a full token cache must not raise."""
+    import threading
+
+    import gptme.util.tokens as tokens_mod
+
+    class _FakeEncoder:
+        def encode(self, text: str, disallowed_special=()):
+            return [0] * len(text)
+
+    saved_cache = tokens_mod._token_cache.copy()
+    tokens_mod._token_cache.clear()
+    for i in range(tokens_mod._TOKEN_CACHE_MAX_SIZE):
+        tokens_mod._token_cache[(f"prefill-{i}", "fake-model")] = i
+
+    monkeypatch.setattr(tokens_mod, "get_tokenizer", lambda _model: _FakeEncoder())
+    num_threads = 4
+    barrier = threading.Barrier(num_threads)
+    errors: list[BaseException] = []
+
+    def worker(tid: int) -> None:
+        try:
+            barrier.wait(timeout=5)
+            for i in range(300):
+                text = f"t{tid}-msg-{i}"
+                assert tokens_mod.len_tokens(text, "fake-model") == len(text)
+        except BaseException as exc:
+            errors.append(exc)
+
+    try:
+        threads = [
+            threading.Thread(target=worker, args=(tid,)) for tid in range(num_threads)
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10)
+        assert not errors, f"Concurrent cache errors: {errors!r}"
+        assert len(tokens_mod._token_cache) <= tokens_mod._TOKEN_CACHE_MAX_SIZE
+    finally:
+        tokens_mod._token_cache.clear()
+        tokens_mod._token_cache.update(saved_cache)
