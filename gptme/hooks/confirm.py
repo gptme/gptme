@@ -227,6 +227,22 @@ def skip_reason(result: ConfirmationResult) -> str | None:
     return message
 
 
+def declined_message(result: ConfirmationResult) -> "Message":
+    """Return the one result message for a call or follow-up question refused.
+
+    A plain "no" reports DECLINED_CONTENT, on which the chat loop and the TUI
+    stop the turn. A hook's own reason is for the model to read, so it goes on.
+    """
+    from ..constants import DECLINED_CONTENT
+    from ..message import Message
+
+    return Message(
+        "system",
+        skip_reason(result) or DECLINED_CONTENT,
+        metadata={"tool_status": "denied"},
+    )
+
+
 def decline_messages(result: ConfirmationResult) -> "Generator[Message, None, None]":
     """Yield what a tool reports for a call that was not confirmed.
 

@@ -1677,6 +1677,19 @@ def tools_info(
     )
 
 
+def _annotations(fn: Callable[..., Any]) -> dict[str, Any]:
+    """The annotations of ``fn``, where a name that is not defined does no harm.
+
+    Python 3.14 evaluates annotations on first access, all of them at once: one
+    type that is only imported for type checking makes the plain attribute raise.
+    """
+    if sys.version_info >= (3, 14):
+        import annotationlib  # fmt: skip
+
+        return annotationlib.get_annotations(fn, format=annotationlib.Format.FORWARDREF)
+    return getattr(fn, "__annotations__", {})
+
+
 def _parse_call_arg(fn: Callable[..., Any], key: str, value: str) -> Any:
     """Convert a ``key=value`` string to the type ``fn`` declares for ``key``.
 
@@ -1690,10 +1703,10 @@ def _parse_call_arg(fn: Callable[..., Any], key: str, value: str) -> Any:
     from pydantic.errors import PydanticUserError  # fmt: skip
 
     fn = inspect.unwrap(fn)
-    annotation = getattr(fn, "__annotations__", {}).get(key)
-    if annotation is None:
-        return value
     try:
+        annotation = _annotations(fn).get(key)
+        if annotation is None:
+            return value
         # One parameter at a time: another annotation may name a type that is
         # only imported for type checking.
         hint = get_type_hints(
@@ -1701,7 +1714,7 @@ def _parse_call_arg(fn: Callable[..., Any], key: str, value: str) -> Any:
             globalns=getattr(fn, "__globals__", {}),
         )[key]
         adapter = TypeAdapter(hint)
-    except (NameError, TypeError, PydanticUserError):
+    except (AttributeError, NameError, TypeError, PydanticUserError):
         return value
 
     try:

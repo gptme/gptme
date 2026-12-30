@@ -1,21 +1,24 @@
 """Tests for the save and append tools."""
 
 import os
+import time
 import tracemalloc
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from gptme.constants import DECLINED_CONTENT
 from gptme.hooks import ConfirmationResult, HookType
 from gptme.message import Message
 from gptme.tools import save as save_tool
 from gptme.tools.base import ToolUse, detect_newline
 from gptme.tools.save import (
     _READ_CHUNK_BYTES,
+    _AppendTarget,
     _get_preview_lang,
-    _inspect_line_endings,
     _read_text_safe,
     execute_append,
     execute_append_impl,
@@ -296,11 +299,13 @@ def test_empty_save_missing_parent(
     )
     prompts: list[str] = []
 
-    def confirm(prompt: str) -> bool:
-        prompts.append(prompt)
-        return approve_parent
+    def confirm(preview: str) -> ConfirmationResult:
+        prompts.append(preview)
+        if approve_parent:
+            return ConfirmationResult.confirm()
+        return ConfirmationResult.skip()
 
-    monkeypatch.setattr(save_tool, "confirm", confirm)
+    monkeypatch.setattr(save_tool, "get_confirmation", confirm)
     messages = list(execute_save(None, None, {"path": str(path), "content": ""}))
 
     assert len(prompts) == 1
@@ -309,7 +314,7 @@ def test_empty_save_missing_parent(
         assert "created missing folder" in messages[0].content
     else:
         assert not path.parent.exists()
-        assert "refused to create a missing folder" in messages[0].content
+        assert [m.content for m in messages] == [DECLINED_CONTENT]
 
 
 def test_save_tool_placeholders(tmp_path: Path):
@@ -467,6 +472,26 @@ def test_append_tool_path_traversal_relative(tmp_path: Path):
         os.chdir(original_cwd)
 
 
+def test_append_outside_the_workspace_reads_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The refusal must not tell what is in the file, or that there is one."""
+    outside = tmp_path / "bank.csv"
+    outside.write_bytes("Käse\n".encode("cp1252"))
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+
+    def no_read(*args, **kwargs):
+        raise AssertionError("read before the path was checked")
+
+    monkeypatch.setattr("gptme.tools.save._read_tail_text", no_read)
+    monkeypatch.setattr("gptme.tools.save._AppendTarget.inspect", no_read)
+    (message,) = execute_append("Brötchen", ["../bank.csv"], None)
+    assert "Path traversal detected" in message.content
+    assert "UTF-8" not in message.content
+
+
 def test_append_tool_path_traversal_symlink(tmp_path: Path, requires_symlinks):
     """Test that symlink-based path traversal is blocked for append."""
     import os
@@ -582,9 +607,9 @@ def test_line_endings_are_counted_across_chunks(
     monkeypatch.setattr("gptme.tools.save._READ_CHUNK_BYTES", chunk)
     path = tmp_path / "f"
     path.write_bytes(data)
-    newline, ended = _inspect_line_endings(path)
-    assert newline == (detect_newline(data) if data else "")
-    assert ended == (not data or data.endswith(b"\n"))
+    target = _AppendTarget.inspect(path)
+    assert target.newline == (detect_newline(data) if data else "")
+    assert target.last_line_ended == (not data or data.endswith(b"\n"))
 
 
 @pytest.mark.parametrize(
@@ -713,11 +738,129 @@ def test_append_to_large_utf8_file_with_characters_across_chunks(
     assert path.read_bytes() == original + "ö\n".encode()
 
 
+def test_append_refuses_other_encoding_before_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "bank.csv"
+    path.write_bytes(b"Empf\xe4nger\r\n")
+
+    def confirm(**kwargs):
+        pytest.fail("asked to approve an append that is refused")
+
+    monkeypatch.setattr("gptme.hooks.get_confirmation", confirm)
+    messages = list(execute_append("Bäckerei", [str(path)], None))
+
+    assert "Append aborted" in messages[0].content
+
+
+def test_append_refuses_other_encoding_before_hooks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also when the text only became a problem by an edit at the prompt."""
+    path = tmp_path / "bank.csv"
+    path.write_bytes(b"Empf\xe4nger\r\n")
+
+    def hook(*args, **kwargs):
+        pytest.fail("ran a hook for an append that is refused")
+
+    monkeypatch.setattr("gptme.hooks.trigger_hook", hook)
+    seen = _AppendTarget.inspect(path)
+    assert seen.encoding_conflict("Baeckerei") is None
+    messages = list(execute_append_impl("Bäckerei", path, seen=seen))
+
+    assert len(messages) == 1
+    assert "Append aborted" in messages[0].content
+    assert path.read_bytes() == b"Empf\xe4nger\r\n"
+
+
+@pytest.mark.parametrize(
+    ("rewritten", "expected"),
+    [
+        # The same size, and the times don't move either: only the content tells.
+        (b"K\xe4se\n", None),
+        (b"abc\r\n", b"abc\r\n" + "Öl\r\n".encode()),
+        # Another size.
+        (b"abcd", b"abcd\n" + "Öl\n".encode()),
+    ],
+)
+def test_append_looks_again_when_a_hook_changed_the_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rewritten: bytes,
+    expected: bytes | None,
+) -> None:
+    path = tmp_path / "notes.txt"
+    path.write_bytes(b"abcd\n")
+    real_fstat = os.fstat
+    long_ago = int(time.time()) - 10
+
+    def fstat(fd: int) -> SimpleNamespace:
+        """Times that stay in the past, as on a share whose clock is behind."""
+        stat = real_fstat(fd)
+        fields: dict[str, Any] = {
+            n: getattr(stat, n) for n in ("st_mode", "st_dev", "st_ino", "st_size")
+        }
+        for name in ("st_mtime", "st_ctime"):
+            fields |= {name: long_ago, f"{name}_ns": long_ago * 10**9}
+        return SimpleNamespace(**fields)
+
+    monkeypatch.setattr(save_tool.os, "fstat", fstat)
+
+    def hook(hook_type: HookType, **kwargs: object) -> Iterator[Message]:
+        if hook_type == HookType.FILE_SAVE_PRE:
+            path.write_bytes(rewritten)
+        yield from ()
+
+    monkeypatch.setattr("gptme.hooks.trigger_hook", hook)
+    messages = list(execute_append("Öl", [str(path)], None))
+
+    assert path.read_bytes() == (expected or rewritten)
+    assert ("Append aborted" in messages[0].content) == (expected is None)
+
+
+def test_append_looks_again_when_the_file_changed_during_the_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "notes.txt"
+    path.write_bytes(b"abcd\n")
+
+    def confirm(**kwargs: object) -> ConfirmationResult:
+        path.write_bytes(b"K\xe4se\n")
+        return ConfirmationResult.confirm()
+
+    monkeypatch.setattr("gptme.hooks.get_confirmation", confirm)
+    messages = list(execute_append("Öl", [str(path)], None))
+
+    assert "Append aborted" in messages[0].content
+    assert path.read_bytes() == b"K\xe4se\n"
+
+
+@pytest.mark.parametrize("content", ["plain", "Bäckerei"])
+def test_append_reads_the_whole_file_before_the_approval_and_before_the_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str
+) -> None:
+    """Each time once, for the encoding and the line endings together."""
+    path = tmp_path / "big.log"
+    path.write_bytes("Käse\n".encode() * 1000)
+    reads: list[str] = []
+    real_decoder = save_tool.codecs.getincrementaldecoder
+
+    def decoder(encoding: str) -> Any:
+        reads.append(encoding)
+        return real_decoder(encoding)
+
+    monkeypatch.setattr(save_tool.codecs, "getincrementaldecoder", decoder)
+    messages = list(execute_append(content, [str(path)], None))
+
+    assert "Appended to" in messages[0].content
+    assert len(reads) == 2
+
+
 @pytest.mark.parametrize("original", [b"old", b"first\r\nold"])
 def test_append_refuses_unreadable_existing_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, original: bytes
 ) -> None:
-    """An inspection failure must not change existing bytes or run the post hook."""
+    """An inspection failure must not change existing bytes or run a hook."""
     path = tmp_path / "unreadable.txt"
     path.write_bytes(original)
     real_open = Path.open
@@ -732,14 +875,18 @@ def test_append_refuses_unreadable_existing_file(
         events.append(hook_type)
         yield from ()
 
+    def refuse(path: Path) -> int:
+        raise PermissionError("denied")
+
     monkeypatch.setattr(Path, "open", fake_open)
+    monkeypatch.setattr(save_tool, "_open_without_waiting", refuse)
     monkeypatch.setattr("gptme.hooks.trigger_hook", record_hook)
 
     messages = list(execute_append("more", [str(path)], None))
 
     with real_open(path, "rb") as f:
         assert f.read() == original
-    assert events == [HookType.FILE_SAVE_PRE]
+    assert events == []
     assert len(messages) == 1
     assert "cannot inspect" in messages[0].content
     metadata = messages[0].metadata
@@ -816,12 +963,27 @@ def test_append_rechecks_target_after_create_confirmation(tmp_path: Path, monkey
     """A FIFO created during append's second confirmation is refused."""
     target = tmp_path / "pipe"
 
-    def create_fifo(_prompt: str) -> bool:
+    def create_fifo(preview: str) -> ConfirmationResult:
         os.mkfifo(target)
-        return True
+        return ConfirmationResult.confirm()
 
-    monkeypatch.setattr(save_tool, "confirm", create_fifo)
+    monkeypatch.setattr(save_tool, "get_confirmation", create_fifo)
     messages = list(execute_append_impl("hello\n", target))
+    assert len(messages) == 1
+    assert "not a regular file" in messages[0].content
+
+
+@pytest.mark.timeout(10)
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs not supported on Windows")
+def test_append_does_not_wait_for_a_fifo_swapped_in_before_the_question(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first check saw a regular file; the inspection must not open a FIFO."""
+    fifo = tmp_path / "pipe"
+    os.mkfifo(fifo)
+    monkeypatch.setattr(save_tool, "_is_non_regular", lambda path: False)
+    monkeypatch.setattr(save_tool, "_get_preview_lang", lambda *args: None)
+    messages = list(execute_append("hello\n", [str(fifo)], None))
     assert len(messages) == 1
     assert "not a regular file" in messages[0].content
 

@@ -586,7 +586,7 @@ def mcp_add(
     entry = plan.config_entry()
     # Serialize the name check, credentials and config save together. A second
     # add may have finished while this one was waiting for the person's input.
-    with user_config._config_write_lock(user_config.config_path):
+    with user_config._config_write_lock(user_config.get_user_config_paths()[0]):
         current = user_config.load_user_config().mcp
         if current and any(s.name == name for s in current.servers):
             raise click.ClickException(f"A server named {name!r} already exists")
@@ -633,7 +633,7 @@ def mcp_remove(name: str) -> None:
 
     # Use add's outer lock through credential deletion, so a replacement cannot
     # be added in the gap and then lose its newly saved secrets (or OAuth token).
-    with user_config._config_write_lock(user_config.config_path):
+    with user_config._config_write_lock(user_config.get_user_config_paths()[0]):
         config = Config.from_workspace(Path.cwd())
         user_mcp = config.user.mcp
         server = (

@@ -345,6 +345,18 @@ class TestCheckLessons:
         check_lessons(workspace, report)
         assert any("no keywords" in r.message for r in report.results)
 
+    def test_lesson_that_is_not_utf8(self, workspace: Path):
+        """Its frontmatter was never read, so don't call it invalid."""
+        lesson = "---\nmatch:\n  keywords: [tea]\n---\n# Café\n"
+        lessons = workspace / "lessons" / "tools"
+        lessons.mkdir(parents=True)
+        (lessons / "cafe.md").write_bytes(lesson.encode("latin-1"))
+        report = DoctorReport()
+        check_lessons(workspace, report)
+        (warning,) = [r for r in report.results if r.status == "warn"]
+        assert "could not be read" in warning.message
+        assert "cafe.md" in warning.message
+
     def test_oversized_lesson(self, workspace: Path):
         lessons_dir = workspace / "lessons"
         lessons_dir.mkdir()

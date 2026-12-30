@@ -290,6 +290,82 @@ def _may_hide_api_flags(command: str) -> bool:
     return False
 
 
+# `gh api "repos/o/r/commits/$SHA/check-runs"` where a program can stand. The
+# words before gh are the ones that leave its arguments alone. A variable takes
+# its whole name (`(?!\w)`): read in more than one way, a few of them hang the hook.
+_QUOTED_ENDPOINT_CALL = re.compile(
+    r"[ \t]*(?:(?:if|then|elif|else|while|until|do|!|\{|time)[ \t]+"
+    r"|timeout[ \t]+\d+[smh]?[ \t]+|[A-Za-z_]\w*=[\w./:-]*[ \t]+)*"
+    r"gh[ \t]+api[ \t]+(?:(?:--paginate|--slurp|--silent|--include|-i"
+    r"|--allow-escape-sequences|(?:-H|--header)[ \t]+(?:\"[\w /.:;+-]+\"|'[\w /.:;+-]+'))[ \t]+)*"
+    r"(\"[A-Za-z/](?:[\w/.?=&%:,+~{}<>-]|\$[A-Za-z_]\w*(?!\w)|\$\d|\$\{[A-Za-z_]\w*\})*\")"
+    r"(?=[\s;|&)]|$)"
+)
+_CASE_WORD = re.compile(r"(?<![\w./~-])case(?=\s)")
+
+
+def _settle_quoted_endpoints(command: str) -> str:
+    """*command* with the variables of double-quoted ``gh api`` endpoints removed.
+
+    Inside double quotes a variable cannot split, and after a literal first
+    letter it cannot start an option, so such an endpoint is always one plain
+    argument. Quotes are followed from the start of the command; syntax that
+    this does not follow leaves the command as it is, which is the strict answer.
+    """
+    if re.search(r"\w\\\n\w", command):  # a keyword can span two lines
+        return command
+    out: list[str] = []
+    quoted = [False]  # one entry per open `(`; True inside double quotes
+    i, starts = 0, True  # whether a program can start here
+    while i < len(command):
+        char = command[i]
+        if not quoted[-1] and starts:
+            call = _QUOTED_ENDPOINT_CALL.match(command, i)
+            if call:
+                out.append(command[i : call.start(1)])
+                out.append(call[1].replace("$", "x"))
+                i, starts = call.end(), False
+                continue
+        step = 1
+        if char == "\\":
+            step, starts = 2, False
+        elif char == "`" or (
+            char == "$" and re.match(r"\$\{(?!\w+\})", command[i : i + 80])
+        ):
+            return command
+        elif char == '"':
+            quoted[-1], starts = not quoted[-1], False
+        elif command.startswith("$(", i):
+            quoted.append(False)
+            step, starts = 2, True
+        elif quoted[-1]:
+            pass
+        elif char == "'":
+            end = command.find("'", i + 1)
+            if end < 0 or command[i - 1 : i] == "$":
+                return command
+            step, starts = end + 1 - i, False
+        elif (
+            command.startswith("<<", i)
+            or (char == "#" and (i == 0 or command[i - 1] in " \t\n;|&()"))
+            or _CASE_WORD.match(command, i)
+        ):
+            return command
+        elif char == "(":
+            quoted.append(False)
+            starts = True
+        elif char == ")":
+            if len(quoted) == 1:
+                return command
+            quoted.pop()
+            starts = False
+        else:
+            starts = char in ";|&\n"
+        out.append(command[i : i + step])
+        i += step
+    return "".join(out) if quoted == [False] else command
+
+
 def _only_reads(command: str) -> bool:
     """True when every gh call in *command* is visibly a read.
 
@@ -311,7 +387,7 @@ def _only_reads(command: str) -> bool:
             continue
         if _API_METHOD.search(text) or _API_INPUT.search(text):
             return False
-        if _may_hide_api_flags(command):
+        if _may_hide_api_flags(_settle_quoted_endpoints(command)):
             return False
         # Fields turn a REST call into a POST. GraphQL query text may be held in
         # a variable or a file, so absence of "mutation" in this command proves
