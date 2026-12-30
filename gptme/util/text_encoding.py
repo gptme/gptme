@@ -29,7 +29,8 @@ _SHARP_S_AND_QUOTE = re.compile(
     rb"(?<=[A-Za-z\xc0-\xde\xe0-\xfe])\xdf[\x85\x91-\x97\x9b\xa0\xab\xbb]"
 )
 # After other letters, as in "« LE CAFÉ’S »" or "« été »", it can be a common Chinese
-# character, so these count only in a file that also has an opening quote.
+# character, so these count only in a line that also has an opening quote. One in
+# another line may be the broken byte of a UTF-8 file, pasted from Word.
 # "â" is left out: in UTF-8, the lines of a table start with it. Of the capitals only
 # "É" counts, and only after two others: in UTF-8 it starts the "ɔ" of "Kɔ", and the
 # rest start accents, Greek, Russian, Hebrew and more. No small letter may follow it.
@@ -105,9 +106,10 @@ def guess_text(data: bytes, *, complete: bool = True) -> tuple[str, str] | None:
     # UTF-8 with a broken byte, or cut in the middle of a character, is still UTF-8:
     # read as Windows-1252, its good characters would be garbled too. One of them is
     # enough to tell, because in Windows-1252 they are pairs such as "Ã¤".
-    rest = _SHARP_S_AND_QUOTE.sub(b" ", data)
-    if _OPENING_QUOTE.search(data):
-        rest = _WORD_AND_QUOTE.sub(b" ", rest)
+    rest = b"\n".join(
+        _WORD_AND_QUOTE.sub(b" ", line) if _OPENING_QUOTE.search(line) else line
+        for line in _SHARP_S_AND_QUOTE.sub(b" ", data).splitlines()
+    )
     if _special(rest.decode("utf-8", "ignore")) or _only_cut_short(
         data, complete=complete
     ):

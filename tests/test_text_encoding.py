@@ -108,6 +108,9 @@ def test_one_word_shows_that_a_damaged_file_is_utf8(word: str) -> None:
     text = f"Some plain words around {word}\n"
     assert guess_text(text.encode() + b"\xe9\n") is None
     assert guess_text(b"Some plain words around it\n\xe9\n") is not None
+    # An opening quote from Windows-1252 can be what damaged it.
+    assert guess_text(text.encode() + b"\x93Hi\n") is None
+    assert guess_text(b"\x93Hi\r\n" + text.encode()) is None
 
 
 def test_a_character_cut_by_the_limit_is_no_error() -> None:
