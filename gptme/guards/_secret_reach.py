@@ -7,9 +7,11 @@ backtracking. File contents never enter refusal messages.
 
 import fnmatch
 import glob
+import itertools
 import os
 import re
 import shlex
+import sys
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
@@ -23,9 +25,17 @@ from ._credential_output import _SHELLS, _command_string, _last_command, _unwrap
 from ._credential_words import _hoisted_words, _split_words, argument_word
 from ._glob_reading import (
     bash_glob_pattern,
+    filter_matches,
     glob_matches,
     glob_with_quotes,
     is_unclear_in_grep,
+    operand_spellings,
+)
+from ._grep_options import (
+    GREP_DIRECTORY_ACTIONS,
+    GREP_LONG_OPTIONS,
+    GREP_SAME_OPTION,
+    full_long_option,
 )
 from ._reach_inputs import link_targets, open_regular, ripgrep_config
 from ._secret_lines import READ_LIMIT, env_value_lines, npmrc_other_lines, read_start
@@ -343,7 +353,7 @@ def _parse_ag(
             break
         if arg.startswith("--"):
             name, eq, value = arg.partition("=")
-            name = _full_long_option(name, _AG_LONG_OPTIONS, _AG_SAME_OPTION)
+            name = full_long_option(name, _AG_LONG_OPTIONS, _AG_SAME_OPTION)
             option(name, value if eq else None)
         elif arg.startswith("-") and len(arg) > 1:
             for index, letter in enumerate(arg[1:], 1):
@@ -377,12 +387,14 @@ def _parse_grep(
     result = _Grep(ripgrep=ripgrep)
     clean = True
     operands: list[tuple[str, str]] = []
+    # Words after a bare --context, which BSD grep does not take as its number.
+    after_context: list[tuple[str, str]] = []
     arguments = (
         list(zip(args, argument_texts, strict=True))
         if argument_texts is not None
         else _raw_arguments(args, node, extra_args)
     )
-    args_iter = iter(arguments)
+    args_iter: Iterator[tuple[str, str]] = iter(arguments)
     long_flags = {
         "--recursive": "r",
         "--dereference-recursive": "R",
@@ -474,6 +486,8 @@ def _parse_grep(
                 "--exclude-from": "exclude_from",
             }
         )
+        if _MAY_BE_BSD_GREP:
+            value_flags["--include-dir"] = "include_dir"
 
     def add_flag(flag: str) -> None:
         # Ripgrep's last case-mode option wins (GNU grep -s is unrelated).
@@ -485,6 +499,8 @@ def _parse_grep(
         if flag == "R":
             # GNU grep retains dereferencing even after a later -r/-d option.
             result.dereference = True
+        if flag == "S" and _MAY_BE_BSD_GREP and not ripgrep:
+            result.dereference = True  # BSD grep follows links with -S
         result.flags += flag
 
     def value_option(flag: str, value: str, raw_value: str = "") -> None:
@@ -502,8 +518,13 @@ def _parse_grep(
         elif flag in {"include", "exclude"}:
             result.filters.append((flag == "include", value))
         elif flag == "exclude_dir":
-            # grep drops a slash at the end of the pattern, but not of the folder.
-            result.exclude_dirs.append(value.rstrip("/") or value)
+            # GNU grep drops a slash at the end of the pattern, but not of the folder.
+            # BSD grep keeps it, and then the pattern skips nothing.
+            if not (_MAY_BE_BSD_GREP and value.endswith("/")):
+                result.exclude_dirs.append(value.rstrip("/") or value)
+        elif flag == "include_dir":
+            # The last match wins, so this can bring back what was excluded before it.
+            result.exclude_dirs.clear()
         elif flag == "exclude_from":
             try:
                 path = (
@@ -523,7 +544,7 @@ def _parse_grep(
                     result.filters.append((False, os.fsdecode(record)))
         elif flag == "d":
             # The value may be shortened too: `-d rec`.
-            value = _full_long_option(value, _GREP_DIRECTORY_ACTIONS)
+            value = full_long_option(value, GREP_DIRECTORY_ACTIONS)
             if value == "recurse":
                 add_flag("r")
             elif value in {"skip", "read"}:
@@ -531,7 +552,8 @@ def _parse_grep(
         elif flag in {"A", "B", "C"} and value.strip("0"):
             result.flags += "C"
 
-    for arg, raw in args_iter:
+    while argument := next(args_iter, None):
+        arg, raw = argument
         if arg == "--":
             rest = list(args_iter)
             before = arguments[: len(arguments) - len(rest)]
@@ -546,7 +568,10 @@ def _parse_grep(
             if strict:
                 clean &= strict_long_option(name, bool(eq), ripgrep)
             if not ripgrep:  # rg accepts full names only
-                name = _full_long_option(name, _GREP_LONG_OPTIONS, _GREP_SAME_OPTION)
+                name = full_long_option(name, GREP_LONG_OPTIONS, GREP_SAME_OPTION)
+                # Not one of GNU grep's, which has a single option that starts so.
+                if _MAY_BE_BSD_GREP and name.startswith("--include-"):
+                    name = full_long_option(name, frozenset({"--include-dir"}))
             # --crlf has no short option; -N is ripgrep --no-line-number.
             if ripgrep and name == "--crlf":
                 result.crlf = True
@@ -574,6 +599,16 @@ def _parse_grep(
                 # The guard runs against whatever rg the user has, so the union
                 # (block) is the safe reading.
                 result.flags = result.flags.replace(".", "")
+                continue
+            if _MAY_BE_BSD_GREP and not ripgrep and name == "--context" and not eq:
+                # BSD grep takes no number from the next word: that is an option, the
+                # pattern or a file. GNU grep takes it, and refuses all but a number.
+                following = next(args_iter, None)
+                if following and following[0].startswith("-"):
+                    args_iter = itertools.chain([following], args_iter)
+                elif following:
+                    after_context.append(following)
+                result.flags += "C"
                 continue
             if name in value_flags:
                 if eq:
@@ -614,6 +649,18 @@ def _parse_grep(
                     break
             continue
         operands.append((arg, raw))
+    if after_context:
+        # Which word is the pattern depends on the grep, so each counts as a file. If
+        # one of the two has no file left, a recursive search goes through this folder.
+        # GNU grep refuses a plain word as the number.
+        needs_pattern = not result.patterns and not result.pattern_file
+        words = [*operands, *after_context]
+        if not any(word.isalpha() for word, _ in after_context):
+            words = operands
+        if set(result.flags) & {"r", "R"} and len(words) <= needs_pattern:
+            operands.append((".", "."))
+        operands.extend(after_context)
+        result.pattern_file = True
     if not result.patterns and not result.pattern_file and operands:
         pattern, raw_pattern = operands.pop(0)
         result.patterns.append(pattern)
@@ -624,38 +671,9 @@ def _parse_grep(
     return result
 
 
-# GNU grep's long options, all of them: which short forms are unique depends on it.
-_GREP_LONG_OPTIONS = frozenset(
-    f"--{name}"
-    for name in (
-        "after-context basic-regexp before-context binary binary-files byte-offset "
-        "color colour context count dereference-recursive devices directories "
-        "exclude exclude-dir exclude-from extended-regexp file files-with-matches "
-        "files-without-match fixed-regexp fixed-strings group-separator help "
-        "ignore-case include initial-tab invert-match label line-buffered "
-        "line-number line-regexp max-count no-filename no-group-separator "
-        "no-ignore-case no-messages null null-data only-matching perl-regexp quiet "
-        "recursive regexp silent text unix-byte-offsets version with-filename "
-        "word-regexp"
-    ).split()
-)
-_GREP_DIRECTORY_ACTIONS = frozenset({"read", "recurse", "skip"})
-_GREP_SAME_OPTION = {"--fixed-regexp": "--fixed-strings", "--colour": "--color"}
-
-
-def _full_long_option(
-    name: str, options: frozenset[str], same: dict[str, str] | None = None
-) -> str:
-    """Complete a long option the way getopt_long does: any unique start counts.
-
-    An ambiguous or unknown name is returned as it is; the program refuses it.
-    ``same`` maps second names of an option to the first one.
-    """
-    same = same or {}
-    if name in options:
-        return same.get(name, name)
-    found = {same.get(option, option) for option in options if option.startswith(name)}
-    return found.pop() if len(found) == 1 else name
+# The grep of macOS and the BSDs reads some options and file name filters differently.
+# GNU grep may be installed there as well, so a filter counts only if it does in both.
+_MAY_BE_BSD_GREP = sys.platform not in {"linux", "win32"}
 
 
 def _raw_option_value(raw: str, prefix_length: int) -> str:
@@ -1295,55 +1313,36 @@ def _matches_values(grep: _Grep, path: str) -> bool:
     return False
 
 
-def _filter_matches(name: str, pattern: str, *, include: bool) -> bool:
-    """Whether a file name filter of grep counts for *name*.
-
-    `[^a]` is "not a", but with POSIXLY_CORRECT set, which can't be seen here, it is
-    "^ or a". An include counts in either reading, an exclude only in both. So it is
-    with what is not read here, such as a backslash: `\\p*` is `p*` for grep. The locale
-    says whether `é` is a letter, and whether it is one character or two.
-    """
-    if is_unclear_in_grep(pattern) or (
-        not name.isascii() and any(char in pattern for char in "[?")
-    ):
-        return include
-    readings = {bash_glob_pattern(pattern, caret_negates=c) for c in (True, False)}
-    matches = [fnmatch.fnmatchcase(name, reading) for reading in readings]
-    return any(matches) if include else all(matches)
-
-
-def _selected(grep: _Grep, path: str, root: str) -> bool:
+def _selected(grep: _Grep, path: str, root: str, operand: str) -> bool:
     basename = Path(path).name
+    below = os.path.relpath(path, root)
+    names = [basename]
+    if _MAY_BE_BSD_GREP:
+        # BSD grep compares the path from the operand on as well, and `*` matches a
+        # `/`. An exclude that matches only the path hides nothing from GNU grep.
+        # Of several slashes at the end of the operand it may drop only one.
+        names += [
+            f"{folder}/{below}"
+            for start in operand_spellings(root, operand)
+            for folder in (start.rstrip("/"), start.removesuffix("/"))
+        ]
     # GNU grep uses the last matching rule; an initial include changes the
     # default to exclusion, while an initial exclude leaves it inclusion.
     selected = not grep.filters or not grep.filters[0][0]
     for include, pattern in grep.filters:
-        if _filter_matches(basename, pattern, include=include):
+        if any(
+            filter_matches(n, pattern, include=include, bsd=_MAY_BE_BSD_GREP)
+            for n in (names if include else [basename])
+        ):
             selected = include
     if not selected:
         return False
-    dirs = Path(os.path.relpath(path, root)).parts[:-1]
+    dirs = Path(below).parts[:-1]
     return not any(
-        _filter_matches(d, p, include=False) for d in dirs for p in grep.exclude_dirs
+        filter_matches(d, p, include=False, bsd=_MAY_BE_BSD_GREP)
+        for d in dirs
+        for p in grep.exclude_dirs
     )
-
-
-def _operand_spellings(path: str, operand: str) -> list[str]:
-    """How grep may see the operand that led to *path*.
-
-    That is as typed, with the names a glob matched. *path* alone won't do: it has
-    lost a leading `./` and has the folders of the workspace, which grep never sees.
-    """
-    parts = operand.split("/")
-    # The shell puts something else there, so grep may see the whole path.
-    unclear = operand.startswith("~") or bool(set("$`") & set(operand))
-    if glob.has_magic(operand):
-        unclear |= ".." in parts
-        names = path.split("/")
-        for i in reversed(range(len(parts))):
-            if parts[i] not in ("", ".") and names:
-                parts[i] = names.pop()
-    return ["/".join(parts), *([operand, path] if unclear else [])]
 
 
 def _named_file_selected(grep: _Grep, path: str, operand: str) -> bool:
@@ -1354,14 +1353,14 @@ def _named_file_selected(grep: _Grep, path: str, operand: str) -> bool:
     """
     tails = [
         "/".join(parts[i:])
-        for parts in (s.split("/") for s in _operand_spellings(path, operand))
+        for parts in (s.split("/") for s in operand_spellings(path, operand))
         for i in range(len(parts))
     ]
     names = [*tails, *(f"./{tail}" for tail in tails)]
     selected = not grep.filters or not grep.filters[0][0]
     for include, pattern in grep.filters:
         if any(
-            _filter_matches(n, pattern, include=include)
+            filter_matches(n, pattern, include=include, bsd=_MAY_BE_BSD_GREP)
             for n in (names if include else [os.path.basename(path)])
         ):
             selected = include
@@ -1411,8 +1410,14 @@ def _excludes_operand(grep: _Grep, path: str, operand: str) -> bool:
     names = {f"{name}/" if operand.endswith("/") else name}
     if set("$`") & set(operand):  # the slash can come out of a variable
         names = {name, f"{name}/"}
+    # BSD grep walks with fts(3), whose fts_load() cuts the name to what follows the
+    # last slash. So `--exclude-dir=sub` skips `./sub` and `src/sub` there as well.
+    # With a slash at the end that name is empty, and only the path as typed is left.
+    # Tried with grep 2.6.0-FreeBSD on macOS 26.7.
+    if _MAY_BE_BSD_GREP and operand.endswith("/"):
+        names.add(operand)  # there `s*` skips `sub/`, but not `./sub/`
     return any(
-        all(_filter_matches(n, p, include=False) for n in names)
+        all(filter_matches(n, p, include=False, bsd=_MAY_BE_BSD_GREP) for n in names)
         for p in grep.exclude_dirs
     )
 
@@ -1461,7 +1466,7 @@ def _check_reader_path(
             # FILE operand).
             if (
                 (is_secret(os.path.abspath(reached)) or links_to_secret(reached))
-                and _selected(grep, reached, path)
+                and _selected(grep, reached, path, operand)
                 and _matches_values(grep, reached)
             ):
                 return reached

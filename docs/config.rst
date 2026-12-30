@@ -184,8 +184,9 @@ A provider-only value for ``default`` follows recommendations when gptme is
 updated; an explicit model ID pins your choice. ``summary`` requires a full
 ``provider/model`` ID.
 
-If the title model returns HTTP 404, naming retries once with the main model
-and logs which model failed and how to set ``[models].summary``. Authentication,
+If the title model returns HTTP 404 (not found) or 402 (not covered by your
+credits), naming retries once with the main model and logs which model failed
+and how to set ``[models].summary``. Authentication,
 rate-limit, and network errors do not trigger this fallback. A failed title does
 not mean the main chat model failed.
 

@@ -23,6 +23,8 @@ def clean_reader_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     # Environment-specific cases set the judged settings explicitly.
     monkeypatch.delenv("POSIXLY_CORRECT", raising=False)
     monkeypatch.delenv("RIPGREP_CONFIG_PATH", raising=False)
+    monkeypatch.delenv("GLOBIGNORE", raising=False)
+    monkeypatch.delenv("BASHOPTS", raising=False)
 
 
 @pytest.fixture
@@ -379,6 +381,9 @@ def test_pattern_file_does_not_replace_implicit_search_root(
         "ln -nfs .env x; bash -c 'cat x'",
         "ln -nfs .env x; $READER x",
         "for i in 1 2; do cat x; ln -nfs .env x; done",
+        # The override approves its own command, not a later read.
+        "AGENT_ALLOW_CREDENTIAL_READ=1 ln -s .env x; cat x",
+        "AGENT_ALLOW_CREDENTIAL_READ=1 ln -s .env x && grep KEY x",
     ],
 )
 def test_creating_and_reading_a_credential_alias_is_denied(
@@ -395,6 +400,8 @@ def test_creating_and_reading_a_credential_alias_is_denied(
         "ln --symbolic ../main/.env .env; git status",
         "ln -sf .env.local .env && npm run dev",
         "ln -s .env x; AGENT_ALLOW_CREDENTIAL_READ=1 cat x",
+        "AGENT_ALLOW_CREDENTIAL_READ=1 ln -s .env x; "
+        "AGENT_ALLOW_CREDENTIAL_READ=1 cat x",
         "ln -s clean/file.txt x; cat x",
         # Not symbolic: "s" belongs to an option value or an operand.
         "ln -S s .env x; cat clean/file.txt",
@@ -737,3 +744,49 @@ def test_conservative_exclusion_boundary(
     assert judge(command, tmp_path) == "deny"
     assert judge(supported, tmp_path) == "allow"
     assert judge(command, tmp_path, policy="default") == "allow"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "shopt -s dotglob; cat *",
+        "GLOBIGNORE=x; cat *",
+        "export GLOBIGNORE=x; cat *",
+        "shopt -s nocaseglob; cat .ENV*",
+        "shopt -s globstar; cat **/config*",
+        "for i in 1 2; do cat *; shopt -s dotglob; done",
+        "shopt -s dotglob; grep KEY *",
+    ],
+)
+def test_a_glob_setting_of_the_shell_makes_globs_reach_more(
+    command: str, workspace: Path
+) -> None:
+    (workspace / "settings").unlink()
+    assert judge(command, workspace) == "deny"
+
+
+def test_an_inherited_glob_setting_counts_too(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (workspace / "settings").unlink()
+    # An inherited GLOBIGNORE leaves dotglob off, unlike one set in the shell.
+    monkeypatch.setenv("GLOBIGNORE", "x")
+    assert judge("cat *", workspace) == "allow"
+    monkeypatch.setenv("BASHOPTS", "checkwinsize:dotglob")
+    assert judge("cat *", workspace) == "deny"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat *",
+        "shopt -s dotglob; cat clean/*",
+        "GLOBIGNORE=x; cat clean/*.txt",
+        "shopt -s dotglob; ls *",
+    ],
+)
+def test_a_glob_that_reaches_no_credential_is_allowed(
+    command: str, workspace: Path
+) -> None:
+    (workspace / "settings").unlink()
+    assert judge(command, workspace) == "allow"

@@ -148,7 +148,9 @@ def _is_list(word: Word) -> bool:
     )
 
 
-def _operand_paths(word: Word, cwd: str | None, budget: _Budget) -> list[str]:
+def _operand_paths(
+    word: Word, cwd: str | None, budget: _Budget, *, widest: bool = False
+) -> list[str]:
     if any(f.kind == "unquoted" and "{" in f.text for f in word.fragments):
         raise _Unresolved
     if word.globs and (
@@ -161,13 +163,17 @@ def _operand_paths(word: Word, cwd: str | None, budget: _Budget) -> list[str]:
         raise _Unresolved
     if not word.globs:
         return [_resolve(word, cwd)]
+    if widest and "**" in word.value:
+        raise _Unresolved  # with globstar it reaches every folder below
     patterns = _glob_patterns(_raw_word(word), include_literal=True)
     if not patterns:
         return [_resolve(word, cwd)]
     paths = [
         path
         for pattern in patterns
-        for path in _expand(pattern, budget, workspace=Path(cwd) if cwd else None)
+        for path in _expand(
+            pattern, budget, workspace=Path(cwd) if cwd else None, widest=widest
+        )
     ]
     if budget.expansion_truncated:
         raise _Unresolved
@@ -196,6 +202,12 @@ def _ignore_whitelists(directory: Path) -> bool:
         if any(line.startswith(b"!") for line in text.splitlines()):
             return True
     return False
+
+
+def _reads(search: _Grep, path: str, root: str) -> bool:
+    # How the operand was typed matters to an --include only, and this policy
+    # refuses those.
+    return _selected(search, path, root, root)
 
 
 def _walk_reaches(root: str, search: _Grep, budget: _Budget) -> bool:
@@ -243,7 +255,7 @@ def _walk_reaches(root: str, search: _Grep, budget: _Budget) -> bool:
                 continue
             if (
                 _is_cred_path(path) or (search.dereference and _links_to_cred(path))
-            ) and _selected(search, path, root):
+            ) and _reads(search, path, root):
                 return True
         if time.monotonic() > deadline:
             raise _Unresolved
@@ -275,11 +287,32 @@ def _changes_directory(words: tuple[Word, ...]) -> bool:
     )
 
 
-def _simple_command(words: tuple[Word, ...]) -> tuple[Word, ...] | None:
-    """*words* from the command name on; None if a read is approved or no name."""
+def _changes_globs(commands: list[tuple[Word, ...]], env: Mapping[str, str]) -> bool:
+    """Whether the shell's globs may match more names than they do by default.
+
+    Any mention of a setting counts, in any order: a loop can set it after the
+    reader. A wrong yes only makes the globs of this command match more.
+    """
+    # bash takes BASHOPTS from its environment, but not the effect of GLOBIGNORE.
+    if "glob" in env.get("BASHOPTS", ""):
+        return True
+    return any(
+        _basename(word) in {"shopt", "setopt"} or "GLOBIGNORE" in word.value
+        for words in commands
+        for word in words
+    )
+
+
+def _simple_command(
+    words: tuple[Word, ...], *, approved: bool = False
+) -> tuple[Word, ...] | None:
+    """*words* from the command name on; None if there is no name.
+
+    Also None if the override approves its reads, unless ``approved`` asks for it.
+    """
     while words and words[0].value in _KEYWORDS and len(words[0].fragments) == 1:
         words = words[1:]
-    if _read_override(words):
+    if not approved and _read_override(words):
         return None
     while words and _ASSIGNMENT_RE.match(words[0].value):
         words = words[1:]
@@ -322,12 +355,18 @@ def _reads_new_alias(commands: list[tuple[Word, ...]]) -> bool:
     The link does not exist yet, so its reader looks like it opens a plain file.
     A loop can put the reader first. Creating the link alone prints nothing.
     """
-    simple = [words for c in commands if (words := _simple_command(c))]
-    return any(map(_links_credential, simple)) and any(map(_may_read, simple))
+    # The override approves what its own command prints, and a link prints nothing.
+    links = [words for c in commands if (words := _simple_command(c, approved=True))]
+    readers = [words for c in commands if (words := _simple_command(c))]
+    return any(map(_links_credential, links)) and any(map(_may_read, readers))
 
 
 def _segment_reason(
-    words: tuple[Word, ...], cwd: str | None, reader_env: set[str]
+    words: tuple[Word, ...],
+    cwd: str | None,
+    reader_env: set[str],
+    *,
+    widest: bool = False,
 ) -> str | None:
     while words and words[0].value in _KEYWORDS and len(words[0].fragments) == 1:
         words = words[1:]
@@ -460,7 +499,7 @@ def _segment_reason(
         excluded = (
             search is not None
             and filtered
-            and not _selected(search, word.value, os.path.dirname(word.value) or ".")
+            and not _reads(search, word.value, os.path.dirname(word.value) or ".")
         )
         if _is_cred_path(word.value) and not excluded:
             return READ_REASON
@@ -470,11 +509,11 @@ def _segment_reason(
             if recursive or word.globs:
                 raise _Unresolved
             continue
-        for path in _operand_paths(word, cwd, budget):
+        for path in _operand_paths(word, cwd, budget, widest=widest):
             selected = (
                 search is None
                 or not filtered
-                or _selected(search, path, os.path.dirname(path))
+                or _reads(search, path, os.path.dirname(path))
             )
             if selected and (_is_cred_path(path) or _links_to_cred(path)):
                 return READ_REASON
@@ -509,6 +548,7 @@ def detect(command: str, cwd: Path | None, env: Mapping[str, str]) -> str | None
     }
     if _reads_new_alias(commands):
         return READ_REASON  # deliberately extend the old snapshot-only boundary
+    widest = _changes_globs(commands, env)
     try:
         for words in commands:
             # Assignments precede the command or belong to a shell declaration;
@@ -533,7 +573,7 @@ def detect(command: str, cwd: Path | None, env: Mapping[str, str]) -> str | None
                     )
                 break
             reader_env.update(assignments & {"POSIXLY_CORRECT", "RIPGREP_CONFIG_PATH"})
-            if reason := _segment_reason(words, here, reader_env):
+            if reason := _segment_reason(words, here, reader_env, widest=widest):
                 return reason
             if _changes_directory(words):
                 here = None

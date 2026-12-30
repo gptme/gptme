@@ -102,6 +102,14 @@ def test_load_raises_when_missing_lookup_key(tmp_path):
         load_pass_rate_data(p)
 
 
+@pytest.mark.parametrize("payload", ["null", "[]", '["lookup"]', '"lookup"', "123"])
+def test_load_raises_when_top_level_json_is_not_dict(tmp_path, payload):
+    p = tmp_path / "nonobject.json"
+    p.write_text(payload)
+    with pytest.raises(ValueError, match="missing top-level 'lookup'"):
+        load_pass_rate_data(p)
+
+
 def test_get_gate_recommendation_no_data():
     assert get_gate_recommendation("any", "any", None) == "default"
 
