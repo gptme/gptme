@@ -11,18 +11,27 @@ import os
 import re
 import shlex
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ._brace_expansion import expand_braces
 from ._credential_captured_stdin import hoisted_operands
 from ._credential_output import _SHELLS, _command_string, _last_command, _unwrap
 from ._credential_words import _hoisted_words, _split_words, argument_word
+from ._glob_reading import (
+    bash_glob_pattern,
+    glob_matches,
+    glob_with_quotes,
+    is_unclear_in_grep,
+)
 from ._reach_inputs import link_targets, open_regular, ripgrep_config
 from ._secret_lines import READ_LIMIT, env_value_lines, npmrc_other_lines, read_start
+
+if TYPE_CHECKING:
+    from tree_sitter import Node
 
 _LIMIT = 256
 # Names a command's globs may list after the entry budget runs out. Every
@@ -115,6 +124,8 @@ class _Grep:
     patterns: list[str] = field(default_factory=list)
     raw_patterns: list[str] = field(default_factory=list)
     files: list[str] = field(default_factory=list)
+    # The words after a `--`, which can't be options.
+    never_options: list[str] = field(default_factory=list)
     filters: list[tuple[bool, str]] = field(default_factory=list)
     exclude_dirs: list[str] = field(default_factory=list)
     pattern_file: bool = False
@@ -359,7 +370,8 @@ def _parse_grep(
 ) -> _Grep:
     result = _Grep(ripgrep=ripgrep)
     operands: list[tuple[str, str]] = []
-    args_iter = iter(_raw_arguments(args, node, extra_args))
+    arguments = _raw_arguments(args, node, extra_args)
+    args_iter = iter(arguments)
     long_flags = {
         "--recursive": "r",
         "--dereference-recursive": "R",
@@ -505,7 +517,12 @@ def _parse_grep(
 
     for arg, raw in args_iter:
         if arg == "--":
-            operands.extend(args_iter)
+            rest = list(args_iter)
+            before = arguments[: len(arguments) - len(rest)]
+            # What the shell expands before the `--` can take it as a value.
+            if not any(set("$`*?[{") & set(raw) for _, raw in before):
+                result.never_options = [word for word, _ in rest]
+            operands.extend(rest)
             break
         if arg.startswith("--"):
             name, eq, value = arg.partition("=")
@@ -855,19 +872,20 @@ def _glob_patterns(raw: str, *, include_literal: bool = False) -> list[str]:
     quote = ""
     escaped = False
     active = False
-    pattern: list[str] = []
+    # Each character, and whether it was quoted
+    pattern: list[tuple[str, bool]] = []
     fields: list[str] = []
 
     def finish_field() -> None:
         if pattern:
-            fields.append("".join(pattern))
+            fields.append(glob_with_quotes(pattern))
         pattern.clear()
 
     index = 0
     while index < len(raw):
         char = raw[index]
         if escaped:
-            pattern.append(glob.escape(char))
+            pattern.append((char, True))
             escaped = False
             index += 1
             continue
@@ -881,7 +899,7 @@ def _glob_patterns(raw: str, *, include_literal: bool = False) -> list[str]:
                 "\\",
                 "\n",
             }:
-                pattern.append(char)
+                pattern.append((char, True))
             elif raw[index + 1 : index + 2] == "\n":
                 index += 2
                 continue
@@ -896,9 +914,9 @@ def _glob_patterns(raw: str, *, include_literal: bool = False) -> list[str]:
                 continue
             if quote == '"' and char == "$":
                 replacement, index = _dollar_expand(raw, index)
-                pattern.append(glob.escape(replacement))
+                pattern.extend((c, True) for c in replacement)
                 continue
-            pattern.append(glob.escape(char))
+            pattern.append((char, True))
             index += 1
             continue
         if char in "\"'":
@@ -914,14 +932,14 @@ def _glob_patterns(raw: str, *, include_literal: bool = False) -> list[str]:
                     finish_field()
                 else:
                     active |= any(marker in part for marker in "*?[")
-                    pattern.append(part)
+                    pattern.extend((c, False) for c in part)
             continue
         if char == "~" and not pattern:
             replacement, index = _tilde_expand(raw, index)
-            pattern.append(replacement)
+            pattern.extend((c, False) for c in replacement)
             continue
         active |= char in "*?["
-        pattern.append(char)
+        pattern.append((char, False))
         index += 1
     finish_field()
     # Discovery needs every field once an operand splits or contains a glob;
@@ -931,39 +949,18 @@ def _glob_patterns(raw: str, *, include_literal: bool = False) -> list[str]:
     return fields if include_literal or active or len(fields) > 1 else []
 
 
-def _bash_glob_pattern(pattern: str) -> str:
-    """Translate Bash's leading ^ class negation without changing class members."""
-    index = 0
-    while index < len(pattern):
-        if pattern[index] != "[":
-            index += 1
-            continue
-        start = index + 1
-        end = start
-        if end < len(pattern) and pattern[end] in "!^":
-            end += 1
-        if end < len(pattern) and pattern[end] == "]":
-            end += 1
-        end = pattern.find("]", end)
-        if end == -1:
-            index += 1
-            continue
-        if pattern[start] == "^":
-            pattern = pattern[:start] + "!" + pattern[start + 1 :]
-        index = end + 1
-    return pattern
+def _touching(arguments: Iterable["Node"]) -> list[list["Node"]]:
+    """The arguments of a command, those without a space between them as one.
 
-
-def _glob_matches(name: str, component: str, *, widest: bool = False) -> bool:
-    """Whether the shell's glob ``component`` matches the entry ``name``.
-
-    ``widest`` is for a bash that finds the most: with nocaseglob and dotglob set.
+    The parser makes two of a word such as `[[\\:lower:]]x`; for bash it is one.
     """
-    if widest:
-        return fnmatch.fnmatchcase(name.lower(), component.lower())
-    if name.startswith(".") and not component.startswith("."):
-        return False
-    return fnmatch.fnmatchcase(name, component)
+    words: list[list[Node]] = []
+    for argument in arguments:
+        if words and words[-1][-1].end_byte == argument.start_byte:
+            words[-1].append(argument)
+        else:
+            words.append([argument])
+    return words
 
 
 def _dot_folders(component: str) -> list[str]:
@@ -974,7 +971,7 @@ def _dot_folders(component: str) -> list[str]:
     """
     if not component.startswith(".") or not glob.has_magic(component):
         return []
-    component = _bash_glob_pattern(component)
+    component = bash_glob_pattern(component)
     return [".", ".."] if fnmatch.fnmatchcase("..", component) else []
 
 
@@ -1006,7 +1003,7 @@ def _expand(
     for component in Path(pattern).parts:
         if component == os.sep:
             continue
-        component = _bash_glob_pattern(component)
+        component = bash_glob_pattern(component)
         next_paths: list[str] = []
         for parent in paths:
             if glob.has_magic(component):
@@ -1021,7 +1018,7 @@ def _expand(
                 next_paths.extend(
                     entry.path
                     for entry in budget.listings(parent)
-                    if _glob_matches(entry.name, component, widest=widest)
+                    if glob_matches(entry.name, component, widest=widest)
                 )
                 if budget.listing_exhausted:
                     # The listing may have stopped mid-directory, or an earlier
@@ -1043,6 +1040,20 @@ def _expand(
         # `*/` names folders only, and links to them.
         paths = [path for path in paths if os.path.isdir(path)]
     yield from paths
+
+
+def _surely_matches(pattern: str, matches: set[str], workspace: Path | None) -> bool:
+    """Whether bash finds these matches of ``pattern`` too, in any locale.
+
+    `_expand` finds more where brackets can't be written for fnmatch. And for `?` and
+    brackets, a letter beyond ASCII is one character or several, depending on the locale.
+    """
+    if any(is_unclear_in_grep(part) for part in Path(pattern).parts):
+        return False
+    if "?" not in pattern and "[" not in pattern:
+        return True
+    root = str(workspace or ".")
+    return all(match.removeprefix(root).isascii() for match in matches)
 
 
 def _matching_names(
@@ -1084,8 +1095,25 @@ def _matching_names(
     return [
         os.path.join(parent, name)
         for name in names
-        if _glob_matches(name, component, widest=widest)
+        if glob_matches(name, component, widest=widest)
     ]
+
+
+def _may_give_option(patterns: Iterable[str], workspace: Path | None) -> bool:
+    """Whether one of the shell's globs matches a name such as `-m` in the folder."""
+    # Not by Path: it drops the `./` of `./*`, which keeps a name from being an option.
+    parts = {pattern.split("/", 1)[0] for pattern in patterns}
+    first_parts = {bash_glob_pattern(part) for part in parts if glob.has_magic(part)}
+    if not first_parts:
+        return False
+    names = _matching_names(str(workspace or "."), "-?*", _Budget())
+    if names is None:
+        return True  # too many to list, so one of them may be
+    return any(
+        glob_matches(os.path.basename(name), part, widest=True)
+        for name in names
+        for part in first_parts
+    )
 
 
 def _shallow_files(
@@ -1249,9 +1277,15 @@ def _filter_matches(name: str, pattern: str, *, include: bool) -> bool:
     """Whether a file name filter of grep counts for *name*.
 
     `[^a]` is "not a", but with POSIXLY_CORRECT set, which can't be seen here, it is
-    "^ or a". An include counts in either reading, an exclude only in both.
+    "^ or a". An include counts in either reading, an exclude only in both. So it is
+    with what is not read here, such as a backslash: `\\p*` is `p*` for grep. The locale
+    says whether `é` is a letter, and whether it is one character or two.
     """
-    readings = {pattern, _bash_glob_pattern(pattern)}
+    if is_unclear_in_grep(pattern) or (
+        not name.isascii() and any(char in pattern for char in "[?")
+    ):
+        return include
+    readings = {bash_glob_pattern(pattern, caret_negates=c) for c in (True, False)}
     matches = [fnmatch.fnmatchcase(name, reading) for reading in readings]
     return any(matches) if include else all(matches)
 
@@ -1615,14 +1649,17 @@ def _find_reach(
         # from variable values a second time, unlike the shell.
         patterns: dict[str, list[str]] = {word: [word] for word in extra_files}
         argument_globs: dict[str, list[list[str]]] = {}
-        for child in [*node.children_by_field_name("argument"), *extra_arg_nodes]:
-            raw = (child.text or b"").decode()
+        for touching in [
+            *_touching(node.children_by_field_name("argument")),
+            *([child] for child in extra_arg_nodes),
+        ]:
+            raw = b"".join(child.text or b"" for child in touching).decode()
             # Quoted metacharacters are literal filenames too. Include them so
             # the lexical scanner's glob/substitution skip cannot hide a read.
             expanded_patterns = _glob_patterns(raw, include_literal=True)
             if expanded_patterns:
                 try:
-                    word = argument_word(child)
+                    word = "".join(map(argument_word, touching))
                 except (ValueError, IndexError):
                     continue
                 patterns.setdefault(word, []).extend(expanded_patterns)
@@ -1630,6 +1667,31 @@ def _find_reach(
                     [p for p in expanded_patterns if glob.has_magic(p)]
                 )
         if grep:
+            never_options = Counter(grep.never_options)
+            if _may_give_option(
+                (
+                    p
+                    for word, places in argument_globs.items()
+                    if len(places) > never_options[word]
+                    for place in places
+                    for p in place
+                ),
+                workspace,
+            ):
+                if grep.silver_searcher:
+                    # The name can be `-D`: see grep.debug above.
+                    return (node.text or b"").decode(errors="replace")
+                # The program takes that name for an option. `-r` searches folders, `-v`
+                # prints the other lines, and `-m` or `-e` takes the next word away: a
+                # file, a filter or `-l`. `-R` also follows links to files. So take the
+                # search that prints the most.
+                recursive = True
+                grep.dereference = True
+                files.append(".")
+                grep.pattern_file = True
+                grep.filters, grep.exclude_dirs = [], []
+                grep.flags = grep.flags.translate(str.maketrans("", "", "qlLc")) + "."
+                implicit_root = False
             # The shell expands an unquoted glob before the program sees which word
             # is the pattern or an option's value. Of `ag -g p*` only the first match
             # takes that place, the others are files. The same word can also be a file
@@ -1674,6 +1736,9 @@ def _find_reach(
                     for part in Path(p).parts
                 )
                 same_everywhere &= not widest_budget.expansion_truncated
+                same_everywhere &= all(
+                    _surely_matches(p, names, workspace) for g in globs for p in g
+                )
                 roles_unclear |= not same_everywhere
                 # A match that is an option can take the next word as its value. A
                 # glob without a match is dropped if the shell has nullglob set.
