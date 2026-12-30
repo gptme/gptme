@@ -180,6 +180,7 @@ def folder(tmp_path: Path) -> Path:
         "grep --include='s*' client sub/prod.env",
         "grep --include='./s*' client ./sub/prod.env",
         "grep --include='./sub/*' client ./sub/*.env",
+        "grep --include='s*' client */prod.env",
     ],
 )
 def test_braces_that_reach_a_secret_file(folder: Path, command: str) -> None:
@@ -209,6 +210,27 @@ def test_braces_that_reach_a_secret_file(folder: Path, command: str) -> None:
 )
 def test_braces_that_reach_no_secret_file(folder: Path, command: str) -> None:
     assert not reads_secret(command, folder)
+
+
+@pytest.mark.parametrize("operand", ["sub/prod.env", "sub/*.env", "./s*/prod.env"])
+def test_include_is_not_compared_with_the_folders_of_the_workspace(
+    folder: Path, operand: str
+) -> None:
+    # grep sees only what was typed, so it skips the file here.
+    for name in (folder.name, folder.parts[1]):
+        assert not reads_secret(f"grep --include='{name}*' client {operand}", folder)
+    # Written with the whole path, grep sees the folders, too.
+    for whole in (f"{folder}/sub/prod.env", f"{folder}/sub/*.env"):
+        assert reads_secret(f"grep --include='{folder.name}*' client {whole}", folder)
+
+
+def test_include_is_compared_with_the_home_folder(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(folder))
+    for operand in ("~/sub/prod.env", "~/sub/*.env", "$HOME/sub/prod.env"):
+        command = f"grep --include='{folder.name}*' client {operand}"
+        assert reads_secret(command, folder)
 
 
 def test_copies_of_a_nested_script_are_judged_once(

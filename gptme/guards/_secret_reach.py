@@ -1320,23 +1320,41 @@ def _selected(grep: _Grep, path: str, root: str) -> bool:
     return not any(fnmatch.fnmatchcase(d, p) for d in dirs for p in grep.exclude_dirs)
 
 
+def _operand_spellings(path: str, operand: str) -> list[str]:
+    """How grep may see the operand that led to *path*.
+
+    That is as typed, with the names a glob matched. *path* alone won't do: it has
+    lost a leading `./` and has the folders of the workspace, which grep never sees.
+    """
+    parts = operand.split("/")
+    # The shell puts something else there, so grep may see the whole path.
+    unclear = operand.startswith("~") or bool(set("$`") & set(operand))
+    if glob.has_magic(operand):
+        unclear |= ".." in parts
+        names = path.split("/")
+        for i in reversed(range(len(parts))):
+            if parts[i] not in ("", ".") and names:
+                parts[i] = names.pop()
+    return ["/".join(parts), *([operand, path] if unclear else [])]
+
+
 def _named_file_selected(grep: _Grep, path: str, operand: str) -> bool:
     """`_selected` for a file named on the command line.
 
     An include is compared with the path as given there, from any `/` on:
-    `--include='[!p]*' x ./prod.env` reads the file, because of the dot. *path* has
-    lost such a dot, and *operand* can be a glob, so both are compared.
+    `--include='[!p]*' x ./prod.env` reads the file, because of the dot.
     """
     tails = [
         "/".join(parts[i:])
-        for parts in (operand.split("/"), path.split("/"))
+        for parts in (s.split("/") for s in _operand_spellings(path, operand))
         for i in range(len(parts))
     ]
     names = [*tails, *(f"./{tail}" for tail in tails)]
     selected = not grep.filters or not grep.filters[0][0]
     for include, pattern in grep.filters:
         if any(
-            fnmatch.fnmatchcase(n, pattern) for n in (names if include else tails[-1:])
+            fnmatch.fnmatchcase(n, pattern)
+            for n in (names if include else [os.path.basename(path)])
         ):
             selected = include
     return selected
