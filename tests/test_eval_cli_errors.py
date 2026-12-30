@@ -72,6 +72,29 @@ def test_damaged_row_names_the_file_and_line(run, tmp_path, bad_row):
 
 
 @pytest.mark.parametrize(
+    ("cases", "message"),
+    [
+        (b"Case,Passed,Duration\nc,true,n/a\n", "line 2:"),
+        (b"Case,Passed,Duration\nc,true\n", "line 2:"),
+        (b"Case,Passed\nc,true\n", "missing columns: Duration"),
+        (b"\xff\xfe", "line"),
+    ],
+)
+def test_damaged_cases_file_is_the_one_named(run, tmp_path, cases, message):
+    (tmp_path / "eval_results.csv").write_text(
+        "Model,Tool Format,Test,Passed,Generation Time,Run Time,Eval Time\n"
+        "m,tool,hello,true,1,1,1\n"
+    )
+    case_dir = tmp_path / "m" / "tool" / "hello"
+    case_dir.mkdir(parents=True)
+    (case_dir / "cases.csv").write_bytes(cases)
+    output = run("eval_results.csv")
+    assert "cases.csv'" in output
+    assert "eval_results.csv" not in output
+    assert message in output
+
+
+@pytest.mark.parametrize(
     ("name", "content", "message"),
     [
         ("with-dash.py", "tests = []", "not a usable Python module name"),

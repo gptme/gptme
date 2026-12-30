@@ -1060,16 +1060,52 @@ def _stop_log_forwarding(listener: QueueListener | None, manager: SyncManager) -
                 signal.signal(signal.SIGINT, previous or signal.SIG_DFL)
 
 
-def _read_case_results(cases_file: Path) -> Generator[CaseResult, None, None]:
-    if cases_file.exists():
-        with open(cases_file, encoding="utf-8", newline="") as csvfile:
-            reader = csv.DictReader(csvfile)
-            for row in reader:
-                yield CaseResult(
-                    name=row["Case"],
-                    passed=row["Passed"] == "true",
-                    duration=float(row["Duration"]),
-                )
+_CASE_COLUMNS = frozenset({"Case", "Passed", "Duration"})
+_RESULT_COLUMNS = frozenset(
+    {"Model", "Test", "Passed", "Generation Time", "Run Time", "Eval Time"}
+)
+
+
+class _DamagedCSV(ValueError):
+    """The message names the damaged file, so a reader around it adds nothing."""
+
+
+@contextmanager
+def _csv_rows(
+    csvfile: TextIO, filename: str | Path, columns: frozenset[str]
+) -> Generator[csv.DictReader[str], None, None]:
+    """Yield the rows of a file gptme-eval wrote; errors name the file and line."""
+    reader = csv.DictReader(csvfile)
+    try:
+        if missing := columns.difference(reader.fieldnames or ()):
+            raise _DamagedCSV(
+                f"'{filename}' is not a gptme-eval results file "
+                f"(missing columns: {', '.join(sorted(missing))})."
+            )
+        yield reader
+    except _DamagedCSV:
+        raise
+    except (ValueError, TypeError) as e:  # TypeError: a row that was cut off
+        raise _DamagedCSV(
+            f"Can't read '{filename}', line {reader.line_num}: {e}"
+        ) from e
+
+
+def _read_case_results(cases_file: Path) -> list[CaseResult]:
+    if not cases_file.exists() or not cases_file.stat().st_size:
+        return []
+    with (
+        open(cases_file, encoding="utf-8", newline="") as csvfile,
+        _csv_rows(csvfile, cases_file, _CASE_COLUMNS) as rows,
+    ):
+        return [
+            CaseResult(
+                name=row["Case"],
+                passed=row["Passed"] == "true",
+                duration=float(row["Duration"]),
+            )
+            for row in rows
+        ]
 
 
 def _write_case_results(cases_file: Path, results: list[CaseResult]):
@@ -1094,34 +1130,12 @@ def read_log_file(file_path: Path) -> str:
     return ""
 
 
-_RESULT_COLUMNS = frozenset(
-    {"Model", "Test", "Passed", "Generation Time", "Run Time", "Eval Time"}
-)
-
-
-@contextmanager
-def _results_reader(
-    csvfile: TextIO, filename: str
-) -> Generator[csv.DictReader[str], None, None]:
-    """Yield the rows of a results file; errors name the file and the line."""
-    reader = csv.DictReader(csvfile)
-    if missing := _RESULT_COLUMNS.difference(reader.fieldnames or ()):
-        raise ValueError(
-            f"'{filename}' is not a gptme-eval results file "
-            f"(missing columns: {', '.join(sorted(missing))})."
-        )
-    try:
-        yield reader
-    except (ValueError, TypeError) as e:  # TypeError: a row that was cut off
-        raise ValueError(f"Can't read '{filename}', line {reader.line_num}: {e}") from e
-
-
 def read_results_from_csv(filename: str) -> dict[ModelConfig, list[EvalResult]]:
     model_results: dict[ModelConfig, list[EvalResult]] = defaultdict(list)
     results_dir = Path(filename).parent
     with (
         open(filename, encoding="utf-8", errors="replace", newline="") as csvfile,
-        _results_reader(csvfile, filename) as reader,
+        _csv_rows(csvfile, filename, _RESULT_COLUMNS) as reader,
     ):
         for row in reader:
             model_name = row["Model"]
@@ -1156,7 +1170,7 @@ def read_results_from_csv(filename: str) -> dict[ModelConfig, list[EvalResult]]:
             if csv_status in get_args(Status):
                 status = cast(Status, csv_status)
             cases_file = test_dir / "cases.csv"
-            cases = list(_read_case_results(cases_file))
+            cases = _read_case_results(cases_file)
             if not cases:
                 # Without checker details, retain the CSV's aggregate outcome.
                 cases = [
