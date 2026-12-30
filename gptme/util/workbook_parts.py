@@ -42,6 +42,7 @@ _MAX_TOTAL_BYTES = 40 * 1024 * 1024
 _MAX_DRAWING_BYTES = 10 * 1024 * 1024
 _MAX_MEMBERS = 10_000
 _MEMBER = b"PK\x01\x02"  # starts every entry in a zip's list of members
+_OLE = b"\xd0\xcf\x11\xe0"  # starts a workbook with a password, and an old .xls
 
 _KEEP_COPIES_SECONDS = 7 * 24 * 60 * 60
 
@@ -57,6 +58,27 @@ _PLURAL = {
 class Workbook:
     data: bytes
     parts: dict[str, int]
+
+
+@dataclass
+class Unchecked:
+    """A file that was there before the command, but not looked into."""
+
+    reason: str
+    stamp: tuple[int, ...]  # the size comes first
+
+
+class _CannotCheck(Exception):
+    """The file may be fine, but we don't look into it. Says why."""
+
+
+def _stamp(path: Path) -> tuple[int, ...] | None:
+    """Differs after somebody wrote to the file; None if there is none."""
+    try:
+        info = path.stat()
+    except (OSError, ValueError):
+        return None
+    return (info.st_size, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
 
 
 def _without_fallbacks(xml: bytes) -> bytes:
@@ -78,14 +100,15 @@ def _open(path: str, flags: int) -> int:
 
 
 def _read(path: Path, limit: int, *, confined: bool = True) -> bytes | None:
-    """The file's content, or None if it is too large or not for us to read.
+    """The file's content, or None if there is none or it is not for us to read.
 
+    Raises ``_CannotCheck`` if it is larger than the limit.
     ``confined=False`` is for our own copies, which lie outside the sandbox.
     """
     try:
         with open(path, "rb", opener=_open) as file:
             info = os.fstat(file.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            if not stat.S_ISREG(info.st_mode):
                 return None
             # Ask where the open file is, not where the path leads: a process
             # that a command left behind can change that at any time. Both
@@ -94,10 +117,14 @@ def _read(path: Path, limit: int, *, confined: bool = True) -> bytes | None:
                 place = Path(os.readlink(f"/proc/self/fd/{file.fileno()}"))
                 if not place.is_relative_to(sandbox.resolve()):
                     return None
-            data = file.read(limit + 1)
+            # Only now: about a file outside, not even its size is said.
+            data = file.read(limit + 1) if info.st_size <= limit else None
     except (OSError, RuntimeError, ValueError):
         return None
-    return data if len(data) <= limit else None
+    if data is None or len(data) > limit:
+        megabytes = _MAX_TOTAL_BYTES // (1024 * 1024)
+        raise _CannotCheck(f"over the limit of {megabytes} MB per command")
+    return data
 
 
 def _unpack(zf: zipfile.ZipFile, name: str) -> bytes:
@@ -115,18 +142,25 @@ def _unpack(zf: zipfile.ZipFile, name: str) -> bytes:
 
 
 def _count_parts(data: bytes) -> dict[str, int] | None:
-    """What a person would miss in the file, or None if it can't be read."""
+    """What a person would miss in the file, or None if it is damaged.
+
+    Raises ``_CannotCheck`` if it may be fine, but is not for us to unpack.
+    """
+    if data.startswith(_OLE):
+        raise _CannotCheck("it has a password or is in the old .xls format")
     # Before ZipFile, which lists every member as soon as it opens a file. The
     # number of members that the zip itself states need not be true.
     if data.count(_MEMBER) > _MAX_MEMBERS:
-        return None
+        raise _CannotCheck("too many parts")
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
             names = zf.namelist()
             drawings = [name for name in names if _DRAWING.fullmatch(name)]
             if sum(zf.getinfo(n).file_size for n in drawings) > _MAX_DRAWING_BYTES:
-                return None
+                raise _CannotCheck("its drawings are too large")
             xml = [_without_fallbacks(_unpack(zf, name)) for name in drawings]
+    except _CannotCheck:
+        raise
     except Exception:  # damaged or encrypted zips fail in many ways
         return None
     return {
@@ -168,9 +202,9 @@ def _path(name: str) -> Path:
         return Path(name)
 
 
-def workbooks_in(command: str, cwd: Path) -> dict[Path, Workbook]:
+def workbooks_in(command: str, cwd: Path) -> dict[Path, Workbook | Unchecked]:
     """The Excel files a command is about to work on, as they are now."""
-    found: dict[Path, Workbook] = {}
+    found: dict[Path, Workbook | Unchecked] = {}
     if not _EXT.search(command) or not _EDITOR.search(command):
         return found
     folders = [cwd]
@@ -196,11 +230,16 @@ def workbooks_in(command: str, cwd: Path) -> dict[Path, Workbook]:
             if path in read:
                 continue
             read.add(path)
-            data = _read(path, _MAX_TOTAL_BYTES - total)
-            if data is None:
+            try:
+                data = _read(path, _MAX_TOTAL_BYTES - total)
+                if data is None:
+                    continue
+                total += len(data)
+                parts = _count_parts(data)
+            except _CannotCheck as e:
+                if stamp := _stamp(path):
+                    found[path] = Unchecked(str(e), stamp)
                 continue
-            total += len(data)
-            parts = _count_parts(data)
             if parts and any(parts.values()):
                 found[path] = Workbook(data, parts)
     return found
@@ -220,7 +259,8 @@ def _keep(name: str, data: bytes, in_use: Collection[Path]) -> Path:
     number = 1
     while True:
         copy = place / name
-        with contextlib.suppress(FileNotFoundError):
+        # No folder yet, or a copy that has grown since.
+        with contextlib.suppress(FileNotFoundError, _CannotCheck):
             os.utime(place)  # before reading: another gptme may be removing old folders
             if _read(copy, len(data), confined=False) == data:
                 break
@@ -261,37 +301,73 @@ def _is_old(place: Path) -> bool:
     return changed < time.time() - _KEEP_COPIES_SECONDS
 
 
-def lost_parts_note(before: dict[Path, Workbook]) -> str:
+def _earlier_file(name: str, data: bytes, in_use: Collection[Path]) -> str:
+    """Save the file as it was, and say where."""
+    try:
+        copy = _keep(name, data, in_use)
+    except (OSError, RuntimeError):  # RuntimeError: there is no home folder
+        return ""
+    where = f" The file as it was before: `{copy}`."
+    if _sandbox():
+        where += " Commands in the sandbox can't open it, the user can."
+    return where
+
+
+def lost_parts_note(before: dict[Path, Workbook | Unchecked]) -> str:
     """Say what is gone from the files, and where they are as they were."""
-    notes = []
+    lost = []
+    others = []  # broken files, and those that could not be checked
     total = 0
     for path, old in before.items():
-        data = _read(path, _MAX_TOTAL_BYTES - total)
-        total += len(data or b"")
-        parts = None if data is None else _count_parts(data)
-        if parts is None:
+        if isinstance(old, Unchecked):
+            # Often a command only reads a large file: then there is nothing to say.
+            now = _stamp(path)
+            if now and now != old.stamp:
+                others.append(
+                    f"{_unchecked_note(path, old.reason)} It had {old.stamp[0]:,} "
+                    f"bytes before the command and has {now[0]:,} now."
+                )
             continue
-        lost = [
+        try:
+            data = _read(path, _MAX_TOTAL_BYTES - total)
+            if data is None:
+                continue
+            total += len(data)
+            parts = _count_parts(data)
+        except _CannotCheck as e:
+            earlier = _earlier_file(path.name, old.data, before)
+            others.append(_unchecked_note(path, str(e)) + earlier)
+            continue
+        if parts is None:
+            earlier = _earlier_file(path.name, old.data, before)
+            others.append(
+                f"Warning: after this command, `{path}` is damaged: "
+                f"it can't be read as an Excel file any more.{earlier}"
+            )
+            continue
+        gone = [
             f"{count - parts[kind]} of {count} {kind if count == 1 else _PLURAL[kind]}"
             for kind, count in old.parts.items()
             if parts[kind] < count
         ]
-        if not lost:
-            continue
-        try:
-            copy = _keep(path.name, old.data, before)
-            kept = f" The file as it was before: `{copy}`."
-            if _sandbox():
-                kept += " Commands in the sandbox can't open it, the user can."
-        except OSError:
-            kept = ""
-        notes.append(f"`{path}` lost {', '.join(lost)}.{kept}")
-    if not notes:
-        return ""
+        if gone:
+            earlier = _earlier_file(path.name, old.data, before)
+            lost.append(f"`{path}` lost {', '.join(gone)}.{earlier}")
+    if lost:
+        others.insert(
+            0,
+            "Warning: after this command, content is missing from an Excel file.\n"
+            + "\n".join(lost)
+            + "\nLibraries such as openpyxl drop what they don't know when they save. "
+            "Unless this was intended, start again from the earlier file and change "
+            "only the needed XML inside the zip, or tell the user what is missing.",
+        )
+    return "\n".join(others)
+
+
+def _unchecked_note(path: Path, reason: str) -> str:
     return (
-        "Warning: after this command, content is missing from an Excel file.\n"
-        + "\n".join(notes)
-        + "\nLibraries such as openpyxl drop what they don't know when they save. "
-        "Unless this was intended, start again from the earlier file and change "
-        "only the needed XML inside the zip, or tell the user what is missing."
+        f"Warning: this command may have removed pictures or charts from `{path}`, "
+        f"as openpyxl does when it saves. gptme couldn't check it ({reason}): "
+        "check it yourself, or tell the user to."
     )
