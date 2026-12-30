@@ -1,0 +1,1123 @@
+
+<!DOCTYPE html>
+
+
+<html lang="en" data-content_root="../" data-theme="auto">
+
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta property="og:title" content="v0.41.2" />
+<meta property="og:type" content="website" />
+<meta property="og:url" content="https://gptme.org/docs/releases/v0.41.2.html" />
+<meta property="og:site_name" content="gptme" />
+<meta property="og:description" content="These are the release notes for gptme version v0.41.2. Summary: Signed in with ChatGPT, you can now attach pictures and scanned documents: until now they never reached the model, and gptme didn’t s..." />
+<meta property="og:image" content="https://gptme.org/media/logo.png" />
+<meta property="og:image:alt" content="gptme logo" />
+<meta name="description" content="These are the release notes for gptme version v0.41.2. Summary: Signed in with ChatGPT, you can now attach pictures and scanned documents: until now they never reached the model, and gptme didn’t s..." />
+
+    <title>v0.41.2 &#8212; gptme</title>
+
+  
+  
+  
+  <script data-cfasync="false">
+    document.documentElement.dataset.mode = localStorage.getItem("mode") || "auto";
+    document.documentElement.dataset.theme = localStorage.getItem("theme") || "auto";
+  </script>
+  <!--
+    this give us a css class that will be invisible only if js is disabled
+  -->
+  <noscript>
+    <style>
+      .pst-js-only { display: none !important; }
+
+    </style>
+  </noscript>
+  
+  <!-- Loaded before other Sphinx assets -->
+  <link href="../_static/styles/theme.css?digest=90905a2f556bf617f1a9" rel="stylesheet" />
+<link href="../_static/styles/pydata-sphinx-theme.css?digest=90905a2f556bf617f1a9" rel="stylesheet" />
+
+    <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=8f2a1f02" />
+    <link rel="stylesheet" type="text/css" href="../_static/styles/sphinx-book-theme.css?v=4418a689" />
+    <link rel="stylesheet" type="text/css" href="../_static/asciinema-player_3.12.1.css" />
+    <link rel="stylesheet" type="text/css" href="../_static/tokens.css?v=c7a7eccf" />
+    <link rel="stylesheet" type="text/css" href="../_static/custom.css?v=4d08ded9" />
+  
+  <!-- So that users can add custom icons -->
+  <!-- Pre-loaded scripts that we'll load fully later -->
+  <link rel="preload" as="script" href="../_static/scripts/bootstrap.js?digest=90905a2f556bf617f1a9" />
+<link rel="preload" as="script" href="../_static/scripts/pydata-sphinx-theme.js?digest=90905a2f556bf617f1a9" />
+
+    <script src="../_static/documentation_options.js?v=9eb32ce0"></script>
+    <script src="../_static/doctools.js?v=9bcbadda"></script>
+    <script src="../_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="../_static/asciinema-player_3.12.1.js"></script>
+    <script src="../_static/scripts/sphinx-book-theme.js?v=fab101a9"></script>
+    <script>DOCUMENTATION_OPTIONS.pagename = 'releases/v0.41.2';</script>
+    <script>DOCUMENTATION_OPTIONS.search_as_you_type = false;</script>
+    <script data-cf-beacon="{&quot;token&quot;: &quot;eda0bf4f83cc4d48817a028cdede9a51&quot;}" defer="defer" src="https://static.cloudflareinsights.com/beacon.min.js"></script>
+    <link rel="canonical" href="https://gptme.org/docs/releases/v0.41.2.html" />
+    <link rel="icon" href="../_static/icon.svg"/>
+    <link rel="index" title="Index" href="../genindex.html" />
+    <link rel="search" title="Search" href="../search.html" />
+    <link rel="next" title="v0.41.1" href="v0.41.1.html" />
+    <link rel="prev" title="Changelog" href="../changelog.html" />
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <meta name="docsearch:language" content="en"/>
+  <meta name="docsearch:version" content="" />
+  </head>
+  <body data-default-mode="auto">
+  
+  
+  <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
+
+  
+  <div id="pst-scroll-pixel-helper"></div>
+  
+  <button type="button" class="btn rounded-pill" id="pst-back-to-top">
+    <i class="fa-solid fa-arrow-up"></i>Back to top</button>
+  
+  
+  
+  
+  <dialog id="pst-search-dialog">
+    
+<form class="bd-search d-flex align-items-center"
+      action="../search.html"
+      method="get">
+  <i class="fa-solid fa-magnifying-glass"></i>
+  <input type="search"
+         class="form-control"
+         name="q"
+         placeholder="Search..."
+         aria-label="Search..."
+         autocomplete="off"
+         autocorrect="off"
+         autocapitalize="off"
+         spellcheck="false"/>
+  <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd>K</kbd></span>
+</form>
+  </dialog>
+
+  <div class="pst-async-banner-revealer d-none">
+  <aside id="bd-header-version-warning" class="d-none d-print-none" aria-label="Version warning"></aside>
+</div>
+
+  
+    <header id="pst-header" class="bd-header navbar navbar-expand-lg bd-navbar d-print-none">
+    </header>
+  
+
+  <div class="bd-container">
+    <div class="bd-container__inner bd-page-width">
+      
+      
+      
+      <dialog id="pst-primary-sidebar-modal"></dialog>
+      <div id="pst-primary-sidebar" class="bd-sidebar-primary bd-sidebar">
+        
+
+  
+  <div class="sidebar-header-items sidebar-primary__section">
+    
+    
+    
+    
+  </div>
+  
+    <div class="sidebar-primary-items__start sidebar-primary__section">
+        <div class="sidebar-primary-item">
+
+  
+    
+  
+
+<a class="navbar-brand logo" href="../index.html">
+  
+  
+  
+  
+  
+    
+    
+      
+    
+    
+    <img src="../_static/icon.svg" class="logo__image only-light" alt=""/>
+    <img src="../_static/icon.svg" class="logo__image only-dark pst-js-only" alt=""/>
+  
+  
+    <p class="title logo__title">gptme</p>
+  
+</a></div>
+        <div class="sidebar-primary-item"><ul class="navbar-icon-links"
+    aria-label="Icon Links">
+        <li class="nav-item">
+          
+          
+          
+          
+          
+          
+          
+          
+          <a href="https://gptme.org/" title="gptme.org" class="nav-link pst-navbar-icon" rel="noopener" target="_blank" data-bs-toggle="tooltip" data-bs-placement="bottom"><i class="fa-solid fa-house fa-lg" aria-hidden="true"></i><span class="visually-hidden">gptme.org</span></a>
+        </li>
+</ul></div>
+        <div class="sidebar-primary-item">
+
+<button class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+ <i class="fa-solid fa-magnifying-glass"></i>
+ <span class="search-button__default-text">Search</span>
+ <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
+</button></div>
+        <div class="sidebar-primary-item"><nav class="bd-links bd-docs-nav" aria-label="Main">
+    <div class="bd-toc-item navbar-nav active">
+        <p aria-level="2" class="caption" role="heading"><span class="caption-text">Introduction</span></p>
+<ul class="nav bd-sidenav">
+<li class="toctree-l1 has-children"><a class="reference internal" href="../getting-started.html">Getting Started</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../system-dependencies.html">Extras and System Dependencies</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1"><a class="reference internal" href="../features.html">Features</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../usage.html">Usage</a></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../examples.html">Examples</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../demos.html">Demos</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../howto/choose-workflow.html">Choose a Workflow</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../howto/minimal-context.html">Minimal Context</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../howto/edit-files.html">Edit Files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../howto/code-review.html">Review Code</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../howto/debug-python.html">Debug Python</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../howto/refactor.html">Refactor Code</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../howto/automate-task.html">Automate Tasks</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../howto/parallel-research.html">Parallel Research</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../howto/computer-use.html">Computer Use</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../howto/skills-workflows.html">Reusable Skills</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../howto/custom-tool-plugin.html">Custom Tool Plugin</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../howto/tts-setup.html">Text-to-Speech</a></li>
+</ul>
+</details></li>
+</ul>
+<p aria-level="2" class="caption" role="heading"><span class="caption-text">Using gptme</span></p>
+<ul class="nav bd-sidenav">
+<li class="toctree-l1"><a class="reference internal" href="../config.html">Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../models.html">Models</a></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../providers.html">Providers</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../providers-supported.html">Supported Providers</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../providers-custom.html">Custom and Local Providers</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../providers-integration.html">Provider Integration Guide</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tool-formats.html">Tool Formats</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../tools.html">Tools</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../tools/read.html">Read</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/save.html">Save</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/patch.html">Patch</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/morph.html">Morph</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/hashline-edit.html">Hashline Edit</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/patch-many.html">Patch many</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/convert.html">Convert</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/python.html">Python</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/shell.html">Shell</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/gh.html">GitHub (gh)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/precommit.html">Precommit</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/autocommit.html">Autocommit</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/browser.html">Browser</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/rag.html">RAG</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/chats.html">Chats</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/vision.html">Vision</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/screenshot.html">Screenshot</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/computer.html">Computer</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/choice.html">Choice</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/elicit.html">Elicit</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/form.html">Form</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/feedback.html">Feedback</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/tmux.html">Tmux</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/subagent.html">Subagent</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/jobs.html">Jobs</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/complete.html">Complete</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/restart.html">Restart</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/vent.html">Vent</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/request-tool-change.html">Request Tool Change</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/watch.html">Watch</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/progress.html">Progress</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/clarify.html">Clarify</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/lessons.html">Lessons</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/todo.html">Todo</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/memory.html">Memory</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tools/mcp.html">MCP</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1"><a class="reference internal" href="../commands.html">Commands</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../automation.html">Automation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../docker.html">Docker</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../security.html">Security</a></li>
+</ul>
+<p aria-level="2" class="caption" role="heading"><span class="caption-text">Interfaces</span></p>
+<ul class="nav bd-sidenav">
+<li class="toctree-l1 has-children"><a class="reference internal" href="../cli.html">CLI</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../cli/gptme.html">gptme</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cli/gptme-server.html">gptme-server</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cli/gptme-tui.html">gptme-tui</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cli/gptme-util.html">Recovering chat message content</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cli/agents.html">Agent Commands</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cli/gptme-mcp-server.html">gptme-mcp-server</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cli/setup.html">Setup and Diagnostics</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cli/sessions.html">Sessions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cli/evaluation.html">Evaluation</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1"><a class="reference internal" href="../tui.html">TUI</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../app.html">App</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../cloud.html">Cloud</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../acp.html">ACP</a></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../channels.html">Channels</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../bot.html">GitHub Bot</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../channels/email.html">Email</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../channels/agent-messaging.html">Agent Messaging</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../channels/chat.html">Chat Apps</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../channels/voice.html">Voice</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1"><a class="reference internal" href="../server.html">Server</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../webui.html">Web</a></li>
+</ul>
+<p aria-level="2" class="caption" role="heading"><span class="caption-text">Agents &amp; Context</span></p>
+<ul class="nav bd-sidenav">
+<li class="toctree-l1 has-children"><a class="reference internal" href="../agents.html">Agents</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../agents/workspace.html">Workspace</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../agents/autonomous.html">Running autonomously</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../profiles.html">Profiles</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1"><a class="reference internal" href="../lessons.html">Lessons</a></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../skills.html">Skills</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../skills-gallery.html">Gallery</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1"><a class="reference internal" href="../memory.html">Memory</a></li>
+</ul>
+<p aria-level="2" class="caption" role="heading"><span class="caption-text">Extending gptme</span></p>
+<ul class="nav bd-sidenav">
+<li class="toctree-l1"><a class="reference internal" href="../concepts.html">Core Concepts</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../plugins.html">Plugin System</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../custom_tool.html">Custom Tools</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../hooks.html">Hooks</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../guards.html">Command Guards</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../mcp.html">MCP</a></li>
+</ul>
+<p aria-level="2" class="caption" role="heading"><span class="caption-text">Developer Guide</span></p>
+<ul class="nav bd-sidenav">
+<li class="toctree-l1"><a class="reference internal" href="../contributing.html">Contributing</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../pr-lifecycle.html">PR Lifecycle</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../building.html">Building Executables</a></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../api.html">API Reference</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../api/core.html">Core</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../api/llm.html">LLMs and Models</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../api/tools.html">Tools</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../api/config.html">Config</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../api/plugins.html">Plugins</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../api/commands.html">Commands</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../api/profiles.html">Profiles</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../api/memory.html">Memory</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../api/prompts.html">Prompts</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../api/server.html">Server</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1"><a class="reference internal" href="../context-compression.html">Context Compression</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../transport-recovery.html">Transport recovery boundaries</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../evals.html">Evals</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../finetuning.html">Finetuning</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../glossary.html">Glossary</a></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../design/index.html">Design Documents</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../design/hook-based-confirmations.html">Hook-Based Tool Confirmations</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../design/elicitation.html">Generalized Elicitation</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../design/ptc-tool-interface.html">Programmatic Tool Calling (PTC)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../design/transcript-persistence.html">Transcript Persistence</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../design/file-backed-output.html">File-Backed Tool Output (proposed)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../design/conversation-workers.html">Conversation Workers and Wake Delivery (research)</a></li>
+</ul>
+</details></li>
+</ul>
+<p aria-level="2" class="caption" role="heading"><span class="caption-text">About</span></p>
+<ul class="current nav bd-sidenav">
+<li class="toctree-l1"><a class="reference internal" href="../philosophy.html">Philosophy</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../alternatives.html">Alternatives</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../projects.html">Projects</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../arewetiny.html">Are we tiny?</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../misc/acronyms.html">What does “gptme” stand for?</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../timeline.html">Timeline</a></li>
+<li class="toctree-l1 current active has-children"><a class="reference internal" href="../changelog.html">Changelog</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul class="current">
+<li class="toctree-l2 current active"><a class="current reference internal" href="#">v0.41.2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.41.1.html">v0.41.1</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.41.0.html">v0.41.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.40.2.html">v0.40.2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.40.1.html">v0.40.1</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.40.0.html">v0.40.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.39.0.html">v0.39.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.38.0.html">v0.38.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.37.0.html">v0.37.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.36.0.html">v0.36.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.35.1.html">v0.35.1</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.35.0.html">v0.35.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.34.0.html">v0.34.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.33.0.html">v0.33.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.32.1.html">v0.32.1</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.32.0.html">v0.32.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.31.0.html">v0.31.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.30.0.html">v0.30.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.29.0.html">v0.29.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.28.3.html">v0.28.3</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.28.2.html">v0.28.2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.28.1.html">v0.28.1</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.28.0.html">v0.28.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.27.0.html">v0.27.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.26.0.html">v0.26.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.25.0.html">v0.25.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.24.1.html">v0.24.1</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.24.0.html">v0.24.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.23.0.html">v0.23.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.22.0.html">v0.22.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.21.0.html">v0.21.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.20.0.html">v0.20.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.19.0.html">v0.19.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.18.0.html">v0.18.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.17.0.html">v0.17.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.16.0.html">v0.16.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.15.0.html">v0.15.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.14.0.html">v0.14.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.13.0.html">v0.13.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.12.0.html">v0.12.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.11.0.html">v0.11.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.10.5.html">v0.10.5</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.10.4.html">v0.10.4</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.10.3.html">v0.10.3</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.10.2.html">v0.10.2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.10.1.html">v0.10.1</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.10.0.html">v0.10.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.9.4.html">v0.9.4</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.9.3.html">v0.9.3</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.9.2.html">v0.9.2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.9.1.html">v0.9.1</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.9.0.html">v0.9.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.8.1.html">v0.8.1</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.8.0.html">v0.8.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.7.0.html">v0.7.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.6.1.html">v0.6.1</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.6.0.html">v0.6.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.5.0.html">v0.5.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.4.2.html">v0.4.2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.4.1.html">v0.4.1</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.4.0.html">v0.4.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.3.3.html">v0.3.3</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.3.2.html">v0.3.2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.3.1.html">v0.3.1</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.3.0.html">v0.3.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.2.2.html">v0.2.2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.2.1.html">v0.2.1</a></li>
+<li class="toctree-l2"><a class="reference internal" href="v0.1.1.html">v0.1.1</a></li>
+</ul>
+</details></li>
+</ul>
+<p aria-level="2" class="caption" role="heading"><span class="caption-text">External</span></p>
+<ul class="nav bd-sidenav">
+<li class="toctree-l1"><a class="reference external" href="https://github.com/gptme/gptme">GitHub</a></li>
+<li class="toctree-l1"><a class="reference external" href="https://discord.gg/NMaCmmkxWv">Discord</a></li>
+<li class="toctree-l1"><a class="reference external" href="https://x.com/gptmeorg">X</a></li>
+</ul>
+
+    </div>
+</nav></div>
+    </div>
+  
+  
+  <div class="sidebar-primary-items__end sidebar-primary__section">
+      <div class="sidebar-primary-item">
+<div id="ethical-ad-placement"
+      class="flat"
+      data-ea-publisher="readthedocs"
+      data-ea-type="readthedocs-sidebar"
+      data-ea-manual="true">
+</div></div>
+  </div>
+
+
+      </div>
+      
+      <main id="main-content" class="bd-main" role="main">
+        
+        
+
+<div class="sbt-scroll-pixel-helper"></div>
+
+          <div class="bd-content">
+            <div class="bd-article-container">
+              
+              <div class="bd-header-article d-print-none">
+<div class="header-article-items header-article__inner">
+  
+    <div class="header-article-items__start">
+      
+        <div class="header-article-item"><button class="sidebar-toggle primary-toggle btn btn-sm" title="Toggle primary sidebar" data-bs-placement="bottom" data-bs-toggle="tooltip">
+  <span class="fa-solid fa-bars"></span>
+</button></div>
+      
+    </div>
+  
+  
+    <div class="header-article-items__end">
+      
+        <div class="header-article-item">
+
+<div class="article-header-buttons">
+
+
+
+
+
+<div class="dropdown dropdown-source-buttons">
+  <button class="btn dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Source repositories">
+    <i class="fab fa-github"></i>
+  </button>
+  <ul class="dropdown-menu">
+      
+      
+      
+      <li><a href="https://github.com/gptme/gptme" target="_blank"
+   class="btn btn-sm btn-source-repository-button dropdown-item"
+   title="Source repository"
+   data-bs-placement="left" data-bs-toggle="tooltip"
+>
+  
+
+<span class="btn__icon-container">
+  <i class="fab fa-github"></i>
+  </span>
+<span class="btn__text-container">Repository</span>
+</a>
+</li>
+      
+      
+      
+      
+      <li><a href="https://github.com/gptme/gptme/edit/master/docs/releases/v0.41.2.md" target="_blank"
+   class="btn btn-sm btn-source-edit-button dropdown-item"
+   title="Suggest edit"
+   data-bs-placement="left" data-bs-toggle="tooltip"
+>
+  
+
+<span class="btn__icon-container">
+  <i class="fas fa-pencil-alt"></i>
+  </span>
+<span class="btn__text-container">Suggest edit</span>
+</a>
+</li>
+      
+  </ul>
+</div>
+
+
+
+
+
+
+<div class="dropdown dropdown-download-buttons">
+  <button class="btn dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Download this page">
+    <i class="fas fa-download"></i>
+  </button>
+  <ul class="dropdown-menu">
+      
+      
+      
+      <li><a href="../_sources/releases/v0.41.2.md" target="_blank"
+   class="btn btn-sm btn-download-source-button dropdown-item"
+   title="Download source file"
+   data-bs-placement="left" data-bs-toggle="tooltip"
+>
+  
+
+<span class="btn__icon-container">
+  <i class="fas fa-file"></i>
+  </span>
+<span class="btn__text-container">.md</span>
+</a>
+</li>
+      
+      
+      
+      
+      <li>
+<button onclick="window.print()"
+  class="btn btn-sm btn-download-pdf-button dropdown-item"
+  title="Print to PDF"
+  data-bs-placement="left" data-bs-toggle="tooltip"
+>
+  
+
+<span class="btn__icon-container">
+  <i class="fas fa-file-pdf"></i>
+  </span>
+<span class="btn__text-container">.pdf</span>
+</button>
+</li>
+      
+  </ul>
+</div>
+
+
+
+
+<button onclick="toggleFullScreen()"
+  class="btn btn-sm btn-fullscreen-button pst-navbar-icon"
+  title="Fullscreen mode"
+  data-bs-placement="bottom" data-bs-toggle="tooltip"
+>
+  
+
+<span class="btn__icon-container">
+  <i class="fas fa-expand"></i>
+  </span>
+
+</button>
+
+
+
+<div class="theme-switch-container dropdown pst-js-only" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Color mode">
+  <button class="btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle" aria-label="Color mode" data-bs-toggle="dropdown">
+    <i class="theme-switch fa-solid fa-sun fa-lg fa-fw" data-mode="light" title="Light"></i>
+    <i class="theme-switch fa-solid fa-moon fa-lg fa-fw" data-mode="dark" title="Dark"></i>
+    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg fa-fw" data-mode="auto" title="System Settings"></i>
+  </button>
+  <ul class="dropdown-menu dropdown-menu-end">
+    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="auto"><i class="fa-solid fa-circle-half-stroke fa-lg fa-fw me-1"></i>System Settings</button></li>
+    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="light"><i class="fa-solid fa-sun fa-lg fa-fw me-1"></i>Light</button></li>
+    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="dark"><i class="fa-solid fa-moon fa-lg fa-fw me-1"></i>Dark</button></li>
+  </ul>
+</div>
+
+
+<button class="btn btn-sm pst-navbar-icon search-button search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+    <i class="fa-solid fa-magnifying-glass fa-lg"></i>
+</button>
+<button class="sidebar-toggle secondary-toggle btn btn-sm pst-navbar-icon" title="Toggle secondary sidebar" data-bs-placement="bottom" data-bs-toggle="tooltip">
+    <span class="fa-solid fa-list"></span>
+</button>
+</div></div>
+      
+    </div>
+  
+</div>
+</div>
+              
+              
+
+<div id="jb-print-docs-body" class="onlyprint">
+    <h1>v0.41.2</h1>
+    <!-- Table of contents -->
+    <div id="print-main-content">
+        <div id="jb-print-toc">
+            
+            <div>
+                <h2> Contents </h2>
+            </div>
+            <nav aria-label="Page">
+                <ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#summary">Summary</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#contributors">Contributors</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#changelog">Changelog</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme">📦 gptme</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#features-5">✨ Features (5)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#fixes-215">🐛 Fixes (215)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#misc-24">🔨 Misc (24)</a></li>
+</ul>
+</li>
+</ul>
+            </nav>
+        </div>
+    </div>
+</div>
+
+              
+                
+<div id="searchbox"></div>
+                <article class="bd-article">
+                  
+  <section id="v0-41-2">
+<h1>v0.41.2<a class="headerlink" href="#v0-41-2" title="Link to this heading">#</a></h1>
+<p>These are the release notes for gptme version v0.41.2.</p>
+<section id="summary">
+<h2>Summary<a class="headerlink" href="#summary" title="Link to this heading">#</a></h2>
+<p>Signed in with ChatGPT, you can now attach pictures and scanned documents: until now they never reached the model, and gptme didn’t say so. What you pipe into gptme is no longer cut off at a pause, and in <code class="docutils literal notranslate"><span class="pre">gptme-tui</span></code> the message you are writing no longer answers an open question. <code class="docutils literal notranslate"><span class="pre">uv</span> <span class="pre">tool</span> <span class="pre">upgrade</span> <span class="pre">gptme</span></code> or <code class="docutils literal notranslate"><span class="pre">pipx</span> <span class="pre">upgrade</span> <span class="pre">gptme</span></code> gets it.</p>
+<p><strong>What behaves differently</strong></p>
+<ul class="simple">
+<li><p>gptme reads a pipe until the other command ends. Before, <code class="docutils literal notranslate"><span class="pre">make</span> <span class="pre">test</span> <span class="pre">|</span> <span class="pre">gptme</span> <span class="pre">&quot;fix</span> <span class="pre">the</span> <span class="pre">failing</span> <span class="pre">tests&quot;</span></code> stopped at the first short pause, or after about a second, and said nothing. With a command that never ends, such as <code class="docutils literal notranslate"><span class="pre">tail</span> <span class="pre">-f</span></code>, it now waits; use <code class="docutils literal notranslate"><span class="pre">tail</span> <span class="pre">-n</span> <span class="pre">100</span></code> instead. Write <code class="docutils literal notranslate"><span class="pre">2&gt;&amp;1</span></code> before the <code class="docutils literal notranslate"><span class="pre">|</span></code> if error messages should go along: <code class="docutils literal notranslate"><span class="pre">make</span> <span class="pre">test</span> <span class="pre">2&gt;&amp;1</span> <span class="pre">|</span> <span class="pre">gptme</span> <span class="pre">&quot;fix</span> <span class="pre">the</span> <span class="pre">failing</span> <span class="pre">tests&quot;</span></code>.</p></li>
+<li><p>A long log can go through the pipe too. If it is too big for the model, the model gets the start and the end, and the whole log is saved where it can look things up. Before, gptme stopped with an error. On the screen, anything longer than 40 lines is shown with only its first and last ten; the model still gets all of it if it fits.</p></li>
+<li><p>At a terminal, gptme keeps asking before it runs a command, also when the other command is slow or prints nothing. Before, it then ran everything without asking. With <code class="docutils literal notranslate"><span class="pre">-n</span></code> it still waits only one second for the first output and doesn’t ask. Always use <code class="docutils literal notranslate"><span class="pre">-n</span></code> in scripts, and when gptme’s own output goes to a file or another command: without it, gptme may run commands unasked, or stop at a question nobody can answer.</p></li>
+<li><p>In <code class="docutils literal notranslate"><span class="pre">gptme-tui</span></code>, <code class="docutils literal notranslate"><span class="pre">y</span></code>, <code class="docutils literal notranslate"><span class="pre">n</span></code> or <code class="docutils literal notranslate"><span class="pre">a</span></code> answers an open question after half a second, or at once with Enter. Go on typing, and it becomes your message. This repairs the known problem in 0.41.1, where the first letter of “also…” approved everything from then on. Enter alone still runs the command.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">gptme-tui</span></code> no longer asks before harmless commands that only read, such as <code class="docutils literal notranslate"><span class="pre">ls</span></code> or <code class="docutils literal notranslate"><span class="pre">cat</span> <span class="pre">README.md</span></code>. <code class="docutils literal notranslate"><span class="pre">git</span> <span class="pre">status</span></code> still asks. <code class="docutils literal notranslate"><span class="pre">gptme</span></code> in the terminal already worked that way.</p></li>
+<li><p>gptme now asks before a shell command such as <code class="docutils literal notranslate"><span class="pre">cat</span></code> or <code class="docutils literal notranslate"><span class="pre">grep</span></code> reads <code class="docutils literal notranslate"><span class="pre">.env</span></code>, <code class="docutils literal notranslate"><span class="pre">server.pem</span></code>, <code class="docutils literal notranslate"><span class="pre">id_rsa</span></code> or a file called <code class="docutils literal notranslate"><span class="pre">credentials</span></code>. Before, it asked only for places such as <code class="docutils literal notranslate"><span class="pre">~/.ssh</span></code>, not for such files in your project. It doesn’t know every name, for example not <code class="docutils literal notranslate"><span class="pre">secrets.yaml</span></code>, <code class="docutils literal notranslate"><span class="pre">credentials.json</span></code> or <code class="docutils literal notranslate"><span class="pre">.npmrc</span></code>.</p></li>
+<li><p>A chat you resume keeps its own model and project settings, even if <code class="docutils literal notranslate"><span class="pre">GPTME_MODEL</span></code> or <code class="docutils literal notranslate"><span class="pre">GPTME_TOOL_FORMAT</span></code> is set or you start it from another folder. <code class="docutils literal notranslate"><span class="pre">GPTME_TOOL_ALLOWLIST</span></code> limits the tools for that run only; before, it changed the chat for good. Options you type, such as <code class="docutils literal notranslate"><span class="pre">-m</span></code>, still change it.</p></li>
+<li><p>What you ask gptme to remember about a project is now known in all its subfolders, if the project is a git repository without a <code class="docutils literal notranslate"><span class="pre">memory/</span></code> folder of its own. Before, a chat started in <code class="docutils literal notranslate"><span class="pre">src/</span></code> didn’t know it. Notes from web chats for which you had chosen a subfolder are no longer found by themselves. They are still on your disk, and <a class="reference external" href="https://gptme.org/docs/memory.html">the memory page</a> says how to read them.</p></li>
+<li><p>In a web chat for which you chose no folder, “remember …” was saved where no other chat looks. Now the model is told to keep it with the notes about you, together with the project’s name.</p></li>
+</ul>
+<p><strong>Models</strong></p>
+<ul class="simple">
+<li><p>With a ChatGPT sign-in, gptme sends the model its own reasoning back after each step. Ten small bug fixes took about a quarter less time in all (tried with GPT-6.1 Sol).</p></li>
+<li><p>Chats with DeepSeek’s thinking models no longer stop with “The <code class="docutils literal notranslate"><span class="pre">reasoning_content</span></code> in the thinking mode must be passed back to the API” when gptme uses a tool after a plain answer.</p></li>
+<li><p>OpenAI models that are already switched off (<code class="docutils literal notranslate"><span class="pre">gpt-5</span></code>, <code class="docutils literal notranslate"><span class="pre">gpt-5-nano</span></code>, <code class="docutils literal notranslate"><span class="pre">o1</span></code>, <code class="docutils literal notranslate"><span class="pre">o3</span></code>, <code class="docutils literal notranslate"><span class="pre">o3-mini</span></code>, <code class="docutils literal notranslate"><span class="pre">o4-mini</span></code>) are no longer offered.</p></li>
+<li><p>With only a Requesty key, <code class="docutils literal notranslate"><span class="pre">gptme</span></code> now starts, with Claude Haiku 5.5. The 0.41.1 page said so already, but it stopped with an error.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">/account</span> <span class="pre">setup</span></code> with an Anthropic key saves Claude Haiku 5.5 instead of 4.5.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">gptme</span> <span class="pre">-m</span> <span class="pre">local/MODEL</span></code> finds a running Ollama without <code class="docutils literal notranslate"><span class="pre">OPENAI_BASE_URL</span></code>. If Ollama can’t load the model because there is too little memory, gptme says so and stops trying.</p></li>
+<li><p>Local model names with an <code class="docutils literal notranslate"><span class="pre">&#64;</span></code>, such as <code class="docutils literal notranslate"><span class="pre">local/qwen&#64;q4_k_m</span></code>, now work.</p></li>
+<li><p>If <code class="docutils literal notranslate"><span class="pre">gptme</span> <span class="pre">-r</span> <span class="pre">-m</span> <span class="pre">MODEL</span></code> can’t start, the chat keeps its old model. Before, a plain <code class="docutils literal notranslate"><span class="pre">gptme</span> <span class="pre">-r</span></code> then failed too.</p></li>
+<li><p>If you choose a new default model, the next start uses it. Before, an older default in your config could win. <code class="docutils literal notranslate"><span class="pre">GPTME_MODEL</span></code> or a project’s own setting still goes first.</p></li>
+</ul>
+<p><strong>In the terminal</strong></p>
+<ul class="simple">
+<li><p>If a name such as <code class="docutils literal notranslate"><span class="pre">&#64;invioce.pdf</span></code> matches no file, <code class="docutils literal notranslate"><span class="pre">gptme</span></code> says so (<code class="docutils literal notranslate"><span class="pre">gptme-tui</span></code> doesn’t yet). If a web address in your question can’t be read, the model is told, so it doesn’t answer as if it had read the page.</p></li>
+<li><p>Reading web pages no longer needs pandoc, and PDFs open from more websites.</p></li>
+<li><p>If gptme reads the web with <code class="docutils literal notranslate"><span class="pre">lynx</span></code> (installed, and Playwright isn’t) and you have no Perplexity or OpenRouter key, searching now works: when Google refuses, it asks DuckDuckGo. Before, a search brought back only Google’s “Update your browser”. After several searches in a row, DuckDuckGo can refuse for a while too.</p></li>
+<li><p>From Word and OpenDocument files, gptme now also reads headers and footers, and from Word files the footnotes. Before, it left them out and didn’t say so.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">gptme-tui</span></code> lets you see the whole command before you approve it, warns you if it touches a secret, and lets you scroll a long question with PageUp and PageDown.</p></li>
+<li><p>When gptme asks before it runs Python, the preview always shows the code that will run.</p></li>
+<li><p>If a model that can view images opens several in one piece of Python, one per line, it now sees all of them. Before, it saw only the last. Pictures opened inside a loop are still not shown to it.</p></li>
+<li><p>Ctrl+C also stops the sub-agents of the current turn. Sub-agents started earlier go on.</p></li>
+<li><p>When gptme shortens a long older answer to save space, it still leaves out sentences and list items, but no longer breaks nested code blocks or runs a list together. Only if the chat still doesn’t fit does it cut long code.</p></li>
+<li><p>The first <code class="docutils literal notranslate"><span class="pre">gptme</span></code> no longer opens an empty menu, and a start that fails for want of a provider leaves no empty chat behind, unless you gave it a name with <code class="docutils literal notranslate"><span class="pre">--name</span></code>.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">/undo</span> <span class="pre">20</span></code> in a short chat takes you back to the start. Before, it also deleted gptme’s own instructions, and the model no longer knew its tools.</p></li>
+<li><p>Ctrl+D at a question from a command such as <code class="docutils literal notranslate"><span class="pre">/rename</span></code> cancels the command, not the chat.</p></li>
+<li><p>In <code class="docutils literal notranslate"><span class="pre">gptme-tui</span></code>, <code class="docutils literal notranslate"><span class="pre">/tokens</span></code>, <code class="docutils literal notranslate"><span class="pre">/cost</span></code> and <code class="docutils literal notranslate"><span class="pre">/context</span></code> are now readable.</p></li>
+<li><p>When you quit, gptme names the background jobs that end with it.</p></li>
+<li><p>If your own <code class="docutils literal notranslate"><span class="pre">~/.env</span></code> or <code class="docutils literal notranslate"><span class="pre">~/.config/gptme/.env</span></code> can’t be read, gptme warns and starts anyway.</p></li>
+<li><p>If you have turned on the <code class="docutils literal notranslate"><span class="pre">elicit</span></code> tool and an agent needs a user name and a password, it asks for the password separately. The model gets the password, and it is saved in the chat. Before, gptme threw away a password typed into a form with other fields.</p></li>
+</ul>
+<p><strong>In the web UI and the desktop app</strong></p>
+<ul class="simple">
+<li><p>In the desktop app’s setup, “I configured a provider” now works after you edited <code class="docutils literal notranslate"><span class="pre">config.toml</span></code> yourself: the app restarts its server, and says so if it still finds no provider.</p></li>
+<li><p>After a provider refused, for example because a model is gone, you can pick another model and press Retry. (If the very first message of a new chat is refused, there is no Retry button yet; send it again.)</p></li>
+<li><p>If you open the web UI at one address and connect it to a gptme server at another that needs a token, the pictures you attach are now shown in the chat, and you can download other attached files. Before, you saw “Failed to load image”, and Download opened an error page.</p></li>
+<li><p>If an answer breaks off halfway because the connection to the provider is lost, gptme asks again. Before, the text was gone and the turn ended with an error.</p></li>
+<li><p>Commands such as <code class="docutils literal notranslate"><span class="pre">/tokens</span></code> and <code class="docutils literal notranslate"><span class="pre">/undo</span></code> show their result in the chat. <code class="docutils literal notranslate"><span class="pre">/rename</span></code> without a name tells you to add one; before, it could block the chat.</p></li>
+<li><p>Exported chats keep their names in every language: <code class="docutils literal notranslate"><span class="pre">Отчёт-за-декабрь.md</span></code> instead of <code class="docutils literal notranslate"><span class="pre">-.md</span></code>.</p></li>
+<li><p>If you add an MCP server and it refuses the connection, the reason stays on the screen. If you entered a key in a header, it says to check that.</p></li>
+<li><p>A chat started in the terminal with <code class="docutils literal notranslate"><span class="pre">-m</span> <span class="pre">openai-subscription</span></code>, or with a model name without its provider, can be continued in the web chat. Before, every message there failed.</p></li>
+<li><p>Deleting a chat no longer deletes the files of its forks.</p></li>
+<li><p>Stop also stops the sub-agents of the current turn.</p></li>
+<li><p>Holding Enter approves one tool, not every one that follows.</p></li>
+<li><p>You can use the chat without a mouse, and a screen reader reads out the answer when it is complete.</p></li>
+<li><p>Answers come as text and tables more often, not as HTML source.</p></li>
+<li><p>A sign-in with a subscription can be cancelled.</p></li>
+<li><p>In the desktop app you can choose the folder a chat works in (“Choose a folder…” below a new chat), and signing in to gptme.ai works on Linux without a desktop environment, such as i3 or Sway.</p></li>
+</ul>
+<p><strong>If you write your own tools</strong></p>
+<ul class="simple">
+<li><p>A <a class="reference external" href="https://gptme.org/docs/custom_tool.html">custom tool</a> can simply return text. Before, that was an error. If it returns nothing, the model is told that it ran.</p></li>
+<li><p>If your tool needs a package that gptme doesn’t have, the error shows the command that adds it.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">gptme-server</span> <span class="pre">serve</span> <span class="pre">--tools</span> <span class="pre">+./my_tool.py</span></code> gives the web UI the usual tools and yours. Tools from MCP servers must then be named too, such as <code class="docutils literal notranslate"><span class="pre">+github.*</span></code>.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">/tools</span> <span class="pre">load</span> <span class="pre">./my_tool.py</span></code> works in a running chat.</p></li>
+</ul>
+<p><strong>In Zed and with sub-agents</strong></p>
+<ul class="simple">
+<li><p>When gptme asks in Zed before it saves a file, you see which file, what goes into it, and a warning if it may hold secrets. Before, the question said only “Executing save”.</p></li>
+<li><p>Sub-agents keep to the websites that <code class="docutils literal notranslate"><span class="pre">--allow-hosts</span></code> names.</p></li>
+<li><p>An MCP server that a project starts with a relative path starts in the folder of the chat.</p></li>
+</ul>
+<p>Coming from 0.40.2 or older? <a class="reference external" href="https://github.com/gptme/gptme/releases/tag/v0.41.0">0.41.0</a> made Stop really stop, and <a class="reference external" href="https://github.com/gptme/gptme/releases/tag/v0.41.1">0.41.1</a> changed what <code class="docutils literal notranslate"><span class="pre">gptme-tui</span></code> does with your keys while a question opens.</p>
+<p>Thanks to &#64;four1er for the pipes, &#64;harish-nair-ai for DeepSeek, &#64;xenogamer0 for local model names, &#64;dodoshell for resumed chats, &#64;rome-xi for <code class="docutils literal notranslate"><span class="pre">--allow-hosts</span></code>, &#64;Arbab1308 for the <code class="docutils literal notranslate"><span class="pre">.env</span></code> file, &#64;Elifanny for the names of exported chats, &#64;mmy-001 for messages sent twice in the web chat, &#64;Noufalthecoder for <code class="docutils literal notranslate"><span class="pre">/commit</span></code> and <code class="docutils literal notranslate"><span class="pre">/checkpoint</span></code> with accented letters on Windows, &#64;wangentong50-cmyk for a “no” to an MCP server that arrived as a yes, &#64;arturict for tmux commands that hit the wrong session, &#64;Yanyadua for answers lost after the model’s reasoning, &#64;pcbeingused33 for a crash in <code class="docutils literal notranslate"><span class="pre">gptme</span> <span class="pre">agent</span> <span class="pre">doctor</span></code>, and &#64;Sujalkathait for an error message when a context setting says <code class="docutils literal notranslate"><span class="pre">&quot;false&quot;</span></code> in quotes.</p>
+</section>
+<section id="contributors">
+<h2>Contributors<a class="headerlink" href="#contributors" title="Link to this heading">#</a></h2>
+<p>Thanks to everyone who contributed to this release:</p>
+<p>&#64;4evour, &#64;Abhiram-745, &#64;alialrikabi313, &#64;ano543, &#64;Arbab1308, &#64;arturict, &#64;chengzuopeng, &#64;dodoshell, &#64;draarivpatel-ui, &#64;Elifanny, &#64;erikbjare, &#64;four1er, &#64;freedom2132, &#64;harish-nair-ai, &#64;hiroyukicortez06, &#64;laotoutou, &#64;MadhurBagdare, &#64;manualmapped, &#64;mengqing88, &#64;mmy-001, &#64;no-name-touse, &#64;Noufalthecoder, &#64;nytrek, &#64;ompatil1906, &#64;pcbeingused33, &#64;PHLIH, &#64;rome-xi, &#64;spattnaik1998, &#64;Sujalkathait, &#64;TheCaptainUniverse, &#64;TimeToBuildBob, &#64;TimeToLearnAlice, &#64;Vikin-A1l, &#64;wangentong50-cmyk, &#64;xenogamer0, &#64;xyvara, &#64;Yanyadua</p>
+</section>
+<section id="changelog">
+<h2>Changelog<a class="headerlink" href="#changelog" title="Link to this heading">#</a></h2>
+<p>Changes since 8b11dfa27c7b791a7f5cefd747d138165c315859:</p>
+</section>
+<section id="gptme">
+<h2>📦 gptme<a class="headerlink" href="#gptme" title="Link to this heading">#</a></h2>
+<section id="features-5">
+<h3>✨ Features (5)<a class="headerlink" href="#features-5" title="Link to this heading">#</a></h3>
+<ul class="simple">
+<li><p>feat(config): record what a conversation was started for (<a class="reference external" href="https://github.com/gptme/gptme/issues/7498">#7498</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/590d2d22e11c751483464106fadf338881731077"><code class="docutils literal notranslate"><span class="pre">590d2d22e</span></code></a>)</p></li>
+<li><p>feat(openai): replay encrypted reasoning on plain OpenAI Responses API (<a class="reference external" href="https://github.com/gptme/gptme/issues/7476">#7476</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/39b691f8969d593713a6897203d6fdbf15135e55"><code class="docutils literal notranslate"><span class="pre">39b691f89</span></code></a>)</p></li>
+<li><p>feat(desktop): choose the folder a new chat works in (<a class="reference external" href="https://github.com/gptme/gptme/issues/7454">#7454</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/94951724abdc5e729d76d03fd5d13aaac2aa5a00"><code class="docutils literal notranslate"><span class="pre">94951724a</span></code></a>)</p></li>
+<li><p>feat(guards): guard check –only RULE keeps the scope of the hook it replaces (<a class="reference external" href="https://github.com/gptme/gptme/issues/7453">#7453</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/2fc3e4d69fc0470373bc3f34473f452c27421607"><code class="docutils literal notranslate"><span class="pre">2fc3e4d69</span></code></a>)</p></li>
+<li><p>feat(audio): use recorded page, pencil and shutter cues for Felt (<a class="reference external" href="https://github.com/gptme/gptme/issues/6939">#6939</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/c067d03d8608a06c685e8d21bb881e5c4ccbe054"><code class="docutils literal notranslate"><span class="pre">c067d03d8</span></code></a>)</p></li>
+</ul>
+</section>
+<section id="fixes-215">
+<h3>🐛 Fixes (215)<a class="headerlink" href="#fixes-215" title="Link to this heading">#</a></h3>
+<details><summary>Click to expand</summary>
+<p>
+<ul class="simple">
+<li><p>fix(shell): read ~user the way bash does before the sensitive-path check (<a class="reference external" href="https://github.com/gptme/gptme/issues/7654">#7654</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/aea75aabd0a9ddcfe304d236da312c1a9e8d9011"><code class="docutils literal notranslate"><span class="pre">aea75aabd</span></code></a>)</p></li>
+<li><p>fix(shell): ask before tree flags that take a value or write files (<a class="reference external" href="https://github.com/gptme/gptme/issues/7653">#7653</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/7d33127f54c02b133ec49e1cc39236dbd01f3cb6"><code class="docutils literal notranslate"><span class="pre">7d33127f5</span></code></a>)</p></li>
+<li><p>fix(server): log warning when failed fork cleanup leaves directory behind (<a class="reference external" href="https://github.com/gptme/gptme/issues/7610">#7610</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/4dc5e5987292439a9d6594e4262690d8442f7e4b"><code class="docutils literal notranslate"><span class="pre">4dc5e5987</span></code></a>)</p></li>
+<li><p>fix(shell): share one parsing budget across the self-kill check (<a class="reference external" href="https://github.com/gptme/gptme/issues/7643">#7643</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/fcd5434d79b1c29cd61090dac5cd289486d1b1fd"><code class="docutils literal notranslate"><span class="pre">fcd5434d7</span></code></a>)</p></li>
+<li><p>fix(storage): refuse a symlink in files/, and don’t follow one swapped in after the check (<a class="reference external" href="https://github.com/gptme/gptme/issues/7623">#7623</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/e770c5dda9b52c16b77e26458f5f1b4c9b180703"><code class="docutils literal notranslate"><span class="pre">e770c5dda</span></code></a>)</p></li>
+<li><p>fix(server): an operator’s own provider quota error is a 500, not a retryable 429 (<a class="reference external" href="https://github.com/gptme/gptme/issues/7620">#7620</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/c3d0bbe3001de62a03839ddb77d67463bc652f46"><code class="docutils literal notranslate"><span class="pre">c3d0bbe30</span></code></a>)</p></li>
+<li><p>fix(docker): the optional-deps check follows npm’s negated os/cpu/libc entries (<a class="reference external" href="https://github.com/gptme/gptme/issues/7626">#7626</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/ce378ae03a042555ddd4cb0f54d1c7607ae2c07b"><code class="docutils literal notranslate"><span class="pre">ce378ae03</span></code></a>)</p></li>
+<li><p>fix(auth): wait between device-login polls when the server sends interval 0 (<a class="reference external" href="https://github.com/gptme/gptme/issues/7642">#7642</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/d083ffbbf2fbdca56da4c26318379d42e70e5acb"><code class="docutils literal notranslate"><span class="pre">d083ffbbf</span></code></a>)</p></li>
+<li><p>fix(webui): start a crashed server again when setup checks for a provider (<a class="reference external" href="https://github.com/gptme/gptme/issues/7641">#7641</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/adf133c1cdda75fe63bc44da850dbcc28b6ca68a"><code class="docutils literal notranslate"><span class="pre">adf133c1c</span></code></a>)</p></li>
+<li><p>fix(webui): open previews of a self-hosted server mounted on an instance path (<a class="reference external" href="https://github.com/gptme/gptme/issues/7640">#7640</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/61d1a751768f218af8382082d35e48316f461c4b"><code class="docutils literal notranslate"><span class="pre">61d1a7517</span></code></a>)</p></li>
+<li><p>fix(llm): don’t send verbosity to Azure deployments of GPT-3.5 and GPT-4.1 (<a class="reference external" href="https://github.com/gptme/gptme/issues/7638">#7638</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/43ec810f5ab076c20c9ced8607cd6b150f15e5af"><code class="docutils literal notranslate"><span class="pre">43ec810f5</span></code></a>)</p></li>
+<li><p>fix(circuit_breaker): ignore late results after a trip or reset (<a class="reference external" href="https://github.com/gptme/gptme/issues/7645">#7645</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/9e21ad8e7d37438df6623885a326ff6ded1e5563"><code class="docutils literal notranslate"><span class="pre">9e21ad8e7</span></code></a>)</p></li>
+<li><p>fix(memory): keep chats apart when a folder above the logs is a git repo (<a class="reference external" href="https://github.com/gptme/gptme/issues/7647">#7647</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/91518c14ba16190a8d729ebe8a47e19f7754338a"><code class="docutils literal notranslate"><span class="pre">91518c14b</span></code></a>)</p></li>
+<li><p>fix(cli): chats –summarize names an unknown model instead of a traceback (<a class="reference external" href="https://github.com/gptme/gptme/issues/7634">#7634</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/7e5ecbd9e41c7b0df5c531a7eb1fd6b18a4f6f32"><code class="docutils literal notranslate"><span class="pre">7e5ecbd9e</span></code></a>)</p></li>
+<li><p>fix(webui): a permission refusal doesn’t end the gptme.ai sign-in (<a class="reference external" href="https://github.com/gptme/gptme/issues/7637">#7637</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/c7dd3955520d6ca511775c78a7ea1b0a8e37bc8a"><code class="docutils literal notranslate"><span class="pre">c7dd39555</span></code></a>)</p></li>
+<li><p>fix(server): run gptme-sessions unwrapped when sys.executable is empty (<a class="reference external" href="https://github.com/gptme/gptme/issues/7624">#7624</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/8feb5d4956390d17797bd799b367b2f11fdcb136"><code class="docutils literal notranslate"><span class="pre">8feb5d495</span></code></a>)</p></li>
+<li><p>fix(prompts): clarify patch guidance for tabular/bulk data files (<a class="reference external" href="https://github.com/gptme/gptme/issues/7629">#7629</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/615e6e511cd01da68d777b2f88385cd30649f755"><code class="docutils literal notranslate"><span class="pre">615e6e511</span></code></a>)</p></li>
+<li><p>fix(llm): keep a listed limit sent as 32768.0 or “32768” (<a class="reference external" href="https://github.com/gptme/gptme/issues/7636">#7636</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/77332bb7d0b5e688170993d58a69089a593d318e"><code class="docutils literal notranslate"><span class="pre">77332bb7d</span></code></a>)</p></li>
+<li><p>fix(server): don’t repeat a failed gptme-sessions help call on every request (<a class="reference external" href="https://github.com/gptme/gptme/issues/7632">#7632</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/33258a955ba3f918522fb4ff724dd3779999d7ae"><code class="docutils literal notranslate"><span class="pre">33258a955</span></code></a>)</p></li>
+<li><p>fix(webui): don’t say the built-in server is starting when its status can’t be read (<a class="reference external" href="https://github.com/gptme/gptme/issues/7621">#7621</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/bc096b6abef8da52e34d68f1e414f473cd65299e"><code class="docutils literal notranslate"><span class="pre">bc096b6ab</span></code></a>)</p></li>
+<li><p>fix(openrouter): keep openrouter/free when a proxy passes OpenRouter’s list on (<a class="reference external" href="https://github.com/gptme/gptme/issues/7617">#7617</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/f6e6b797aa42bd35a7a0a4b94c6c3603884326fa"><code class="docutils literal notranslate"><span class="pre">f6e6b797a</span></code></a>)</p></li>
+<li><p>fix(install): clear CDPATH in resolve() so relative paths stay literal (<a class="reference external" href="https://github.com/gptme/gptme/issues/7628">#7628</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/225b7614080abd63891242316f41df989361a139"><code class="docutils literal notranslate"><span class="pre">225b76140</span></code></a>)</p></li>
+<li><p>fix(ci): accept any interpreter expression in starts_gptme f-strings (<a class="reference external" href="https://github.com/gptme/gptme/issues/7630">#7630</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/6c2551bfbdf1edced51fecdfb2bfc07c8f19e792"><code class="docutils literal notranslate"><span class="pre">6c2551bfb</span></code></a>)</p></li>
+<li><p>fix(server): resolve snapshot paths and require serve_root in serve_conversation_file (<a class="reference external" href="https://github.com/gptme/gptme/issues/7615">#7615</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/1fec204d4309022c945fb6baeace639e6459b113"><code class="docutils literal notranslate"><span class="pre">1fec204d4</span></code></a>)</p></li>
+<li><p>fix(context): remove three selector settings that did nothing (<a class="reference external" href="https://github.com/gptme/gptme/issues/7614">#7614</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/00aa305c42f6855361b61b4d9840dbd6e60138d4"><code class="docutils literal notranslate"><span class="pre">00aa305c4</span></code></a>)</p></li>
+<li><p>fix(server): a null interactive in a config PATCH keeps the interactive prompt (<a class="reference external" href="https://github.com/gptme/gptme/issues/7609">#7609</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/8b43c82f49d8e388b0067906ff8e50c7393f3c1c"><code class="docutils literal notranslate"><span class="pre">8b43c82f4</span></code></a>)</p></li>
+<li><p>fix(memory): what a project chat remembers is there in the next chat (<a class="reference external" href="https://github.com/gptme/gptme/issues/7607">#7607</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/12b2a48ee1bf414713fc29acd36617c6acf2b272"><code class="docutils literal notranslate"><span class="pre">12b2a48ee</span></code></a>)</p></li>
+<li><p>fix(persist): always yield pushback on first complete pushback (<a class="reference external" href="https://github.com/gptme/gptme/issues/7612">#7612</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/1d2e2218b73e1ef6b1e9c0670f51a3d9bfe07ec1"><code class="docutils literal notranslate"><span class="pre">1d2e2218b</span></code></a>)</p></li>
+<li><p>fix(plugins): do not blame repetition alone in scan-budget hints (<a class="reference external" href="https://github.com/gptme/gptme/issues/7619">#7619</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/31862cc5f4d2edeacb05b21b35520c885b4d47a7"><code class="docutils literal notranslate"><span class="pre">31862cc5f</span></code></a>)</p></li>
+<li><p>fix(server): keep informative numbers in 402 payment reasons (<a class="reference external" href="https://github.com/gptme/gptme/issues/7613">#7613</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/174ab270e59e4fd4947e0af07b8a850ea9a8ba4e"><code class="docutils literal notranslate"><span class="pre">174ab270e</span></code></a>)</p></li>
+<li><p>fix(llm): retry usage_limit_reached when resets_in_seconds is imminent (<a class="reference external" href="https://github.com/gptme/gptme/issues/7611">#7611</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/0948802a3b1d28119e020d94a8b926f14cee2de5"><code class="docutils literal notranslate"><span class="pre">0948802a3</span></code></a>)</p></li>
+<li><p>fix(todo): accept ‘write’ repeated on every line of a write call (<a class="reference external" href="https://github.com/gptme/gptme/issues/7605">#7605</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/b83d8196fd0afcc900dfd572bd1dd609d7ce64f3"><code class="docutils literal notranslate"><span class="pre">b83d8196f</span></code></a>)</p></li>
+<li><p>fix(doctor): say ‘invalid frontmatter’ instead of ‘YAML errors’ (<a class="reference external" href="https://github.com/gptme/gptme/issues/7606">#7606</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/62387db3ebc1a417be6b412439601161208cc43b"><code class="docutils literal notranslate"><span class="pre">62387db3e</span></code></a>)</p></li>
+<li><p>fix(webui): keep letters of every script in exported file names (<a class="reference external" href="https://github.com/gptme/gptme/issues/7599">#7599</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/1ae9780aa59909752c72c350ecdd86c37dfcee72"><code class="docutils literal notranslate"><span class="pre">1ae9780aa</span></code></a>)</p></li>
+<li><p>fix(doctor): handle non-dict YAML frontmatter in check_lessons (<a class="reference external" href="https://github.com/gptme/gptme/issues/7494">#7494</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/134b7324b3ca46fa277eec2f80ce363f99e260cc"><code class="docutils literal notranslate"><span class="pre">134b7324b</span></code></a>)</p></li>
+<li><p>fix(tools): /tools load takes a tool file, and keeps the ones loaded from files (<a class="reference external" href="https://github.com/gptme/gptme/issues/7598">#7598</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/c622cff932487dcd6b50b38b8f58c7e31ccc05d7"><code class="docutils literal notranslate"><span class="pre">c622cff93</span></code></a>)</p></li>
+<li><p>fix(server): slash commands in the web UI answer instead of blocking or staying silent (<a class="reference external" href="https://github.com/gptme/gptme/issues/7594">#7594</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/daa7f81f71cd122f0a2dd6693125922d2e43311d"><code class="docutils literal notranslate"><span class="pre">daa7f81f7</span></code></a>)</p></li>
+<li><p>fix(browser): read a PDF when the HEAD check is refused; local PDF/page tests (<a class="reference external" href="https://github.com/gptme/gptme/issues/7588">#7588</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/c4a93885288aee30ffeb21422e7655b540772a67"><code class="docutils literal notranslate"><span class="pre">c4a938852</span></code></a>)</p></li>
+<li><p>fix(tools): say how to add a package that a custom tool imports (<a class="reference external" href="https://github.com/gptme/gptme/issues/7592">#7592</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/baf7c4b2a6706acd99298f34af45c9622d29fa68"><code class="docutils literal notranslate"><span class="pre">baf7c4b2a</span></code></a>)</p></li>
+<li><p>fix(providers): testing a model or provider answers in seconds and names a wrong base URL (<a class="reference external" href="https://github.com/gptme/gptme/issues/7597">#7597</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/33f91725bc55245c34f0b5406b26ec885f10c0c7"><code class="docutils literal notranslate"><span class="pre">33f91725b</span></code></a>)</p></li>
+<li><p>fix(tui): show a command’s output as text, and take a failed command back (<a class="reference external" href="https://github.com/gptme/gptme/issues/7593">#7593</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/d9fc066ffebb7d756c9bc5fd9cc217e36e457281"><code class="docutils literal notranslate"><span class="pre">d9fc066ff</span></code></a>)</p></li>
+<li><p>fix(server): –tools takes +name and -name like gptme does (<a class="reference external" href="https://github.com/gptme/gptme/issues/7595">#7595</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/7c7bb0d8527e8bad1d2471430b2a5663b5629ce4"><code class="docutils literal notranslate"><span class="pre">7c7bb0d85</span></code></a>)</p></li>
+<li><p>fix(undo): going back past the start keeps the system prompt (<a class="reference external" href="https://github.com/gptme/gptme/issues/7590">#7590</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/05ff966c574b763147b40ceb6b2f0ba11d1b3dd8"><code class="docutils literal notranslate"><span class="pre">05ff966c5</span></code></a>)</p></li>
+<li><p>fix(cli): Ctrl-D at a command’s own question cancels the command, not the chat (<a class="reference external" href="https://github.com/gptme/gptme/issues/7589">#7589</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/e6915c61393d20fa35991810e53e7cbe373c61c8"><code class="docutils literal notranslate"><span class="pre">e6915c613</span></code></a>)</p></li>
+<li><p>fix(tools): a custom tool can return plain text, and one that returns nothing isn’t run twice (<a class="reference external" href="https://github.com/gptme/gptme/issues/7591">#7591</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/3ecf18ad8dd5ec76326943eb7cfc708f225af3c9"><code class="docutils literal notranslate"><span class="pre">3ecf18ad8</span></code></a>)</p></li>
+<li><p>fix(llm): keep normalized and replaced keys out of the 401 message (<a class="reference external" href="https://github.com/gptme/gptme/issues/7585">#7585</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/bc32849cb09bdff433b85269ba0bbaa436cb43ce"><code class="docutils literal notranslate"><span class="pre">bc32849cb</span></code></a>)</p></li>
+<li><p>fix(documents): read the headers, footers and notes of Word and OpenDocument text (<a class="reference external" href="https://github.com/gptme/gptme/issues/7578">#7578</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/cdf1a54915de87c6f865eec2db22803faed6f05e"><code class="docutils literal notranslate"><span class="pre">cdf1a5491</span></code></a>)</p></li>
+<li><p>fix(context): reject quoted booleans in [context.selector] (<a class="reference external" href="https://github.com/gptme/gptme/issues/7580">#7580</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/8196b873bef105a9684dc9458edf9ce8f6c31ad5"><code class="docutils literal notranslate"><span class="pre">8196b873b</span></code></a>)</p></li>
+<li><p>fix(guards): read grep’s long options the way grep does (<a class="reference external" href="https://github.com/gptme/gptme/issues/7583">#7583</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/7a0263ff1b1a46d88618d6a618e8290900307a24"><code class="docutils literal notranslate"><span class="pre">7a0263ff1</span></code></a>)</p></li>
+<li><p>fix(cli): show only the start and end of a long piped input (<a class="reference external" href="https://github.com/gptme/gptme/issues/7584">#7584</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/27cc7b32860cf22f3be7de8f92827de3f2df6834"><code class="docutils literal notranslate"><span class="pre">27cc7b328</span></code></a>)</p></li>
+<li><p>fix(llm): keep a key that the server repeats out of the 401 message (<a class="reference external" href="https://github.com/gptme/gptme/issues/7576">#7576</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/29987c9d35ac841c4b0a827cd3f1ae2f52db20bf"><code class="docutils literal notranslate"><span class="pre">29987c9d3</span></code></a>)</p></li>
+<li><p>fix(cli): a run without tools that stops on the answer prints the answer (<a class="reference external" href="https://github.com/gptme/gptme/issues/7575">#7575</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/4a3d053cdd060218291e74defb205c5464d5a694"><code class="docutils literal notranslate"><span class="pre">4a3d053cd</span></code></a>)</p></li>
+<li><p>fix(agent): create an agent when the temp folder is mounted noexec (<a class="reference external" href="https://github.com/gptme/gptme/issues/7577">#7577</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/c71c39c852575872437e1b5f99d36f4edbb6dedc"><code class="docutils literal notranslate"><span class="pre">c71c39c85</span></code></a>)</p></li>
+<li><p>fix(tokens): count text with a very long run of blanks instead of failing (<a class="reference external" href="https://github.com/gptme/gptme/issues/7574">#7574</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/5844db7077a46ac3835b2d952932a3b736715de3"><code class="docutils literal notranslate"><span class="pre">5844db707</span></code></a>)</p></li>
+<li><p>fix(openai-subscription): with a text tool format, tell the model its tools are in the prompt (<a class="reference external" href="https://github.com/gptme/gptme/issues/7568">#7568</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/62fe37032ea29b12802b34d143a1276654827d98"><code class="docutils literal notranslate"><span class="pre">62fe37032</span></code></a>)</p></li>
+<li><p>fix(cli): a log too big for the model can be piped in (<a class="reference external" href="https://github.com/gptme/gptme/issues/7571">#7571</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/4c2714c351d38104c957956f480161e49a39b65a"><code class="docutils literal notranslate"><span class="pre">4c2714c35</span></code></a>)</p></li>
+<li><p>fix(tui): stop asking before read-only commands the allowlist approves (<a class="reference external" href="https://github.com/gptme/gptme/issues/7567">#7567</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/ce3b8c5684b0a0a86b7c3da71defb0bbe10fdc2c"><code class="docutils literal notranslate"><span class="pre">ce3b8c568</span></code></a>)</p></li>
+<li><p>fix(ci): don’t look up DeepSeek’s own model name on OpenRouter (<a class="reference external" href="https://github.com/gptme/gptme/issues/7572">#7572</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/3bed94076b1b27c9edf8752b7434eb424af5d3e7"><code class="docutils literal notranslate"><span class="pre">3bed94076</span></code></a>)</p></li>
+<li><p>fix(server): ask again when the provider drops a reply halfway (<a class="reference external" href="https://github.com/gptme/gptme/issues/7545">#7545</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/7612f3daa1f60812a48e103317a6e11f4241748a"><code class="docutils literal notranslate"><span class="pre">7612f3daa</span></code></a>)</p></li>
+<li><p>fix(webui): the app stays signed in to gptme.ai, says when that ended, and can wake a sleeping instance (<a class="reference external" href="https://github.com/gptme/gptme/issues/7550">#7550</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/d392eebd79b540f432ffd90cc5cb18e570481cc9"><code class="docutils literal notranslate"><span class="pre">d392eebd7</span></code></a>)</p></li>
+<li><p>fix(ipython): show every picture of a cell, and what it printed (<a class="reference external" href="https://github.com/gptme/gptme/issues/7546">#7546</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/667f904289730f81c27e955ff405c8f631393e30"><code class="docutils literal notranslate"><span class="pre">667f90428</span></code></a>)</p></li>
+<li><p>fix(cli): wait for a slow pipe at a terminal, and keep asking before commands (<a class="reference external" href="https://github.com/gptme/gptme/issues/7569">#7569</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/c967ea33ec536ad86a4c90ea8a96726e307df8df"><code class="docutils literal notranslate"><span class="pre">c967ea33e</span></code></a>)</p></li>
+<li><p>fix(cli): exit with 77 when ChatGPT doesn’t offer the model (<a class="reference external" href="https://github.com/gptme/gptme/issues/7570">#7570</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/bf045007f2fd71e4b687d7b5431ee20418eb9c0b"><code class="docutils literal notranslate"><span class="pre">bf045007f</span></code></a>)</p></li>
+<li><p>fix(mcp): say that the server refused your key, and keep the reason on screen (<a class="reference external" href="https://github.com/gptme/gptme/issues/7563">#7563</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/3c43b3520439880ad4c127080964ef9f6f702f39"><code class="docutils literal notranslate"><span class="pre">3c43b3520</span></code></a>)</p></li>
+<li><p>fix(eval): finish log-forwarding cleanup on repeated Ctrl-C and failed setup (<a class="reference external" href="https://github.com/gptme/gptme/issues/7566">#7566</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/624cc2a2ac1b8b5ba11f176e619bbb575777e671"><code class="docutils literal notranslate"><span class="pre">624cc2a2a</span></code></a>)</p></li>
+<li><p>fix(subagent): give the parent each result once, and end a child on its plain answer (<a class="reference external" href="https://github.com/gptme/gptme/issues/7562">#7562</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/c789218ee178820cdd5099d02d8ea61c35e0593e"><code class="docutils literal notranslate"><span class="pre">c789218ee</span></code></a>)</p></li>
+<li><p>fix(stats): don’t count metadata without usage as an unknown model (<a class="reference external" href="https://github.com/gptme/gptme/issues/7555">#7555</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/b2fc0f9ce4691ec08bb0897c040b91c0872095ce"><code class="docutils literal notranslate"><span class="pre">b2fc0f9ce</span></code></a>)</p></li>
+<li><p>fix(tools): don’t ask for a password in a form that throws it away (<a class="reference external" href="https://github.com/gptme/gptme/issues/7564">#7564</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/6994f4557463ebdf99af74253fb5dfcb851ce520"><code class="docutils literal notranslate"><span class="pre">6994f4557</span></code></a>)</p></li>
+<li><p>fix(batch): report the real error and tool calls, and stop a timed-out command (<a class="reference external" href="https://github.com/gptme/gptme/issues/7553">#7553</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/9e7e2fd191f89ca52a03568a5f547a28a6ef97ab"><code class="docutils literal notranslate"><span class="pre">9e7e2fd19</span></code></a>)</p></li>
+<li><p>fix(eval): keep interrupted results when log forwarding fails to close (<a class="reference external" href="https://github.com/gptme/gptme/issues/7561">#7561</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/f35c398cb48aa3eee3fce67036717c0b3e179930"><code class="docutils literal notranslate"><span class="pre">f35c398cb</span></code></a>)</p></li>
+<li><p>fix(autocompact): a trim keeps code, line breaks and the way back to the full text (<a class="reference external" href="https://github.com/gptme/gptme/issues/7554">#7554</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/27d914fe8db4f927650cd70987721e5d25279f8d"><code class="docutils literal notranslate"><span class="pre">27d914fe8</span></code></a>)</p></li>
+<li><p>fix(mcp): use the latest version of a registry server, and say when info shows another one (<a class="reference external" href="https://github.com/gptme/gptme/issues/7556">#7556</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/3d0a6b670a8a91a6985173fd5b054e25e1ea6c35"><code class="docutils literal notranslate"><span class="pre">3d0a6b670</span></code></a>)</p></li>
+<li><p>fix(message): colour code blocks when a conversation is printed (<a class="reference external" href="https://github.com/gptme/gptme/issues/7552">#7552</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/8cde29f613f0e019289699659569cd712d871ed7"><code class="docutils literal notranslate"><span class="pre">8cde29f61</span></code></a>)</p></li>
+<li><p>fix(tools): show example calls in the active format so XML runs can finish (<a class="reference external" href="https://github.com/gptme/gptme/issues/7549">#7549</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/e08f85965d18100f46a860e0fb394c703ebb4e2f"><code class="docutils literal notranslate"><span class="pre">e08f85965</span></code></a>)</p></li>
+<li><p>fix(cli): tell the model when a URL in the prompt could not be read (<a class="reference external" href="https://github.com/gptme/gptme/issues/7548">#7548</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/8eaf5cea1bba252fcf61853be4e4e1bce4c7c9fc"><code class="docutils literal notranslate"><span class="pre">8eaf5cea1</span></code></a>)</p></li>
+<li><p>fix(prompts): show the call syntax when the prompt leaves out the tool examples (<a class="reference external" href="https://github.com/gptme/gptme/issues/7540">#7540</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/3a846941fddd0fc75e46c7150908d63b657497ee"><code class="docutils literal notranslate"><span class="pre">3a846941f</span></code></a>)</p></li>
+<li><p>fix(desktop): keep the log folder private to the user (<a class="reference external" href="https://github.com/gptme/gptme/issues/7544">#7544</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/1ac9e4932e7969b813241fac933e455849b95fa8"><code class="docutils literal notranslate"><span class="pre">1ac9e4932</span></code></a>)</p></li>
+<li><p>fix(eval): forward worker logs through a QueueListener instead of multiprocessing-logging (<a class="reference external" href="https://github.com/gptme/gptme/issues/6799">#6799</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/933a2e83d390dfc82c68b21a022898aa01a87772"><code class="docutils literal notranslate"><span class="pre">933a2e83d</span></code></a>)</p></li>
+<li><p>fix(browser): ask the next search engine when Google refuses lynx (<a class="reference external" href="https://github.com/gptme/gptme/issues/7541">#7541</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/9d5536bf1063d129050f5f4b62b2a6876a9c9c40"><code class="docutils literal notranslate"><span class="pre">9d5536bf1</span></code></a>)</p></li>
+<li><p>fix(browser): read web pages without pandoc (<a class="reference external" href="https://github.com/gptme/gptme/issues/6912">#6912</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/f86986e9257329933f637eca1810ee814e36a7e0"><code class="docutils literal notranslate"><span class="pre">f86986e92</span></code></a>)</p></li>
+<li><p>fix(webui): a long error no longer runs out of its box (<a class="reference external" href="https://github.com/gptme/gptme/issues/7539">#7539</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/9c562e96c064255d313ab71cc9ca88288919842e"><code class="docutils literal notranslate"><span class="pre">9c562e96c</span></code></a>)</p></li>
+<li><p>fix(tools): treat a py call as the ipython call it is, in the approval and the guardrails (<a class="reference external" href="https://github.com/gptme/gptme/issues/7538">#7538</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/2d5caf34dfe2c1150c204d5bd4852aa2b435a9be"><code class="docutils literal notranslate"><span class="pre">2d5caf34d</span></code></a>)</p></li>
+<li><p>fix(tui): show the argument that runs while a tool call is still arriving (<a class="reference external" href="https://github.com/gptme/gptme/issues/7536">#7536</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/f48dc5dbed42e2fa50e64e516964a4cbee698c4c"><code class="docutils literal notranslate"><span class="pre">f48dc5dbe</span></code></a>)</p></li>
+<li><p>fix(webui): show the Python code that ran in a call’s row, not an argument next to it (<a class="reference external" href="https://github.com/gptme/gptme/issues/7537">#7537</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/9caa741dbe57222c7b31314ccac669d9882121f4"><code class="docutils literal notranslate"><span class="pre">9caa741db</span></code></a>)</p></li>
+<li><p>fix(tools): show the Python code that runs where gptme asks to approve it (<a class="reference external" href="https://github.com/gptme/gptme/issues/7532">#7532</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/e0e8a32ca66897973d15db88afd21571270d7600"><code class="docutils literal notranslate"><span class="pre">e0e8a32ca</span></code></a>)</p></li>
+<li><p>fix(memory): escape newlines in frontmatter fields (<a class="reference external" href="https://github.com/gptme/gptme/issues/7529">#7529</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/084a706362e12ec7126399cb679cae019e434e48"><code class="docutils literal notranslate"><span class="pre">084a70636</span></code></a>)</p></li>
+<li><p>fix(acp): show the command, the file and the warning where an editor asks to approve a call (<a class="reference external" href="https://github.com/gptme/gptme/issues/7533">#7533</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/a627815557e5b24de8b6f6ce30f4ec01683c9af7"><code class="docutils literal notranslate"><span class="pre">a62781555</span></code></a>)</p></li>
+<li><p>fix(cli,tui): a broken config file is one error line again, not a traceback (<a class="reference external" href="https://github.com/gptme/gptme/issues/7530">#7530</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/38b893ea56053ad0cbbd52eae5daac82afa759c0"><code class="docutils literal notranslate"><span class="pre">38b893ea5</span></code></a>)</p></li>
+<li><p>fix(tui): say that a call is risky where gptme-tui asks to approve it (<a class="reference external" href="https://github.com/gptme/gptme/issues/7528">#7528</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/655a55c922cb4e79aa4a694fcfcafb77bdd5a1aa"><code class="docutils literal notranslate"><span class="pre">655a55c92</span></code></a>)</p></li>
+<li><p>fix(webui): don’t colour ls output and dash lists as deleted lines (<a class="reference external" href="https://github.com/gptme/gptme/issues/7525">#7525</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/00c0e3cdbbbd0da4560607512fef08f4e0980ba0"><code class="docutils literal notranslate"><span class="pre">00c0e3cdb</span></code></a>)</p></li>
+<li><p>fix(tui): a long question no longer hides its answers (<a class="reference external" href="https://github.com/gptme/gptme/issues/7527">#7527</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/67940c40dc44c33a0f2a4d7af0e9eef57b42dbdc"><code class="docutils literal notranslate"><span class="pre">67940c40d</span></code></a>)</p></li>
+<li><p>fix: don’t take the number of a list item as a printed value (<a class="reference external" href="https://github.com/gptme/gptme/issues/7526">#7526</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/45e09582e415778d7d99344095e3ea9a48a43fd6"><code class="docutils literal notranslate"><span class="pre">45e09582e</span></code></a>)</p></li>
+<li><p>fix(llm): find Ollama for local/ models without OPENAI_BASE_URL (<a class="reference external" href="https://github.com/gptme/gptme/issues/7522">#7522</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/7f12310e4d2b24868045184380872796e341f06a"><code class="docutils literal notranslate"><span class="pre">7f12310e4</span></code></a>)</p></li>
+<li><p>fix(shell): send ffmpeg, rsync, dd and open-ended tqdm progress once (<a class="reference external" href="https://github.com/gptme/gptme/issues/7523">#7523</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/084856d7c4ff3d4b2e376c246099d5cc296dc8be"><code class="docutils literal notranslate"><span class="pre">084856d7c</span></code></a>)</p></li>
+<li><p>fix(webui): Retry works after the provider refused, with the model picked since (<a class="reference external" href="https://github.com/gptme/gptme/issues/7520">#7520</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/0d19fd4dc2d75582a2eebc3ab17afc9bb8412f1d"><code class="docutils literal notranslate"><span class="pre">0d19fd4dc</span></code></a>)</p></li>
+<li><p>fix(llm): say that a local model needs more memory than there is, and stop reloading it (<a class="reference external" href="https://github.com/gptme/gptme/issues/7521">#7521</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/e9b9e8a9340df32290780f5383d8cff75e4f6337"><code class="docutils literal notranslate"><span class="pre">e9b9e8a93</span></code></a>)</p></li>
+<li><p>fix(server): the web chat goes on in a chat started with -m and no provider (<a class="reference external" href="https://github.com/gptme/gptme/issues/7519">#7519</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/91a2c5feefd7880612d2f196a29425f20a2ba3ed"><code class="docutils literal notranslate"><span class="pre">91a2c5fee</span></code></a>)</p></li>
+<li><p>fix: count a whole number before a sentence-ending period as printed (<a class="reference external" href="https://github.com/gptme/gptme/issues/7509">#7509</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/2dcb7058ccec1074e9ec7bc573a8916d0211c47a"><code class="docutils literal notranslate"><span class="pre">2dcb7058c</span></code></a>)</p></li>
+<li><p>fix(models): accept Anthropic keys when Haiku 4.5 is gone, and stop choosing it (<a class="reference external" href="https://github.com/gptme/gptme/issues/7514">#7514</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/5eded2a3f111659292295b0b91cb9ab963530b0c"><code class="docutils literal notranslate"><span class="pre">5eded2a3f</span></code></a>)</p></li>
+<li><p>fix(cli): a failed start with -m leaves the conversation on its old model (<a class="reference external" href="https://github.com/gptme/gptme/issues/7516">#7516</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/01bf5d612602b863f89dbb39f7fccb047ec3b59a"><code class="docutils literal notranslate"><span class="pre">01bf5d612</span></code></a>)</p></li>
+<li><p>fix(shell): don’t kill commands for mapped program files in a gVisor sandbox (<a class="reference external" href="https://github.com/gptme/gptme/issues/7512">#7512</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/6fa0e22782ee412bf30b5157ef425759fd41ea97"><code class="docutils literal notranslate"><span class="pre">6fa0e2278</span></code></a>)</p></li>
+<li><p>fix(ipython): interrupt a timed-out cell again if it kept running (<a class="reference external" href="https://github.com/gptme/gptme/issues/7496">#7496</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/be3b122d2657af15c7c03433e44ed2a95e2e0d40"><code class="docutils literal notranslate"><span class="pre">be3b122d2</span></code></a>)</p></li>
+<li><p>fix(cli): say so when a pipe starts too late to be read (<a class="reference external" href="https://github.com/gptme/gptme/issues/7517">#7517</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/a4b51198594ff03c9070e79c43e0db2019c7fc91"><code class="docutils literal notranslate"><span class="pre">a4b511985</span></code></a>)</p></li>
+<li><p>fix(server): fall back to default on invalid GPTME_A2A_BLOCKING_TIMEOUT (<a class="reference external" href="https://github.com/gptme/gptme/issues/7518">#7518</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/6918951a13439a27ced2bc74596a5736277e7c34"><code class="docutils literal notranslate"><span class="pre">6918951a1</span></code></a>)</p></li>
+<li><p>fix(llm): reject non-numeric expires_in and interval in device-flow auth (<a class="reference external" href="https://github.com/gptme/gptme/issues/7511">#7511</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/1cbbcc2853497c066441263eb2d3f48752e4ed2c"><code class="docutils literal notranslate"><span class="pre">1cbbcc285</span></code></a>)</p></li>
+<li><p>fix(tui): a dialog says how many lines are still below (<a class="reference external" href="https://github.com/gptme/gptme/issues/7513">#7513</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/9795d570247c8429286956b0ac80044bfde19f05"><code class="docutils literal notranslate"><span class="pre">9795d5702</span></code></a>)</p></li>
+<li><p>fix(models): start with only a Requesty key (<a class="reference external" href="https://github.com/gptme/gptme/issues/7515">#7515</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/f267bd62e1e01dd3ea2617edaec45b6ae20e4644"><code class="docutils literal notranslate"><span class="pre">f267bd62e</span></code></a>)</p></li>
+<li><p>fix(util): question an answer that rests on a picture a text-only model never got (<a class="reference external" href="https://github.com/gptme/gptme/issues/7506">#7506</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/f0c74c29c84e659df906c7aadaf44819e391d5dc"><code class="docutils literal notranslate"><span class="pre">f0c74c29c</span></code></a>)</p></li>
+<li><p>fix(ipython): keep gptme’s own packages ahead of the project venv (<a class="reference external" href="https://github.com/gptme/gptme/issues/6706">#6706</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/542d4c13b798f703357b1ef92509176908488375"><code class="docutils literal notranslate"><span class="pre">542d4c13b</span></code></a>)</p></li>
+<li><p>fix(webui): handle non-JSON error responses in workspaceApi (<a class="reference external" href="https://github.com/gptme/gptme/issues/7508">#7508</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/9e56a6b602a21048fb30ef889bcf80b5077d79d4"><code class="docutils literal notranslate"><span class="pre">9e56a6b60</span></code></a>)</p></li>
+<li><p>fix(browser): handle null repositoryTopics from gh repo view (<a class="reference external" href="https://github.com/gptme/gptme/issues/7510">#7510</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/7f961300ff730596e38675623a58132153937a74"><code class="docutils literal notranslate"><span class="pre">7f961300f</span></code></a>)</p></li>
+<li><p>fix(webui): retry a lost steer before sending the same text while idle (<a class="reference external" href="https://github.com/gptme/gptme/issues/7474">#7474</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/713dc94688090b2c543a0fd513b2ad4d321645d8"><code class="docutils literal notranslate"><span class="pre">713dc9468</span></code></a>)</p></li>
+<li><p>fix(commands): a model switch keeps the gptme prompt next to the chat’s own (<a class="reference external" href="https://github.com/gptme/gptme/issues/7501">#7501</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/8a5a3e435699f35db69fea308157eeaad392d56c"><code class="docutils literal notranslate"><span class="pre">8a5a3e435</span></code></a>)</p></li>
+<li><p>fix(llm): guard non-dict JSON payloads in device-flow auth (<a class="reference external" href="https://github.com/gptme/gptme/issues/7505">#7505</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/2ede93605163c5627a1fbf72842bf2dbeaaaf99c"><code class="docutils literal notranslate"><span class="pre">2ede93605</span></code></a>)</p></li>
+<li><p>fix(tests): avoid Windows MAX_PATH failures in dir_to_listing bounds tests (<a class="reference external" href="https://github.com/gptme/gptme/issues/7500">#7500</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/77113b84054c547f408dcea4a3ea7ec52a0cd83f"><code class="docutils literal notranslate"><span class="pre">77113b840</span></code></a>)</p></li>
+<li><p>fix(context): do not attach &#64;path inside a tilde-fenced block (<a class="reference external" href="https://github.com/gptme/gptme/issues/7434">#7434</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/c722423e9bc2e2e345d66dff0e8a306e72331015"><code class="docutils literal notranslate"><span class="pre">c722423e9</span></code></a>)</p></li>
+<li><p>fix(cli): escape dynamic values before rendering Rich markup (<a class="reference external" href="https://github.com/gptme/gptme/issues/7503">#7503</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/f4f0c94a9b4111310dd5e51368c108449c88aa54"><code class="docutils literal notranslate"><span class="pre">f4f0c94a9</span></code></a>)</p></li>
+<li><p>fix(llm): send DeepSeek reasoning back on every assistant turn, not only tool calls (<a class="reference external" href="https://github.com/gptme/gptme/issues/7504">#7504</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/47ccfef373285d2f715ae76db33e1fdee8d67c97"><code class="docutils literal notranslate"><span class="pre">47ccfef37</span></code></a>)</p></li>
+<li><p>fix: notice a JSON result that no tool returned when most of its lines are real (<a class="reference external" href="https://github.com/gptme/gptme/issues/7481">#7481</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/322f53954fc2e3b897a0ea206f92aad9c5223324"><code class="docutils literal notranslate"><span class="pre">322f53954</span></code></a>)</p></li>
+<li><p>fix(logmanager): deleting a conversation keeps the files of forks made before <a class="reference external" href="https://github.com/gptme/gptme/issues/7424">#7424</a> (<a class="reference external" href="https://github.com/gptme/gptme/issues/7472">#7472</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/f9c71d3960351679e723e0c7e2a4d3cdf0956fe1"><code class="docutils literal notranslate"><span class="pre">f9c71d396</span></code></a>)</p></li>
+<li><p>fix(shell): show the timeout left when a command moves to the background (<a class="reference external" href="https://github.com/gptme/gptme/issues/7490">#7490</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/388663685f2cef2ce511e86729e3377f87140195"><code class="docutils literal notranslate"><span class="pre">388663685</span></code></a>)</p></li>
+<li><p>fix(cli): GPTME_AGENT_PROFILE instructions are sent on one resume only (<a class="reference external" href="https://github.com/gptme/gptme/issues/7477">#7477</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/618138915f728105bc9bd8dad157de1d50db5d25"><code class="docutils literal notranslate"><span class="pre">618138915</span></code></a>)</p></li>
+<li><p>fix(shell): harden substitution parsing in the self-kill check (<a class="reference external" href="https://github.com/gptme/gptme/issues/7473">#7473</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/e82ec6ef089335a91c758abc27dfa32cd3e6c399"><code class="docutils literal notranslate"><span class="pre">e82ec6ef0</span></code></a>)</p></li>
+<li><p>fix(gh): handle null JSON fields in get_github_pr_content (<a class="reference external" href="https://github.com/gptme/gptme/issues/7491">#7491</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/fe0068257ee21901aefd1d4698900acc808c81c1"><code class="docutils literal notranslate"><span class="pre">fe0068257</span></code></a>)</p></li>
+<li><p>fix(llm): guard non-dict JSON error payloads in API key validation (<a class="reference external" href="https://github.com/gptme/gptme/issues/7495">#7495</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/ad24899fc178efc833afb4d8d6c735aa9d511a14"><code class="docutils literal notranslate"><span class="pre">ad24899fc</span></code></a>)</p></li>
+<li><p>fix(tools): keep the content of XML tool calls as written (<a class="reference external" href="https://github.com/gptme/gptme/issues/7488">#7488</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/02a0f60059f77ec84b4de0d8eeed5a9db486b8c1"><code class="docutils literal notranslate"><span class="pre">02a0f6005</span></code></a>)</p></li>
+<li><p>fix(openai-subscription): stop a subagent’s request at its max_time (<a class="reference external" href="https://github.com/gptme/gptme/issues/7471">#7471</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/af6b9953ae9a74fea361929056761ca9df8dfd73"><code class="docutils literal notranslate"><span class="pre">af6b9953a</span></code></a>)</p></li>
+<li><p>fix(mcp): handle null transport in registry package metadata (<a class="reference external" href="https://github.com/gptme/gptme/issues/7492">#7492</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/94310e846edaf1c14f19364c0dcc70ae85d55d9c"><code class="docutils literal notranslate"><span class="pre">94310e846</span></code></a>)</p></li>
+<li><p>fix(hooks): screen ipython output for prompt injection (<a class="reference external" href="https://github.com/gptme/gptme/issues/7485">#7485</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/09649fa9c3f5eefe4fb164c57ad4619bd0ab6d2d"><code class="docutils literal notranslate"><span class="pre">09649fa9c</span></code></a>)</p></li>
+<li><p>fix(llm): reject failed non-streaming Responses API results (<a class="reference external" href="https://github.com/gptme/gptme/issues/6619">#6619</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/73f3a8ba40b0ecacf0b5dcce048ecdd4f2c26225"><code class="docutils literal notranslate"><span class="pre">73f3a8ba4</span></code></a>)</p></li>
+<li><p>fix(shell): say which background jobs quitting stops (<a class="reference external" href="https://github.com/gptme/gptme/issues/7487">#7487</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/48294c0b9bfa4f6f82cefc3f728dfce70ed60279"><code class="docutils literal notranslate"><span class="pre">48294c0b9</span></code></a>)</p></li>
+<li><p>fix(mcp): decline field-less elicitation unless the user explicitly confirms (<a class="reference external" href="https://github.com/gptme/gptme/issues/7211">#7211</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/ac644b2fa69557c58b0f956b64f7c70684692279"><code class="docutils literal notranslate"><span class="pre">ac644b2fa</span></code></a>)</p></li>
+<li><p>fix(tauri): point latest.json at github.com download URLs, not api.github.com (<a class="reference external" href="https://github.com/gptme/gptme/issues/7201">#7201</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/0885e48e9d5b3543810524dfce7fc2aee57d6e01"><code class="docutils literal notranslate"><span class="pre">0885e48e9</span></code></a>)</p></li>
+<li><p>fix(mcp): start a project’s server in the conversation’s workspace (<a class="reference external" href="https://github.com/gptme/gptme/issues/7475">#7475</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/7e42a21f9a86715a78cc6cf54527777030066386"><code class="docutils literal notranslate"><span class="pre">7e42a21f9</span></code></a>)</p></li>
+<li><p>fix(acp): handle bare slash prompt without IndexError (<a class="reference external" href="https://github.com/gptme/gptme/issues/7480">#7480</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/d31a317d985030567d93370c3d47f6ff2c58d152"><code class="docutils literal notranslate"><span class="pre">d31a317d9</span></code></a>)</p></li>
+<li><p>fix(util): escape dynamic values in profile Rich markup (<a class="reference external" href="https://github.com/gptme/gptme/issues/7479">#7479</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/dd4f3fc933ff3fdec4782848a140c5c7c06ba4bd"><code class="docutils literal notranslate"><span class="pre">dd4f3fc93</span></code></a>)</p></li>
+<li><p>fix(guards): harden parsing of redirects (<a class="reference external" href="https://github.com/gptme/gptme/issues/7436">#7436</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/1fe60c1a11fd75f7f671affb89511d454e7d624e"><code class="docutils literal notranslate"><span class="pre">1fe60c1a1</span></code></a>)</p></li>
+<li><p>fix(cli): GPTME_TOOL_FORMAT and exported tools no longer change a resumed conversation for good (<a class="reference external" href="https://github.com/gptme/gptme/issues/7466">#7466</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/095e4cee8558829cd91b511f5567dff2044227e2"><code class="docutils literal notranslate"><span class="pre">095e4cee8</span></code></a>)</p></li>
+<li><p>fix(chats): include the requested start date in daily stats (<a class="reference external" href="https://github.com/gptme/gptme/issues/7464">#7464</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/447007650285dfbd65e0e487bb5da56daa4804f9"><code class="docutils literal notranslate"><span class="pre">447007650</span></code></a>)</p></li>
+<li><p>fix(release): count the wait from publishedAt, not the tagged commit’s date (<a class="reference external" href="https://github.com/gptme/gptme/issues/7465">#7465</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/80d065264fe58a8ec31fa875824672a76b290412"><code class="docutils literal notranslate"><span class="pre">80d065264</span></code></a>)</p></li>
+<li><p>fix(subagent): Stop reaches a nested sub-agent that is running Python (<a class="reference external" href="https://github.com/gptme/gptme/issues/7459">#7459</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/c1c0a6ba13db61693165cf1eaf876c705886bdd6"><code class="docutils literal notranslate"><span class="pre">c1c0a6ba1</span></code></a>)</p></li>
+<li><p>fix(cli): preserve resume prompt state across config reloads during init (<a class="reference external" href="https://github.com/gptme/gptme/issues/6978">#6978</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/79372032bc149781bf1a0f437273ef481732e95c"><code class="docutils literal notranslate"><span class="pre">79372032b</span></code></a>)</p></li>
+<li><p>fix(webui): preserve the server when returning to Chat without URLSearchParams.size (<a class="reference external" href="https://github.com/gptme/gptme/issues/7462">#7462</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/71365f2c3e383e3a8bd642dbae3ff0b75cde1249"><code class="docutils literal notranslate"><span class="pre">71365f2c3</span></code></a>)</p></li>
+<li><p>fix(openai-subscription): send the model its own reasoning back between tool calls (<a class="reference external" href="https://github.com/gptme/gptme/issues/7463">#7463</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/477d69af124257bb9dfc1c0b175f603ba164382f"><code class="docutils literal notranslate"><span class="pre">477d69af1</span></code></a>)</p></li>
+<li><p>fix(server): say which background jobs a restart ended (<a class="reference external" href="https://github.com/gptme/gptme/issues/7455">#7455</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/97d6826ca59689ff3a8e0980a774e1186eed9824"><code class="docutils literal notranslate"><span class="pre">97d6826ca</span></code></a>)</p></li>
+<li><p>fix(cli): a resumed conversation uses its own workspace’s gptme.toml (<a class="reference external" href="https://github.com/gptme/gptme/issues/7448">#7448</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/2e8b05519a61f7edf2906ec49ee2a1e54c79fb79"><code class="docutils literal notranslate"><span class="pre">2e8b05519</span></code></a>)</p></li>
+<li><p>fix(shell): one list of gptme’s login files for every secret-path check (<a class="reference external" href="https://github.com/gptme/gptme/issues/7458">#7458</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/fe345bf8b5bfc65296120ce963b37754ba228292"><code class="docutils literal notranslate"><span class="pre">fe345bf8b</span></code></a>)</p></li>
+<li><p>fix(guardrails): decode ANSI-C and locale strings in word normalizer (<a class="reference external" href="https://github.com/gptme/gptme/issues/6643">#6643</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/68249701826803ff389ae4b07d0e31a93ede0f4b"><code class="docutils literal notranslate"><span class="pre">682497018</span></code></a>)</p></li>
+<li><p>fix(windows): use forward slashes in directory listings and fix 7 context tests (<a class="reference external" href="https://github.com/gptme/gptme/issues/7444">#7444</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/6b0c4eda83a089abb76048308d8f8882f8d3a05e"><code class="docutils literal notranslate"><span class="pre">6b0c4eda8</span></code></a>)</p></li>
+<li><p>fix(shell): refuse a brace command word inside $(…) in the self-kill check (<a class="reference external" href="https://github.com/gptme/gptme/issues/6950">#6950</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/a0cae5fb8a35dbacfecae8f0fe52aa5e0a730848"><code class="docutils literal notranslate"><span class="pre">a0cae5fb8</span></code></a>)</p></li>
+<li><p>fix(desktop): redact the sign-in code from deep-link log lines (<a class="reference external" href="https://github.com/gptme/gptme/issues/7461">#7461</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/57f10c7a42cb8b15f4e2dec46785c0724c0a3a34"><code class="docutils literal notranslate"><span class="pre">57f10c7a4</span></code></a>)</p></li>
+<li><p>fix(server): harden A2A peer isolation follow-ups (<a class="reference external" href="https://github.com/gptme/gptme/issues/7341">#7341</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/007409ffc01d930150faccd0fe52decaa81d7c2f"><code class="docutils literal notranslate"><span class="pre">007409ffc</span></code></a>)</p></li>
+<li><p>fix(webui): the chat list shows a new chat whose folder was typed with ~ or is a link (<a class="reference external" href="https://github.com/gptme/gptme/issues/7460">#7460</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/b84f97296ed039f8e1eb9d9139a2485e4c4210c1"><code class="docutils literal notranslate"><span class="pre">b84f97296</span></code></a>)</p></li>
+<li><p>fix(webui): say why nothing arrives: a stopped server in the extension, a proxy that holds replies back (<a class="reference external" href="https://github.com/gptme/gptme/issues/7395">#7395</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/2b14e489970bb26e8e6846d8245c85f7a85eb9ed"><code class="docutils literal notranslate"><span class="pre">2b14e4899</span></code></a>)</p></li>
+<li><p>fix(server): the web chat answers in Markdown, not in HTML source (<a class="reference external" href="https://github.com/gptme/gptme/issues/7457">#7457</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/6a60d5564f8245d1f9622d71bb68512364edabb4"><code class="docutils literal notranslate"><span class="pre">6a60d5564</span></code></a>)</p></li>
+<li><p>fix(service): keep every OnCalendar line on init –force (<a class="reference external" href="https://github.com/gptme/gptme/issues/7451">#7451</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/66281473e9714827bb13c9e8d94a13cdec238918"><code class="docutils literal notranslate"><span class="pre">66281473e</span></code></a>)</p></li>
+<li><p>fix(cli): GPTME_MODEL no longer replaces a resumed conversation’s saved model (<a class="reference external" href="https://github.com/gptme/gptme/issues/7446">#7446</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/c19daf32968044b2f7515cf9bd3a4014d2ebea18"><code class="docutils literal notranslate"><span class="pre">c19daf329</span></code></a>)</p></li>
+<li><p>fix(llm): exclude Azure GPT-3.5 aliases from verbosity (<a class="reference external" href="https://github.com/gptme/gptme/issues/7450">#7450</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/752f23e293acebdf7396e3ae84252187f662f43d"><code class="docutils literal notranslate"><span class="pre">752f23e29</span></code></a>)</p></li>
+<li><p>fix(desktop): signing in works without a desktop environment (<a class="reference external" href="https://github.com/gptme/gptme/issues/7456">#7456</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/b4c05c40677cef2356da10778991d4ed947e2591"><code class="docutils literal notranslate"><span class="pre">b4c05c406</span></code></a>)</p></li>
+<li><p>fix(guards): refuse a secret file named behind key=, &#64; or &lt; (<a class="reference external" href="https://github.com/gptme/gptme/issues/7426">#7426</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/3e2cc06bccad34531a92a722d01c84c1aa7642e3"><code class="docutils literal notranslate"><span class="pre">3e2cc06bc</span></code></a>)</p></li>
+<li><p>fix(context): read malformed selector metadata safely and escape spaced closing tags (<a class="reference external" href="https://github.com/gptme/gptme/issues/7437">#7437</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/6b32f71f801e09271472cddcb3b26a2f9b5a52f4"><code class="docutils literal notranslate"><span class="pre">6b32f71f8</span></code></a>)</p></li>
+<li><p>fix(server): deleting a conversation no longer deletes the files of its forks (<a class="reference external" href="https://github.com/gptme/gptme/issues/7424">#7424</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/2596e166bf760d668c511d24246f6a459bd29cf0"><code class="docutils literal notranslate"><span class="pre">2596e166b</span></code></a>)</p></li>
+<li><p>fix(subagent): enforce –allow-hosts in thread-mode subagents (<a class="reference external" href="https://github.com/gptme/gptme/issues/6734">#6734</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/1ba1627603f24bddd22594aa63f2c33d2a51f065"><code class="docutils literal notranslate"><span class="pre">1ba162760</span></code></a>)</p></li>
+<li><p>fix(webui): a held Enter key approves one tool, not every tool that follows (<a class="reference external" href="https://github.com/gptme/gptme/issues/7447">#7447</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/9d9e98d5d4b01183c5aa40374775fceb6eebef1b"><code class="docutils literal notranslate"><span class="pre">9d9e98d5d</span></code></a>)</p></li>
+<li><p>fix(release): sign the libraries inside the Mac app’s server (<a class="reference external" href="https://github.com/gptme/gptme/issues/7443">#7443</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/bcc653a4a515dbebc7f6d3231035fb4c244f6a85"><code class="docutils literal notranslate"><span class="pre">bcc653a4a</span></code></a>)</p></li>
+<li><p>fix(onboard): do not treat configured model as provider credentials (<a class="reference external" href="https://github.com/gptme/gptme/issues/7432">#7432</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/e6349df638f523771b39b8fca2d987de3b484f8c"><code class="docutils literal notranslate"><span class="pre">e6349df63</span></code></a>)</p></li>
+<li><p>fix(watch): watch tmux reads only the session it was given (<a class="reference external" href="https://github.com/gptme/gptme/issues/7435">#7435</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/b3fb2ab444e54989b2b4310b2ede46d27c005a11"><code class="docutils literal notranslate"><span class="pre">b3fb2ab44</span></code></a>)</p></li>
+<li><p>fix(llm): preserve plugin model pricing in usage estimates (<a class="reference external" href="https://github.com/gptme/gptme/issues/5629">#5629</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/635b2b1b2f00d2e18a8418f1ea7d849299b70e82"><code class="docutils literal notranslate"><span class="pre">635b2b1b2</span></code></a>)</p></li>
+<li><p>fix: skip a .env file that cannot be read instead of failing to start (<a class="reference external" href="https://github.com/gptme/gptme/issues/7441">#7441</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/5fb2bb7f7405842b8b2b7800f15be7e02353ff31"><code class="docutils literal notranslate"><span class="pre">5fb2bb7f7</span></code></a>)</p></li>
+<li><p>fix(cli): refuse gptme-init options that –template would ignore (<a class="reference external" href="https://github.com/gptme/gptme/issues/7440">#7440</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/3396774fa63ce02480443d76ec8f38e8aafe24e0"><code class="docutils literal notranslate"><span class="pre">3396774fa</span></code></a>)</p></li>
+<li><p>fix(context): count application/* text attachments against the size budget (<a class="reference external" href="https://github.com/gptme/gptme/issues/7428">#7428</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/19b14e91dd30c185358d3c945517e62f33f9994d"><code class="docutils literal notranslate"><span class="pre">19b14e91d</span></code></a>)</p></li>
+<li><p>fix(llm): keep “&#64;” in model ids outside OpenRouter (<a class="reference external" href="https://github.com/gptme/gptme/issues/7427">#7427</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/80bc48e3293b91d27d462d10b7a651c3bebf2bea"><code class="docutils literal notranslate"><span class="pre">80bc48e32</span></code></a>)</p></li>
+<li><p>fix(llm): recover terminal Responses messages after reasoning-only deltas (<a class="reference external" href="https://github.com/gptme/gptme/issues/7330">#7330</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/ad3b1567534b9d96d5fb679e0a9e5d2ca9071363"><code class="docutils literal notranslate"><span class="pre">ad3b15675</span></code></a>)</p></li>
+<li><p>fix(lessons): validate effectiveness arm counters before scoring (<a class="reference external" href="https://github.com/gptme/gptme/issues/7297">#7297</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/74b12a0babbb0e131e5e5fb6447a3ee2c0473841"><code class="docutils literal notranslate"><span class="pre">74b12a0ba</span></code></a>)</p></li>
+<li><p>fix(webui): the chat works without a mouse, and a screen reader hears the answer (<a class="reference external" href="https://github.com/gptme/gptme/issues/7331">#7331</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/b4ebe78dd5492fcd7b8dd29d5315b5a48e571b0c"><code class="docutils literal notranslate"><span class="pre">b4ebe78dd</span></code></a>)</p></li>
+<li><p>fix(config): the model reported as the new default is used by the next start (<a class="reference external" href="https://github.com/gptme/gptme/issues/7433">#7433</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/f18400ce6ecf5e521cd4cef0277f74bcbf1dedab"><code class="docutils literal notranslate"><span class="pre">f18400ce6</span></code></a>)</p></li>
+<li><p>fix(cli): let –[no-]prune-tool-output override PRUNE_TOOL_OUTPUT env var (<a class="reference external" href="https://github.com/gptme/gptme/issues/7438">#7438</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/bd1fb9a9425b01bac1437280b6543255740c48fc"><code class="docutils literal notranslate"><span class="pre">bd1fb9a94</span></code></a>)</p></li>
+<li><p>fix(guards): fewer false refusals for piped commands in unread shell syntax (<a class="reference external" href="https://github.com/gptme/gptme/issues/7310">#7310</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/f0a57b6268e3e6666491542ca61b5ef2ba044c84"><code class="docutils literal notranslate"><span class="pre">f0a57b626</span></code></a>)</p></li>
+<li><p>fix(server): use the chat’s model after Confirm and record Skip as the call’s result (<a class="reference external" href="https://github.com/gptme/gptme/issues/7425">#7425</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/942b8c8139f5e71f8308ea22744b1a5dd6e368e8"><code class="docutils literal notranslate"><span class="pre">942b8c813</span></code></a>)</p></li>
+<li><p>fix(llm): with a ChatGPT login, attached pictures reach the model (<a class="reference external" href="https://github.com/gptme/gptme/issues/7391">#7391</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/b897b2b22da854597d5b5aecd1dde8d21e6b97db"><code class="docutils literal notranslate"><span class="pre">b897b2b22</span></code></a>)</p></li>
+<li><p>fix(service): preserve schedule and work-dir on init –force (<a class="reference external" href="https://github.com/gptme/gptme/issues/7430">#7430</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/720ca6bff0848da820265a0d50204e6bdcc91eb5"><code class="docutils literal notranslate"><span class="pre">720ca6bff</span></code></a>)</p></li>
+<li><p>fix(llm): apply OPENAI_VERBOSITY to GPT-6+ models (<a class="reference external" href="https://github.com/gptme/gptme/issues/7429">#7429</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/b3febd15982bbcc1c9ccc6737d4de13d2a497e5a"><code class="docutils literal notranslate"><span class="pre">b3febd159</span></code></a>)</p></li>
+<li><p>fix(guards): scan operands hoisted into redirect and heredoc nodes (<a class="reference external" href="https://github.com/gptme/gptme/issues/7408">#7408</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/13a994744a29f7c5c48d78fbb14a727097ebeb8f"><code class="docutils literal notranslate"><span class="pre">13a994744</span></code></a>)</p></li>
+<li><p>fix(guards): do not read a wrapper’s own options as script operands (<a class="reference external" href="https://github.com/gptme/gptme/issues/7405">#7405</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/507ec1e596b9887b1b2d349887960aabf8e04e3b"><code class="docutils literal notranslate"><span class="pre">507ec1e59</span></code></a>)</p></li>
+<li><p>fix(webui): open live_app previews through a ticket, and document a Vite setup that works (<a class="reference external" href="https://github.com/gptme/gptme/issues/7407">#7407</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/e1e8ead707fc911614a91d00f2378d0370bb08b2"><code class="docutils literal notranslate"><span class="pre">e1e8ead70</span></code></a>)</p></li>
+<li><p>fix: clear lost /step red row on reply, and file_history before init_tools / after pre-commit (<a class="reference external" href="https://github.com/gptme/gptme/issues/7393">#7393</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/86b7cf986acb770c71f61f3521bf56913836fa82"><code class="docutils literal notranslate"><span class="pre">86b7cf986</span></code></a>)</p></li>
+<li><p>fix(models): stop offering OpenAI models that are already switched off (<a class="reference external" href="https://github.com/gptme/gptme/issues/7344">#7344</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/d7ca750d8105bb8c3067b29b12875467ace27386"><code class="docutils literal notranslate"><span class="pre">d7ca750d8</span></code></a>)</p></li>
+<li><p>fix(guards): process and cgroup statistics are not secret access either (<a class="reference external" href="https://github.com/gptme/gptme/issues/7373">#7373</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/4256acd85c72cb11d666217e322cf29682eb6a24"><code class="docutils literal notranslate"><span class="pre">4256acd85</span></code></a>)</p></li>
+<li><p>fix(webui): “I configured a provider” restarts the app’s server, and says so when there still is none (<a class="reference external" href="https://github.com/gptme/gptme/issues/7402">#7402</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/89a9c4a0e0876214e4dccaaad39670a889d13b5c"><code class="docutils literal notranslate"><span class="pre">89a9c4a0e</span></code></a>)</p></li>
+<li><p>fix(webui): tell a message from the same words sent by another window (<a class="reference external" href="https://github.com/gptme/gptme/issues/7401">#7401</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/b210b8f3ae43d8dbe926596d598f092c4053261d"><code class="docutils literal notranslate"><span class="pre">b210b8f3a</span></code></a>)</p></li>
+<li><p>fix: say when a restart ended a command, and don’t send an added message twice (<a class="reference external" href="https://github.com/gptme/gptme/issues/7338">#7338</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/52ae37e6c0d4980c3fde10b21b2f5fc63591de34"><code class="docutils literal notranslate"><span class="pre">52ae37e6c</span></code></a>)</p></li>
+<li><p>fix(tui): the first letter of a message no longer answers an open dialog (<a class="reference external" href="https://github.com/gptme/gptme/issues/7397">#7397</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/b8ef30e3d2f8282cdcdb1d080b1ecbf2ccd071f5"><code class="docutils literal notranslate"><span class="pre">b8ef30e3d</span></code></a>)</p></li>
+<li><p>fix(webui): attached pictures and downloads fail on a server that needs a token (<a class="reference external" href="https://github.com/gptme/gptme/issues/7394">#7394</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/9c7fc5523113221204fe5e9aba6cb17091b46f12"><code class="docutils literal notranslate"><span class="pre">9c7fc5523</span></code></a>)</p></li>
+<li><p>fix(subagent): Stop and Ctrl+C also stop the turn’s sub-agents (<a class="reference external" href="https://github.com/gptme/gptme/issues/7320">#7320</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/a3520546fd467d321aa47233fe39ef67c12d1575"><code class="docutils literal notranslate"><span class="pre">a3520546f</span></code></a>)</p></li>
+<li><p>fix(cli): say when an attached name matches no file (<a class="reference external" href="https://github.com/gptme/gptme/issues/7392">#7392</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/2ee8d3a3c03cc2948f395511e9c48a0900e8ff68"><code class="docutils literal notranslate"><span class="pre">2ee8d3a3c</span></code></a>)</p></li>
+<li><p>fix(webui): say what a malformed server address looks like instead of the browser’s URL error (<a class="reference external" href="https://github.com/gptme/gptme/issues/7135">#7135</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/5d8f330df7904bc11f96a921b0b8932217c95ee2"><code class="docutils literal notranslate"><span class="pre">5d8f330df</span></code></a>)</p></li>
+<li><p>fix(tui): the approval dialog shows the whole command, or lets you scroll to its end (<a class="reference external" href="https://github.com/gptme/gptme/issues/7362">#7362</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/0172196bdb9e7f4b11386424d9b59bddc9d9de9c"><code class="docutils literal notranslate"><span class="pre">0172196bd</span></code></a>)</p></li>
+<li><p>fix(guardrails): scan sudo assignments in place (<a class="reference external" href="https://github.com/gptme/gptme/issues/6621">#6621</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/2a0847148e127245207594bff59e14066ad5cda0"><code class="docutils literal notranslate"><span class="pre">2a0847148</span></code></a>)</p></li>
+<li><p>fix(guardrails): truncate ANSI-C shell names at NUL; check compound stdin consumers (<a class="reference external" href="https://github.com/gptme/gptme/issues/6559">#6559</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/44e58201c5183c3bfe873ed6476911189a7b4caa"><code class="docutils literal notranslate"><span class="pre">44e58201c</span></code></a>)</p></li>
+<li><p>fix(context): fix compression and task classification bugs from <a class="reference external" href="https://github.com/gptme/gptme/issues/5175">#5175</a> (items 12-14) (<a class="reference external" href="https://github.com/gptme/gptme/issues/6779">#6779</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/a5d321a6162e8b918c66df69a4648193b373f73b"><code class="docutils literal notranslate"><span class="pre">a5d321a61</span></code></a>)</p></li>
+<li><p>fix(cli): read piped stdin incrementally until EOF (<a class="reference external" href="https://github.com/gptme/gptme/issues/5142">#5142</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/b53c742513e31903fb260d61871e982f543218f1"><code class="docutils literal notranslate"><span class="pre">b53c74251</span></code></a>)</p></li>
+<li><p>fix(guardrails): share the secret-reach scan budget per glob match (<a class="reference external" href="https://github.com/gptme/gptme/issues/6626">#6626</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/cda486e3366340971ac8489a44e7e6ef9dfc6590"><code class="docutils literal notranslate"><span class="pre">cda486e33</span></code></a>)</p></li>
+<li><p>fix(server): reuse the guardrails secret census when auto-approving reads (<a class="reference external" href="https://github.com/gptme/gptme/issues/6833">#6833</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/3ead5b34fc38a8d4c8b51746fde1cabe153e2ae0"><code class="docutils literal notranslate"><span class="pre">3ead5b34f</span></code></a>)</p></li>
+<li><p>fix: validate chat.name is a string in ChatConfig.from_dict (<a class="reference external" href="https://github.com/gptme/gptme/issues/6317">#6317</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/b31e6248c834bb5a7e9872dc3fffd5a393403deb"><code class="docutils literal notranslate"><span class="pre">b31e6248c</span></code></a>)</p></li>
+<li><p>fix(context): apply incremental compression threshold in UTF-8 bytes (<a class="reference external" href="https://github.com/gptme/gptme/issues/6343">#6343</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/f76ed6dd2b05f18081ec7f26ad8ab20d9809b882"><code class="docutils literal notranslate"><span class="pre">f76ed6dd2</span></code></a>)</p></li>
+<li><p>fix(tmux): act only on the session that was named (<a class="reference external" href="https://github.com/gptme/gptme/issues/7175">#7175</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/2f6c10bccd7d9320eb41dacac3998f009536c45a"><code class="docutils literal notranslate"><span class="pre">2f6c10bcc</span></code></a>)</p></li>
+<li><p>fix(lessons): match every file type a Cursor rule names (<a class="reference external" href="https://github.com/gptme/gptme/issues/7176">#7176</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/44d6bf517f8763a7a48f16794cf0b6809fbb7c68"><code class="docutils literal notranslate"><span class="pre">44d6bf517</span></code></a>)</p></li>
+<li><p>fix(shell): stop auto-approving reads of .env and other secret file names (<a class="reference external" href="https://github.com/gptme/gptme/issues/6742">#6742</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/abecef5a634c5053789df3d907e5f3b6e8b44756"><code class="docutils literal notranslate"><span class="pre">abecef5a6</span></code></a>)</p></li>
+<li><p>fix(checkpoint,autocommit): read git output as UTF-8, not the machine locale (<a class="reference external" href="https://github.com/gptme/gptme/issues/7371">#7371</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/02dd17e8f270e78fd420a7400f61cf5fc5e64e44"><code class="docutils literal notranslate"><span class="pre">02dd17e8f</span></code></a>)</p></li>
+<li><p>fix(server,webui): a subscription sign-in can be cancelled (<a class="reference external" href="https://github.com/gptme/gptme/issues/7234">#7234</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/8b5aad0d0cfc0350aaf94df163b6677399c5cdd7"><code class="docutils literal notranslate"><span class="pre">8b5aad0d0</span></code></a>)</p></li>
+<li><p>fix(server): show noVNC in the computer panel when login is on (<a class="reference external" href="https://github.com/gptme/gptme/issues/7295">#7295</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/13887088df003981612a47cfceee5aeea8722a5f"><code class="docutils literal notranslate"><span class="pre">13887088d</span></code></a>)</p></li>
+<li><p>fix(hooks): screen tmux and watch outputs for prompt injection (<a class="reference external" href="https://github.com/gptme/gptme/issues/6832">#6832</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/0d87aa651dd79897c07560b4d8498cd10f9c6982"><code class="docutils literal notranslate"><span class="pre">0d87aa651</span></code></a>)</p></li>
+<li><p>fix(guards): refuse secrets read back through shell positional parameters (<a class="reference external" href="https://github.com/gptme/gptme/issues/6812">#6812</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/3ef7d0d1272a1e73b8d5e82c8b2001f7717a2f9d"><code class="docutils literal notranslate"><span class="pre">3ef7d0d12</span></code></a>)</p></li>
+<li><p>fix(cli): no empty menu or ghost conversation on the first start (<a class="reference external" href="https://github.com/gptme/gptme/issues/7150">#7150</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/7c587f2f2c8d485f0915e92706cdccad757d7c15"><code class="docutils literal notranslate"><span class="pre">7c587f2f2</span></code></a>)</p></li>
+<li><p>fix(hooks): a path named gptme on a command line is not a parallel agent (<a class="reference external" href="https://github.com/gptme/gptme/issues/7324">#7324</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/cd4876024a51b47d883e2cd2aac3779fdb1d657f"><code class="docutils literal notranslate"><span class="pre">cd4876024</span></code></a>)</p></li>
+</ul>
+</p>
+</details>
+</section>
+<section id="misc-24">
+<h3>🔨 Misc (24)<a class="headerlink" href="#misc-24" title="Link to this heading">#</a></h3>
+<details><summary>Click to expand</summary>
+<p>
+<ul class="simple">
+<li><p>chore: bump version to 0.41.2 (<a class="reference external" href="https://github.com/gptme/gptme/tree/v0.41.2"><code class="docutils literal notranslate"><span class="pre">v0.41.2</span></code></a>)</p></li>
+<li><p>docs(cloud): private repositories work with your own token; only the managed connection is missing (<a class="reference external" href="https://github.com/gptme/gptme/issues/7625">#7625</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/1811d8a7a672d3ac6e6f00470bd4a72715eb2fca"><code class="docutils literal notranslate"><span class="pre">1811d8a7a</span></code></a>)</p></li>
+<li><p>docs(server): document exact editable-tool allowlist in ToolConfirmRequest (<a class="reference external" href="https://github.com/gptme/gptme/issues/7631">#7631</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/16230e605e9a972b51bb2fde5ffc40444645efcb"><code class="docutils literal notranslate"><span class="pre">16230e605</span></code></a>)</p></li>
+<li><p>test(agent): keep the GitHub template clone out of required checks (<a class="reference external" href="https://github.com/gptme/gptme/issues/7604">#7604</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/650ac050c69b49bfc249fdc29bea771a505fca31"><code class="docutils literal notranslate"><span class="pre">650ac050c</span></code></a>)</p></li>
+<li><p>test(browser): cover the PDF-from-page-load path without a browser (<a class="reference external" href="https://github.com/gptme/gptme/issues/7602">#7602</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/1c52b19006caf7a6988b5bcb97855a9992a58b5c"><code class="docutils literal notranslate"><span class="pre">1c52b1900</span></code></a>)</p></li>
+<li><p>test: server config and uv kernel tests pass without a network (<a class="reference external" href="https://github.com/gptme/gptme/issues/7603">#7603</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/7ddd56fa679a928cdbae663104e9ce5b4fdba36e"><code class="docutils literal notranslate"><span class="pre">7ddd56fa6</span></code></a>)</p></li>
+<li><p>perf(redact): don’t stall on a long word that repeats a secret keyword (<a class="reference external" href="https://github.com/gptme/gptme/issues/7601">#7601</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/2c28ee306aae1f49b2b42f45f1c92284f64e06eb"><code class="docutils literal notranslate"><span class="pre">2c28ee306</span></code></a>)</p></li>
+<li><p>docs(changelog): add the release notes for v0.40.0 to v0.41.1 (<a class="reference external" href="https://github.com/gptme/gptme/issues/7059">#7059</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/cdecd05e030832ef60d39c8aec7a872ab23c5b5c"><code class="docutils literal notranslate"><span class="pre">cdecd05e0</span></code></a>)</p></li>
+<li><p>test(server): wait for a correction’s continuation step before the test ends (<a class="reference external" href="https://github.com/gptme/gptme/issues/7543">#7543</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/cbaacadb61810f3b6dc421cc49cc2ef9a5a27bbc"><code class="docutils literal notranslate"><span class="pre">cbaacadb6</span></code></a>)</p></li>
+<li><p>test(tui): wait for the contents of the approval dialog (<a class="reference external" href="https://github.com/gptme/gptme/issues/7531">#7531</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/37eb5f1f4a408eb3ec037cbec34e8334c3ab8bc1"><code class="docutils literal notranslate"><span class="pre">37eb5f1f4</span></code></a>)</p></li>
+<li><p>perf(chats): read the workspace links once per clean-up run, not once per deleted chat (<a class="reference external" href="https://github.com/gptme/gptme/issues/7507">#7507</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/d9bae6f0a432a8881d13a0cb7dbbe07c151e845f"><code class="docutils literal notranslate"><span class="pre">d9bae6f0a</span></code></a>)</p></li>
+<li><p>docs(tools): use tools in the –tools examples that a normal install has (<a class="reference external" href="https://github.com/gptme/gptme/issues/7524">#7524</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/205c6076de122724a119c8347785b286058ebcef"><code class="docutils literal notranslate"><span class="pre">205c6076d</span></code></a>)</p></li>
+<li><p>test(doctor): let the validator mock return a tuple like the real one (<a class="reference external" href="https://github.com/gptme/gptme/issues/7497">#7497</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/980190626c788586fa6415bef889d2df0e38899d"><code class="docutils literal notranslate"><span class="pre">980190626</span></code></a>)</p></li>
+<li><p>test(context): pin the accepted zip MIME types and the Type line (<a class="reference external" href="https://github.com/gptme/gptme/issues/7499">#7499</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/1fa011630bf4cab45a6ac5ff0462c3655f6d88b7"><code class="docutils literal notranslate"><span class="pre">1fa011630</span></code></a>)</p></li>
+<li><p>test(subagent): pin Stop reaching a child that holds the in-process cwd lock (<a class="reference external" href="https://github.com/gptme/gptme/issues/7483">#7483</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/9b6a66ffe197d3f369eb41a9084f17cb23d6b728"><code class="docutils literal notranslate"><span class="pre">9b6a66ffe</span></code></a>)</p></li>
+<li><p>test(interrupt): use real Ctrl+C in main-thread stop tests (<a class="reference external" href="https://github.com/gptme/gptme/issues/7489">#7489</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/74a9f8a27e5ab541c74f0b76c44c72467be0fb1f"><code class="docutils literal notranslate"><span class="pre">74a9f8a27</span></code></a>)</p></li>
+<li><p>perf(guards): harden the guard parsing for long commands (<a class="reference external" href="https://github.com/gptme/gptme/issues/7478">#7478</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/b02de613b0f358fa33289983e061bf0fa538c44e"><code class="docutils literal notranslate"><span class="pre">b02de613b</span></code></a>)</p></li>
+<li><p>docs: say that MCP hints are the server’s claim and that guards only warn by default (<a class="reference external" href="https://github.com/gptme/gptme/issues/7469">#7469</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/be49a3c186bcfea16f4be8cd6976d6708566cf97"><code class="docutils literal notranslate"><span class="pre">be49a3c18</span></code></a>)</p></li>
+<li><p>docs(server): say that A2A always needs the bearer token (<a class="reference external" href="https://github.com/gptme/gptme/issues/7468">#7468</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/57441dedef0abcd9643c0949c6496a6b65dc6007"><code class="docutils literal notranslate"><span class="pre">57441dede</span></code></a>)</p></li>
+<li><p>perf(guards): find guard plugins without reading every installed distribution (<a class="reference external" href="https://github.com/gptme/gptme/issues/7452">#7452</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/c7c04dc0f723816f727bba76fc01b75f1c38deca"><code class="docutils literal notranslate"><span class="pre">c7c04dc0f</span></code></a>)</p></li>
+<li><p>refactor(webui): move paging of older messages out of useConversation (<a class="reference external" href="https://github.com/gptme/gptme/issues/7449">#7449</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/56f29f17865797e51d6ca3e2f192023a2e5dfc3f"><code class="docutils literal notranslate"><span class="pre">56f29f178</span></code></a>)</p></li>
+<li><p>Docs: explain hosted Chromium endpoints and HTML conversion (<a class="reference external" href="https://github.com/gptme/gptme/issues/5971">#5971</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/c74593534531a5accf643d84322f708f4e966ae9"><code class="docutils literal notranslate"><span class="pre">c74593534</span></code></a>)</p></li>
+<li><p>perf(logmanager): parse sibling branches, archives and views on first use (<a class="reference external" href="https://github.com/gptme/gptme/issues/7043">#7043</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/22b9838c2c6045318b7a4be297af2de98028ec79"><code class="docutils literal notranslate"><span class="pre">22b9838c2</span></code></a>)</p></li>
+<li><p>Partial fix for <a class="reference external" href="https://github.com/gptme/gptme/issues/5233">#5233</a>, row 4 (<a class="reference external" href="https://github.com/gptme/gptme/issues/5668">#5668</a>) (<a class="reference external" href="https://github.com/gptme/gptme/commit/c4ea0d34915d400cf6486cdadb3fc68f4b8fcf9e"><code class="docutils literal notranslate"><span class="pre">c4ea0d349</span></code></a>)</p></li>
+</ul>
+</p>
+</details>
+<p><strong>Full Changelog</strong>: https://github.com/gptme/gptme/compare/8b11dfa27c7b791a7f5cefd747d138165c315859…v0.41.2</p>
+</section>
+</section>
+</section>
+
+
+                </article>
+              
+
+              
+              
+              
+              
+                <footer class="prev-next-footer d-print-none">
+                  
+<div class="prev-next-area">
+    <a class="left-prev"
+       href="../changelog.html"
+       title="previous page">
+      <i class="fa-solid fa-angle-left"></i>
+      <div class="prev-next-info">
+        <p class="prev-next-subtitle">previous</p>
+        <p class="prev-next-title">Changelog</p>
+      </div>
+    </a>
+    <a class="right-next"
+       href="v0.41.1.html"
+       title="next page">
+      <div class="prev-next-info">
+        <p class="prev-next-subtitle">next</p>
+        <p class="prev-next-title">v0.41.1</p>
+      </div>
+      <i class="fa-solid fa-angle-right"></i>
+    </a>
+</div>
+                </footer>
+              
+            </div>
+            
+            
+              
+                <dialog id="pst-secondary-sidebar-modal"></dialog>
+                <div id="pst-secondary-sidebar" class="bd-sidebar-secondary bd-toc"><div class="sidebar-secondary-items sidebar-secondary__inner">
+
+
+  <div class="sidebar-secondary-item"><div
+    id="pst-page-navigation-heading-2"
+    class="page-toc tocsection onthispage">
+    <i class="fa-solid fa-list"></i> Contents
+  </div>
+  <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
+    <ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#summary">Summary</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#contributors">Contributors</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#changelog">Changelog</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme">📦 gptme</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#features-5">✨ Features (5)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#fixes-215">🐛 Fixes (215)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#misc-24">🔨 Misc (24)</a></li>
+</ul>
+</li>
+</ul>
+  </nav></div>
+
+</div></div>
+              
+            
+          </div>
+          <footer class="bd-footer-content">
+            
+<div class="bd-footer-content__inner container">
+  
+  <div class="footer-item">
+    
+<p class="component-author">
+By Erik Bjäreholt
+</p>
+
+  </div>
+  
+  <div class="footer-item">
+    
+
+  <p class="copyright">
+    
+      © Copyright 2026, Erik Bjäreholt.
+      <br/>
+    
+  </p>
+
+  </div>
+  
+  <div class="footer-item">
+    
+  </div>
+  
+  <div class="footer-item">
+    
+  </div>
+  
+</div>
+          </footer>
+        
+
+      </main>
+    </div>
+  </div>
+  
+  <!-- Scripts loaded after <body> so the DOM is not blocked -->
+  <script defer src="../_static/scripts/bootstrap.js?digest=90905a2f556bf617f1a9"></script>
+<script defer src="../_static/scripts/pydata-sphinx-theme.js?digest=90905a2f556bf617f1a9"></script>
+
+  <footer class="bd-footer">
+  </footer>
+  </body>
+</html>
