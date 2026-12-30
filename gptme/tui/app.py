@@ -491,7 +491,7 @@ def _tool_call_renderable(call_text: str) -> tuple[str, str, str]:
         if titled_by_path:
             other.pop("path")
         if other and text == content:
-            return title, f"{json.dumps(other, indent=2)}\n\n{body}", "text"
+            body = f"{json.dumps(other, indent=2)}\n\n{body}"
         return title, body, lang
     if (
         isinstance(content, str)

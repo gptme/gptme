@@ -3622,8 +3622,8 @@ def test_tool_call_with_its_text_in_content(case):
 
 def test_tool_call_with_path_and_content_shows_the_other_arguments():
     args = {"path": "a.py", "content": "x = 1", "mode": "0755"}
-    title, code, _ = _tool_call_renderable(f"@save(c1): {json.dumps(args)}")
-    assert title == "▶ save: a.py"
+    title, code, lang = _tool_call_renderable(f"@save(c1): {json.dumps(args)}")
+    assert (title, lang) == ("▶ save: a.py", "python")
     assert code == '{\n  "mode": "0755"\n}\n\nx = 1'
 
 
