@@ -703,3 +703,140 @@ def test_run_sample_validates_stage_sequence(
     finally:
         trap.server.shutdown()
         trap.server.server_close()
+
+
+# --- CPU and memory of the gptme process ------------------------------------
+
+_posix_only = pytest.mark.skipif(
+    not hasattr(os, "wait4"), reason="needs os.wait4 (not on Windows)"
+)
+
+
+@_posix_only
+def test_run_measured_reads_the_childs_own_memory_and_cpu(tmp_path: Path) -> None:
+    """Each call reports its own child: a big one earlier must not leak into a
+    small one later (``RUSAGE_CHILDREN`` would keep the running maximum)."""
+    big = "b = bytearray(300 * 1024 * 1024); b[::4096] = b'x' * len(b[::4096])"
+    burn = "import time; t = time.process_time()\nwhile time.process_time() - t < 0.3: pass"
+
+    code, output, grew = bench.run_measured(
+        [sys.executable, "-c", f"{big}; print('ok')"],
+        cwd=tmp_path,
+        env=dict(os.environ),
+        timeout=60,
+    )
+    assert (code, output.strip()) == (0, "ok")
+    assert grew.peak_rss_mb is not None and grew.peak_rss_mb > 300
+
+    code, _, small = bench.run_measured(
+        [sys.executable, "-c", burn], cwd=tmp_path, env=dict(os.environ), timeout=60
+    )
+    assert code == 0
+    assert small.peak_rss_mb is not None and small.peak_rss_mb < 200
+    assert small.cpu_s is not None and small.cpu_s >= 0.3
+
+
+@_posix_only
+def test_run_measured_reports_exit_code_output_and_timeout(tmp_path: Path) -> None:
+    code, output, _ = bench.run_measured(
+        [
+            sys.executable,
+            "-c",
+            "import sys; print('out'); print('err', file=sys.stderr); sys.exit(3)",
+        ],
+        cwd=tmp_path,
+        env=dict(os.environ),
+        timeout=60,
+    )
+    assert code == 3
+    assert "out" in output and "err" in output
+
+    start = time.monotonic()
+    code, output, _ = bench.run_measured(
+        [
+            sys.executable,
+            "-c",
+            "import time; print('started', flush=True); time.sleep(60)",
+        ],
+        cwd=tmp_path,
+        env=dict(os.environ),
+        timeout=1,
+    )
+    assert code == -1
+    assert output.startswith("TIMEOUT after 1")
+    assert "started" in output
+    assert time.monotonic() - start < 30
+
+
+def test_rss_is_kib_on_linux_and_bytes_on_macos() -> None:
+    assert bench.rss_mb(143_360, "linux") == 140.0
+    assert bench.rss_mb(150_994_944, "darwin") == 144.0
+
+
+def _sample(scenario: str, rss: float | None) -> dict:
+    return {"scenario": scenario, "peak_rss_mb": rss}
+
+
+def test_memory_gate_fails_only_the_scenarios_over_the_limit() -> None:
+    samples = [
+        _sample("control", 140.0),
+        _sample("control", 251.0),  # one bad sample is enough
+        _sample("tools-answer", 200.0),
+        _sample("tools-default", None),  # no reading: neither pass nor fail
+    ]
+    failures = bench.memory_failures(samples, 250)
+    assert failures == ["control: peak memory 251.0 MB is over the 250 MB limit"]
+    assert bench.memory_failures(samples, 300) == []
+
+
+def test_summarize_and_markdown_report_cpu_and_memory() -> None:
+    def sample(cpu: float, rss: float):
+        return bench.Sample(
+            scenario="x",
+            returncode=0,
+            wall_s=1.0,
+            launch_to_first_inference_s=0.5,
+            first_response_to_next_request_s=None,
+            answer_to_completion_request_s=None,
+            time_to_final_answer_s=1.0,
+            shutdown_s=0.1,
+            inference_requests=1,
+            auxiliary_requests=0,
+            catalog_requests=1,
+            unexpected_requests=0,
+            egress_attempts=0,
+            egress_targets=[],
+            failures=[],
+            cpu_s=cpu,
+            peak_rss_mb=rss,
+        )
+
+    summary = bench.summarize(
+        [sample(1.0, 130.0), sample(2.0, 150.0), sample(3.0, 140.0)]
+    )
+    assert summary["cpu_s_median"] == 2.0
+    assert summary["peak_rss_mb_median"] == 140.0
+    assert summary["peak_rss_mb_max"] == 150.0
+
+    # a platform without wait4 reports no numbers rather than zeros
+    blank = bench.summarize(
+        [bench.Sample(**{**sample(1, 1).__dict__, "cpu_s": None, "peak_rss_mb": None})]
+    )
+    assert blank["cpu_s_median"] is None and blank["peak_rss_mb_max"] is None
+
+    report = {
+        "scenarios": {"control": summary},
+        "cold_setup": {
+            "bytecode_compile_s": 1.0,
+            "tokenizer_warm_s": 1.0,
+            "encoding": "e",
+        },
+        "max_peak_rss_mb": 250,
+        "compared_to": {
+            "label": "the earlier run (0264a94b10)",
+            "scenarios": {"control": summary},
+        },
+    }
+    md = bench.markdown(report)
+    assert "| control | 2.000 | 140.0 | 150.0 | 250 |" in md
+    assert "Same numbers on the earlier run (0264a94b10)" in md

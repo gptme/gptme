@@ -26,6 +26,13 @@ Request counts, the exact stage sequence, tool results and final output are
 hard assertions. Timings are reported as medians only; there are deliberately
 no timing thresholds until runner variance is understood.
 
+Each sample also reports the gptme process's CPU seconds and peak memory (read
+per child from ``wait4``, so no sample inherits an earlier one's maximum).
+``--max-peak-rss-mb`` fails the run when any sample peaks above the limit, and
+``--compare-to`` prints an earlier report's medians next to this run's. Memory
+is stable to a few MB between runs, which is why it has a limit and CPU does
+not.
+
     python scripts/bench_headless_tool_turn.py --samples 5 --output headless.json
 
 Phases:
@@ -438,6 +445,85 @@ def child_env(
     return env
 
 
+@dataclass(frozen=True)
+class Usage:
+    """What the gptme process (and anything it waited for) cost the machine."""
+
+    cpu_user_s: float | None = None
+    cpu_sys_s: float | None = None
+    peak_rss_mb: float | None = None
+
+    @property
+    def cpu_s(self) -> float | None:
+        if self.cpu_user_s is None or self.cpu_sys_s is None:
+            return None
+        return round(self.cpu_user_s + self.cpu_sys_s, 4)
+
+
+def rss_mb(ru_maxrss: int, platform_name: str | None = None) -> float:
+    """``ru_maxrss`` is KiB on Linux and bytes on macOS."""
+    divisor = 1024 * 1024 if (platform_name or sys.platform) == "darwin" else 1024
+    return round(ru_maxrss / divisor, 1)
+
+
+def run_measured(
+    cmd: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str],
+    timeout: float,
+) -> tuple[int, str, Usage]:
+    """Run ``cmd`` like ``subprocess.run`` and also return its CPU and peak RSS.
+
+    ``subprocess`` discards the rusage that ``wait4`` returns, so the child is
+    reaped here. ``RUSAGE_CHILDREN`` would be a running maximum over every earlier
+    sample; ``wait4`` is per child. Output goes to a file so no reader thread is
+    needed while polling. Without ``wait4`` (Windows) usage is all ``None``.
+    """
+    with tempfile.TemporaryFile() as out:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=subprocess.STDOUT,
+        )
+        timed_out = False
+        usage = Usage()
+        deadline = time.monotonic() + timeout
+        if not hasattr(os, "wait4"):
+            try:
+                returncode = proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                returncode = proc.wait()
+                timed_out = True
+        else:
+            while True:
+                pid, status, ru = os.wait4(proc.pid, os.WNOHANG)
+                if pid:
+                    break
+                if time.monotonic() > deadline:
+                    proc.kill()
+                    pid, status, ru = os.wait4(proc.pid, 0)
+                    timed_out = True
+                    break
+                time.sleep(0.01)
+            proc.returncode = os.waitstatus_to_exitcode(status)  # Popen never waited
+            returncode = proc.returncode
+            usage = Usage(
+                cpu_user_s=round(ru.ru_utime, 4),
+                cpu_sys_s=round(ru.ru_stime, 4),
+                peak_rss_mb=rss_mb(ru.ru_maxrss),
+            )
+        out.seek(0)
+        text = out.read().decode(errors="replace")
+    if timed_out:
+        return -1, f"TIMEOUT after {timeout}s\n{text}", usage
+    return returncode, text, usage
+
+
 @dataclass
 class Sample:
     scenario: str
@@ -455,6 +541,10 @@ class Sample:
     egress_attempts: int
     egress_targets: list[str]
     failures: list[str]
+    cpu_s: float | None = None
+    cpu_user_s: float | None = None
+    cpu_sys_s: float | None = None
+    peak_rss_mb: float | None = None
 
 
 def run_sample(
@@ -491,25 +581,9 @@ def run_sample(
         state.reset(scenario)
         trap.take()
         t0 = time.monotonic()
-        try:
-            proc = subprocess.run(
-                cmd,
-                cwd=workspace,
-                env=env,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=args.timeout,
-                check=False,
-            )
-            returncode, output = proc.returncode, proc.stdout + proc.stderr
-        except subprocess.TimeoutExpired as e:
-            returncode = -1
-            partial = [
-                x.decode(errors="replace") if isinstance(x, bytes) else x or ""
-                for x in (e.stdout, e.stderr)
-            ]
-            output = f"TIMEOUT after {args.timeout}s\n" + "".join(partial)
+        returncode, output, usage = run_measured(
+            cmd, cwd=workspace, env=env, timeout=args.timeout
+        )
         t_exit = time.monotonic()
         log_text = "".join(
             p.read_text(errors="replace", encoding="utf-8")
@@ -596,6 +670,10 @@ def run_sample(
         ),
         time_to_final_answer_s=gap(t0, answer_req.done if answer_req else None),
         shutdown_s=gap(inference[-1].done if inference else None, t_exit),
+        cpu_s=usage.cpu_s,
+        cpu_user_s=usage.cpu_user_s,
+        cpu_sys_s=usage.cpu_sys_s,
+        peak_rss_mb=usage.peak_rss_mb,
         inference_requests=len(inference),
         auxiliary_requests=by_kind["auxiliary"],
         catalog_requests=by_kind["catalog"],
@@ -679,14 +757,38 @@ def summarize(samples: list[Sample]) -> dict:
     for k in keys:
         values = [getattr(s, k) for s in samples if getattr(s, k) is not None]
         out[f"{k}_median"] = round(statistics.median(values), 4) if values else None
+    cpu = [s.cpu_s for s in samples if s.cpu_s is not None]
+    rss = [s.peak_rss_mb for s in samples if s.peak_rss_mb is not None]
+    out["cpu_s_median"] = round(statistics.median(cpu), 3) if cpu else None
+    out["peak_rss_mb_median"] = round(statistics.median(rss), 1) if rss else None
+    out["peak_rss_mb_max"] = max(rss) if rss else None
     for k in ("inference_requests", "auxiliary_requests", "catalog_requests"):
         out[k] = sorted({getattr(s, k) for s in samples})
     return out
 
 
+def memory_failures(samples: list[dict], limit_mb: float) -> list[str]:
+    """One failure per scenario whose highest sample went over ``limit_mb``.
+
+    A sample with no reading (no ``wait4`` on this system) is not a failure:
+    the gate is there to catch growth, and says nothing when it cannot see.
+    """
+    worst: dict[str, float] = {}
+    for sample in samples:
+        rss = sample.get("peak_rss_mb")
+        if rss is not None:
+            name = sample["scenario"]
+            worst[name] = max(worst.get(name, 0.0), rss)
+    return [
+        f"{name}: peak memory {rss:.1f} MB is over the {limit_mb:g} MB limit"
+        for name, rss in worst.items()
+        if rss > limit_mb
+    ]
+
+
 def markdown(report: dict) -> str:
-    def fmt(v) -> str:
-        return "–" if v is None else f"{v:.3f}"
+    def fmt(v, digits: int = 3) -> str:
+        return "–" if v is None else f"{v:.{digits}f}"
 
     lines = [
         "### Headless tool-turn benchmark (medians, seconds)",
@@ -707,6 +809,29 @@ def markdown(report: dict) -> str:
             f"| {fmt(s['shutdown_s_median'])} | {fmt(s['wall_s_median'])} "
             f"| {s['inference_requests']}/{s['auxiliary_requests']} |"
         )
+    lines += [
+        "",
+        "### Cost of the gptme process (CPU seconds, peak memory in MB)",
+        "",
+        "| scenario | CPU median | peak RSS median | peak RSS max | limit |",
+        "|---|---|---|---|---|",
+    ]
+    limit = report.get("max_peak_rss_mb")
+    for name, s in report["scenarios"].items():
+        lines.append(
+            f"| {name} | {fmt(s['cpu_s_median'])} "
+            f"| {fmt(s['peak_rss_mb_median'], 1)} | {fmt(s['peak_rss_mb_max'], 1)} "
+            f"| {'–' if limit is None else limit} |"
+        )
+    last = report.get("compared_to")
+    if last:
+        lines += ["", f"Same numbers on {last['label']}:", ""]
+        lines += ["| scenario | CPU median | peak RSS median |", "|---|---|---|"]
+        for name, s in last["scenarios"].items():
+            lines.append(
+                f"| {name} | {fmt(s.get('cpu_s_median'))} "
+                f"| {fmt(s.get('peak_rss_mb_median'), 1)} |"
+            )
     cold = report["cold_setup"]
     lines += [
         "",
@@ -745,6 +870,17 @@ def main() -> int:
         type=Path,
         help="pre-populated tokenizer cache (skips the networked warmup)",
     )
+    ap.add_argument(
+        "--max-peak-rss-mb",
+        type=float,
+        help="fail when any sample's process peaks above this many MB of memory",
+    )
+    ap.add_argument(
+        "--compare-to",
+        type=Path,
+        help="JSON report of an earlier run; its CPU and memory medians are "
+        "printed next to this run's (reported only, never a failure)",
+    )
     ap.add_argument("--skip-offline-check", action="store_true")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
@@ -777,6 +913,9 @@ def main() -> int:
             "model": MODEL,
             "python": platform.python_version(),
             "platform": platform.platform(),
+            # Which commit a stored report is about, for the history of artifacts.
+            "commit": os.environ.get("GITHUB_SHA"),
+            "run_id": os.environ.get("GITHUB_RUN_ID"),
             "cold_setup": cold,
             "scenarios": {},
             "samples": [],
@@ -834,6 +973,22 @@ def main() -> int:
 
     stub.shutdown()
     trap.server.shutdown()
+    if args.max_peak_rss_mb is not None:
+        report["max_peak_rss_mb"] = args.max_peak_rss_mb
+        failures += memory_failures(report["samples"], args.max_peak_rss_mb)
+    if args.compare_to and args.compare_to.is_file():
+        try:
+            earlier = json.loads(args.compare_to.read_text(encoding="utf-8"))
+            report["compared_to"] = {
+                "label": (
+                    f"the earlier run ({str(earlier['commit'])[:10]})"
+                    if earlier.get("commit")
+                    else "the earlier run"
+                ),
+                "scenarios": earlier["scenarios"],
+            }
+        except (OSError, ValueError, KeyError) as e:
+            print(f"could not read {args.compare_to}: {e}", file=sys.stderr)
     report["failures"] = failures
     text = json.dumps(report, indent=2)
     if args.output:
