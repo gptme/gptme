@@ -10,6 +10,7 @@ import pytest
 from gptme.cli.piped_input import read_stdin
 from gptme.message import Message
 from gptme.tools.read import execute_read
+from gptme.util import text_encoding
 from gptme.util.context import (
     _include_paths,
     _parse_prompt_files,
@@ -87,6 +88,24 @@ def test_reads_text_in_another_encoding(data: bytes, codec: str) -> None:
 )
 def test_leaves_everything_else_alone(data: bytes) -> None:
     assert guess_text(data) is None
+
+
+def test_looks_through_deeply_nested_quotations_only_a_few_times(monkeypatch) -> None:
+    passes = 0
+
+    class Counting:
+        def subn(self, *args):
+            nonlocal passes
+            passes += 1
+            return quotation.subn(*args)
+
+    quotation = text_encoding._QUOTATION
+    monkeypatch.setattr(text_encoding, "_QUOTATION", Counting())
+
+    line = "«oui (“oui (" * 100 + "oui" + " café…” café\u00a0»" * 100
+    guess_text(line.encode("cp1252"))
+
+    assert 1 < passes < 10
 
 
 @pytest.mark.parametrize(

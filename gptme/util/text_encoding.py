@@ -125,12 +125,14 @@ def guess_text(data: bytes, *, complete: bool = True) -> tuple[str, str] | None:
     # enough to tell, because in Windows-1252 they are pairs such as "Ã¤".
     rest = _SHARP_S_AND_QUOTE.sub(b" ", data)
     # Without its last two bytes, a quotation no longer ends in a UTF-8 character. Without
-    # the first, it is none any more, and those inside it are found the next time.
-    found = 1
-    while found:
+    # the first, it is none any more, and the one around it is found the next time.
+    # Nobody nests them deeper than this, and a file made to would take minutes.
+    for _ in range(5):
         rest, found = _QUOTATION.subn(
             lambda quotation: b" " + quotation[0][1:-2].lstrip(b"\xa0") + b" ", rest
         )
+        if not found:
+            break
     if _special(rest.decode("utf-8", "ignore")) or _only_cut_short(
         data, complete=complete
     ):
