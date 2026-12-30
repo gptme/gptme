@@ -351,7 +351,7 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
     if sub:
         console.print(f"  Logged in as: {escape(str(sub))}")
     console.print(f"  Token saved for {escape(base_url)}")
-    console.print("\n  You can now use: [cyan]gptme -m gptme/claude-sonnet-4-6[/cyan]")
+    console.print("\n  You can now use: [cyan]gptme -m gptme[/cyan]")
 
 
 @main.command("logout")

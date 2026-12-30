@@ -33,7 +33,7 @@ Ways to connect
   .. code-block:: sh
 
       gptme-auth login
-      gptme "hello" -m gptme/anthropic/claude-sonnet-4-6
+      gptme "hello" -m gptme
 
   See :ref:`gptme-managed-service` for details.
 
