@@ -412,6 +412,30 @@ def test_a_word_that_moved_to_the_files_replaces_the_current_folder(
         assert reads_secret(command, project)
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd ./sub && grep -r --exclude *.py client_secret",
+        "cd ./sub; ag --ignore *.py client_secret",
+        "cd ./sub\nrg -g *.py client_secret",
+        "(cd ./sub; grep -r --exclude *.py client_secret | head)",
+        "cd ./sub && bash -c 'grep -r --exclude *.py client_secret'",
+        "bash -c 'cd ./sub; grep -r --exclude *.py client_secret'",
+        "env -C ./sub grep -r --exclude *.py client_secret",
+        # Only here is prod.env the one match. There it can be another file.
+        "cd ./sub && grep -r --exclude prod* client_secret",
+    ],
+)
+def test_a_glob_after_cd_is_expanded_in_another_folder(
+    project: Path, command: str
+) -> None:
+    (project / "prod.env").rename(project / "sub" / "prod.env")
+    for name in ("a.py", "b.py", "prod.env"):
+        (project / name).write_text("x\n")
+    assert reads_secret(command, project)
+    assert not reads_secret("grep -r --exclude *.py client_secret | head", project)
+
+
 def test_a_later_word_can_take_the_file_away_again(project: Path) -> None:
     for name in ("a.py", "b.py", "-m"):
         (project / name).write_text("x\n")

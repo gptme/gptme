@@ -1406,6 +1406,16 @@ def _check_reader_path(
     return None
 
 
+def _is_whole_command(node: Any, roots: list[Any]) -> bool:
+    """Whether nothing but a pipeline is around a command: no `cd`, no other script."""
+    root = node
+    while root.parent is not None:
+        root = root.parent
+        if root.type not in {"pipeline", "redirected_statement", "program"}:
+            return False
+    return root in roots and root.named_child_count == 1
+
+
 def find_secret_reach(
     command: str,
     is_secret: Callable[[str], bool],
@@ -1424,8 +1434,9 @@ def find_secret_reach(
 
     # Each script brings its own redirect table: byte offsets start at 0 in every
     # parsed tree, so a shared one would hand a command another script's redirects.
+    outer_roots = list(parse_readings(command.encode()))
     pending: list[tuple[Any, dict[tuple[int, int, str], list[object]]]] = [
-        (root, {}) for root in parse_readings(command.encode())
+        (root, {}) for root in outer_roots
     ]
     while pending:
         node, redirected = pending.pop()
@@ -1555,6 +1566,10 @@ def find_secret_reach(
                     *extra_arg_nodes,
                 ]
             )
+            # The shell expands a glob in the folder the command runs in. After `cd sub`
+            # that is not the one looked at here, so the matches there are unknown.
+            folder_known = not prefix and _is_whole_command(node, outer_roots)
+            roles_unclear |= not folder_known
             argument_counts = Counter({w: len(g) for w, g in argument_globs.items()})
             for word in argument_counts - Counter(files):
                 # Count each place by itself: one match in two places moves nothing.
@@ -1589,7 +1604,8 @@ def find_secret_reach(
                     # `--exclude p*` excludes one name, not every name in p*: the
                     # only match, or one of several (none is relied on then). An
                     # include only gets narrower, and other filters don't change.
-                    only = names.pop() if len(names) == 1 and not cut_short_glob else ""
+                    one_match = len(names) == 1 and not cut_short_glob
+                    only = names.pop() if one_match and folder_known else ""
                     value = only if "/" in word else os.path.basename(only)
                     grep.filters = [
                         (include, value if name == word and not include else name)
