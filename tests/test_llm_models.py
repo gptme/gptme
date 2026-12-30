@@ -463,12 +463,28 @@ def test_custom_provider_without_default_model_says_how_to_name_one(monkeypatch)
         get_model("mycustom")
 
 
-def test_custom_provider_models_default_to_tool_format(monkeypatch):
-    """Custom providers are OpenAI-compatible; markdown default leaked DSML text."""
+def test_custom_provider_models_keep_markdown_default(monkeypatch):
     from gptme.config import ProviderConfig, get_config
 
     custom = ProviderConfig(
         name="mycustom", base_url="http://127.0.0.1:9/v1", default_model="m1"
+    )
+    monkeypatch.setattr(get_config().user, "providers", [custom])
+
+    for name in ("mycustom", "mycustom/m1"):
+        meta = get_model(name)
+        assert meta.model == "mycustom/m1"
+        assert meta.default_tool_format is None
+
+
+def test_custom_provider_tool_format_override(monkeypatch):
+    from gptme.config import ProviderConfig, get_config
+
+    custom = ProviderConfig(
+        name="mycustom",
+        base_url="http://127.0.0.1:9/v1",
+        default_model="m1",
+        tool_format="tool",
     )
     monkeypatch.setattr(get_config().user, "providers", [custom])
 

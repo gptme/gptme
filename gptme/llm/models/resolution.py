@@ -3,7 +3,7 @@ import re
 import threading
 from contextvars import ContextVar
 from dataclasses import replace
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from .data import MODELS, OPENAI_COMPAT_PROVIDERS
 from .recommended import get_recommended_model, get_summary_model
@@ -18,6 +18,9 @@ from .types import (
     _ModelDictMeta,
     infer_supports_mid_system,
 )
+
+if TYPE_CHECKING:
+    from ...tools.base import ToolFormat
 
 logger = logging.getLogger(__name__)
 
@@ -485,13 +488,15 @@ def _resolve_model(model: str) -> ModelMeta:
         if custom_provider:
             # Custom provider - store full model path, use "unknown" as provider type
             # The routing logic in __init__.py handles custom providers via is_custom_provider()
-            # Custom providers are OpenAI-compatible and support the tools API, so
-            # default to the native "tool" format like OPENAI_COMPAT_PROVIDERS do.
+            # Default stays unset (markdown) because an arbitrary OpenAI-compatible
+            # server may reject a tools array; set tool_format on the provider to opt in.
             return ModelMeta(
                 provider="unknown",
                 model=model,
                 context=128_000,
-                default_tool_format="tool",
+                default_tool_format=cast(
+                    "ToolFormat | None", custom_provider.tool_format
+                ),
             )
 
         # Check if model starts with a plugin provider prefix
