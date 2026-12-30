@@ -37,6 +37,7 @@
       "icons/icon.ico"
     ],
     "externalBin": ["../bins/gptme-server"],
+    "resources": { "../../scripts/pyinstaller/licenses/": "licenses/" },
     "linux": {
       "deb": {
         "desktopTemplate": "gptme.desktop"
