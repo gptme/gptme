@@ -727,7 +727,9 @@ class Policy:
 
     ``publication`` identifies stages that publish a result; ``claim`` identifies
     stages whose success must gate *any* following command. Both receive parsed
-    shell words, with redirections removed. They supplement the built-in rules.
+    shell words, with redirections removed. Leading assignments and wrappers such
+    as ``timeout 60`` stay in the stage, so the command need not be its first word.
+    They supplement the built-in rules.
 
     ``relevant`` is a conservative text screen for the agent's names in unread
     shell syntax. When it matches such syntax containing a pipe, evaluation
