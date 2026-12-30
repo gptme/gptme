@@ -250,6 +250,16 @@ def test_all_files_together_have_a_limit(tmp_path, monkeypatch):
     assert list(workbooks_in(command, tmp_path)) == [first.resolve()]
 
 
+def test_a_file_counts_once_however_many_folders_lead_to_it(tmp_path, monkeypatch):
+    # Nothing to lose in it, so it is not among the results.
+    data_only = write(tmp_path / "data.xlsx", drawing="", charts=0)
+    book = write(tmp_path / "report.xlsx")
+    size = data_only.stat().st_size + book.stat().st_size
+    monkeypatch.setattr(workbook_parts, "_MAX_TOTAL_BYTES", size)
+    command = f"cd {tmp_path} && python edit.py {data_only} report.xlsx"
+    assert list(workbooks_in(command, tmp_path)) == [book.resolve()]
+
+
 def test_all_files_together_have_a_limit_after_the_command_too(tmp_path, monkeypatch):
     books = [write(tmp_path / name) for name in ("a.xlsx", "b.xlsx")]
     before = workbooks_in("python edit.py a.xlsx b.xlsx", tmp_path)

@@ -166,6 +166,7 @@ def workbooks_in(command: str, cwd: Path) -> dict[Path, Workbook]:
             break
     total = 0
     seen: set[str] = set()
+    read: set[Path] = set()  # one file can be reached from several folders
     for name in _names_in(command):
         if name in seen:
             continue
@@ -177,8 +178,9 @@ def workbooks_in(command: str, cwd: Path) -> dict[Path, Workbook]:
                 path = (folder / _path(name)).resolve()
             except (OSError, RuntimeError, ValueError):
                 continue
-            if path in found:
+            if path in read:
                 continue
+            read.add(path)
             data = _read(path, _MAX_TOTAL_BYTES - total)
             if data is None:
                 continue
