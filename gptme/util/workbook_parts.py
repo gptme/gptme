@@ -14,6 +14,7 @@ import re
 import shutil
 import stat
 import time
+import uuid
 import zipfile
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass
@@ -203,15 +204,21 @@ def _keep(name: str, data: bytes, in_use: Collection[Path]) -> Path:
     digest = hashlib.sha256(data).hexdigest()[:16]
     place = folder / digest
     number = 1
-    while (
-        os.path.lexists(copy := place / name)
-        and _read(copy, len(data), confined=False) != data
-    ):
-        number += 1
-        place = folder / f"{digest}-{number}"
-    place.mkdir(mode=0o700, exist_ok=True)
-    os.utime(place)  # before writing: another gptme may be removing old folders
-    copy.write_bytes(data)
+    while True:
+        copy = place / name
+        with contextlib.suppress(FileNotFoundError):
+            os.utime(place)  # before reading: another gptme may be removing old folders
+            if _read(copy, len(data), confined=False) == data:
+                break
+        try:
+            place.mkdir(mode=0o700, exist_ok=True)
+            # Never over a file that is there: somebody may have just changed it.
+            with copy.open("xb") as file:
+                file.write(data)
+            break
+        except FileExistsError:
+            number += 1
+            place = folder / f"{digest}-{number}"
     with contextlib.suppress(OSError):  # the copy is saved, whatever happens here
         _remove_old_copies(folder, {path.parent for path in in_use})
     return copy
@@ -223,10 +230,21 @@ def _remove_old_copies(folder: Path, busy: Collection[Path]) -> None:
             if earlier in busy:
                 os.utime(earlier)
                 continue
-            # Saving into a file doesn't change the date of its folder.
-            changed = max(p.lstat().st_mtime for p in (earlier, *earlier.rglob("*")))
-            if changed < time.time() - _KEEP_COPIES_SECONDS:
-                shutil.rmtree(earlier)
+            if not _is_old(earlier):
+                continue
+            # Another gptme may take the folder into use right now. Under another name
+            # it can't any more, and if it just did, the date says so.
+            aside = earlier.rename(folder / f"old-{uuid.uuid4().hex}")
+            if _is_old(aside):
+                shutil.rmtree(aside)
+            else:
+                aside.rename(earlier)
+
+
+def _is_old(place: Path) -> bool:
+    # Saving into a file doesn't change the date of its folder.
+    changed = max(p.lstat().st_mtime for p in (place, *place.rglob("*")))
+    return changed < time.time() - _KEEP_COPIES_SECONDS
 
 
 def lost_parts_note(before: dict[Path, Workbook]) -> str:

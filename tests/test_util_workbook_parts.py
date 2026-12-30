@@ -478,22 +478,44 @@ def test_keeps_an_old_copy_that_somebody_works_on(tmp_path, name):
     assert not copy.parent.exists()
 
 
-def test_an_old_copy_used_again_is_fresh_before_it_is_written(tmp_path, monkeypatch):
-    book = tmp_path / "budget.xlsx"
-    copy = workbook_parts._keep(book.name, b"earlier", [])
+def test_an_old_copy_taken_into_use_during_the_cleanup_stays(tmp_path, monkeypatch):
+    copy = workbook_parts._keep("budget.xlsx", b"earlier", [])
     old = time.time() - workbook_parts._KEEP_COPIES_SECONDS - 60
-    os.utime(copy.parent, (old, old))
-    write_bytes = Path.write_bytes
-    ages = []
+    for path in (copy, copy.parent):
+        os.utime(path, (old, old))
+    is_old = workbook_parts._is_old
+    used = []
 
-    def note_age_then_write(path: Path, data: bytes) -> int:
-        ages.append(time.time() - path.parent.stat().st_mtime)
-        return write_bytes(path, data)
+    def use_after_the_first_look(place: Path) -> bool:
+        answer = is_old(place)
+        if not used:
+            used.append(place)
+            assert workbook_parts._keep("budget.xlsx", b"earlier", []) == copy
+        return answer
 
-    monkeypatch.setattr(Path, "write_bytes", note_age_then_write)
-    assert workbook_parts._keep(book.name, b"earlier", []) == copy
-    assert len(ages) == 1
-    assert ages[0] < 60
+    monkeypatch.setattr(workbook_parts, "_is_old", use_after_the_first_look)
+    workbook_parts._remove_old_copies(copy.parent.parent, [])
+    assert used == [copy.parent]
+    assert copy.read_bytes() == b"earlier"
+
+
+@pytest.mark.parametrize("exists", [True, False])
+def test_never_writes_over_a_copy_changed_at_that_moment(tmp_path, monkeypatch, exists):
+    """Another gptme saves its work between the look at the copy and the writing."""
+    copy = workbook_parts._keep("budget.xlsx", b"earlier", [])
+    if not exists:
+        copy.unlink()
+    read = workbook_parts._read
+
+    def read_then_change(path: Path, *args, **kwargs):
+        data = read(path, *args, **kwargs)
+        if path == copy:
+            copy.write_bytes(b"work")
+        return data
+
+    monkeypatch.setattr(workbook_parts, "_read", read_then_change)
+    workbook_parts._keep("budget.xlsx", b"earlier", [])
+    assert copy.read_bytes() == b"work"
 
 
 def test_names_the_copy_when_the_cleanup_fails(tmp_path, monkeypatch):
