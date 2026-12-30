@@ -181,16 +181,18 @@ def test_update_says_that_a_pinned_version_stays(updating):
     assert "gptme is pinned to this version" in result.stderr
 
 
-def test_says_that_additions_are_lost_when_the_python_is_gone(updating):
-    """uv then doesn't list gptme, and can't upgrade it."""
+@pytest.mark.parametrize("status", [0, 2])
+def test_says_why_additions_are_lost_when_uv_cannot_update(updating, status):
+    """As when its Python is gone: uv then doesn't list gptme, and can't upgrade it."""
     installed, home, run = updating
-    installed("other v1.0")
+    installed(f'other v1.0"; echo "uv\'s reason" >&2; exit {status}; echo "')
 
     result = run()
 
     assert result.returncode == 0, result.stderr
     assert "uv tool install --upgrade --force" in (home / "calls").read_text()
-    assert "add other extras and packages again" in result.stderr
+    assert "uv's reason" in result.stderr
+    assert "packages you added will be gone" in result.stderr
 
 
 def test_updates_with_a_uv_that_is_not_on_path_yet(updating):

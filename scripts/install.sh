@@ -164,8 +164,10 @@ if [ "$INSTALLER" = "uv" ] && [ "$BOOTSTRAP_UV" -eq 0 ]; then
   if [ -n "$INSTALLED" ]; then
     [ "$CHOSEN" -eq 1 ] || UPDATE=1
   elif [ -d "$(uv tool dir 2>/dev/null)/gptme" ]; then
-    warn "The Python of your installed gptme is gone, so uv can't update it. This installs gptme"
-    warn "anew; add other extras and packages again after it."
+    # Mostly because its Python is gone. uv says why.
+    uv tool list --show-version-specifiers >/dev/null || true
+    warn "uv can't update your installed gptme (its reason is above, if it gave one). This installs"
+    warn "gptme anew. Other extras and packages you added will be gone; add them again after it."
   fi
 fi
 
