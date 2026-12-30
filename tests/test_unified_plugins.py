@@ -964,30 +964,95 @@ class TestUnifiedRegistry:
         )
         assert result.returncode == 0, result.stdout + result.stderr
 
-    def test_clear_registry_waits_for_in_flight_discovery(self):
-        """A reset cannot interleave with a running discovery, and re-inits after it."""
+    @pytest.mark.slow
+    @pytest.mark.parametrize(
+        "worker_action", ["discover_all_plugins", "clear_registry"]
+    )
+    def test_init_may_join_worker_calling_discovery_or_clear(self, worker_action):
+        """An init() callback can join a worker thread calling discovery or clear_registry()."""
+        import subprocess
+        import textwrap
+
+        script = textwrap.dedent(
+            f"""\
+            import threading
+            from unittest.mock import MagicMock, patch
+            from gptme.plugins import registry
+            from gptme.plugins.plugin import GptmePlugin
+            from gptme.plugins.registry import (
+                clear_registry,
+                discover_all_plugins,
+                get_all_plugins,
+            )
+
+            calls = 0
+            worker_saw_initialized = None
+            worker_error = None
+            errors = []
+
+            def worker_fn():
+                global worker_saw_initialized, worker_error
+                try:
+                    if {worker_action!r} == "discover_all_plugins":
+                        discover_all_plugins(errors=errors)
+                    else:
+                        clear_registry()
+                    worker_saw_initialized = "worker-plugin" in registry._initialized_plugins
+                except BaseException as exc:
+                    worker_error = exc
+
+            def init_cb(config):
+                global calls
+                calls += 1
+                if calls == 1:
+                    t = threading.Thread(target=worker_fn)
+                    t.start()
+                    t.join(5)
+                    assert not t.is_alive(), "worker thread deadlocked"
+
+            plugin = GptmePlugin(name="worker-plugin", init=init_cb)
+            with (
+                patch("gptme.plugins.registry.discover_entrypoint_plugins", return_value=(plugin,)),
+                patch("gptme.plugins.registry._discover_legacy_provider_plugins", return_value=[]),
+                patch("gptme.config.get_config", return_value=MagicMock()),
+            ):
+                discover_all_plugins(errors=errors)
+                assert worker_error is None, worker_error
+                assert worker_saw_initialized is False
+                assert not errors, errors
+                if {worker_action!r} == "discover_all_plugins":
+                    assert calls == 1, calls
+                    assert "worker-plugin" in registry._initialized_plugins
+                    assert discover_all_plugins(errors=errors) == [plugin]
+                    assert calls == 1, calls
+                else:
+                    assert calls == 1, calls
+                    assert get_all_plugins() == []
+                    assert "worker-plugin" not in registry._initialized_plugins
+                    assert discover_all_plugins(errors=errors) == [plugin]
+                    assert calls == 2, calls
+                    assert "worker-plugin" in registry._initialized_plugins
+            clear_registry()
+            """
+        )
+
+        result = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    def test_clear_registry_does_not_wait_for_in_flight_init(self):
+        """clear_registry() returns without waiting on in-flight init and invalidates it."""
         import threading
 
         entered = threading.Event()
         release = threading.Event()
-        clear_blocked = threading.Event()
         clear_done = threading.Event()
         init_calls = 0
-
-        class ObservedLock:
-            """Signal actual contention, not just that a thread was started."""
-
-            def __init__(self):
-                self.lock = threading.RLock()
-
-            def __enter__(self):
-                if not self.lock.acquire(blocking=False):
-                    clear_blocked.set()
-                    self.lock.acquire()
-                return self
-
-            def __exit__(self, *args):
-                self.lock.release()
 
         def blocking_init(config):
             nonlocal init_calls
@@ -1005,7 +1070,6 @@ class TestUnifiedRegistry:
             clear_done.set()
 
         with (
-            patch("gptme.plugins.registry._discovery_lock", ObservedLock()),
             patch(
                 "gptme.plugins.registry.discover_entrypoint_plugins",
                 return_value=(plugin,),
@@ -1022,10 +1086,9 @@ class TestUnifiedRegistry:
             try:
                 assert entered.wait(5), "discovery never reached the plugin init"
                 clearer.start()
-                assert clear_blocked.wait(5), (
-                    "reset never contended on discovery's lock"
+                assert clear_done.wait(5), (
+                    "clear_registry() blocked on in-flight plugin init"
                 )
-                assert not clear_done.is_set(), "reset interleaved with discovery"
             finally:
                 release.set()
                 worker.join(5)
@@ -1034,15 +1097,121 @@ class TestUnifiedRegistry:
 
             assert not worker.is_alive()
             assert not clearer.is_alive()
-            assert clear_done.is_set(), "clear_registry() never completed"
             assert get_all_plugins() == []
 
-            # The in-progress marker did not survive the reset, so discovery
-            # initializes the plugin again instead of skipping it forever.
+            # The pre-reset init was invalidated, so the next discovery re-inits.
             assert discover_all_plugins() == [plugin]
             assert get_all_plugins() == [plugin]
 
         assert init_calls == 2
+
+    def test_init_worker_joins_discover_all_plugins(self):
+        """An init() joining a worker calling discovery avoids deadlock and premature init state."""
+        import threading
+
+        from gptme.plugins import registry
+
+        init_calls = 0
+        seen_initialized_during_init: list[bool] = []
+        worker_failures: list[BaseException] = []
+        fail_first = True
+
+        def init_with_worker(config):
+            nonlocal init_calls
+            init_calls += 1
+
+            def worker():
+                try:
+                    discover_all_plugins()
+                    seen_initialized_during_init.append(
+                        "joined-plugin" in registry._initialized_plugins
+                    )
+                except BaseException as exc:  # pragma: no cover - reported below
+                    worker_failures.append(exc)
+
+            if init_calls == 1:
+                t = threading.Thread(target=worker)
+                t.start()
+                t.join(5)
+                assert not t.is_alive()
+                if fail_first:
+                    raise RuntimeError("boom after worker discovery")
+
+        plugin = GptmePlugin(name="joined-plugin", init=init_with_worker)
+        errors: list[tuple[str, Exception]] = []
+
+        with (
+            patch(
+                "gptme.plugins.registry.discover_entrypoint_plugins",
+                return_value=(plugin,),
+            ),
+            patch(
+                "gptme.plugins.registry._discover_legacy_provider_plugins",
+                return_value=[],
+            ),
+            patch("gptme.config.get_config", return_value=MagicMock()),
+        ):
+            discover_all_plugins(errors=errors)
+            assert not worker_failures
+            assert seen_initialized_during_init == [False]
+            assert init_calls == 1
+            assert len(errors) == 1
+            assert "joined-plugin" not in registry._initialized_plugins
+
+            # Because init failed and the worker did not mark it initialized,
+            # a subsequent discovery retries and succeeds.
+            fail_first = False
+            discover_all_plugins(errors=errors)
+            assert init_calls == 2
+            assert "joined-plugin" in registry._initialized_plugins
+
+    def test_init_worker_joins_clear_registry(self):
+        """An init() joining a worker calling clear_registry() discards stale publication."""
+        import threading
+
+        from gptme.plugins import registry
+
+        init_calls = 0
+        worker_failures: list[BaseException] = []
+
+        def init_with_clear_worker(config):
+            nonlocal init_calls
+            init_calls += 1
+            if init_calls == 1:
+
+                def worker():
+                    try:
+                        clear_registry()
+                    except BaseException as exc:  # pragma: no cover
+                        worker_failures.append(exc)
+
+                t = threading.Thread(target=worker)
+                t.start()
+                t.join(5)
+                assert not t.is_alive()
+
+        plugin = GptmePlugin(name="reset-worker-plugin", init=init_with_clear_worker)
+
+        with (
+            patch(
+                "gptme.plugins.registry.discover_entrypoint_plugins",
+                return_value=(plugin,),
+            ),
+            patch(
+                "gptme.plugins.registry._discover_legacy_provider_plugins",
+                return_value=[],
+            ),
+            patch("gptme.config.get_config", return_value=MagicMock()),
+        ):
+            discover_all_plugins()
+            assert not worker_failures
+            assert init_calls == 1
+            assert get_all_plugins() == []
+            assert "reset-worker-plugin" not in registry._initialized_plugins
+
+            assert discover_all_plugins() == [plugin]
+            assert init_calls == 2
+            assert "reset-worker-plugin" in registry._initialized_plugins
 
     def test_clear_registry_keeps_lock_through_entrypoint_cache_reset(self):
         """Discovery must not acquire the lock before cache invalidation finishes."""
