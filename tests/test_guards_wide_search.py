@@ -367,6 +367,16 @@ def test_gptme_warns_by_default_and_blocks_when_told_to(
         ("cd ~ && rg foo <<< text", False),
         ("cd ~ && rg foo <<'EOF'\ntext\nEOF", False),
         ("bash < find.sh", False),
+        ("bash <<< 'find / -name x'", True),
+        ("ssh host <<< 'find . -name x'", True),
+        ("cat <<< 'find / -name x'", False),
+        ("sudo -C 3 find / -name x", True),
+        ("sudo -D /srv/app find . -name x", False),
+        ("cd ~ && env -C/srv/app find . -name x", False),
+        ("fd --base-directory ~ foo", True),
+        ("fd --base-directory ~ foo code/app", False),
+        ("fd --base-directory /srv foo ~", True),
+        ("pushd; find . -name x", False),
     ],
 )
 def test_timeouts_and_input_belong_to_their_own_command(
@@ -398,13 +408,50 @@ def test_options_of_a_shell_and_ssh_are_not_the_script(
     assert bool(detect(command, REPO, HOME)) is denied
 
 
+@pytest.mark.parametrize(
+    ("command", "denied"),
+    [
+        ("cd ~ | cat; find . -name x", False),
+        ("cd ~ & wait; find . -name x", False),
+        ("true || cd ~; find . -name x", False),
+        ("f() { cd ~; }; find . -name x", False),
+        ("(cd ~); find . -name x", False),
+        ("x=$(cd ~; pwd); find . -name x", False),
+        ("echo '; cd ~;'; find . -name x", False),
+        ("cd ~; cd -; find . -name x", False),
+        ("{ cd ~; }; find . -name x", True),
+        ("if cd ~; then find . -name x; fi", True),
+        ("f() { ls; }; cd ~; find . -name x", True),
+        ("f() { find / -name x; }; f", True),
+        ("cd src || exit; cd ~; find . -name x &", True),
+        # rg reads the rest of a script that comes from stdin.
+        ("bash <<'EOF'\ncd ~; rg foo\nEOF", False),
+        ("bash <<'EOF'\ncd ~; rg foo .\nEOF", True),
+    ],
+)
+def test_only_a_cd_that_moves_the_shell_counts(command: str, denied: bool) -> None:
+    assert bool(detect(command, REPO, HOME)) is denied
+
+
+def test_a_folder_that_is_gone_is_not_the_whole_disk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def gone() -> str:
+        raise FileNotFoundError
+
+    monkeypatch.setattr("os.getcwd", gone)
+    assert guards.check("find . -name x").action == "allow"
+    assert guards.check("find . -name x", cwd=Path("/")).action == "deny"
+
+
 def test_input_can_be_kept_as_words() -> None:
     command = "cat <<A | bash -s <<'B' x\none\nA\n$(two)\nB\nls"
     tokens = tokenize(command, keep_stdin=True)
     assert tokens == ["cat", "one", "|", "bash", "-s", "$(two)", "x", ";", "ls"]
     assert [t for t in tokens if isinstance(t, Stdin)] == ["one", "$(two)"]
     assert tokenize("rg a <b 2>c", keep_stdin=True) == ["rg", "a", ""]
-    assert tokenize("rg a <b 2>c") == ["rg", "a"]
+    assert tokenize("rg a <<< 'b c' d", keep_stdin=True) == ["rg", "a", "b c", "d"]
+    assert tokenize("rg a <b 2>c <<< d") == ["rg", "a"]
 
 
 @pytest.mark.parametrize(

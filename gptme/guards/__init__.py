@@ -94,6 +94,8 @@ _plugins_lock = threading.RLock()
 _plugins_loading = False  # only touched while holding _plugins_lock
 # The session workspace of the running ``check()``, for rules that need it apart
 # from ``cwd`` (the secret-path rule exempts it from broad system prefixes).
+# What rules get as ``cwd`` when the process has none. Compare with ``is``.
+_NO_CWD = Path(os.sep)
 _workspace: contextvars.ContextVar[Path | None] = contextvars.ContextVar(
     "gptme_guards_workspace", default=None
 )
@@ -165,7 +167,8 @@ def _wide_search_rule(
 ) -> Decision | None:
     from . import wide_search
 
-    reason = wide_search.detect(command, str(cwd), env.get("HOME"))
+    where = None if cwd is _NO_CWD else str(cwd)
+    reason = wide_search.detect(command, where, env.get("HOME"))
     return Decision("deny", reason, wide_search.RULE) if reason else None
 
 
@@ -321,7 +324,7 @@ def check(
         except OSError:
             # The process cwd was removed. That says nothing about the command,
             # so it must not make every rule fail closed.
-            cwd = Path(os.sep)
+            cwd = _NO_CWD
     ws_token = _workspace.set(workspace)
     try:
         return _run_rules(command, cwd, environ, skip)

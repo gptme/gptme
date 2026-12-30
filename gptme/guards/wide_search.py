@@ -105,6 +105,7 @@ _NAMES = {
     "fgrep": "grep",
     "ggrep": "grep",
 }
+_CHDIR = {"env": ("-C", "--chdir"), "sudo": ("-D", "--chdir")}
 _SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish"})
 _SCREEN_RE = re.compile(r"find|fd|rg|grep|du|ls|tree")
 _SECONDS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
@@ -112,15 +113,18 @@ _SECONDS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
 
 def _commands(
     tokens: Sequence[str],
-) -> Iterator[tuple[tuple[int, ...], bool, list[str]]]:
-    """``(subshell, reads a pipe, words)`` of each simple command.
+) -> Iterator[tuple[tuple[int, ...], bool, bool | None, list[str]]]:
+    """``(subshell, reads a pipe, moves the shell, words)`` of each simple command.
 
-    A subshell is the numbers of the parentheses around it, outermost first.
+    A subshell is the numbers of the parentheses around it, outermost first. A
+    ``cd`` doesn't move the shell from a pipeline or the background. After ``||``
+    or in a function nobody knows: None.
     """
     shell: tuple[int, ...] = ()
     outer: list[tuple[bool, list[str]]] = []  # commands cut in two by <(...)
     words: list[str] = []
     piped, opened = False, 0
+    maybe = function = False
     previous: str | None = None
     for token in [*tokens, Op(";")]:
         if not isinstance(token, Op):
@@ -132,14 +136,19 @@ def _commands(
             words, piped = [], False
         else:
             if words:
-                yield shell, piped, words
-            words, piped = [], token in ("|", "|&")
+                moves = not piped and token not in ("|", "|&", "&")
+                unsure = maybe or function
+                yield shell, piped, None if moves and unsure else moves, words
+                function = function and words[0] != "}"
+            words, piped, maybe = [], token in ("|", "|&"), token == "||"
             if token == ")" and outer:
                 shell = shell[:-1]
                 piped, words = outer.pop()
                 # `name()` starts a function; anything else goes on after `<(...)`.
-                if words:
-                    words = [] if previous == "(" else [*words, _SUBSTITUTED]
+                if words and previous == "(":
+                    words, function = [], True
+                elif words:
+                    words = [*words, _SUBSTITUTED]
         previous = token if isinstance(token, Op) else None
 
 
@@ -150,7 +159,10 @@ def _unwrap(words: list[str]) -> tuple[list[str], float | None]:
     names = [posixpath.basename(w) for w in before]
     if (
         "xargs" in names  # its folders come from the pipe
-        or any(re.match(r"-C|--chdir", w) for w in before)  # another folder
+        or any(  # another folder
+            name in names and any(w.startswith(options) for w in before)
+            for name, options in _CHDIR.items()
+        )
         or ("command" in names and any(re.match(r"-p?[vV]$", w) for w in before))
     ):
         return [], None
@@ -233,10 +245,12 @@ def _roots(prog: str, args: list[str], reads_stdin: bool) -> list[str]:
     if prog in ("du", "tree"):
         return positional or ["."]
     if prog == "fd":
-        named = [
-            v for name, v in options if name in ("--search-path", "--base-directory")
+        roots = [v for name, v in options if name == "--search-path"]
+        base = next((v for name, v in options if name == "--base-directory"), "")
+        return [
+            root if root.startswith(("/", "~", "$")) else posixpath.join(base, root)
+            for root in roots or positional[1:] or ["."]
         ]
-        return named or positional[1:] or ["."]
     if prog == "grep" and not (
         names & {"-r", "-R", "--recursive", "--dereference-recursive"}
         or {("-d", "recurse"), ("--directories", "recurse")} & set(options)
@@ -299,10 +313,12 @@ def _find_wide(
     home: str,
     outer: float | None = None,
     level: int = 0,
+    from_stdin: bool = False,
 ) -> str | None:
     """Why the first search that is too wide is denied.
 
-    *outer* is the ``timeout`` in seconds around the shell that runs *command*.
+    *outer* is the ``timeout`` in seconds around the shell that runs *command*,
+    and *from_stdin* says that the shell reads it from its input.
     """
     if level > _MAX_NESTING:
         return None
@@ -312,7 +328,7 @@ def _find_wide(
     fed: str | None = None  # the heredoc that reaches this command
     # A cd in a subshell ends with it.
     folders: dict[tuple[int, ...], str | None] = {(): cwd}
-    for shell, piped, words in _commands(tokens):
+    for shell, piped, moves, words in _commands(tokens):
         cwd = next(
             folders[shell[:n]]
             for n in range(len(shell), -1, -1)
@@ -326,15 +342,19 @@ def _find_wide(
         limit = min((x for x in (limit, outer) if x is not None), default=None)
         head = posixpath.basename(args[0])
         prog, rest = _NAMES.get(head, head), args[1:]
-        if prog == "popd":
+        if prog in ("cd", "pushd", "popd") and moves is not True:
+            folders[shell] = cwd if moves is False else None
+        elif prog == "popd":
             folders[shell] = None
         elif prog in ("cd", "pushd"):
             where = [a for a in rest if not a.startswith("-") or a == "-"]
-            to = where[0] if where else "~"
+            to = where[0] if where else "~" if prog == "cd" else "-"
             folders[shell] = None if to == "-" else _resolve(to, cwd, home)
         elif prog in _SHELLS:
             script = _script(rest, fed)
-            if script and (hit := _find_wide(script, cwd, home, limit, level + 1)):
+            if script and (
+                hit := _find_wide(script, cwd, home, limit, level + 1, script is fed)
+            ):
                 return hit
         elif prog == "ssh":
             remote = _remote(rest)
@@ -343,7 +363,9 @@ def _find_wide(
             if fed and shell_there and _script(run[1:], fed) is fed:
                 remote = fed  # the heredoc is the script, not data
             # A timeout around ssh ends ssh, not what it started on the other host.
-            if hit := _find_wide(remote, _REMOTE_HOME, _REMOTE_HOME, None, level + 1):
+            if hit := _find_wide(
+                remote, _REMOTE_HOME, _REMOTE_HOME, None, level + 1, remote is fed
+            ):
                 return hit
         elif prog in _VALUES or prog == "find":
             if {"--version", "--help"} & set(rest):
@@ -351,7 +373,7 @@ def _find_wide(
             if prog == "du" and limit is not None and limit <= MAX_DU_SECONDS:
                 continue
             cmd = " ".join(args)[:80]
-            for root in _roots(prog, rest, piped or bool(own)):
+            for root in _roots(prog, rest, piped or bool(own) or from_stdin):
                 path = _resolve(root, cwd, home)
                 if path is None:
                     continue

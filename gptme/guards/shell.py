@@ -583,7 +583,7 @@ class Op(str):
 
 
 class Stdin(str):
-    """What a redirection feeds the command it stands in: a heredoc body, else ``""``."""
+    """What a redirection feeds the command it stands in: its text, or ``""`` for a file."""
 
 
 _HEREDOC_RE = re.compile(r"""(['"]?)([^\s;&|()<>'"]+)\1""")
@@ -732,13 +732,14 @@ def tokenize(command: str, *, keep_stdin: bool = False) -> list[str] | None:
     its pipeline runs a shell (then it is tokenized as commands), its unquoted
     text substitutes commands, or it is never terminated (fail closed).
     With *keep_stdin* the caller decides instead: a :class:`Stdin` stands where
-    each heredoc or other input redirection was.
+    each heredoc, here-string or other input redirection was.
     Returns None for unbalanced quotes or substitutions.
     """
     tokens: list[str] = []
     word: list[str] = []
     in_word = False
     drop_next_word = False
+    here_string = False  # the word to drop is what `<<<` feeds the command
     # (delimiter, strip_tabs, quoted, token index of the redirection),
     # waiting for the end of the header line
     pending: list[tuple[str, bool, bool, int]] = []
@@ -780,6 +781,8 @@ def tokenize(command: str, *, keep_stdin: bool = False) -> list[str] | None:
         if in_word:
             if drop_next_word:
                 drop_next_word = False
+                if here_string and keep_stdin:
+                    tokens.append(Stdin("".join(word)))
             else:
                 tokens.append("".join(word))
         word.clear()
@@ -867,12 +870,13 @@ def tokenize(command: str, *, keep_stdin: bool = False) -> list[str] | None:
                 word.clear()
                 in_word = False
             end_word()
+            here_string = to_stdin and command.startswith("<<<", i)
             i += 1
             while i < n and command[i] in "<>&|":
                 i += 1
             # `<(cmd)` is a process substitution: its words are a command.
             drop_next_word = not command.startswith("(", i)
-            if keep_stdin and to_stdin and drop_next_word:
+            if keep_stdin and to_stdin and drop_next_word and not here_string:
                 tokens.append(Stdin())
         elif c in ";&|()":
             end_word()
