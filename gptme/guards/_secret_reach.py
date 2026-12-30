@@ -1537,7 +1537,7 @@ def find_secret_reach(
 
     # Each script brings its own redirect table: byte offsets start at 0 in every
     # parsed tree, so a shared one would hand a command another script's redirects.
-    pending: list[tuple[Any, dict[tuple[int, int, str], list[object]]]] = []
+    pending: list[tuple[Any, dict[tuple[int, int, str], list[Any]]]] = []
     unjudged: set[bytes] = set()  # commands with too many words in their braces
     # Braces copy a substitution: `{1..1000}$(bash -c ...)` has 1,000 equal commands,
     # and a script in each of them can do the same again. One of them is enough.
@@ -1575,7 +1575,7 @@ def find_secret_reach(
         whole_command = _is_whole_command(node, outer_roots)
         key = (
             node.text,
-            tuple(n.text for n in hoisted),  # type: ignore[attr-defined]
+            tuple(n.text for n in hoisted),
             _stdin_from_pipeline(node),
             whole_command,
         )
@@ -1588,9 +1588,9 @@ def find_secret_reach(
         # `cat docs/*.md` as an unresolved operand. Within a command the budget
         # stays shared so no operand can starve another.
         budget = _Budget()
-        extra_arg_nodes = hoisted_operands(hoisted)  # type: ignore[arg-type]
+        extra_arg_nodes = hoisted_operands(hoisted)
         node_words = _split_words(node)
-        hoisted_words = _hoisted_words(hoisted)  # type: ignore[arg-type]
+        hoisted_words = _hoisted_words(hoisted)
         if node_words is None or hoisted_words is None:
             # Not `[]`: an unsplittable command would pass unchecked, and so
             # would any secret operand beside the word that defeated the split.
