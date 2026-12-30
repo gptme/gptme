@@ -68,9 +68,10 @@ warning, unless you set ``GPTME_GUARDRAILS=enforce`` (see `Inside gptme`_).
      - Searches that read far more than they need to: ``find``, ``fd``, ``rg``,
        ``grep -r``, ``du``, ``ls -R`` and ``tree`` over the whole disk or a home
        folder, also over ``ssh`` and inside ``bash -c '...'``, and ``grep -r`` from the
-       top of a large git repository. Allowed: a depth limit of 3 or less, ``du``
-       under ``timeout 30`` or less, and any folder further down. This is about slow
-       commands, not safety, so what the rule cannot read it allows.
+       top of a large git repository. Any folder further down is allowed, and so are
+       ``find``, ``fd``, ``rg`` and ``tree`` with a depth limit of 3 or less, and ``du``
+       under ``timeout 30`` or less (it reads everything whatever its depth). This is
+       about slow commands, not safety, so what the rule cannot read it allows.
 
 Inside gptme
 ------------

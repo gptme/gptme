@@ -582,8 +582,8 @@ class Op(str):
     """A shell operator token, as opposed to a word with the same text (typed ``\\;``)."""
 
 
-class Heredoc(str):
-    """A heredoc body, among the words of the command that reads it."""
+class Stdin(str):
+    """What a redirection feeds the command it stands in: a heredoc body, else ``""``."""
 
 
 _HEREDOC_RE = re.compile(r"""(['"]?)([^\s;&|()<>'"]+)\1""")
@@ -722,7 +722,7 @@ def _feeds_shell(pipeline: list[str]) -> bool:
     return False
 
 
-def tokenize(command: str, *, keep_heredocs: bool = False) -> list[str] | None:
+def tokenize(command: str, *, keep_stdin: bool = False) -> list[str] | None:
     """Split *command* into words and :class:`Op` tokens, roughly like a shell.
 
     Quotes and backslashes are removed, ``#`` comments dropped, newlines become
@@ -731,8 +731,8 @@ def tokenize(command: str, *, keep_heredocs: bool = False) -> list[str] | None:
     a subshell before the command containing it. A heredoc body is data, unless
     its pipeline runs a shell (then it is tokenized as commands), its unquoted
     text substitutes commands, or it is never terminated (fail closed).
-    With *keep_heredocs* the caller decides instead: each body is a
-    :class:`Heredoc` where its redirection was.
+    With *keep_stdin* the caller decides instead: a :class:`Stdin` stands where
+    each heredoc or other input redirection was.
     Returns None for unbalanced quotes or substitutions.
     """
     tokens: list[str] = []
@@ -755,7 +755,7 @@ def tokenize(command: str, *, keep_heredocs: bool = False) -> list[str] | None:
         if end is None:
             return None
         inner_start = start + 1 if command[start] == "`" else start + 2
-        inner = tokenize(command[inner_start : end - 1], keep_heredocs=keep_heredocs)
+        inner = tokenize(command[inner_start : end - 1], keep_stdin=keep_stdin)
         if inner is None:
             return None
         subshell = [Op("("), *inner, Op(")"), Op("&&")]
@@ -861,6 +861,7 @@ def tokenize(command: str, *, keep_heredocs: bool = False) -> list[str] | None:
             i = header[3]
         elif c in "<>" or command.startswith("&>", i):
             # A redirection: drop a pending fd number and the target word.
+            to_stdin = c == "<" and (not in_word or "".join(word) == "0")
             if in_word and "".join(word).isdigit():
                 word.clear()
                 in_word = False
@@ -870,6 +871,8 @@ def tokenize(command: str, *, keep_heredocs: bool = False) -> list[str] | None:
                 i += 1
             # `<(cmd)` is a process substitution: its words are a command.
             drop_next_word = not command.startswith("(", i)
+            if keep_stdin and to_stdin and drop_next_word:
+                tokens.append(Stdin())
         elif c in ";&|()":
             end_word()
             drop_next_word = False
@@ -899,7 +902,7 @@ def tokenize(command: str, *, keep_heredocs: bool = False) -> list[str] | None:
                 break
             end += 1
         extra: list[str] = []
-        if not keep_heredocs and (not terminated or _feeds_shell(tokens[start:end])):
+        if not keep_stdin and (not terminated or _feeds_shell(tokens[start:end])):
             inner = tokenize(body)
             if inner is None:
                 return None
@@ -907,8 +910,8 @@ def tokenize(command: str, *, keep_heredocs: bool = False) -> list[str] | None:
         elif not quoted and (substitutions := _body_substitutions(body)):
             extra = [Op(";"), *substitutions]
         tokens[end:end] = extra
-        if keep_heredocs:
-            tokens.insert(at, Heredoc(body))
+        if keep_stdin:
+            tokens.insert(at, Stdin(body))
     return tokens
 
 

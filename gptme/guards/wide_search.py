@@ -27,7 +27,7 @@ import posixpath
 import re
 from typing import TYPE_CHECKING
 
-from .shell import Heredoc, Op, strip_wrappers, tokenize
+from .shell import WRAPPERS, Op, Stdin, strip_wrappers, tokenize
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -147,13 +147,13 @@ def _unwrap(words: list[str]) -> tuple[list[str], float | None]:
         or ("command" in names and any(re.match(r"-p?[vV]$", w) for w in before))
     ):
         return [], None
-    limit = None
-    for name in ("timeout", "gtimeout"):
-        if name in names:
-            for word in before[names.index(name) + 1 :]:
-                if m := re.fullmatch(r"(\d+(?:\.\d+)?)([smhd]?)", word):
-                    limit = float(m[1]) * _SECONDS[m[2]] or None  # 0 is no limit
-    return args, limit
+    if "timeout" not in names:
+        return args, None
+    i = names.index("timeout") + 1
+    while i < len(before) and before[i].startswith("-"):
+        i += 2 if before[i] in WRAPPERS["timeout"][0] else 1
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)([smhd]?)", "".join(before[i : i + 1]))
+    return args, float(m[1]) * _SECONDS[m[2]] or None if m else None  # 0: no limit
 
 
 def _resolve(path: str, cwd: str | None, home: str) -> str | None:
@@ -286,7 +286,7 @@ def _find_wide(
     """
     if level > _MAX_NESTING:
         return None
-    tokens = tokenize(command, keep_heredocs=True)
+    tokens = tokenize(command, keep_stdin=True)
     if tokens is None:
         return None
     fed: str | None = None  # the heredoc that reaches this command
@@ -298,9 +298,9 @@ def _find_wide(
             for n in range(len(shell), -1, -1)
             if shell[:n] in folders
         )
-        own = [w for w in words if isinstance(w, Heredoc)]
+        own = [w for w in words if isinstance(w, Stdin)]
         fed = own[-1] if own else fed if piped else None
-        args, limit = _unwrap([w for w in words if not isinstance(w, Heredoc)])
+        args, limit = _unwrap([w for w in words if not isinstance(w, Stdin)])
         if not args:
             continue
         limit = min((x for x in (limit, outer) if x is not None), default=None)
@@ -334,7 +334,7 @@ def _find_wide(
             if prog == "du" and limit is not None and limit <= MAX_DU_SECONDS:
                 continue
             cmd = " ".join(args)[:80]
-            for root in _roots(prog, rest, piped or "<" in command):
+            for root in _roots(prog, rest, piped or bool(own)):
                 path = _resolve(root, cwd, home)
                 if path is None:
                     continue

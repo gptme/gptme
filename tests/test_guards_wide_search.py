@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from gptme import guards
-from gptme.guards.shell import Heredoc, tokenize
+from gptme.guards.shell import Stdin, tokenize
 from gptme.guards.wide_search import BIG_INDEX, detect
 from gptme.hooks.confirm import ConfirmAction
 from gptme.hooks.guardrails import guardrail_hook
@@ -323,7 +323,6 @@ def test_a_linked_worktree_of_a_large_repository(tmp_path: Path) -> None:
 def test_paths_that_come_from_a_pipe_or_another_folder_are_not_judged() -> None:
     assert detect("git ls-files | xargs grep -rn foo", HOME, HOME) is None
     assert detect("env -C /srv/app find . -name x", HOME, HOME) is None
-    assert detect("cd ~ && rg foo < notes.txt", REPO, HOME) is None
 
 
 def test_check_uses_the_folder_and_home_it_is_given() -> None:
@@ -351,11 +350,37 @@ def test_gptme_warns_by_default_and_blocks_when_told_to(
         assert "[rule: wide-search]" in (result.message or "")
 
 
-def test_heredocs_can_be_kept_as_words() -> None:
+@pytest.mark.parametrize(
+    ("command", "denied"),
+    [
+        ("timeout 300 nice -n 10 du -sh /", True),
+        ("timeout -k 5 300 ionice -c 3 du -sh ~", True),
+        ("timeout 10 nice -n 40 du -sh /", False),
+        ("nice -n 40 timeout --signal=KILL 10s du -sh /", False),
+        ("timeout --signal KILL 10s du -sh /", False),
+        ("cd ~ && rg '<div'", True),
+        ("cd ~ && rg foo; echo '<done>'", True),
+        ("cd ~ && rg foo 3< notes.txt", True),
+        ("cd ~ && rg foo < notes.txt", False),
+        ("cd ~ && rg foo 0<notes.txt", False),
+        ("cd ~ && rg foo <<< text", False),
+        ("cd ~ && rg foo <<'EOF'\ntext\nEOF", False),
+        ("bash < find.sh", False),
+    ],
+)
+def test_timeouts_and_input_belong_to_their_own_command(
+    command: str, denied: bool
+) -> None:
+    assert bool(detect(command, REPO, HOME)) is denied
+
+
+def test_input_can_be_kept_as_words() -> None:
     command = "cat <<A | bash -s <<'B' x\none\nA\n$(two)\nB\nls"
-    tokens = tokenize(command, keep_heredocs=True)
+    tokens = tokenize(command, keep_stdin=True)
     assert tokens == ["cat", "one", "|", "bash", "-s", "$(two)", "x", ";", "ls"]
-    assert [t for t in tokens if isinstance(t, Heredoc)] == ["one", "$(two)"]
+    assert [t for t in tokens if isinstance(t, Stdin)] == ["one", "$(two)"]
+    assert tokenize("rg a <b 2>c", keep_stdin=True) == ["rg", "a", ""]
+    assert tokenize("rg a <b 2>c") == ["rg", "a"]
 
 
 @pytest.mark.parametrize(
