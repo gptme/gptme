@@ -679,3 +679,43 @@ def test_dot_glob_below_many_files_is_not_cut_short(tmp_path: Path) -> None:
     for number in range(200):
         (tmp_path / f"f{number}").write_text("x\n")
     assert not reads_secret("grep client_secret */.*", tmp_path)
+
+
+@pytest.mark.parametrize("reader", ["cat", "grep -r TODO"])
+def test_the_dot_folder_limit_is_each_folder_counted_twice(
+    tmp_path: Path, reader: str
+) -> None:
+    # `.*` gives `.` and `..` per folder. 128 folders use the limit exactly, so
+    # there is nothing cut short; the 129th folder does, and the answer asks.
+    for number in range(128):
+        (tmp_path / f"d{number}").mkdir()
+    assert not reads_secret(f"{reader} */.*", tmp_path)
+    (tmp_path / "d128").mkdir()
+    assert reads_secret(f"{reader} */.*", tmp_path)
+
+
+def test_a_file_parent_offers_no_dot_folders(tmp_path: Path) -> None:
+    # A file has no children, so the shell leaves `f/.*` as it is: neither `.`
+    # nor `..` can be reached through it.
+    (tmp_path / "f").write_text("x\n")
+    (tmp_path / ".env").write_text("API_KEY=synthetic\n")
+    assert not reads_secret("cat f/.*", tmp_path)
+    # A folder still has both, and `link/..` is the folder above it, so the
+    # secret below is found through a folder and through a symlink to one.
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "link").symlink_to("sub")
+    assert reads_secret("cat sub/.*/.env", tmp_path)
+    assert reads_secret("cat link/.*/.env", tmp_path)
+
+
+@pytest.mark.parametrize("reader", ["cat", "grep TODO"])
+def test_a_cut_short_dot_glob_still_asks_for_a_later_operand(
+    tmp_path: Path, reader: str
+) -> None:
+    # The first glob spends the whole dot-folder budget, so the second one adds
+    # no `.` at all. What it would have matched is unknown, and the answer asks
+    # instead of dropping the secret the `.` would reach.
+    for number in range(200):
+        (tmp_path / f"d{number}").mkdir()
+    (tmp_path / ".env").write_text("API_KEY=synthetic\n")
+    assert reads_secret(f"{reader} */.* .*/.env", tmp_path)
