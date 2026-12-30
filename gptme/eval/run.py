@@ -344,8 +344,11 @@ def _pgrp_members(pgrp: int) -> list[int]:
                 continue  # exited while scanning
             # "pid (comm) state ppid pgrp ..." -- comm may contain spaces/parens
             fields = stat.rpartition(")")[2].split()
-            if len(fields) > 2 and fields[0] != "Z" and int(fields[2]) == pgrp:
-                members.append(int(entry.name))
+            try:
+                if len(fields) > 2 and fields[0] != "Z" and int(fields[2]) == pgrp:
+                    members.append(int(entry.name))
+            except ValueError:
+                continue  # malformed stat row must not abort the scan
         return members
     try:
         out = subprocess.run(
@@ -360,7 +363,10 @@ def _pgrp_members(pgrp: int) -> list[int]:
     for line in out.splitlines():
         parts = line.split()
         if len(parts) >= 3 and parts[1] == str(pgrp) and not parts[2].startswith("Z"):
-            members.append(int(parts[0]))
+            try:
+                members.append(int(parts[0]))
+            except ValueError:
+                continue
     return members
 
 
@@ -389,7 +395,9 @@ def _graceful_killpg(pgrp: int, grace_period: float = 2.0) -> None:
     # Grace period expired: force kill the remaining members, but not ourselves
     for pid in others:
         try:
-            os.kill(pid, signal.SIGKILL)
+            # A member may have exited or left the group since the scan.
+            if os.getpgid(pid) == pgrp:
+                os.kill(pid, signal.SIGKILL)
         except ProcessLookupError:
             pass  # already gone
 

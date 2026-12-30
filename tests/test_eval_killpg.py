@@ -84,3 +84,60 @@ def test_pgrp_members_survives_process_name_that_is_not_utf8():
     finally:
         child.kill()
         child.wait()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX")
+@pytest.mark.slow
+def test_graceful_killpg_skips_pid_no_longer_in_group():
+    """A PID from a stale scan must not kill a process outside the group."""
+    setup = (
+        "import gptme.eval.run as run\n"
+        "child = subprocess.Popen([sys.executable, '-c', "
+        "'import time; print(1, flush=True); time.sleep(60)'], "
+        "stdout=subprocess.PIPE, start_new_session=True)\n"
+        "child.stdout.readline()\n"
+        "run._pgrp_members = lambda pgrp: [os.getpid(), child.pid]"
+    )
+    after = (
+        "time.sleep(0.1)\n"
+        "try:\n"
+        "    assert child.poll() is None, 'killed process outside the group'\n"
+        "finally:\n"
+        "    if child.poll() is None: child.kill()\n"
+        "    child.wait()"
+    )
+    p = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            _KILLPG_SCRIPT.format(setup=setup, grace=0, after=after),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert p.returncode == 0, p.stderr
+
+
+@pytest.mark.parametrize("source", ["proc", "ps"])
+def test_pgrp_members_skips_malformed_rows(monkeypatch, tmp_path, source):
+    """An unreadable row must not hide valid members later in the scan."""
+    import gptme.eval.run as run
+
+    if source == "proc":
+        (tmp_path / "self").mkdir()
+        (tmp_path / "self" / "stat").touch()
+        for pid, row in [(123, "123 (bad) S 1 invalid"), (456, "456 (ok) S 1 42")]:
+            (tmp_path / str(pid)).mkdir()
+            (tmp_path / str(pid) / "stat").write_text(row)
+    else:
+        monkeypatch.setattr(
+            run.subprocess,
+            "run",
+            lambda *a, **kw: subprocess.CompletedProcess(
+                a, 0, stdout="invalid 42 S\n456 42 S\n"
+            ),
+        )
+    monkeypatch.setattr(run, "Path", lambda path: tmp_path)
+    assert run._pgrp_members(42) == [456]
