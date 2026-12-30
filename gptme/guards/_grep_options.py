@@ -174,7 +174,9 @@ def grep_environment(roots: Iterable[Any], readers: Iterable[str]) -> tuple[bool
     """Whether a script may turn POSIX mode on, and whether it may set GREP_OPTIONS.
 
     `set -a; set -o posix` exports POSIXLY_CORRECT without naming it. A computed name
-    counts for POSIX mode only: that costs a second reading, GREP_OPTIONS a refusal.
+    counts for POSIX mode only: that costs a second reading, GREP_OPTIONS a refusal, and
+    `eval "$(brew shellenv)"; grep ...` must not be refused. So a script that puts the
+    name GREP_OPTIONS together from variables is not noticed.
     """
     posix = "POSIXLY_CORRECT" in os.environ
     sets_options = False

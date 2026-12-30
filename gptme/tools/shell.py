@@ -1695,7 +1695,8 @@ class ShellSession:
         # The guards judge one command at a time, so none may change how a later grep
         # reads its options. A reset could be undone (a DEBUG trap, a function named
         # `builtin`), readonly can't. The first command of the shell is gptme's own;
-        # `unset` is for what a startup file set.
+        # `unset` is for what a startup file set. This is not for a command that replaces
+        # the shell or defines a function named grep: no reset holds against those.
         variables = " ".join(GREP_VARIABLES)
         full_command += f"unset {variables} 2>/dev/null || :; readonly {variables}\n"
         # Capture the status before querying the physical cwd. Hex gives
