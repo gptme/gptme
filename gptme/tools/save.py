@@ -150,7 +150,7 @@ class _AppendTarget:
     ) -> "_AppendTarget":
         """Read the file once, in chunks, or not at all if it is still as ``seen``."""
         try:
-            f = open(path, "rb", opener=_open_without_waiting)
+            f = os.fdopen(_open_without_waiting(path), "rb")
         except FileNotFoundError:
             return cls()
         with f:
@@ -207,9 +207,11 @@ class _AppendTarget:
         return None
 
 
-def _open_without_waiting(path: str, flags: int) -> int:
+def _open_without_waiting(path: Path) -> int:
     """Opening a FIFO waits for a writer, and a file can be swapped for one."""
-    return os.open(path, flags | getattr(os, "O_NONBLOCK", 0))
+    # Windows has no O_NONBLOCK, and changes line endings without O_BINARY.
+    flags = getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    return os.open(path, os.O_RDONLY | flags)
 
 
 def _decodes(
@@ -244,6 +246,25 @@ def _inspect_for_append(
             metadata={"tool_status": "failed"},
         )
     return target
+
+
+def _resolve_writable(path_display: Path) -> Path:
+    """Resolve a path that save and append may write, or raise ValueError."""
+    path = resolve_in_workspace(path_display)
+    check_not_conversation_config(path)
+
+    # Path traversal protection: validate relative paths stay within cwd
+    # Absolute paths are intentional and allowed, relative paths should not escape cwd
+    if not path_display.is_absolute():
+        cwd = current_workspace()
+        try:
+            path.relative_to(cwd)
+        except ValueError as err:
+            raise ValueError(
+                f"Path traversal detected: {path_display} resolves to {path} "
+                f"which is outside current directory {cwd}"
+            ) from err
+    return path
 
 
 def _is_non_regular(path: Path) -> bool:
@@ -385,20 +406,7 @@ def execute_save_impl(
         baseline.validate(path_display)
 
     # Print full path to give agent feedback about where exactly the file is saved
-    path = resolve_in_workspace(path)
-    check_not_conversation_config(path)
-
-    # Path traversal protection: validate relative paths stay within cwd
-    # Absolute paths are intentional and allowed, relative paths should not escape cwd
-    if not path_display.is_absolute():
-        cwd = current_workspace()
-        try:
-            path.relative_to(cwd)
-        except ValueError as err:
-            raise ValueError(
-                f"Path traversal detected: {path_display} resolves to {path} "
-                f"which is outside current directory {cwd}"
-            ) from err
+    path = _resolve_writable(path)
 
     # Re-check at use time: the target may have been swapped for a FIFO while
     # the confirmation prompt was pending.
@@ -517,20 +525,7 @@ def execute_append_impl(
 
     assert path
     path_display = path
-    path = resolve_in_workspace(path)
-    check_not_conversation_config(path)
-
-    # Path traversal protection: validate relative paths stay within cwd
-    # (matches the same check in execute_save_impl)
-    if not path_display.is_absolute():
-        cwd = current_workspace()
-        try:
-            path.relative_to(cwd)
-        except ValueError as err:
-            raise ValueError(
-                f"Path traversal detected: {path_display} resolves to {path} "
-                f"which is outside current directory {cwd}"
-            ) from err
+    path = _resolve_writable(path)
 
     # Re-check at use time: the target may have been swapped for a FIFO while
     # the confirmation prompt was pending.
@@ -668,6 +663,18 @@ def _validate_and_execute(
     if not path:
         yield Message("system", "No path provided")
         return
+
+    if operation == "append":
+        # Before the checks and the preview below read the file.
+        try:
+            _resolve_writable(path)
+        except ValueError as err:
+            yield Message(
+                "system",
+                f"Append aborted: {err}",
+                metadata={"tool_status": "failed"},
+            )
+            return
 
     # Opening a FIFO or device blocks (the preview reads it before the user is
     # even asked), so refuse anything that exists but is not a regular file.

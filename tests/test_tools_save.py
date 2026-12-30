@@ -469,6 +469,26 @@ def test_append_tool_path_traversal_relative(tmp_path: Path):
         os.chdir(original_cwd)
 
 
+def test_append_outside_the_workspace_reads_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The refusal must not tell what is in the file, or that there is one."""
+    outside = tmp_path / "bank.csv"
+    outside.write_bytes("Käse\n".encode("cp1252"))
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+
+    def no_read(*args, **kwargs):
+        raise AssertionError("read before the path was checked")
+
+    monkeypatch.setattr("gptme.tools.save._read_tail_text", no_read)
+    monkeypatch.setattr("gptme.tools.save._AppendTarget.inspect", no_read)
+    (message,) = execute_append("Brötchen", ["../bank.csv"], None)
+    assert "Path traversal detected" in message.content
+    assert "UTF-8" not in message.content
+
+
 def test_append_tool_path_traversal_symlink(tmp_path: Path, requires_symlinks):
     """Test that symlink-based path traversal is blocked for append."""
     import os
@@ -800,7 +820,7 @@ def test_append_refuses_unreadable_existing_file(
         events.append(hook_type)
         yield from ()
 
-    def refuse(path: str, flags: int) -> int:
+    def refuse(path: Path) -> int:
         raise PermissionError("denied")
 
     monkeypatch.setattr(Path, "open", fake_open)
