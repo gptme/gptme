@@ -1270,7 +1270,7 @@ def test_startup_script_without_python3_on_path(
     venv = tmp_path / "tool venv" / "bin"
     venv.mkdir(parents=True)
     gptme = venv / "gptme"
-    gptme.write_text("#!/bin/bash\necho 'gptme ran'\n")
+    gptme.write_text('#!/bin/bash\necho "gptme ran, PATH=$PATH"\n')
     gptme.chmod(0o755)
     (tools / "gptme").symlink_to(gptme)
     if beside_gptme:
@@ -1296,7 +1296,8 @@ def test_startup_script_without_python3_on_path(
         assert "python3 not found on PATH" in log.read_text()
         return
     assert proc.returncode == 0, proc.stderr
-    assert "gptme ran" in log.read_text()
+    # The agent's own commands must not see gptme's environment.
+    assert f"gptme ran, PATH={tools}\n" in log.read_text()
 
     # The check that needs Python still works.
     (work / "prompt.md").write_text("\u00a0/shell echo hi\n", encoding="utf-8")
