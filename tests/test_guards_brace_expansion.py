@@ -213,7 +213,9 @@ def test_braces_that_reach_a_secret_file(folder: Path, command: str) -> None:
         "{cat,notes.txt}",
         "{ cat notes.txt; }",
         "grep -E 'a{1,2}' notes.txt",
-        "grep -r --exclude='[^n]*' client .",
+        "grep -r --exclude='[!n]*' client .",
+        "grep -r --exclude-dir='s*' client sub/",
+        "grep -r --exclude-dir=sub/ client .",
         "grep -r --exclude-dir='s*' client",
         "grep --exclude='p*' client sub/prod.env",
         "grep --include='*.txt' client sub/prod.env notes.txt",
@@ -302,3 +304,31 @@ def test_closing_brace_that_is_text_hides_no_file(tmp_path: Path, command: str) 
     assert "hunter2" in shown.stdout
     assert reads_secret(command, tmp_path)
     assert not is_allowlisted(command, cwd=tmp_path)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # With this variable, [^n] is "^ or n". It can also be set in the session.
+        "POSIXLY_CORRECT=1 grep -r --exclude='[^n]*' client .",
+        "export POSIXLY_CORRECT=1; grep -r --exclude-dir='[^x]*' client .",
+        "POSIXLY_CORRECT=1 grep -r --exclude-from=skip.txt client .",
+        "POSIXLY_CORRECT=1 grep -r --include='[^p]*' client .",
+        # Without it, "not n".
+        "grep -r --include='[^n]*' client .",
+        # The name of the folder is "sub/" for grep.
+        "grep -r --exclude-dir=sub client sub/",
+        "grep -r --exclude-dir=sub client ./sub//",
+        "grep -r --exclude-dir=sub/ client sub/",
+        "grep -r --exclude-dir=sub client s*/",
+        "x=/; grep -r --exclude-dir=sub client sub$x",
+    ],
+)
+def test_filter_that_skips_less_than_it_seems(folder: Path, command: str) -> None:
+    (folder / "skip.txt").write_text("[^n]*\n")
+    shown = subprocess.run(
+        ["bash", "-c", command], capture_output=True, text=True, cwd=folder, check=False
+    )
+    assert "prod.env" in shown.stdout or "client_secret" in shown.stdout
+    assert reads_secret(command, folder)
+    assert not is_allowlisted(command, cwd=folder)

@@ -466,9 +466,10 @@ def _parse_grep(
             result.pattern_file = True
             result.pattern_files.append(value)
         elif flag in {"include", "exclude"}:
-            result.filters.append((flag == "include", _bash_glob_pattern(value)))
+            result.filters.append((flag == "include", value))
         elif flag == "exclude_dir":
-            result.exclude_dirs.append(_bash_glob_pattern(value))
+            # grep drops a slash at the end of the pattern, but not of the folder.
+            result.exclude_dirs.append(value.rstrip("/") or value)
         elif flag == "exclude_from":
             try:
                 path = (
@@ -486,9 +487,7 @@ def _parse_grep(
             for record in data.split(b"\n"):
                 record = record.rstrip(b" \t\r\v\f")
                 if record:
-                    result.filters.append(
-                        (False, _bash_glob_pattern(os.fsdecode(record)))
-                    )
+                    result.filters.append((False, os.fsdecode(record)))
         elif flag == "d":
             # The value may be shortened too: `-d rec`.
             value = _full_long_option(value, _GREP_DIRECTORY_ACTIONS)
@@ -1305,18 +1304,31 @@ def _matches_values(grep: _Grep, path: str) -> bool:
     return False
 
 
+def _filter_matches(name: str, pattern: str, *, include: bool) -> bool:
+    """Whether a file name filter of grep counts for *name*.
+
+    `[^a]` is "not a", but with POSIXLY_CORRECT set, which can't be seen here, it is
+    "^ or a". An include counts in either reading, an exclude only in both.
+    """
+    readings = {pattern, _bash_glob_pattern(pattern)}
+    matches = [fnmatch.fnmatchcase(name, reading) for reading in readings]
+    return any(matches) if include else all(matches)
+
+
 def _selected(grep: _Grep, path: str, root: str) -> bool:
     basename = Path(path).name
     # GNU grep uses the last matching rule; an initial include changes the
     # default to exclusion, while an initial exclude leaves it inclusion.
     selected = not grep.filters or not grep.filters[0][0]
     for include, pattern in grep.filters:
-        if fnmatch.fnmatchcase(basename, pattern):
+        if _filter_matches(basename, pattern, include=include):
             selected = include
     if not selected:
         return False
     dirs = Path(os.path.relpath(path, root)).parts[:-1]
-    return not any(fnmatch.fnmatchcase(d, p) for d in dirs for p in grep.exclude_dirs)
+    return not any(
+        _filter_matches(d, p, include=False) for d in dirs for p in grep.exclude_dirs
+    )
 
 
 def _operand_spellings(path: str, operand: str) -> list[str]:
@@ -1352,7 +1364,7 @@ def _named_file_selected(grep: _Grep, path: str, operand: str) -> bool:
     selected = not grep.filters or not grep.filters[0][0]
     for include, pattern in grep.filters:
         if any(
-            fnmatch.fnmatchcase(n, pattern)
+            _filter_matches(n, pattern, include=include)
             for n in (names if include else [os.path.basename(path)])
         ):
             selected = include
@@ -1393,12 +1405,19 @@ def _excludes_operand(grep: _Grep, path: str, operand: str) -> bool:
     """Whether ``--exclude-dir`` skips a folder named on the command line.
 
     grep compares the name as typed, and never skips `.`: neither `*` nor the name
-    of the current folder keeps it from searching there.
+    of the current folder keeps it from searching there. A slash at the end belongs
+    to the name, so `--exclude-dir=sub` doesn't skip `sub/`.
     """
     if os.path.basename(operand.rstrip("/")) == ".":
         return False
     name = Path(path).name
-    return any(fnmatch.fnmatchcase(name, p) for p in grep.exclude_dirs)
+    names = {f"{name}/" if operand.endswith("/") else name}
+    if set("$`") & set(operand):  # the slash can come out of a variable
+        names = {name, f"{name}/"}
+    return any(
+        all(_filter_matches(n, p, include=False) for n in names)
+        for p in grep.exclude_dirs
+    )
 
 
 def _check_reader_path(
