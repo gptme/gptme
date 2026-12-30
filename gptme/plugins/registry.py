@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib
 import logging
 import pkgutil
+import threading
 from typing import TYPE_CHECKING
 
 from .entrypoints import discover_entrypoint_plugins
@@ -26,6 +27,11 @@ logger = logging.getLogger(__name__)
 _all_plugins: list[GptmePlugin] = []
 _initialized = False
 _initialized_plugins: set[str] = set()
+# Serializes discovery so concurrent callers (e.g. gptme-server request threads)
+# cannot both pass the ``_initialized_plugins`` check and run a plugin's
+# ``init()`` twice. Reentrant so a plugin ``init()`` that itself triggers
+# discovery or ``clear_registry()`` on the same thread cannot deadlock.
+_discovery_lock = threading.RLock()
 
 
 def get_all_plugins() -> list[GptmePlugin]:
@@ -108,6 +114,15 @@ def discover_all_plugins(
     Returns:
         List of all discovered :class:`GptmePlugin` instances.
     """
+    with _discovery_lock:
+        return _discover_all_plugins_locked(folder_paths, enabled_plugins, errors)
+
+
+def _discover_all_plugins_locked(
+    folder_paths: list[Path] | None,
+    enabled_plugins: list[str] | None,
+    errors: list[tuple[str, Exception]] | None,
+) -> list[GptmePlugin]:
     global _initialized
     plugins: list[GptmePlugin] = []
     enabled_set = frozenset(enabled_plugins) if enabled_plugins is not None else None
@@ -185,9 +200,10 @@ def discover_all_plugins(
 def clear_registry() -> None:
     """Clear the plugin registry.  Useful in tests."""
     global _initialized
-    _all_plugins.clear()
-    _initialized_plugins.clear()
-    _initialized = False
+    with _discovery_lock:
+        _all_plugins.clear()
+        _initialized_plugins.clear()
+        _initialized = False
     # Also clear the entrypoints LRU cache so re-discovery picks up changes.
     from .entrypoints import clear_entrypoint_cache
 

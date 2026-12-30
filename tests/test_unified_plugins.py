@@ -868,6 +868,89 @@ class TestUnifiedRegistry:
         assert errors[0][0] == "bad_init"
         assert isinstance(errors[0][1], RuntimeError)
 
+    def test_concurrent_discovery_inits_plugin_once(self):
+        """Concurrent discover_all_plugins() calls run a plugin's init() once."""
+        import threading
+        import time
+
+        init_calls = 0
+        init_calls_lock = threading.Lock()
+
+        def slow_init(config):
+            nonlocal init_calls
+            with init_calls_lock:
+                init_calls += 1
+            time.sleep(0.05)
+
+        plugin = GptmePlugin(name="concurrent-plugin", init=slow_init)
+        barrier = threading.Barrier(4)
+        results: list[list[GptmePlugin]] = []
+        failures: list[BaseException] = []
+
+        def worker():
+            try:
+                barrier.wait()
+                results.append(discover_all_plugins())
+            except BaseException as exc:  # pragma: no cover - reported below
+                failures.append(exc)
+
+        with (
+            patch(
+                "gptme.plugins.registry.discover_entrypoint_plugins",
+                return_value=(plugin,),
+            ),
+            patch(
+                "gptme.plugins.registry._discover_legacy_provider_plugins",
+                return_value=[],
+            ),
+            patch("gptme.config.get_config") as mock_config,
+        ):
+            mock_config.return_value = MagicMock()
+            threads = [threading.Thread(target=worker) for _ in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+
+        assert not failures
+        assert len(results) == 4
+        assert init_calls == 1
+
+    def test_init_may_reenter_discovery(self):
+        """A plugin init() that triggers discovery on the same thread must not deadlock."""
+        import threading
+
+        done = threading.Event()
+        calls = 0
+
+        def reentrant_init(config):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                discover_all_plugins()
+
+        plugin = GptmePlugin(name="reentrant-plugin", init=reentrant_init)
+
+        def run():
+            with (
+                patch(
+                    "gptme.plugins.registry.discover_entrypoint_plugins",
+                    return_value=(plugin,),
+                ),
+                patch(
+                    "gptme.plugins.registry._discover_legacy_provider_plugins",
+                    return_value=[],
+                ),
+                patch("gptme.config.get_config") as mock_config,
+            ):
+                mock_config.return_value = MagicMock()
+                discover_all_plugins()
+            done.set()
+
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        assert done.wait(timeout=10), "discover_all_plugins deadlocked on re-entry"
+
 
 # --- Provider plugin backward compatibility ---
 
