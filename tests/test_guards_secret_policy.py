@@ -379,6 +379,9 @@ def test_pattern_file_does_not_replace_implicit_search_root(
         "ln -nfs .env x; bash -c 'cat x'",
         "ln -nfs .env x; $READER x",
         "for i in 1 2; do cat x; ln -nfs .env x; done",
+        # The override approves the command it is on, not the commands after it.
+        "AGENT_ALLOW_CREDENTIAL_READ=1 ln -s .env x; cat x",
+        "AGENT_ALLOW_CREDENTIAL_READ=1 ln -s .env x && cat x",
     ],
 )
 def test_creating_and_reading_a_credential_alias_is_denied(
@@ -737,3 +740,42 @@ def test_conservative_exclusion_boundary(
     assert judge(command, tmp_path) == "deny"
     assert judge(supported, tmp_path) == "allow"
     assert judge(command, tmp_path, policy="default") == "allow"
+
+
+@pytest.fixture
+def hidden_only(tmp_path: Path) -> Path:
+    # Only a hidden credential: no visible name for a glob to match instead.
+    (tmp_path / ".env").write_text("FIRST=synthetic\n")
+    (tmp_path / "plain.txt").write_text("ordinary\n")
+    return tmp_path
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "shopt -s dotglob; cat *",
+        "GLOBIGNORE=x; cat *",
+        "shopt -s nocaseglob; cat .ENV*",
+        "shopt -s dotglob && grep ordinary *",
+        "export GLOBIGNORE=x; cat *",
+    ],
+)
+def test_glob_settings_widen_what_a_glob_reaches(
+    command: str, hidden_only: Path
+) -> None:
+    assert judge(command, hidden_only) == "deny"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat *",
+        "cat plain*",
+        "shopt -s nocaseglob; cat PLAIN*",
+        "shopt -s dotglob; cat plain.txt",
+    ],
+)
+def test_glob_without_a_hidden_reach_stays_allowed(
+    command: str, hidden_only: Path
+) -> None:
+    assert judge(command, hidden_only) == "allow"

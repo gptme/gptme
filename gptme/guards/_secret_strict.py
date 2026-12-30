@@ -148,7 +148,13 @@ def _is_list(word: Word) -> bool:
     )
 
 
-def _operand_paths(word: Word, cwd: str | None, budget: _Budget) -> list[str]:
+# Shell settings that make a glob find more than it does by default.
+_GLOB_SETTING_RE = re.compile(r"\b(?:dotglob|nocaseglob|GLOBIGNORE)\b")
+
+
+def _operand_paths(
+    word: Word, cwd: str | None, budget: _Budget, *, widest: bool = False
+) -> list[str]:
     if any(f.kind == "unquoted" and "{" in f.text for f in word.fragments):
         raise _Unresolved
     if word.globs and (
@@ -167,7 +173,9 @@ def _operand_paths(word: Word, cwd: str | None, budget: _Budget) -> list[str]:
     paths = [
         path
         for pattern in patterns
-        for path in _expand(pattern, budget, workspace=Path(cwd) if cwd else None)
+        for path in _expand(
+            pattern, budget, workspace=Path(cwd) if cwd else None, widest=widest
+        )
     ]
     if budget.expansion_truncated:
         raise _Unresolved
@@ -275,15 +283,22 @@ def _changes_directory(words: tuple[Word, ...]) -> bool:
     )
 
 
+def _command_words(words: tuple[Word, ...]) -> tuple[Word, ...] | None:
+    """*words* from the command name on; None if there is no name."""
+    while words and words[0].value in _KEYWORDS and len(words[0].fragments) == 1:
+        words = words[1:]
+    while words and _ASSIGNMENT_RE.match(words[0].value):
+        words = words[1:]
+    return words or None
+
+
 def _simple_command(words: tuple[Word, ...]) -> tuple[Word, ...] | None:
     """*words* from the command name on; None if a read is approved or no name."""
     while words and words[0].value in _KEYWORDS and len(words[0].fragments) == 1:
         words = words[1:]
     if _read_override(words):
         return None
-    while words and _ASSIGNMENT_RE.match(words[0].value):
-        words = words[1:]
-    return words or None
+    return _command_words(words)
 
 
 def _links_credential(words: tuple[Word, ...]) -> bool:
@@ -322,12 +337,19 @@ def _reads_new_alias(commands: list[tuple[Word, ...]]) -> bool:
     The link does not exist yet, so its reader looks like it opens a plain file.
     A loop can put the reader first. Creating the link alone prints nothing.
     """
-    simple = [words for c in commands if (words := _simple_command(c))]
-    return any(map(_links_credential, simple)) and any(map(_may_read, simple))
+    # An override approves the command it is on. On a reader that skips the
+    # read; on ``ln`` it must not hide the link from the commands after it.
+    links = [words for c in commands if (words := _command_words(c))]
+    readers = [words for c in commands if (words := _simple_command(c))]
+    return any(map(_links_credential, links)) and any(map(_may_read, readers))
 
 
 def _segment_reason(
-    words: tuple[Word, ...], cwd: str | None, reader_env: set[str]
+    words: tuple[Word, ...],
+    cwd: str | None,
+    reader_env: set[str],
+    *,
+    widest: bool = False,
 ) -> str | None:
     while words and words[0].value in _KEYWORDS and len(words[0].fragments) == 1:
         words = words[1:]
@@ -470,7 +492,7 @@ def _segment_reason(
             if recursive or word.globs:
                 raise _Unresolved
             continue
-        for path in _operand_paths(word, cwd, budget):
+        for path in _operand_paths(word, cwd, budget, widest=widest):
             selected = (
                 search is None
                 or not filtered
@@ -509,6 +531,10 @@ def detect(command: str, cwd: Path | None, env: Mapping[str, str]) -> str | None
     }
     if _reads_new_alias(commands):
         return READ_REASON  # deliberately extend the old snapshot-only boundary
+    # A command that sets dotglob, nocaseglob or GLOBIGNORE changes what every
+    # later glob finds, so expand as the widest bash would. Reading the text
+    # also covers a setting inside `eval` or a function; false hits only widen.
+    widest = _GLOB_SETTING_RE.search(command) is not None
     try:
         for words in commands:
             # Assignments precede the command or belong to a shell declaration;
@@ -533,7 +559,7 @@ def detect(command: str, cwd: Path | None, env: Mapping[str, str]) -> str | None
                     )
                 break
             reader_env.update(assignments & {"POSIXLY_CORRECT", "RIPGREP_CONFIG_PATH"})
-            if reason := _segment_reason(words, here, reader_env):
+            if reason := _segment_reason(words, here, reader_env, widest=widest):
                 return reason
             if _changes_directory(words):
                 here = None
