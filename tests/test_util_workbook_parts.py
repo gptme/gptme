@@ -395,6 +395,34 @@ def test_keeps_each_earlier_file_once_and_for_a_week(tmp_path, state):
     assert second.exists()
 
 
+def test_keeps_what_a_command_made_of_an_earlier_copy(tmp_path):
+    def kept(note: str) -> Path:
+        return Path(note.split("as it was before: `")[1].split("`")[0])
+
+    book = write(tmp_path / "budget.xlsx")
+    original = book.read_bytes()
+    before = workbooks_in("python edit.py budget.xlsx", tmp_path)
+    write(book, drawing=TEXT_BOX)
+    copy = kept(lost_parts_note(before))
+
+    # The model starts again from the copy, more than a week later, and the
+    # command works on both files.
+    old = time.time() - workbook_parts._KEEP_COPIES_SECONDS - 60
+    os.utime(copy.parent, (old, old))
+    write(book)
+    before = workbooks_in(f"python edit.py budget.xlsx {copy}", tmp_path)
+    assert len(before) == 2
+    edited = write(copy, drawing=PICTURE).read_bytes()
+    write(book, drawing=TEXT_BOX)
+    notes = lost_parts_note(before).splitlines()[1:3]
+
+    assert copy.read_bytes() == edited
+    for note in notes:
+        assert kept(note) != copy
+        assert kept(note).name == "budget.xlsx"
+        assert kept(note).read_bytes() == original
+
+
 def test_says_it_in_the_plural(tmp_path):
     book = write(tmp_path / "budget.xlsx", drawing=TEXT_BOX * 2)
     before = workbooks_in("python edit.py budget.xlsx", tmp_path)

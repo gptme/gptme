@@ -15,7 +15,7 @@ import shutil
 import stat
 import time
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -186,22 +186,30 @@ def workbooks_in(command: str, cwd: Path) -> dict[Path, Workbook]:
     return found
 
 
-def _keep(name: str, data: bytes) -> Path:
+def _keep(name: str, data: bytes, in_use: Collection[Path]) -> Path:
     """Save the file as it was; the same content is kept only once.
 
     Not just the latest per file: that one may be damaged already, by the
-    command before.
+    command before. The files in use are those the command worked on. An earlier
+    copy can be one of them, and what the command made of it must stay.
     """
-    folder = get_state_dir() / "workbooks"
+    folder = get_state_dir().resolve() / "workbooks"
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    place = folder / hashlib.sha256(data).hexdigest()[:16]
+    digest = hashlib.sha256(data).hexdigest()[:16]
+    place = folder / digest
+    number = 1
+    while (copy := place / name) in in_use and _read(copy, len(data)) != data:
+        number += 1
+        place = folder / f"{digest}-{number}"
     place.mkdir(mode=0o700, exist_ok=True)
-    copy = place / name
     copy.write_bytes(data)
     os.utime(place)
+    busy = {path.parent for path in in_use}
     for earlier in folder.iterdir():
         with contextlib.suppress(OSError):  # another gptme may remove it, too
-            if earlier.stat().st_mtime < time.time() - _KEEP_COPIES_SECONDS:
+            if earlier in busy:
+                os.utime(earlier)
+            elif earlier.stat().st_mtime < time.time() - _KEEP_COPIES_SECONDS:
                 shutil.rmtree(earlier)
     return copy
 
@@ -222,7 +230,7 @@ def lost_parts_note(before: dict[Path, Workbook]) -> str:
         if not lost:
             continue
         try:
-            copy = _keep(path.name, old.data)
+            copy = _keep(path.name, old.data, before)
             kept = f" The file as it was before: `{copy}`."
             if _sandbox():
                 kept += " Commands in the sandbox can't open it, the user can."
