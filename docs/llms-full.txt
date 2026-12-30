@@ -23709,7 +23709,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 409,010 source lines · 641,633 test lines · generated 2026-12-30T13:33:12+00:00
+Profile: **monorepo** · 409,010 source lines · 641,633 test lines · generated 2026-12-30T16:05:50+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23722,7 +23722,7 @@ Counts exclude prose and configuration files.
 | 5,057 | `gptme/tools/shell.py` | Tools | 52 |
 | 4,715 | `gptme/server/session_step.py` | Server | 99 |
 | 4,241 | `gptme/llm/llm_openai.py` | LLM | 75 |
-| 4,039 | `webui/src/utils/api.ts` | Web UI | 43 |
+| 4,039 | `webui/src/utils/api.ts` | Web UI | 42 |
 | 3,859 | `gptme/logmanager/manager.py` | Core | 71 |
 | 3,307 | `gptme/tools/subagent/api.py` | Tools | 48 |
 | 3,016 | `gptme/tools/computer.py` | Tools | 7 |
@@ -23748,7 +23748,7 @@ Counts exclude prose and configuration files.
 | 36972 | 4,241 | 75 | `gptme/llm/llm_openai.py` |
 | 36816 | 5,057 | 52 | `gptme/tools/shell.py` |
 | 32745 | 3,859 | 71 | `gptme/logmanager/manager.py` |
-| 26792 | 4,039 | 43 | `webui/src/utils/api.ts` |
+| 26485 | 4,039 | 42 | `webui/src/utils/api.ts` |
 | 23149 | 3,307 | 48 | `gptme/tools/subagent/api.py` |
 | 17207 | 2,624 | 42 | `gptme/tools/subagent/execution.py` |
 | 15826 | 1,948 | 65 | `gptme/server/api_v2_sessions.py` |
@@ -23786,7 +23786,7 @@ Counts exclude prose and configuration files.
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
 | 2026-W52 | 38b893ea56 | 401,373 | 622,740 | `gptme/server/api_v2.py` (6,983) |
-| 2026-W53 | 8f912f0e86 | 409,010 | 641,633 | `gptme/server/api_v2.py` (7,079) |
+| 2026-W53 | e166b3ded9 | 409,010 | 641,633 | `gptme/server/api_v2.py` (7,079) |
 
 
    :parser: myst_parser.parsers.docutils_
