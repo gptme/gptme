@@ -1056,6 +1056,18 @@ class TestFileToolSecretPaths:
         assert "PRIVATE KEY" not in out
         assert "Secret path access blocked" in out
 
+    def test_read_without_a_path_denied_in_a_secret_directory(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        secret_dir = tmp_path / ".ssh"
+        secret_dir.mkdir()
+        (secret_dir / "id_work").write_text("PRIVATE KEY\n")
+        monkeypatch.chdir(secret_dir)
+        out = self._execute(monkeypatch, ToolUse("read", None, None, {}))
+        assert "id_work" not in out
+        assert "Secret path access blocked" in out
+
     def test_hashline_edit_secret_path_denied(self, tmp_path, monkeypatch):
         from gptme.tools import load_tool
 

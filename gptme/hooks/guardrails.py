@@ -189,6 +189,8 @@ def _read_secret_path_reason(
             for line in preview.splitlines()
             if line.strip() and not line.strip().startswith("#")
         ]
+    # Without a path, read lists the working directory.
+    path_candidates = path_candidates or ["."]
     from ..tools.read import _configured_read_root
     from ..util.workspace import current_workspace
 

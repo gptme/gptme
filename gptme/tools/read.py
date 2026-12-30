@@ -81,6 +81,9 @@ def _get_read_paths(
     The kwargs and args entry points always carry a single path (tool-format
     callers and CLI invocations). The markdown code-block entry point may
     contain multiple newline-separated paths for batch reading.
+
+    A call that names nothing at all means the working directory: models make
+    one to look around, and asking the user to approve "{}" helps nobody.
     """
     if kwargs and kwargs.get("path"):
         return [Path(kwargs["path"]).expanduser()]
@@ -93,7 +96,9 @@ def _get_read_paths(
             if line.strip() and not line.strip().startswith("#")
         ]
         return paths
-    return []
+    if kwargs and ("start_line" in kwargs or "end_line" in kwargs):
+        return []  # lines of a file whose name is missing
+    return [Path(".")]
 
 
 _MAX_DIR_ENTRIES = 100
@@ -685,7 +690,7 @@ tool = ToolSpec(
         Parameter(
             name="path",
             type="string",
-            description="File or directory path.",
+            description="File or directory path (default: working directory).",
             required=False,
         ),
         Parameter(
