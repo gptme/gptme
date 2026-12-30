@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
@@ -63,11 +64,17 @@ def _clip(text: str, limit: int) -> str:
     return text[:limit] + "..." if len(text) > limit else text
 
 
+_CONTEXT_LABEL = re.compile(
+    r"^(?:User's original request|User later|Assistant(?: \(background only\))?): ",
+    re.MULTILINE,
+)
+
+
 def _naming_context(messages: list[Message]) -> str:
     """What the title is made from: the user's own words first.
 
     Tool output is left out, and of the assistant only the first reply to the
-    latest request is used. Later steps describe a subtask, not the conversation.
+    latest request (not to a "yes, go on") is used. Later steps describe a subtask, not the conversation.
     """
     turns = [m for m in messages if not (m.metadata or {}).get("context_only")]
     requests = _user_requests(turns)
@@ -82,7 +89,7 @@ def _naming_context(messages: list[Message]) -> str:
     for i in later[-3:]:
         context += f"User later: {_clip(turns[i].content, 300)}\n"
     reply = next(
-        (m for m in turns[(later or requests)[-1] :] if m.role == "assistant"), None
+        (m for m in turns[(later or requests[:1])[-1] :] if m.role == "assistant"), None
     )
     if reply:
         context += f"Assistant (background only): {_clip(reply.content, 200)}\n"
@@ -186,9 +193,7 @@ def _generate_llm_name(
 
         # Check if context has enough substance for meaningful naming
         # Strip role prefixes and check actual content length
-        content_only = "".join(
-            line.partition(": ")[2] for line in context.splitlines(keepends=True)
-        ).strip()
+        content_only = _CONTEXT_LABEL.sub("", context).strip()
         min_context_length = (
             50  # Minimum characters needed for LLM to generate meaningful title
         )

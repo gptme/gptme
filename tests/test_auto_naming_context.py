@@ -90,3 +90,21 @@ def test_an_existing_name_is_never_replaced(tmp_path, monkeypatch):
     messages = [Message("user", GOAL), *_steps(1)]
     assert auto_naming.try_auto_name(config, messages, "test/model") is None
     assert config.name == "My title"
+
+
+def test_reply_to_an_acknowledgment_is_not_the_background(monkeypatch):
+    messages = [
+        Message("user", GOAL),
+        *_steps(1, "I will set up ArchiveBox."),
+        Message("user", "yes, go on"),
+        *_steps(1, "Reading the SQLite index over SSH."),
+    ]
+    context = _prompt(messages, monkeypatch)
+    assert "I will set up ArchiveBox." in context
+    assert "over SSH" not in context
+
+
+def test_a_request_of_several_lines_is_long_enough_to_name(monkeypatch):
+    request = "Refactor\n\nthe login handler in auth.py to use async DB calls"
+    messages = [Message("user", request), *_steps(1, "Sure.")]
+    assert request in (_prompt(messages, monkeypatch) or "")
