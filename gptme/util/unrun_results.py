@@ -349,11 +349,14 @@ def cut_while_streaming(
     line = output[output.rfind("\n", 0, -1) + 1 :]
     if not line.startswith("```") or _writes_checkpoint(messages):
         return None
-    return _first_cut(
-        output,
-        _result_after_call(output, tool_format),
-        _change_before_results(output, tool_format),
-    )
+    if (
+        _result_after_call(output, tool_format) is None
+        and _change_before_results(output, tool_format) is None
+    ):
+        return None
+    # The reply ends here, so this is the check at its end: a result that the
+    # model wrote before the calls has to go as well.
+    return cut_invented_result(output, messages, tool_format)
 
 
 # --- claims in the final answer ---------------------------------------------

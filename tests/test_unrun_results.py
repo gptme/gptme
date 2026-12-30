@@ -112,6 +112,16 @@ def test_a_change_waits_for_what_the_reply_asked_to_see(between):
     assert next(cut for cut in cuts if cut) == expected
 
 
+def test_an_invented_result_before_the_waiting_change_is_still_cut():
+    text = f"I ran it.\n\n{RESULT}\n\n{READ}\n\n```save a.py\n"
+    # The stream ends at the change, so no later check sees the reply.
+    assert cut_while_streaming(text) == f"I ran it.\n\n{REMOVED_MARKER}"
+    real = [ran("python test_a.py", "OK")]
+    copy = f"{real[0].content}\n\n{READ}"
+    cut = cut_while_streaming(f"{copy}\n\n```save a.py\n", real)
+    assert cut == f"{copy}\n\n{WAIT_MARKER}"
+
+
 def test_every_read_before_the_change_runs():
     reads = f"{READ}\n\n```shell\ncat b.py\n```"
     assert cut_invented_result(f"{reads}\n\n{SAVE}") == f"{reads}\n\n{WAIT_MARKER}"
