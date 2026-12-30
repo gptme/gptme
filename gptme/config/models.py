@@ -331,7 +331,7 @@ class ProviderConfig:
             if val is not None and not isinstance(val, str):
                 raise TypeError(f"provider {key} must be a string")
         if self.tool_format not in (None, "markdown", "xml", "tool"):
-            raise ValueError(
+            raise TypeError(
                 "provider tool_format must be one of 'markdown', 'xml', 'tool'"
             )
 
