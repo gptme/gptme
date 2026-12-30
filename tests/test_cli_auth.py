@@ -1,5 +1,6 @@
 """Tests for the `gptme-auth login` device flow."""
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -197,7 +198,33 @@ def test_openrouter_prints_url_before_browser_launch(no_browser: bool) -> None:
             main, ["openrouter"] + (["--no-browser"] if no_browser else [])
         )
     assert result.exit_code == 0, (result.output, result.exception)
-    save.assert_called_once_with("env.OPENROUTER_API_KEY", "sk-or-test-cli", local=True)
+    save.assert_called_once_with(
+        "env.OPENROUTER_API_KEY", "sk-or-test-cli", local=True, reload=False
+    )
+
+
+@pytest.mark.parametrize("main_config", ["[env\n", '[hooks]\nscripts = "invalid"\n'])
+def test_openrouter_saves_key_without_reloading_broken_main_config(
+    isolate_user_config: Path, main_config: str
+) -> None:
+    """A broken main config must not turn a successful local write into failure."""
+    import tomllib
+
+    isolate_user_config.write_text(main_config, encoding="utf-8")
+    with patch(
+        "gptme.llm.llm_openrouter_subscription.oauth_get_api_key",
+        return_value="sk-or-v1-minted-key",
+    ):
+        result = CliRunner().invoke(main, ["openrouter", "--no-browser"])
+    saved = tomllib.loads(
+        isolate_user_config.with_name("config.local.toml").read_text(encoding="utf-8")
+    )
+    assert saved["env"]["OPENROUTER_API_KEY"] == "sk-or-v1-minted-key"
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert "Authentication successful" in result.output
+    assert "created but not saved" not in result.output
+    assert "OPENROUTER_API_KEY=sk-or-v1-minted-key" not in result.output
+    assert isolate_user_config.read_text(encoding="utf-8") == main_config
 
 
 @pytest.mark.parametrize(

@@ -823,7 +823,7 @@ def auth_openrouter(no_browser: bool):
     from ..config import set_config_value
 
     try:
-        set_config_value("env.OPENROUTER_API_KEY", api_key, local=True)
+        set_config_value("env.OPENROUTER_API_KEY", api_key, local=True, reload=False)
     except Exception as exc:
         # The OAuth exchange already minted a permanent key on the user's
         # OpenRouter account; the only copy is in memory. Print it so it is
