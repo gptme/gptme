@@ -36,7 +36,8 @@ BANK = "Empfänger;Betrag\r\nBäckerei Größenwahn;-7,40 €\r\nCafé Köln;-12
         ("Er schrieb „Gruß“ und ‚Spaß‘ – mehr nicht.\n".encode("cp1252"), "cp1252"),
         ("«\u00a0C’est mangé\u00a0», dit Zoé…\n".encode("cp1252"), "cp1252"),
         ("„GROß“\n".encode("cp1252"), "cp1252"),
-        ("«LE CAFÉ’S»\n".encode("cp1252"), "cp1252"),
+        ("« LE CAFÉ’S »\n".encode("cp1252"), "cp1252"),
+        ("Elle a dit «\u00a0c’est mangé\u00a0» hier.\n".encode("cp1252"), "cp1252"),
     ],
 )
 def test_reads_text_in_another_encoding(data: bytes, codec: str) -> None:
@@ -94,6 +95,12 @@ def test_leaves_everything_else_alone(data: bytes) -> None:
         "XX\u0305",
         "ΑΒΓ",
         "Oʻzbekiston",
+        "SKɔ",
+        # Chinese and Japanese directly after a small letter, where it has "é »".
+        "a充",
+        "ok无",
+        "ok八",
+        "a頻",
     ],
 )
 def test_one_word_shows_that_a_damaged_file_is_utf8(word: str) -> None:
