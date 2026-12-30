@@ -3,6 +3,7 @@
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -114,6 +115,112 @@ def test_finds_uv_installed_next_to_xdg_data_home(machine):
 
     assert result.returncode == 0, result.stderr
     assert "gptme installed: 1.2.3" in result.stdout
+
+
+RECEIPT = """[tool]
+requirements = [
+    { name = "gptme", extras = ["browser", "server"], specifier = "==0.39.0" },
+    { name = "wikipedia" },
+    { name = "pandas", extras = ["excel"], specifier = ">=2" },
+    { name = "my-plugin", editable = "/home/sam/my plugin" },
+    { name = "tool", git = "https://example.com/t.git?rev=v1" },
+]
+"""
+
+
+@pytest.fixture
+def updating(machine):
+    """A machine where `uv tool install` has put an older gptme, with additions."""
+    bin_dir, home, run = machine
+    # One argument a line, as they can have spaces.
+    _write(
+        bin_dir / "uv",
+        UV_STUB.replace('echo "uv $*"', "printf '%s\\n' uv \"$@\"").replace(
+            '"tool dir --bin")',
+            '"tool dir") echo "$HOME/tools" ;;\n  "tool dir --bin")',
+        ),
+    )
+    tool = home / "tools" / "gptme"
+    (tool / "bin").mkdir(parents=True)
+    (tool / "bin" / "python").symlink_to(sys.executable)
+    (tool / "uv-receipt.toml").write_text(RECEIPT, encoding="utf-8")
+    return tool, home, run
+
+
+@pytest.mark.parametrize(
+    ("args", "package"),
+    [
+        ((), "gptme[browser,server]"),
+        (("--extras", "datascience"), "gptme[datascience,browser,server]"),
+        (("--no-extras",), "gptme"),
+    ],
+)
+def test_update_keeps_what_was_added(updating, args, package):
+    _, home, run = updating
+
+    result = run(*args)
+
+    assert result.returncode == 0, result.stderr
+    calls = (home / "calls").read_text().splitlines()
+    install = calls[calls.index("--force") :]
+    # The version is the one thing not kept: it would stop the update.
+    assert install[: install.index(package) + 1] == [
+        "--force",
+        "--python",
+        ">=3.11.5,<3.15",
+        "--with",
+        "wikipedia",
+        "--with",
+        "pandas[excel]>=2",
+        "--with-editable",
+        "/home/sam/my plugin",
+        "--with",
+        "tool @ git+https://example.com/t.git@v1",
+        package,
+    ]
+    assert "wikipedia" in result.stdout
+
+
+def test_update_keeps_what_was_added_when_uv_is_not_on_path(updating):
+    tool, home, run = updating
+    bin_dir = home.parent / "bin"
+    (bin_dir / "uv").rename(home / "uv-stub")
+    _write(bin_dir / "curl", BOOTSTRAP_CURL)
+    default = home / ".local" / "share" / "uv" / "tools"
+    default.mkdir(parents=True)
+    tool.rename(default / "gptme")
+
+    result = run()
+
+    assert result.returncode == 0, result.stderr
+    calls = (home / "calls").read_text().splitlines()
+    assert "wikipedia" in calls
+    assert "gptme[browser,server]" in calls
+
+
+def test_update_says_so_when_it_cannot_read_what_was_added(updating):
+    tool, home, run = updating
+    (tool / "uv-receipt.toml").write_text("not toml", encoding="utf-8")
+
+    result = run()
+
+    assert result.returncode == 0, result.stderr
+    assert "Could not read what you added" in result.stderr
+    assert "gptme[browser]" in (home / "calls").read_text().splitlines()
+
+
+def test_update_that_fails_says_how_to_start_over(updating):
+    _, home, run = updating
+    stub = home.parent / "bin" / "uv"
+    _write(
+        stub, stub.read_text().replace('"tool install"*)', '"tool install"*) exit 2')
+    )
+
+    result = run()
+
+    assert result.returncode == 1
+    assert "uv tool uninstall gptme" in result.stderr
+    assert "Installation complete" not in result.stdout
 
 
 def test_failed_uv_bootstrap_is_an_error(machine):

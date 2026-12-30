@@ -67,6 +67,45 @@ resolve() (
   printf '%s/%s\n' "$(CDPATH='' cd -P -- "$(dirname "$file")" && pwd)" "${file##*/}"
 )
 
+# What an earlier `uv tool install` put into gptme: its extras on the first line, then
+# the options for the packages added with --with. $1 is the folder of the installed gptme.
+# Its own Python reads the receipt; the machine may have no other.
+read_receipt() {
+  "$1/bin/python" -I - "$1/uv-receipt.toml" 2>/dev/null <<'PY'
+import sys
+import tomllib
+from urllib.parse import parse_qsl, urlsplit, urlunsplit
+
+
+def spell(r):
+    extras = "[%s]" % ",".join(r["extras"]) if r.get("extras") else ""
+    for key in ("editable", "directory", "path"):
+        if key in r:
+            return r[key] + extras
+    name = r["name"] + extras
+    if "git" in r:
+        url = urlsplit(r["git"])
+        query = dict(parse_qsl(url.query))
+        ref = query.get("rev") or query.get("tag") or query.get("branch")
+        folder = query.get("subdirectory")
+        name += " @ git+" + urlunsplit(url._replace(query="", fragment=""))
+        name += "@" + ref if ref else ""
+        return name + ("#subdirectory=" + folder if folder else "")
+    if "url" in r:
+        return name + " @ " + r["url"]
+    return name + r.get("specifier", "")
+
+
+with open(sys.argv[1], "rb") as f:
+    requirements = tomllib.load(f)["tool"]["requirements"]
+lines = [",".join(e for r in requirements if r["name"] == "gptme" for e in r.get("extras", []))]
+for r in requirements:
+    if r["name"] != "gptme":
+        lines += ["--with-editable" if "editable" in r else "--with", spell(r)]
+print("\n".join(lines))
+PY
+}
+
 confirm() {
   [ "$YES" -eq 1 ] && return 0
   # When piped from curl, stdin is the script — read from the terminal directly.
@@ -109,17 +148,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# --- build package spec ---
+# --- choose source ---
 if [ "$DEV" -eq 1 ]; then
   PKG_BASE="git+https://github.com/gptme/gptme.git"
 else
   PKG_BASE="gptme"
-fi
-
-if [ "$NO_EXTRAS" -eq 1 ] || [ -z "$EXTRAS" ]; then
-  PKG="$PKG_BASE"
-else
-  PKG="${PKG_BASE}[${EXTRAS}]"
 fi
 
 # --- detect installer ---
@@ -141,6 +174,45 @@ else
   ok "No uv, and no pipx with Python 3.11.5+; uv will be installed first"
 fi
 
+# --- keep what was added to an installed gptme ---
+# `uv tool install` replaces it, with its extras and added packages. pipx keeps them.
+set --
+if [ "$INSTALLER" = "uv" ]; then
+  # uv can be missing from PATH and still have installed gptme: look in its default folder.
+  TOOL=$(uv tool dir 2>/dev/null) || TOOL="${UV_TOOL_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/uv/tools}"
+  TOOL="$TOOL/gptme"
+  if [ -f "$TOOL/uv-receipt.toml" ]; then
+    if KEPT=$(read_receipt "$TOOL"); then
+      KEPT_EXTRAS=
+      FIRST=1
+      while IFS= read -r line; do
+        if [ "$FIRST" -eq 1 ]; then KEPT_EXTRAS=$line; FIRST=0; else set -- "$@" "$line"; fi
+      done <<EOF
+$KEPT
+EOF
+      OLD_IFS=$IFS
+      IFS=,
+      for extra in $KEPT_EXTRAS; do
+        case ",$EXTRAS," in
+          *",$extra,"*) ;;
+          *) EXTRAS="${EXTRAS:+$EXTRAS,}$extra" ;;
+        esac
+      done
+      IFS=$OLD_IFS
+    else
+      warn "Could not read what you added to gptme earlier. Extras and packages other than"
+      warn "the ones below will be gone; add them again after this."
+    fi
+  fi
+fi
+
+# --- build package spec ---
+if [ "$NO_EXTRAS" -eq 1 ] || [ -z "$EXTRAS" ]; then
+  PKG="$PKG_BASE"
+else
+  PKG="${PKG_BASE}[${EXTRAS}]"
+fi
+
 # --- show plan ---
 say "Installing: gptme"
 if [ "$DEV" -eq 1 ]; then
@@ -150,6 +222,13 @@ else
 fi
 if [ "$NO_EXTRAS" -eq 0 ] && [ -n "$EXTRAS" ]; then
   printf '  extras:   %s\n' "$EXTRAS"
+fi
+if [ $# -gt 0 ]; then
+  printf '  keeping: '
+  for arg in "$@"; do
+    case "$arg" in --with|--with-editable) ;; *) printf ' %s' "$arg" ;; esac
+  done
+  printf '\n'
 fi
 if [ "$BOOTSTRAP_UV" -eq 1 ]; then
   printf '  via:      uv (installed from %s)\n\n' "$UV_INSTALL_URL"
@@ -180,7 +259,11 @@ say "Installing gptme..."
 case "$INSTALLER" in
   uv)
     # Running this again upgrades, and replaces a gptme that something else installed.
-    uv tool install --upgrade --force --python "$UV_PYTHON_RANGE" "$PKG"
+    uv tool install --upgrade --force --python "$UV_PYTHON_RANGE" "$@" "$PKG" || {
+      # Such as a plugin whose folder has moved. uv leaves the installed gptme as it was.
+      [ $# -eq 0 ] || warn "If a package under \"keeping\" is the reason, run: uv tool uninstall gptme, and then this again."
+      die "uv could not install gptme."
+    }
     BIN_DIR=$(uv tool dir --bin)
     ;;
   pipx)

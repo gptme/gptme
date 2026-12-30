@@ -53,6 +53,22 @@ If ``uv`` is not installed, you can install it using pip, pipx, or your system p
 
    system-dependencies
 
+Updating
+~~~~~~~~
+
+To see whether there is a newer version, and the command that installs it, run ``gptme-doctor``.
+It is one of these, depending on how you installed gptme:
+
+.. code-block:: bash
+
+    uv tool upgrade gptme
+    # or
+    pipx upgrade gptme
+
+If you used the one-line installer and don't know which one it chose, ``uv tool list`` and
+``pipx list`` show it. Your chats and settings stay as they are, and so do extras and
+packages you added. What changed is in the :doc:`changelog <changelog>`.
+
 Usage
 -----
 
