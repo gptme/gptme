@@ -1178,7 +1178,7 @@ def classify_generation_error(error_message: str) -> str:
             "Add credits or switch models, then retry."
         )
     # describe_rejected_credentials' text already says what to do: only label it
-    if re.match(r"^\S+ rejected the (?:api key|sign-in) \(401:", lowered):
+    if re.match(r"^\S+ rejected the (?:api key|sign-in) \(\d{3}:", lowered):
         return f"Authentication failed — {error_message}"
     if (
         status_code == "401"

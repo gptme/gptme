@@ -539,6 +539,16 @@ class TestUnvalidatableProviders:
         assert msg == ""
 
 
+@pytest.mark.parametrize("status", [400, 401])
+def test_wrong_xai_key(status):
+    """xAI answers 400 to a wrong key."""
+    with patch("gptme.llm.validate.requests.get") as get:
+        get.return_value.status_code = status
+        is_valid, msg = validate_api_key("xai-wrong", "xai")
+    assert not is_valid
+    assert msg == "Invalid API key. Please check your key and try again."
+
+
 class TestProviderDocs:
     """Tests for provider documentation URLs."""
 
