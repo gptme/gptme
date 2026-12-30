@@ -1,5 +1,6 @@
 import atexit
 import base64
+import os
 import shutil
 import tempfile
 from pathlib import Path
@@ -10,8 +11,10 @@ from .types import Files
 class FileStore:
     """File store for eval working directories with automatic cleanup."""
 
-    # Track all created temp dirs for cleanup
-    _temp_dirs: list[Path] = []
+    # Track all created temp dirs for cleanup, with the pid that created each.
+    # A forked eval process inherits this dict, so it must not remove a
+    # directory its parent still uses.
+    _temp_dirs: dict[Path, int] = {}
     _cleanup_registered: bool = False
 
     def __init__(self, working_dir: Path | None = None):
@@ -21,7 +24,7 @@ class FileStore:
         else:
             self.working_dir = Path(tempfile.mkdtemp(prefix="gptme-evals-"))
             self._is_temp = True
-            FileStore._temp_dirs.append(self.working_dir)
+            FileStore._temp_dirs[self.working_dir] = os.getpid()
             # Register cleanup on first temp dir creation
             if not FileStore._cleanup_registered:
                 atexit.register(FileStore._cleanup_all)
@@ -32,8 +35,7 @@ class FileStore:
         """Clean up the working directory if it was auto-created."""
         if self._is_temp and self.working_dir.exists():
             shutil.rmtree(self.working_dir, ignore_errors=True)
-            if self.working_dir in FileStore._temp_dirs:
-                FileStore._temp_dirs.remove(self.working_dir)
+            FileStore._temp_dirs.pop(self.working_dir, None)
 
     def __enter__(self) -> "FileStore":
         return self
@@ -43,13 +45,18 @@ class FileStore:
 
     @classmethod
     def _cleanup_all(cls) -> None:
-        """Clean up all remaining temp directories on exit."""
-        for temp_dir in cls._temp_dirs[
-            :
-        ]:  # Copy list to avoid mutation during iteration
-            if temp_dir.exists():
-                shutil.rmtree(temp_dir, ignore_errors=True)
-        cls._temp_dirs.clear()
+        """Remove the temp directories this process created.
+
+        Runs at interpreter exit, and from the eval timeout handler, which
+        ends the process without running ``atexit``. Directories inherited
+        from a parent process through ``fork`` are left alone.
+        """
+        pid = os.getpid()
+        for temp_dir, owner in list(cls._temp_dirs.items()):
+            if owner != pid:
+                continue
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            cls._temp_dirs.pop(temp_dir, None)
 
     def upload(self, files: Files):
         for name, content in files.items():

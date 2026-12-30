@@ -30,6 +30,7 @@ from .agents import Agent, GPTMe
 from .agents.claude_code import ClaudeCodeAgent, is_claude_code_model
 from .cost import CostSummary, get_eval_costs, token_fields_from_cost
 from .execenv import DockerExecutionEnv, OpenShellExecutionEnv, SimpleExecutionEnv
+from .filestore import FileStore
 from .pass_rate_gate import apply_gate, load_pass_rate_data
 from .types import (
     CaseResult,
@@ -1040,6 +1041,19 @@ def act_process(
         cleanup_process_group()
 
     # handle SIGTERM (parent join-timeout calls Process.terminate)
+    #
+    # Forced-termination guarantees (see "Timeouts" in docs/evals.rst):
+    #
+    # - Kept: what ``stdout``/``stderr`` (``StreamTee``) captured before the
+    #   signal, the cost snapshot, and the duration. They are written to
+    #   ``sync_dict`` first, so a later kill cannot lose them.
+    # - Cleaned up here: ``FileStore`` temp directories this process created.
+    #   Their ``atexit`` hook never runs, because the process ends by SIGKILL.
+    # - Lost: ``finally`` blocks and ``atexit`` callbacks, and anything still
+    #   in a userspace buffer (an unflushed ``open()``, a subprocess's stdio).
+    #   Running arbitrary callbacks here could hang on the agent's own locks
+    #   or let the agent resume, and the parent kills this process anyway
+    #   after about a second.
     def sigterm_handler(*_):
         # Ignore further SIGTERM before writing: _graceful_killpg sends
         # SIGTERM to our own process group, which would re-enter this
@@ -1056,6 +1070,10 @@ def act_process(
             "cost": _cost_snapshot(),
         }
         _write_result_unless_success(sync_dict, result_timeout)
+        try:
+            FileStore._cleanup_all()
+        except Exception:
+            subprocess_logger.exception("Temp workspace cleanup failed")
         cleanup_process_group()
 
     signal.signal(signal.SIGTERM, sigterm_handler)

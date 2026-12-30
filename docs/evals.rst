@@ -65,6 +65,29 @@ However, we recommend running it in Docker to improve isolation and reproducibil
 Create ``eval_results`` first: if Docker creates it, it belongs to root and the
 results can't be saved after the run.
 
+Timeouts
+--------
+
+When an eval exceeds its timeout, the eval process is sent SIGTERM and, shortly
+after, SIGKILL. It does not resume the agent and does not exit cleanly, so what
+survives is deliberately limited:
+
+- **Kept:** stdout and stderr the eval had captured before the signal, the cost
+  snapshot, and the duration. They are reported as the result with status
+  ``timeout``.
+- **Cleaned up:** temporary workspaces created by ``FileStore`` (for example by
+  ``SimpleExecutionEnv()`` without a ``working_dir``). Their ``atexit`` hook
+  cannot run, so the SIGTERM handler removes them.
+- **Lost:** ``finally`` blocks and ``atexit`` callbacks registered by an agent,
+  and anything still in a userspace buffer, such as an unflushed file or a
+  subprocess's stdio. Running arbitrary callbacks from the handler could hang
+  on the agent's own locks, and the process is killed within seconds anyway.
+  An agent that needs a resource released after a timeout must not rely on
+  Python cleanup code; write files unbuffered or flush them as it goes.
+
+The eval's child processes are terminated as a group, and the agent's
+``workspace_dir`` and ``log_dir`` are kept for inspection.
+
 Policy-governed sandboxes
 -------------------------
 
