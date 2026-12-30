@@ -1322,6 +1322,11 @@ def _handle_openai_transient_error(
                 # diagnostic when the body identifies a credits/budget cause.
                 # A generic 402 (e.g. "Unauthorized") gets no diagnostic so we
                 # don't mislabel auth failures as out-of-credits.
+                # The diagnostic is advice only: the error raised below carries the
+                # provider's reason, and quoting it here showed it twice.
+                from .recovery import restore_provider_reason  # fmt: skip
+
+                restore_provider_reason(e)  # str(e) can be just the code
                 if any(
                     hint in combined_error
                     for hint in ("affordable", "more credits", "fewer max_tokens")
@@ -1337,9 +1342,7 @@ def _handle_openai_transient_error(
                         "OpenAI/OpenRouter 402 insufficient credits — the request "
                         "reservation exceeds available key budget. Lower the "
                         "reservation by setting --max-tokens (or GPTME_MAX_TOKENS), "
-                        "or top up / switch the key. "
-                        "Detail: %s",
-                        combined_error[:500],
+                        "or top up / switch the key."
                     )
                 elif any(
                     hint in combined_error
@@ -1357,14 +1360,10 @@ def _handle_openai_transient_error(
                     # or gateway (e.g. the gptme.ai LLM gateway). Non-transient:
                     # the account/key needs a top-up or switch, retrying will not
                     # help. See: https://github.com/gptme/gptme-cloud/issues/61
-                    from .recovery import restore_provider_reason  # fmt: skip
-
-                    restore_provider_reason(e)  # str(e) can be just the code
                     logger.warning(
                         "402 payment required — the provider or gateway reports "
                         "the account is out of credits. Top up or switch the API "
-                        "key / account; gptme will not retry. Detail: %s",
-                        str(e)[:500],
+                        "key / account; gptme will not retry."
                     )
             elif e.status_code == 400 and (
                 "does not support tools" in combined_error  # Ollama
