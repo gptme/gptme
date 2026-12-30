@@ -11,7 +11,7 @@ import re
 import shlex
 from dataclasses import dataclass, field, replace
 from typing import Any
-from urllib.parse import SplitResult, urlsplit
+from urllib.parse import SplitResult, quote, urlsplit
 
 import tomlkit
 
@@ -535,7 +535,7 @@ class MCPRegistry:
             results = []
 
             # The API returns servers in a 'servers' array
-            servers = data.get("servers", [])
+            servers = data.get("servers") or []
 
             for item in servers:
                 # The actual server data is nested under a 'server' key
@@ -585,7 +585,7 @@ class MCPRegistry:
                             install_command = f"pip install {pinned_id}"
 
                     # Add package arguments if needed
-                    pkg_args = stdio_pkg.get("packageArguments", [])
+                    pkg_args = stdio_pkg.get("packageArguments") or []
                     for arg in pkg_args:
                         if arg.get("isRequired"):
                             arg_name = arg.get("name", "")
@@ -732,7 +732,8 @@ class MCPRegistry:
         # If no exact match, try to get by ID if it looks like a UUID
         if len(name) > 20 and "-" in name:
             try:
-                url = f"{self.OFFICIAL_REGISTRY_URL}/{self.OFFICIAL_REGISTRY_API_VERSION}/servers/{name}"
+                encoded_name = quote(name, safe="")
+                url = f"{self.OFFICIAL_REGISTRY_URL}/{self.OFFICIAL_REGISTRY_API_VERSION}/servers/{encoded_name}"
                 response = requests.get(url, timeout=10)
                 response.raise_for_status()
 
@@ -757,7 +758,7 @@ class MCPRegistry:
                     version=metadata.get("version", ""),
                     install_command="",
                 )
-            except requests.RequestException:
+            except (requests.RequestException, ValueError):
                 pass
 
         # Return first partial match if no exact match found
