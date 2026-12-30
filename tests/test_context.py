@@ -1617,7 +1617,8 @@ def test_include_paths_fetches_confirmed_urls_in_fresh_context(
     from gptme.util.context import include_paths
 
     monkeypatch.delenv("GPTME_DISABLE_PATH_INCLUDE", raising=False)
-    monkeypatch.setenv("GPTME_FRESH", "1" if fresh else "0")
+    # Project config takes precedence over GPTME_FRESH; pin the mode directly.
+    monkeypatch.setattr("gptme.util.context.use_fresh_context", lambda: fresh)
     msg = Message("user", "Summarize https://example.com")
     fake_content = "Example page content"
 
