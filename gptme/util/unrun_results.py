@@ -156,8 +156,12 @@ def _result_after_call(text: str, tool_format: str | None = None) -> int | None:
     return None
 
 
-def _change_before_results(text: str, tool_format: str | None = None) -> int | None:
-    """End of the last call before a file change that could not know its result.
+def _change_before_results(
+    text: str, tool_format: str | None = None
+) -> tuple[int, int] | None:
+    """A file change that could not know the result of the call before it.
+
+    Returns where that call ends and where the change starts.
 
     Calls run once the reply has ended, so after ``cat a.py`` a patch in the same
     reply rests on a guess of what is in the file (gptme/gptme#6542). Several
@@ -189,7 +193,7 @@ def _change_before_results(text: str, tool_format: str | None = None) -> int | N
             return None
         # With nothing left to run, the turn would end without the change.
         calls = ToolUse.iter_from_content(text[:end], tool_format_override="markdown")
-        return end if any(call.is_runnable for call in calls) else None
+        return (end, at) if any(call.is_runnable for call in calls) else None
     return None
 
 
@@ -322,9 +326,12 @@ def cut_invented_result(
     )
 
 
-def _first_cut(text: str, invented: int | None, early: int | None) -> str | None:
-    if early is not None and (invented is None or early < invented):
-        return f"{text[:early].rstrip()}\n\n{WAIT_MARKER}"
+def _first_cut(
+    text: str, invented: int | None, change: tuple[int, int] | None
+) -> str | None:
+    # An invented result between the call and the change is still an invented one.
+    if change is not None and (invented is None or change[1] <= invented):
+        return f"{text[: change[0]].rstrip()}\n\n{WAIT_MARKER}"
     if invented is None:
         return None
     kept = text[:invented].rstrip()

@@ -116,6 +116,9 @@ def test_an_invented_result_before_the_waiting_change_is_still_cut():
     text = f"I ran it.\n\n{RESULT}\n\n{READ}\n\n```save a.py\n"
     # The stream ends at the change, so no later check sees the reply.
     assert cut_while_streaming(text) == f"I ran it.\n\n{REMOVED_MARKER}"
+    # Between the call and the change, streamed or not.
+    fake = f"{READ}\n\n```stdout\nx\n```\n\n{SAVE}"
+    assert cut_invented_result(fake) == f"{READ}\n\n{REMOVED_MARKER}"
     real = [ran("python test_a.py", "OK")]
     copy = f"{real[0].content}\n\n{READ}"
     cut = cut_while_streaming(f"{copy}\n\n```save a.py\n", real)
