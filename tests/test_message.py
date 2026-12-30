@@ -46,6 +46,14 @@ def test_toml():
     assert ms[1].hide == msg2.hide
 
 
+def test_str_is_the_full_content_and_repr_stays_short():
+    content = "first line\n" + "x" * 100
+    msg = Message("system", content)
+
+    assert str(msg) == f"{msg}" == content
+    assert repr(msg) == "<Message role=system content=first line...>"
+
+
 def test_get_codeblocks():
     # single codeblock only
     msg = Message(
