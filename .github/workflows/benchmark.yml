@@ -241,7 +241,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # Linux on every pull request; the Mac half only on master pushes (and
+        # manual runs): macOS runners are the scarce ones.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest"]') }}
     steps:
     - uses: actions/checkout@v7
 
