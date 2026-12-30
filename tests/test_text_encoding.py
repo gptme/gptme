@@ -45,6 +45,19 @@ BANK = "Empfänger;Betrag\r\nBäckerei Größenwahn;-7,40 €\r\nCafé Köln;-12
         ('"«\u00a0c’est mangé\u00a0», dit-il"\r\n'.encode("cp1252"), "cp1252"),
         ("«\u00a02 cafés, un thé\u00a0»\r\n".encode("cp1252"), "cp1252"),
         ("Elle a dit «\u00a0c’est mangé\u00a0» hier.\n".encode("cp1252"), "cp1252"),
+        # Quotations in quotations.
+        *(
+            (f"Au marché : {line}\n".encode("cp1252"), "cp1252")
+            for line in (
+                "«\u00a0Il a crié “GRAND CAFÉ” cet été\u00a0»",
+                "«\u00a0“CAFÉ” cet été\u00a0»",
+                "«\u00a0“CAFÉ” dit-il\u00a0»",
+                "«\u00a0C’est “été”\u00a0!\u00a0»",
+                "«\u00a0Il dit “été”\u00a0»",
+                "«Il dit “été”»",
+                "«\u00a0Un “café…”, un “thé…” et ‹\u00a0l’été\u00a0›, au marché\u00a0»",
+            )
+        ),
     ],
 )
 def test_reads_text_in_another_encoding(data: bytes, codec: str) -> None:
@@ -120,6 +133,11 @@ def test_one_word_shows_that_a_damaged_file_is_utf8(word: str) -> None:
     assert guess_text(b"\x93Hi\r\n" + text.encode()) is None
     assert guess_text(text.encode().rstrip() + b" \x93Hi\n") is None
     assert guess_text(b"\x93Hi\x94 " + text.encode()) is None
+
+
+def test_an_open_quotation_does_not_hide_vietnamese() -> None:
+    line = b"Some plain words \xab\xa0Hi " + "Quốc and more\n".encode()
+    assert guess_text(line) is None
 
 
 def test_a_character_cut_by_the_limit_is_no_error() -> None:

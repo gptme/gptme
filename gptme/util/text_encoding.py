@@ -36,12 +36,20 @@ _SHARP_S_AND_QUOTE = re.compile(
 # "â" is left out: in UTF-8, the lines of a table start with it. Of the capitals only
 # "É" counts, and only after two others: in UTF-8 it starts the "ɔ" of "Kɔ", and the
 # rest start accents, Greek, Russian, Hebrew and more.
+# Quotations can stand in each other, as in "« il dit “été” »", so an opening quote may
+# also follow another one, and the inner closing quote may follow the letter directly
+# (not "á": with "»" it starts "ố" and other letters of Vietnamese).
+_OPEN = rb"[\x82\x84\x8b\x91\x93\xab]"
 _QUOTATION = re.compile(
     b"|".join(
-        rb"(?:^|(?<=[\s(;,\"]))%(open)b[ \xa0]?(?=[0-9A-Za-z\xc0-\xfe])"
+        rb"(?:^|(?<=[\s(;,\"])|(?<=^" + _OPEN + rb")|(?<=^" + _OPEN + rb"[ \xa0])"
+        rb"|(?<=[\s(;,\"]" + _OPEN + rb")|(?<=[\s(;,\"]" + _OPEN + rb"[ \xa0]))"
+        rb"%(open)b[ \xa0]?"
+        rb"(?=[0-9A-Za-z\xc0-\xfe\x82\x84\x8b\x91\x93\xab])"
         rb"[^%(open)b%(close)b\r\n]*"
         rb"(?:(?<=[A-Z\xc0-\xde]{2})\xc9[\x85\x91-\x97\x9b\xa0]?"
-        rb"|(?<=[a-z\xe0-\xfe])[\xe0\xe1\xe3-\xef][\x85\x91-\x97\x9b\xa0])"
+        rb"|(?<=[a-z\xe0-\xfe])(?:[\xe0\xe1\xe3-\xef][\x85\x91-\x97\x9b\xa0]"
+        rb"|[\xe0\xe3-\xef](?=%(close)b[\x85\x91-\x97\x9b\xa0\xbb])))"
         rb"%(close)b(?![0-9A-Za-z])" % {b"open": pair[:1], b"close": pair[1:]}
         # „“ “” ‚‘ ‘’ «» ‹›
         for pair in (
@@ -116,8 +124,13 @@ def guess_text(data: bytes, *, complete: bool = True) -> tuple[str, str] | None:
     # read as Windows-1252, its good characters would be garbled too. One of them is
     # enough to tell, because in Windows-1252 they are pairs such as "Ã¤".
     rest = _SHARP_S_AND_QUOTE.sub(b" ", data)
-    # Without its last two bytes, a quotation no longer ends in a UTF-8 character.
-    rest = _QUOTATION.sub(lambda quotation: quotation[0][:-2] + b" ", rest)
+    # Without its last two bytes, a quotation no longer ends in a UTF-8 character. Without
+    # the first, it is none any more, and those inside it are found the next time.
+    found = 1
+    while found:
+        rest, found = _QUOTATION.subn(
+            lambda quotation: b" " + quotation[0][1:-2].lstrip(b"\xa0") + b" ", rest
+        )
     if _special(rest.decode("utf-8", "ignore")) or _only_cut_short(
         data, complete=complete
     ):
