@@ -206,7 +206,43 @@ def test_running_it_again_updates_and_keeps_what_was_added(updating):
     assert "tool install" not in calls
     assert "Updating: gptme" in result.stdout
     assert "keeping:  the extras and packages you added" in result.stdout
-    assert "pinned" not in result.stderr
+    assert "version limit" not in result.stderr
+
+
+@pytest.mark.parametrize("has_playwright", [True, False])
+def test_update_names_playwright_only_when_it_is_there(updating, has_playwright):
+    """An update doesn't know which extras are installed, so it has to look."""
+    _, home, run = updating
+    env_bin = home / "tools" / "gptme" / "bin"
+    _write(env_bin / "gptme", "#!/bin/sh\necho 1.2.3\n")
+    if has_playwright:
+        _write(env_bin / "playwright", "#!/bin/sh\n")
+    (home / ".local" / "bin").mkdir(parents=True)
+    (home / ".local" / "bin" / "gptme").symlink_to(env_bin / "gptme")
+
+    result = run()
+
+    assert result.returncode == 0, result.stderr
+    assert (f'"{env_bin}/playwright" install chromium' in result.stdout) == (
+        has_playwright
+    )
+
+
+def test_a_failed_update_is_an_error(updating):
+    _, home, run = updating
+    uv = home.parent / "bin" / "uv"
+    fails = (
+        '#!/bin/sh\ncase "$*" in *--help) ;; "tool upgrade"*) '
+        'echo "uv\'s reason" >&2; exit 2 ;; esac\n'
+    )
+    _write(uv, uv.read_text().replace("#!/bin/sh\n", fails, 1))
+
+    result = run()
+
+    assert result.returncode != 0
+    assert "uv's reason" in result.stderr
+    assert "Installation complete" not in result.stdout
+    assert "tool install" not in (home / "calls").read_text()
 
 
 @pytest.mark.parametrize(
@@ -224,17 +260,34 @@ def test_options_replace_the_installed_gptme_and_say_so(updating, args):
     assert "packages you added will be gone" in result.stderr
 
 
-def test_update_says_that_a_pinned_version_stays(updating):
+@pytest.mark.parametrize(
+    "limit", ["==0.39.0", "<0.40", ">=0.30, <0.40", "~=0.39.0", "<=0.39.0"]
+)
+def test_update_says_that_a_version_limit_stays(updating, limit):
     installed, home, run = updating
-    installed("gptme v0.39.0 [required: ==0.39.0]")
+    installed(f"gptme v0.39.0 [required: {limit}]")
 
     result = run()
 
     assert result.returncode == 0, result.stderr
     assert UPGRADE in (home / "calls").read_text()
-    assert "gptme is pinned to this version" in result.stderr
+    assert "installed with a version limit" in result.stderr
+    assert limit in result.stdout
     # The command it names installs anew, with only the extras given there.
     assert "Other extras and packages you added will be gone" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "required", [">=0.30", " git+https://github.com/gptme/gptme.git"]
+)
+def test_no_warning_about_a_requirement_that_does_not_hold_it_back(updating, required):
+    installed, _, run = updating
+    installed(f"gptme v0.39.0 [required: {required}]")
+
+    result = run()
+
+    assert result.returncode == 0, result.stderr
+    assert "version limit" not in result.stderr
 
 
 @pytest.mark.parametrize("status", [0, 2])
@@ -252,7 +305,7 @@ def test_says_why_additions_are_lost_when_uv_cannot_update(updating, status):
 
 
 def test_uv_too_old_to_update_changes_nothing(updating):
-    """uv before 0.4.20 has no `tool upgrade --python`."""
+    """uv before 0.4.17 has no `tool upgrade --python`."""
     _, home, run = updating
     uv = home.parent / "bin" / "uv"
     too_old = '#!/bin/sh\ncase "$*" in "tool upgrade --python"*) exit 2 ;; esac\n'
@@ -285,6 +338,77 @@ def test_updates_with_a_uv_that_is_not_on_path_yet(updating):
     assert commands == [f'export PATH="{home}/.local/bin:$PATH"', "gptme"]
     assert _type(commands, home, str(bin_dir)) == "1.2.3\n"
     assert "If a new terminal does not find gptme" in result.stdout
+
+
+@pytest.fixture
+def from_pipx(machine):
+    """A machine where pipx has installed gptme, with a python3 that new releases support."""
+    bin_dir, home, run = machine
+    env = home / ".local" / "share" / "pipx" / "venvs" / "gptme"
+    _write(env / "bin" / "gptme", "#!/bin/sh\necho 1.2.3\n")
+    _write(env / "bin" / "python", "#!/bin/sh\nexit 0\n")
+    _write(env / "pipx_metadata.json", "{}")
+    (home / ".local" / "bin").mkdir(parents=True)
+    (home / ".local" / "bin" / "gptme").symlink_to(env / "bin" / "gptme")
+    _write(bin_dir / "pipx", '#!/bin/sh\necho "pipx $*" >> "$HOME/calls"\n')
+    _write(bin_dir / "python3", "#!/bin/sh\nexit 0\n")
+    return bin_dir, home, env, run
+
+
+# uv would install a second gptme, without what was added to the one from pipx.
+@pytest.mark.parametrize("has_uv", [True, False])
+def test_pipx_updates_what_pipx_installed(from_pipx, has_uv):
+    bin_dir, home, _, run = from_pipx
+    if has_uv:
+        _write(bin_dir / "uv", UV_STUB)
+
+    result = run()
+
+    assert result.returncode == 0, result.stderr
+    # With pipx 1.0, `install --force` leaves the old version in place.
+    assert (home / "calls").read_text() == "pipx upgrade gptme\n"
+    assert "keeping:  the extras and packages you added" in result.stdout
+    assert "will be gone" not in result.stderr
+
+
+@pytest.mark.parametrize("python", ["gone", "too old"])
+def test_pipx_moves_gptme_to_a_supported_python(from_pipx, python):
+    """After a system upgrade. pipx itself keeps the environment's Python."""
+    _, home, env, run = from_pipx
+    (env / "bin" / "python").unlink()
+    if python == "too old":
+        _write(env / "bin" / "python", "#!/bin/sh\nexit 1\n")
+
+    result = run()
+
+    assert result.returncode == 0, result.stderr
+    assert (home / "calls").read_text() == (
+        "pipx reinstall --python python3 gptme\npipx upgrade gptme\n"
+    )
+
+
+def test_options_reach_a_gptme_from_pipx(from_pipx):
+    _, home, _, run = from_pipx
+
+    result = run("--extras", "server")
+
+    assert result.returncode == 0, result.stderr
+    assert (home / "calls").read_text() == (
+        "pipx install --force --python python3 gptme[server]\n"
+    )
+
+
+def test_uv_says_so_when_it_replaces_a_gptme_from_pipx(from_pipx):
+    bin_dir, home, _, run = from_pipx
+    _write(bin_dir / "uv", UV_STUB)
+    (bin_dir / "pipx").unlink()
+
+    result = run()
+
+    assert result.returncode == 0, result.stderr
+    assert "uv tool install --upgrade --force" in (home / "calls").read_text()
+    assert "pipx installed your gptme" in result.stderr
+    assert "packages you added will be gone" in result.stderr
 
 
 def test_failed_uv_bootstrap_is_an_error(machine):
