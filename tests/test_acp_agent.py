@@ -1330,15 +1330,18 @@ class TestHandleSlashCommand:
         agent._conn.session_update = AsyncMock()
         agent._session_models = {"s1": "openai/gpt-4o-mini", "s2": "openai/gpt-4o-mini"}
         log = _make_mock_log()
-        _run(
-            agent._handle_slash_command(
+
+        async def command():
+            set_default_model("openai/gpt-4o-mini")  # as prompt() does
+            await agent._handle_slash_command(
                 Message("user", "/model openai/gpt-4o"),
                 log,
                 "s1",
                 text_block,
                 update_agent_message,
             )
-        )
+
+        _run(command())
 
         assert agent._session_models == {
             "s1": "openai/gpt-4o",
