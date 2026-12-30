@@ -36,7 +36,7 @@ BANK = "Empfänger;Betrag\r\nBäckerei Größenwahn;-7,40 €\r\nCafé Köln;-12
         ("Er schrieb „Gruß“ und ‚Spaß‘ – mehr nicht.\n".encode("cp1252"), "cp1252"),
         ("«\u00a0C’est mangé\u00a0», dit Zoé…\n".encode("cp1252"), "cp1252"),
         ("„GROß“\n".encode("cp1252"), "cp1252"),
-        ("« LE CAFÉ’S »\n".encode("cp1252"), "cp1252"),
+        ("Il dit « oui » au “GRAND CAFÉ”.\n".encode("cp1252"), "cp1252"),
         ("Elle a dit «\u00a0c’est mangé\u00a0» hier.\n".encode("cp1252"), "cp1252"),
     ],
 )
@@ -111,6 +111,8 @@ def test_one_word_shows_that_a_damaged_file_is_utf8(word: str) -> None:
     # An opening quote from Windows-1252 can be what damaged it.
     assert guess_text(text.encode() + b"\x93Hi\n") is None
     assert guess_text(b"\x93Hi\r\n" + text.encode()) is None
+    assert guess_text(text.encode().rstrip() + b" \x93Hi\n") is None
+    assert guess_text(b"\x93Hi\x94 " + text.encode()) is None
 
 
 def test_a_character_cut_by_the_limit_is_no_error() -> None:

@@ -28,22 +28,30 @@ _GARBLED = re.compile(
 _SHARP_S_AND_QUOTE = re.compile(
     rb"(?<=[A-Za-z\xc0-\xde\xe0-\xfe])\xdf[\x85\x91-\x97\x9b\xa0\xab\xbb]"
 )
-# After other letters, as in "« LE CAFÉ’S »" or "« été »", it can be a common Chinese
-# character, so these count only in a line that also has an opening quote. One in
-# another line may be the broken byte of a UTF-8 file, pasted from Word.
+# After other letters, as in "« été »", it can be a common Chinese character. So these
+# count only where they end a quotation: the quote that opened it stands before them in
+# the same line, at the start of a word, and was not closed in between. A quote pasted
+# from Word into a UTF-8 file is either closed already or stands somewhere else.
 # "â" is left out: in UTF-8, the lines of a table start with it. Of the capitals only
 # "É" counts, and only after two others: in UTF-8 it starts the "ɔ" of "Kɔ", and the
-# rest start accents, Greek, Russian, Hebrew and more. No small letter may follow it.
-# After a small letter, "»" comes last, or it would be "ễ" in "Nguyễn".
-_WORD_AND_QUOTE = re.compile(
-    rb"(?<=[A-Z\xc0-\xde]{2})\xc9[\x85\x91-\x97\x9b\xa0\xab\xbb](?![a-z])"
-    rb"|(?<=[a-z\xe0-\xfe])[\xe0\xe1\xe3-\xef]"
-    rb"[\x85\x91-\x97\x9b\xa0][\x85\x91-\x97\x9b\xa0\xab\xbb]"
-)
-# An opening quote in Windows-1252, at the start of a word. UTF-8 never has these bytes
-# directly after a space.
-_OPENING_QUOTE = re.compile(
-    rb"(?:^|(?<=[\s(]))[\x82\x84\x8b\x91\x93\xab][ \xa0]?(?=[A-Za-z\xc0-\xfe])"
+# rest start accents, Greek, Russian, Hebrew and more.
+_QUOTATION = re.compile(
+    b"|".join(
+        rb"(?:^|(?<=[\s(]))%(open)b[ \xa0]?(?=[A-Za-z\xc0-\xfe])"
+        rb"[^%(open)b%(close)b\r\n]*"
+        rb"(?:(?<=[A-Z\xc0-\xde]{2})\xc9"
+        rb"|(?<=[a-z\xe0-\xfe])[\xe0\xe1\xe3-\xef][\x85\x91-\x97\x9b\xa0])"
+        rb"%(close)b(?![0-9A-Za-z])" % {b"open": pair[:1], b"close": pair[1:]}
+        # „“ “” ‚‘ ‘’ «» ‹›
+        for pair in (
+            b"\x84\x93",
+            b"\x93\x94",
+            b"\x82\x91",
+            b"\x91\x92",
+            b"\xab\xbb",
+            b"\x8b\x9b",
+        )
+    )
 )
 
 _PLAIN = re.compile(r"[0-9A-Za-z]")
@@ -106,10 +114,9 @@ def guess_text(data: bytes, *, complete: bool = True) -> tuple[str, str] | None:
     # UTF-8 with a broken byte, or cut in the middle of a character, is still UTF-8:
     # read as Windows-1252, its good characters would be garbled too. One of them is
     # enough to tell, because in Windows-1252 they are pairs such as "Ã¤".
-    rest = b"\n".join(
-        _WORD_AND_QUOTE.sub(b" ", line) if _OPENING_QUOTE.search(line) else line
-        for line in _SHARP_S_AND_QUOTE.sub(b" ", data).splitlines()
-    )
+    rest = _SHARP_S_AND_QUOTE.sub(b" ", data)
+    # Without its last two bytes, a quotation no longer ends in a UTF-8 character.
+    rest = _QUOTATION.sub(lambda quotation: quotation[0][:-2] + b" ", rest)
     if _special(rest.decode("utf-8", "ignore")) or _only_cut_short(
         data, complete=complete
     ):
