@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import cast
 from uuid import uuid4
 
+from ..guards._shell_heredoc import _blank_heredoc_bodies
 from ..message import Message, WatchEventMetadata
 from ..util.ask_execute import execute_with_confirmation
 from ..util.workspace import current_workspace
@@ -1175,8 +1176,11 @@ def _find_sleep_poll(command: str) -> tuple[float, str] | None:
     A chain is a sleep of at least ``_SLEEP_POLL_MIN_SECONDS`` combined with
     another command, in either order or inside a loop. A bare ``sleep`` is
     allowed: there is nothing to poll, so a watch has nothing to replace.
+
+    Here-document bodies are skipped: they are input for a command, such as a
+    script for ``ssh host bash``, and don't run in this shell.
     """
-    segments = _split_shell_commands(command)
+    segments = _split_shell_commands(_blank_heredoc_bodies(command))
     seconds = 0.0
     others: list[str] = []
     for seg in segments:
@@ -1262,10 +1266,9 @@ def sleep_poll_guard_hook(
     # timeout must exceed every so the watch can retry at least once.
     timeout_s = max(int(seconds) * 2, 30 * 60)
     timeout = f"{timeout_s // 60}m" if timeout_s % 60 == 0 else f"{timeout_s}s"
-    # Watches cannot run piped commands; omit the specific suggestion when the
-    # check contains an unquoted pipe and fall back to the generic timer hint.
-    has_pipe = _has_unquoted_pipe(check)
-    if has_pipe:
+    # Watches cannot run piped commands, and `check` is only the first line of a
+    # command with a here-document; fall back to the generic timer hint for both.
+    if _has_unquoted_pipe(check) or "<<" in check:
         watch_hint = f"`watch timer {every}`"
     else:
         # Native calls keep the block: their rendering drops the optional content.
