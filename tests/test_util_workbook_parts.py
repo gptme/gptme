@@ -1,7 +1,7 @@
 """A command that drops pictures or charts from an Excel file says so."""
 
+import os
 import sys
-import tempfile
 import time
 import zipfile
 from pathlib import Path
@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from gptme.tools.shell import execute_shell_impl
+from gptme.util import workbook_parts
 from gptme.util.workbook_parts import lost_parts_note, workbooks_in
 
 PICTURE = "<xdr:pic><xdr:blipFill/></xdr:pic>"
@@ -19,8 +20,25 @@ NEW_CHART = (
 
 
 @pytest.fixture(autouse=True)
-def copies_in_tmp_path(tmp_path, monkeypatch):
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+def state(tmp_path_factory, monkeypatch) -> Path:
+    folder = tmp_path_factory.mktemp("state")
+    monkeypatch.setenv("XDG_STATE_HOME", str(folder))
+    monkeypatch.delenv("GPTME_SANDBOX", raising=False)
+    return folder
+
+
+@pytest.fixture
+def opened(monkeypatch) -> list:
+    """What ZipFile was asked to open: that alone lists every member."""
+    calls = []
+    real = zipfile.ZipFile
+
+    def spy(file, *args, **kwargs):
+        calls.append(file)
+        return real(file, *args, **kwargs)
+
+    monkeypatch.setattr(workbook_parts.zipfile, "ZipFile", spy)
+    return calls
 
 
 def write(path: Path, drawing=PICTURE + TEXT_BOX, charts=1, media=1) -> Path:
@@ -41,6 +59,7 @@ def write(path: Path, drawing=PICTURE + TEXT_BOX, charts=1, media=1) -> Path:
         ({"drawing": TEXT_BOX}, "lost 1 of 1 picture."),
         ({"drawing": PICTURE}, "lost 1 of 1 shape or text box."),
         ({"charts": 0}, "lost 1 of 1 chart."),
+        ({"drawing": "", "charts": 0}, "picture, 1 of 1 chart, 1 of 1 shape or"),
     ],
 )
 def test_names_what_is_gone_and_keeps_the_earlier_file(tmp_path, after, said):
@@ -51,7 +70,8 @@ def test_names_what_is_gone_and_keeps_the_earlier_file(tmp_path, after, said):
 
     note = lost_parts_note(before)
 
-    assert f"`{book}` {said}" in note
+    assert f"`{book}` lost 1 of 1 " in note
+    assert said in note
     copy = Path(note.split("as it was before: `")[1].split("`")[0])
     assert copy.name == "budget.xlsx"
     assert copy.read_bytes() == original
@@ -166,3 +186,178 @@ def test_counts_a_logo_in_the_page_header(tmp_path):
     before = workbooks_in("python edit.py budget.xlsx", tmp_path)
     write(book, drawing="")
     assert "lost 1 of 1 picture." in lost_parts_note(before)
+
+
+def many_members(path: Path) -> Path:
+    """A valid workbook with a picture and more members than anybody needs."""
+    write(path)
+    with zipfile.ZipFile(path, "a") as zf:
+        for n in range(workbook_parts._MAX_MEMBERS):
+            zf.writestr(f"x{n}", "")
+    # The end record says that there is one member. ZipFile lists all anyway.
+    data = bytearray(path.read_bytes())
+    end = data.rindex(b"PK\x05\x06")
+    data[end + 8 : end + 12] = b"\x01\x00\x01\x00"
+    path.write_bytes(data)
+    with zipfile.ZipFile(path) as zf:
+        assert len(zf.namelist()) > workbook_parts._MAX_MEMBERS
+    return path
+
+
+def too_large(path: Path) -> Path:
+    write(path)
+    with path.open("ab") as file:
+        file.truncate(workbook_parts._MAX_TOTAL_BYTES + 1)
+    return path
+
+
+@pytest.mark.parametrize("make", [many_members, too_large])
+def test_never_opens_a_huge_file(tmp_path, opened, make):
+    book = make(tmp_path / "budget.xlsx")
+    opened.clear()
+    assert workbooks_in("python edit.py budget.xlsx", tmp_path) == {}
+    assert opened == []
+
+    # The same when it is the command that makes it huge.
+    write(book)
+    before = workbooks_in("python edit.py budget.xlsx", tmp_path)
+    assert before
+    make(book)
+    opened.clear()
+    assert lost_parts_note(before) == ""
+    assert opened == []
+
+
+def test_a_huge_file_does_not_hide_a_small_one(tmp_path):
+    too_large(tmp_path / "huge.xlsx")
+    book = write(tmp_path / "budget.xlsx")
+    command = "python edit.py huge.xlsx budget.xlsx"
+    assert list(workbooks_in(command, tmp_path)) == [book.resolve()]
+
+
+def test_all_files_together_have_a_limit(tmp_path, monkeypatch):
+    first = write(tmp_path / "a.xlsx")
+    write(tmp_path / "b.xlsx")
+    size = first.stat().st_size
+    command = "python edit.py a.xlsx b.xlsx"
+    monkeypatch.setattr(workbook_parts, "_MAX_TOTAL_BYTES", 2 * size)
+    assert len(workbooks_in(command, tmp_path)) == 2
+    monkeypatch.setattr(workbook_parts, "_MAX_TOTAL_BYTES", 2 * size - 1)
+    assert list(workbooks_in(command, tmp_path)) == [first.resolve()]
+
+
+def test_does_not_unpack_huge_drawings(tmp_path):
+    book = tmp_path / "budget.xlsx"
+    blanks = " " * workbook_parts._MAX_DRAWING_BYTES
+    with zipfile.ZipFile(book, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("xl/drawings/drawing1.xml", PICTURE + blanks)
+    assert book.stat().st_size < 100_000
+    assert workbooks_in("python edit.py budget.xlsx", tmp_path) == {}
+
+
+def test_leaves_an_encrypted_file_alone(tmp_path):
+    book = write(tmp_path / "budget.xlsx")
+    data = bytearray(book.read_bytes())
+    for signature, flags in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
+        at = data.find(signature)
+        while at >= 0:
+            data[at + flags] |= 1
+            at = data.find(signature, at + 1)
+    book.write_bytes(data)
+    with zipfile.ZipFile(book) as zf, pytest.raises(RuntimeError, match="encrypted"):
+        zf.read("xl/drawings/drawing1.xml")
+    assert workbooks_in("python edit.py budget.xlsx", tmp_path) == {}
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+@pytest.mark.timeout(20)
+def test_does_not_wait_for_a_named_pipe(tmp_path):
+    book = tmp_path / "budget.xlsx"
+    os.mkfifo(book)
+    assert workbooks_in("python edit.py budget.xlsx", tmp_path) == {}
+    book.unlink()
+
+    write(book)
+    before = workbooks_in("python edit.py budget.xlsx", tmp_path)
+    book.unlink()
+    os.mkfifo(book)
+    assert lost_parts_note(before) == ""
+
+
+@pytest.fixture
+def workspace(tmp_path, monkeypatch) -> Path:
+    folder = tmp_path / "work"
+    folder.mkdir()
+    monkeypatch.setattr(workbook_parts, "get_sandbox_root", folder.resolve)
+    return folder
+
+
+@pytest.mark.parametrize(
+    ("sandbox", "outside"), [("none", True), ("docker", True), ("bwrap", False)]
+)
+def test_reads_what_the_command_can_reach(
+    tmp_path, workspace, monkeypatch, sandbox, outside
+):
+    monkeypatch.setenv("GPTME_SANDBOX", sandbox)
+    book = write(tmp_path / "budget.xlsx")
+    try:
+        (workspace / "link.xlsx").symlink_to(book)
+    except OSError:
+        pytest.skip("needs symlinks")
+    for name in ("link.xlsx", "../budget.xlsx", str(book)):
+        found = workbooks_in(f"python edit.py '{name}'", workspace)
+        assert list(found) == ([book.resolve()] if outside else []), name
+
+
+def test_in_a_sandbox_the_command_cannot_point_elsewhere(
+    tmp_path, workspace, monkeypatch
+):
+    monkeypatch.setenv("GPTME_SANDBOX", "bwrap")
+    book = write(workspace / "budget.xlsx")
+    before = workbooks_in("python edit.py budget.xlsx", workspace)
+    write(book, charts=0)
+    note = lost_parts_note(before)
+    assert "lost 1 of 1 chart." in note
+    assert "Commands in the sandbox can't open it, the user can." in note
+
+    book.unlink()
+    try:
+        book.symlink_to(write(tmp_path / "other.xlsx", charts=0))
+    except OSError:
+        pytest.skip("needs symlinks")
+    assert lost_parts_note(before) == ""
+
+
+def test_keeps_each_earlier_file_once_and_for_a_week(tmp_path, state):
+    book = tmp_path / "budget.xlsx"
+
+    def lose(**earlier) -> Path:
+        write(book, **earlier)
+        before = workbooks_in("python edit.py budget.xlsx", tmp_path)
+        write(book, drawing="", charts=0)
+        note = lost_parts_note(before)
+        return Path(note.split("as it was before: `")[1].split("`")[0])
+
+    first = lose()
+    assert state in first.parents
+    first.write_bytes(b"changed by the model")
+    assert lose() == first
+    assert zipfile.is_zipfile(first)
+
+    # What the next command finds may be damaged already: keep both.
+    second = lose(drawing=TEXT_BOX)
+    assert second != first
+    assert first.exists()
+
+    old = time.time() - workbook_parts._KEEP_COPIES_SECONDS - 60
+    os.utime(first.parent, (old, old))
+    assert lose(drawing=TEXT_BOX) == second
+    assert not first.parent.exists()
+    assert second.exists()
+
+
+def test_says_it_in_the_plural(tmp_path):
+    book = write(tmp_path / "budget.xlsx", drawing=TEXT_BOX * 2)
+    before = workbooks_in("python edit.py budget.xlsx", tmp_path)
+    write(book, drawing="")
+    assert "lost 2 of 2 shapes or text boxes." in lost_parts_note(before)
