@@ -1,5 +1,6 @@
 """The shell scanners end a word where bash does: at a space, tab or newline."""
 
+import shutil
 import subprocess
 
 import pytest
@@ -21,6 +22,7 @@ def _ids(char: str) -> str:
     return f"U+{ord(char):04X}"
 
 
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 @pytest.mark.parametrize("blank", OTHER_BLANKS + list(BASH_BLANKS), ids=_ids)
 def test_comment_starts_where_bash_starts_it(blank: str) -> None:
     cmd = f"echo a{blank}#; echo RAN"
