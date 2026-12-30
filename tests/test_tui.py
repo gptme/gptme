@@ -4954,6 +4954,27 @@ async def test_keys_typed_right_after_enter_are_kept(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_enter_in_a_child_composer_leaves_the_parent_height_alone(
+    tmp_path, monkeypatch
+):
+    """Only the parent composer pins its own height at Enter."""
+    from textual import events
+
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+    async with app.run_test() as pilot:
+        held: list[bool] = []
+        monkeypatch.setattr(app, "_hold_input_height", lambda: held.append(True))
+        child = ChatInput(id="child-input")
+        await app.mount(child)
+        child.post_message(events.Key("enter", "\r"))
+        await pilot.pause()
+        assert not held
+        app.query_one("#input", ChatInput).post_message(events.Key("enter", "\r"))
+        await pilot.pause()
+        assert held == [True]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("from_parent", [True, False])
 async def test_submit_under_a_child_view_goes_back_to_its_own_composer(
     tmp_path, monkeypatch, from_parent

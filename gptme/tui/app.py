@@ -2061,7 +2061,10 @@ class ChatInput(TextArea):
                 return
             self._clear_completions()
             self.post_message(self.Submitted(self._expand_pastes(self.text)))
-            if hold_height := getattr(self.app, "_hold_input_height", None):
+            # Only the parent composer: a child view's has no height to hold.
+            if self.id == "input" and (
+                hold_height := getattr(self.app, "_hold_input_height", None)
+            ):
                 hold_height()
             # Now, not when the app gets to the message: that would also wipe
             # what is typed in between.
