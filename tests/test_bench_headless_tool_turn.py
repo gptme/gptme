@@ -812,6 +812,31 @@ def test_load_comparison_reads_a_good_report_and_skips_a_broken_one(
         assert bench.load_comparison(bad) is None, text
 
 
+def test_markdown_survives_junk_metrics_in_the_comparison(tmp_path: Path) -> None:
+    earlier = tmp_path / "earlier.json"
+    earlier.write_text(
+        json.dumps(
+            {
+                "scenarios": {
+                    "control": {"cpu_s_median": "broken", "peak_rss_mb_median": []}
+                }
+            }
+        )
+    )
+    compared = bench.load_comparison(earlier)
+    assert compared is not None
+    report = {
+        "scenarios": {},
+        "cold_setup": {
+            "bytecode_compile_s": 0.0,
+            "tokenizer_warm_s": 0.0,
+            "encoding": "x",
+        },
+        "compared_to": compared,
+    }
+    assert "| control | – | – |" in bench.markdown(report)
+
+
 def test_rss_is_kib_on_linux_and_bytes_on_macos() -> None:
     assert bench.rss_mb(143_360, "linux") == 140.0
     assert bench.rss_mb(150_994_944, "darwin") == 144.0

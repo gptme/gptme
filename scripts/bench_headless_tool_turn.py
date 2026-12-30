@@ -832,7 +832,9 @@ def load_comparison(path: Path) -> dict | None:
 
 def markdown(report: dict) -> str:
     def fmt(v, digits: int = 3) -> str:
-        return "–" if v is None else f"{v:.{digits}f}"
+        if not isinstance(v, (int, float)) or isinstance(v, bool):
+            return "–"  # None, or junk from a hand-edited comparison report
+        return f"{v:.{digits}f}"
 
     lines = [
         "### Headless tool-turn benchmark (medians, seconds)",
