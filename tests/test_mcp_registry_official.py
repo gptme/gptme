@@ -42,6 +42,8 @@ def test_search_official_registry_handles_null_package_arguments():
 
     assert len(servers) == 1
     assert servers[0].name == "io.example/null-args"
+    assert servers[0].command == "npx"
+    assert servers[0].args == ["@example/server@1.0.0"]
 
 
 def test_search_official_registry_handles_null_servers():
@@ -173,7 +175,17 @@ def test_detail_name_falls_back_to_available_id(
     assert not result.partial_match
 
 
-@pytest.mark.parametrize("fields", [{"name": None}, {"name": ""}, {}])
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"name": None},
+        {"name": ""},
+        {},
+        {"name": 123},
+        {"name": ["bad"]},
+        {"name": {"bad": "name"}},
+    ],
+)
 @pytest.mark.parametrize("caller", ["get_server_details", "search_all"])
 @pytest.mark.parametrize("has_valid_result", [False, True])
 def test_nameless_search_entries_are_not_partial_matches(
@@ -295,6 +307,10 @@ def test_invalid_detail_body_preserves_search_fallback(
         "foo",
         42,
         {"name": "x"},
+        [{"isRequired": True, "name": None}],
+        [{"isRequired": True, "name": 123}],
+        [{"isRequired": True, "name": "flag", "default": {"a": 1}}],
+        [{"isRequired": True, "name": "flag", "default": ["a"]}],
         [None, {"isRequired": True, "name": "port", "default": 3000}, "foo"],
     ],
 )
@@ -348,7 +364,18 @@ def test_malformed_package_arguments_preserve_search_results(
 
 @pytest.mark.parametrize("field", ["args", "tags"])
 @pytest.mark.parametrize(
-    "value", [None, [], ["--x"], "--x", 42, {"x": "y"}, [None], ["valid", 42]]
+    "value",
+    [
+        None,
+        [],
+        ["--x"],
+        ["--port", "3000"],
+        "--x",
+        42,
+        {"x": "y"},
+        [None],
+        ["valid", 42],
+    ],
 )
 @pytest.mark.parametrize("has_partial_match", [False, True])
 def test_detail_lists_preserve_types_or_search_fallback(
@@ -375,7 +402,7 @@ def test_detail_lists_preserve_types_or_search_fallback(
     ):
         result = reg.get_server_details(name)
 
-    if value is None or value == [] or value == ["--x"]:
+    if value is None or value in ([], ["--x"], ["--port", "3000"]):
         assert result is not None
         assert result.name == name
         assert not result.partial_match

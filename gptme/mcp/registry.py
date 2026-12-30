@@ -546,8 +546,8 @@ class MCPRegistry:
                     continue
 
                 # Extract relevant fields from the API response
-                name = server_data.get("name") or ""
-                if not name:
+                name = server_data.get("name")
+                if not isinstance(name, str) or not name:
                     continue
                 description = server_data.get("description", "")
                 version = server_data.get("version", "")
@@ -596,10 +596,17 @@ class MCPRegistry:
                         pkg_args = []
                     for arg in pkg_args:
                         if isinstance(arg, dict) and arg.get("isRequired"):
-                            arg_name = arg.get("name", "")
+                            arg_name = arg.get("name")
+                            default = arg.get("default")
+                            if not isinstance(arg_name, str) or not arg_name:
+                                continue
+                            if default is not None and not isinstance(
+                                default, (str, int, float, bool)
+                            ):
+                                continue
                             args.append(f"--{arg_name}")
-                            if "default" in arg:
-                                args.append(str(arg["default"]))
+                            if default is not None:
+                                args.append(str(default))
 
                 # Keep the package command when both installation options exist.
                 if not command:
