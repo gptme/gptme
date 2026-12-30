@@ -352,13 +352,17 @@ def process_image_file(
                     }
                 )
                 return None
-            # pi-heif has no wheel for this Python, or can't read this file
+            why = (
+                "could not be converted. The file may be damaged or incomplete"
+                if register_heif()
+                else "this installation of gptme can't convert"  # no wheel for it
+            )
             logger.warning("%s was not sent: can't convert it (%s)", f.name, e)
             content_parts.append(
                 {
                     "type": "text",
-                    "text": f"{f.name} can't be shown: it is a HEIC/HEIF picture that this "
-                    "installation of gptme can't convert. Convert it to PNG or JPEG first.",
+                    "text": f"{f.name} can't be shown: it is a HEIC/HEIF picture that {why}. "
+                    "Convert it to PNG or JPEG first.",
                 }
             )
             return None

@@ -108,3 +108,14 @@ def test_without_pi_heif_the_reason_is_said(
     assert "a HEIC/HEIF picture that this installation" in parts[-1]["text"]
     with pytest.raises(UnidentifiedImageError, match="Convert other pictures"):
         view_image(photo)
+
+
+def test_a_damaged_photo_is_not_blamed_on_the_installation(photo: Path):
+    """Such as one that iCloud has not finished downloading."""
+    pytest.importorskip("pi_heif")
+    photo.write_bytes(HEIC[:300])
+    parts: list[dict] = []
+
+    assert process_image_file(photo, parts) is None
+    assert "may be damaged or incomplete" in parts[-1]["text"]
+    assert "installation" not in parts[-1]["text"]
