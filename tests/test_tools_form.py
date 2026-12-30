@@ -495,3 +495,15 @@ def test_trailing_comma_adds_no_empty_option() -> None:
     field = parse_field("size: Size [S, M, L,]")
     assert field is not None
     assert field["options"] == ["S", "M", "L"]
+
+
+def test_choices_after_a_bracketed_hint_are_found() -> None:
+    assert parse_field("level: Level [optional] [low, medium, high]") == {
+        "name": "level",
+        "prompt": "Level [optional]",
+        "type": "select",
+        "options": ["low", "medium", "high"],
+    }
+    field = parse_field("ok: Deploy [staging]? [yes/no]")
+    assert field is not None
+    assert (field["prompt"], field["type"]) == ("Deploy [staging]?", "boolean")

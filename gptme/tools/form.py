@@ -106,10 +106,9 @@ def parse_field(line: str) -> dict | None:
         return None
 
     # Check for select options [opt1, opt2, ...]
-    select_match = re.search(r"\[([^\]]+)\]", rest)
-    if select_match:
-        options_str = select_match.group(1)
-        prompt = rest[: select_match.start()].strip()
+    for bracket in re.finditer(r"\[([^\]]+)\]", rest):
+        options_str = bracket.group(1)
+        prompt = rest[: bracket.start()].strip()
         options = [opt.strip() for opt in options_str.split(",") if opt.strip()]
 
         # Check if it's a boolean field [yes/no]
