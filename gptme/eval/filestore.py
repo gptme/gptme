@@ -30,8 +30,9 @@ class FileStore:
 
     def cleanup(self) -> None:
         """Clean up the working directory if it was auto-created."""
-        if self._is_temp and self.working_dir.exists():
-            shutil.rmtree(self.working_dir, ignore_errors=True)
+        if self._is_temp:
+            if self.working_dir.exists():
+                shutil.rmtree(self.working_dir, ignore_errors=True)
             if self.working_dir in FileStore._temp_dirs:
                 FileStore._temp_dirs.remove(self.working_dir)
 
