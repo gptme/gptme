@@ -30,7 +30,11 @@ if TYPE_CHECKING:
 
 CORRECTION_PREFIX = "<system>gptme check: "
 REMOVED_MARKER = "*[gptme removed a tool result that the model wrote itself]*"
-WAIT_MARKER = "*[gptme runs the calls above before any file is changed]*"
+# Text between the calls and the change is on the screen by then, so say what it was.
+WAIT_MARKER = (
+    "*[gptme runs the calls above first: what followed was written without their "
+    "results and is not kept]*"
+)
 
 # Tools whose result says nothing about the files that are changed next.
 _NO_NEWS = ("todo", "complete")
