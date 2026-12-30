@@ -56,8 +56,8 @@ If ``uv`` is not installed, you can install it using pip, pipx, or your system p
 Updating
 ~~~~~~~~
 
-To see whether there is a newer version, and the command that installs it, run ``gptme-doctor``.
-It is one of these, depending on how you installed gptme:
+To see whether there is a newer version, run ``gptme-doctor``. What installs it depends on how
+you installed gptme:
 
 .. code-block:: bash
 
