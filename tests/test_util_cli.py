@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -1087,6 +1088,32 @@ def test_tools_call_converts_arguments_to_declared_types(
     }
     # Nothing returned, nothing printed.
     assert result.output == ""
+
+
+def test_tools_call_reads_types_next_to_one_that_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """On Python 3.14 one such annotation made every argument fail.
+
+    Compiled without this file's ``from __future__ import annotations``, like a
+    plugin that does not use it. Older versions can't define ``checked_only``.
+    """
+    quote = "" if sys.version_info >= (3, 14) else "'"
+    source = f"""
+import types
+got = {{}}
+def fn(n: int, checked_only: {quote}OnlyForTypeChecking{quote}, gone: "types.Gone"):
+    got.update(n=n, checked_only=checked_only, gone=gone)
+"""
+    namespace: dict = {"__name__": "plugin"}
+    exec(compile(source, "plugin.py", "exec", dont_inherit=True), namespace)
+
+    result = _call_with_args(
+        monkeypatch, namespace["fn"], "n=5", "checked_only=x", "gone=y"
+    )
+
+    assert result.exit_code == 0, result.output
+    assert namespace["got"] == {"n": 5, "checked_only": "x", "gone": "y"}
 
 
 def test_tools_call_names_the_argument_that_does_not_fit(
