@@ -1450,3 +1450,23 @@ def test_bare_glob_command_word_self_kill(script, refused):
 
     with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
         assert (find_self_kill(script) is not None) is refused
+
+
+def test_printing_a_job_result_in_ipython_shows_all_of_it():
+    """`print(jobs_list())` used to show `<Message role=system content=...>`."""
+    from gptme.tools.python import execute_python
+
+    job = start_background_job("echo a-marker-well-past-the-first-twenty-characters")
+    assert job.process.wait(timeout=10) == 0
+
+    shown = "\n".join(
+        m.content
+        for m in execute_python(
+            f"from gptme.tools.jobs import job_wait\nprint(job_wait({job.id}))",
+            [],
+            None,
+        )
+        if hasattr(m, "content")
+    )
+    assert "<Message role" not in shown
+    assert "a-marker-well-past-the-first-twenty-characters" in shown

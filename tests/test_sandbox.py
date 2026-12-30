@@ -981,8 +981,6 @@ class TestWasmtimeExecUnit:
         mock_wt.ExitTrap = type("ExitTrap", (Exception,), {})
         mock_wt.Trap = type("Trap", (Exception,), {})
         mock_wt.TrapCode.INTERRUPT = "interrupt"
-        mock_wt.DirPerms.READ_ONLY = "dir-read-only"
-        mock_wt.FilePerms.READ_ONLY = "file-read-only"
         mock_wt.WasiConfig.return_value = MagicMock()
         mock_start = start_fn or MagicMock()
         mock_wt.Func = type(mock_start)
@@ -1026,10 +1024,45 @@ class TestWasmtimeExecUnit:
         assert args[1] == "/work"
         assert Path(args[0]).name.startswith("gptme_wasm_")
         assert Path(args[0]) != Path(tempfile.gettempdir())
-        assert kwargs == {
-            "dir_perms": mock_wt.DirPerms.READ_ONLY,
-            "file_perms": mock_wt.FilePerms.READ_ONLY,
-        }
+        assert kwargs == {"fs_mutable": False}
+
+    def test_real_wasmtime_runs_guest_with_read_only_directory(self, tmp_path):
+        """The mocks above accept any API; this runs the installed wasmtime.
+
+        The guest prints "hi", tries to create /work/new and exits with the
+        WASI errno of that attempt (0 would mean the file was created).
+        """
+        wasmtime = pytest.importorskip("wasmtime")
+        wasm = tmp_path / "guest.wasm"
+        wasm.write_bytes(
+            wasmtime.wat2wasm("""
+            (module
+              (import "wasi_snapshot_preview1" "fd_write"
+                (func $fd_write (param i32 i32 i32 i32) (result i32)))
+              (import "wasi_snapshot_preview1" "path_open"
+                (func $path_open
+                  (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+              (import "wasi_snapshot_preview1" "proc_exit"
+                (func $proc_exit (param i32)))
+              (memory (export "memory") 1)
+              (data (i32.const 0) "\\10\\00\\00\\00\\02\\00\\00\\00")  ;; iovec: 16, 2
+              (data (i32.const 16) "hi")
+              (data (i32.const 32) "new")
+              (func (export "_start")
+                (drop (call $fd_write
+                  (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 64)))
+                ;; fd 3 is /work; oflags 1 = create; rights 64 = fd_write
+                (call $proc_exit (call $path_open
+                  (i32.const 3) (i32.const 0) (i32.const 32) (i32.const 3)
+                  (i32.const 1) (i64.const 64) (i64.const 0) (i32.const 0)
+                  (i32.const 64)))))
+            """)
+        )
+
+        stdout, stderr, rc = sandbox_exec_wasmtime(self._cfg(wasm), "pass")
+
+        assert (stdout, stderr) == ("hi", "")
+        assert rc != 0  # which errno refuses the write is wasmtime's choice
 
     def test_timeout_interrupts_guest_and_returns_error(self, tmp_path):
         wasm = tmp_path / "python.wasm"
