@@ -253,16 +253,13 @@ ok "gptme installed: $VERSION"
 # The gptme the user's shell runs. It can be an older copy from somewhere else
 # (conda, Homebrew, pip) that comes before $BIN_DIR on PATH.
 USER_GPTME=$(PATH="$USER_PATH"; command -v gptme 2>/dev/null || true)
-if [ -z "$USER_GPTME" ]; then
-  warn "$BIN_DIR is not on your PATH yet. For this terminal, run:"
-  warn "  export PATH=\"$BIN_DIR:\$PATH\""
-  if [ "$INSTALLER" = "uv" ]; then
-    warn "For new terminals, run: uv tool update-shell"
-  else
-    warn "For new terminals, run: pipx ensurepath"
-  fi
-# Compare resolved files: a symlink to $BIN_DIR/gptme elsewhere on PATH is fine.
-elif [ "$(resolve "$USER_GPTME")" != "$(resolve "$BIN_DIR/gptme")" ]; then
+FOUND=missing
+if [ -n "$USER_GPTME" ]; then
+  FOUND=other
+  # Compare resolved files: a symlink to $BIN_DIR/gptme elsewhere on PATH is fine.
+  [ "$(resolve "$USER_GPTME")" != "$(resolve "$BIN_DIR/gptme")" ] || FOUND=this
+fi
+if [ "$FOUND" = other ]; then
   # Not `uv tool update-shell`: it does nothing when $BIN_DIR is on PATH, only later.
   # The profile line works whether or not $BIN_DIR is on PATH; uninstalling the
   # other copy only helps when it is.
@@ -283,5 +280,20 @@ if [ -x "$PLAYWRIGHT" ]; then
   printf '  "%s" install chromium\n\n' "$PLAYWRIGHT"
 fi
 
-printf '\nRun \033[1mgptme\033[0m to get started.\n'
+if [ "$FOUND" = this ]; then
+  printf '\nRun \033[1mgptme\033[0m to get started.\n'
+else
+  if [ "$FOUND" = missing ] && [ "$BOOTSTRAP_UV" -eq 0 ]; then
+    # Before the export: with $BIN_DIR on PATH, both commands find nothing to do.
+    UPDATE_SHELL="uv tool update-shell"
+    [ "$INSTALLER" = "uv" ] || UPDATE_SHELL="pipx ensurepath"
+    printf '\nSo that new terminals find gptme, run this first:\n  %s\n' "$UPDATE_SHELL"
+  fi
+  printf '\nTo start gptme in this terminal, run:\n'
+  printf '  %s\n  \033[1mgptme\033[0m\n\n' "export PATH=\"$BIN_DIR:\$PATH\""
+  if [ "$FOUND" = missing ] && [ "$BOOTSTRAP_UV" -eq 1 ]; then
+    # The uv installer usually did this, but not with UV_INSTALL_DIR or UV_NO_MODIFY_PATH.
+    printf 'If a new terminal does not find gptme, add the export line to your shell profile.\n\n'
+  fi
+fi
 printf 'Docs: https://gptme.org/docs/getting-started.html\n'

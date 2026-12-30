@@ -1,6 +1,7 @@
 """scripts/install.sh, the documented one-line installer, run against stub tools."""
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -34,6 +35,31 @@ def _write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     path.chmod(0o755)
+
+
+def _printed_commands(stdout: str) -> list[str]:
+    """The commands the installer tells the user to type, in order."""
+    return [
+        re.sub(r"\x1b\[\d*m", "", line).strip()
+        for line in stdout.split("Installation complete!")[1].splitlines()
+        if line.startswith("  ")
+    ]
+
+
+def _type(commands: list[str], home: Path, path: str) -> str:
+    """Run the commands in one shell that has the user's own PATH."""
+    sh = shutil.which("sh")
+    assert sh
+    result = subprocess.run(
+        [sh, "-ec", "\n".join(commands)],
+        env={"PATH": path, "HOME": str(home)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout
 
 
 @pytest.fixture
@@ -96,10 +122,37 @@ def test_installs_uv_when_no_installer_exists(machine):
     )
     assert "pip3" not in calls
     assert "gptme installed: 1.2.3" in result.stdout
-    # The script's own PATH change does not reach the user's shell, so say so.
-    assert f'export PATH="{home}/.local/bin:$PATH"' in result.stderr
-    # The uv installer may not have edited the user's shell profile (UV_NO_MODIFY_PATH, other shells).
-    assert "uv tool update-shell" in result.stderr
+
+
+# What the script changes on PATH does not reach the user's shell, so its last lines must
+# work there as printed: "Run gptme" alone ended in "command not found".
+@pytest.mark.parametrize("installer", ["none", "uv", "pipx"])
+def test_last_lines_start_gptme_in_the_same_terminal(machine, installer):
+    bin_dir, home, run = machine
+    _write(home / "uv-stub", UV_STUB)
+    _write(bin_dir / "curl", BOOTSTRAP_CURL)
+    if installer == "uv":
+        _write(bin_dir / "uv", UV_STUB)
+    elif installer == "pipx":
+        _write(bin_dir / "pipx", UV_STUB.replace('"tool install"*)', '"install"*)'))
+        _write(bin_dir / "python3", "#!/bin/sh\nexit 0\n")
+
+    result = run("--no-extras")
+
+    assert result.returncode == 0, result.stderr
+    commands = _printed_commands(result.stdout)
+    # Before the export: with the directory on PATH, these two find nothing to do.
+    update_shell = {"uv": ["uv tool update-shell"], "pipx": ["pipx ensurepath"]}
+    assert commands == [
+        # The uv installer has just done it, and uv is not on the user's PATH yet.
+        *update_shell.get(installer, []),
+        f'export PATH="{home}/.local/bin:$PATH"',
+        "gptme",
+    ]
+    assert _type(commands, home, str(bin_dir)) == "1.2.3\n"
+    assert ("If a new terminal does not find gptme" in result.stdout) == (
+        installer == "none"
+    )
 
 
 def test_finds_uv_installed_next_to_xdg_data_home(machine):
@@ -253,7 +306,7 @@ def test_existing_uv_on_path_is_used_without_path_warning(machine):
     calls = (home / "calls").read_text()
     assert "curl" not in calls
     assert "uv tool install --upgrade --force --python >=3.11.5,<3.15 gptme\n" in calls
-    assert "not on your PATH" not in result.stderr
+    assert "export PATH" not in result.stdout
     # A symlink to the fresh install is the same gptme, not a shadowing one.
     assert "another copy" not in result.stderr
 
@@ -273,11 +326,14 @@ def test_warns_when_an_older_gptme_comes_first_on_path(machine, install_dir_is):
         "first": [install_dir, old_dir],
     }[install_dir_is]
 
-    result = run("--no-extras", PATH=":".join(map(str, [bin_dir, *dirs])))
+    path = ":".join(map(str, [bin_dir, *dirs]))
+    result = run("--no-extras", PATH=path)
 
     assert result.returncode == 0, result.stderr
     assert "gptme installed: 1.2.3" in result.stdout
-    assert "not on your PATH yet" not in result.stderr
+    # Whatever comes first, the last lines start the gptme just installed.
+    commands = _printed_commands(result.stdout)
+    assert _type(commands or ["gptme"], home, path) == "1.2.3\n"
     if install_dir_is != "first":
         assert (
             f"runs another copy: {old_dir}/gptme, not {install_dir}/gptme"

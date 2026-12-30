@@ -150,10 +150,12 @@ Always consider the full range of your available tools and abilities when approa
     # Codex found ending on an offer/question instead of an action to be the
     # shared weakness, not a per-backend one.
     next_step_guidance = (
-        "End with a concrete next step (a command or specific action), not an offer to elaborate."
+        "End with a concrete next step (a command or specific action), not an offer to elaborate. "
+        "If you found a problem you were not asked to fix, name the fix; do not apply it."
         if compact
         else """End your response with a concrete next step: a command to run, a file to change, or a specific action to take.
-Do not end with an offer to elaborate ("I can give you a patch if you want") or a generic suggestion."""
+Do not end with an offer to elaborate ("I can explain more if you want") or a generic suggestion.
+If you found a problem the user did not ask you to fix, the next step is to name the fix in your reply, not to apply it."""
     )
     if interactive:
         next_step_guidance += (
@@ -301,6 +303,7 @@ You are in non-interactive mode. The user is not available to provide feedback.
 All code blocks you suggest will be automatically executed.
 Do not provide examples or ask for permission before running commands.
 Proceed directly with the most appropriate actions to complete the task.
+The task is what the user asked for. A request to run, check, compare or explain something is complete once you have answered it, without editing files.
 """.strip()
 
     projectdir = _get_project_dir()
