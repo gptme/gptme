@@ -305,6 +305,21 @@ def test_no_warning_about_a_limit_that_allows_the_newest_gptme(updating, limit):
     assert "version limit" not in result.stderr
 
 
+def test_looks_for_the_newest_gptme_with_the_python_the_update_uses(updating):
+    """The one gptme has now can be too old for it, and then hides what a limit does."""
+    installed, home, run = updating
+    installed("gptme v0.39.0 [required: <0.40]")
+
+    result = run()
+
+    assert result.returncode == 0, result.stderr
+    assert "installed with a version limit" in result.stderr
+    calls = (home / "calls").read_text().splitlines()
+    compiles = [call for call in calls if "pip compile" in call]
+    assert len(compiles) == 2
+    assert all("--python >=3.11.5,<3.15 -" in call for call in compiles)
+
+
 def test_warns_about_a_limit_when_uv_cannot_tell_the_newest_gptme(updating):
     installed, home, run = updating
     installed("gptme v0.39.0 [required: <2]")

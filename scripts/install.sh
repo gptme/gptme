@@ -74,11 +74,12 @@ resolve() (
 )
 
 # The newest gptme that a version limit such as "<0.40" allows, or without one if it is
-# empty. Prints nothing if uv can't tell. Not from the current directory: a project there
-# can have uv settings of its own.
+# empty. Prints nothing if uv can't tell. For the Pythons that the update may choose, not
+# the one gptme has now: that can be too old for the newest gptme. Not from the current
+# directory: a project there can have uv settings of its own.
 newest() (
   cd / && printf 'gptme%s\n' "$1" | uv pip compile --quiet --no-deps --no-header --no-annotate \
-    --python "$(uv tool dir)/gptme/bin/python" - 2>/dev/null
+    --python "$UV_PYTHON_RANGE" - 2>/dev/null
 )
 
 # Same range as UV_PYTHON_RANGE. An older Python makes pipx install an old gptme release
