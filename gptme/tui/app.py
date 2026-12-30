@@ -3884,6 +3884,7 @@ class GptmeApp(App):
         _close_interrupted_tool_calls(manager, quiet=True)
         # Inspection never replaces the parent manager, context or widgets.
         self._child_view: Widget | None = None
+        self._pending_parent_submissions: list[str] = []
         # the letter that answered a dialog, and until when it is ignored
         self.answered_with: tuple[str, float] = ("", 0.0)
         # when the key or mouse button being handled was pressed
@@ -4093,6 +4094,15 @@ class GptmeApp(App):
         self._save_child_draft()
         self._child_view.remove()
         self._child_view = None
+        if self._pending_parent_submissions:
+            chat_input = self.query_one("#input", ChatInput)
+            # Restore the whole batch once, in arrival order, before the draft
+            # typed after Enter. Submitted pastes are already expanded.
+            restored = "\n\n".join(
+                text.rstrip("\n") for text in self._pending_parent_submissions
+            )
+            chat_input._set_text(_restore_input_text(restored, chat_input.text))
+            self._pending_parent_submissions.clear()
         self.default_screen.remove_class("child-inspection")
         for widget, visible in self._parent_visibility:
             widget.display = visible
@@ -5218,9 +5228,9 @@ class GptmeApp(App):
         if self._child_view is not None:
             # ChildView owns its composer; never route it to parent.
             if event._sender is chat_input:
-                # Submitted just before the view opened: keep it before any
-                # draft typed after Enter. Its pastes are already expanded.
-                chat_input._set_text(_restore_input_text(event.value, chat_input.text))
+                # Keep submits delayed by opening the view in arrival order.
+                # close_child restores the batch before any newer draft.
+                self._pending_parent_submissions.append(event.value)
             return
         text = event.value.strip()
         if text:

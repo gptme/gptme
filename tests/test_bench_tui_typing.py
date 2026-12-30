@@ -12,10 +12,8 @@ if sys.platform == "win32":
     pytest.skip("needs a pseudo-terminal", allow_module_level=True)
 pytest.importorskip("textual")
 
-_SPEC = importlib.util.spec_from_file_location(
-    "bench_tui_typing",
-    Path(__file__).parent.parent / "scripts" / "bench_tui_typing.py",
-)
+_BENCH_PATH = Path(__file__).parent.parent / "scripts" / "bench_tui_typing.py"
+_SPEC = importlib.util.spec_from_file_location("bench_tui_typing", _BENCH_PATH)
 assert _SPEC and _SPEC.loader
 bench = importlib.util.module_from_spec(_SPEC)
 sys.modules["bench_tui_typing"] = bench
@@ -40,7 +38,7 @@ def test_a_freeze_is_measured_and_fails_the_limit(tmp_path, monkeypatch):
     # Run the real CLI: even a failed tokenizer download must not leave the
     # pytest process's shared tokenizer in its ten-minute retry cooldown.
     result = subprocess.run(
-        [sys.executable, str(_SPEC.origin), *argv[1:]],
+        [sys.executable, str(_BENCH_PATH), *argv[1:]],
         check=False,
         capture_output=True,
         text=True,

@@ -4974,31 +4974,54 @@ async def test_enter_in_a_child_composer_leaves_the_parent_height_alone(
         assert held == [True]
 
 
+@pytest.fixture
+def typing_child_snapshot(tmp_path):
+    from gptme.tools.subagent import SubagentSnapshot
+
+    child_dir = tmp_path / "child"
+    child_dir.mkdir()
+    (child_dir / "conversation.jsonl").write_text("")
+    return SubagentSnapshot(
+        run_id=str(child_dir),
+        agent_id="typing-child",
+        status="running",
+        started_at=1,
+        elapsed_s=0,
+        execution_mode="thread",
+        prompt_preview="task",
+        logdir=child_dir,
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("from_parent", [True, False])
 async def test_submit_under_a_child_view_goes_back_to_its_own_composer(
-    tmp_path, monkeypatch, from_parent
+    tmp_path, typing_child_snapshot, from_parent
 ):
     from textual import events
 
     app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
     async with app.run_test() as pilot:
         chat_input = app.query_one("#input", ChatInput)
-        monkeypatch.setattr(app, "_child_view", object())
+        app.open_child(typing_child_snapshot)
+        await pilot.pause()
         if from_parent:
             chat_input.text = "hello"
             chat_input.post_message(events.Key("enter", "\r"))
         else:
             app.post_message(ChatInput.Submitted("hello"))
         await pilot.pause()
+        app.close_child()
+        await pilot.pause()
         assert chat_input.text == ("hello" if from_parent else "")
-        monkeypatch.undo()
+        assert not app._pending_parent_submissions
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("pasted", [False, True])
+@pytest.mark.parametrize("multiple", [False, True])
 async def test_restored_submit_precedes_keys_typed_after_enter(
-    tmp_path, monkeypatch, pasted
+    tmp_path, typing_child_snapshot, pasted, multiple
 ):
     """A parent submit delayed by opening a child stays before the newer draft."""
     from textual import events
@@ -5014,20 +5037,34 @@ async def test_restored_submit_precedes_keys_typed_after_enter(
             assert chat_input._expand_pastes(chat_input.text) == submitted
         else:
             chat_input.text = submitted
-        monkeypatch.setattr(app, "_child_view", object())
-        try:
-            # Queue the actual keys together, as when typing ahead after Enter.
-            for key in ("enter", "a", "l", "s", "o"):
-                char = "\r" if key == "enter" else key
-                chat_input.post_message(events.Key(key, char))
-            await pilot.pause()
-            # Restored submissions use expanded paste text, without losing it.
-            assert chat_input._expand_pastes(chat_input.text) == (
-                submitted.rstrip("\n") + "\n\nalso"
-            )
-            assert not app.manager.log
-        finally:
-            monkeypatch.setattr(app, "_child_view", None)
+        app.open_child(typing_child_snapshot)
+        await pilot.pause()
+        # Queue the actual keys together, as when typing ahead after Enter.
+        keys = ["enter"]
+        if multiple:
+            keys.extend([*"second", "enter"])
+        keys.extend("also")
+        for key in keys:
+            char = "\r" if key == "enter" else key
+            chat_input.post_message(events.Key(key, char))
+        await pilot.pause()
+        assert chat_input.text == "also"
+        app.close_child()
+        await pilot.pause()
+        # Restored submissions use expanded paste text, without losing it.
+        assert chat_input._expand_pastes(chat_input.text) == (
+            submitted.rstrip("\n") + ("\n\nsecond" if multiple else "") + "\n\nalso"
+        )
+        assert not app.manager.log
+        assert not app._pending_parent_submissions
+        # A later inspection must not restore this batch a second time.
+        app.open_child(typing_child_snapshot)
+        await pilot.pause()
+        app.close_child()
+        await pilot.pause()
+        assert chat_input.text.count(
+            "fix the bug" if not pasted else "pasted line"
+        ) == (1 if not pasted else 10)
 
 
 @pytest.mark.asyncio
