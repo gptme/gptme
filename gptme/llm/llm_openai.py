@@ -1207,6 +1207,17 @@ def _describe_non_json_reply(provider: str, client: OpenAI, http_response) -> st
     return text
 
 
+def is_tool_calls_unsupported(e: BaseException) -> bool:
+    """Whether the server refused the request because it can't do native tool calls."""
+    if getattr(e, "status_code", None) != 400:
+        return False
+    text = f"{e} {getattr(e, 'body', None)}".lower()
+    return (
+        "does not support tools" in text  # Ollama
+        or "tool choice requires" in text  # vLLM
+    )
+
+
 def _handle_openai_transient_error(
     e, attempt, max_retries, base_delay, generation=None
 ):
@@ -1365,10 +1376,7 @@ def _handle_openai_transient_error(
                         "the account is out of credits. Top up or switch the API "
                         "key / account; gptme will not retry."
                     )
-            elif e.status_code == 400 and (
-                "does not support tools" in combined_error  # Ollama
-                or "tool choice requires" in combined_error  # vLLM
-            ):
+            elif is_tool_calls_unsupported(e):
                 logger.warning(
                     "The server does not accept native tool calls for this model. "
                     "Start gptme with --tool-format markdown to use tools without them."
