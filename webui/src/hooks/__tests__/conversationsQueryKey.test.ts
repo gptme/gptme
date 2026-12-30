@@ -101,6 +101,12 @@ describe('conversationsQueryKey', () => {
     expect(conversationsCredentialsScope(first)).toBe(conversationsCredentialsScope(second));
     expect(composerDraftKey(first, 'chat-1')).toBe(composerDraftKey(second, 'chat-1'));
     expect(composerDraftKey(first)).toBe(composerDraftKey(second));
+    // A self-hosted server at a fixed address: a different token may be a different account.
+    const local = (authToken: string) => owner(authToken, 'http://localhost:5700');
+    expect(composerDraftKey(local('gptme_pat_first'))).not.toBe(
+      composerDraftKey(local('gptme_pat_second'))
+    );
+    expect(conversationsCredentialsScope(local('gptme_pat_first'))).toMatch(/^token-[0-9a-f]{16}$/);
     // Another instance, or any other token, still gets a draft of its own.
     expect(composerDraftKey(first, 'chat-1')).not.toBe(
       composerDraftKey(owner('gptme_pat_first', 'https://gptme.ai/api/v1/instances/def'), 'chat-1')

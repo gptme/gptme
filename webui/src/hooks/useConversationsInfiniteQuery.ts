@@ -2,7 +2,7 @@ import { useInfiniteQuery } from '@tanstack/react-query';
 import { useApi } from '@/contexts/ApiContext';
 import { use$ } from '@legendapp/state/react';
 import type { ConversationSummary } from '@/types/conversation';
-import type { ConnectionConfig } from '@/utils/connectionConfig';
+import { isCloudApiBaseUrl, type ConnectionConfig } from '@/utils/connectionConfig';
 
 /**
  * Canonical prefix for the conversations list query.
@@ -43,16 +43,24 @@ function jwtSubject(token: string): string | null {
  * tokens (self-hosted servers) are scoped by a hash of the token itself: they
  * rarely rotate, and a different token may well be a different account.
  *
- * The one exception is the pass the gptme.ai app signs in with (`gptme_pat_…`): it is
- * opaque, but it is made for one instance (the server address names it) and is new at
- * every sign-in. Hashing it would file the unsent message and the cached list under a key
- * nothing reads after the person signs in again. All passes for an address share a scope.
+ * The one exception is the pass the gptme.ai app signs in with (`gptme_pat_…`) at a
+ * gptme.ai address: it is opaque, but it is made for one instance (the address names it)
+ * and is new at every sign-in. Hashing it would file the unsent message and the cached list
+ * under a key nothing reads after the person signs in again. All passes for such an address
+ * share a scope. Anywhere else (a self-hosted server at a fixed address) a different token
+ * may be a different account, so it stays hashed.
  */
 export function conversationsCredentialsScope(
-  config: Pick<ConnectionConfig, 'useAuthToken' | 'authToken'>
+  config: Pick<ConnectionConfig, 'useAuthToken' | 'authToken'> & { baseUrl?: string }
 ): string {
   if (!config.useAuthToken || !config.authToken) return 'anon';
-  if (config.authToken.startsWith(APP_PASS_PREFIX)) return 'app-pass';
+  if (
+    config.authToken.startsWith(APP_PASS_PREFIX) &&
+    !!config.baseUrl &&
+    isCloudApiBaseUrl(config.baseUrl)
+  ) {
+    return 'app-pass';
+  }
   const subject = jwtSubject(config.authToken);
   return subject ? `user-${subject}` : `token-${tokenScopeHash(config.authToken)}`;
 }

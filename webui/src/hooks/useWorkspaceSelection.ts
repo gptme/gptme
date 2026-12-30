@@ -16,6 +16,7 @@ const subscribe = (listener: () => void) => {
 export function useWorkspaceSelection() {
   const { api } = useApi();
   const credentials = conversationsCredentialsScope({
+    baseUrl: api.baseUrl,
     useAuthToken: !!api.authHeader,
     authToken: api.authHeader?.replace(/^Bearer /, '') ?? null,
   });
