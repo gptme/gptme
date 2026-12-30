@@ -68,8 +68,8 @@ resolve() (
 )
 
 # What an earlier `uv tool install` put into gptme: its extras on the first line, then
-# the options for the packages added with --with and for where they came from. $1 is the receipt, the rest is the
-# Python to read it with.
+# the options for the packages added with --with, and UV_ variables for where they came
+# from. $1 is the receipt, the rest is the Python to read it with.
 read_receipt() {
   receipt=$1
   shift
@@ -103,31 +103,32 @@ def spell(r):
 
 
 # Without its index, a private package would be looked up by name on PyPI, where
-# anybody can register that name.
+# anybody can register that name. In variables, as every user of the machine can see the
+# arguments of a program, and an address can have a password in it.
 def sources(options):
-    for index in options.get("index", []):
-        if not index.get("explicit"):
-            name = index["name"] + "=" if index.get("name") else ""
-            yield "--default-index" if index.get("default") else "--index", name + index["url"]
-    for key in ("index-url", "extra-index-url", "find-links", "index-strategy"):
-        values = options.get(key, [])
-        for value in [values] if isinstance(values, str) else values:
-            yield "--" + key, value
+    indexes = [i for i in options.get("index", []) if not i.get("explicit")]
+    named = [(i["name"] + "=" if i.get("name") else "") + i["url"] for i in indexes]
+    yield "UV_DEFAULT_INDEX", " ".join(n for n, i in zip(named, indexes) if i.get("default"))
+    yield "UV_INDEX", " ".join(n for n, i in zip(named, indexes) if not i.get("default"))
+    yield "UV_INDEX_URL", options.get("index-url", "")
+    yield "UV_EXTRA_INDEX_URL", " ".join(options.get("extra-index-url", []))
+    yield "UV_FIND_LINKS", ",".join(options.get("find-links", []))
+    yield "UV_INDEX_STRATEGY", options.get("index-strategy", "")
+    yield "UV_KEYRING_PROVIDER", options.get("keyring-provider", "")
 
 
 with open(sys.argv[1], "rb") as f:
     tool = tomllib.load(f)["tool"]
 requirements = tool["requirements"]
 options = tool.get("options", {})
-# No option of uv takes an index for one package only, and --index is for all of them.
+# No option of uv takes an index for one package only, and an index in UV_INDEX is for all.
 if any("index" in r for r in requirements):
     sys.exit(1)
 lines = [",".join(e for r in requirements if r["name"] == "gptme" for e in r.get("extras", []))]
 for r in requirements:
     if r["name"] != "gptme":
         lines += ["--with-editable" if "editable" in r else "--with", spell(r)]
-for option in sources(options):
-    lines += option
+lines += [name + "=" + value for name, value in sources(options) if value]
 if options.get("no-index"):
     lines += ["--no-index"]
 print("\n".join(lines))
@@ -205,6 +206,7 @@ fi
 # --- keep what was added to an installed gptme ---
 # `uv tool install` replaces it, with its extras and added packages. pipx keeps them.
 set --
+KEPT_MORE=0
 if [ "$INSTALLER" = "uv" ]; then
   # uv can be missing from PATH and still have installed gptme: look in its default folder.
   TOOL=$(uv tool dir 2>/dev/null) || TOOL="${UV_TOOL_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/uv/tools}"
@@ -217,7 +219,16 @@ if [ "$INSTALLER" = "uv" ]; then
       KEPT_EXTRAS=
       FIRST=1
       while IFS= read -r line; do
-        if [ "$FIRST" -eq 1 ]; then KEPT_EXTRAS=$line; FIRST=0; else set -- "$@" "$line"; fi
+        if [ "$FIRST" -eq 1 ]; then
+          KEPT_EXTRAS=$line
+          FIRST=0
+          continue
+        fi
+        KEPT_MORE=1
+        case "$line" in
+          UV_*=*) export "${line?}" ;;
+          *)      set -- "$@" "$line" ;;
+        esac
       done <<EOF
 $KEPT
 EOF
@@ -254,7 +265,7 @@ fi
 if [ "$NO_EXTRAS" -eq 0 ] && [ -n "$EXTRAS" ]; then
   printf '  extras:   %s\n' "$EXTRAS"
 fi
-# Names only: the address of a package or an index can have a password in it.
+# Names only: the address of a package can have a password in it.
 KEEPING=
 PREVIOUS=
 for arg in "$@"; do
@@ -293,7 +304,7 @@ case "$INSTALLER" in
     # Running this again upgrades, and replaces a gptme that something else installed.
     uv tool install --upgrade --force --python "$UV_PYTHON_RANGE" "$@" "$PKG" || {
       # Such as a plugin whose folder has moved. uv leaves the installed gptme as it was.
-      if [ $# -gt 0 ]; then
+      if [ "$KEPT_MORE" -eq 1 ]; then
         warn "If a package or index kept from the earlier install is the reason, start over without them."
         warn "This forgets all you added, so the first line saves the list of it:"
         warn "  cp \"$TOOL/uv-receipt.toml\" \"\$HOME/gptme-packages.toml\""

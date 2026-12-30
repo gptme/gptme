@@ -194,32 +194,36 @@ index = [
 ]
 index-url = "https://sam:secret@old.example/simple"
 extra-index-url = ["https://extra.example/simple"]
-find-links = ["file:///home/sam/my wheels"]
+find-links = ["file:///home/sam/my%20wheels"]
 index-strategy = "unsafe-best-match"
+keyring-provider = "subprocess"
 no-index = true
 """
     (tool / "uv-receipt.toml").write_text(RECEIPT + options, encoding="utf-8")
+    stub = home.parent / "bin" / "uv"
+    log = """"tool install"*)
+    for name in DEFAULT_INDEX INDEX INDEX_URL EXTRA_INDEX_URL FIND_LINKS INDEX_STRATEGY KEYRING_PROVIDER; do
+      eval "echo \\"\\$UV_$name\\"" >> "$HOME/sources"
+    done"""
+    _write(stub, stub.read_text().replace('"tool install"*)', log))
 
     result = run()
 
     assert result.returncode == 0, result.stderr
     calls = (home / "calls").read_text().splitlines()
     start = calls.index("tool @ git+https://example.com/t.git@v1") + 1
-    assert calls[start : calls.index("gptme[browser,server]")] == [
-        "--index",
-        "acme=https://acme.example/simple",
-        "--default-index",
+    assert calls[start : calls.index("gptme[browser,server]")] == ["--no-index"]
+    assert (home / "sources").read_text().splitlines() == [
         "https://mirror.example/simple",
-        "--index-url",
+        "acme=https://acme.example/simple",
         "https://sam:secret@old.example/simple",
-        "--extra-index-url",
         "https://extra.example/simple",
-        "--find-links",
-        "file:///home/sam/my wheels",
-        "--index-strategy",
+        "file:///home/sam/my%20wheels",
         "unsafe-best-match",
-        "--no-index",
+        "subprocess",
     ]
+    # Other users of the machine can see the arguments.
+    assert not any("secret" in call for call in calls)
     assert "wikipedia" in result.stdout
     assert "secret" not in result.stdout
 
