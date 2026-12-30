@@ -207,7 +207,15 @@ def _discover_all_plugins_locked(
 
 
 def clear_registry() -> None:
-    """Clear the plugin registry.  Useful in tests."""
+    """Clear the plugin registry.  Useful in tests.
+
+    Takes the discovery lock, so a reset cannot interleave with a running
+    discovery. A reset triggered from inside a plugin ``init()`` runs on the
+    same thread (the lock is reentrant) and deliberately leaves that plugin's
+    in-progress marker alone, so a nested discovery cannot re-enter its init
+    while it is still on the stack; the marker is dropped when the ``init()``
+    returns.
+    """
     global _initialized
     with _discovery_lock:
         _all_plugins.clear()
