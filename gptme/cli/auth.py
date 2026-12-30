@@ -822,7 +822,30 @@ def auth_openrouter(no_browser: bool):
     # Persist to config
     from ..config import set_config_value
 
-    set_config_value("env.OPENROUTER_API_KEY", api_key, local=True)
+    try:
+        set_config_value("env.OPENROUTER_API_KEY", api_key, local=True)
+    except Exception as exc:
+        # The OAuth exchange already minted a permanent key on the user's
+        # OpenRouter account; the only copy is in memory. Print it so it is
+        # not lost along with the failed write.
+        console.print(
+            f"\n[red bold]✗ Could not save the API key to your gptme config:"
+            f" {escape(str(exc))}[/red bold]"
+        )
+        console.print(
+            "\nYour new OpenRouter API key was created but not saved. Keep it"
+            " safe, then either fix the config file and add it manually as"
+            " [cyan]env.OPENROUTER_API_KEY[/cyan] (e.g. in"
+            " [cyan]config.local.toml[/cyan]), or export it:"
+        )
+        console.print(
+            f"\n  OPENROUTER_API_KEY={api_key}\n", markup=False, highlight=False
+        )
+        console.print(
+            "You can revoke the key at https://openrouter.ai/settings/keys"
+            " if you do not need it."
+        )
+        sys.exit(1)
 
     console.print("\n[green bold]✓ Authentication successful![/green bold]")
     console.print(f"  API key saved to config (key: {escape(str(api_key[:16]))}…)")

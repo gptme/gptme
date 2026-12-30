@@ -201,6 +201,26 @@ def test_openrouter_prints_url_before_browser_launch(no_browser: bool) -> None:
 
 
 @pytest.mark.parametrize(
+    "error", [PermissionError("read-only"), ValueError("bad toml")]
+)
+def test_openrouter_config_write_failure_keeps_minted_key(error: Exception) -> None:
+    """If saving fails, the freshly minted key is printed instead of being lost."""
+    with (
+        patch("gptme.cli.auth._is_headless", return_value=False),
+        patch(
+            "gptme.llm.llm_openrouter_subscription.oauth_get_api_key",
+            return_value="sk-or-v1-minted-key",
+        ),
+        patch("gptme.config.set_config_value", side_effect=error),
+    ):
+        result = CliRunner().invoke(main, ["openrouter"])
+    assert result.exit_code == 1
+    assert "OPENROUTER_API_KEY=sk-or-v1-minted-key" in result.output
+    assert str(error) in result.output
+    assert "Authentication successful" not in result.output
+
+
+@pytest.mark.parametrize(
     ("env", "platform", "expected"),
     [
         ({"SSH_CONNECTION": "1.2.3.4 5 6.7.8.9 22"}, "darwin", True),
