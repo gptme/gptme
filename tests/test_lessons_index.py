@@ -1319,3 +1319,41 @@ def test_find_lesson_files_skips_hidden_worktree_and_npm_directories(tmp_path):
     found = [p.relative_to(root).as_posix() for p in _find_lesson_files(root)]
     assert sorted(found) == ["a.mdc", "b.md", "sub/c.md", "worktrees/g.md"]
     assert found[-1] == "a.mdc"  # .mdc files come after every .md file
+
+
+def test_lesson_cache_save_concurrent_mutation(tmp_path):
+    """_save_disk_cache() snapshots under lock so concurrent mutations cannot raise RuntimeError."""
+    from unittest.mock import patch
+
+    import gptme.lessons.index as idx
+
+    p = tmp_path / "tools"
+    p.mkdir()
+    a, b = p / "a.md", p / "b.md"
+    a.write_text("---\nmatch:\n  keywords: [alpha]\n---\n# A\nBody\n")
+    b.write_text("---\nmatch:\n  keywords: [beta]\n---\n# B\nBody\n")
+
+    idx._LESSON_CACHE.clear()
+    idx._FILE_SIGNATURES.clear()
+    la, lb = idx.parse_lesson(a), idx.parse_lesson(b)
+    idx._LESSON_CACHE[str(a)] = (1.0, la)
+    idx._LESSON_CACHE[str(b)] = (1.0, lb)
+    idx._FILE_SIGNATURES[str(a)] = (1, 1, 1)
+    idx._FILE_SIGNATURES[str(b)] = (1, 1, 2)
+    idx._disk_cache_dirty = True
+
+    orig = idx._lesson_to_json
+
+    def mut(lesson):
+        idx._LESSON_CACHE[str(p / "c.md")] = (1.0, lesson)
+        idx._FILE_SIGNATURES[str(p / "c.md")] = (1, 1, 3)
+        return orig(lesson)
+
+    cache_file = tmp_path / "c.json"
+    with (
+        patch.object(idx, "_disk_cache_path", return_value=cache_file),
+        patch.object(idx, "_lesson_to_json", side_effect=mut),
+    ):
+        idx._save_disk_cache()
+
+    assert cache_file.exists()
