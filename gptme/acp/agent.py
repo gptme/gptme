@@ -1471,6 +1471,7 @@ class GptmeAgent:
         # Capture stdout from commands that use print() (e.g. /help, /tools)
         captured = io.StringIO()
         response_msgs: list[Message] = []
+        model_before = get_default_model()
         try:
             with contextlib.redirect_stdout(captured):
                 for resp in handle_cmd(msg.content, log, from_user=True):
@@ -1489,7 +1490,14 @@ class GptmeAgent:
             _PromptResponse = _check_acp_import(PromptResponse, "PromptResponse")
             return _PromptResponse(stop_reason="cancelled")
 
-        # Combine captured stdout with any yielded system messages
+        # /model sets the default of this task's context only; the next prompt
+        # reads the session's model.
+        model_after = get_default_model()
+        if model_after and model_after != model_before:
+            self._session_models[session_id] = model_after.full
+
+        # Combine captured stdout with any yielded system messages. Hidden ones
+        # are for the model: /model yields a whole new system prompt.
         output_parts: list[str] = []
         stdout_output = captured.getvalue()
         if stdout_output:
@@ -1500,7 +1508,9 @@ class GptmeAgent:
                 text = md_codeblock("", text)
             output_parts.append(text)
         output_parts.extend(
-            resp_msg.content for resp_msg in response_msgs if resp_msg.content
+            resp_msg.content
+            for resp_msg in response_msgs
+            if resp_msg.content and not resp_msg.hide
         )
 
         output = "\n".join(output_parts) if output_parts else f"/{cmd_name}: done"
