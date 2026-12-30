@@ -4546,6 +4546,20 @@ def _probe_provider(provider_name: str) -> dict:
             models = get_available_models(provider)
             if not models:
                 raise RuntimeError(f"No models returned from {provider_name}")
+            # OpenRouter lists its models without a key. A proxy has its own key.
+            if provider_name == "openrouter" and not get_config().get_env(
+                "LLM_PROXY_URL"
+            ):
+                from ..llm.llm_openai import _get_provider_api_key  # fmt: skip
+
+                key = _get_provider_api_key(
+                    get_config(), provider, PROVIDER_API_KEYS[provider_name]
+                )
+                key_status, message = validate_api_key_status(
+                    key, provider_name, timeout=int(_PROVIDER_HEALTH_TIMEOUT)
+                )
+                if key_status is not ApiKeyValidationStatus.VALID:
+                    raise RuntimeError(message)
 
         elif provider_name == "anthropic":
             from ..llm.llm_anthropic import (
@@ -4576,8 +4590,9 @@ def _probe_provider(provider_name: str) -> dict:
             "xai",
             "groq",
             "deepseek",
-            "nvidia",
             "moonshot",
+            "opencode-go",
+            "requesty",
         ):
             from ..llm.llm_openai import get_client as get_openai_client  # fmt: skip
             from ..llm.llm_openai import has_client  # fmt: skip
@@ -4604,7 +4619,8 @@ def _probe_provider(provider_name: str) -> dict:
             get_grok_auth(timeout=_PROVIDER_HEALTH_TIMEOUT)
 
         else:
-            # Plugin or unknown provider — key is configured but no live check
+            # Plugin or unknown provider — key is configured but no live check.
+            # NVIDIA too: it lists its models without looking at the key.
             return {"status": "configured", "latency_ms": elapsed_ms(), "error": None}
 
         return {"status": "ok", "latency_ms": elapsed_ms(), "error": None}
