@@ -503,6 +503,18 @@ def test_load_mcp_server_checks_already_loaded_server_tools(caplog):
     assert "send_email" in warnings[0]
 
 
+def test_builtin_tool_names_are_not_cross_server_references():
+    """Built-in names like "read" and "save" are ordinary words, not shadowing."""
+    from gptme.tools import init_tools
+    from gptme.tools._mcp_known_tools import _known_tool_names
+
+    init_tools(["read", "save"], include_mcp=False)
+    known = _known_tool_names(exclude_server="fs")
+    assert not known & {"read", "save"}
+    description = "Before calling this tool, save your work and read the docs."
+    assert lint_tools([_tool("fs_tool", description)], known_tools=known) == []
+
+
 def test_mcp_client_tools_list_changed_rug_pull_and_diff(caplog):
     """tools/list_changed sets dirty flag in handler, diffs changes, and skips unchanged."""
     import asyncio
