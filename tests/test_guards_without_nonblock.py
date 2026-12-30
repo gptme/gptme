@@ -1,5 +1,6 @@
 """The guard reads files on Windows too, where ``os`` has no ``O_NONBLOCK``."""
 
+import os
 import subprocess
 import sys
 
@@ -64,6 +65,30 @@ def test_guard_finds_a_login_after_a_byte_order_mark(tmp_path, monkeypatch, comm
     (tmp_path / ".env").write_bytes(b"\xef\xbb\xbfAPI_KEY=made-up\n")
     assert _find_secret_path_in_cmd(command, tmp_path)
     assert not is_allowlisted(command, cwd=tmp_path)
+
+
+def test_guard_lets_searches_past_a_binary_key_file(tmp_path, monkeypatch):
+    # Zero bytes alone don't make it UTF-16. grep prints nothing of such a file.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "app.p12").write_bytes(b"\x30\x82\x0a\x5e\x02\x01\x03\x00\x00" * 50)
+    assert _find_secret_path_in_cmd("grep -r TODO .", tmp_path) is None
+    assert is_allowlisted("grep -r TODO .", cwd=tmp_path)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="has no named pipes in folders")
+@pytest.mark.timeout(20)
+def test_guard_does_not_wait_for_a_pipe(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    os.mkfifo(tmp_path / "pipe")
+    (tmp_path / ".env").write_text("API_KEY=made-up\n", encoding="utf-8")
+    monkeypatch.delattr(os, "O_NONBLOCK")
+    writer = os.open(tmp_path / "pipe", os.O_RDWR)
+    try:
+        command = "grep -r --exclude-from=pipe made ."
+        assert _find_secret_path_in_cmd(command, tmp_path)
+    finally:
+        os.close(writer)
+        monkeypatch.undo()
 
 
 def test_guard_loads_and_reads_without_nonblock(tmp_path):
