@@ -1688,8 +1688,10 @@ def find_secret_reach(
             ):
                 # The program takes that name for an option. `-r` searches folders, `-v`
                 # prints the other lines, and `-m` or `-e` takes the next word away: a
-                # file, a filter or `-l`. So take the search that prints the most.
+                # file, a filter or `-l`. `-R` also follows links to files. So take the
+                # search that prints the most.
                 recursive = True
+                grep.dereference = True
                 files.append(".")
                 grep.pattern_file = True
                 grep.filters, grep.exclude_dirs = [], []

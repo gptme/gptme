@@ -106,6 +106,18 @@ def test_file_named_like_an_option(folder: Path, name: str, command: str) -> Non
     assert not is_allowlisted(command, folder)
 
 
+def test_file_named_like_the_option_that_follows_links(tmp_path: Path) -> None:
+    (tmp_path / "prod.env").write_text("client_secret=zq7VALUE\n")
+    folder = tmp_path / "work"
+    folder.mkdir()
+    (folder / "leak").symlink_to(tmp_path / "prod.env")
+    (folder / "-R").touch()
+    command = "grep client [-]R"
+    assert _prints_secret(folder, command)
+    assert reads_secret(command, folder)
+    assert not is_allowlisted(command, folder)
+
+
 def test_too_many_files_to_look_for_an_option(
     folder: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
