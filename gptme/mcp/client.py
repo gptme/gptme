@@ -815,6 +815,9 @@ class MCPClient:
         # already using it.
         self._op_lock = threading.Lock()
         self._closing = threading.Event()
+        # Set when close() gave up waiting for _op_lock; whoever holds the lock
+        # next (normally the in-flight _run_async) finishes the teardown.
+        self._teardown_deferred = threading.Event()
         # Set while close() or Ctrl-C interrupts an in-flight call. close()
         # clears it before transport teardown so queued callbacks cannot cancel it.
         self._interrupt_ops = threading.Event()
@@ -883,49 +886,58 @@ class MCPClient:
         ACP cancel cannot race this loop from another thread.
         """
         with self._op_lock:
-            if self._closing.is_set() or self.loop.is_closed():
-                coro.close()
-                raise MCPNotConnectedError("MCP client is closed")
-            self._operation = coro
             try:
-                logger.debug(f"_run_async start - Loop ID: {id(self.loop)}")
-                result = self.loop.run_until_complete(coro)
-                logger.debug(f"_run_async end - Loop ID: {id(self.loop)}")
-                return result
-            except asyncio.CancelledError:
-                raise RuntimeError("MCP client is closed") from None
-            except KeyboardInterrupt:
-                # Cancel the pending task gracefully instead of letting the interrupt
-                # propagate and potentially kill the MCP server process
-                logger.info("MCP operation interrupted by user")
-                # Mark this as a user cancellation before tasks unwind, so an
-                # interrupted HTTP connection cannot start a fresh TLS probe.
-                self._interrupt_ops.set()
-                self._cancel_operation()
-                # Give tasks a chance to clean up
-                try:
-                    self.loop.run_until_complete(asyncio.sleep(0.1))
-                except (asyncio.CancelledError, KeyboardInterrupt):
-                    pass
-                finally:
-                    self._interrupt_ops.clear()
-                # Raise a regular exception instead of re-raising KeyboardInterrupt
-                # This prevents the interrupt from propagating to the stdio_client
-                # context manager and killing the server process
-                raise MCPInterruptedError("MCP operation interrupted by user") from None
-            except Exception as e:
-                if _is_connection_error(e):
-                    logger.info(
-                        "MCP connection error (will retry): "
-                        f"{scrub_error(e, self._server_name)}"
-                    )
-                else:
-                    logger.error(
-                        f"Unexpected MCP error: {scrub_error(e, self._server_name)}"
-                    )
-                raise
+                return self._run_async_locked(coro)
             finally:
-                self._operation = None
+                # close() may have timed out waiting for this call to unwind;
+                # finish the teardown it could not do.
+                self._finish_deferred_teardown()
+
+    def _run_async_locked(self, coro: Coroutine[Any, Any, _T]) -> _T:
+        """Body of _run_async(); the caller holds ``_op_lock``."""
+        if self._closing.is_set() or self.loop.is_closed():
+            coro.close()
+            raise MCPNotConnectedError("MCP client is closed")
+        self._operation = coro
+        try:
+            logger.debug(f"_run_async start - Loop ID: {id(self.loop)}")
+            result = self.loop.run_until_complete(coro)
+            logger.debug(f"_run_async end - Loop ID: {id(self.loop)}")
+            return result
+        except asyncio.CancelledError:
+            raise RuntimeError("MCP client is closed") from None
+        except KeyboardInterrupt:
+            # Cancel the pending task gracefully instead of letting the interrupt
+            # propagate and potentially kill the MCP server process
+            logger.info("MCP operation interrupted by user")
+            # Mark this as a user cancellation before tasks unwind, so an
+            # interrupted HTTP connection cannot start a fresh TLS probe.
+            self._interrupt_ops.set()
+            self._cancel_operation()
+            # Give tasks a chance to clean up
+            try:
+                self.loop.run_until_complete(asyncio.sleep(0.1))
+            except (asyncio.CancelledError, KeyboardInterrupt):
+                pass
+            finally:
+                self._interrupt_ops.clear()
+            # Raise a regular exception instead of re-raising KeyboardInterrupt
+            # This prevents the interrupt from propagating to the stdio_client
+            # context manager and killing the server process
+            raise MCPInterruptedError("MCP operation interrupted by user") from None
+        except Exception as e:
+            if _is_connection_error(e):
+                logger.info(
+                    "MCP connection error (will retry): "
+                    f"{scrub_error(e, self._server_name)}"
+                )
+            else:
+                logger.error(
+                    f"Unexpected MCP error: {scrub_error(e, self._server_name)}"
+                )
+            raise
+        finally:
+            self._operation = None
 
     async def _open_connection(
         self, setup: Callable[[], Coroutine[Any, Any, _Connection]]
@@ -1437,47 +1449,63 @@ class MCPClient:
             except RuntimeError:
                 pass
 
-        acquired = self._op_lock.acquire(timeout=MCP_CLOSE_TIMEOUT_S)
-        try:
-            if not acquired:
-                logger.warning(
-                    "MCP client close timed out waiting for in-flight operation"
-                )
-                return
-            self._interrupt_ops.clear()
-            connected = not self.loop.is_closed() and (
-                self._connection_task is not None or self.stack is not None
+        if not self._op_lock.acquire(timeout=MCP_CLOSE_TIMEOUT_S):
+            logger.warning(
+                "MCP client close timed out waiting for in-flight operation; "
+                "deferring teardown until it finishes"
             )
-            try:
-                if connected:
-                    self.loop.run_until_complete(self._close_connection())
-            except TimeoutError:
-                logger.warning("MCP client transport close timed out")
-            except (asyncio.CancelledError, Exception):
-                logger.debug(
-                    "MCP stack close raised",
-                    exc_info=not needs_scrub(self._server_name),
-                )
-            finally:
-                self.stack = None
-                self.session = None
-                self.tools = None
-                self._read_stream = None
-                self._streamable_http_client = None
-                close_oauth_provider(self._oauth_provider)
-                self._oauth_provider = None
-                self._close_errlog(wait=True)
-                if not self.loop.is_closed():
-                    try:
-                        if connected:
-                            self.loop.run_until_complete(self._settle_loop())
-                    except (asyncio.CancelledError, Exception):
-                        logger.debug("MCP loop cleanup raised", exc_info=True)
-                    finally:
-                        self.loop.close()
+            self._teardown_deferred.set()
+            # The operation may have released the lock between our timeout and
+            # the flag being set; if so nobody else will see the flag.
+            if not self._op_lock.acquire(blocking=False):
+                return
+        try:
+            self._teardown()
         finally:
-            if acquired:
-                self._op_lock.release()
+            self._op_lock.release()
+
+    def _finish_deferred_teardown(self) -> None:
+        """Run the teardown a timed-out close() left behind.
+
+        Called with ``_op_lock`` held, after an operation has unwound.
+        """
+        if self._teardown_deferred.is_set():
+            self._teardown()
+
+    def _teardown(self) -> None:
+        """Close the stack, errlog and loop. Caller holds ``_op_lock``."""
+        self._teardown_deferred.clear()
+        self._interrupt_ops.clear()
+        connected = not self.loop.is_closed() and (
+            self._connection_task is not None or self.stack is not None
+        )
+        try:
+            if connected:
+                self.loop.run_until_complete(self._close_connection())
+        except TimeoutError:
+            logger.warning("MCP client transport close timed out")
+        except (asyncio.CancelledError, Exception):
+            logger.debug(
+                "MCP stack close raised",
+                exc_info=not needs_scrub(self._server_name),
+            )
+        finally:
+            self.stack = None
+            self.session = None
+            self.tools = None
+            self._read_stream = None
+            self._streamable_http_client = None
+            close_oauth_provider(self._oauth_provider)
+            self._oauth_provider = None
+            self._close_errlog(wait=True)
+            if not self.loop.is_closed():
+                try:
+                    if connected:
+                        self.loop.run_until_complete(self._settle_loop())
+                except (asyncio.CancelledError, Exception):
+                    logger.debug("MCP loop cleanup raised", exc_info=True)
+                finally:
+                    self.loop.close()
 
     @staticmethod
     async def _settle_loop() -> None:
