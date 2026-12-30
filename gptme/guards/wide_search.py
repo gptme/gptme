@@ -22,12 +22,14 @@ allows. Ported from gptme-contrib's ``wide-search-guard.py``.
 
 from __future__ import annotations
 
+import itertools
 import os
 import posixpath
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from .shell import (
+    _KEYWORDS,
     WRAPPERS,
     Op,
     Stdin,
@@ -121,56 +123,87 @@ _NAMES = {
     "ggrep": "grep",
 }
 _CHDIR = {"env": ("-C", "--chdir"), "sudo": ("-D", "--chdir")}
+_OPENERS = frozenset({"{", "if", "while", "until", "for", "select", "case"})
+_CLOSERS = frozenset({"}", "fi", "done", "esac"})
 _SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish"})
 _SCREEN_RE = re.compile(r"find|fd|rg|grep|du|ls|tree")
 _SECONDS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
 
 
+class _Group(NamedTuple):
+    """``( ... )``, ``{ ...; }``, ``if ... fi`` and the like, while it is open."""
+
+    kind: str  # what opened it
+    shell: tuple[int, ...]  # around it
+    piped: bool
+    sure: bool  # it runs: not a function, and not after `||`
+    words: list[str]  # of the command that `(` cuts in two
+
+
 def _commands(
     tokens: Sequence[str],
 ) -> Iterator[tuple[tuple[int, ...], bool, bool | None, list[str]]]:
-    """``(subshell, reads a pipe, moves the shell, words)`` of each simple command.
+    """``(shell, reads a pipe, moves, words)`` of each simple command.
 
-    A subshell is the numbers of the parentheses around it, outermost first. A
-    ``cd`` doesn't move the shell from a pipeline or the background. After ``||``,
-    in a function or in a ``case`` nobody knows: None.
+    A shell is a number for each group around the command, outermost first, and
+    one for the branch of an ``if`` or ``case``. *moves* says whether a ``cd`` here
+    moves that shell: not from a pipeline or the background, and None after ``||``.
+    For the word that closes a group: whether a ``cd`` in it moves the shell around.
     """
+    ids = itertools.count()
     shell: tuple[int, ...] = ()
-    outer: list[tuple[bool, list[str]]] = []  # commands cut in two by <(...)
+    groups: list[_Group] = []
     words: list[str] = []
-    piped, opened = False, 0
-    maybe = function = False
-    cases: list[int] = []  # how many subshells are around each open `case`
+    piped = maybe = function = False
     previous: str | None = None
     for token in [*tokens, Op(";")]:
         if not isinstance(token, Op):
             words.append(token)
-        elif token == "(":
-            opened += 1
-            shell += (opened,)
-            outer.append((piped, words))
-            words, piped = [], False
-        else:
-            if strip_wrappers(words)[:1] == ["case"]:  # also after `do`
-                cases.append(len(shell))
-            elif words[:1] == ["esac"]:
-                cases = cases[:-1]
-            pattern = token == ")" and cases[-1:] == [len(shell)]
-            if words:
-                moves = not piped and token not in ("|", "|&", "&")
-                unsure = maybe or function or cases
-                yield shell, piped, None if moves and unsure else moves, words
-                function = function and words[0] != "}"
-            words, piped, maybe = [], token in ("|", "|&"), token == "||"
-            if token == ")" and outer and not pattern:
-                shell = shell[:-1]
-                piped, words = outer.pop()
-                # `name()` starts a function; anything else goes on after `<(...)`.
-                if words and previous == "(":
-                    words, function = [], True
-                elif words:
-                    words = [*words, _SUBSTITUTED]
-        previous = token if isinstance(token, Op) else None
+            previous = None
+            continue
+        if token == "(" and words[-1:] != ["in"]:
+            if previous != ";;":  # else it is part of a `case` pattern
+                groups.append(_Group("(", shell, piped, True, words))
+                shell += (next(ids),)
+                words, piped = [], False
+            previous = token
+            continue
+        opened = False
+        for word in words:
+            if word in _OPENERS:
+                sure = opened or not (maybe or function)
+                groups.append(_Group(word, shell, piped and not opened, sure, []))
+                shell += (next(ids), next(ids))
+                opened, function = True, False
+            elif word in ("else", "elif"):
+                shell = (*shell[:-1], next(ids))
+            elif word not in _KEYWORDS:
+                break
+        kind = groups[-1].kind if groups else ""
+        apart = token in ("|", "|&", "&")
+        if words and words[0] in _CLOSERS:
+            if kind not in ("", "("):
+                group = groups.pop()
+                stays = group.piped or apart
+                surely = group.sure and kind == "{"
+                yield shell, False, False if stays else surely or None, words[:1]
+                shell = group.shell
+                kind = groups[-1].kind if groups else ""
+        elif words and not (token == ")" and kind == "case"):
+            reads = piped or any(group.piped for group in groups)
+            moves = None if maybe and not opened else True
+            yield shell, reads, False if apart or piped and not opened else moves, words
+        words, piped, maybe = [], token in ("|", "|&"), token == "||"
+        if token == ")" and kind == "case":
+            shell = (*shell[:-1], next(ids))
+        elif token == ")" and kind == "(":
+            _, shell, piped, _, words = groups.pop()
+            # `name()` starts a function; anything else goes on after `<(...)`.
+            if words and previous == "(":
+                words, function = [], True
+            elif words:
+                words = [*words, _SUBSTITUTED]
+        previous = token
 
 
 def _unwrap(words: list[str]) -> tuple[list[str], float | None]:
@@ -192,8 +225,10 @@ def _unwrap(words: list[str]) -> tuple[list[str], float | None]:
     i = names.index("timeout") + 1
     while i < len(before) and before[i].startswith("-"):
         i += 2 if before[i] in WRAPPERS["timeout"][0] else 1
-    m = re.fullmatch(r"(\d+(?:\.\d+)?)([smhd]?)", "".join(before[i : i + 1]))
-    return args, float(m[1]) * _SECONDS[m[2]] or None if m else None  # 0: no limit
+    m = re.fullmatch(r"(\d+\.?\d*|\.\d+)([smhd]?)", "".join(before[i : i + 1]))
+    if m is None:
+        return args, 0  # not known: take it as short
+    return args, float(m[1]) * _SECONDS[m[2]] or None  # 0 is no limit
 
 
 def _resolve(path: str, cwd: str | None, home: str) -> str | None:
@@ -367,6 +402,11 @@ def _find_wide(
             for n in range(len(shell), -1, -1)
             if shell[:n] in folders
         )
+        if words[0] in _CLOSERS:
+            group = shell[:-1]
+            if moves is not False and any(f[: len(group)] == group for f in folders):
+                folders[group[:-1]] = cwd if moves else None
+            continue
         own = [w for w in words if isinstance(w, Stdin)]
         fed = own[-1] if own else fed if piped else None
         args, limit = _unwrap([w for w in words if not isinstance(w, Stdin)])
