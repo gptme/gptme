@@ -15,13 +15,21 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ._brace_expansion import expand_braces
 from ._credential_captured_stdin import hoisted_operands
 from ._credential_output import _SHELLS, _command_string, _last_command, _unwrap
 from ._credential_words import _hoisted_words, _split_words, argument_word
-from ._glob_reading import bash_glob_pattern, glob_matches, is_unclear_in_grep
+from ._glob_reading import (
+    bash_glob_pattern,
+    glob_matches,
+    glob_with_quotes,
+    is_unclear_in_grep,
+)
+
+if TYPE_CHECKING:
+    from tree_sitter import Node
 
 _LIMIT = 256
 # Names a command's globs may list after the entry budget runs out. Every
@@ -855,19 +863,20 @@ def _glob_patterns(raw: str, *, include_literal: bool = False) -> list[str]:
     quote = ""
     escaped = False
     active = False
-    pattern: list[str] = []
+    # Each character, and whether it was quoted
+    pattern: list[tuple[str, bool]] = []
     fields: list[str] = []
 
     def finish_field() -> None:
         if pattern:
-            fields.append("".join(pattern))
+            fields.append(glob_with_quotes(pattern))
         pattern.clear()
 
     index = 0
     while index < len(raw):
         char = raw[index]
         if escaped:
-            pattern.append(glob.escape(char))
+            pattern.append((char, True))
             escaped = False
             index += 1
             continue
@@ -881,7 +890,7 @@ def _glob_patterns(raw: str, *, include_literal: bool = False) -> list[str]:
                 "\\",
                 "\n",
             }:
-                pattern.append(char)
+                pattern.append((char, True))
             elif raw[index + 1 : index + 2] == "\n":
                 index += 2
                 continue
@@ -896,9 +905,9 @@ def _glob_patterns(raw: str, *, include_literal: bool = False) -> list[str]:
                 continue
             if quote == '"' and char == "$":
                 replacement, index = _dollar_expand(raw, index)
-                pattern.append(glob.escape(replacement))
+                pattern.extend((c, True) for c in replacement)
                 continue
-            pattern.append(glob.escape(char))
+            pattern.append((char, True))
             index += 1
             continue
         if char in "\"'":
@@ -914,14 +923,14 @@ def _glob_patterns(raw: str, *, include_literal: bool = False) -> list[str]:
                     finish_field()
                 else:
                     active |= any(marker in part for marker in "*?[")
-                    pattern.append(part)
+                    pattern.extend((c, False) for c in part)
             continue
         if char == "~" and not pattern:
             replacement, index = _tilde_expand(raw, index)
-            pattern.append(replacement)
+            pattern.extend((c, False) for c in replacement)
             continue
         active |= char in "*?["
-        pattern.append(char)
+        pattern.append((char, False))
         index += 1
     finish_field()
     # Discovery needs every field once an operand splits or contains a glob;
@@ -929,6 +938,20 @@ def _glob_patterns(raw: str, *, include_literal: bool = False) -> list[str]:
     # single literal operands to the existing normalized-path policy, except
     # recursive roots: their quote-aware expansion must not run a second time.
     return fields if include_literal or active or len(fields) > 1 else []
+
+
+def _touching(arguments: Iterable["Node"]) -> list[list["Node"]]:
+    """The arguments of a command, those without a space between them as one.
+
+    The parser makes two of a word such as `[[\\:lower:]]x`; for bash it is one.
+    """
+    words: list[list[Node]] = []
+    for argument in arguments:
+        if words and words[-1][-1].end_byte == argument.start_byte:
+            words[-1].append(argument)
+        else:
+            words.append([argument])
+    return words
 
 
 def _dot_folders(component: str) -> list[str]:
@@ -1684,14 +1707,17 @@ def find_secret_reach(
         # from variable values a second time, unlike the shell.
         patterns: dict[str, list[str]] = {word: [word] for word in extra_files}
         argument_globs: dict[str, list[list[str]]] = {}
-        for child in [*node.children_by_field_name("argument"), *extra_arg_nodes]:
-            raw = (child.text or b"").decode()
+        for touching in [
+            *_touching(node.children_by_field_name("argument")),
+            *([child] for child in extra_arg_nodes),
+        ]:
+            raw = b"".join(child.text or b"" for child in touching).decode()
             # Quoted metacharacters are literal filenames too. Include them so
             # the lexical scanner's glob/substitution skip cannot hide a read.
             expanded_patterns = _glob_patterns(raw, include_literal=True)
             if expanded_patterns:
                 try:
-                    word = argument_word(child)
+                    word = "".join(map(argument_word, touching))
                 except (ValueError, IndexError):
                     continue
                 patterns.setdefault(word, []).extend(expanded_patterns)

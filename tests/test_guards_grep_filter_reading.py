@@ -9,7 +9,11 @@ from pathlib import Path
 import pytest
 
 from gptme.guards._glob_reading import bash_glob_pattern, is_unclear_in_grep
-from gptme.guards._secret_reach import _filter_matches, _may_give_option
+from gptme.guards._secret_reach import (
+    _filter_matches,
+    _glob_patterns,
+    _may_give_option,
+)
 from gptme.guards.secret_path import reads_secret
 from gptme.tools.shell_validation import is_allowlisted
 
@@ -219,6 +223,48 @@ def test_exclude_that_the_shell_may_not_expand(
     assert _prints_secret(tmp_path, command)
     assert reads_secret(command, tmp_path)
     assert not is_allowlisted(command, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "glob",
+    [
+        '[[":"lower:]]rod.env',
+        "[[\\:lower:]]rod.env",
+        "[[:lower':'x]]rod.env",
+        '[l"]"x]]rod.env',
+    ],
+)
+def test_exclude_with_a_quoted_character_in_brackets(tmp_path: Path, glob: str) -> None:
+    """Quoted, it is no part of a class and doesn't end the brackets."""
+    (tmp_path / "prod.env").write_text("client_secret=zq7VALUE\n")
+    (tmp_path / "l]rod.env").touch()
+    command = f"grep -r --exclude {glob} client ."
+    assert _prints_secret(tmp_path, command)
+    assert reads_secret(command, tmp_path)
+    assert not is_allowlisted(command, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "glob",
+    [
+        '[[":"lower:]].env',
+        '[[":"alpha:]]*',
+        "[[:alpha:']']*",
+        '[x[":"alpha:]]*',
+        '[:"]"]].env',
+        '":"]*',
+    ],
+)
+def test_read_with_a_quoted_character_in_brackets(tmp_path: Path, glob: str) -> None:
+    (tmp_path / ":].env").write_text("client_secret=zq7VALUE\n")
+    command = f"cat {glob}"
+    assert _prints_secret(tmp_path, command)
+    assert reads_secret(command, tmp_path)
+
+
+def test_quoted_character_outside_brackets_leaves_the_glob_exact() -> None:
+    assert _glob_patterns("[0-9]*'-x'.log") == ["[0-9]*-x.log"]
+    assert _glob_patterns("'*'[ab]/\\[c") == ["[*][ab]/[[]c"]
 
 
 @pytest.mark.parametrize("glob", ["pro?.env", "[[:lower:]]rod.env", "p*"])

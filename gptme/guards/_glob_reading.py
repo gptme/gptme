@@ -1,7 +1,9 @@
 """Read a glob as bash and grep do, not as Python's fnmatch does."""
 
 import fnmatch
+import glob
 import re
+from collections.abc import Sequence
 
 # `[[:lower:]]` and the like, as ranges of ASCII. No range starts with `!`, which would
 # negate the brackets, and none holds a `]` of its own, which would end them.
@@ -47,6 +49,49 @@ _UNCLEAR_IN_GREP = re.compile(
     r"\[[.=](?!\])|\[[!^]?\]?[^\]\[]*\[[.=]|-\[:|:\]-(?!\])|\[\^\]|-.!"
     r"|\[:(?!(?:alnum|alpha|blank|cntrl|digit|graph|lower|print|punct|space|upper|xdigit):\])"
 )
+
+
+# Brackets that `bash_glob_pattern` turns into `*`, and `is_unclear_in_grep` finds.
+_UNCLEAR_BRACKETS = "[[=x]"
+
+
+def _escaped(chars: Sequence[tuple[str, bool]]) -> str:
+    return "".join(glob.escape(char) if quoted else char for char, quoted in chars)
+
+
+def _quoted_component(chars: Sequence[tuple[str, bool]]) -> str:
+    masked = "".join("\0" if quoted else char for char, quoted in chars)
+    if "[" not in masked or "\0" not in masked:
+        return _escaped(chars)
+    first = masked.index("[")
+    if "\0" in masked[first:] and is_unclear_in_grep(masked):
+        return _escaped(chars[:first]) + _UNCLEAR_BRACKETS
+    # After the last `]` nothing ends a bracket, as in `bash_glob_pattern`.
+    after = 0
+    for match in _BRACKETS.finditer(masked, 0, masked.rfind("]") + 1):
+        if "\0" in match[0]:
+            return _escaped(chars[: match.start()]) + _UNCLEAR_BRACKETS
+        after = match.end()
+    unended = masked.find("[", after)
+    if unended >= 0 and "\0" in masked[unended:]:
+        return _escaped(chars[:unended]) + _UNCLEAR_BRACKETS
+    return _escaped(chars)
+
+
+def glob_with_quotes(chars: Sequence[tuple[str, bool]]) -> str:
+    """Write characters, each with whether it was quoted, as one glob.
+
+    A quoted character stands for itself. fnmatch can't say that inside brackets: in
+    `[[":"lower:]]` there is no class, and in `[a"]"b]` the first `]` ends nothing. From
+    such brackets on, the part of the path counts as unclear and matches everything.
+    """
+    components: list[list[tuple[str, bool]]] = [[]]
+    for char, quoted in chars:
+        if char == "/":
+            components.append([])
+        else:
+            components[-1].append((char, quoted))
+    return "/".join(map(_quoted_component, components))
 
 
 def is_unclear_in_grep(pattern: str) -> bool:
