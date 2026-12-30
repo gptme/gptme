@@ -325,7 +325,15 @@ class BridgeServer:
                             return [portable(item) for item in value]
                         return value
 
-                    result = {"result": portable(ret)}
+                    result = {
+                        "result": portable(ret),
+                        "messages": isinstance(ret, Message)
+                        or (
+                            isinstance(ret, list)
+                            and bool(ret)
+                            and all(isinstance(m, Message) for m in ret)
+                        ),
+                    }
                 except Exception as exc:
                     result = {"error": str(exc), "exc_type": type(exc).__name__}
 
@@ -364,6 +372,7 @@ import pickle as _gptme_pickle
 import socket as _gptme_socket
 import struct as _gptme_struct
 import os as _gptme_os
+import types as _gptme_types
 
 _GPTME_BRIDGE_PORT = {port}
 _GPTME_BRIDGE_TOKEN = bytes.fromhex('{token_hex}')
@@ -377,6 +386,18 @@ def _gptme_recv_exact(s, n):
             break
         buf.extend(chunk)
     return bytes(buf)
+
+class _GptmeMessage(_gptme_types.SimpleNamespace):
+    '''A Message from the gptme process, which need not be importable here.'''
+    def __str__(self):
+        return self.content
+
+# What helpers returned in the current cell. gptme already shows these.
+_gptme_delivered = []
+
+def _gptme_was_delivered(value):
+    values = value if type(value) is list else [value]
+    return bool(values) and all(any(v is d for d in _gptme_delivered) for v in values)
 
 def _gptme_rpc(fn_name, *args, **kwargs):
     '''Call a function in the gptme process via the bridge socket.'''
@@ -397,7 +418,15 @@ def _gptme_rpc(fn_name, *args, **kwargs):
     _result = _gptme_pickle.loads(bytes(_buf))
     if 'error' in _result:
         raise RuntimeError(f"Bridge call {{fn_name}} failed: {{_result['error']}}")
-    return _result['result']
+    _value = _result['result']
+    if _result.get('messages'):
+        if isinstance(_value, list):
+            _value = [_GptmeMessage(**vars(_m)) for _m in _value]
+            _gptme_delivered.extend(_value)
+        else:
+            _value = _GptmeMessage(**vars(_value))
+            _gptme_delivered.append(_value)
+    return _value
 
 # Wrap ip.displayhook to intercept gptme Message / list[Message] cell results
 # and deliver them back to gptme via the bridge.  This prevents the kernel
@@ -423,6 +452,8 @@ class _GptmeDisplayHookWrapper:
     '''
     def __call__(self, value):
         if value is not None:
+            if _gptme_was_delivered(value):
+                return
             _t = type(value)
             _tn = _t.__name__
             _mod = getattr(_t, '__module__', '')
@@ -443,6 +474,7 @@ class _GptmeDisplayHookWrapper:
         _gptme_orig_hook(value)
     def set_parent(self, parent):
         import sys as _gptme_sys2
+        _gptme_delivered.clear()
         _gptme_orig_hook.set_parent(parent)   # this resets sys.displayhook = orig
         _gptme_sys2.displayhook = self         # repair: restore wrapper
     def __getattr__(self, name):
