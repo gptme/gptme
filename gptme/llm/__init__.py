@@ -1362,6 +1362,7 @@ def _reply_stream(
         if emit_active and line_buffer and not are_thinking:
             _emit_chunk("".join(line_buffer))
             line_buffer.clear()
+        output = normalize_dsml_tool_calls(output, get_tool_format())
         if not invented and (cut := cut_invented_result(output, messages)) is not None:
             output, invented = cut, True
         if invented:
@@ -1482,7 +1483,6 @@ def _reply_stream(
         metadata = cast(
             MessageMetadata, {**(metadata or {}), "invented_result_removed": True}
         )
-    output = normalize_dsml_tool_calls(output, get_tool_format())
     return Message("assistant", output, metadata=metadata)
 
 

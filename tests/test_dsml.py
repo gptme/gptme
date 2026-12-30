@@ -70,3 +70,14 @@ def test_dsml_after_think_delimiter_in_reasoning_is_recovered():
     assert "@shell(call_dsml_" in out
     tooluses = list(ToolUse.iter_from_content(out, tool_format_override="tool"))
     assert [t.kwargs for t in tooluses] == [{"command": "echo hello"}]
+
+
+def test_think_sanitizer_handles_split_tags():
+    from gptme.llm.utils import ThinkDelimiterSanitizer
+
+    sanitizer = ThinkDelimiterSanitizer()
+    chunks = ["plan</", "think", ">\nstill <thi", "nking>nested</think>done"]
+    out = "".join(sanitizer.feed(chunk) for chunk in chunks)
+    assert out == "plan\nstill nesteddone"
+    plain = ThinkDelimiterSanitizer()
+    assert plain.feed("a < b") == "a < b"

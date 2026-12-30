@@ -463,3 +463,57 @@ def sanitize_think_delimiters(content: str) -> str:
     if "think" not in content.lower():
         return content
     return _THINK_TAG_RE.sub("", content)
+
+
+class ThinkDelimiterSanitizer:
+    """Streaming-safe ``sanitize_think_delimiters`` for token chunks.
+
+    Holds a trailing partial tag (e.g. ``</`` then ``think`` then ``>``) until
+    the next chunk shows whether it forms a think delimiter.
+    """
+
+    def __init__(self) -> None:
+        self._buf = ""
+
+    @staticmethod
+    def _could_be_think_tag(tail: str) -> bool:
+        if not tail.startswith("<"):
+            return False
+        body = tail[1:].lstrip("/").lower()
+        if not body:
+            return True
+        if "think".startswith(body) or "thinking".startswith(body):
+            return True
+        return body.startswith(("think", "thinking"))
+
+    def feed(self, chunk: str) -> str:
+        data = self._buf + chunk
+        self._buf = ""
+        out: list[str] = []
+        i = 0
+        while i < len(data):
+            if data[i] == "<":
+                j = data.find(">", i + 1)
+                if j == -1:
+                    tail = data[i:]
+                    if self._could_be_think_tag(tail):
+                        self._buf = tail
+                    else:
+                        out.append(tail)
+                    break
+                tag = data[i : j + 1]
+                if not _THINK_TAG_RE.fullmatch(tag):
+                    out.append(tag)
+                i = j + 1
+            else:
+                k = data.find("<", i)
+                if k == -1:
+                    out.append(data[i:])
+                    break
+                out.append(data[i:k])
+                i = k
+        return "".join(out)
+
+    def flush(self) -> str:
+        rest, self._buf = self._buf, ""
+        return rest

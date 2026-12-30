@@ -98,6 +98,7 @@ from .subagent_deadline import (
     subagent_request_timeout,
 )
 from .utils import (
+    ThinkDelimiterSanitizer,
     apply_cache_control,
     extract_tool_uses_from_assistant_message,
     parameters2dict,
@@ -2861,6 +2862,7 @@ def _stream_with_client(
     for _degen_attempt in range(3):
         _is_degen_retry = _degen_attempt > 0
         in_reasoning_block = False
+        reasoning_sanitizer = ThinkDelimiterSanitizer()
         stop_reason = None
         _degen_detected = False
         last_usage = None
@@ -3078,7 +3080,8 @@ def _stream_with_client(
                     if not in_reasoning_block:
                         yield from _emit("<think>\n")
                         in_reasoning_block = True
-                    yield from _emit(sanitize_think_delimiters(reasoning_content))
+                    if cleaned := reasoning_sanitizer.feed(reasoning_content):
+                        yield from _emit(cleaned)
 
                 # Some backends (e.g. vLLM-served DeepSeek behind OpenCode Go)
                 # send a transition delta carrying the reasoning tail together
@@ -3097,6 +3100,7 @@ def _stream_with_client(
                 ):
                     yield from _emit("\n</think>\n\n")
                     in_reasoning_block = False
+                    reasoning_sanitizer = ThinkDelimiterSanitizer()
 
                 if delta.content:
                     if detector and detector.feed(delta.content):
@@ -3207,6 +3211,7 @@ def _stream_with_client(
 
         if in_reasoning_block:
             yield from _emit("\n</think>\n")
+            reasoning_sanitizer = ThinkDelimiterSanitizer()
 
         logger.debug(f"Stop reason: {stop_reason}")
 
