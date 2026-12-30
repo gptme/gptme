@@ -1432,3 +1432,27 @@ def test_auth_status_tells_expired_from_never_signed_in(
     result = CliRunner().invoke(main, ["status"])
     assert result.exit_code == 0, result.output
     assert expected in result.output
+
+
+@pytest.mark.parametrize("ends_in", [-100, None])
+def test_auth_status_remedy_names_a_custom_url(saved_sign_in, ends_in: int | None):
+    """`status --url X` must suggest the login that stores X's token.
+
+    `gptme-auth login` defaults to DEFAULT_SERVICE_URL, so the bare hint sent a
+    self-hosted user to the wrong sign-in. Real caller: `gptme-auth status --url`.
+    """
+    from click.testing import CliRunner
+
+    from gptme.cli.auth import main
+    from gptme.llm.llm_gptme import _get_token_path
+
+    custom_url = "https://my-server.example.com"
+    if ends_in is not None:
+        _get_token_path(custom_url).write_text(
+            json.dumps({"access_token": "tok", "expires_at": time.time() + ends_in})
+        )
+
+    result = CliRunner().invoke(main, ["status", "--url", custom_url])
+
+    assert result.exit_code == 0, result.output
+    assert "Run: gptme-auth login --url https://my-server.example.com" in result.output
