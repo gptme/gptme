@@ -35,7 +35,8 @@ BANK = "Empfänger;Betrag\r\nBäckerei Größenwahn;-7,40 €\r\nCafé Köln;-12
         # A letter and a closing quote can be one character in UTF-8.
         ("Er schrieb „Gruß“ und ‚Spaß‘ – mehr nicht.\n".encode("cp1252"), "cp1252"),
         ("«\u00a0C’est mangé\u00a0», dit Zoé…\n".encode("cp1252"), "cp1252"),
-        ("LE CAFÉ’S\n".encode("cp1252"), "cp1252"),
+        ("„GROß“\n".encode("cp1252"), "cp1252"),
+        ("«LE CAFÉ’S»\n".encode("cp1252"), "cp1252"),
     ],
 )
 def test_reads_text_in_another_encoding(data: bytes, codec: str) -> None:
