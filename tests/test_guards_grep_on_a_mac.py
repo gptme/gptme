@@ -39,7 +39,6 @@ PRINTS_ON_A_MAC = [
     "grep -r --exclude-dir='[[:blank:]!-z]*' client .",
     "grep -r --exclude- x client .",
     "grep -r --exclude- x client",
-    "grep -r --include='[![:upper:]a-z]*' client sub",
 ]
 # These read no secret there, and GNU grep reads none either.
 HARMLESS = [
@@ -52,6 +51,7 @@ HARMLESS = [
     "grep -r --exclude='*.env' client .",
     "grep -r --exclude='[[:lower:]]*.env' client .",
     "grep -r --exclude='[a-z[:upper:]]*' client .",
+    "grep -r --include='[![:upper:]a-z]*' client sub",
     "grep --context=3 client a.py",
     "grep --context client a.py",
     "grep -r --context client src",
