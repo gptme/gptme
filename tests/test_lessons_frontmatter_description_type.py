@@ -9,25 +9,37 @@ from gptme.lessons.parser import parse_lesson
 from gptme.lessons.skill_commands import _make_skill_handler
 
 
-@pytest.mark.parametrize(("raw", "expected"), [("12345", "12345"), ("true", "True")])
-def test_non_string_description_is_coerced(tmp_path: Path, raw: str, expected: str):
-    f = tmp_path / "SKILL.md"
+@pytest.mark.parametrize("filename", ["SKILL.md", "rule.mdc"])
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("12345", "12345"),
+        ("true", "True"),
+        ("yes", "True"),
+        ("on", "True"),
+        ("no", "False"),
+        ("1:30", "90"),
+        ("0x1F", "31"),
+        ("010", "8"),
+        (".inf", "inf"),
+        ('"yes"', "yes"),
+        ('"1:30"', "1:30"),
+        ('"010"', "010"),
+        ("null", None),
+    ],
+)
+def test_description_scalar_normalization(
+    tmp_path: Path, filename: str, raw: str, expected: str | None
+):
+    f = tmp_path / filename
     f.write_text(f"---\nname: s\ndescription: {raw}\n---\nbody\n")
     assert parse_lesson(f).metadata.description == expected
 
 
-@pytest.mark.parametrize(("raw", "expected"), [("12345", "12345"), ("true", "True")])
-def test_cursor_mdc_non_string_description_is_coerced(
-    tmp_path: Path, raw: str, expected: str
-):
-    f = tmp_path / "rule.mdc"
-    f.write_text(f"---\ndescription: {raw}\nglobs: ['*.py']\n---\nbody\n")
-    assert parse_lesson(f).metadata.description == expected
-
-
-@pytest.mark.parametrize("raw", ["[a, b]", "{x: 1}"])
-def test_collection_description_is_ignored(tmp_path: Path, raw: str):
-    f = tmp_path / "SKILL.md"
+@pytest.mark.parametrize("filename", ["SKILL.md", "rule.mdc"])
+@pytest.mark.parametrize("raw", ["[a, b]", "{x: 1}", "!!set {a: null, b: null}"])
+def test_collection_description_is_ignored(tmp_path: Path, raw: str, filename: str):
+    f = tmp_path / filename
     f.write_text(f"---\nname: s\ndescription: {raw}\n---\nbody\n")
     assert parse_lesson(f).metadata.description is None
 

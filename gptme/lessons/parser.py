@@ -223,11 +223,13 @@ def _frontmatter_description(frontmatter: dict) -> str | None:
 
     YAML parses ``description: 12345`` or ``description: true`` as int/bool;
     downstream code (``/lesson search``, ``/skill:<name>`` registration) calls
-    string methods on it. Collection values are malformed descriptions, so
-    leave them unset rather than exposing their Python repr.
+    string methods on it. Like ``name``, this normalizes parsed scalars rather
+    than preserving their YAML spelling (quote text such as ``yes`` or ``010``
+    to preserve it). Collection values are malformed descriptions, so leave
+    them unset rather than exposing their Python repr.
     """
     description = frontmatter.get("description")
-    if description is None or isinstance(description, (list, dict)):
+    if description is None or isinstance(description, (list, dict, set)):
         return None
     return str(description)
 
