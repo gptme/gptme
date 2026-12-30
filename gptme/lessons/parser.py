@@ -146,7 +146,7 @@ def _glob_to_keywords(glob_pattern: str) -> list[str]:
         'src/api/**/*.js' -> ['javascript', 'api', 'backend']
         '**/*.{ts,tsx}' -> ['typescript', 'typescript code', 'react', 'frontend']
     """
-    keywords = []
+    keywords: list[str] = []
 
     # Extension mapping
     ext_map = {

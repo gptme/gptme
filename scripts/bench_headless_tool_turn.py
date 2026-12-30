@@ -337,7 +337,7 @@ def make_stub_handler(state: StubState) -> type[BaseHTTPRequestHandler]:
                 self.send_header("Connection", "close")
                 self.end_headers()
                 chunks = _reply_chunks(stage)
-                usage = dict(_chunk({}), choices=[], usage=_USAGE)
+                usage: dict = dict(_chunk({}), choices=[], usage=_USAGE)
                 for c in [*chunks, usage]:
                     self.wfile.write(f"data: {json.dumps(c)}\n\n".encode())
                     self.wfile.flush()

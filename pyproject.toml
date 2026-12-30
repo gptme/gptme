@@ -83,7 +83,7 @@ docs = [  # enhanced HTML/XML parsing + PDF extraction; not required for basic u
 minimal = []  # no native extensions beyond pydantic-core; works on ARM/musl/Termux/Lambda
 datascience = ["matplotlib", "pandas", "numpy"]  # pillow (non-opt)
 sandbox = [
-    "wasmtime>=47.0.1",  # Wasmtime WASI Python sandbox (GPTME_SANDBOX=wasmtime)
+    "wasmtime>=48,<52",  # GPTME_SANDBOX=wasmtime; majors change the API we use, tested up to 51
 ]
 kernel = [
     "jupyter_client>=8.0,<9",  # Jupyter kernel protocol (GPTME_IPYTHON_BACKEND=kernel)
@@ -288,7 +288,10 @@ ignore = ["E741", "E402", "E501", "B905", "PERF203"]  # PERF203: try-except-in-l
 # them and requires Python>=3.11, matching our own floor.
 # Soup Sieve <4 is vulnerable to GHSA-mmhr-3c5m-f64f (selector DoS).
 # Fixed releases require Python>=3.11.5, matching our patched Python floor.
-constraint-dependencies = ["filelock>=4.3.0", "soupsieve>=4"]
+# supabase comes in through terminal-bench only. Its stable 2.x needs httpx<0.29,
+# so pinning httpx 0.29 (as Dependabot does) resolved to the 3.0.0a1 alphas.
+# Remove when a stable supabase accepts httpx 0.29.
+constraint-dependencies = ["filelock>=4.3.0", "soupsieve>=4", "supabase<3"]
 # Sphinx 8 caps docutils below 0.22, but docutils <0.23.1 has GHSA-c3cf-rq9c-2hg9
 # and GHSA-v94f-35v7-v735. Sphinx 9.1+ accepts 0.23 but needs Python 3.12, so it
 # can't cover our 3.11 floor. Docs-only (dev group); `make docs` (-W) checks the

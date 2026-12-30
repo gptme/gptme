@@ -345,15 +345,18 @@ def test_collapse_progress_reads_the_curl_meter():
 
 
 @pytest.mark.parametrize(
-    ("os_name", "expected"),
+    ("os_name", "msystem", "expected"),
     [
-        ("posix", "export OPENAI_API_KEY='sk-...'"),
+        ("posix", "", "export OPENAI_API_KEY='sk-...'"),
         # Windows terminals open PowerShell, which has no `export`.
-        ("nt", "$env:OPENAI_API_KEY = 'sk-...'"),
+        ("nt", "", "$env:OPENAI_API_KEY = 'sk-...'"),
+        # Git Bash: the same Windows Python, but bash reads the command.
+        ("nt", "MINGW64", "export OPENAI_API_KEY='sk-...'"),
     ],
 )
-def test_set_env_hint_matches_the_shell(monkeypatch, os_name, expected):
+def test_set_env_hint_matches_the_shell(monkeypatch, os_name, msystem, expected):
     from gptme.util import terminal
 
+    monkeypatch.setenv("MSYSTEM", msystem)
     monkeypatch.setattr(terminal.os, "name", os_name)
     assert terminal.set_env_hint("OPENAI_API_KEY", "sk-...") == expected

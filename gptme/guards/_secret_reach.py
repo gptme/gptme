@@ -7,15 +7,17 @@ backtracking. File contents never enter refusal messages.
 
 import fnmatch
 import glob
+import io
 import os
 import re
 import shlex
+import stat
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from ._brace_expansion import expand_braces
 from ._credential_captured_stdin import hoisted_operands
@@ -76,6 +78,9 @@ class _Budget:
     # Directories fully listed through the name budget, so later globs over
     # the same directory reuse the names instead of scanning it again.
     name_cache: dict[str, list[str]] = field(default_factory=dict)
+    # `.*` gives `.` and `..` in every folder, and nothing is listed for them. So
+    # `.*/.*/.*` doubles the paths at each step unless they are counted too.
+    dot_folders_remaining: int = field(default_factory=lambda: _LIMIT)
 
     @property
     def listing_exhausted(self) -> bool:
@@ -477,8 +482,7 @@ def _parse_grep(
                 path = (
                     os.path.join(workspace, value) if workspace is not None else value
                 )
-                fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-                with os.fdopen(fd, "rb") as stream:
+                with _open_regular(path) as stream:
                     data = stream.read(65537)
             except OSError:
                 return
@@ -975,6 +979,14 @@ def _dot_folders(component: str) -> list[str]:
     return [".", ".."] if fnmatch.fnmatchcase("..", component) else []
 
 
+def _via_dot_folder(path: str) -> bool:
+    """Whether a match is, or is below, the `.` or `..` that `.*` stands for.
+
+    The first part is the folder that `_expand` starts in, which can be `.` too.
+    """
+    return not {".", ".."}.isdisjoint(path.split(os.sep)[1:])
+
+
 def _expand(
     pattern: str,
     budget: _Budget,
@@ -999,9 +1011,13 @@ def _expand(
         next_paths: list[str] = []
         for parent in paths:
             if glob.has_magic(component):
-                next_paths.extend(
-                    os.path.join(parent, name) for name in _dot_folders(component)
-                )
+                # Only a folder has them.
+                dot_folders = _dot_folders(component) if os.path.isdir(parent) else []
+                if len(dot_folders) > budget.dot_folders_remaining:
+                    budget.expansion_truncated = True
+                    dot_folders = []
+                budget.dot_folders_remaining -= len(dot_folders)
+                next_paths.extend(os.path.join(parent, name) for name in dot_folders)
                 first = len(next_paths)
                 next_paths.extend(
                     entry.path
@@ -1169,10 +1185,21 @@ def _env_value_lines(lines: list[str]) -> list[str]:
 _READ_LIMIT = 65536
 
 
+def _open_regular(path: str) -> BinaryIO:
+    """Open a file for reading; OSError for a pipe or device, which could wait forever."""
+    # Windows has no O_NONBLOCK, and without O_BINARY reading ends at the first Ctrl-Z.
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise OSError(f"Not a regular file: {path}")
+    return os.fdopen(fd, "rb")
+
+
 def _read_start(path: str) -> str:
-    # O_NONBLOCK avoids blocking if a file is replaced with a FIFO.
-    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-    with os.fdopen(fd, errors="replace", newline="") as stream:
+    with io.TextIOWrapper(
+        _open_regular(path), encoding="utf-8", errors="replace", newline=""
+    ) as stream:
         return stream.read(_READ_LIMIT)
 
 
@@ -1284,7 +1311,13 @@ def _matches_values(grep: _Grep, path: str) -> bool:
         text = _read_start(path)
     except OSError:
         return False
+    if "\0" in text[:4]:
+        # UTF-16, as PowerShell writes it, or UTF-32. rg reads that, this check doesn't.
+        return True
     lines = text.split("\0") if "z" in grep.flags else text.split("\n")
+    if lines[0].startswith("\ufeff"):
+        # rg drops a byte order mark before it matches ``^API_KEY``, grep doesn't.
+        lines.append(lines[0][1:])
     if grep.crlf and "z" not in grep.flags:
         lines = [line.removesuffix("\r") for line in lines]
     if Path(path).name.startswith(".env") and not set(grep.flags) & {"C", "z"}:
@@ -1565,7 +1598,7 @@ def _find_reach(
 
     # Each script brings its own redirect table: byte offsets start at 0 in every
     # parsed tree, so a shared one would hand a command another script's redirects.
-    pending: list[tuple[Any, dict[tuple[int, int, str], list[object]]]] = []
+    pending: list[tuple[Any, dict[tuple[int, int, str], list[Any]]]] = []
     unjudged: set[bytes] = set()  # commands with too many words in their braces
     # Braces copy a substitution: `{1..1000}$(bash -c ...)` has 1,000 equal commands,
     # and a script in each of them can do the same again. One of them is enough.
@@ -1603,7 +1636,7 @@ def _find_reach(
         whole_command = _is_whole_command(node, outer_roots)
         key = (
             node.text,
-            tuple(n.text for n in hoisted),  # type: ignore[attr-defined]
+            tuple(n.text for n in hoisted),
             _stdin_from_pipeline(node),
             whole_command,
         )
@@ -1616,9 +1649,9 @@ def _find_reach(
         # `cat docs/*.md` as an unresolved operand. Within a command the budget
         # stays shared so no operand can starve another.
         budget = _Budget()
-        extra_arg_nodes = hoisted_operands(hoisted)  # type: ignore[arg-type]
+        extra_arg_nodes = hoisted_operands(hoisted)
         node_words = _split_words(node)
-        hoisted_words = _hoisted_words(hoisted)  # type: ignore[arg-type]
+        hoisted_words = _hoisted_words(hoisted)
         if node_words is None or hoisted_words is None:
             # Not `[]`: an unsplittable command would pass unchecked, and so
             # would any secret operand beside the word that defeated the split.
@@ -1878,7 +1911,11 @@ def _find_reach(
         # Only globs and directories take a share. Count each occurrence once
         # (even repeated argv words) and reserve its share until it is processed.
         operands_left = sum(needs_share for _, needs_share in operands)
-        cut_short: list[tuple[str, bool, str, int]] = []
+        # `.*` also stands for `.` and `..`, which hold the same tree as the names
+        # it matched. In one budget, either side can leave the other unscanned, so
+        # what is reached through them (key True) has a budget of its own.
+        budgets = {False: budget, True: _Budget()}
+        cut_short: dict[bool, list[tuple[str, bool, str, int]]] = {False: [], True: []}
         for operand, needs_share in operands:
             if operand in patterns:
                 # Listings no longer spend the entry budget, so an operand's
@@ -1912,22 +1949,29 @@ def _find_reach(
                     and not (grep and _excludes_operand(grep, path, operand))
                     for path in matches
                 ]
-                matches_left = sum(scan_flags)
+                matches_left = Counter(
+                    _via_dot_folder(path)
+                    for path, scans_path in zip(matches, scan_flags, strict=True)
+                    if scans_path
+                )
                 for path, scans_path in zip(matches, scan_flags, strict=True):
+                    via_dot = _via_dot_folder(path)
                     shares_left = (
-                        operands_left - (1 if needs_share else 0) + matches_left
+                        operands_left
+                        - (1 if needs_share else 0)
+                        + matches_left[via_dot]
                     )
                     found = _check_with_share(
                         check_path,
                         path,
                         scanned=True,
                         operand=operand,
-                        budget=budget,
+                        budget=budgets[via_dot],
                         operands_left=shares_left,
-                        cut_short=cut_short,
+                        cut_short=cut_short[via_dot],
                     )
                     if scans_path:
-                        matches_left -= 1
+                        matches_left[via_dot] -= 1
                     if found is not None:
                         return found
                 # A glob cut short by the listing/name budget is not evidence
@@ -1951,7 +1995,7 @@ def _find_reach(
                     operand=operand,
                     budget=budget,
                     operands_left=operands_left,
-                    cut_short=cut_short,
+                    cut_short=cut_short[False],
                 )
                 if found is not None:
                     return found
@@ -1960,21 +2004,25 @@ def _find_reach(
         # A retry can free more budget for another cut-short scan, so keep
         # redistributing until every unfinished scan completes or no entries
         # are left to give.
-        while cut_short and budget.remaining > 0:
-            unfinished: list[tuple[str, bool, str, int]] = []
-            for index, (path, scanned, operand, used) in enumerate(cut_short):
-                left = len(cut_short) - index
-                extra = max(1, budget.remaining // left)
-                retry = _Budget(
-                    remaining=used + extra, listing_remaining=0, names_remaining=0
-                )
-                found = check_path(path, scanned=scanned, operand=operand, budget=retry)
-                if found is not None:
-                    return found
-                budget.remaining -= max(0, extra - retry.remaining)
-                if retry.remaining <= 0:
-                    unfinished.append((path, scanned, operand, used + extra))
-                if budget.remaining <= 0:
-                    break
-            cut_short = unfinished
+        for via_dot, pool in budgets.items():
+            scans = cut_short[via_dot]
+            while scans and pool.remaining > 0:
+                unfinished: list[tuple[str, bool, str, int]] = []
+                for index, (path, scanned, operand, used) in enumerate(scans):
+                    left = len(scans) - index
+                    extra = max(1, pool.remaining // left)
+                    retry = _Budget(
+                        remaining=used + extra, listing_remaining=0, names_remaining=0
+                    )
+                    found = check_path(
+                        path, scanned=scanned, operand=operand, budget=retry
+                    )
+                    if found is not None:
+                        return found
+                    pool.remaining -= max(0, extra - retry.remaining)
+                    if retry.remaining <= 0:
+                        unfinished.append((path, scanned, operand, used + extra))
+                    if pool.remaining <= 0:
+                        break
+                scans = unfinished
     return None

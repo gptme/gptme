@@ -76,6 +76,7 @@ def _is_users_to_fix(e: BaseException) -> bool:
         _status_code,
         describe_missing_model,
         describe_unsendable_request,
+        is_rejected_credentials,
     )
     from ..llm.llm_openai import NotAChatReplyError
     from ..llm.recovery import describe_connection_failure, is_out_of_memory_error
@@ -87,6 +88,7 @@ def _is_users_to_fix(e: BaseException) -> bool:
     return _status_code(e) in (401, 402, 403, 404, 429) or bool(
         describe_connection_failure(e)
         or describe_unsendable_request(e)
+        or is_rejected_credentials(e)
         or describe_missing_model(e)
         or is_out_of_memory_error(e)
     )
@@ -174,6 +176,8 @@ def _classify_fatal_error(e: BaseException) -> tuple[str, int]:
     if _is_conversation_lock_error(e):
         return "generic", 1
 
+    from ..llm.credential_errors import is_rejected_credentials
+
     etype = type(e).__name__
     emsg = str(e)
     emsg_lower = emsg.lower()
@@ -191,11 +195,11 @@ def _classify_fatal_error(e: BaseException) -> tuple[str, int]:
         return "rate_limit", EXIT_RATE_LIMIT
 
     # Authentication / permission denied — needs credential update (exit 76)
-    if etype in (
-        "AuthenticationError",
-        "PermissionDeniedError",
-        "GptmeAuthError",
-    ) or _has_http_status_code(e, emsg, (401, 403)):
+    if (
+        etype in ("AuthenticationError", "PermissionDeniedError", "GptmeAuthError")
+        or _has_http_status_code(e, emsg, (401, 403))
+        or is_rejected_credentials(e)
+    ):
         return "auth_error", EXIT_AUTH_ERROR
 
     # Model / service unavailable — 404 or 503 response (exit 77).
