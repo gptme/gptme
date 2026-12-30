@@ -578,6 +578,9 @@ export function updateServer(
   if (next.sidecarManaged && updates.sidecarManaged === undefined && (urlChanged || tokenChanged)) {
     next.sidecarManaged = false;
   }
+  // The account was named for one pass: another token (or none) leaves nothing to keep,
+  // and the old token is not kept on in the entry.
+  if (tokenChanged && updates.passAccount === undefined) next.passAccount = null;
   // A listed Local that an edit would turn implicit (e.g. clearing its token) was
   // chosen by the user, so keep it listed instead of hiding it again.
   if (!isImplicitLocalServer(current) && isImplicitLocalServer(next)) {
@@ -681,11 +684,7 @@ export function findOrCreateServerByUrl(
         // server removes INSTANCE_TOKEN_SECRET and re-auth returns no sseToken).
         // Only undefined (field absent) is treated as "no change".
         ...(defaults.sseToken !== undefined && { sseToken: defaults.sseToken }),
-        // A different token drops the account the old one was made for, unless the sign-in names one.
-        ...(defaults?.authToken !== undefined &&
-          (defaults.authToken !== existing.authToken || defaults.passAccount !== undefined) && {
-            passAccount: defaults.passAccount ?? null,
-          }),
+        ...(defaults.passAccount !== undefined && { passAccount: defaults.passAccount }),
       });
     }
     return serverRegistry$.get().servers.find((s) => s.id === existing.id)!;

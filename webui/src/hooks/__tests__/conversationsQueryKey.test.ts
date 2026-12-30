@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { QueryClient } from '@tanstack/react-query';
 import { composerDraftKey } from '@/utils/composerDraft';
-import { findOrCreateServerByUrl, serverRegistry$ } from '@/stores/servers';
+import { findOrCreateServerByUrl, serverRegistry$, updateServer } from '@/stores/servers';
 import {
   conversationsCredentialsScope,
   conversationsDataQueryKey,
@@ -129,6 +129,12 @@ describe('conversationsQueryKey', () => {
       signIn('gptme_pat_first', 'account-1');
       findOrCreateServerByUrl(INSTANCE, { authToken: 'gptme_pat_first', useAuthToken: true });
       expect(conversationsCredentialsScope(owner('gptme_pat_first'))).toBe('user-account-1');
+    });
+
+    it('keeps no copy of the pass once the sign-in is removed', () => {
+      const server = signIn('gptme_pat_first', 'account-1');
+      updateServer(server.id, { authToken: null, useAuthToken: false });
+      expect(serverRegistry$.get().servers.find((s) => s.id === server.id)?.passAccount).toBeNull();
     });
 
     it('hashes a pass that no sign-in named an account for', () => {
