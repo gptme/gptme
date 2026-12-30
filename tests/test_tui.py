@@ -4996,6 +4996,41 @@ async def test_submit_under_a_child_view_goes_back_to_its_own_composer(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("pasted", [False, True])
+async def test_restored_submit_precedes_keys_typed_after_enter(
+    tmp_path, monkeypatch, pasted
+):
+    """A parent submit delayed by opening a child stays before the newer draft."""
+    from textual import events
+
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+    submitted = "fix the bug" if not pasted else "pasted line\n" * 10
+    async with app.run_test() as pilot:
+        chat_input = app.query_one("#input", ChatInput)
+        if pasted:
+            chat_input.post_message(events.Paste(submitted))
+            await pilot.pause()
+            assert chat_input.text != submitted  # it really is collapsed
+            assert chat_input._expand_pastes(chat_input.text) == submitted
+        else:
+            chat_input.text = submitted
+        monkeypatch.setattr(app, "_child_view", object())
+        try:
+            # Queue the actual keys together, as when typing ahead after Enter.
+            for key in ("enter", "a", "l", "s", "o"):
+                char = "\r" if key == "enter" else key
+                chat_input.post_message(events.Key(key, char))
+            await pilot.pause()
+            # Restored submissions use expanded paste text, without losing it.
+            assert chat_input._expand_pastes(chat_input.text) == (
+                submitted.rstrip("\n") + "\n\nalso"
+            )
+            assert not app.manager.log
+        finally:
+            monkeypatch.setattr(app, "_child_view", None)
+
+
+@pytest.mark.asyncio
 async def test_typing_works_while_the_log_is_counted(tmp_path, monkeypatch):
     """A long log, or a tokenizer download, must not hold up the composer."""
     from gptme.llm.models import ModelMeta

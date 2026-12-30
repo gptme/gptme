@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -28,11 +29,24 @@ def test_a_freeze_is_measured_and_fails_the_limit(tmp_path, monkeypatch):
     argv = ["bench", "--scenario", "idle", "--messages", "4", "--typed", "20"]
     argv += ["--stall", "1.5", "--max-delay-ms", "1000"]
     argv += ["--output", str(output), "--markdown", str(summary)]
-    monkeypatch.setattr(sys, "argv", argv)
-    # main() sets it when it isn't set; later tests must not inherit that.
     monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(tmp_path / "tokenizer"))
 
-    assert bench.main() == 1
+    def no_parent_tokenizer(*args, **kwargs):
+        pytest.fail(
+            "the benchmark must not modify the pytest process's tokenizer state"
+        )
+
+    monkeypatch.setattr(bench, "get_tokenizer", no_parent_tokenizer)
+    # Run the real CLI: even a failed tokenizer download must not leave the
+    # pytest process's shared tokenizer in its ten-minute retry cooldown.
+    result = subprocess.run(
+        [sys.executable, str(_SPEC.origin), *argv[1:]],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=110,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
 
     report = json.loads(output.read_text(encoding="utf-8"))
     assert report["scenarios"]["idle"]["delay_ms_max"] >= 1400

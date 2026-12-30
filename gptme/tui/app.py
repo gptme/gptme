@@ -5218,8 +5218,9 @@ class GptmeApp(App):
         if self._child_view is not None:
             # ChildView owns its composer; never route it to parent.
             if event._sender is chat_input:
-                # Submitted just before the view opened: keep it for later.
-                chat_input._set_text(_restore_input_text(chat_input.text, event.value))
+                # Submitted just before the view opened: keep it before any
+                # draft typed after Enter. Its pastes are already expanded.
+                chat_input._set_text(_restore_input_text(event.value, chat_input.text))
             return
         text = event.value.strip()
         if text:
