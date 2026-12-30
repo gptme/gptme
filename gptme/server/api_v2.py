@@ -66,7 +66,9 @@ from gptme.llm.models import (
 )
 from gptme.llm.models.types import is_custom_provider
 from gptme.llm.oauth_signin import raise_if_cancelled
+from gptme.llm.recovery import restore_provider_reason
 from gptme.llm.validate import (
+    VALIDATION_TIMEOUT_ERROR,
     ApiKeyValidationStatus,
     validate_api_key_status,
 )
@@ -4555,9 +4557,16 @@ def _probe_provider(provider_name: str) -> dict:
                 key = _get_provider_api_key(
                     get_config(), provider, PROVIDER_API_KEYS[provider_name]
                 )
+                time_left = _PROVIDER_HEALTH_TIMEOUT - (time.monotonic() - start)
                 key_status, message = validate_api_key_status(
-                    key, provider_name, timeout=int(_PROVIDER_HEALTH_TIMEOUT)
+                    key, provider_name, timeout=max(1, int(time_left))
                 )
+                if message == VALIDATION_TIMEOUT_ERROR:  # reachable, key not checked
+                    return {
+                        "status": "configured",
+                        "latency_ms": elapsed_ms(),
+                        "error": None,
+                    }
                 if key_status is not ApiKeyValidationStatus.VALID:
                     raise RuntimeError(message)
 
@@ -4626,6 +4635,7 @@ def _probe_provider(provider_name: str) -> dict:
         return {"status": "ok", "latency_ms": elapsed_ms(), "error": None}
 
     except Exception as e:
+        restore_provider_reason(e)  # xAI's would be a bare "Error code: 400"
         return {"status": "error", "latency_ms": elapsed_ms(), "error": str(e)}
 
 
