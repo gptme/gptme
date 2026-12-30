@@ -90,6 +90,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, TYPE_CHECKING
 
+from ..guards._grep_options import GREP_VARIABLES
 from ..hooks._policy_block import policy_block_message
 from ..message import Message
 from ..sandbox import (
@@ -1356,6 +1357,8 @@ class ShellSession:
             # Inherit session env overrides so sudo commands behave consistently
             # (e.g. no pager, consistent EDITOR) with commands run via _run_pipe
             session_env = os.environ.copy()
+            for name in GREP_VARIABLES:
+                session_env.pop(name, None)
             session_env.update(
                 {
                     "PAGER": "",
@@ -1689,6 +1692,12 @@ class ShellSession:
         # process dies and is restarted, so we only need to clear it on the
         # success path.
         full_command = f"echo {start_marker_pattern}\n"  # Start marker first
+        # The guards judge one command at a time, so none may change how a later grep
+        # reads its options. A reset could be undone (a DEBUG trap, a function named
+        # `builtin`), readonly can't. The first command of the shell is gptme's own;
+        # `unset` is for what a startup file set.
+        variables = " ".join(GREP_VARIABLES)
+        full_command += f"unset {variables} 2>/dev/null || :; readonly {variables}\n"
         # Capture the status before querying the physical cwd. Hex gives
         # arbitrary valid path bytes a portable, single-line encoding.
         # Snapshot cwd + exported env before reporting completion. This

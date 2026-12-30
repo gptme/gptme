@@ -37,6 +37,9 @@ PRINTS_ON_A_MAC = [
     "grep -r --exclude='[[:blank:]!-z]*' client .",
     "grep -r --exclude='[[:upper:]a-z]*' client .",
     "grep -r --exclude-dir='[[:blank:]!-z]*' client .",
+    "grep -r --exclude- x client .",
+    "grep -r --exclude- x client",
+    "grep -r --include='[![:upper:]a-z]*' client sub",
 ]
 # These read no secret there, and GNU grep reads none either.
 HARMLESS = [

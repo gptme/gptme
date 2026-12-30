@@ -1,4 +1,22 @@
-"""GNU grep's long options, and how a shortened one is completed."""
+"""grep's options, and the variables that change how it reads them."""
+
+import os
+import re
+from collections.abc import Iterable, Iterator
+from pathlib import Path
+from typing import Any
+
+from ._credential_words import _decode_ansi_c, _UnsplittableWord
+
+# With POSIXLY_CORRECT set, the options end at the first other word. GREP_OPTIONS holds
+# further options (GNU grep before 3.6). In gptme's shell neither can be set, so a
+# command can only set them for a program or another shell that it starts.
+GREP_VARIABLES = ("POSIXLY_CORRECT", "GREP_OPTIONS")
+
+# The short options of GNU grep. Its undocumented `-X` takes a value and that of BSD grep
+# takes none, so it is left out: which words are options is unclear after it.
+GREP_SHORT_OPTIONS = frozenset("0123456789ABCDEFGHILPRTUVZabcdefhilmnoqrsuvwxyz")
+BSD_GREP_SHORT_OPTIONS = GREP_SHORT_OPTIONS | set("JMOSp")
 
 # GNU grep's long options, all of them: which short forms are unique depends on it.
 GREP_LONG_OPTIONS = frozenset(
@@ -18,6 +36,11 @@ GREP_LONG_OPTIONS = frozenset(
 GREP_DIRECTORY_ACTIONS = frozenset({"read", "recurse", "skip"})
 GREP_SAME_OPTION = {"--fixed-regexp": "--fixed-strings", "--colour": "--color"}
 
+# Commands that set variables or options of the shell by a name in their arguments.
+_SETTERS = frozenset("declare env eval export local readonly set typeset".split())
+_ANSI_C_STRING = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.DOTALL)
+_EXPANSION = re.compile(r"\$\{[^{}]*\}|\$\([^()]*\)|`[^`]*`|\$\w+|\$[@*#?!$-]")
+
 
 def full_long_option(
     name: str, options: frozenset[str], same: dict[str, str] | None = None
@@ -32,3 +55,113 @@ def full_long_option(
         return same.get(name, name)
     found = {same.get(option, option) for option in options if option.startswith(name)}
     return found.pop() if len(found) == 1 else name
+
+
+def full_grep_option(name: str, *, bsd: bool) -> str:
+    """Complete a long option of grep, with ``bsd`` also as the one of macOS does."""
+    name = full_long_option(name, GREP_LONG_OPTIONS, GREP_SAME_OPTION)
+    # GNU grep has no --include-dir, and finds `--exclude-` ambiguous.
+    if bsd and name.startswith(("--include-", "--exclude-")):
+        name = full_long_option(name, frozenset({"--include-dir", "--exclude-dir"}))
+    return name
+
+
+def raw_option_value(raw: str, prefix_length: int) -> str:
+    """Remove a decoded option prefix while retaining the value's shell quoting."""
+    quote = ""
+    index = 0
+    consumed = 0
+    while index < len(raw) and consumed < prefix_length:
+        char = raw[index]
+        if char == quote:
+            quote = ""
+        elif char in "\"'" and not quote:
+            quote = char
+        else:
+            if char == "\\" and quote != "'":
+                following = raw[index + 1 : index + 2]
+                if following == "\n":
+                    index += 2
+                    continue
+                if not quote or following in {"$", "`", '"', "\\"}:
+                    index += 1
+            consumed += 1
+        index += 1
+    # If the option prefix ended inside quotes, reopen them for the suffix.
+    return quote + raw[index:]
+
+
+def _commands(root: Any) -> Iterator[Any]:
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        pending.extend(node.named_children)
+        if node.type in {"command", "declaration_command"}:
+            yield node
+
+
+def _outside_searches(root: Any, readers: Iterable[str]) -> str:
+    """The script without its quotes and the literal words given to a reader.
+
+    `grep -r GREP_OPTIONS .` searches for the name, it doesn't set the variable.
+    """
+    source = root.text or b""
+    cuts: list[tuple[int, int]] = []
+    for node in _commands(root):
+        name = node.child_by_field_name("name")
+        if name is None or Path(os.fsdecode(name.text or b"")).name not in readers:
+            continue
+        cuts.extend(
+            (child.start_byte, child.end_byte)
+            for child in node.children_by_field_name("argument")
+            if not set(b"$`(") & set(child.text or b"")
+        )
+    kept = bytearray()
+    position = root.start_byte
+    for start, end in sorted(cuts):
+        if start >= position:
+            kept += source[position - root.start_byte : start - root.start_byte]
+            position = end
+    kept += source[position - root.start_byte :]
+
+    def decode(match: re.Match[str]) -> str:
+        try:
+            return _decode_ansi_c(match[1])
+        except _UnsplittableWord:
+            return match[1]
+
+    text = _ANSI_C_STRING.sub(decode, kept.decode(errors="replace"))
+    return re.sub(r"[\"'\\\n]", "", text.replace('$"', '"'))
+
+
+def _sets_a_computed_name(root: Any) -> bool:
+    """Whether a command sets something whose name the shell has yet to fill in."""
+    for node in _commands(root):
+        words = [os.fsdecode(child.text or b"") for child in node.children]
+        for index, word in enumerate(words):
+            if Path(word).name not in _SETTERS:
+                continue
+            following = words[index + 1 :]
+            if word == "set" and following[:1] == ["--"]:
+                break  # `set -- $words` sets the positional parameters only
+            if any(set("$`") & set(w.partition("=")[0]) for w in following):
+                return True
+    return False
+
+
+def grep_environment(roots: Iterable[Any], readers: Iterable[str]) -> tuple[bool, bool]:
+    """Whether a script may turn POSIX mode on, and whether it may set GREP_OPTIONS.
+
+    `set -a; set -o posix` exports POSIXLY_CORRECT without naming it. A computed name
+    counts for POSIX mode only: that costs a second reading, GREP_OPTIONS a refusal.
+    """
+    posix = "POSIXLY_CORRECT" in os.environ
+    sets_options = False
+    for root in roots:
+        text = _outside_searches(root, readers)
+        # `POSI${x}XLY_CORRECT` is the name if x is empty.
+        for reading in (text, _EXPANSION.sub("", text)):
+            posix |= "posix" in reading.lower()
+            sets_options |= "GREP_OPTIONS" in reading
+        posix = posix or _sets_a_computed_name(root)
+    return posix, sets_options

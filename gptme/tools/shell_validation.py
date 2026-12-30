@@ -883,6 +883,9 @@ _PARAMETER_RE = re.compile(
     r"|[0-9@*#?$!-]"
 )
 
+# Each ``cd`` can double the folders that a command may run in.
+_MAX_FOLDERS = 16
+
 # Allowlisted commands that never open a file their arguments name.
 _ARGUMENTS_ARE_TEXT = frozenset({"echo", "pwd", "type", "which"})
 
@@ -1110,13 +1113,19 @@ def _has_sensitive_args(cmd: str, cwd: Path | None = None) -> bool:
                     return True
             else:
                 cwds.extend(d for d in destinations if d not in cwds)
+                if len(cwds) > _MAX_FOLDERS:
+                    return True
         elif _is_recursive_reader(name, args):
             roots = _recursive_roots(name, args)
             for root in roots:
                 if any(_contains_sensitive_location(root, base) for base in cwds):
                     return True
 
-    return False
+    # After a ``cd``, globs and searches read another folder. is_allowlisted() looks
+    # at the first one.
+    from ..guards.secret_path import reads_secret  # local: avoids a cycle
+
+    return any(reads_secret(cmd, base) for base in cwds[1:] if base is not None)
 
 
 def _resolve_symlinks(normalized: str, home: str) -> str:

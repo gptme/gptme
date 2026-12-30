@@ -166,10 +166,10 @@ def filter_matches(name: str, pattern: str, *, include: bool, bsd: bool) -> bool
 
     ``bsd`` is for a grep that may be the one of macOS or the BSDs.
     """
-    if bsd and not include and _UNCLEAR_IN_BSD_GREP.search(pattern):
-        return False
-    if is_unclear_in_grep(pattern) or (
-        not name.isascii() and any(char in pattern for char in "[?")
+    if (
+        is_unclear_in_grep(pattern)
+        or (bsd and _UNCLEAR_IN_BSD_GREP.search(pattern))
+        or (not name.isascii() and any(char in pattern for char in "[?"))
     ):
         return include
     readings = {bash_glob_pattern(pattern, caret_negates=c) for c in (True, False)}
