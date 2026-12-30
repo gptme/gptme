@@ -28,7 +28,8 @@ no timing thresholds until runner variance is understood.
 
 Each sample also reports the gptme process's CPU seconds and peak memory (read
 per child from ``wait4``, so no sample inherits an earlier one's maximum).
-``--max-peak-rss-mb`` fails the run when any sample peaks above the limit, and
+``--max-peak-rss-mb`` fails the run when any measured sample (warmups excluded)
+peaks above the limit, and
 ``--compare-to`` prints an earlier report's medians next to this run's. Memory
 is stable to a few MB between runs, which is why it has a limit and CPU does
 not.
@@ -53,6 +54,7 @@ import json
 import os
 import platform
 import shutil
+import signal
 import stat
 import statistics
 import subprocess
@@ -64,6 +66,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 MODEL_ID = "bench/headless-stub"
 MODEL = f"openrouter/{MODEL_ID}"
@@ -502,7 +505,7 @@ def run_measured(
             # A blocking wait4 in a helper thread reaps at the true exit time;
             # polling with WNOHANG would add 0-10 ms to every sample's wall and
             # shutdown time.
-            reaped: list[tuple[int, int, object]] = []
+            reaped: list[tuple[int, int, Any]] = []
             reap_error: list[BaseException] = []
 
             def reap() -> None:
@@ -515,8 +518,13 @@ def run_measured(
             reaper.start()
             reaper.join(timeout)
             if reaper.is_alive():
-                proc.kill()
                 timed_out = True
+                try:
+                    # Not proc.kill(): it polls, and could reap the child that
+                    # the helper thread is waiting for.
+                    os.kill(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:  # exited just now; already reaped
+                    pass
                 reaper.join()
             if reap_error:
                 raise reap_error[0]
@@ -797,6 +805,31 @@ def memory_failures(samples: list[dict], limit_mb: float) -> list[str]:
     ]
 
 
+def load_comparison(path: Path) -> dict | None:
+    """An earlier report's scenarios for the comparison table, or None.
+
+    A stale, truncated or hand-edited artifact degrades to no comparison
+    instead of failing the run.
+    """
+    try:
+        earlier = json.loads(path.read_text(encoding="utf-8"))
+        scenarios = earlier["scenarios"]
+        if not isinstance(scenarios, dict) or not all(
+            isinstance(v, dict) for v in scenarios.values()
+        ):
+            raise ValueError("'scenarios' is not a mapping of mappings")
+        commit = earlier.get("commit")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        print(f"could not read {path}: {e}", file=sys.stderr)
+        return None
+    return {
+        "label": f"the earlier run ({str(commit)[:10]})"
+        if commit
+        else "the earlier run",
+        "scenarios": scenarios,
+    }
+
+
 def markdown(report: dict) -> str:
     def fmt(v, digits: int = 3) -> str:
         return "–" if v is None else f"{v:.{digits}f}"
@@ -884,7 +917,7 @@ def main() -> int:
     ap.add_argument(
         "--max-peak-rss-mb",
         type=float,
-        help="fail when any sample's process peaks above this many MB of memory",
+        help="fail when any measured sample's process peaks above this many MB of memory",
     )
     ap.add_argument(
         "--compare-to",
@@ -988,18 +1021,9 @@ def main() -> int:
         report["max_peak_rss_mb"] = args.max_peak_rss_mb
         failures += memory_failures(report["samples"], args.max_peak_rss_mb)
     if args.compare_to and args.compare_to.is_file():
-        try:
-            earlier = json.loads(args.compare_to.read_text(encoding="utf-8"))
-            report["compared_to"] = {
-                "label": (
-                    f"the earlier run ({str(earlier['commit'])[:10]})"
-                    if earlier.get("commit")
-                    else "the earlier run"
-                ),
-                "scenarios": earlier["scenarios"],
-            }
-        except (OSError, ValueError, KeyError) as e:
-            print(f"could not read {args.compare_to}: {e}", file=sys.stderr)
+        compared = load_comparison(args.compare_to)
+        if compared:
+            report["compared_to"] = compared
     report["failures"] = failures
     text = json.dumps(report, indent=2)
     if args.output:

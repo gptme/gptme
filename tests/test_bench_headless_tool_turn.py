@@ -788,6 +788,30 @@ def test_run_measured_reaps_at_exit_without_polling(
     assert usage.peak_rss_mb is not None
 
 
+def test_load_comparison_reads_a_good_report_and_skips_a_broken_one(
+    tmp_path: Path,
+) -> None:
+    good = tmp_path / "good.json"
+    good.write_text(
+        json.dumps({"commit": "abcdef0123456789", "scenarios": {"control": {}}})
+    )
+    loaded = bench.load_comparison(good)
+    assert loaded == {
+        "label": "the earlier run (abcdef0123)",
+        "scenarios": {"control": {}},
+    }
+    for text in (
+        "not json",
+        "[]",
+        json.dumps({"scenarios": []}),
+        json.dumps({"scenarios": {"control": 3}}),
+        json.dumps({"commit": "x"}),
+    ):
+        bad = tmp_path / "bad.json"
+        bad.write_text(text)
+        assert bench.load_comparison(bad) is None, text
+
+
 def test_rss_is_kib_on_linux_and_bytes_on_macos() -> None:
     assert bench.rss_mb(143_360, "linux") == 140.0
     assert bench.rss_mb(150_994_944, "darwin") == 144.0
