@@ -53,3 +53,11 @@ def test_bracketed_text_stays_text():
     )
     assert entry.name == "[draft]"
     assert entry.title == "[WIP]"
+
+
+def test_deep_nesting_does_not_raise():
+    """One damaged file must not stop a listing of the whole store."""
+    entry = entry_from_text(
+        f"---\nname: odd\ndescription: note: x\nkeywords: {'[' * 5000}\n---\nbody\n"
+    )
+    assert entry.name == "odd"

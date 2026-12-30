@@ -287,7 +287,7 @@ def _yaml_list(text: str) -> list[str] | None:
         return None
     try:
         root = yaml.compose(text, Loader=yaml.SafeLoader)
-    except yaml.YAMLError:
+    except (yaml.YAMLError, RecursionError):  # thousands of open brackets
         return None
     if not isinstance(root, yaml.SequenceNode):
         return None
