@@ -202,16 +202,20 @@ def _keep(name: str, data: bytes, in_use: Collection[Path]) -> Path:
         number += 1
         place = folder / f"{digest}-{number}"
     place.mkdir(mode=0o700, exist_ok=True)
+    os.utime(place)  # before writing: another gptme may be removing old folders
     copy.write_bytes(data)
-    os.utime(place)
-    busy = {path.parent for path in in_use}
+    with contextlib.suppress(OSError):  # the copy is saved, whatever happens here
+        _remove_old_copies(folder, {path.parent for path in in_use})
+    return copy
+
+
+def _remove_old_copies(folder: Path, busy: Collection[Path]) -> None:
     for earlier in folder.iterdir():
         with contextlib.suppress(OSError):  # another gptme may remove it, too
             if earlier in busy:
                 os.utime(earlier)
             elif earlier.stat().st_mtime < time.time() - _KEEP_COPIES_SECONDS:
                 shutil.rmtree(earlier)
-    return copy
 
 
 def lost_parts_note(before: dict[Path, Workbook]) -> str:

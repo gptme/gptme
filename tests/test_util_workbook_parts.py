@@ -423,6 +423,38 @@ def test_keeps_what_a_command_made_of_an_earlier_copy(tmp_path):
         assert kept(note).read_bytes() == original
 
 
+def test_an_old_copy_used_again_is_fresh_before_it_is_written(tmp_path, monkeypatch):
+    book = tmp_path / "budget.xlsx"
+    copy = workbook_parts._keep(book.name, b"earlier", [])
+    old = time.time() - workbook_parts._KEEP_COPIES_SECONDS - 60
+    os.utime(copy.parent, (old, old))
+    write_bytes = Path.write_bytes
+    ages = []
+
+    def note_age_then_write(path: Path, data: bytes) -> int:
+        ages.append(time.time() - path.parent.stat().st_mtime)
+        return write_bytes(path, data)
+
+    monkeypatch.setattr(Path, "write_bytes", note_age_then_write)
+    assert workbook_parts._keep(book.name, b"earlier", []) == copy
+    assert len(ages) == 1
+    assert ages[0] < 60
+
+
+def test_names_the_copy_when_the_cleanup_fails(tmp_path, monkeypatch):
+    book = write(tmp_path / "budget.xlsx")
+    before = workbooks_in("python edit.py budget.xlsx", tmp_path)
+    write(book, drawing="", charts=0)
+
+    def fail(path: Path):
+        raise PermissionError(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "iterdir", fail)
+        note = lost_parts_note(before)
+    assert "as it was before: `" in note
+
+
 def test_says_it_in_the_plural(tmp_path):
     book = write(tmp_path / "budget.xlsx", drawing=TEXT_BOX * 2)
     before = workbooks_in("python edit.py budget.xlsx", tmp_path)
