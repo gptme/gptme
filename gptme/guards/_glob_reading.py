@@ -21,6 +21,9 @@ _CHARACTER_CLASSES = {
     "word": "a-zA-Z0-9_",
     "xdigit": "0-9a-fA-F",
 }
+# In a UTF-8 locale the other classes also hold letters and signs beyond ASCII.
+_ASCII_ONLY = {"ascii", "digit", "xdigit"}
+_BEYOND_ASCII = "\x80-\U0010ffff"
 _CLASS_IN_BRACKETS = r"\[:\w+:\]|\[=.=\]|\[\.(?:.|[\w-]+)\.\]"
 # A `]` right after `[` or `[!` is a member and never ends the brackets. The lookaheads
 # keep the search from trying it as the end when no other `]` follows.
@@ -61,7 +64,8 @@ def bash_glob_pattern(pattern: str, *, caret_negates: bool = True) -> str:
     """Write the brackets of a glob the way Python's fnmatch reads them.
 
     It knows neither `[^a]` for "not a" nor classes such as `[[:lower:]]`. Brackets
-    that can't be written for it become `?`, which matches more.
+    that can't be written for it become `?`, which matches more. The locale isn't known
+    here, so a character beyond ASCII is in `[[:alpha:]]` and in `[![:alpha:]]`.
     """
 
     def members(match: re.Match[str]) -> str | None:
@@ -74,14 +78,19 @@ def bash_glob_pattern(pattern: str, *, caret_negates: bool = True) -> str:
 
     def brackets(match: re.Match[str]) -> str:
         negation = "!" if match[1] == "^" and caret_negates else match[1]
-        if any(
+        # A range up to a class has rules of its own.
+        if "-[:" in match[2] or any(
             members(found) is None
             for found in re.finditer(_CLASS_IN_BRACKETS, match[2], re.DOTALL)
         ):
             return "?"
-        inside = re.sub(
-            _CLASS_IN_BRACKETS, lambda m: members(m) or "", match[2], flags=re.DOTALL
-        )
+
+        def written(found: re.Match[str]) -> str:
+            wide = not negation and found[0][1] == ":"
+            wide = wide and found[0][2:-2] not in _ASCII_ONLY
+            return (_BEYOND_ASCII if wide else "") + (members(found) or "")
+
+        inside = re.sub(_CLASS_IN_BRACKETS, written, match[2], flags=re.DOTALL)
         return f"[{negation}{inside}]"
 
     # After the last `]` nothing ends a bracket. Looking there for each `[` is slow.

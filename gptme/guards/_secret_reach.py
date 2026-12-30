@@ -1337,9 +1337,12 @@ def _filter_matches(name: str, pattern: str, *, include: bool) -> bool:
 
     `[^a]` is "not a", but with POSIXLY_CORRECT set, which can't be seen here, it is
     "^ or a". An include counts in either reading, an exclude only in both. So it is
-    with what is not read here, such as a backslash: `\\p*` is `p*` for grep.
+    with what is not read here, such as a backslash: `\\p*` is `p*` for grep. The locale
+    says whether `é` is a letter, and whether it is one character or two.
     """
-    if is_unclear_in_grep(pattern):
+    if is_unclear_in_grep(pattern) or (
+        not name.isascii() and any(char in pattern for char in "[?")
+    ):
         return include
     readings = {bash_glob_pattern(pattern, caret_negates=c) for c in (True, False)}
     matches = [fnmatch.fnmatchcase(name, reading) for reading in readings]
@@ -1686,6 +1689,9 @@ def find_secret_reach(
                 (p for g in argument_globs.values() for place in g for p in place),
                 workspace,
             ):
+                if grep.silver_searcher:
+                    # The name can be `-D`: see grep.debug above.
+                    return (node.text or b"").decode(errors="replace")
                 # The program takes that name for an option. `-r` searches folders, `-v`
                 # prints the other lines, and `-m` or `-e` takes the next word away: a
                 # file, a filter or `-l`. `-R` also follows links to files. So take the

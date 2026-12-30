@@ -118,6 +118,53 @@ def test_file_named_like_the_option_that_follows_links(tmp_path: Path) -> None:
     assert not is_allowlisted(command, folder)
 
 
+@pytest.mark.parametrize("name", ["-D", "--debug"])
+def test_file_named_like_the_debug_option_of_ag(tmp_path: Path, name: str) -> None:
+    """With it, ag prints the ignore files it loads. Any can be a link to a secret."""
+    (tmp_path / "a.py").write_text("client = 1\n")
+    assert not reads_secret("ag client *", tmp_path)
+    (tmp_path / name).touch()
+    for command in ("ag client -*", f"ag client [-]{name[1:]}"):
+        assert reads_secret(command, tmp_path)
+        assert not is_allowlisted(command, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "grep -r --include='[[:alpha:]]*' client .",
+        "grep -r --include='[![:alpha:]]*' client .",
+        "grep -r --include='?.env' client .",
+        "grep -r --include='??.env' client .",
+        "grep -r --exclude='[[:alpha:]]*' client .",
+        "cat sub/[[:alpha:]]*",
+        "cat sub/[[:lower:]_-]*",
+        "cat sub/[![:alpha:]]*",
+        "cat sub/[^[:alpha:]]*",
+    ],
+)
+def test_name_beyond_ascii(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """The locale decides whether `é` is a letter, and one character or two."""
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "é.env").write_text("client_secret=zq7VALUE\n")
+    printed = []
+    for locale in ("C", "C.UTF-8"):
+        monkeypatch.setenv("LC_ALL", locale)
+        printed.append(_prints_secret(tmp_path, command))
+    assert any(printed)
+    assert reads_secret(command, tmp_path)
+    assert not is_allowlisted(command, tmp_path)
+
+
+def test_filter_without_brackets_still_counts_beyond_ascii(tmp_path: Path) -> None:
+    (tmp_path / "é.env").write_text("client_secret=zq7VALUE\n")
+    command = "grep -r --exclude='*.env' client ."
+    assert not _prints_secret(tmp_path, command)
+    assert not reads_secret(command, tmp_path)
+
+
 def test_too_many_files_to_look_for_an_option(
     folder: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
