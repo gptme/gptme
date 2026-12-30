@@ -189,6 +189,42 @@ def test_file_named_like_an_option_is_not_matched(folder: Path, command: str) ->
     assert not reads_secret(command, folder)
 
 
+@pytest.mark.parametrize(
+    ("name", "option"),
+    [
+        ("prod.env", "--exclude prod[[:nothing:]]env"),
+        ("prod.env", "--exclude prod[[:blank:]-z]env"),
+        ("prod.env", "--exclude prod[[=ab=]]env"),
+        ("sub/x.env", "--exclude-dir s[[:nothing:]]b"),
+        ("érod.env", "--exclude [[:alpha:]]rod.env"),
+        ("érod.env", "--exclude ?rod.env"),
+    ],
+)
+def test_exclude_that_the_shell_may_not_expand(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, option: str
+) -> None:
+    """The guard finds one match for the glob, but bash hands it to grep unchanged."""
+    monkeypatch.setenv("LC_ALL", "C")
+    (tmp_path / name).parent.mkdir(exist_ok=True)
+    (tmp_path / name).write_text("client_secret=zq7VALUE\n")
+    (tmp_path / "a.py").write_text("client = 1\n")
+    command = f"grep -r {option} client ."
+    assert _prints_secret(tmp_path, command)
+    assert reads_secret(command, tmp_path)
+    assert not is_allowlisted(command, tmp_path)
+
+
+@pytest.mark.parametrize("glob", ["pro?.env", "[[:lower:]]rod.env", "p*"])
+def test_exclude_that_the_shell_expands_to_the_secret_file(
+    tmp_path: Path, glob: str
+) -> None:
+    (tmp_path / "prod.env").write_text("client_secret=zq7VALUE\n")
+    (tmp_path / "a.py").write_text("client = 1\n")
+    command = f"grep -r --exclude {glob} client ."
+    assert not _prints_secret(tmp_path, command)
+    assert not reads_secret(command, tmp_path)
+
+
 def test_filters_match_as_in_the_c_library() -> None:
     libc = ctypes.CDLL(None)
     names = ["prod.env", ".env", "Prod1", "a b", "9", "_x", "-", "^p", "]", "a:l"]

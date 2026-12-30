@@ -1002,6 +1002,20 @@ def _expand(
     yield from paths
 
 
+def _surely_matches(pattern: str, matches: set[str], workspace: Path | None) -> bool:
+    """Whether bash finds these matches of ``pattern`` too, in any locale.
+
+    `_expand` finds more where brackets can't be written for fnmatch. And for `?` and
+    brackets, a letter beyond ASCII is one character or several, depending on the locale.
+    """
+    if any(is_unclear_in_grep(part) for part in Path(pattern).parts):
+        return False
+    if "?" not in pattern and "[" not in pattern:
+        return True
+    root = str(workspace or ".")
+    return all(match.removeprefix(root).isascii() for match in matches)
+
+
 def _matching_names(
     parent: str, component: str, budget: _Budget, *, widest: bool = False
 ) -> list[str] | None:
@@ -1747,6 +1761,9 @@ def find_secret_reach(
                     for part in Path(p).parts
                 )
                 same_everywhere &= not widest_budget.expansion_truncated
+                same_everywhere &= all(
+                    _surely_matches(p, names, workspace) for g in globs for p in g
+                )
                 roles_unclear |= not same_everywhere
                 # A match that is an option can take the next word as its value. A
                 # glob without a match is dropped if the shell has nullglob set.
