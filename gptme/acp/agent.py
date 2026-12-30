@@ -62,6 +62,7 @@ from .types import (
     PermissionOption,
     ToolCall,
     ToolCallStatus,
+    ToolKind,
     gptme_tool_to_acp_kind,
 )
 
@@ -154,6 +155,19 @@ def _acp_confirm_hook(
     if turn is None:
         return None  # Not an ACP turn: leave it to other hooks or the default.
     return turn.agent._confirm_tool_use(turn, tool_use, preview)
+
+
+def _permission_policy_key(tool_call: ToolCall) -> str:
+    """What an "always" answer to this call is remembered for.
+
+    Tools of one kind share the answer. OTHER is not a kind of its own: it holds
+    every tool that fits nowhere else, MCP tools included, so there the answer
+    counts for the tool that was asked about.
+    """
+    if tool_call.kind is not ToolKind.OTHER:
+        return tool_call.kind.value
+    tool = (tool_call.raw_input or {}).get("tool") or tool_call.title
+    return f"{ToolKind.OTHER.value}:{tool}"
 
 
 def _permission_content(
@@ -602,11 +616,9 @@ class GptmeAgent:
             return True
 
         # Check cached permission policies
-        if session_id in self._permission_policies:
-            policies = self._permission_policies[session_id]
-            tool_key = tool_call.kind.value
-            if tool_key in policies:
-                return policies[tool_key] == "allow"
+        policy_key = _permission_policy_key(tool_call)
+        if policy := self._permission_policies.get(session_id, {}).get(policy_key):
+            return policy == "allow"
 
         # Capture the turn before awaiting: cancel() may remove its registry
         # entry while a ready permission answer is still queued on the loop.
@@ -671,7 +683,7 @@ class GptmeAgent:
             # Cache always policies
             if option_id in ("allow-always", "reject-always"):
                 policies = self._permission_policies.setdefault(session_id, {})
-                policies[tool_call.kind.value] = (
+                policies[policy_key] = (
                     "allow" if option_id == "allow-always" else "reject"
                 )
                 return option_id == "allow-always"

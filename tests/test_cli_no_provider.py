@@ -239,6 +239,33 @@ def test_log_fatal_error_prints_only_the_reason_for_a_model_or_limit(caplog, sta
     assert messages == [f"Error code: {status} - nope"]
 
 
+@pytest.mark.parametrize(
+    ("reason", "is_users_to_fix"),
+    [
+        ("registry.ollama.ai/library/m does not support tools", True),
+        ('"auto" tool choice requires --enable-auto-tool-choice', True),
+        ("This model's maximum context length is 4096 tokens.", True),
+        ("Invalid value for 'messages[1].role'", False),  # gptme's own mistake
+    ],
+)
+def test_log_fatal_error_for_a_refused_request(caplog, reason, is_users_to_fix):
+    import httpx2
+    from openai import BadRequestError
+
+    from gptme.cli.fatal_error import _log_fatal_error
+    from gptme.llm import mark_llm_reply_origin
+
+    text = f"Error code: 400 - {reason}"
+    response = httpx2.Response(400, request=httpx2.Request("POST", "http://x"))
+    error = BadRequestError(text, response=response, body={"message": reason})
+    mark_llm_reply_origin(error)
+    with caplog.at_level("ERROR", logger="gptme.cli.fatal_error"):
+        _log_fatal_error(error, verbose=False)
+
+    messages = [r.getMessage() for r in caplog.records]
+    assert messages == ([text] if is_users_to_fix else ["Fatal error occurred", text])
+
+
 def test_ctrl_d_at_setup_is_a_missing_provider(monkeypatch):
     from gptme import init
 
