@@ -300,6 +300,14 @@ class HybridConfig:
     enable_effectiveness: bool = True
     enable_recency: bool = True
 
+    # Opt in to keyword + BM25 z-score scoring (instead of the staged keyword /
+    # effectiveness / recency / tool pipeline) whenever no embedder is loaded,
+    # even with enable_semantic=False. BM25 is a semantic signal, so by default
+    # enable_semantic=False disables it; set this for the keyword+BM25 path.
+    # (With enable_semantic=True, BM25 is always the fallback when embeddings
+    # are unavailable.)
+    use_bm25_scoring: bool = False
+
     # Effectiveness state file path.
     # JSON file with {"arms": {"lesson_name.md": <arm>, ...}} where each arm may contain
     # Thompson-sampling fields ({"alpha": N, "beta": M}), LLM-judge verdict counters
@@ -511,7 +519,11 @@ class HybridLessonMatcher(LessonMatcher):
         # Fallback to BM25+keyword when sentence embeddings are unavailable.
         # This mirrors the CC hook's scoring path so both runtimes apply the
         # same z-score gate rather than gptme falling back to keyword-only.
-        if not self.embedder:
+        # BM25 is a semantic signal: enable_semantic=False skips it unless the
+        # caller opts in with use_bm25_scoring.
+        if not self.embedder and (
+            self.config.enable_semantic or self.config.use_bm25_scoring
+        ):
             return self._match_with_bm25(lessons, context, threshold)
 
         # Stage 1: Fast candidate filtering (keyword + tool)
@@ -678,11 +690,16 @@ class HybridLessonMatcher(LessonMatcher):
         self, candidates: list[MatchResult], context: MatchContext
     ) -> list[MatchResult]:
         """Stage 2: Hybrid scoring on filtered candidates."""
-        if not self.embedder:
+        use_semantic = self.config.enable_semantic and self.embedder is not None
+        if self.config.enable_semantic and not use_semantic:
             return candidates
 
-        # Generate query embedding
-        query_embed = self.embedder.encode(context.message, convert_to_numpy=True)
+        # Generate query embedding (only needed for the semantic component)
+        query_embed = (
+            self.embedder.encode(context.message, convert_to_numpy=True)
+            if use_semantic and self.embedder is not None
+            else None
+        )
 
         hybrid_results = []
         for match in candidates:
@@ -693,7 +710,7 @@ class HybridLessonMatcher(LessonMatcher):
 
             # Component 2: Semantic score
             semantic_score = 0.0
-            if self.config.enable_semantic:
+            if use_semantic:
                 semantic_score = self._semantic_score(query_embed, lesson, context)
 
             # Component 3: Effectiveness score

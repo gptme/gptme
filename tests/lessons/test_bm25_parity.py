@@ -55,7 +55,7 @@ def make_lesson(
 
 def make_matcher_no_embedder() -> HybridLessonMatcher:
     """Return a HybridLessonMatcher with embeddings forcibly disabled."""
-    m = HybridLessonMatcher(HybridConfig(enable_semantic=False))
+    m = HybridLessonMatcher(HybridConfig(enable_semantic=False, use_bm25_scoring=True))
     m.embedder = None  # ensure embedder is None regardless of env
     return m
 

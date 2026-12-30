@@ -105,7 +105,9 @@ def _get_hybrid_matcher() -> LessonMatcher:
     from ..lessons.hybrid_matcher import HybridConfig, HybridLessonMatcher
 
     return HybridLessonMatcher(
-        HybridConfig(enable_semantic=False, max_lessons=sys.maxsize)
+        HybridConfig(
+            enable_semantic=False, use_bm25_scoring=True, max_lessons=sys.maxsize
+        )
     )
 
 

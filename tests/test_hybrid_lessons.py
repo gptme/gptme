@@ -611,6 +611,7 @@ def test_hybrid_skill_name_uses_word_boundaries(tmp_path, names, message):
     matcher = HybridLessonMatcher(
         HybridConfig(
             enable_semantic=False,
+            use_bm25_scoring=True,
             effectiveness_state_file=str(tmp_path / "none.json"),
         )
     )
@@ -625,6 +626,7 @@ def test_hybrid_skill_name_still_matches_whole_word(tmp_path):
     matcher = HybridLessonMatcher(
         HybridConfig(
             enable_semantic=False,
+            use_bm25_scoring=True,
             effectiveness_state_file=str(tmp_path / "none.json"),
         )
     )
@@ -632,3 +634,75 @@ def test_hybrid_skill_name_still_matches_whole_word(tmp_path):
     assert [t for r in results for t in r.matched_by if t.startswith("skill:")] == [
         "skill:python-repl"
     ]
+
+
+@pytest.mark.skipif(not HYBRID_AVAILABLE, reason="Hybrid matching not available")
+def test_enable_semantic_false_skips_bm25(tmp_path):
+    """enable_semantic=False must not run BM25 semantic matching (gptme/gptme#7740)."""
+    lesson = Lesson(
+        title="Docker Networking",
+        category="tools",
+        description="Configure docker bridge networks and container DNS resolution",
+        body="Use docker network create.",
+        metadata=LessonMetadata(keywords=["unrelated-keyword-xyz"]),
+        path=tmp_path / "docker.md",
+    )
+    context = MatchContext(
+        message="How do I configure docker bridge networks and container DNS?"
+    )
+    state = str(tmp_path / "none.json")
+
+    matcher = HybridLessonMatcher(
+        HybridConfig(
+            enable_semantic=False,
+            enable_effectiveness=False,
+            effectiveness_state_file=state,
+        )
+    )
+    assert matcher.embedder is None
+    assert matcher.match([lesson], context) == []
+
+    # Explicit opt-in still gives the keyword + BM25 path.
+    bm25 = HybridLessonMatcher(
+        HybridConfig(
+            enable_semantic=False,
+            use_bm25_scoring=True,
+            effectiveness_state_file=state,
+        )
+    )
+    assert any(
+        t.startswith("bm25:")
+        for r in bm25.match([lesson], context)
+        for t in r.matched_by
+    )
+
+
+@pytest.mark.skipif(not HYBRID_AVAILABLE, reason="Hybrid matching not available")
+def test_enable_semantic_false_applies_effectiveness_and_threshold(tmp_path):
+    """Without an embedder, enable_semantic=False still runs _score_candidates."""
+    lesson = Lesson(
+        title="Docker",
+        category="tools",
+        description="docker lesson",
+        body="body",
+        metadata=LessonMetadata(keywords=["docker"]),
+        path=tmp_path / "docker.md",
+    )
+    context = MatchContext(message="fix my docker setup")
+    state = tmp_path / "state.json"
+    state.write_text(json.dumps({"arms": {"docker.md": {"alpha": 20, "beta": 1}}}))
+
+    config = HybridConfig(
+        enable_semantic=False,
+        effectiveness_state_file=str(state),
+        min_score_threshold=0.5,
+    )
+    results = HybridLessonMatcher(config).match([lesson], context)
+    assert len(results) == 1
+    tags = " ".join(results[0].matched_by)
+    assert "sem=0.00" in tags
+    assert not any(t.startswith("bm25:") for t in results[0].matched_by)
+
+    # A high threshold filters it out via min_score_threshold.
+    config.min_score_threshold = 0.99
+    assert HybridLessonMatcher(config).match([lesson], context) == []
