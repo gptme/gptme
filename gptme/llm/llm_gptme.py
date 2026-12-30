@@ -7,7 +7,7 @@ or falls back to a ``GPTME_CLOUD_API_KEY`` environment variable.
 Usage:
     1. Authenticate: ``gptme-auth login``
     2. List models:  ``gptme --list-models`` (shows ``gptme/anthropic/MODEL`` etc.)
-    3. Use models:   ``gptme -m gptme/anthropic/claude-sonnet-4-6``
+    3. Use models:   ``gptme -m gptme`` (the recommended one)
 
     Model IDs from the gptme cloud service include a provider prefix (e.g.
     ``anthropic/``, ``openai/``). The full model spec for gptme is therefore
