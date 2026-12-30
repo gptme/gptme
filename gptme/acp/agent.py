@@ -1813,8 +1813,9 @@ class GptmeAgent:
                     token = native_calls.feed(token)
                     if not token:
                         return
-                    written = "".join(unshown)
-                    unshown.clear()
+                    held = native_calls.held()
+                    written = "".join(unshown).removesuffix(held)
+                    unshown[:] = [held]
                 batch_buffer.append(token)
                 streamed.append(written)
                 now = time.monotonic()

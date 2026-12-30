@@ -270,14 +270,22 @@ def test_chat_goes_on_when_its_new_prompt_fails(monkeypatch, tmp_path, fails_in)
     assert [m.content for m in log.log[1:]] == ["user", "ok"]
 
 
-def test_cancel_saves_no_call_as_a_code_block(monkeypatch):
-    """The client saw the call as a block; the log keeps only the text before it."""
+@pytest.mark.parametrize(
+    "tokens",
+    [
+        # Shown as a block. Not a tool with a code block of its own, as those from
+        # MCP servers.
+        ("Looking.\n", '@notes.find(call_1): {"q": ', '"x"}', "\nDone.\n"),
+        # The second line could still become a call, so it was not shown yet.
+        ("Looking.\n@erik said",),
+    ],
+)
+def test_cancel_saves_only_text_shown_before_a_call(monkeypatch, tokens):
     _import_acp()
     streaming, release = threading.Event(), threading.Event()
 
     def fake_step(on_token, **kwargs):
-        # Not a tool with a code block of its own, as those from MCP servers.
-        for token in ("Looking.\n", '@notes.find(call_1): {"q": ', '"x"}', "\nDone.\n"):
+        for token in tokens:
             time.sleep(0.11)  # past the flush interval: sent at once
             on_token(token)
         streaming.set()

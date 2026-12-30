@@ -105,9 +105,13 @@ class NativeCallText:
                 text = self._show_line(text, shown)
         return "".join(shown)
 
+    def held(self) -> str:
+        """The end of the text fed so far that is not shown yet, as written."""
+        return self._head + "".join(self._call)
+
     def finish(self) -> str:
         """End the reply: return held text that never became a complete call."""
-        held = self._head + "".join(self._call)
+        held = self.held()
         self.__init__()  # type: ignore[misc]
         return held
 
