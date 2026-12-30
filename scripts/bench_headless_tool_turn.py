@@ -50,6 +50,7 @@ Phases:
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import platform
@@ -722,12 +723,14 @@ def run_sample(
 
 def compile_bytecode() -> float:
     """Warm bytecode regardless of how the tokenizer cache is supplied."""
-    import gptme
+    # Located, not imported: this process has to stay small (see run_measured).
+    spec = importlib.util.find_spec("gptme")
+    assert spec is not None and spec.origin is not None
 
     # The measured runs set PYTHONDONTWRITEBYTECODE, so anything not compiled
     # here would be recompiled in memory on every sample. uv does not compile
     # on install, and gptme itself may be an editable install outside purelib.
-    pkg = Path(gptme.__file__).parent
+    pkg = Path(spec.origin).parent
     purelib = sysconfig.get_paths()["purelib"]
     t0 = time.monotonic()
     # Some vendored test files in dependencies fail to compile; that is fine.

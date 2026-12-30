@@ -758,6 +758,31 @@ print(json.dumps(results))
     assert small[3] >= 0.3
 
 
+def test_compiling_bytecode_does_not_import_gptme_here() -> None:
+    """The benchmark's own size is the floor of every peak it measures on Linux."""
+    driver = f"""
+import importlib.util, subprocess, sys
+
+spec = importlib.util.spec_from_file_location("bench", {str(bench.__file__)!r})
+bench = importlib.util.module_from_spec(spec)
+sys.modules["bench"] = bench
+spec.loader.exec_module(bench)
+subprocess.run = lambda cmd, **kwargs: print(cmd[-2])
+bench.compile_bytecode()
+print("gptme" in sys.modules)
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", driver],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    compiled, imported = done.stdout.splitlines()
+    assert (Path(compiled) / "__init__.py").is_file()
+    assert imported == "False"
+
+
 @_posix_only
 def test_run_measured_stops_the_child_when_interrupted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
