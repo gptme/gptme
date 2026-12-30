@@ -1,6 +1,6 @@
 """Bounded glob and shallow recursive-grep reach; not a shell sandbox.
 
-No command evaluation, cwd tracking, deep walk or directory-symlink traversal.
+No command evaluation, deep walk or directory-symlink traversal.
 Complex grep patterns are conservative rather than evaluated with unbounded
 backtracking. File contents never enter refusal messages.
 """
@@ -27,6 +27,7 @@ from ._glob_reading import (
     glob_with_quotes,
     is_unclear_in_grep,
 )
+from ._reach_inputs import link_targets, open_regular, ripgrep_config
 from ._secret_lines import READ_LIMIT, env_value_lines, npmrc_other_lines, read_start
 
 if TYPE_CHECKING:
@@ -492,8 +493,7 @@ def _parse_grep(
                 path = (
                     os.path.join(workspace, value) if workspace is not None else value
                 )
-                fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-                with os.fdopen(fd, "rb") as stream:
+                with open_regular(path) as stream:
                     data = stream.read(65537)
             except OSError:
                 return
@@ -1208,7 +1208,13 @@ def _matches_values(grep: _Grep, path: str) -> bool:
         text = read_start(path)
     except OSError:
         return False
+    if "\0" in text[:4]:
+        # UTF-16, as PowerShell writes it, or UTF-32. rg reads that, this check doesn't.
+        return True
     lines = text.split("\0") if "z" in grep.flags else text.split("\n")
+    if lines[0].startswith("\ufeff"):
+        # rg drops a byte order mark before it matches ``^API_KEY``, grep doesn't.
+        lines.append(lines[0][1:])
     if grep.crlf and "z" not in grep.flags:
         lines = [line.removesuffix("\r") for line in lines]
     if Path(path).name.startswith(".env") and not set(grep.flags) & {"C", "z"}:
@@ -1458,7 +1464,34 @@ def find_secret_reach(
     links_to_secret: Callable[[str], bool] = lambda _path: False,
     workspace: Path | None = None,
 ) -> str | None:
-    """Find a literal reader's direct, glob or shallow recursive secret operand."""
+    """Find a literal reader's direct, glob or shallow recursive secret operand.
+
+    With a ripgrep config file, commands are judged both without and with it: it
+    can make rg print less (``--count``), and a command can turn it off.
+    """
+    find = partial(
+        _find_reach,
+        command,
+        is_secret,
+        normalize,
+        links_to_secret=links_to_secret,
+        workspace=workspace,
+    )
+    if found := find(rg_config=[]):
+        return found
+    config = ripgrep_config(workspace)
+    return find(rg_config=config) if config else None
+
+
+def _find_reach(
+    command: str,
+    is_secret: Callable[[str], bool],
+    normalize: Callable[[str], str],
+    *,
+    links_to_secret: Callable[[str], bool],
+    workspace: Path | None,
+    rg_config: list[str],
+) -> str | None:
     from ._bash_parse import parse_readings
 
     def anchor(path: str) -> str:
@@ -1546,6 +1579,14 @@ def find_secret_reach(
             if script := _command_string(words[1:], wrapper=name):
                 add_script(script)
             continue
+        if name == "ln":
+            # The link doesn't exist yet, so what a later command in the same
+            # line reads through it can only be judged here.
+            for linked, folder in link_targets(words[1:]):
+                path = os.path.join(normalize(folder), normalize(linked))
+                if is_secret(path) or links_to_secret(path):
+                    return linked
+            continue
         if name not in _READERS:
             continue
         grep: _Grep | None = None
@@ -1561,8 +1602,11 @@ def find_secret_reach(
                 # core.excludesfile can name one.
                 return (node.text or b"").decode(errors="replace")
         elif name in {"grep", "egrep", "fgrep", "rg"}:
+            # ``--no-config`` is believed only as the first argument: further on it can
+            # also be a pattern (``-e --no-config``) or a path (``-- --no-config``).
+            configured = name == "rg" and words[1:2] != ["--no-config"]
             grep = _parse_grep(
-                words[1:],
+                [*(rg_config if configured else []), *words[1:]],
                 ripgrep=name == "rg",
                 node=node,
                 extra_args=extra_arg_nodes,  # type: ignore[arg-type]

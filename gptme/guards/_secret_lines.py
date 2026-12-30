@@ -1,7 +1,9 @@
 """Which lines of an env file or an ``.npmrc`` may hold a secret."""
 
-import os
+import io
 import re
+
+from ._reach_inputs import open_regular
 
 
 def env_value_lines(lines: list[str]) -> list[str]:
@@ -31,10 +33,14 @@ READ_LIMIT = 65536
 
 
 def read_start(path: str) -> str:
-    # O_NONBLOCK avoids blocking if a file is replaced with a FIFO.
-    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-    with os.fdopen(fd, errors="replace", newline="") as stream:
-        return stream.read(READ_LIMIT)
+    """The start of a file as UTF-8, or a zero byte if it says it is UTF-16."""
+    with open_regular(path) as file:
+        if file.peek(2)[:2] in (b"\xff\xfe", b"\xfe\xff"):
+            return "\0"
+        with io.TextIOWrapper(
+            file, encoding="utf-8", errors="replace", newline=""
+        ) as stream:
+            return stream.read(READ_LIMIT)
 
 
 # What an ``.npmrc`` may hold without being a login: known settings with a value that
