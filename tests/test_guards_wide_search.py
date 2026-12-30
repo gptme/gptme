@@ -355,6 +355,7 @@ def test_gptme_warns_by_default_and_blocks_when_told_to(
     [
         ("timeout 300 nice -n 10 du -sh /", True),
         ("timeout -k 5 300 ionice -c 3 du -sh ~", True),
+        ("timeout -vk 5 300 du -sh /", True),
         ("timeout 10 nice -n 40 du -sh /", False),
         ("nice -n 40 timeout --signal=KILL 10s du -sh /", False),
         ("timeout --signal KILL 10s du -sh /", False),
@@ -488,6 +489,19 @@ def test_only_a_cd_that_moves_the_shell_counts(command: str, denied: bool) -> No
 )
 def test_the_value_of_an_option_is_not_a_folder(command: str, denied: bool) -> None:
     assert bool(detect(command, HOME, HOME)) is denied
+
+
+def test_a_project_can_be_where_homes_are(tmp_path: Path) -> None:
+    assert detect("rg foo .", "/home/app", "/root") is None
+    assert detect("rg foo .", "/root", "/root")
+    assert detect("find /home/kim -name x", REPO, HOME)
+    assert detect("ssh host 'find /home/kim -name x'", REPO, "/root")
+    # A container's user whose home folder is the checkout.
+    home = str(tmp_path)
+    assert detect("rg foo .", home, home)
+    (tmp_path / ".git").mkdir()
+    assert detect("rg foo .", home, home) is None
+    assert detect("cd .. && rg foo /", home, home)
 
 
 def test_a_folder_that_is_gone_is_not_the_whole_disk(

@@ -48,7 +48,6 @@ MAX_DU_SECONDS = 30
 BIG_INDEX = 2_000_000  # bytes of .git/index, about 20,000 files
 _MAX_NESTING = 3  # bash -c inside ssh inside ...
 
-_BROAD = frozenset({"/", "/System/Volumes/Data", "/Users", "/home", "/root"})
 _HOME_RE = re.compile(r"/(?:Users|home)/[^/]+")
 _REMOTE_HOME = "/home/~"  # stands for the unknown home folder behind ssh
 _SUBSTITUTED = "$(...)"  # stands for a process substitution, `<(...)`
@@ -224,7 +223,9 @@ def _unwrap(words: list[str]) -> tuple[list[str], float | None]:
         return args, None
     i = names.index("timeout") + 1
     while i < len(before) and before[i].startswith("-"):
-        i += 2 if before[i] in WRAPPERS["timeout"][0] else 1
+        takes = WRAPPERS["timeout"][0]
+        cluster = _cluster_ends_with_value_option(before[i], takes)
+        i += 2 if before[i] in takes or cluster else 1
     duration = "".join(before[i : i + 1])
     unit = _SECONDS.get(duration[-1:], 1)
     try:
@@ -330,8 +331,12 @@ def _broad_name(path: str, home: str) -> str | None:
         return "the whole disk"
     if path in ("/Users", "/home"):
         return "every home folder"
-    if path in _BROAD or path == home or _HOME_RE.fullmatch(path):
-        return "the home folder"
+    # In a container /home/app is often the project: a home is a folder next to the
+    # user's own, and one that is itself a repository is searched like any other.
+    beside = posixpath.dirname(path) in ("/Users", posixpath.dirname(home))
+    if path in ("/root", home) or (beside and _HOME_RE.fullmatch(path)):
+        in_git = os.path.exists(os.path.join(path, ".git"))
+        return None if in_git else "the home folder"
     return None
 
 
