@@ -36,13 +36,16 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
-  pull-requests: write
   contents: read
   actions: read  # last master run's measurements, for the comparison
 
 jobs:
   benchmark:
     name: Startup Benchmark
+    permissions:
+      pull-requests: write  # the comparison comment, on this job only
+      contents: read
+      actions: read
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 30
