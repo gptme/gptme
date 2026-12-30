@@ -1,11 +1,9 @@
 """Tests for the save and append tools."""
 
 import os
-import time
 import tracemalloc
 from collections.abc import Iterator
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -776,7 +774,7 @@ def test_append_refuses_other_encoding_before_hooks(
 @pytest.mark.parametrize(
     ("rewritten", "expected"),
     [
-        # The same size and time, so nothing but the content tells.
+        # The same size and modification time, so only the content tells.
         (b"K\xe4se\n", None),
         (b"abc\r\n", b"abc\r\n" + "Öl\r\n".encode()),
         (b"abcd", b"abcd\n" + "Öl\n".encode()),
@@ -790,26 +788,12 @@ def test_append_looks_again_when_a_hook_changed_the_file(
 ) -> None:
     path = tmp_path / "notes.txt"
     path.write_bytes(b"abcd\n")
-    real_fstat = os.fstat
-
-    def fstat(fd: int) -> SimpleNamespace:
-        """Times in steps of two seconds and no time of the change, as on FAT."""
-        stat = real_fstat(fd)
-        fields: dict[str, Any] = {
-            n: getattr(stat, n) for n in ("st_mode", "st_dev", "st_ino", "st_size")
-        }
-        seconds = started - started % 2
-        for name in ("st_mtime", "st_ctime"):
-            fields |= {name: seconds, f"{name}_ns": seconds * 10**9}
-        return SimpleNamespace(**fields)
-
-    started = int(time.time())
-    monkeypatch.setattr(save_tool.time, "time", lambda: float(started))
-    monkeypatch.setattr(save_tool.os, "fstat", fstat)
+    before = path.stat()
 
     def hook(hook_type: HookType, **kwargs: object) -> Iterator[Message]:
         if hook_type == HookType.FILE_SAVE_PRE:
             path.write_bytes(rewritten)
+            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
         yield from ()
 
     monkeypatch.setattr("gptme.hooks.trigger_hook", hook)
@@ -819,26 +803,42 @@ def test_append_looks_again_when_a_hook_changed_the_file(
     assert ("Append aborted" in messages[0].content) == (expected is None)
 
 
+def test_append_looks_again_when_the_file_changed_during_the_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "notes.txt"
+    path.write_bytes(b"abcd\n")
+
+    def confirm(**kwargs: object) -> ConfirmationResult:
+        path.write_bytes(b"K\xe4se\n")
+        return ConfirmationResult.confirm()
+
+    monkeypatch.setattr("gptme.hooks.get_confirmation", confirm)
+    messages = list(execute_append("Öl", [str(path)], None))
+
+    assert "Append aborted" in messages[0].content
+    assert path.read_bytes() == b"K\xe4se\n"
+
+
 @pytest.mark.parametrize("content", ["plain", "Bäckerei"])
-def test_append_reads_the_whole_file_only_once(
+def test_append_reads_the_whole_file_before_the_approval_and_before_the_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str
 ) -> None:
+    """Each time once, for the encoding and the line endings together."""
     path = tmp_path / "big.log"
     path.write_bytes("Käse\n".encode() * 1000)
-    later = time.time() + 60  # a file changed just now is read again
-    monkeypatch.setattr(save_tool.time, "time", lambda: later)
-    reads: list[Path] = []
+    reads: list[str] = []
     real_decoder = save_tool.codecs.getincrementaldecoder
 
     def decoder(encoding: str) -> Any:
-        reads.append(path)
+        reads.append(encoding)
         return real_decoder(encoding)
 
     monkeypatch.setattr(save_tool.codecs, "getincrementaldecoder", decoder)
     messages = list(execute_append(content, [str(path)], None))
 
     assert "Appended to" in messages[0].content
-    assert len(reads) == 1
+    assert len(reads) == 2
 
 
 @pytest.mark.parametrize("original", [b"old", b"first\r\nold"])
