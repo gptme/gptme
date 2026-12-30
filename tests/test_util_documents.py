@@ -1056,6 +1056,21 @@ def test_xlsx_durations_uncalculated_formulas_and_rounding(tmp_path):
     assert "(not calculated: =SUM(A1:B1))" in text
 
 
+def test_xlsx_quoted_units_are_not_durations(tmp_path: Path) -> None:
+    styles = (
+        f"<styleSheet {S}><numFmts>"
+        '<numFmt numFmtId="170" formatCode="0.0&quot; [m]&quot;"/>'
+        '<numFmt numFmtId="171" formatCode="[h]:mm&quot; [h]&quot;"/></numFmts>'
+        '<cellXfs><xf numFmtId="170"/><xf numFmtId="171"/></cellXfs></styleSheet>'
+    )
+    path = _one_sheet(
+        tmp_path / "units.xlsx",
+        '<row><c s="0"><v>2.5</v></c><c s="1"><v>2.5</v></c></row>',
+        styles,
+    )
+    assert "| 2.5 | 60:00:00 |" in document_to_text(path).text
+
+
 def test_xlsx_dates_and_amounts_of_other_countries(tmp_path):
     """Excel in Chinese has date formats of its own. A format for amounts can have
     the letters of a date, for a gap as wide as the currency."""
