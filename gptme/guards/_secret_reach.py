@@ -950,10 +950,41 @@ def _bash_glob_pattern(pattern: str) -> str:
     return pattern
 
 
+def _glob_matches(name: str, component: str, *, widest: bool = False) -> bool:
+    """Whether the shell's glob ``component`` matches the entry ``name``.
+
+    ``widest`` is for a bash that finds the most: with nocaseglob and dotglob set.
+    """
+    if widest:
+        return fnmatch.fnmatchcase(name.lower(), component.lower())
+    if name.startswith(".") and not component.startswith("."):
+        return False
+    return fnmatch.fnmatchcase(name, component)
+
+
+def _dot_folders(component: str) -> list[str]:
+    """The folders a glob such as `.*` or `.?` stands for in bash before 5.2.
+
+    `..` holds the current folder, but is only looked at a few levels down. So
+    `.` is given with it.
+    """
+    if not component.startswith(".") or not glob.has_magic(component):
+        return []
+    component = _bash_glob_pattern(component)
+    return [".", ".."] if fnmatch.fnmatchcase("..", component) else []
+
+
 def _expand(
-    pattern: str, budget: _Budget, *, workspace: Path | None = None
+    pattern: str,
+    budget: _Budget,
+    *,
+    workspace: Path | None = None,
+    widest: bool = False,
 ) -> Iterator[str]:
     """Expand pattern components, keeping the starting directory literal.
+
+    Before bash 5.2, also on macOS, `.*` matches `.` and `..` too, so these are
+    always given. With ``widest``, so are names that need a setting of the shell.
 
     Listings spend a dedicated listing budget and then the name budget, not the
     entry budget: resolving an operand's matches up front must not take the
@@ -967,19 +998,22 @@ def _expand(
         next_paths: list[str] = []
         for parent in paths:
             if glob.has_magic(component):
+                next_paths.extend(
+                    os.path.join(parent, name) for name in _dot_folders(component)
+                )
                 first = len(next_paths)
-                for entry in budget.listings(parent):
-                    if entry.name.startswith(".") and not component.startswith("."):
-                        continue
-                    if fnmatch.fnmatchcase(entry.name, component):
-                        next_paths.append(entry.path)
+                next_paths.extend(
+                    entry.path
+                    for entry in budget.listings(parent)
+                    if _glob_matches(entry.name, component, widest=widest)
+                )
                 if budget.listing_exhausted:
                     # The listing may have stopped mid-directory, or an earlier
                     # glob spent the command's listing budget. Finish it by
                     # name: every match must still be checked, because a
                     # harmless-looking match (logs/x.log) can be a symlink to
                     # a secret. Only fail closed if the names cap runs out too.
-                    matches = _matching_names(parent, component, budget)
+                    matches = _matching_names(parent, component, budget, widest=widest)
                     if matches is None:
                         budget.expansion_truncated = True
                     else:
@@ -995,7 +1029,9 @@ def _expand(
     yield from paths
 
 
-def _matching_names(parent: str, component: str, budget: _Budget) -> list[str] | None:
+def _matching_names(
+    parent: str, component: str, budget: _Budget, *, widest: bool = False
+) -> list[str] | None:
     """Every entry of ``parent`` matching ``component``, listed by name only.
 
     Spends the command's name budget; returns None once it runs out, so the
@@ -1029,12 +1065,10 @@ def _matching_names(parent: str, component: str, budget: _Budget) -> list[str] |
             # A read error mid-listing leaves an unknown tail: fail closed
             # instead of treating the partially collected names as complete.
             return None
-    skip_hidden = not component.startswith(".")
     return [
         os.path.join(parent, name)
         for name in names
-        if not (skip_hidden and name.startswith("."))
-        and fnmatch.fnmatchcase(name, component)
+        if _glob_matches(name, component, widest=widest)
     ]
 
 
@@ -1672,6 +1706,8 @@ def find_secret_reach(
             # that is not the one looked at here, so the matches there are unknown.
             folder_known = not prefix and whole_command
             roles_unclear |= not folder_known
+            # Has its own budget: what it lists must not leave less for the files.
+            widest_budget = _Budget()
             argument_counts = Counter({w: len(g) for w, g in argument_globs.items()})
             for word in argument_counts - Counter(files):
                 # Count each place by itself: one match in two places moves nothing.
@@ -1683,6 +1719,21 @@ def find_secret_reach(
                 ]
                 names = {m for place in matches_by_place for m in place}
                 cut_short_glob = any(globs) and budget.expansion_truncated
+                # Another version or setting of bash can find other names, and then
+                # other words move. `**` can go down any number of folders.
+                same_everywhere = names == {
+                    m
+                    for place in globs
+                    for p in place
+                    for m in _expand(p, widest_budget, workspace=workspace, widest=True)
+                } and not any(
+                    "**" in part or _dot_folders(part)
+                    for place in globs
+                    for p in place
+                    for part in Path(p).parts
+                )
+                same_everywhere &= not widest_budget.expansion_truncated
+                roles_unclear |= not same_everywhere
                 # A match that is an option can take the next word as its value. A
                 # glob without a match is dropped if the shell has nullglob set.
                 roles_unclear |= cut_short_glob or any(
@@ -1706,7 +1757,9 @@ def find_secret_reach(
                     # `--exclude p*` excludes one name, not every name in p*: the
                     # only match, or one of several (none is relied on then). An
                     # include only gets narrower, and other filters don't change.
-                    one_match = len(names) == 1 and not cut_short_glob
+                    one_match = (
+                        len(names) == 1 and same_everywhere and not cut_short_glob
+                    )
                     only = names.pop() if one_match and folder_known else ""
                     value = only if "/" in word else os.path.basename(only)
                     grep.filters = [

@@ -609,3 +609,46 @@ def test_the_same_command_after_cd_is_judged_again(tmp_path: Path) -> None:
     search = "grep -r --exclude-dir n* client_secret ."
     assert not reads_secret(search, tmp_path)
     assert reads_secret(f"{search} | bash -c 'cd sub; {search}'", tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("command", "names"),
+    [
+        # Before bash 5.2, `.*` is `. .. .a .b`.
+        ("grep -r client_secret --exclude .*", (".a", ".b", "sub/prod.env")),
+        ("grep -r --exclude .* -e client_secret", (".a", ".b", "sub/prod.env")),
+        ("grep -r client_secret --exclude-dir .*", (".a", ".b", "sub/prod.env")),
+        ("grep -r client_secret . --exclude .*", (".env",)),
+        ("grep -r client_secret sub --exclude .*", (".env", "sub/x")),
+        ("grep -r client_secret .*", ("sub/prod.env",)),
+        ("grep -r client_secret .?", (".a", "sub/prod.env")),
+        ("grep -r client_secret --exclude .[!x]", (".a", "sub/prod.env")),
+        # With nocaseglob, dotglob and globstar.
+        (
+            "grep -r client_secret --exclude n*",
+            ("n1", "n2", "N3/prod.env", "N4/prod.env"),
+        ),
+        ("grep -r client_secret --exclude *d", ("ad", "bd", ".d/prod.env")),
+        ("grep -r client_secret --exclude **/a*", ("x/a1", "x/a2", "a/prod.env")),
+    ],
+)
+def test_current_folder_is_searched_if_a_glob_can_match_more(
+    tmp_path: Path, command: str, names: tuple[str, ...]
+) -> None:
+    for name in names:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("client_secret=synthetic\n")
+    for name in names:
+        if not name.endswith(".env"):
+            (tmp_path / name).write_text("x\n")
+    assert reads_secret(command, tmp_path)
+    assert not is_allowlisted(command, cwd=tmp_path)
+
+
+def test_current_folder_is_not_searched_if_the_glob_is_clear(tmp_path: Path) -> None:
+    for name in ("a.py", "b.py", ".va", ".vb"):
+        (tmp_path / name).write_text("x\n")
+    (tmp_path / "prod.env").write_text("client_secret=synthetic\n")
+    # `.v*` can't match `.` or `..`.
+    for command in ("rg -g *.py client_secret", "grep -r client_secret --exclude .v*"):
+        assert not reads_secret(command, tmp_path)
