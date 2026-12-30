@@ -11,6 +11,7 @@ import pytest
 
 from gptme.eval.agents import Agent
 from gptme.eval.run import execute
+from gptme.eval.types import EvalResult
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="process groups are POSIX"
@@ -73,7 +74,18 @@ class _OverrunningAgent(Agent):
     """Finishes just after the timeout."""
 
     def act(self, files, prompt):
+        print("partial output")
         time.sleep(2.5)
+        return {}
+
+
+class _NoGroupAgent(Agent):
+    """Ignores SIGTERM and gives up its process group, so the parent must kill it."""
+
+    def act(self, files, prompt):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        os.setpgid(0, os.getpgid(os.getppid()))
+        time.sleep(60)
         return {}
 
 
@@ -87,8 +99,8 @@ class _StubbornChildAgent(Agent):
         return {}
 
 
-def _execute_with_timeout(agent: type[Agent], prompt: str) -> str:
-    result = execute(
+def _execute_with_timeout(agent: type[Agent], prompt: str = "") -> EvalResult:
+    return execute(
         test={
             "name": "overrun",
             "files": {},
@@ -100,18 +112,33 @@ def _execute_with_timeout(agent: type[Agent], prompt: str) -> str:
         timeout=2,
         parallel=True,
     )
-    return result.status
 
 
 def test_timed_out_eval_does_not_go_on_to_report_success():
-    """The worker must exit after SIGTERM, not go back into the agent."""
-    assert _execute_with_timeout(_OverrunningAgent, "") == "timeout"
+    """The worker must exit after SIGTERM, not go back into the agent.
+
+    What it had captured until then is kept.
+    """
+    result = _execute_with_timeout(_OverrunningAgent)
+    assert result.status == "timeout"
+    assert "partial output" in result.gen_stdout
+
+
+def test_killing_a_worker_without_its_own_group_spares_the_parent():
+    """There is no group with the worker's PID, so only the worker is killed."""
+    bystander = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        assert _execute_with_timeout(_NoGroupAgent).status == "timeout"
+        assert bystander.poll() is None
+    finally:
+        bystander.kill()
+        bystander.wait()
 
 
 def test_timed_out_eval_leaves_no_child(tmp_path: Path):
     """The parent stops waiting before the worker's own SIGKILL is due."""
     pid_file = tmp_path / "pid"
-    status = _execute_with_timeout(_StubbornChildAgent, str(pid_file))
+    status = _execute_with_timeout(_StubbornChildAgent, str(pid_file)).status
     pid = int(pid_file.read_text(encoding="utf-8"))
     try:
         assert status == "timeout"

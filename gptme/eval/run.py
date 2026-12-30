@@ -727,8 +727,9 @@ def execute(
                 # Force kill if still alive to prevent race condition on sync_dict
                 if p.is_alive():
                     p.kill()
-                    # Its children may ignore SIGTERM. Until join() reaps it, its
-                    # PID can only name the group that it created itself.
+                    # Its children may ignore SIGTERM. If the worker has no group,
+                    # this raises: POSIX gives no process a PID that an existing
+                    # group uses, and join() hasn't freed this one yet.
                     if p.pid is not None:
                         try:
                             os.killpg(p.pid, signal.SIGKILL)
@@ -1075,7 +1076,8 @@ def act_process(
         }
         _write_result_unless_success(sync_dict, result_timeout)
         cleanup_process_group()
-        # Returning would resume the agent, which could then report a success
+        # The result is stored in the parent's manager by now. Returning would
+        # resume the agent, which could then report a success.
         os._exit(128 + signal.SIGTERM)
 
     signal.signal(signal.SIGTERM, sigterm_handler)
