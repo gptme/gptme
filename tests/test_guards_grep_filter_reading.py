@@ -1,0 +1,129 @@
+"""grep and the shell read a pattern in their own way, and a glob can give an option."""
+
+import ctypes
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+from gptme.guards._glob_reading import bash_glob_pattern
+from gptme.guards._secret_reach import _filter_matches
+from gptme.guards.secret_path import reads_secret
+from gptme.tools.shell_validation import is_allowlisted
+
+
+@pytest.fixture
+def folder(tmp_path: Path) -> Path:
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "prod.env").write_text("client_secret=zq7VALUE\n")
+    (tmp_path / "a.py").write_text("client = 1\n")
+    return tmp_path
+
+
+def _prints_secret(folder: Path, command: str) -> bool:
+    result = subprocess.run(
+        ["bash", "-c", command],
+        cwd=folder,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return "zq7VALUE" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        r"grep -r --include='\p*' client .",
+        "grep -r --include='[[:lower:]]rod.env' client .",
+        "grep -r --include='*[[:punct:]]env' client .",
+        "grep -r --include='[[=p=]]*' client .",
+        "grep -r --exclude='[[:upper:]]*' client .",
+        r"grep -r --exclude='\P*' client .",
+        "grep -r --exclude-dir='[[:digit:]]*' client .",
+        "cat sub/[[:alpha:]]*",
+        "cat s[[:lower:]]b/p*",
+        "grep client sub/[![:upper:]]*",
+    ],
+)
+def test_pattern_that_python_reads_differently(folder: Path, command: str) -> None:
+    assert _prints_secret(folder, command)
+    assert reads_secret(command, folder)
+    assert not is_allowlisted(command, folder)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "grep -r --exclude='[[:lower:]]*.env' client .",
+        "grep -r --include='[[:lower:]]*.py' client .",
+        "grep -r --include='[[:digit:]]*' client .",
+    ],
+)
+def test_class_that_leaves_the_secret_file_out(folder: Path, command: str) -> None:
+    assert not _prints_secret(folder, command)
+    assert not reads_secret(command, folder)
+    assert is_allowlisted(command, folder)
+
+
+@pytest.mark.parametrize(
+    ("name", "command"),
+    [
+        ("-m", "grep -r client [-]m 3"),
+        ("-m", "grep -r client ?m 3"),
+        ("-m", "grep -r client -* 3"),
+        ("-r", "grep client [-]r"),
+        ("-v", "grep -r zzz [-]v ."),
+        ("-e", "grep -r zzz [-]e client ."),
+        ("-e", "grep -r client [-]e --exclude=*.env -e client ."),
+        ("-e", "grep -r client [-]e -l -e client ."),
+    ],
+)
+def test_file_named_like_an_option(folder: Path, name: str, command: str) -> None:
+    (folder / name).touch()
+    assert _prints_secret(folder, command)
+    assert reads_secret(command, folder)
+    assert not is_allowlisted(command, folder)
+
+
+@pytest.mark.parametrize(
+    "command", ["grep client ./*", "grep client *.py", "grep -r client *.py"]
+)
+def test_file_named_like_an_option_is_not_matched(folder: Path, command: str) -> None:
+    (folder / "-m").touch()
+    assert not _prints_secret(folder, command)
+    assert not reads_secret(command, folder)
+
+
+def test_filters_match_as_in_the_c_library() -> None:
+    libc = ctypes.CDLL(None)
+    names = ["prod.env", ".env", "Prod1", "a b", "9", "_x", "-", "^p", "]", "a:l"]
+    parts = ["[[:%s:]]", "[![:%s:]]", "[a[:%s:]-]", "[[:%s:]_9]"]
+    classes = "alnum alpha blank digit graph lower print punct space upper xdigit"
+    patterns = [
+        before + part % kind + after
+        for part in parts
+        for kind in classes.split()
+        for before in ("", "?", "*")
+        for after in ("", "*", "rod.env")
+    ]
+    different = [
+        (name, pattern)
+        for name in names
+        for pattern in patterns
+        if _filter_matches(name, pattern, include=True)
+        != (libc.fnmatch(pattern.encode(), name.encode(), 0) == 0)
+    ]
+    assert different == []
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    ["]" + "[[:lower" * 8000, "[" * 40000 + "]", "[" + "[:a:]" * 8000 + "["],
+)
+def test_long_pattern_is_read_quickly(pattern: str) -> None:
+    start = time.process_time()
+    bash_glob_pattern(pattern)
+    assert time.process_time() - start < 1
