@@ -42,6 +42,7 @@ edit is rejected with a clear error — no silent corruption.
 
 from __future__ import annotations
 
+import functools
 import re
 import subprocess
 import tempfile
@@ -324,7 +325,34 @@ _RE_PYTHON_COMPOUND_HEADER = re.compile(
 )
 
 
-def _scan_line(line: str, open_quote: str | None = None) -> tuple[int, str | None]:
+# A Rust item header. In Rust a `'` starts a character literal or a lifetime, never a
+# string, so its lines need their own reading of quotes.
+_RE_RUST_ITEM = re.compile(
+    r"\s*(?:pub(?:\([^)]*\))?\s+)?(?:(?:default|const|async|unsafe|extern(?:\s+\"[^\"]*\")?)\s+)*"
+    r"(?:fn\s+\w+\s*[<(]|impl\s*<|impl\s.*\{\s*$|trait\s+\w+\s*[<:{]"
+    r"|(?:struct|enum|union)\s+\w+\s*<\s*'[A-Za-z_]\w*\s*[,:>])"
+)
+_RE_RUST_LIFETIME = re.compile(r"'[A-Za-z_]\w*(?!['\w])")
+# A header whose `{` opens a code block: `f() {`, `() => {`, `class A {`. A Python
+# dict or set (`x = {`, `return {`) does not match: there `//` is a division.
+_RE_C_BLOCK_HEADER = re.compile(
+    r"(?:\)|=>|(?<!\breturn)(?<!\byield)(?<!\bin)(?<!\bis)(?<!\bor)(?<!\band)(?<!\bnot)(?<=\w))\s*\{$"
+)
+# `//` starts a comment only at the start of a word: not in a shell's
+# `${path//a/b}` or `https://`.
+_RE_C_LINE_COMMENT = re.compile(r"(?<![^\s;{}(),])//")
+# A `# comment` line: the file is shell or Python, where `//` is code (in a shell
+# function it is often jq's `//`). `#include`, `#[derive]` and `#field` are not one.
+_RE_HASH_COMMENT_LINE = re.compile(r"\s*#(?:[!\s]|$)")
+
+
+def _scan_line(
+    line: str,
+    open_quote: str | None = None,
+    *,
+    c_comments: bool = False,
+    rust: bool = False,
+) -> tuple[int, str | None]:
     """Scan *line*, returning ``(net bracket depth, triple-quote left open)``.
 
     *open_quote* is the triple-quote delimiter (``'''`` or ``\"\"\"``) left open by
@@ -332,6 +360,11 @@ def _scan_line(line: str, open_quote: str | None = None) -> tuple[int, str | Non
     returned delimiter is the one still open at end of line, so callers can carry
     multi-line string state across lines instead of re-deciding per line.
     Brackets and ``#`` comments inside strings are ignored.
+
+    *c_comments* also ends the line at a ``//`` comment. *rust* skips lifetimes
+    (``&'a str``), which would otherwise open a string that swallows the brackets
+    after them, reads ``#`` as code (``#[derive(..)]``) and lets a ``"`` string go
+    on over several lines.
     """
     depth = 0
     triple: str | None = open_quote  # multi-line string; persists across lines
@@ -350,8 +383,8 @@ def _scan_line(line: str, open_quote: str | None = None) -> tuple[int, str | Non
                 escaped = True
                 i += 1
             elif line.startswith(triple, i):
+                i += len(triple)
                 triple = None
-                i += 3
             else:
                 i += 1
             continue
@@ -362,8 +395,17 @@ def _scan_line(line: str, open_quote: str | None = None) -> tuple[int, str | Non
                 single = None
             i += 1
             continue
-        if ch == "#":
+        if ch == "#" and not rust:
             break
+        if c_comments and ch == "/" and _RE_C_LINE_COMMENT.match(line, i):
+            break
+        if rust and ch == "'" and (lifetime := _RE_RUST_LIFETIME.match(line, i)):
+            i = lifetime.end()
+            continue
+        if rust and ch == '"':
+            triple = ch
+            i += 1
+            continue
         if ch in {"'", '"'}:
             if line.startswith(ch * 3, i):
                 triple = ch * 3
@@ -496,7 +538,14 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
     header = file_lines[start - 1]
     header_indent = len(header) - len(header.lstrip())
     python_compound = bool(_RE_PYTHON_COMPOUND_HEADER.match(header.lstrip()))
-    bracket_depth, open_quote = _scan_line(header)
+    hash_comments = any(map(_RE_HASH_COMMENT_LINE.match, file_lines))
+    rust = not hash_comments and bool(_RE_RUST_ITEM.match(header))
+    c_comments = rust or (
+        not hash_comments
+        and bool(_RE_C_BLOCK_HEADER.search(_strip_c_noise(header).rstrip()))
+    )
+    scan = functools.partial(_scan_line, c_comments=c_comments, rust=rust)
+    bracket_depth, open_quote = scan(header)
     # Raw text first: a `//` inside a single-quoted string would cut the stripped one.
     header_opens_brace = header.rstrip().endswith("{") or _strip_c_noise(
         header
@@ -504,6 +553,16 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
 
     # Stripped to the end of the file so that a comment's closing `*/` is seen.
     code = _code_lines(file_lines[start - 1 :])
+
+    def ends_rust_signature(text: str) -> bool:
+        """True when *text* opens the item's body, or ends it without one (``;``)."""
+        return "{" in text or text.rstrip().endswith(";")
+
+    # A Rust signature may go on after its brackets close: `) -> T`, `where` and
+    # the `{` have lines of their own, at the header's indent.
+    in_signature = rust and not ends_rust_signature(code[0])
+    if rust and not in_signature and bracket_depth <= 0:
+        return start  # `fn f();` or `fn f() {}`
     end = start
     i = start  # file_lines[start] is the line AFTER the header (0-indexed)
     # Set once the bracket scan reached depth 0 on a line that genuinely closes
@@ -514,11 +573,12 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
     scan_closed_header = False
     while i < total:
         line = file_lines[i]
-        if bracket_depth > 0 or open_quote is not None:
+        if bracket_depth > 0 or open_quote is not None or in_signature:
             # Inside a multi-line header or a multi-line string: consume the line
             # verbatim, indentation carries no meaning here.
-            delta, open_quote = _scan_line(line, open_quote)
+            delta, open_quote = scan(line, open_quote)
             bracket_depth += delta
+            in_signature = in_signature and not ends_rust_signature(code[i - start + 1])
             # A later clause's `{` may follow a multi-line condition.
             if _opens_c_brace(code[i - start + 1]):
                 scan_closed_header = False
@@ -530,6 +590,8 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
                 scan_closed_header = True
             end = i + 1
             i += 1
+            if rust and not in_signature and bracket_depth <= 0:
+                break  # a Rust item ends where its brackets close
             continue
         if not line.strip():
             i += 1
@@ -539,7 +601,7 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
             end = i + 1  # 1-indexed
             # A body line may open a triple-quoted string whose content is
             # left-aligned; track it so those lines stay inside the block.
-            _, open_quote = _scan_line(line)
+            _, open_quote = scan(line)
             i += 1
         elif line.lstrip().startswith("#"):
             i += 1  # comments may separate continuation clauses
@@ -567,7 +629,7 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
             end = i + 1  # absorb the continuation clause header itself
             # Continuation headers can span lines just like the initial header.
             # Carry their lexical state into the same scan/EOF guard above.
-            bracket_depth, open_quote = _scan_line(line)
+            bracket_depth, open_quote = scan(line)
             # A clause that opens its own brace gets its own closing `}`. A
             # brace-less one does not: a later `}` belongs to an enclosing scope.
             if _opens_c_brace(code[i - start + 1]):
@@ -592,10 +654,10 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
         else:
             break  # same or lower indent, not a continuation clause: block is complete
 
-    if bracket_depth > 0 or open_quote is not None:
+    if bracket_depth > 0 or open_quote is not None or in_signature:
         # Never closed before EOF — without this guard the scan absorbs the rest
         # of the file and the replace would silently truncate it.
-        unterminated = "bracket" if bracket_depth > 0 else "string"
+        unterminated = "string" if open_quote is not None else "bracket"
         raise ValueError(
             f"Block at line {start} has an unterminated {unterminated} — cannot "
             "determine where it ends; use an explicit range (PUT N.=M:) instead"
