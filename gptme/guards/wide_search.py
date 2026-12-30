@@ -127,7 +127,7 @@ _OPENERS = frozenset({"{", "if", "while", "until", "for", "select", "case"})
 _CLOSERS = frozenset({"}", "fi", "done", "esac"})
 _SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish"})
 _SCREEN_RE = re.compile(r"find|fd|rg|grep|du|ls|tree")
-_SECONDS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
+_SECONDS = {"m": 60, "h": 3600, "d": 86400}
 
 
 class _Group(NamedTuple):
@@ -225,10 +225,12 @@ def _unwrap(words: list[str]) -> tuple[list[str], float | None]:
     i = names.index("timeout") + 1
     while i < len(before) and before[i].startswith("-"):
         i += 2 if before[i] in WRAPPERS["timeout"][0] else 1
-    m = re.fullmatch(r"(\d+\.?\d*|\.\d+)([smhd]?)", "".join(before[i : i + 1]))
-    if m is None:
-        return args, 0  # not known: take it as short
-    return args, float(m[1]) * _SECONDS[m[2]] or None  # 0 is no limit
+    duration = "".join(before[i : i + 1])
+    unit = _SECONDS.get(duration[-1:], 1)
+    try:
+        return args, float(duration.rstrip("smhd")) * unit or None  # 0 is no limit
+    except ValueError:
+        return args, 0  # not known, such as $LIMIT: take it as short
 
 
 def _resolve(path: str, cwd: str | None, home: str) -> str | None:

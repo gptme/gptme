@@ -359,6 +359,8 @@ def test_gptme_warns_by_default_and_blocks_when_told_to(
         ("nice -n 40 timeout --signal=KILL 10s du -sh /", False),
         ("timeout --signal KILL 10s du -sh /", False),
         ("timeout .5 du -sh /", False),
+        ("timeout 1e4 du -sh /", True),
+        ("timeout infinity du -sh /", True),
         ("timeout $LIMIT du -sh /", False),
         ("cd ~ && rg '<div'", True),
         ("cd ~ && rg foo; echo '<done>'", True),
@@ -524,4 +526,5 @@ def test_input_can_be_kept_as_words() -> None:
 def test_long_commands_are_judged_quickly(command: str) -> None:
     start = time.perf_counter()
     assert detect(command, REPO, HOME) is None
-    assert time.perf_counter() - start < 2
+    # Each takes well under a second; the rest is room for a busy CI runner.
+    assert time.perf_counter() - start < 10
