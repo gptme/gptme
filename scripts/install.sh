@@ -68,8 +68,9 @@ resolve() (
 )
 
 # What an earlier `uv tool install` put into gptme: its extras on the first line, then
-# the options for the packages added with --with, and UV_ variables for where they came
-# from. $1 is the receipt, the rest is the Python to read it with.
+# the options for the packages added with --with, ADDRESS= for those from an address, and
+# UV_ variables for the indexes. Or DROPPED= with the names, if they can't be kept.
+# $1 is the receipt, the rest is the Python to read it with.
 read_receipt() {
   receipt=$1
   shift
@@ -121,12 +122,18 @@ with open(sys.argv[1], "rb") as f:
     tool = tomllib.load(f)["tool"]
 requirements = tool["requirements"]
 options = tool.get("options", {})
+print(",".join(e for r in requirements if r["name"] == "gptme" for e in r.get("extras", [])))
+added = [r for r in requirements if r["name"] != "gptme"]
 # No option of uv takes an index for one package only, and an index in UV_INDEX is for all.
+# The other packages go too: one of them may need that one, and would get it from PyPI.
 if any("index" in r for r in requirements):
-    sys.exit(1)
-lines = [",".join(e for r in requirements if r["name"] == "gptme" for e in r.get("extras", []))]
-for r in requirements:
-    if r["name"] != "gptme":
+    print("DROPPED=" + " ".join(r["name"] for r in added))
+    sys.exit()
+lines = []
+for r in added:
+    if "url" in r or "git" in r:
+        lines += ["ADDRESS=" + spell(r)]
+    else:
         lines += ["--with-editable" if "editable" in r else "--with", spell(r)]
 lines += [name + "=" + value for name, value in sources(options) if value]
 if options.get("no-index"):
@@ -207,6 +214,8 @@ fi
 # `uv tool install` replaces it, with its extras and added packages. pipx keeps them.
 set --
 KEPT_MORE=0
+KEEPING=
+ADDRESSES=
 if [ "$INSTALLER" = "uv" ]; then
   # uv can be missing from PATH and still have installed gptme: look in its default folder.
   TOOL=$(uv tool dir 2>/dev/null) || TOOL="${UV_TOOL_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/uv/tools}"
@@ -224,9 +233,20 @@ if [ "$INSTALLER" = "uv" ]; then
           FIRST=0
           continue
         fi
+        case "$line" in
+          DROPPED=*)
+            warn "One of the packages you added is from an index of its own, which can't be kept."
+            warn "These will be gone; add them again after this: ${line#DROPPED=}"
+            continue ;;
+        esac
         KEPT_MORE=1
         case "$line" in
           UV_*=*) export "${line?}" ;;
+          ADDRESS=*)
+            line=${line#ADDRESS=}
+            KEEPING="$KEEPING ${line%% @ *}"
+            ADDRESSES="$ADDRESSES$line
+" ;;
           *)      set -- "$@" "$line" ;;
         esac
       done <<EOF
@@ -265,11 +285,10 @@ fi
 if [ "$NO_EXTRAS" -eq 0 ] && [ -n "$EXTRAS" ]; then
   printf '  extras:   %s\n' "$EXTRAS"
 fi
-# Names only: the address of a package can have a password in it.
-KEEPING=
+# Names only for ADDRESSES: an address can have a password in it.
 PREVIOUS=
 for arg in "$@"; do
-  case "$PREVIOUS" in --with|--with-editable) KEEPING="$KEEPING ${arg%% @ *}" ;; esac
+  case "$PREVIOUS" in --with|--with-editable) KEEPING="$KEEPING $arg" ;; esac
   PREVIOUS=$arg
 done
 [ -z "$KEEPING" ] || printf '  keeping: %s\n' "$KEEPING"
@@ -301,6 +320,14 @@ say "Installing gptme..."
 
 case "$INSTALLER" in
   uv)
+    if [ -n "$ADDRESSES" ]; then
+      # In a file only this user can read, for the same reason as the variables above.
+      ADDRESS_FILE=$(mktemp)
+      trap 'rm -f "$ADDRESS_FILE"' EXIT
+      trap 'exit 1' HUP INT TERM
+      printf '%s' "$ADDRESSES" > "$ADDRESS_FILE"
+      set -- "$@" --with-requirements "$ADDRESS_FILE"
+    fi
     # Running this again upgrades, and replaces a gptme that something else installed.
     uv tool install --upgrade --force --python "$UV_PYTHON_RANGE" "$@" "$PKG" || {
       # Such as a plugin whose folder has moved. uv leaves the installed gptme as it was.

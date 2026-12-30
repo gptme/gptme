@@ -51,6 +51,8 @@ def machine(tmp_path):
         "chmod",
         "cp",
         "dirname",
+        "mktemp",
+        "rm",
     ):
         path = shutil.which(tool)
         assert path
@@ -132,10 +134,20 @@ requirements = [
 def updating(machine):
     """A machine where `uv tool install` has put an older gptme, with additions."""
     bin_dir, home, run = machine
-    # One argument a line, as they can have spaces.
+    # One argument a line, as they can have spaces. Keeps the file of addresses.
     _write(
         bin_dir / "uv",
-        UV_STUB.replace('echo "uv $*"', "printf '%s\\n' uv \"$@\"").replace(
+        UV_STUB.replace('echo "uv $*"', "printf '%s\\n' uv \"$@\"")
+        .replace(
+            '"tool install"*)',
+            """"tool install"*)
+    previous=
+    for arg in "$@"; do
+      [ "$previous" != --with-requirements ] || cp -p "$arg" "$HOME/addresses"
+      previous=$arg
+    done""",
+        )
+        .replace(
             '"tool dir --bin")',
             # No Python to be had from uv, unless a test gives it one.
             '"tool dir") echo "$HOME/tools" ;;\n  "run "*) exit 2 ;;\n  "tool dir --bin")',
@@ -164,6 +176,7 @@ def test_update_keeps_what_was_added(updating, args, package):
     assert result.returncode == 0, result.stderr
     calls = (home / "calls").read_text().splitlines()
     install = calls[calls.index("--force") :]
+    address_file = install[install.index("--with-requirements") + 1]
     # The version is the one thing not kept: it would stop the update.
     assert install[: install.index(package) + 1] == [
         "--force",
@@ -175,10 +188,14 @@ def test_update_keeps_what_was_added(updating, args, package):
         "pandas[excel]>=2",
         "--with-editable",
         "/home/sam/my plugin",
-        "--with",
-        "tool @ git+https://example.com/t.git@v1",
+        "--with-requirements",
+        address_file,
         package,
     ]
+    addresses = home / "addresses"
+    assert addresses.read_text() == "tool @ git+https://example.com/t.git@v1\n"
+    assert addresses.stat().st_mode & 0o077 == 0
+    assert not Path(address_file).exists()
     assert "wikipedia" in result.stdout
 
 
@@ -211,8 +228,8 @@ no-index = true
 
     assert result.returncode == 0, result.stderr
     calls = (home / "calls").read_text().splitlines()
-    start = calls.index("tool @ git+https://example.com/t.git@v1") + 1
-    assert calls[start : calls.index("gptme[browser,server]")] == ["--no-index"]
+    start = calls.index("/home/sam/my plugin") + 1
+    assert calls[start : calls.index("--with-requirements")] == ["--no-index"]
     assert (home / "sources").read_text().splitlines() == [
         "https://mirror.example/simple",
         "acme=https://acme.example/simple",
@@ -241,7 +258,9 @@ def test_update_does_not_show_a_password_in_an_address(updating):
     result = run()
 
     assert result.returncode == 0, result.stderr
-    assert f"acme @ {url}" in (home / "calls").read_text().splitlines()
+    assert f"acme @ {url}" in (home / "addresses").read_text().splitlines()
+    # Other users of the machine can see the arguments.
+    assert "secret" not in (home / "calls").read_text()
     assert "acme" in result.stdout
     assert "secret" not in result.stdout + result.stderr
 
@@ -258,10 +277,13 @@ def test_update_does_not_use_the_index_of_one_package_for_all(updating):
     result = run()
 
     assert result.returncode == 0, result.stderr
-    assert "Could not read what you added" in result.stderr
+    assert "add them again after this: wikipedia pandas my-plugin tool" in result.stderr
     calls = (home / "calls").read_text()
     assert "torch.example" not in calls
     assert "wikipedia" not in calls
+    # The extras need no index, and no second Python is fetched to read the same again.
+    assert "gptme[browser,server]" in calls.splitlines()
+    assert "run" not in calls.splitlines()
 
 
 def test_update_keeps_what_was_added_when_uv_is_not_on_path(updating):
