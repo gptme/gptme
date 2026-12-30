@@ -326,23 +326,40 @@ def _write_result_unless_success(sync_dict, result: ProcessResult) -> None:
 
 
 def _graceful_killpg(pgrp: int, grace_period: float = 2.0) -> None:
-    """Terminate process group gracefully with SIGTERM, then SIGKILL after grace period."""
+    """Terminate a process group with SIGTERM, then SIGKILL after a grace period.
+
+    ``act_process`` leads the group it cleans up, so it first moves back to its
+    parent's group: otherwise it would wait for itself and then SIGKILL itself.
+    ``pgrp`` is its own PID, which stays reserved while it lives, so signals to
+    the group can't reach unrelated processes.
+    """
     try:
-        # First, try graceful termination
+        if os.getpgrp() == pgrp:
+            try:
+                os.setpgid(0, os.getpgid(os.getppid()))
+            except OSError:
+                pass  # parent is gone: we end with the group, the result is written
+
         os.killpg(pgrp, signal.SIGTERM)
-        # Wait for processes to terminate gracefully
         deadline = time.time() + grace_period
         while time.time() < deadline:
+            # Unreaped children would keep the group alive
             try:
-                # Check if process group still exists
-                os.killpg(pgrp, 0)  # Signal 0 = check existence
-                time.sleep(0.1)
-            except ProcessLookupError:
-                return  # Process group terminated
-        # Grace period expired, force kill
-        os.killpg(pgrp, signal.SIGKILL)
-    except ProcessLookupError:
-        pass  # Process group already terminated
+                while os.waitpid(-pgrp, os.WNOHANG)[0]:
+                    pass
+            except ChildProcessError:
+                pass
+            os.killpg(pgrp, 0)  # raises once the group is empty
+            time.sleep(0.05)
+    except (ProcessLookupError, PermissionError):
+        pass  # nothing left that we can signal
+    finally:
+        # Ctrl-C can interrupt cleanup after the worker rejoins the parent's
+        # group. End any stubborn children before allowing it to unwind.
+        try:
+            os.killpg(pgrp, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
 
 
 class SyncedDict(TypedDict):
@@ -716,6 +733,14 @@ def execute(
                 # Force kill if still alive to prevent race condition on sync_dict
                 if p.is_alive():
                     p.kill()
+                    # Its children may ignore SIGTERM. If the worker has no group,
+                    # this raises: POSIX gives no process a PID that an existing
+                    # group uses, and join() hasn't freed this one yet.
+                    if p.pid is not None:
+                        try:
+                            os.killpg(p.pid, signal.SIGKILL)
+                        except (ProcessLookupError, PermissionError):
+                            pass
                     p.join()  # Wait for forced termination
 
         parent_timeout = status == "timeout"
@@ -1057,6 +1082,9 @@ def act_process(
         }
         _write_result_unless_success(sync_dict, result_timeout)
         cleanup_process_group()
+        # The result is stored in the parent's manager by now. Returning would
+        # resume the agent, which could then report a success.
+        os._exit(128 + signal.SIGTERM)
 
     signal.signal(signal.SIGTERM, sigterm_handler)
     # Don't inherit the pool worker's handler, which ignores repeated SIGINTs.
