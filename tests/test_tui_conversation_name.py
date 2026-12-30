@@ -225,6 +225,8 @@ def test_tui_turn_triggers_shared_auto_naming(tmp_path, monkeypatch):
 
 def test_auto_naming_skipped_outside_window_or_when_named(tmp_path, monkeypatch):
     """No thread once named or after MAX_ASSISTANT_MSGS_FOR_NAMING replies."""
+    from gptme.util.auto_naming import MAX_ASSISTANT_MSGS_FOR_NAMING
+
     started: list[Path] = []
     monkeypatch.setattr(
         chat_module,
@@ -239,7 +241,7 @@ def test_auto_naming_skipped_outside_window_or_when_named(tmp_path, monkeypatch)
 
     unnamed = _named_logdir(tmp_path / "a", None)
     chat_module.maybe_start_auto_naming(unnamed, [user])  # no reply yet
-    late = [user] + [reply] * (chat_module.MAX_ASSISTANT_MSGS_FOR_NAMING + 1)
+    late = [user] + [reply] * (MAX_ASSISTANT_MSGS_FOR_NAMING + 1)
     chat_module.maybe_start_auto_naming(unnamed, late)
     named = _named_logdir(tmp_path / "b", "already")
     chat_module.maybe_start_auto_naming(named, [user, reply])

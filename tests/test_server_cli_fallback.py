@@ -291,3 +291,17 @@ def test_nvidia_key_without_model_still_serves_setup(
         [],
         extra_env={"NVIDIA_API_KEY": "placeholder-not-a-real-key"},
     )
+
+
+@pytest.mark.parametrize("port", ["99999", "-1"])
+def test_serve_refuses_a_port_that_does_not_exist(port):
+    """Port 99999 used to wrap around to 34463, under a printed link to :99999."""
+    from click.testing import CliRunner
+
+    from gptme.server.cli import main as server_main
+
+    with patch("gptme.server.app.create_app") as create_app:
+        result = CliRunner().invoke(server_main, ["serve", "--port", port])
+    assert result.exit_code == 2
+    assert "0<=x<=65535" in result.output
+    create_app.assert_not_called()

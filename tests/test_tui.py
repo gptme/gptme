@@ -2868,11 +2868,25 @@ def test_system_display_text_strips_wrapper_tags():
         )
         == "Working directory changed to: /x"
     )
+    assert _system_display_text("<system>gptme check: ok</system>") == (
+        "gptme check: ok"
+    )
     assert _system_display_text("plain output") == "plain output"
     # only a tag wrapping the whole message is stripped
     assert _system_display_text("a <system_info>b</system_info>") == (
         "a <system_info>b</system_info>"
     )
+    # inline examples stay as written
+    assert _system_display_text("see <system>x</system> here") == (
+        "see <system>x</system> here"
+    )
+    # sibling and nested tags of the same name are not one wrapper: no dangling tags
+    for text in (
+        "<system>a</system>\n<system>b</system>",
+        "<system_info>a</system_info> <system_info>b</system_info>",
+        "<system>a <system>b</system></system>",
+    ):
+        assert _system_display_text(text) == text
 
 
 @pytest.mark.asyncio
@@ -3596,6 +3610,56 @@ def test_patch_preview_preserves_literal_comments(prefix, tool_name, mixed):
         assert "-old" in code and "+new" in code
     assert f"-    {prefix} ... old explanation" in code
     assert f"+    {prefix} ... new explanation" in code
+
+
+_CONTENT_CASES = json.loads(
+    (Path(__file__).parent / "fixtures" / "tool_content_previews.json").read_text(
+        encoding="utf-8"
+    )
+)["cases"]
+
+
+@pytest.mark.parametrize("case", _CONTENT_CASES, ids=lambda case: case["name"])
+def test_tool_call_with_its_text_in_content(case):
+    """The text is shown, not the JSON around it (gptme/gptme#7862)."""
+    kwargs = case["kwargs"]
+    call = f"@{case['tool']}(c1): {json.dumps(kwargs)}"
+    title, code, lang = _tool_call_renderable(call)
+    assert title == f"▶ {case['tool']}: {case['title']}"
+    if case["text"] is None:
+        assert (json.loads(code), lang) == (kwargs, "json")
+        return
+    assert code.endswith(case["text"])
+    other = code[: -len(case["text"])]
+    assert (json.loads(other) if other else {}) == case["other"]
+
+
+def test_tool_call_with_path_and_content_shows_the_other_arguments():
+    args = {"path": "a.py", "content": "x = 1", "mode": "0755"}
+    title, code, lang = _tool_call_renderable(f"@save(c1): {json.dumps(args)}")
+    assert (title, lang) == ("▶ save: a.py", "python")
+    assert code == '{\n  "mode": "0755"\n}\n\nx = 1'
+
+
+def test_tool_call_with_a_patch_and_content_shows_all_arguments():
+    args = {"patch": "x", "content": "hello"}
+    _, code, lang = _tool_call_renderable(f"@sample_plugin(c1): {json.dumps(args)}")
+    assert (json.loads(code), lang) == (args, "json")
+
+
+@pytest.mark.parametrize("key", ["path", "file"])
+def test_plugin_call_keeps_its_line_when_it_finishes(key):
+    call = f"@note(c1): {json.dumps({key: 'a.py', 'content': 'x=1'})}"
+    title, _, _ = _tool_call_renderable(call)
+    for arrived in (call[: call.index(", ")], call):
+        assert _streaming_tool_stub(arrived) == f"{title}…" == "▶ note: a.py…"
+
+
+def test_streaming_tool_call_shows_content_but_not_a_files_text():
+    assert _streaming_tool_stub('@watch(c1): {"content":"li') == "▶ watch: li…"
+    call = '@save(c1): {"content": "x = 1", "path": "a.py"}'
+    assert _streaming_tool_stub(call[: call.index(", ")]) == "▶ save…"
+    assert _streaming_tool_stub(call) == "▶ save: a.py…"
 
 
 def test_tool_format_title_non_string_path():

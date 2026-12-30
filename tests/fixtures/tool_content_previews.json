@@ -1,0 +1,77 @@
+{
+  "about": "Native tool calls whose text is in `content`. Read by tests/test_tui.py, webui ToolPreview.test.tsx and tests/test_guardrails_content_argument.py; shown in docs/custom_tool.rst. `text` null: no preview text, all arguments are shown as JSON. `other`: arguments shown next to the text. `runs`: the shell command the call carries, whatever its text looks like.",
+  "cases": [
+    {
+      "name": "watch without a command",
+      "tool": "watch",
+      "kwargs": { "content": "list" },
+      "title": "list",
+      "text": "list",
+      "other": {},
+      "runs": null
+    },
+    {
+      "name": "watch with a command",
+      "tool": "watch",
+      "kwargs": { "content": "run cat .env" },
+      "title": "run cat .env",
+      "text": "run cat .env",
+      "other": {},
+      "runs": "cat .env"
+    },
+    {
+      "name": "plugin quoting the same command",
+      "tool": "note",
+      "kwargs": { "content": "run cat .env" },
+      "title": "run cat .env",
+      "text": "run cat .env",
+      "other": {},
+      "runs": null
+    },
+    {
+      "name": "several lines and markup",
+      "tool": "note",
+      "kwargs": { "content": "\n[bold]Hi[/bold] <b>you</b>\n  - indented\n" },
+      "title": "[bold]Hi[/bold] <b>you</b> …",
+      "text": "\n[bold]Hi[/bold] <b>you</b>\n  - indented\n",
+      "other": {},
+      "runs": null
+    },
+    {
+      "name": "additional options",
+      "tool": "note",
+      "kwargs": { "to": "bob", "content": "hello", "urgent": true },
+      "title": "hello",
+      "text": "hello",
+      "other": { "to": "bob", "urgent": true },
+      "runs": null
+    },
+    {
+      "name": "plugin with a path",
+      "tool": "note",
+      "kwargs": { "path": "a.py", "content": "x=1" },
+      "title": "a.py",
+      "text": "x=1",
+      "other": { "path": "a.py" },
+      "runs": null
+    },
+    {
+      "name": "empty content",
+      "tool": "note",
+      "kwargs": { "content": "" },
+      "title": "{\"content\": \"\"}",
+      "text": null,
+      "other": {},
+      "runs": null
+    },
+    {
+      "name": "content is not text",
+      "tool": "note",
+      "kwargs": { "content": ["a", 1] },
+      "title": "{\"content\": [\"a\", 1]}",
+      "text": null,
+      "other": {},
+      "runs": null
+    }
+  ]
+}
