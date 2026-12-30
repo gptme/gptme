@@ -1058,7 +1058,9 @@ def test_reply_stream_ends_before_a_change_that_needs_a_result(monkeypatch):
     from gptme.tools.base import ToolUse
     from gptme.util.unrun_results import WAIT_MARKER, correction_after_step
 
-    init_tools(["save", "shell"])
+    # The rule is off for someone who has set this to 0.
+    monkeypatch.setenv("GPTME_BREAK_ON_TOOLUSE", "1")
+    init_tools(["save", "shell", "ipython"])
     chunks = [
         "```shell\ncat a.py\n```\n\n```shell\ncat b.py\n```\n\n",
         "```python\ndef guessed():\n    pass\n```\n\n",

@@ -25,9 +25,10 @@ RESULT = "Ran command: `python test_a.py`\n\n```stdout\nOK\n```"
 
 
 @pytest.fixture(autouse=True)
-def _tools():
+def _tools(monkeypatch):
     before, tools = get_tool_format(), get_tools()
-    init_tools(allowlist=["shell", "save", "complete"])
+    monkeypatch.setenv("GPTME_BREAK_ON_TOOLUSE", "1")  # not the developer's own
+    init_tools(allowlist=["shell", "save", "ipython", "complete"])
     set_tool_format("markdown")
     yield
     set_tool_format(before)
