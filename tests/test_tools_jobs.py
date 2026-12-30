@@ -1450,3 +1450,28 @@ def test_bare_glob_command_word_self_kill(script, refused):
 
     with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
         assert (find_self_kill(script) is not None) is refused
+
+
+def test_printing_a_job_result_in_ipython_shows_all_of_it(monkeypatch):
+    """`print(jobs_list())` used to show `<Message role=system content=...>`."""
+    from gptme.tools.python import execute_python
+
+    # The job lives in this process. This checkout is a uv project, so auto mode
+    # picks the separate kernel, whose own import of `jobs` knows no jobs, unless
+    # an earlier test on the same worker froze the choice.
+    monkeypatch.setattr("gptme.tools.python._resolve_kernel_backend", lambda: False)
+
+    job = start_background_job("echo a-marker-well-past-the-first-twenty-characters")
+    assert job.process.wait(timeout=10) == 0
+
+    shown = "\n".join(
+        m.content
+        for m in execute_python(
+            f"from gptme.tools.jobs import job_wait\nprint(job_wait({job.id}))",
+            [],
+            None,
+        )
+        if hasattr(m, "content")
+    )
+    assert "<Message role" not in shown
+    assert "a-marker-well-past-the-first-twenty-characters" in shown

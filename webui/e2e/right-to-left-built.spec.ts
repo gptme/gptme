@@ -1,7 +1,7 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { execFileSync } from 'child_process';
 import { existsSync, statSync } from 'fs';
 import path from 'path';
+import { buildApp } from './build-app';
 
 // right-to-left-text.spec.ts runs against the dev server, which does not
 // minify CSS. The build did, and turned the :dir(rtl) rules into :lang(...)
@@ -102,12 +102,8 @@ for (const [name, inheritedEnv] of Object.entries(buildEnvironments)) {
       const { config, workerIndex } = test.info();
       const webui = path.dirname(config.configFile!);
       dist = path.join(webui, 'node_modules/.cache', `dist-rtl-${name}-${workerIndex}`);
-      execFileSync('npx', ['vite', 'build', '--outDir', dist, '--emptyOutDir'], {
-        cwd: webui,
-        // This fixture serves a root-mounted web app, not an extension panel.
-        env: { ...process.env, ...inheritedEnv, VITE_BASE_PATH: '/', VITE_EXTENSION_BUILD: '0' },
-        stdio: ['ignore', 'ignore', 'inherit'],
-      });
+      // This fixture serves a root-mounted web app, not an extension panel.
+      buildApp(webui, dist, { ...inheritedEnv, VITE_BASE_PATH: '/', VITE_EXTENSION_BUILD: '0' });
     });
 
     test('@dev-only the built app lays out right-to-left tables and titles', async ({ page }) => {
