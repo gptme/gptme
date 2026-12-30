@@ -650,6 +650,10 @@ class Message:
         content = textwrap.shorten(self.content, 20, placeholder="...")
         return f"<Message role={self.role} content={content}>"
 
+    def __str__(self):
+        """The full content, so ``print(job_output(1))`` shows the output."""
+        return self.content
+
     def __eq__(self, other):
         if not isinstance(other, Message):
             return False

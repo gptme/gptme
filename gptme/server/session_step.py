@@ -2944,7 +2944,7 @@ def step(
             )
         ):
             for generation_post_msg in generation_post_msgs:
-                logger.debug(f"Generation post hook yielded: {generation_post_msg}")
+                logger.debug(f"Generation post hook yielded: {generation_post_msg!r}")
 
         stopped = not tooluses and _reply_step_stopped(
             conversation_id, session, my_step_seq, branch, manager

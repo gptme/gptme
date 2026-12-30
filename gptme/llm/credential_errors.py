@@ -448,11 +448,12 @@ def describe_out_of_memory(error: BaseException) -> str | None:
     """Say what helps when a local model doesn't fit into memory."""
     if not is_out_of_memory_error(error):
         return None
+    # The advice first: the web UI shows only the first line at the prompt.
     return (
-        f"{_describe_serialized_body(error) or error}\n"
         "Most likely there is not enough memory for this model. Use a smaller one or "
         "close other programs. A smaller context window saves memory too, but gptme's "
-        "own instructions need about 11000 tokens of it."
+        "own instructions need about 11000 tokens of it.\n"
+        f"{_describe_serialized_body(error) or error}"
     )
 
 
