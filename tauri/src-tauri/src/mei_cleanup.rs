@@ -55,8 +55,9 @@ pub(crate) fn is_mei_dir_in_use(dir: &Path) -> bool {
 pub(crate) fn is_mei_dir_in_use(dir: &Path) -> bool {
     // lsof prints the ids of processes with a file below `dir` open or mapped.
     // It exits with 1 both for "none" and for errors; only errors say so.
+    // -w: without warnings, which would look like an error here.
     match std::process::Command::new("/usr/sbin/lsof")
-        .args(["-t", "+D"])
+        .args(["-w", "-t", "+D"])
         .arg(dir)
         .output()
     {
