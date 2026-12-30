@@ -427,7 +427,8 @@ def _validate_xai(api_key: str, timeout: int) -> tuple[bool, str]:
 
     if response.status_code == 200:
         return True, ""
-    if response.status_code == 401:
+    # xAI answers 400 to a wrong key, and this request has nothing else to be wrong
+    if response.status_code in (400, 401):
         return False, "Invalid API key. Please check your key and try again."
     if response.status_code == 429:
         return True, ""  # Rate limited but key is valid
