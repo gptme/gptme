@@ -68,7 +68,7 @@ resolve() (
 )
 
 # What an earlier `uv tool install` put into gptme: its extras on the first line, then
-# the options for the packages added with --with. $1 is the receipt, the rest is the
+# the options for the packages added with --with and for where they came from. $1 is the receipt, the rest is the
 # Python to read it with.
 read_receipt() {
   receipt=$1
@@ -102,12 +102,34 @@ def spell(r):
     return name + r.get("specifier", "")
 
 
+# Without its index, a private package would be looked up by name on PyPI, where
+# anybody can register that name.
+def sources(requirements, options):
+    for index in options.get("index", []):
+        if not index.get("explicit"):
+            name = index["name"] + "=" if index.get("name") else ""
+            yield "--default-index" if index.get("default") else "--index", name + index["url"]
+    for r in requirements:
+        if "index" in r:
+            yield "--index", r["index"] if isinstance(r["index"], str) else r["index"]["url"]
+    for key in ("index-url", "extra-index-url", "find-links", "index-strategy"):
+        values = options.get(key, [])
+        for value in [values] if isinstance(values, str) else values:
+            yield "--" + key, value
+
+
 with open(sys.argv[1], "rb") as f:
-    requirements = tomllib.load(f)["tool"]["requirements"]
+    tool = tomllib.load(f)["tool"]
+requirements = tool["requirements"]
+options = tool.get("options", {})
 lines = [",".join(e for r in requirements if r["name"] == "gptme" for e in r.get("extras", []))]
 for r in requirements:
     if r["name"] != "gptme":
         lines += ["--with-editable" if "editable" in r else "--with", spell(r)]
+for option in sources(requirements, options):
+    lines += option
+if options.get("no-index"):
+    lines += ["--no-index"]
 print("\n".join(lines))
 PY
 }
@@ -232,13 +254,14 @@ fi
 if [ "$NO_EXTRAS" -eq 0 ] && [ -n "$EXTRAS" ]; then
   printf '  extras:   %s\n' "$EXTRAS"
 fi
-if [ $# -gt 0 ]; then
-  printf '  keeping: '
-  for arg in "$@"; do
-    case "$arg" in --with|--with-editable) ;; *) printf ' %s' "$arg" ;; esac
-  done
-  printf '\n'
-fi
+# Packages only: the address of an index can have a password in it.
+KEEPING=
+PREVIOUS=
+for arg in "$@"; do
+  case "$PREVIOUS" in --with|--with-editable) KEEPING="$KEEPING $arg" ;; esac
+  PREVIOUS=$arg
+done
+[ -z "$KEEPING" ] || printf '  keeping: %s\n' "$KEEPING"
 if [ "$BOOTSTRAP_UV" -eq 1 ]; then
   printf '  via:      uv (installed from %s)\n\n' "$UV_INSTALL_URL"
 else
@@ -270,7 +293,7 @@ case "$INSTALLER" in
     # Running this again upgrades, and replaces a gptme that something else installed.
     uv tool install --upgrade --force --python "$UV_PYTHON_RANGE" "$@" "$PKG" || {
       # Such as a plugin whose folder has moved. uv leaves the installed gptme as it was.
-      [ $# -eq 0 ] || warn "If a package under \"keeping\" is the reason, run: uv tool uninstall gptme, and then this again."
+      [ $# -eq 0 ] || warn "If a package or index kept from the earlier install is the reason, run: uv tool uninstall gptme, and then this again."
       die "uv could not install gptme."
     }
     BIN_DIR=$(uv tool dir --bin)

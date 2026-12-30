@@ -182,6 +182,48 @@ def test_update_keeps_what_was_added(updating, args, package):
     assert "wikipedia" in result.stdout
 
 
+def test_update_keeps_where_packages_came_from(updating):
+    """Else a private package is looked up on PyPI, where anybody can take its name."""
+    tool, home, run = updating
+    options = """
+[tool.options]
+index = [
+    { name = "acme", url = "https://acme.example/simple", explicit = false, default = false },
+    { url = "https://mirror.example/simple", explicit = false, default = true },
+    { name = "torch", url = "https://torch.example/simple", explicit = true, default = false },
+]
+index-url = "https://sam:secret@old.example/simple"
+extra-index-url = ["https://extra.example/simple"]
+find-links = ["file:///home/sam/my wheels"]
+index-strategy = "unsafe-best-match"
+no-index = true
+"""
+    (tool / "uv-receipt.toml").write_text(RECEIPT + options, encoding="utf-8")
+
+    result = run()
+
+    assert result.returncode == 0, result.stderr
+    calls = (home / "calls").read_text().splitlines()
+    start = calls.index("tool @ git+https://example.com/t.git@v1") + 1
+    assert calls[start : calls.index("gptme[browser,server]")] == [
+        "--index",
+        "acme=https://acme.example/simple",
+        "--default-index",
+        "https://mirror.example/simple",
+        "--index-url",
+        "https://sam:secret@old.example/simple",
+        "--extra-index-url",
+        "https://extra.example/simple",
+        "--find-links",
+        "file:///home/sam/my wheels",
+        "--index-strategy",
+        "unsafe-best-match",
+        "--no-index",
+    ]
+    assert "wikipedia" in result.stdout
+    assert "secret" not in result.stdout
+
+
 def test_update_keeps_what_was_added_when_uv_is_not_on_path(updating):
     tool, home, run = updating
     bin_dir = home.parent / "bin"
