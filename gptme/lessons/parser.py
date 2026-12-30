@@ -234,6 +234,31 @@ def _frontmatter_description(frontmatter: dict) -> str | None:
     return str(description)
 
 
+def _match_strings(match_data: dict, key: str, frontmatter_str: str) -> list[str]:
+    """Return the entries of a ``match`` list as the author wrote them.
+
+    YAML reads an unquoted ``404``, ``3.10`` or ``no`` as a number or bool, and
+    ``str()`` would turn the last two into ``3.1`` and ``False``. Such entries are
+    read again as plain text. Null, empty and nested entries are left out.
+    """
+    value = match_data.get(key)
+    # ``keywords: false`` says "none", it is not a word to look for
+    if value is None or isinstance(value, bool):
+        return []
+    items = value if isinstance(value, list) else [value]
+    if any(item is not None and not isinstance(item, str) for item in items):
+        raw = yaml.load(frontmatter_str, Loader=yaml.BaseLoader)  # every scalar is text
+        raw_match = raw.get("match")
+        raw_value = raw_match.get(key) if isinstance(raw_match, dict) else None
+        raw_items = raw_value if isinstance(raw_value, list) else [raw_value]
+        if len(raw_items) == len(items):
+            items = [
+                raw_item if item is not None and not isinstance(item, str) else item
+                for item, raw_item in zip(items, raw_items)
+            ]
+    return [item for item in items if isinstance(item, str) and item.strip()]
+
+
 def _translate_cursor_metadata(frontmatter: dict) -> LessonMetadata:
     """Translate Cursor .mdc frontmatter to gptme LessonMetadata.
 
@@ -256,6 +281,7 @@ def _translate_cursor_metadata(frontmatter: dict) -> LessonMetadata:
     elif not isinstance(globs, list):
         globs = []
     keywords = []
+    globs = [glob for glob in globs if isinstance(glob, str)]
     for glob in globs:
         keywords.extend(_glob_to_keywords(glob))
 
@@ -581,25 +607,12 @@ def parse_lesson(path: Path) -> Lesson:
                             match_data = {}
                         status = frontmatter.get("status", "active")
 
-                        # Validate and filter patterns (must be non-empty strings)
-                        raw_patterns = match_data.get("patterns", [])
-                        if isinstance(raw_patterns, str):
-                            raw_patterns = [raw_patterns]
-                        elif not isinstance(raw_patterns, list):
-                            raw_patterns = []
-                        patterns = [
-                            p for p in raw_patterns if isinstance(p, str) and p.strip()
-                        ]
-
-                        # Validate and filter keywords (must be non-empty strings)
-                        raw_keywords = match_data.get("keywords", [])
-                        if isinstance(raw_keywords, str):
-                            raw_keywords = [raw_keywords]
-                        elif not isinstance(raw_keywords, list):
-                            raw_keywords = []
-                        keywords = [
-                            k for k in raw_keywords if isinstance(k, str) and k.strip()
-                        ]
+                        patterns = _match_strings(
+                            match_data, "patterns", frontmatter_str
+                        )
+                        keywords = _match_strings(
+                            match_data, "keywords", frontmatter_str
+                        )
 
                         # Extract depends (skill dependency declarations)
                         raw_depends = frontmatter.get("depends", [])
