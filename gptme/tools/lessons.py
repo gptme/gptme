@@ -385,11 +385,17 @@ def _extract_message_content(log: list[Message], limit: int = 10) -> str:
     return combined
 
 
-def _latest_user_prompt(log: list[Message]) -> str:
-    """The last message a person wrote, without harness nudges and hook data."""
+def _unanswered_user_prompt(log: list[Message]) -> str:
+    """What the user just wrote, or "" once the agent has started on it.
+
+    STEP_PRE repeats after every tool call. Matching one message again each time
+    would add the lessons the step limit left out, until the session limit.
+    """
     from .complete import _is_harness_user_message
 
     for msg in reversed(log):
+        if msg.role == "assistant":
+            return ""
         if msg.role == "user" and not _is_harness_user_message(msg):
             return _matchable_content(msg)
     return ""
@@ -642,7 +648,7 @@ def _auto_include_lessons(
     # By default the agent's own messages trigger lessons too, which also finds
     # lessons for what it ran into, but most of those matches are incidental.
     if config.get_env_bool("GPTME_LESSONS_MATCH_USER_ONLY", False):
-        message_content = _latest_user_prompt(messages)
+        message_content = _unanswered_user_prompt(messages)
         tools = []
     else:
         message_content = _extract_message_content(messages)

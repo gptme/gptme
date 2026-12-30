@@ -740,8 +740,8 @@ class TestAutoIncludeLessonsHook:
             _lesson(path="/lessons/nudge.md", title="Nudge", keywords=["tool call"]),
         ]
         log = [
-            _msg("user", "deploy it"),
             _msg("assistant", "```shell\nkubectl get pods\n```"),
+            _msg("user", "deploy it"),
             Message(
                 "user",
                 "<system>No tool call detected in last message.</system>",
@@ -752,6 +752,30 @@ class TestAutoIncludeLessonsHook:
         assert "## User" in msg.content
         assert ("## Agent" in msg.content) is not user_only
         assert ("## Nudge" in msg.content) is not user_only
+
+    @pytest.mark.parametrize("resume", [False, True])
+    @patch("gptme.tools.lessons._get_lesson_index")
+    @patch("gptme.tools.lessons.get_config")
+    def test_match_user_only_once_per_message(self, mock_config, mock_index, resume):
+        """Tool steps must not add what the step limit left out for a message."""
+        config = mock_config.return_value
+        config.get_env_bool.side_effect = lambda key, default: (
+            key == "GPTME_LESSONS_MATCH_USER_ONLY" or default
+        )
+        config.get_env.side_effect = {"GPTME_LESSONS_MAX_STEP_BYTES": "1000"}.get
+        mock_index.return_value.lessons = [
+            _lesson(path=f"/lessons/l{i}.md", keywords=["deploy"], body="x" * 600)
+            for i in range(3)
+        ]
+        log = [_msg("user", "deploy it")]
+        log += auto_include_lessons_hook(self._make_manager(log))
+        assert len(log) == 2
+        log += [_msg("assistant", "```shell\nls\n```"), _msg("system", "output")]
+        if resume:
+            _reset_session_stats()
+        assert not list(auto_include_lessons_hook(self._make_manager(log)))
+        log.append(_msg("user", "deploy again"))
+        assert len(list(auto_include_lessons_hook(self._make_manager(log)))) == 1
 
     @pytest.mark.parametrize("limit", [None, "0", "-1", "invalid"])
     @patch("gptme.tools.lessons._get_lesson_index")

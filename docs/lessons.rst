@@ -242,8 +242,9 @@ Control lesson behavior with these variables:
     export GPTME_LESSONS_MAX_STEP_BYTES=8000
     export GPTME_LESSONS_MAX_SESSION_BYTES=24000
 
-    # Match only what you write, not the agent's own messages and tool calls
-    # (default: false). Lessons with only a ``tools`` trigger are then never added
+    # Match only what you write, once per message, not the agent's own messages and
+    # tool calls (default: false). Lessons with only a ``tools`` trigger are then
+    # never added
     export GPTME_LESSONS_MATCH_USER_ONLY=true
 
     # Also match on lesson titles and descriptions, scored with BM25 (default: false)
