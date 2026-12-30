@@ -1,33 +1,53 @@
 """Tests for eval process-group cleanup (_graceful_killpg), gptme/gptme#7728."""
 
+import os
 import signal
 import subprocess
 import sys
+import time
+from pathlib import Path
 
 import pytest
 
-from gptme.eval.run import _pgrp_members
+from gptme.eval.agents import Agent
+from gptme.eval.run import execute
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="process groups are POSIX"
+)
+
+_STUBBORN = (
+    "import os, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+    "print(os.getpid(), flush=True); time.sleep(60)"
+)
 
 _KILLPG_SCRIPT = """
 import os, signal, subprocess, sys, time
 from gptme.eval.run import _graceful_killpg
 os.setpgrp()
+child = subprocess.Popen([sys.executable, '-c', sys.argv[1]], stdout=subprocess.PIPE)
+child.stdout.readline()
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
-{setup}
 start = time.time()
-_graceful_killpg(os.getpgrp(), grace_period={grace})
+_graceful_killpg(os.getpgrp(), grace_period=float(sys.argv[2]))
 print('SURVIVED %.2f' % (time.time() - start))
-{after}
+child.wait(timeout=5)
 """
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX")
-def test_graceful_killpg_does_not_wait_for_or_kill_caller():
-    """The caller is in the group and ignores SIGTERM: it must neither stall
-    for the whole grace period nor SIGKILL itself (#7728)."""
-    code = _KILLPG_SCRIPT.format(setup="", grace=5.0, after="")
+def _is_running(pid: int) -> bool:
+    out = subprocess.run(
+        ["ps", "-o", "stat=", "-p", str(pid)],
+        check=False,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    return bool(out) and not out.startswith("Z")
+
+
+def _cleanup_seconds(child_code: str, grace: float) -> float:
     p = subprocess.run(
-        [sys.executable, "-c", code],
+        [sys.executable, "-c", _KILLPG_SCRIPT, child_code, str(grace)],
         check=False,
         capture_output=True,
         text=True,
@@ -35,109 +55,70 @@ def test_graceful_killpg_does_not_wait_for_or_kill_caller():
     )
     assert p.returncode == 0, p.stderr
     assert p.stdout.startswith("SURVIVED")
-    assert float(p.stdout.split()[1]) < 2.0
+    return float(p.stdout.split()[1])
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX")
-def test_graceful_killpg_kills_sigterm_ignoring_children_but_not_caller():
-    setup = (
-        "child = subprocess.Popen([sys.executable, '-c', "
-        "'import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
-        "print(1, flush=True); time.sleep(60)'], stdout=subprocess.PIPE)\n"
-        "child.stdout.readline()"
+def test_cleanup_does_not_wait_for_or_kill_the_caller():
+    """The child dies of SIGTERM, so there is nothing left to wait for."""
+    child = "import time; print(1, flush=True); time.sleep(60)"
+    assert _cleanup_seconds(child, grace=10) < 5
+
+
+def test_cleanup_kills_a_child_that_ignores_sigterm():
+    """``child.wait()`` in the script only returns in time if it was killed."""
+    assert _cleanup_seconds(_STUBBORN, grace=0.5) >= 0.5
+
+
+class _OverrunningAgent(Agent):
+    """Finishes just after the timeout."""
+
+    def act(self, files, prompt):
+        time.sleep(2.5)
+        return {}
+
+
+class _StubbornChildAgent(Agent):
+    """Leaves a child that ignores SIGTERM; its PID goes to the file ``prompt``."""
+
+    def act(self, files, prompt):
+        with open(prompt, "w", encoding="utf-8") as f:
+            subprocess.Popen([sys.executable, "-c", _STUBBORN], stdout=f)
+        time.sleep(60)
+        return {}
+
+
+def _execute_with_timeout(agent: type[Agent], prompt: str) -> str:
+    result = execute(
+        test={
+            "name": "overrun",
+            "files": {},
+            "prompt": prompt,
+            "run": "true",
+            "expect": {},
+        },
+        agent=agent(model="test/model"),
+        timeout=2,
+        parallel=True,
     )
-    after = "print('CHILD', child.wait(timeout=5))"
-    code = _KILLPG_SCRIPT.format(setup=setup, grace=0.5, after=after)
-    p = subprocess.run(
-        [sys.executable, "-c", code],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert p.returncode == 0, p.stderr
-    assert "SURVIVED" in p.stdout
-    assert f"CHILD {-signal.SIGKILL}" in p.stdout
+    return result.status
 
 
-@pytest.mark.skipif(
-    not sys.platform.startswith("linux"), reason="needs a writable /proc/self/comm"
-)
-def test_pgrp_members_survives_process_name_that_is_not_utf8():
-    """The scan covers every process, so one odd name must not break cleanup."""
-    child = subprocess.Popen(
-        [
-            sys.executable,
-            "-c",
-            "import time; open('/proc/self/comm', 'wb').write(b'\\xff) \\xfe');"
-            " print(1, flush=True); time.sleep(60)",
-        ],
-        stdout=subprocess.PIPE,
-        start_new_session=True,
-    )
+def test_timed_out_eval_does_not_go_on_to_report_success():
+    """The worker must exit after SIGTERM, not go back into the agent."""
+    assert _execute_with_timeout(_OverrunningAgent, "") == "timeout"
+
+
+def test_timed_out_eval_leaves_no_child(tmp_path: Path):
+    """The parent stops waiting before the worker's own SIGKILL is due."""
+    pid_file = tmp_path / "pid"
+    status = _execute_with_timeout(_StubbornChildAgent, str(pid_file))
+    pid = int(pid_file.read_text(encoding="utf-8"))
     try:
-        assert child.stdout is not None
-        child.stdout.readline()
-        with open(f"/proc/{child.pid}/stat", "rb") as f:
-            assert b"\xff" in f.read()
-        assert _pgrp_members(child.pid) == [child.pid]
+        assert status == "timeout"
+        deadline = time.time() + 5
+        while _is_running(pid) and time.time() < deadline:
+            time.sleep(0.05)
+        assert not _is_running(pid)
     finally:
-        child.kill()
-        child.wait()
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX")
-@pytest.mark.slow
-def test_graceful_killpg_skips_pid_no_longer_in_group():
-    """A PID from a stale scan must not kill a process outside the group."""
-    setup = (
-        "import gptme.eval.run as run\n"
-        "child = subprocess.Popen([sys.executable, '-c', "
-        "'import time; print(1, flush=True); time.sleep(60)'], "
-        "stdout=subprocess.PIPE, start_new_session=True)\n"
-        "child.stdout.readline()\n"
-        "run._pgrp_members = lambda pgrp: [os.getpid(), child.pid]"
-    )
-    after = (
-        "time.sleep(0.1)\n"
-        "try:\n"
-        "    assert child.poll() is None, 'killed process outside the group'\n"
-        "finally:\n"
-        "    if child.poll() is None: child.kill()\n"
-        "    child.wait()"
-    )
-    p = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            _KILLPG_SCRIPT.format(setup=setup, grace=0, after=after),
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert p.returncode == 0, p.stderr
-
-
-@pytest.mark.parametrize("source", ["proc", "ps"])
-def test_pgrp_members_skips_malformed_rows(monkeypatch, tmp_path, source):
-    """An unreadable row must not hide valid members later in the scan."""
-    import gptme.eval.run as run
-
-    if source == "proc":
-        (tmp_path / "self").mkdir()
-        (tmp_path / "self" / "stat").touch()
-        for pid, row in [(123, "123 (bad) S 1 invalid"), (456, "456 (ok) S 1 42")]:
-            (tmp_path / str(pid)).mkdir()
-            (tmp_path / str(pid) / "stat").write_text(row)
-    else:
-        monkeypatch.setattr(
-            run.subprocess,
-            "run",
-            lambda *a, **kw: subprocess.CompletedProcess(
-                a, 0, stdout="invalid 42 S\n456 42 S\n"
-            ),
-        )
-    monkeypatch.setattr(run, "Path", lambda path: tmp_path)
-    assert run._pgrp_members(42) == [456]
+        if _is_running(pid):
+            os.kill(pid, signal.SIGKILL)

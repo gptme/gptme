@@ -325,94 +325,35 @@ def _write_result_unless_success(sync_dict, result: ProcessResult) -> None:
     sync_dict["result"] = result
 
 
-def _pgrp_members(pgrp: int) -> list[int]:
-    """Live (non-zombie) process IDs in process group ``pgrp``.
-
-    Uses ``/proc`` where available, otherwise ``ps``. Returns an empty list
-    if neither can be read.
-    """
-    members: list[int] = []
-    proc = Path("/proc")
-    if proc.is_dir() and (proc / "self" / "stat").exists():
-        for entry in proc.iterdir():
-            if not entry.name.isdigit():
-                continue
-            try:
-                # comm is arbitrary bytes, so a strict decode could raise
-                stat = (entry / "stat").read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue  # exited while scanning
-            # "pid (comm) state ppid pgrp ..." -- comm may contain spaces/parens
-            fields = stat.rpartition(")")[2].split()
-            try:
-                if len(fields) > 2 and fields[0] != "Z" and int(fields[2]) == pgrp:
-                    members.append(int(entry.name))
-            except ValueError:
-                continue  # malformed stat row must not abort the scan
-        return members
-    try:
-        out = subprocess.run(
-            ["ps", "-A", "-o", "pid=,pgid=,stat="],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=5,
-        ).stdout
-    except (OSError, subprocess.SubprocessError):
-        return members
-    for line in out.splitlines():
-        parts = line.split()
-        if len(parts) >= 3 and parts[1] == str(pgrp) and not parts[2].startswith("Z"):
-            try:
-                members.append(int(parts[0]))
-            except ValueError:
-                continue
-    return members
-
-
 def _graceful_killpg(pgrp: int, grace_period: float = 2.0) -> None:
-    """Terminate process group gracefully with SIGTERM, then SIGKILL after grace period.
+    """Terminate a process group with SIGTERM, then SIGKILL after a grace period.
 
-    The calling process is usually a member of ``pgrp`` itself (``act_process``
-    is its own group leader), so it must not wait for itself to disappear nor
-    SIGKILL itself: the caller is expected to ignore SIGTERM, and only the
-    *other* members of the group are waited on and force-killed.
+    ``act_process`` leads the group it cleans up, so it first moves back to its
+    parent's group: otherwise it would wait for itself and then SIGKILL itself.
+    ``pgrp`` is its own PID, which stays reserved while it lives, so signals to
+    the group can't reach unrelated processes.
     """
-    me = os.getpid()
-    try:
-        # First, try graceful termination
-        os.killpg(pgrp, signal.SIGTERM)
-    except ProcessLookupError:
-        return  # Process group already terminated
-
-    # Wait for the other members to terminate gracefully
-    deadline = time.time() + grace_period
-    others = [pid for pid in _pgrp_members(pgrp) if pid != me]
-    while others and time.time() < deadline:
-        time.sleep(0.05)
-        others = [pid for pid in _pgrp_members(pgrp) if pid != me]
-
-    # Grace period expired: force kill the remaining members, but not ourselves
-    for pid in others:
+    if os.getpgrp() == pgrp:
         try:
-            # A member may have exited or left the group since the scan.
-            if os.getpgid(pid) == pgrp:
-                os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass  # already gone
+            os.setpgid(0, os.getpgid(os.getppid()))
+        except OSError:
+            pass  # parent is gone: we end with the group, the result is written
 
-
-def _killpg_of_child(p) -> None:
-    """SIGKILL the eval worker's own process group, if it created one.
-
-    ``act_process`` calls ``os.setpgrp()`` so its pgid equals its pid; only then
-    is it safe to ``killpg`` (otherwise the pgid is shared with the pool/parent).
-    """
     try:
-        if p.pid is not None and os.getpgid(p.pid) == p.pid:
-            os.killpg(p.pid, signal.SIGKILL)
+        os.killpg(pgrp, signal.SIGTERM)
+        deadline = time.time() + grace_period
+        while time.time() < deadline:
+            # Unreaped children would keep the group alive
+            try:
+                while os.waitpid(-pgrp, os.WNOHANG)[0]:
+                    pass
+            except ChildProcessError:
+                pass
+            os.killpg(pgrp, 0)  # raises once the group is empty
+            time.sleep(0.05)
+        os.killpg(pgrp, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
-        pass
+        pass  # nothing left that we can signal
 
 
 class SyncedDict(TypedDict):
@@ -785,8 +726,14 @@ def execute(
                 p.join(timeout=1)
                 # Force kill if still alive to prevent race condition on sync_dict
                 if p.is_alive():
-                    _killpg_of_child(p)  # don't orphan SIGTERM-ignoring grandchildren
                     p.kill()
+                    # Its children may ignore SIGTERM. Until join() reaps it, its
+                    # PID can only name the group that it created itself.
+                    if p.pid is not None:
+                        try:
+                            os.killpg(p.pid, signal.SIGKILL)
+                        except (ProcessLookupError, PermissionError):
+                            pass
                     p.join()  # Wait for forced termination
 
         parent_timeout = status == "timeout"
@@ -1128,6 +1075,8 @@ def act_process(
         }
         _write_result_unless_success(sync_dict, result_timeout)
         cleanup_process_group()
+        # Returning would resume the agent, which could then report a success
+        os._exit(128 + signal.SIGTERM)
 
     signal.signal(signal.SIGTERM, sigterm_handler)
     # Don't inherit the pool worker's handler, which ignores repeated SIGINTs.
