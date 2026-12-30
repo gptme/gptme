@@ -80,3 +80,22 @@ def test_reads_show_an_external_rename(client, conv):
     assert fresh.get_json()["name"] == "From the sidebar"
     listed = client.get("/api/v2/conversations?limit=50").get_json()
     assert {c["id"]: c["name"] for c in listed}[conv] == "From the sidebar"
+
+
+def test_external_rename_during_a_patch_is_kept(client, conv, monkeypatch):
+    """Loading tools takes time between reading the title and saving it."""
+    from gptme.server import api_v2
+
+    rename_conversation(conv, "Old")
+    form = _config(client, conv)
+    form["chat"]["name"] = "From the web"
+    init_tools = api_v2.init_tools
+
+    def slow_init_tools(*args, **kwargs):
+        rename_conversation(conv, "From the sidebar")
+        return init_tools(*args, **kwargs)
+
+    monkeypatch.setattr(api_v2, "init_tools", slow_init_tools)
+    saved = _patch(client, conv, form)
+    assert saved["chat"]["name"] == "From the sidebar"
+    assert _config(client, conv)["title"] == saved["title"]

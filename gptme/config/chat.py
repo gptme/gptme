@@ -353,7 +353,9 @@ class ChatConfig:
         """Choose the display name; the next save() records who chose it.
 
         Assigning ``name`` directly also works, but is saved as of unknown origin,
-        which automatic naming never replaces.
+        which automatic naming never replaces. If the title on disk changed since
+        this config was read, save() keeps that newer one; hold chat_config_lock
+        around reading and saving where that must not happen.
         """
         self.name = name
         self._title_change = (origin, pinned)
@@ -969,10 +971,13 @@ class ChatConfig:
     def _apply_title(self, doc: "tomlkit.TOMLDocument", saved: ChatTitle) -> ChatTitle:
         """Put the title to save into ``doc``; ``saved`` is the one on disk."""
         name = self.name or None
-        if self._title_change is not None:
+        overtaken = self._title is not None and self._title != saved
+        if self._title_change is not None and not overtaken:
             return write_title(doc, saved, name, *self._title_change)
-        if self._title is not None and name == self._title.name:
-            # Not renamed here. Keep what is on disk, which may be newer.
+        if self._title_change is not None or (
+            self._title is not None and name == self._title.name
+        ):
+            # Not renamed here, or too late. Keep what is on disk.
             if saved.name is not None:
                 doc["chat"]["name"] = saved.name
             elif name is not None:
