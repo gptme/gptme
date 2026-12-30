@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 import tomlkit
 
-from gptme.mcp.registry import MCPRegistry, format_server_details
+from gptme.mcp.registry import MCPRegistry, format_server_details, format_server_list
 
 
 def test_search_official_registry_handles_null_package_arguments():
@@ -430,24 +430,43 @@ def test_detail_lists_preserve_types_or_search_fallback(
             "io.example/canonical",
         ),
         (
+            # A namespaced ID asked for by name has one answer: another name in
+            # the payload means the registry returned a different server.
+            "io.example/detail-server-name",
+            {"name": "io.example/by-id", "id": "io.example/by-id"},
+            None,
+        ),
+        (
             "io.example/detail-server-name",
             {"id": "io.example/by-id", "config": {"command": "npx"}},
-            "io.example/by-id",
+            None,
         ),
         (
             "io.example/detail-server-name",
             {"name": None, "id": "io.example/by-id", "config": {"command": "npx"}},
-            "io.example/by-id",
+            None,
         ),
         (
             "io.example/detail-server-name",
             {"name": "", "id": "io.example/by-id", "config": {"command": "npx"}},
-            "io.example/by-id",
+            None,
         ),
         (
             "io.example/detail-server-name",
             {"name": "   ", "id": "io.example/by-id", "config": {"command": "npx"}},
-            "io.example/by-id",
+            None,
+        ),
+        (
+            # The id is the asked-for name, so a missing/blank name still resolves.
+            "io.example/detail-server-name",
+            {"name": None, "id": "io.example/detail-server-name"},
+            "io.example/detail-server-name",
+        ),
+        (
+            # Case is not a different server.
+            "io.example/detail-server-name",
+            {"name": "IO.Example/Detail-Server-Name"},
+            "IO.Example/Detail-Server-Name",
         ),
         (
             "io.example/detail-server-name",
@@ -634,3 +653,54 @@ def test_detail_text_fields_preserve_types_or_search_fallback(
         assert result.partial_match
     else:
         assert result is None
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "expected"),
+    [
+        ("description", None, ""),
+        ("version", None, ""),
+        ("author", None, ""),
+        ("tags", None, []),
+        # A bare string is not a tag list: it must not render as "a, b, c".
+        ("tags", "abc", []),
+        ("tags", ["valid", None, 42], ["valid"]),
+    ],
+)
+def test_search_null_text_fields_never_render_none(
+    field: str, value: object, expected: object
+) -> None:
+    """The search path must not pass JSON null text/list fields through."""
+    reg = MCPRegistry()
+    fake_resp = MagicMock()
+    fake_resp.raise_for_status.return_value = None
+    fake_resp.json.return_value = {
+        "servers": [{"server": {"name": "io.example/x", field: value}}]
+    }
+
+    with patch("gptme.mcp.registry.requests.get", return_value=fake_resp):
+        results = reg.search_official_registry("x")
+
+    assert len(results) == 1
+    result = results[0]
+    assert getattr(result, field) == expected
+    assert result.to_dict()[field] == expected
+    rendered = format_server_details(result) + format_server_list([result])
+    assert "None" not in rendered
+
+
+def test_search_null_repository_url_is_empty() -> None:
+    reg = MCPRegistry()
+    fake_resp = MagicMock()
+    fake_resp.raise_for_status.return_value = None
+    fake_resp.json.return_value = {
+        "servers": [{"server": {"name": "io.example/x", "repository": {"url": None}}}]
+    }
+
+    with patch("gptme.mcp.registry.requests.get", return_value=fake_resp):
+        results = reg.search_official_registry("x")
+
+    assert len(results) == 1
+    assert results[0].repository == ""
+    assert results[0].to_dict()["repository"] == ""
+    assert "Repository: None" not in format_server_list(results)

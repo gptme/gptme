@@ -50,6 +50,22 @@ def _has_control_chars(text: str) -> bool:
     return any(ord(ch) < 32 or ord(ch) == 127 for ch in text)
 
 
+def _optional_text(value: object) -> str:
+    """A registry text field as text; JSON null or a non-string becomes ''."""
+    return value if isinstance(value, str) else ""
+
+
+def _string_list(value: object) -> list[str]:
+    """A registry list field as strings; JSON null or a non-list becomes [].
+
+    Malformed elements are skipped so one unusable entry doesn't hide the valid
+    ones around it, the same way the search path skips unusable entries.
+    """
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, str)]
+
+
 def package_command(
     package: dict[str, Any], *, require_version: bool = False
 ) -> tuple[str, list[str]]:
@@ -549,13 +565,15 @@ class MCPRegistry:
                 name = server_data.get("name")
                 if not isinstance(name, str) or not name:
                     continue
-                description = server_data.get("description", "")
-                version = server_data.get("version", "")
+                # A key present with JSON null must not reach MCPServerInfo as
+                # None: a default only applies when the key is absent.
+                description = _optional_text(server_data.get("description"))
+                version = _optional_text(server_data.get("version"))
 
                 # Extract repository information
                 repo_info = server_data.get("repository", {})
                 if isinstance(repo_info, dict):
-                    repository = repo_info.get("url", "")
+                    repository = _optional_text(repo_info.get("url"))
                 else:
                     repository = str(repo_info) if repo_info else ""
 
@@ -633,8 +651,8 @@ class MCPRegistry:
                         break
 
                 # Extract tags (not in current API response, but might be added)
-                tags = server_data.get("tags", [])
-                author = server_data.get("author", "")
+                tags = _string_list(server_data.get("tags"))
+                author = _optional_text(server_data.get("author"))
 
                 results.append(
                     MCPServerInfo(
@@ -795,6 +813,16 @@ class MCPRegistry:
                 if not resolved_name:
                     raise ValueError(
                         "Registry detail response must include a non-empty string name or id"
+                    )
+                # A UUID resolves to its canonical name, but a namespaced ID asked
+                # for by name has one possible answer: a different name means the
+                # registry answered with another server, which must not be presented
+                # as the requested one.
+                if "/" in name and (
+                    resolved_name.strip().lower() != name.strip().lower()
+                ):
+                    raise ValueError(
+                        "Registry detail response named a different server"
                     )
 
                 text_fields = [
