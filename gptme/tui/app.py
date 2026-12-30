@@ -484,20 +484,23 @@ def _tool_call_renderable(call_text: str) -> tuple[str, str, str]:
     text = args.get("content") or args.get("patch") or args.get("edit")
     # a text argument beside others that aren't shown: those come first, as JSON
     other = {k: v for k, v in args.items() if k != "content"}
-    if isinstance(text, str) and path:
+    content = args.get("content")
+    titled_by_path = tool_name in (*_FILE_CONTENT_TOOLS, "patch")
+    if isinstance(text, str) and path and (titled_by_path or text != content):
         title, body, lang = _tool_renderable(tool_name, str(path), text)
-        if tool_name in (*_FILE_CONTENT_TOOLS, "patch"):
-            other.pop("path")  # in the title
-        if other and text == args.get("content"):
+        if titled_by_path:
+            other.pop("path")
+        if other and text == content:
             return title, f"{json.dumps(other, indent=2)}\n\n{body}", "text"
         return title, body, lang
-    content = args.get("content")
     if (
         isinstance(content, str)
         and content.strip()
         and not {"patch", "edit"} & other.keys()
     ):
-        title, _, _ = _tool_renderable(tool_name, None, content.strip())
+        # the same key as in the line while the call streams in
+        named_by = path or args.get("file") or content
+        title, _, _ = _tool_renderable(tool_name, None, str(named_by).strip())
         prefix = f"{json.dumps(other, indent=2)}\n\n" if other else ""
         return title, prefix + content, "text"
     # unknown shape: title by path if any, expand to all arguments

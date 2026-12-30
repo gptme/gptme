@@ -3633,6 +3633,14 @@ def test_tool_call_with_a_patch_and_content_shows_all_arguments():
     assert (json.loads(code), lang) == (args, "json")
 
 
+@pytest.mark.parametrize("key", ["path", "file"])
+def test_plugin_call_keeps_its_line_when_it_finishes(key):
+    call = f"@note(c1): {json.dumps({key: 'a.py', 'content': 'x=1'})}"
+    title, _, _ = _tool_call_renderable(call)
+    for arrived in (call[: call.index(", ")], call):
+        assert _streaming_tool_stub(arrived) == f"{title}…" == "▶ note: a.py…"
+
+
 def test_streaming_tool_call_shows_content_but_not_a_files_text():
     assert _streaming_tool_stub('@watch(c1): {"content":"li') == "▶ watch: li…"
     call = '@save(c1): {"content": "x = 1", "path": "a.py"}'
