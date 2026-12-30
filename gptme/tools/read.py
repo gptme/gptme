@@ -479,6 +479,13 @@ def _read_one(
                     total_exact,
                     has_invalid_utf8,
                 ) = _read_line_range(path, start_idx, end_line)
+            elif codec == "cp1252":
+                # Another range of the same file can still turn out to be UTF-8.
+                document_note += (
+                    "\n[Only the start of this large file and the lines shown were "
+                    "checked. It can also be UTF-8 with a few damaged bytes, so "
+                    "check all of it for UTF-8 letters before changing it.]"
+                )
         else:
             lines = content.splitlines()
             total_lines = len(lines)

@@ -154,6 +154,12 @@ def test_one_damaged_byte_does_not_garble_a_large_utf8_file(
     assert "301\tplain\n302\tCafé → Köln\n" in content
     assert "guess" not in content
 
+    # The lines before that don't show it, so the guess says what it rests on.
+    for start in ("1", "2"):
+        lines = {"path": str(path), "start_line": start, "end_line": "300"}
+        content = next(iter(execute_read(None, None, lines))).content
+        assert "can also be UTF-8 with a few damaged bytes" in content
+
     # With the damaged byte in the range, the warning names the right encoding.
     path.write_bytes(
         b"plain\n" * 160 + b"it\x92s\n" + b"plain\n" * 10 + "Café → Köln\n".encode()
