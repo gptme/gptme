@@ -625,7 +625,10 @@
             </div>
             <nav aria-label="Page">
                 <ul class="pst-show_toc_level nav section-nav flex-column">
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#installation">Installation</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#installation">Installation</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#updating">Updating</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#usage">Usage</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#quick-examples">Quick Examples</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#subscriptions-chatgpt-plus-pro-supergrok">Subscriptions (ChatGPT Plus/Pro, SuperGrok)</a></li>
@@ -684,6 +687,19 @@ and the system packages individual tools need.</p></li>
 </div>
 <div class="toctree-wrapper compound">
 </div>
+<section id="updating">
+<h3>Updating<a class="headerlink" href="#updating" title="Link to this heading">#</a></h3>
+<p>To see whether there is a newer version, run <code class="docutils literal notranslate"><span class="pre">gptme-doctor</span></code>. What installs it depends on how
+you installed gptme:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>uv<span class="w"> </span>tool<span class="w"> </span>upgrade<span class="w"> </span>gptme
+<span class="c1"># or</span>
+pipx<span class="w"> </span>upgrade<span class="w"> </span>gptme
+</pre></div>
+</div>
+<p>If you used the one-line installer and don’t know which one it chose, <code class="docutils literal notranslate"><span class="pre">uv</span> <span class="pre">tool</span> <span class="pre">list</span></code> and
+<code class="docutils literal notranslate"><span class="pre">pipx</span> <span class="pre">list</span></code> show it. Your chats and settings stay as they are, and so do extras and
+packages you added. What changed is in the <a class="reference internal" href="changelog.html"><span class="doc">changelog</span></a>.</p>
+</section>
 </section>
 <section id="usage">
 <h2>Usage<a class="headerlink" href="#usage" title="Link to this heading">#</a></h2>
@@ -923,7 +939,10 @@ server. Cloud providers receive your prompts on their infrastructure.</p>
   </div>
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#installation">Installation</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#installation">Installation</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#updating">Updating</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#usage">Usage</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#quick-examples">Quick Examples</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#subscriptions-chatgpt-plus-pro-supergrok">Subscriptions (ChatGPT Plus/Pro, SuperGrok)</a></li>

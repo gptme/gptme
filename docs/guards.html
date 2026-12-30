@@ -627,6 +627,7 @@
                 <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#rules">Rules</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#inside-gptme">Inside gptme</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#reading-tool-calls-in-your-own-code">Reading tool calls in your own code</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#other-harnesses">Other harnesses</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#adding-rules">Adding rules</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#verification-policy-plugins">Verification policy plugins</a></li>
@@ -723,6 +724,25 @@ Commands whose <code class="docutils literal notranslate"><span class="pre">gh</
 <code class="docutils literal notranslate"><span class="pre">GPTME_GUARDRAILS</span></code> selects <code class="docutils literal notranslate"><span class="pre">shadow</span></code> (default, warn only), <code class="docutils literal notranslate"><span class="pre">enforce</span></code> or
 <code class="docutils literal notranslate"><span class="pre">off</span></code>. Every rule above is part of <code class="docutils literal notranslate"><span class="pre">gptme.guards</span></code>, so other harnesses get
 the same rules gptme does.</p>
+</section>
+<section id="reading-tool-calls-in-your-own-code">
+<span id="reading-tool-calls"></span><h2>Reading tool calls in your own code<a class="headerlink" href="#reading-tool-calls-in-your-own-code" title="Link to this heading">#</a></h2>
+<p>For a guard, a transcript reader or a counter that looks for commands:</p>
+<ul class="simple">
+<li><p>Look in the arguments as well as in the call’s text. A native call has its text
+in <code class="docutils literal notranslate"><span class="pre">ToolUse.kwargs</span></code> and <code class="docutils literal notranslate"><span class="pre">ToolUse.content</span></code> is empty; other harnesses send it
+as <code class="docutils literal notranslate"><span class="pre">tool_input</span></code>. A fenced call has it in <code class="docutils literal notranslate"><span class="pre">ToolUse.content</span></code>.</p></li>
+<li><p>The key depends on the tool: <code class="docutils literal notranslate"><span class="pre">command</span></code> for <code class="docutils literal notranslate"><span class="pre">shell</span></code>, <code class="docutils literal notranslate"><span class="pre">code</span></code> for
+<code class="docutils literal notranslate"><span class="pre">ipython</span></code>, <code class="docutils literal notranslate"><span class="pre">content</span></code> for <code class="docutils literal notranslate"><span class="pre">watch</span></code> (<code class="docutils literal notranslate"><span class="pre">kwargs.content</span></code>,
+<code class="docutils literal notranslate"><span class="pre">tool_input.content</span></code>).</p></li>
+<li><p>Decide by the tool, not by the text. <code class="docutils literal notranslate"><span class="pre">watch</span></code> with <code class="docutils literal notranslate"><span class="pre">run</span> <span class="pre">gh</span> <span class="pre">pr</span> <span class="pre">checks</span> <span class="pre">42</span></code>
+runs a command. <code class="docutils literal notranslate"><span class="pre">watch</span></code> with <code class="docutils literal notranslate"><span class="pre">list</span></code> doesn’t, and neither does a <code class="docutils literal notranslate"><span class="pre">save</span></code> or a
+note whose text is <code class="docutils literal notranslate"><span class="pre">run</span> <span class="pre">gh</span> <span class="pre">pr</span> <span class="pre">checks</span> <span class="pre">42</span></code>.</p></li>
+<li><p>Don’t use the line shown in the chat. It is shortened, and looks the same for
+both kinds.</p></li>
+<li><p>Test both kinds. <code class="docutils literal notranslate"><span class="pre">tests/fixtures/tool_content_previews.json</span></code> has examples,
+with the command each one runs in <code class="docutils literal notranslate"><span class="pre">runs</span></code>.</p></li>
+</ul>
 </section>
 <section id="other-harnesses">
 <h2>Other harnesses<a class="headerlink" href="#other-harnesses" title="Link to this heading">#</a></h2>
@@ -890,6 +910,7 @@ denial. Always pass the same policy to evaluation and correction.</p>
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#rules">Rules</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#inside-gptme">Inside gptme</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#reading-tool-calls-in-your-own-code">Reading tool calls in your own code</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#other-harnesses">Other harnesses</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#adding-rules">Adding rules</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#verification-policy-plugins">Verification policy plugins</a></li>

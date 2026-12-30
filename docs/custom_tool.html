@@ -630,6 +630,7 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#creating-a-custom-tool">Creating a Custom Tool</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#examples">Examples</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#basic-custom-tool-example">Basic Custom Tool Example</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#how-a-call-is-shown">How a call is shown</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#what-execute-returns">What <code class="docutils literal notranslate"><span class="pre">execute</span></code> returns</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ask-before-it-acts">Ask before it acts</a></li>
 </ul>
@@ -772,6 +773,18 @@
 <span class="p">)</span>
 </pre></div>
 </div>
+</section>
+<section id="how-a-call-is-shown">
+<span id="custom-tool-content"></span><h3>How a call is shown<a class="headerlink" href="#how-a-call-is-shown" title="Link to this heading">#</a></h3>
+<p>If your tool takes one piece of text, call the parameter <code class="docutils literal notranslate"><span class="pre">content</span></code>. The terminal UI and the web UI then show the text itself, with its line breaks:</p>
+<div class="highlight-text notranslate"><div class="highlight"><pre><span></span>{"content": "hello"}                 hello
+{"content": "hello", "to": "bob"}    hello, with "to" shown next to it
+{"path": "a.py", "content": "x=1"}   the file's text and its path
+{"content": ""}, {"content": [1]}    all arguments as JSON
+</pre></div>
+</div>
+<p>This changes only what people see. <code class="docutils literal notranslate"><span class="pre">execute</span></code> still gets the arguments as they were sent. <code class="docutils literal notranslate"><span class="pre">command</span></code> and <code class="docutils literal notranslate"><span class="pre">code</span></code> are shown as what the call runs, so use those names only for that.</p>
+<p>If you write something that reads tool calls (a guard, a transcript reader, a counter), see <a class="reference internal" href="guards.html#reading-tool-calls"><span class="std std-ref">Reading tool calls in your own code</span></a>.</p>
 </section>
 <section id="what-execute-returns">
 <span id="custom-tool-result"></span><h3>What <code class="docutils literal notranslate"><span class="pre">execute</span></code> returns<a class="headerlink" href="#what-execute-returns" title="Link to this heading">#</a></h3>
@@ -1018,6 +1031,7 @@ This makes it easier to:</p>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#creating-a-custom-tool">Creating a Custom Tool</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#examples">Examples</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#basic-custom-tool-example">Basic Custom Tool Example</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#how-a-call-is-shown">How a call is shown</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#what-execute-returns">What <code class="docutils literal notranslate"><span class="pre">execute</span></code> returns</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ask-before-it-acts">Ask before it acts</a></li>
 </ul>
