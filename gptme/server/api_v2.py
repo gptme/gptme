@@ -4957,6 +4957,16 @@ def api_conversation_config_patch(conversation_id: str):
         ) is not None:
             return flask.jsonify({"error": workspace_error}), 400
 
+    title_patch = req_json.pop("title", None)
+    if title_patch is not None and not (
+        isinstance(title_patch, dict)
+        and isinstance(title_patch.get("pinned"), bool | None)
+        and isinstance(title_patch.get("revision"), str | None)
+    ):
+        return flask.jsonify(
+            {"error": "title must be an object with a boolean pinned and a revision"}
+        ), 400
+
     normalized_tools, forbidden = _resolve_requested_tools(tool_allowlist)
     if forbidden:
         return (
@@ -5030,6 +5040,17 @@ def api_conversation_config_patch(conversation_id: str):
         saved_model, saved_effort, saved_effective = _saved_model_and_effort(
             conversation_id
         )
+        # Clients echo the whole config back with any settings change, so a name
+        # sent with an outdated title revision is not a rename: keep the newer one.
+        pin_patch: bool | None = None
+        if title_patch is not None:
+            pin_patch = title_patch.get("pinned")
+            revision = title_patch.get("revision")
+            if revision not in (None, existing_config.title.revision):
+                pin_patch = None
+                if isinstance(chat_patch, dict):
+                    chat_patch.pop("name", None)
+
         # Saving an unroutable model makes every later step fail; reject it
         # here like /step does (gptme/gptme#5187). Only a change is checked: a
         # settings save that echoes the stored model must not 400 because that
@@ -5142,6 +5163,13 @@ def api_conversation_config_patch(conversation_id: str):
                 chat_config = replace(chat_config, **resets)
             if env_in_patch:
                 chat_config = replace(chat_config, env=request_config.env)
+            old_title = existing_config.title
+            if (chat_config.name or None) != old_title.name:
+                chat_config.set_title(chat_config.name, origin="manual", pinned=True)
+            elif pin_patch is not None and pin_patch != old_title.pinned:
+                chat_config.set_title(
+                    chat_config.name, origin=old_title.origin, pinned=pin_patch
+                )
             effective_model = _effective_model_for_effort_validation(chat_config)
             # Keep a saved model/effort pair as is when neither changes: its
             # model may no longer be known, and that must not block other edits.

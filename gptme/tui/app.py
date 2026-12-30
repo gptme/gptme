@@ -3941,7 +3941,8 @@ class GptmeApp(App):
         self.secret_forms: set[object] = set()
         self.state = "idle"
         self._terminal_outcome: State = "idle"
-        self._last_program_status: tuple[State, Kind | None] | None = None
+        self._last_program_status: tuple[State, Kind | None, str] | None = None
+        self._name_stat: tuple[Path, int, int, int] | None = None
         self._interrupt_event = threading.Event()
         # see _interrupt_step()
         self._generation_thread: int | None = None
@@ -4213,6 +4214,8 @@ class GptmeApp(App):
         # Peer producers may live in another process; readiness signals alone
         # cannot wake an idle TUI. Poll only at a safe turn boundary.
         self.set_interval(0.5, self._wake_queued_prompts)
+        # e.g. `gptme chats rename` from a terminal sidebar
+        self.set_interval(1.0, self._poll_conversation_name)
         if self._statusline_cmd:
             # durations and other time-based fields change without events
             self.set_interval(STATUSLINE_REFRESH, self._update_status)
@@ -5085,8 +5088,24 @@ class GptmeApp(App):
         self._named_logdir = logdir
         if self._quitting:  # e.g. a name generated while the app exited
             return
+        self._sync_program_status()  # carries the conversation ID
         self._write_title()
         self._update_status()
+
+    def _poll_conversation_name(self) -> None:
+        """UI thread: show a name saved by another process.
+
+        Costs one stat() a second; config.toml is read only after it changed.
+        """
+        logdir = self.manager.logdir
+        try:
+            st = (logdir / "config.toml").stat()
+        except OSError:
+            return
+        key = (logdir, st.st_mtime_ns, st.st_size, st.st_ino)
+        if key != self._name_stat:
+            self._name_stat = key
+            self._refresh_conversation_name()
 
     def _apply_auto_name(self, logdir: Path) -> None:
         """UI thread: an auto-name was saved for *logdir*."""
@@ -5106,11 +5125,12 @@ class GptmeApp(App):
             return
         if os.environ.get("GPTME_PROGRAM_STATUS") == "0":
             return
-        report = (state, kind)
+        conversation = self.manager.logdir.name
+        report = (state, kind, conversation)
         if report == self._last_program_status:
             return
         try:
-            self._driver.write(encode_report(state, kind))
+            self._driver.write(encode_report(state, kind, conversation))
         except OSError:
             return  # optional metadata must not break the UI
         self._last_program_status = report

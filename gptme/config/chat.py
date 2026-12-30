@@ -11,6 +11,7 @@ import math
 import os
 import sys
 import tempfile
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field, fields, replace
@@ -57,6 +58,7 @@ from .models import (
     strip_inherited_mcp_secrets_dict,
 )
 from .project import get_project_config
+from .title import ChatTitle, TitleOrigin, read_title, write_title
 from .user import (
     _back_up_before_reencoding,
     _filter_known_fields,
@@ -102,9 +104,30 @@ except ImportError:  # pragma: no cover - POSIX
     msvcrt = None
 
 
+_held_chat_locks = threading.local()
+
+
 @contextmanager
 def chat_config_lock(logdir: Path):
-    """Serialize config.toml read-modify-write operations for one chat."""
+    """Serialize config.toml read-modify-write operations for one chat.
+
+    A thread that already holds the lock may take it again.
+    """
+    held: set[str] = _held_chat_locks.__dict__.setdefault("paths", set())
+    key = os.path.realpath(logdir)
+    if key in held:
+        yield
+        return
+    with _chat_config_file_lock(logdir):
+        held.add(key)
+        try:
+            yield
+        finally:
+            held.discard(key)
+
+
+@contextmanager
+def _chat_config_file_lock(logdir: Path):
     lock_path = logdir / ".config.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a+b") as lock:
@@ -180,6 +203,14 @@ _DROPPED = object()
 _SAMPLING_MAX = {"temperature": 2.0, "top_p": 1.0}
 # Top-level config.toml sections ChatConfig serializes (and may delete).
 _OWNED_SECTIONS = frozenset({"chat", "env", "mcp"})
+
+
+def _title_from_text(text: str) -> ChatTitle:
+    """The title in config.toml text; none if the text is not valid TOML."""
+    try:
+        return read_title(tomlkit.loads(text))
+    except (TOMLKitError, RecursionError):
+        return ChatTitle()
 
 
 def _restore_unowned(
@@ -309,6 +340,28 @@ class ChatConfig:
     # The ``tools`` list as read from disk. An entry from it that cannot run on
     # this machine is skipped at tool init; a newly requested one is an error.
     _saved_tools: tuple[str, ...] = field(default=(), repr=False, compare=False)
+
+    # The title as read from disk; None when this config was not read from there.
+    # save() compares with it to tell a rename from an unrelated settings save.
+    _title: ChatTitle | None = field(default=None, repr=False, compare=False)
+    # (origin, pinned) of a set_title() that is not saved yet.
+    _title_change: tuple[TitleOrigin, bool] | None = field(
+        default=None, repr=False, compare=False
+    )
+
+    def set_title(self, name: str | None, *, origin: TitleOrigin, pinned: bool) -> None:
+        """Choose the display name; the next save() records who chose it.
+
+        Assigning ``name`` directly also works, but is saved as of unknown origin,
+        which automatic naming never replaces.
+        """
+        self.name = name
+        self._title_change = (origin, pinned)
+
+    @property
+    def title(self) -> ChatTitle:
+        """The title as last read or saved."""
+        return self._title or ChatTitle()
 
     @property
     def agent_config(self) -> AgentConfig | None:
@@ -530,6 +583,8 @@ class ChatConfig:
             raise ValueError("chat.allow_hosts must be a list of strings or null")
 
         # Check for unknown keys
+        # Describes chat.name; from_logdir and the server read it themselves.
+        config_data.pop("title", None)
         if config_data:
             logger.warning(f"Unknown keys in chat config: {config_data.keys()}")
 
@@ -547,6 +602,8 @@ class ChatConfig:
             "_degraded",
             "_saved_tools",
             "_load_failure",
+            "_title",
+            "_title_change",
             "agent",
             "env",
             "mcp",
@@ -626,7 +683,11 @@ class ChatConfig:
                         f"Could not create workspace dir {workspace} (permission denied); "
                         "log dir may be owned by another user"
                     )
-            return cls(_logdir=path, workspace=_resolve_workspace(workspace))
+            return cls(
+                _logdir=path,
+                workspace=_resolve_workspace(workspace),
+                _title=ChatTitle(),
+            )
         try:
             # `_read_config_text` decodes as UTF-8 per the TOML spec, with a
             # fallback for configs an older gptme wrote in the platform encoding.
@@ -635,6 +696,7 @@ class ChatConfig:
                 config_data = tomllib.loads(text)
             else:
                 config_data = tomlkit.loads(text).unwrap()
+            title = read_title(config_data)
             config_data["_logdir"] = path
             # Non-scalar [env] entries (dropped by tolerate_malformed_env) are
             # deliberately not preserved: no gptme can use a table or list as an
@@ -740,6 +802,7 @@ class ChatConfig:
                     config._degraded = True
             config._preserved = preserved
             config._saved_tools = tuple(config.tools or ())
+            config._title = title
             return config
         except (*_CHAT_CONFIG_LOAD_ERRORS, *_CHAT_CONFIG_VALUE_ERRORS) as e:
             logger.warning(f"Failed to load chat config from {chat_config_path}: {e}")
@@ -872,9 +935,13 @@ class ChatConfig:
         """Save the chat config to the log directory.
 
         Workspace validation/publication precedes the atomic config replacement;
-        ordinary failure restores the previous workspace entry. Callers serialize
-        saves (e.g. with ``chat_config_lock``). This is not a two-path crash-atomic
+        ordinary failure restores the previous workspace entry. Takes
+        ``chat_config_lock``; a caller that read the config to change it should
+        hold that lock around both. This is not a two-path crash-atomic
         transaction or protection against concurrent external filesystem writers.
+
+        A name the caller did not change is not written: a rename saved since this
+        config was read stays.
 
         Raises:
             RuntimeError: Workspace rollback failed; the error names the retained
@@ -896,8 +963,30 @@ class ChatConfig:
                     "Repair config.toml before resuming or changing settings"
                 )
             raise ValueError("ChatConfig has no logdir set")
-        self._logdir.mkdir(parents=True, exist_ok=True)
-        chat_config_path = self._logdir / "config.toml"
+        with chat_config_lock(self._logdir):
+            return self._save_locked(self._logdir)
+
+    def _apply_title(self, doc: "tomlkit.TOMLDocument", saved: ChatTitle) -> ChatTitle:
+        """Put the title to save into ``doc``; ``saved`` is the one on disk."""
+        name = self.name or None
+        if self._title_change is not None:
+            return write_title(doc, saved, name, *self._title_change)
+        if self._title is not None and name == self._title.name:
+            # Not renamed here. Keep what is on disk, which may be newer.
+            if saved.name is not None:
+                doc["chat"]["name"] = saved.name
+            elif name is not None:
+                doc["chat"].pop("name", None)
+            return saved
+        if name == saved.name:
+            return saved
+        if saved == ChatTitle():
+            # A first name needs no record: without one it reads as unknown.
+            return read_title(doc)
+        return write_title(doc, saved, name, "unknown", name is not None)
+
+    def _save_locked(self, logdir: Path) -> Self:
+        chat_config_path = logdir / "config.toml"
         self._declare_run_kind()
 
         config_dict = self.to_dict()
@@ -991,8 +1080,15 @@ class ChatConfig:
                 # rather than replace a file we could not see.
                 doc = tomlkit.parse(tomlkit.dumps(config_dict))
                 _restore_unowned(doc, existing_text, keep_raw, self)
+            title = self._apply_title(doc, _title_from_text(existing_text))
         else:
             doc = tomlkit.parse(tomlkit.dumps(config_dict))
+            if self._title_change is not None:
+                title = write_title(
+                    doc, ChatTitle(), self.name or None, *self._title_change
+                )
+            else:
+                title = read_title(doc)
 
         # If this config was read through a codec that accepts any bytes, its text
         # is a guess; keep the original bytes before the rename discards them.
@@ -1007,7 +1103,7 @@ class ChatConfig:
                 mode="w",
                 encoding="utf-8",
                 newline="",
-                dir=self._logdir,
+                dir=logdir,
                 suffix=".toml.tmp",
                 delete=False,
             ) as f:
@@ -1029,6 +1125,11 @@ class ChatConfig:
                     logger.warning(
                         "Could not remove config staging file %s: %s", temp_path, error
                     )
+
+        if title.name is not None or self.name:
+            self.name = title.name
+        self._title = title
+        self._title_change = None
 
         # A key just written with a changed value no longer holds a read-time
         # stand-in, so a later revert to the stand-in value must be written too.

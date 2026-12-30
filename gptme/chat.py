@@ -391,7 +391,7 @@ def chat(
         # _prev_tokens if any setup code above raises before reaching this point.
         _reset_token_accumulator()
         set_output_format(output_format)
-        skill_lifecycle.enter_context(session_status())
+        skill_lifecycle.enter_context(session_status(conv_name))
         if interactive:
             from .util.prompt import idle_prompt_scope
 

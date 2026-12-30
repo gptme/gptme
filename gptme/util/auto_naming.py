@@ -314,6 +314,10 @@ def try_auto_name(
     """
     if config.name:
         return None
+    # A rename, pin or undo while the name is generated makes it stale, also when
+    # the conversation is unnamed again by then.
+    title = getattr(config, "_title", None)
+    revision = title.revision if title is not None else None
 
     assistant_count = sum(1 for m in messages if m.role == "assistant")
     if assistant_count < 1 or assistant_count > max_assistant_msgs:
@@ -333,7 +337,9 @@ def try_auto_name(
                         return None
                     with chat_config_lock(Path(logdir)):
                         current = _ChatConfig.from_logdir(Path(logdir))
-                        if current.name:
+                        if current.name or (
+                            revision is not None and current.title.revision != revision
+                        ):
                             logger.debug(
                                 "Conversation was named concurrently; keeping it"
                             )
@@ -341,11 +347,12 @@ def try_auto_name(
                         # Write only the name. The caller read its config before the
                         # LLM call, so saving that copy would revert any setting
                         # changed since (model, tools, ...).
-                        current.name = display_name
+                        current.set_title(display_name, origin="auto", pinned=False)
                         current.save()
                 config.name = display_name
+                config._title = current.title
             else:
-                config.name = display_name
+                config.set_title(display_name, origin="auto", pinned=False)
                 config.save()
             logger.info(f"Auto-generated conversation name: {display_name}")
             return display_name
