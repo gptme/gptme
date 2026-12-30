@@ -808,3 +808,103 @@ def test_a_byte_order_mark_does_not_hide_an_ignore_negation(
     assert judge("rg SYNTHETIC", workspace) == "allow"
     (workspace / name).write_bytes(b"\xef\xbb\xbf!.env\n")
     assert judge("rg SYNTHETIC", workspace) == "deny"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd . && cat settings",
+        "pushd . >/dev/null; cat settings",
+        "cd sub && cat up",
+        "cd -- sub && cat up",
+        "command cd sub && cat up",
+        "cd sub; cd nested; cat ../up",
+        "cd clean; cd ../sub && cat up",
+        "cd clean; cd -; cat settings",
+        "cd missing; cat settings",
+        "cd 'sub'; head -n1 ./up",
+        "cd sub && dd if=up",
+        "cd sub && grep KEY up",
+        "cd sub && grep -f up nested/none",
+        "for i in 1 2; do cat up; cd sub; done",
+        'cd "$PLACE"; cat settings',
+        "(cd sub && cat up)",
+        "(cd . && cat settings)",
+        "cd sub && cat up > copy",
+        "('cd' sub; cat up)",
+    ],
+)
+def test_a_credential_link_is_seen_after_a_directory_change(
+    command: str, workspace: Path
+) -> None:
+    (workspace / "sub" / "up").symlink_to("../.env")
+    assert judge(command, workspace) == "deny"
+
+
+def test_a_directory_change_from_an_absolute_or_home_path(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clean = workspace / "clean"
+    monkeypatch.setenv("HOME", str(workspace))
+    for command in (f"cd {workspace}; cat settings", "cd; cat settings"):
+        assert judge(command, clean) == "deny", command
+    assert judge("cd ~/sub; cat settings", clean) == "allow"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd clean && cat file.txt",
+        "cd clean && cat settings.txt",
+        "cd sub && ls up",
+        "cd sub && grep -c KEY up",
+        'cd "$PLACE" && cat file.txt',
+        "(cd clean && cat file.txt)",
+        "cd loop && cat clean/file.txt",
+        "for i in 1 2; do cat clean/file.txt; cd clean; done",
+    ],
+)
+def test_ordinary_reads_after_a_directory_change_stay_allowed(
+    command: str, workspace: Path
+) -> None:
+    (workspace / "sub" / "up").symlink_to("../.env")
+    (workspace / "loop").symlink_to(".")
+    assert judge(command, workspace) == "allow"
+
+
+def test_too_many_folders_fail_closed(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("gptme.guards._secret_strict._MAX_FOLDERS", 2)
+    assert judge("cd clean; cat file.txt", workspace) == "allow"
+    assert judge("cd clean; cd ../sub; cat file.txt", workspace) == "deny"
+    assert judge("(cd clean; cd ../sub; cat file.txt)", workspace) == "deny"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "for i in 1 2; do rg KEY clean; export RIPGREP_CONFIG_PATH=/tmp/c; done",
+        "for i in 1 2; do grep KEY clean/file.txt; export POSIXLY_CORRECT=1; done",
+        "for i in 1 2; do grep -r KEY clean; cd sub; done",
+    ],
+)
+def test_a_loop_can_change_the_reader_after_it(command: str, workspace: Path) -> None:
+    assert judge(command, workspace) == "deny"
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["grep KEY clean/file.txt -f", 'grep -f "" clean/file.txt', "grep --file= x"],
+)
+def test_an_empty_pattern_file_is_not_an_internal_error(
+    command: str, workspace: Path
+) -> None:
+    decision = check(
+        command,
+        cwd=workspace,
+        secret_policy="contrib",
+        skip=set(rule_names()) - {"secret-path"},
+    )
+    assert "failed internally" not in str(decision)
+    assert judge(command + " .env", workspace) == "deny"

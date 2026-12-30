@@ -60,6 +60,7 @@ _INTERPRETER_RE = re.compile(r"^(?:python|pypy)[\d.]*$")
 _WALK_SKIP = {".git", "node_modules", ".venv", "__pycache__", ".mypy_cache"}
 _WALK_MAX_ENTRIES = 100_000
 _WALK_MAX_SECONDS = 2.0
+_MAX_FOLDERS = 64
 
 READ_REASON = (
     "Blocked: this command would print credential file contents (.env or "
@@ -289,6 +290,80 @@ def _changes_directory(words: tuple[Word, ...]) -> bool:
     )
 
 
+def _changed_directories(commands: list[tuple[Word, ...]]) -> list[Word]:
+    """The literal targets of every ``cd`` and ``pushd``, in any position."""
+    targets = []
+    for words in filter(_changes_directory, commands):
+        names = [_basename(word) for word in words]
+        start = next((i for i, n in enumerate(names) if n in {"cd", "pushd"}), None)
+        if start is None:
+            continue  # popd returns to a folder that is already known
+        args = list(words[start + 1 :])
+        while args and re.fullmatch(r"-[A-Za-z@-]+", args[0].value):
+            args.pop(0)
+        if not args:
+            targets.append(Word((Fragment("unquoted", "~"),)))
+        elif not (args[0].expands or _is_list(args[0])):
+            targets.append(args[0])
+    return targets
+
+
+def _possible_folders(targets: list[Word], start: str | None) -> list[str]:
+    """Every folder these changes can lead to, in any order.
+
+    A change can fail, be skipped or repeat in a loop, so each one starts from
+    every folder found so far. Only used to refuse more.
+    """
+    folders = [start] if start is not None else []
+    seen = {_folder_key(folder) for folder in folders}
+    pending: list[str | None] = [start]
+    while pending:
+        base = pending.pop(0)
+        for target in targets:
+            try:
+                path = _resolve(target, base)
+            except _Unresolved:
+                continue
+            # The shell drops ".." from the name it used; "cd -P" follows links.
+            for folder in (os.path.normpath(path), os.path.realpath(path)):
+                key = _folder_key(folder)
+                if key in seen or not os.path.isdir(folder):
+                    continue
+                if len(folders) >= _MAX_FOLDERS:
+                    raise _Unresolved
+                seen.add(key)
+                folders.append(folder)
+                pending.append(folder)
+    return folders
+
+
+def _folder_key(folder: str) -> tuple[str, str]:
+    # A link to an ancestor has endless names; ".." can only tell parents apart.
+    return os.path.realpath(folder), os.path.realpath(os.path.dirname(folder))
+
+
+def _reader_settings(commands: list[tuple[Word, ...]]) -> set[str]:
+    """The settings of a reader made anywhere: a loop can make one after it."""
+    names: set[str] = set()
+    for words in commands:
+        while words and words[0].value in _KEYWORDS and len(words[0].fragments) == 1:
+            words = words[1:]
+        # Assignments precede the command or belong to a shell declaration;
+        # an ordinary reader's argument is data even if it names a setting.
+        for index, word in enumerate(words):
+            if _ASSIGNMENT_RE.match(word.value):
+                names.add(word.value.partition("=")[0])
+                continue
+            if word.value in {"export", "readonly", "declare", "typeset", "local"}:
+                names.update(
+                    arg.value.partition("=")[0]
+                    for arg in words[index + 1 :]
+                    if _ASSIGNMENT_RE.match(arg.value)
+                )
+            break
+    return names & {"POSIXLY_CORRECT", "RIPGREP_CONFIG_PATH"}
+
+
 def _changes_globs(commands: list[tuple[Word, ...]], env: Mapping[str, str]) -> bool:
     """Whether the shell's globs may match more names than they do by default.
 
@@ -375,6 +450,7 @@ def _segment_reason(
     reader_env: set[str],
     *,
     widest: bool = False,
+    folders: list[str],
 ) -> str | None:
     while words and words[0].value in _KEYWORDS and len(words[0].fragments) == 1:
         words = words[1:]
@@ -494,7 +570,13 @@ def _segment_reason(
     searched = len(operands)
     if search is not None:
         # Read as patterns whatever --exclude says about the searched files.
-        operands.extend(split_commands(raw)[0][0] for raw in search.raw_pattern_files)
+        # An empty or missing value names no file.
+        operands.extend(
+            words[0]
+            for raw in search.raw_pattern_files
+            for words in split_commands(raw)[:1]
+            if words
+        )
     for index, word in enumerate(operands):
         filtered = search is not None and not search.ripgrep and index < searched
         if word.expands:
@@ -511,9 +593,19 @@ def _segment_reason(
         )
         if _is_cred_path(word.value) and not excluded:
             return READ_REASON
-        # Relative literal aliases cannot be resolved after an uncertain cd;
-        # direct credential names above are still protected.
-        if cwd is None and not os.path.isabs(os.path.expanduser(word.value)):
+        relative = not os.path.isabs(os.path.expanduser(word.value))
+        if relative and not word.globs:
+            for folder in folders:
+                path = _resolve(word, folder)
+                if _links_to_cred(path) and (
+                    not filtered
+                    or search is None
+                    or _reads(search, path, os.path.dirname(path))
+                ):
+                    return READ_REASON
+        # After a cd whose target is unknown, only the folders above are checked;
+        # direct credential names are still protected.
+        if cwd is None and relative:
             if recursive or word.globs:
                 raise _Unresolved
             continue
@@ -544,50 +636,57 @@ def detect(command: str, cwd: Path | None, env: Mapping[str, str]) -> str | None
     try:
         commands = split_commands(stripped)
     except Exception:
+        if _raw_mentions(command):
+            return UNSUPPORTED_REASON
+        folders: list[str | None] = [here]
         if re.search(r"\b(?:cd|pushd|popd)\b", command):
-            here = None
-        if _raw_mentions(command) or _unparseable_reader_risk(stripped, here):
+            try:
+                folders = [None, *_possible_folders(_text_directories(stripped), here)]
+            except (ValueError, OSError):
+                return UNRESOLVED_REASON
+        if any(_unparseable_reader_risk(stripped, folder) for folder in folders):
             return UNSUPPORTED_REASON
         return None
-    reader_env = {
+    if _reads_new_alias(commands):
+        return READ_REASON  # deliberately extend the old snapshot-only boundary
+    reader_env = _reader_settings(commands) | {
         key
         for key in ("POSIXLY_CORRECT", "RIPGREP_CONFIG_PATH")
         if key in env and (key == "POSIXLY_CORRECT" or env[key])
     }
-    if _reads_new_alias(commands):
-        return READ_REASON  # deliberately extend the old snapshot-only boundary
     widest = _changes_globs(commands, env)
+    moves = any(map(_changes_directory, commands))
     try:
+        known = _possible_folders(_changed_directories(commands), here)
         for words in commands:
-            # Assignments precede the command or belong to a shell declaration;
-            # an ordinary reader's argument is data even if it names a setting.
-            assignments = set()
-            assignment_words = words
-            while (
-                assignment_words
-                and assignment_words[0].value in _KEYWORDS
-                and len(assignment_words[0].fragments) == 1
+            # A loop can change the folder after the reader.
+            if moves and words and words[0].value in {"while", "until", "do"}:
+                here = None
+            if reason := _segment_reason(
+                words, here, reader_env, widest=widest, folders=known
             ):
-                assignment_words = assignment_words[1:]
-            for index, word in enumerate(assignment_words):
-                if _ASSIGNMENT_RE.match(word.value):
-                    assignments.add(word.value.partition("=")[0])
-                    continue
-                if word.value in {"export", "readonly", "declare", "typeset", "local"}:
-                    assignments.update(
-                        arg.value.partition("=")[0]
-                        for arg in assignment_words[index + 1 :]
-                        if _ASSIGNMENT_RE.match(arg.value)
-                    )
-                break
-            reader_env.update(assignments & {"POSIXLY_CORRECT", "RIPGREP_CONFIG_PATH"})
-            if reason := _segment_reason(words, here, reader_env, widest=widest):
                 return reason
             if _changes_directory(words):
                 here = None
     except (ValueError, OSError):
         return UNRESOLVED_REASON
     return None
+
+
+_TEXT_CD_RE = re.compile(
+    r"\b(?:cd|pushd)\b['\"]?((?:[ \t]+(?:\\.|\"[^\"]*\"|'[^']*'|[^\s;&|()`<>\"'])+)*)"
+)
+
+
+def _text_directories(command: str) -> list[Word]:
+    """The literal ``cd`` targets in text that the tokenizer cannot parse."""
+    targets = []
+    for match in _TEXT_CD_RE.finditer(command):
+        try:
+            targets += _changed_directories(split_commands("cd" + match[1]))
+        except ValueError:
+            continue
+    return targets
 
 
 def _raw_mentions(command: str) -> bool:
