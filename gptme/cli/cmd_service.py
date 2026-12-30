@@ -225,6 +225,19 @@ if [ ! -s "$PROMPT_FILE" ]; then
   echo "Prompt file is empty: $PROMPT_FILE (add your agent instructions)." >> "$SESSION_LOG"
   exit 66
 fi
+# uv can install gptme with a Python of its own on a machine that has none. That
+# python3 is not on PATH; it sits next to the real gptme file.
+if ! command -v python3 >/dev/null 2>&1; then
+  gptme_bin=$(readlink -f "$(command -v gptme)" 2>/dev/null || true)
+  if [ -x "${{gptme_bin%/*}}/python3" ]; then
+    export PATH="$PATH:${{gptme_bin%/*}}"
+  else
+    echo "gptme agent $AGENT_NAME: 'python3' not found on PATH" >&2
+    echo "python3 not found on PATH; install it or set PATH in the service unit." \
+      >> "$SESSION_LOG"
+    exit 127
+  fi
+fi
 # Reject prompts whose first content line is a gptme in-chat command.
 # _group_prompt_args strips the leading-newline guard before the chat loop
 # dispatch: /shell, /python, /log, etc. as the first line would be dispatched
