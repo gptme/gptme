@@ -4101,7 +4101,11 @@ class GptmeApp(App):
             restored = "\n\n".join(
                 text.rstrip("\n") for text in self._pending_parent_submissions
             )
-            chat_input._set_text(_restore_input_text(restored, chat_input.text))
+            # Keep live draft labels from re-expanding literal labels in the
+            # already-expanded submissions when Enter is pressed again.
+            draft = chat_input._expand_pastes(chat_input.text)
+            chat_input._pastes.clear()
+            chat_input._set_text(_restore_input_text(restored, draft))
             self._pending_parent_submissions.clear()
         self.default_screen.remove_class("child-inspection")
         for widget, visible in self._parent_visibility:

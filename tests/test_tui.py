@@ -5068,6 +5068,39 @@ async def test_restored_submit_precedes_keys_typed_after_enter(
 
 
 @pytest.mark.asyncio
+@pytest.mark.slow
+async def test_restored_submit_is_not_expanded_by_a_newer_paste(
+    tmp_path, monkeypatch, typing_child_snapshot
+):
+    from textual import events
+
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+    submitted: list[str] = []
+
+    async def submit(text):
+        submitted.append(text)
+
+    monkeypatch.setattr(app, "_submit", submit)
+    literal = "[Pasted text #1 +3 lines]"
+    pasted = "a\nb\nc"
+    async with app.run_test() as pilot:
+        chat_input = app.query_one("#input", ChatInput)
+        chat_input.text = literal
+        app.open_child(typing_child_snapshot)
+        await pilot.pause()
+        chat_input.post_message(events.Key("enter", "\r"))
+        chat_input.post_message(events.Paste(pasted))
+        await pilot.pause()
+        assert chat_input.text == literal  # the newer paste got this label
+        assert chat_input._pastes == {literal: pasted}
+        app.close_child()
+        await pilot.pause()
+        chat_input.post_message(events.Key("enter", "\r"))
+        await pilot.pause()
+        assert submitted == [literal + "\n\n" + pasted]
+
+
+@pytest.mark.asyncio
 async def test_typing_works_while_the_log_is_counted(tmp_path, monkeypatch):
     """A long log, or a tokenizer download, must not hold up the composer."""
     from gptme.llm.models import ModelMeta
