@@ -21,7 +21,10 @@ PRINTS_ON_A_MAC = [
     "grep -r --include=./sub/prod.env client",
     "grep -r --include='*/*.env' client",
     "grep -r --include-dir '*' client .",
+    "grep -rF --include-d '*' client .",
     "grep --context client sub/prod.env",
+    "grep --context -r client .",
+    "grep --context -rS client links",
     "grep -r --context client sub",
     "grep -rS client links",
 ]
@@ -33,6 +36,7 @@ HARMLESS = [
     "grep -r --exclude-dir=sub --exclude-dir=links client .",
     "grep -r --exclude='*.env' client .",
     "grep --context=3 client a.py",
+    "grep --context -r --include='*.py' client .",
 ]
 
 
@@ -57,6 +61,13 @@ def mac(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_asks_on_a_mac(folder: Path, command: str) -> None:
     assert reads_secret(command, folder)
     assert not is_allowlisted(command, cwd=folder)
+
+
+@pytest.mark.usefixtures("mac")
+def test_operand_with_several_slashes(folder: Path) -> None:
+    """Which of them the names keep may depend on the version, so both count."""
+    for include in ("sub/*", "sub//*"):
+        assert reads_secret(f"grep -r --include='{include}' client sub//", folder)
 
 
 @pytest.mark.usefixtures("mac")

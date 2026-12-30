@@ -7,6 +7,7 @@ backtracking. File contents never enter refusal messages.
 
 import fnmatch
 import glob
+import itertools
 import os
 import re
 import shlex
@@ -371,7 +372,7 @@ def _parse_grep(
     result = _Grep(ripgrep=ripgrep)
     operands: list[tuple[str, str]] = []
     arguments = _raw_arguments(args, node, extra_args)
-    args_iter = iter(arguments)
+    args_iter: Iterator[tuple[str, str]] = iter(arguments)
     long_flags = {
         "--recursive": "r",
         "--dereference-recursive": "R",
@@ -522,7 +523,8 @@ def _parse_grep(
         elif flag in {"A", "B", "C"} and value.strip("0"):
             result.flags += "C"
 
-    for arg, raw in args_iter:
+    while argument := next(args_iter, None):
+        arg, raw = argument
         if arg == "--":
             rest = list(args_iter)
             before = arguments[: len(arguments) - len(rest)]
@@ -536,6 +538,9 @@ def _parse_grep(
             name_length = len(name)
             if not ripgrep:  # rg accepts full names only
                 name = _full_long_option(name, _GREP_LONG_OPTIONS, _GREP_SAME_OPTION)
+                # Not one of GNU grep's, which has a single option that starts so.
+                if _MAY_BE_BSD_GREP and name.startswith("--include-"):
+                    name = _full_long_option(name, frozenset({"--include-dir"}))
             # --crlf has no short option; -N is ripgrep --no-line-number.
             if ripgrep and name == "--crlf":
                 result.crlf = True
@@ -565,8 +570,15 @@ def _parse_grep(
                 result.flags = result.flags.replace(".", "")
                 continue
             if _MAY_BE_BSD_GREP and not ripgrep and name == "--context" and not eq:
-                # BSD grep takes no number from the next word: that is the pattern,
-                # and what looks like the pattern is a file.
+                # BSD grep takes no number from the next word. If that is an option, it
+                # counts as one (GNU grep refuses it). Otherwise it is the pattern, and
+                # what looks like the pattern is a file.
+                following = next(args_iter, None)
+                if following:
+                    args_iter = itertools.chain([following], args_iter)
+                    if following[0].startswith("-"):
+                        result.flags += "C"
+                        continue
                 result.pattern_file = True
             if name in value_flags:
                 if eq:
@@ -1306,9 +1318,11 @@ def _selected(grep: _Grep, path: str, root: str, operand: str) -> bool:
     if _MAY_BE_BSD_GREP:
         # BSD grep compares the path from the operand on as well, and `*` matches a
         # `/`. An exclude that matches only the path hides nothing from GNU grep.
+        # Of several slashes at the end of the operand it may drop only one.
         names += [
-            f"{start.rstrip('/')}/{below}"
+            f"{folder}/{below}"
             for start in _operand_spellings(root, operand)
+            for folder in (start.rstrip("/"), start.removesuffix("/"))
         ]
     # GNU grep uses the last matching rule; an initial include changes the
     # default to exclusion, while an initial exclude leaves it inclusion.
