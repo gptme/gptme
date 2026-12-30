@@ -546,7 +546,7 @@ class MCPRegistry:
                     continue
 
                 # Extract relevant fields from the API response
-                name = server_data.get("name", "")
+                name = server_data.get("name") or ""
                 description = server_data.get("description", "")
                 version = server_data.get("version", "")
 
@@ -733,8 +733,8 @@ class MCPRegistry:
             if server.name.lower() == name.lower():
                 return server
 
-        # If no exact match, try to get by ID if it looks like a UUID
-        if len(name) > 20 and "-" in name:
+        # Query explicit namespaced IDs as well as likely UUIDs directly.
+        if "/" in name or (len(name) > 20 and "-" in name):
             try:
                 encoded_name = quote(name, safe="")
                 url = f"{self.OFFICIAL_REGISTRY_URL}/{self.OFFICIAL_REGISTRY_API_VERSION}/servers/{encoded_name}"

@@ -3,8 +3,9 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+import tomlkit
 
-from gptme.mcp.registry import MCPRegistry
+from gptme.mcp.registry import MCPRegistry, format_server_details
 
 
 def test_search_official_registry_handles_null_package_arguments():
@@ -103,6 +104,72 @@ def test_search_skips_invalid_entries_without_losing_valid_results(
         "io.example/before",
         "io.example/after",
     ]
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["io.example/someverylongservername", "io.ex/short", "io.example/a-server-name"],
+)
+def test_namespaced_ids_use_encoded_detail_endpoint(name: str) -> None:
+    reg = MCPRegistry()
+    search_response = MagicMock()
+    search_response.json.return_value = {"servers": []}
+    detail_response = MagicMock()
+    detail_response.json.return_value = {"name": name}
+
+    with patch(
+        "gptme.mcp.registry.requests.get",
+        side_effect=[search_response, detail_response],
+    ) as get:
+        result = reg.get_server_details(name)
+
+    assert result is not None
+    assert result.name == name
+    assert get.call_count == 2
+    assert get.call_args.args[0].endswith("/servers/" + name.replace("/", "%2F"))
+
+
+@pytest.mark.parametrize("caller", ["get_exact_server", "get_server_details"])
+def test_null_search_name_does_not_abort_lookup(caller: str) -> None:
+    reg = MCPRegistry()
+    response = MagicMock()
+    response.json.return_value = {
+        "servers": [
+            {"server": {"name": None}},
+            {"server": {"name": "io.example/valid"}},
+        ]
+    }
+
+    with patch("gptme.mcp.registry.requests.get", return_value=response):
+        result = getattr(reg, caller)("io.example/valid")
+
+    assert result is not None
+    assert result.name == "io.example/valid"
+
+
+def test_null_detail_args_and_tags_render_valid_configuration() -> None:
+    reg = MCPRegistry()
+    search_response = MagicMock()
+    search_response.json.return_value = {"servers": []}
+    detail_response = MagicMock()
+    detail_response.json.return_value = {
+        "name": "io.example/detail-server-name",
+        "config": {"command": "npx", "args": None},
+        "metadata": {"tags": None},
+    }
+
+    with patch(
+        "gptme.mcp.registry.requests.get",
+        side_effect=[search_response, detail_response],
+    ):
+        result = reg.get_server_details("io.example/detail-server-name")
+
+    assert result is not None
+    rendered = format_server_details(result)
+    config = rendered.split("```toml\n", 1)[1].split("```", 1)[0]
+    parsed = tomlkit.parse(config)
+    assert parsed["mcp"]["servers"][0]["command"] == "npx"
+    assert "args" not in parsed["mcp"]["servers"][0]
 
 
 @pytest.mark.parametrize(
