@@ -331,9 +331,13 @@ class ProviderConfig:
             if val is not None and not isinstance(val, str):
                 raise TypeError(f"provider {key} must be a string")
         if self.tool_format not in (None, "markdown", "xml", "tool"):
-            raise TypeError(
-                "provider tool_format must be one of 'markdown', 'xml', 'tool'"
+            logger.warning(
+                "Ignoring invalid tool_format %r for provider %r "
+                "(expected 'markdown', 'xml', or 'tool')",
+                self.tool_format,
+                self.name,
             )
+            self.tool_format = None
 
     def get_api_key(self, config: "Config") -> str:
         """Get the API key from direct value or environment variable."""

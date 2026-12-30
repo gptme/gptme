@@ -1404,3 +1404,43 @@ def test_list_models_available_says_when_a_provider_has_no_models(
     out = capsys.readouterr().out
     assert f"None: no matching models from {configured}." in out
     assert "onboard" not in out
+
+
+def test_custom_provider_tool_format_in_listing(monkeypatch):
+    from gptme.config import ProviderConfig, get_config
+    from gptme.llm.llm_openai import _openai_compatible_model_to_modelmeta
+
+    monkeypatch.setattr(
+        get_config().user,
+        "providers",
+        [
+            ProviderConfig(
+                name="mine",
+                base_url="http://127.0.0.1:9/v1",
+                default_model="m1",
+                tool_format="markdown",
+            ),
+            ProviderConfig(
+                name="plain", base_url="http://127.0.0.1:9/v1", default_model="m2"
+            ),
+        ],
+    )
+
+    def meta(name):
+        return _openai_compatible_model_to_modelmeta({"id": "m"}, name)
+
+    assert meta("mine").default_tool_format == "markdown"
+    assert meta("plain").default_tool_format is None
+
+
+def test_custom_provider_invalid_tool_format_keeps_provider():
+    from gptme.config import ProviderConfig
+
+    provider = ProviderConfig(
+        name="mine",
+        base_url="http://127.0.0.1:9/v1",
+        default_model="m1",
+        tool_format="tools",
+    )
+    assert provider.base_url == "http://127.0.0.1:9/v1"
+    assert provider.tool_format is None
