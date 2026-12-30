@@ -336,7 +336,9 @@ _RE_RUST_LIFETIME = re.compile(r"'[A-Za-z_]\w*(?!['\w])")
 # A header whose `{` opens a code block: `f() {`, `() => {`, `class A {`. A Python
 # dict or set (`x = {`, `return {`) does not match: there `//` is a division.
 _RE_C_BLOCK_HEADER = re.compile(
-    r"(?:\)|=>|(?<!\breturn)(?<!\byield)(?<!\bin)(?<!\bis)(?<!\bor)(?<!\band)(?<!\bnot)(?<=\w))\s*\{$"
+    r"(?:\)|=>|(?<!\breturn)(?<!\byield)(?<!\bin)(?<!\bis)(?<!\bor)(?<!\band)(?<!\bnot)"
+    # `yield from {`, `assert {` and `a if b else {`, but not `} else {`
+    r"(?<!\bfrom)(?<!\bif)(?<!\bassert)(?<![^\s}]\selse)(?<=\w))\s*\{$"
 )
 # `//` starts a comment only at the start of a word: not in a shell's
 # `${path//a/b}` or `https://`.

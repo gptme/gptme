@@ -66,6 +66,19 @@ from gptme.tools.hashline_edit import _resolve_block_end
             id="shell substitution",
         ),
         pytest.param("x = {\n    'a': 7 // 2, }", "y = 1", id="python dict"),
+        pytest.param(
+            "x = a if b else {\n    'v': [n // 2 for n in xs]}",
+            "y = 1",
+            id="python dict after else",
+        ),
+        pytest.param(
+            "yield from {\n    'v': [n // 2 for n in xs]}",
+            "y = 1",
+            id="python dict after yield from",
+        ),
+        pytest.param(
+            "else {\n    // done }\nreturn 1;\n}", "after();", id="c else block"
+        ),
     ],
 )
 def test_quotes_and_comments_of_brace_languages(block: str, after: str):
