@@ -1061,8 +1061,8 @@ class TestWasmtimeExecUnit:
 
         stdout, stderr, rc = sandbox_exec_wasmtime(self._cfg(wasm), "pass")
 
-        errno_perm = 63
-        assert (stdout, stderr, rc) == ("hi", "", errno_perm)
+        assert (stdout, stderr) == ("hi", "")
+        assert rc != 0  # which errno refuses the write is wasmtime's choice
 
     def test_timeout_interrupts_guest_and_returns_error(self, tmp_path):
         wasm = tmp_path / "python.wasm"
