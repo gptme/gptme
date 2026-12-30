@@ -736,7 +736,7 @@ def test_append_looks_again_when_a_hook_changed_the_file(
         """Times in steps of two seconds and no time of the change, as on FAT."""
         stat = real_fstat(fd)
         fields: dict[str, Any] = {
-            n: getattr(stat, n) for n in ("st_dev", "st_ino", "st_size")
+            n: getattr(stat, n) for n in ("st_mode", "st_dev", "st_ino", "st_size")
         }
         seconds = started - started % 2
         for name in ("st_mtime", "st_ctime"):
@@ -744,6 +744,7 @@ def test_append_looks_again_when_a_hook_changed_the_file(
         return SimpleNamespace(**fields)
 
     started = int(time.time())
+    monkeypatch.setattr(save_tool.time, "time", lambda: float(started))
     monkeypatch.setattr(save_tool.os, "fstat", fstat)
 
     def hook(hook_type: HookType, **kwargs: object) -> Iterator[Message]:
@@ -799,7 +800,11 @@ def test_append_refuses_unreadable_existing_file(
         events.append(hook_type)
         yield from ()
 
+    def refuse(path: str, flags: int) -> int:
+        raise PermissionError("denied")
+
     monkeypatch.setattr(Path, "open", fake_open)
+    monkeypatch.setattr(save_tool, "_open_without_waiting", refuse)
     monkeypatch.setattr("gptme.hooks.trigger_hook", record_hook)
 
     messages = list(execute_append("more", [str(path)], None))
@@ -889,6 +894,21 @@ def test_append_rechecks_target_after_create_confirmation(tmp_path: Path, monkey
 
     monkeypatch.setattr(save_tool, "confirm", create_fifo)
     messages = list(execute_append_impl("hello\n", target))
+    assert len(messages) == 1
+    assert "not a regular file" in messages[0].content
+
+
+@pytest.mark.timeout(10)
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs not supported on Windows")
+def test_append_does_not_wait_for_a_fifo_swapped_in_before_the_question(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first check saw a regular file; the inspection must not open a FIFO."""
+    fifo = tmp_path / "pipe"
+    os.mkfifo(fifo)
+    monkeypatch.setattr(save_tool, "_is_non_regular", lambda path: False)
+    monkeypatch.setattr(save_tool, "_get_preview_lang", lambda *args: None)
+    messages = list(execute_append("hello\n", [str(fifo)], None))
     assert len(messages) == 1
     assert "not a regular file" in messages[0].content
 

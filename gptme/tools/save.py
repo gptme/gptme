@@ -5,6 +5,7 @@ Gives the assistant the ability to save whole files, or append to them.
 import codecs
 import os
 import re
+import stat as stat_module
 import time
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
@@ -149,11 +150,13 @@ class _AppendTarget:
     ) -> "_AppendTarget":
         """Read the file once, in chunks, or not at all if it is still as ``seen``."""
         try:
-            f = path.open("rb")
+            f = open(path, "rb", opener=_open_without_waiting)
         except FileNotFoundError:
             return cls()
         with f:
             stat = os.fstat(f.fileno())
+            if not stat_module.S_ISREG(stat.st_mode):
+                raise OSError("not a regular file")
             stamp: tuple[int, ...] | None = (
                 stat.st_dev,
                 stat.st_ino,
@@ -202,6 +205,11 @@ class _AppendTarget:
         if not self.is_utf8 and not content.isascii():
             return "is not valid UTF-8 (older programs often write Windows-1252)"
         return None
+
+
+def _open_without_waiting(path: str, flags: int) -> int:
+    """Opening a FIFO waits for a writer, and a file can be swapped for one."""
+    return os.open(path, flags | getattr(os, "O_NONBLOCK", 0))
 
 
 def _decodes(
