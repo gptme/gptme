@@ -159,6 +159,12 @@ fi
 UPDATE=0
 INSTALLED=
 if [ "$INSTALLER" = "uv" ] && [ "$BOOTSTRAP_UV" -eq 0 ]; then
+  # Before 0.4.20 uv can't update within a range of Pythons, and installing anew would
+  # remove what the user added.
+  if [ "$CHOSEN" -eq 0 ] && [ -d "$(uv tool dir 2>/dev/null)/gptme" ] &&
+    ! uv tool upgrade --python "$UV_PYTHON_RANGE" --help >/dev/null 2>&1; then
+    die "Your uv is too old to update gptme. Update uv first, with \`uv self update\` or the way you installed it, and run this again."
+  fi
   # Such as: gptme v0.39.0 [required: ==0.39.0]
   INSTALLED=$(uv tool list --show-version-specifiers 2>/dev/null | grep '^gptme v' || true)
   if [ -n "$INSTALLED" ]; then

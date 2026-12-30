@@ -195,6 +195,24 @@ def test_says_why_additions_are_lost_when_uv_cannot_update(updating, status):
     assert "packages you added will be gone" in result.stderr
 
 
+def test_uv_too_old_to_update_changes_nothing(updating):
+    """uv before 0.4.20 has no `tool upgrade --python`."""
+    _, home, run = updating
+    uv = home.parent / "bin" / "uv"
+    too_old = '#!/bin/sh\ncase "$*" in "tool upgrade --python"*) exit 2 ;; esac\n'
+    _write(uv, uv.read_text().replace("#!/bin/sh\n", too_old, 1))
+
+    result = run()
+
+    assert result.returncode == 1
+    assert "uv self update" in result.stderr
+    assert "tool install" not in (home / "calls").read_text()
+
+    # Asked for by name, it is installed anew: that works with an old uv too.
+    assert run("--extras", "server").returncode == 0
+    assert "tool install" in (home / "calls").read_text()
+
+
 def test_updates_with_a_uv_that_is_not_on_path_yet(updating):
     """As in the terminal where the installer has just installed uv."""
     _, home, run = updating
