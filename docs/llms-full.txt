@@ -12942,7 +12942,10 @@ Best Practices
 **Keywords**:
 
   - Use specific, relevant terms
-  - Include variations (e.g., "commit", "commits", "committing")
+  - A keyword matches at the start of a word: "commit" also matches "commits" and
+    "committing", but "kill" does not match "skill"
+  - Use a leading ``*`` to match inside words too: ``*error`` matches "TypeError",
+    which ``error`` does not
   - 3-7 keywords per lesson is typical
 
 **Tools**:
@@ -14284,9 +14287,9 @@ action (a release checklist, a private-review rule, a recurring failure mode).
 **When to save a trigger phrase.** Attach ``--keyword`` as you write the memory,
 using the phrase you will actually see in a prompt or tool call. Prefer
 distinctive multi-word phrases and lesson-style wildcards (``deploy*``).
-Keywords match as substrings, so short single words fire inside unrelated
-words: ``ci`` matches "decide", ``pr`` matches "prompt", ``gate`` matches
-"navigate". Names,
+Keywords match at the start of a word but may end inside one, so short single
+words still fire on unrelated words: ``pr`` matches "prompt", ``ci`` matches
+"city". Start a keyword with ``*`` to match inside words too. Names,
 descriptions, and bodies never trigger, so a memory named ``release-rule`` will
 stay silent until you give it keywords. Skip keywords on ambient facts that
 already belong in the index.
@@ -14348,8 +14351,9 @@ the ones you want matched.
 Matching uses the same layered-root precedence as the rest of the store:
 superseded and historical entries stay excluded, a nearer entry of any status
 occupies the name, and index selection does not restrict who can trigger.
-Keywords are case-insensitive substrings; ``*`` matches word characters, never
-spaces or punctuation. Empty keywords and a lone ``*`` are disabled. Each
+Keywords are case-insensitive and match at the start of a word; ``*`` matches
+word characters, never spaces or punctuation, and a leading ``*`` also allows a
+match inside a word. Empty keywords and a lone ``*`` are disabled. Each
 matching keyword scores one point. Equal scores keep name order.
 
 Claude Code hook
@@ -18698,6 +18702,11 @@ These are the current merge criteria in practice:
 - **Clear scope**. Small, surgical PRs move faster than mixed refactor +
   feature bundles.
 
+- **A problem someone can run into**. A bug fix should name the command, config
+  value, file, server response or model output that sets the problem off. We
+  close fixes for values that an earlier check already refuses, or that only
+  our own tests pass in.
+
 - **Enough verification**. Add or update tests when the change affects behavior.
 
 - **Context**. Link the issue when there is one, and explain the user-facing or
@@ -18709,7 +18718,12 @@ These are the current merge criteria in practice:
 How to make your PR easy to merge
 ---------------------------------
 
-- Keep the diff focused on one problem.
+- Keep the diff focused on one problem. Several small fixes of the same kind,
+  such as the same missing check in different places, count as one: put them in
+  one pull request, because each pull request needs its own review and CI run.
+
+- For a bug, show how to set it off from outside: the command or input, what
+  happened, and what happens now.
 
 - Run the relevant tests locally before you push.
 
@@ -18727,7 +18741,7 @@ What slows review down
 
 - A PR that mixes unrelated fixes
 
-- No explanation of why the change exists
+- No explanation of why the change exists, or of how anyone would hit the bug
 
 - Large diffs that require reconstructing design intent from code alone
 
@@ -23769,7 +23783,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 409,556 source lines · 643,142 test lines · generated 2026-12-30T18:57:32+00:00
+Profile: **monorepo** · 409,826 source lines · 643,555 test lines · generated 2026-12-30T19:01:32+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23795,7 +23809,7 @@ Counts exclude prose and configuration files.
 
 # Over threshold
 
-- **≥ 1,500 lines** (55): `gptme/server/api_v2.py` (7,079), `gptme/tui/app.py` (6,732), `gptme/tools/shell.py` (5,064), `gptme/server/session_step.py` (4,715), `gptme/llm/llm_openai.py` (4,241), `webui/src/utils/api.ts` (4,039), `gptme/logmanager/manager.py` (3,859), `gptme/tools/subagent/api.py` (3,307), `gptme/tools/computer.py` (3,016), `gptme/cli/doctor.py` (2,872), `gptme/acp/agent.py` (2,798), `gptme/tools/shell_background.py` (2,724), `gptme/tools/subagent/execution.py` (2,624), `gptme/cli/util.py` (2,482), `gptme/llm/llm_anthropic.py` (2,348), `gptme/cli/cmd_computer.py` (2,196), `gptme/config/user.py` (1,999), `gptme/tools/base.py` (1,999), `webui/src/utils/smd.js` (1,999), `gptme/codeblock.py` (1,998), `gptme/util/gh.py` (1,998), `gptme/mcp/imports.py` (1,996), `gptme/guards/_secret_reach.py` (1,989), `tauri/src-tauri/src/lib.rs` (1,989), `webui/src/hooks/useConversation.ts` (1,987), `gptme/chat.py` (1,985), `gptme/guards/_credential_output.py` (1,963), `gptme/server/api_v2_sessions.py` (1,948), `gptme/cli/main.py` (1,936), `gptme/tools/mcp_adapter.py` (1,912), `webui/src/components/ChatInput.tsx` (1,902), `webui/src/components/ConversationContent.tsx` (1,902), `gptme/mcp/client.py` (1,897), `gptme/tools/autocompact/resume.py` (1,890), `gptme/util/context.py` (1,871), `gptme/server/session_models.py` (1,812), `gptme/tools/browser.py` (1,760), `gptme/hooks/workspace_agents.py` (1,751), `gptme/server/openapi_docs.py` (1,746), `gptme/tools/__init__.py` (1,743), `gptme/tools/python.py` (1,714), `webui/src/components/SetupWizard.tsx` (1,710), `gptme/llm/__init__.py` (1,680), `gptme/tools/shell_selfkill.py` (1,676), `gptme/tools/convert.py` (1,647), `gptme/tools/_browser_playwright.py` (1,638), `gptme/tools/gh.py` (1,636), `gptme/tools/subagent/batch.py` (1,608), `gptme/hooks/guardrails.py` (1,586), `gptme/util/documents.py` (1,583), `gptme/tools/watch.py` (1,578), `gptme/tools/shell_validation.py` (1,575), `gptme/eval/leaderboard.py` (1,531), `gptme/util/review.py` (1,514), `gptme/tools/complete.py` (1,509)
+- **≥ 1,500 lines** (55): `gptme/server/api_v2.py` (7,079), `gptme/tui/app.py` (6,732), `gptme/tools/shell.py` (5,064), `gptme/server/session_step.py` (4,715), `gptme/llm/llm_openai.py` (4,241), `webui/src/utils/api.ts` (4,039), `gptme/logmanager/manager.py` (3,859), `gptme/tools/subagent/api.py` (3,307), `gptme/tools/computer.py` (3,016), `gptme/cli/doctor.py` (2,872), `gptme/acp/agent.py` (2,798), `gptme/tools/shell_background.py` (2,724), `gptme/tools/subagent/execution.py` (2,624), `gptme/cli/util.py` (2,482), `gptme/llm/llm_anthropic.py` (2,348), `gptme/cli/cmd_computer.py` (2,196), `gptme/config/user.py` (1,999), `gptme/tools/base.py` (1,999), `webui/src/utils/smd.js` (1,999), `gptme/codeblock.py` (1,998), `gptme/util/gh.py` (1,998), `gptme/mcp/imports.py` (1,996), `tauri/src-tauri/src/lib.rs` (1,989), `webui/src/hooks/useConversation.ts` (1,987), `gptme/chat.py` (1,985), `gptme/guards/_credential_output.py` (1,963), `gptme/server/api_v2_sessions.py` (1,948), `gptme/cli/main.py` (1,936), `gptme/tools/mcp_adapter.py` (1,912), `webui/src/components/ChatInput.tsx` (1,902), `webui/src/components/ConversationContent.tsx` (1,902), `gptme/guards/_secret_reach.py` (1,897), `gptme/mcp/client.py` (1,897), `gptme/tools/autocompact/resume.py` (1,890), `gptme/util/context.py` (1,871), `gptme/server/session_models.py` (1,812), `gptme/tools/browser.py` (1,760), `gptme/hooks/workspace_agents.py` (1,751), `gptme/server/openapi_docs.py` (1,746), `gptme/tools/__init__.py` (1,743), `gptme/tools/python.py` (1,714), `webui/src/components/SetupWizard.tsx` (1,710), `gptme/llm/__init__.py` (1,680), `gptme/tools/shell_selfkill.py` (1,676), `gptme/tools/convert.py` (1,647), `gptme/tools/_browser_playwright.py` (1,638), `gptme/tools/gh.py` (1,636), `gptme/tools/subagent/batch.py` (1,608), `gptme/hooks/guardrails.py` (1,588), `gptme/util/documents.py` (1,583), `gptme/tools/watch.py` (1,578), `gptme/tools/shell_validation.py` (1,575), `gptme/eval/leaderboard.py` (1,531), `gptme/util/review.py` (1,514), `gptme/tools/complete.py` (1,509)
 - **≥ 3,000 lines** (9): `gptme/server/api_v2.py` (7,079), `gptme/tui/app.py` (6,732), `gptme/tools/shell.py` (5,064), `gptme/server/session_step.py` (4,715), `gptme/llm/llm_openai.py` (4,241), `webui/src/utils/api.ts` (4,039), `gptme/logmanager/manager.py` (3,859), `gptme/tools/subagent/api.py` (3,307), `gptme/tools/computer.py` (3,016)
 
 # Hotspots (size × churn)
@@ -23822,7 +23836,7 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 156,210 | 12,069 | 7% | 2026-12-30 |
+| Core | 156,480 | 12,069 | 7% | 2026-12-30 |
 | Tools | 72,589 | 0 | 0% | 2026-12-30 |
 | Web UI | 69,699 | 81,513 | 54% | 2026-12-30 |
 | Server | 34,585 | 0 | 0% | 2026-12-30 |
@@ -23833,7 +23847,7 @@ Counts exclude prose and configuration files.
 | site | 3,437 | 353 | 9% | 2026-12-30 |
 | docs | 734 | 0 | 0% | 2026-12-30 |
 | .github | 88 | 0 | 0% | 2026-12-30 |
-| Tests | 0 | 548,787 | 100% | 2026-12-30 |
+| Tests | 0 | 549,200 | 100% | 2026-12-30 |
 
 # Trend (weekly git samples)
 
@@ -23846,7 +23860,7 @@ Counts exclude prose and configuration files.
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
 | 2026-W52 | 38b893ea56 | 401,373 | 622,740 | `gptme/server/api_v2.py` (6,983) |
-| 2026-W53 | 4dee450b10 | 409,556 | 643,142 | `gptme/server/api_v2.py` (7,079) |
+| 2026-W53 | ef4cb6db20 | 409,826 | 643,555 | `gptme/server/api_v2.py` (7,079) |
 
 
    :parser: myst_parser.parsers.docutils_

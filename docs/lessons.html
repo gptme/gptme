@@ -875,7 +875,10 @@ between projects, add it to <code class="docutils literal notranslate"><span cla
 <blockquote>
 <div><ul class="simple">
 <li><p>Use specific, relevant terms</p></li>
-<li><p>Include variations (e.g., “commit”, “commits”, “committing”)</p></li>
+<li><p>A keyword matches at the start of a word: “commit” also matches “commits” and
+“committing”, but “kill” does not match “skill”</p></li>
+<li><p>Use a leading <code class="docutils literal notranslate"><span class="pre">*</span></code> to match inside words too: <code class="docutils literal notranslate"><span class="pre">*error</span></code> matches “TypeError”,
+which <code class="docutils literal notranslate"><span class="pre">error</span></code> does not</p></li>
 <li><p>3-7 keywords per lesson is typical</p></li>
 </ul>
 </div></blockquote>

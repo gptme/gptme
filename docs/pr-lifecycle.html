@@ -691,6 +691,10 @@ long discussion.</p></li>
 merge queue before anything reaches <code class="docutils literal notranslate"><span class="pre">master</span></code>.</p></li>
 <li><p><strong>Clear scope</strong>. Small, surgical PRs move faster than mixed refactor +
 feature bundles.</p></li>
+<li><p><strong>A problem someone can run into</strong>. A bug fix should name the command, config
+value, file, server response or model output that sets the problem off. We
+close fixes for values that an earlier check already refuses, or that only
+our own tests pass in.</p></li>
 <li><p><strong>Enough verification</strong>. Add or update tests when the change affects behavior.</p></li>
 <li><p><strong>Context</strong>. Link the issue when there is one, and explain the user-facing or
 architectural reason for the change in the PR body.</p></li>
@@ -701,7 +705,11 @@ real issue, address it or explain why it is a false positive.</p></li>
 <section id="how-to-make-your-pr-easy-to-merge">
 <h2>How to make your PR easy to merge<a class="headerlink" href="#how-to-make-your-pr-easy-to-merge" title="Link to this heading">#</a></h2>
 <ul class="simple">
-<li><p>Keep the diff focused on one problem.</p></li>
+<li><p>Keep the diff focused on one problem. Several small fixes of the same kind,
+such as the same missing check in different places, count as one: put them in
+one pull request, because each pull request needs its own review and CI run.</p></li>
+<li><p>For a bug, show how to set it off from outside: the command or input, what
+happened, and what happens now.</p></li>
 <li><p>Run the relevant tests locally before you push.</p></li>
 <li><p>Include screenshots or terminal output when the change affects UX.</p></li>
 <li><p>Say what you verified, not just what you changed.</p></li>
@@ -714,7 +722,7 @@ first place design context appears.</p></li>
 <ul class="simple">
 <li><p>Red CI or missing verification</p></li>
 <li><p>A PR that mixes unrelated fixes</p></li>
-<li><p>No explanation of why the change exists</p></li>
+<li><p>No explanation of why the change exists, or of how anyone would hit the bug</p></li>
 <li><p>Large diffs that require reconstructing design intent from code alone</p></li>
 <li><p>Repeated force-pushes that invalidate earlier review context</p></li>
 </ul>

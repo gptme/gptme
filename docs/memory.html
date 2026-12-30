@@ -1088,9 +1088,9 @@ action (a release checklist, a private-review rule, a recurring failure mode).</
 <p><strong>When to save a trigger phrase.</strong> Attach <code class="docutils literal notranslate"><span class="pre">--keyword</span></code> as you write the memory,
 using the phrase you will actually see in a prompt or tool call. Prefer
 distinctive multi-word phrases and lesson-style wildcards (<code class="docutils literal notranslate"><span class="pre">deploy*</span></code>).
-Keywords match as substrings, so short single words fire inside unrelated
-words: <code class="docutils literal notranslate"><span class="pre">ci</span></code> matches “decide”, <code class="docutils literal notranslate"><span class="pre">pr</span></code> matches “prompt”, <code class="docutils literal notranslate"><span class="pre">gate</span></code> matches
-“navigate”. Names,
+Keywords match at the start of a word but may end inside one, so short single
+words still fire on unrelated words: <code class="docutils literal notranslate"><span class="pre">pr</span></code> matches “prompt”, <code class="docutils literal notranslate"><span class="pre">ci</span></code> matches
+“city”. Start a keyword with <code class="docutils literal notranslate"><span class="pre">*</span></code> to match inside words too. Names,
 descriptions, and bodies never trigger, so a memory named <code class="docutils literal notranslate"><span class="pre">release-rule</span></code> will
 stay silent until you give it keywords. Skip keywords on ambient facts that
 already belong in the index.</p>
@@ -1144,8 +1144,9 @@ the ones you want matched.</p>
 <p>Matching uses the same layered-root precedence as the rest of the store:
 superseded and historical entries stay excluded, a nearer entry of any status
 occupies the name, and index selection does not restrict who can trigger.
-Keywords are case-insensitive substrings; <code class="docutils literal notranslate"><span class="pre">*</span></code> matches word characters, never
-spaces or punctuation. Empty keywords and a lone <code class="docutils literal notranslate"><span class="pre">*</span></code> are disabled. Each
+Keywords are case-insensitive and match at the start of a word; <code class="docutils literal notranslate"><span class="pre">*</span></code> matches
+word characters, never spaces or punctuation, and a leading <code class="docutils literal notranslate"><span class="pre">*</span></code> also allows a
+match inside a word. Empty keywords and a lone <code class="docutils literal notranslate"><span class="pre">*</span></code> are disabled. Each
 matching keyword scores one point. Equal scores keep name order.</p>
 <section id="claude-code-hook">
 <h3>Claude Code hook<a class="headerlink" href="#claude-code-hook" title="Link to this heading">#</a></h3>
