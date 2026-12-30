@@ -1058,7 +1058,7 @@ For production or multi-user applications, use the xAI Platform API (<code class
 <div class="highlight-sh notranslate"><div class="highlight"><pre><span></span>gptme-auth<span class="w"> </span>login
 </pre></div>
 </div>
-<p>This opens your browser to approve access, then stores a token locally at <code class="docutils literal notranslate"><span class="pre">~/.config/gptme/auth/gptme-cloud-&lt;hash&gt;.json</span></code>. Tokens are refreshed automatically.</p>
+<p>This opens your browser to approve access, then stores a token locally at <code class="docutils literal notranslate"><span class="pre">~/.config/gptme/auth/gptme-cloud-&lt;hash&gt;.json</span></code>. The sign-in is not renewed automatically: when gptme says it has expired, run <code class="docutils literal notranslate"><span class="pre">gptme-auth</span> <span class="pre">login</span></code> again.</p>
 <p><strong>Usage:</strong></p>
 <div class="highlight-sh notranslate"><div class="highlight"><pre><span></span>gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>gptme<span class="w">                                         </span><span class="c1"># uses the recommended model</span>
 gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>gptme/openrouter/anthropic/claude-sonnet-5.5<span class="w">  </span><span class="c1"># names one</span>
