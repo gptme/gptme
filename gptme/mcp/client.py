@@ -1452,10 +1452,11 @@ class MCPClient:
                 pass
 
         if not self._op_lock.acquire(timeout=MCP_CLOSE_TIMEOUT_S):
-            # Hand the teardown to whichever operation releases last, but retry
-            # once without waiting: a release that lands just after the timeout
-            # is still ours, so cleanup stays synchronous and its errors
-            # surface to this caller instead of being swallowed elsewhere.
+            # Arm the handoff for the operation that is still holding the lock,
+            # then retry once without waiting. In the usual case that operation
+            # has finished by now, so close() closes the stack and loop itself
+            # and its caller sees the cleanup errors; otherwise the operation
+            # thread owns the teardown in the deferred path.
             self._teardown_deferred.set()
             if not self._op_lock.acquire(blocking=False):
                 logger.warning(

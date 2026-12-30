@@ -60,6 +60,45 @@ def test_close_timeout_defers_teardown_to_the_inflight_call(client: MCPClient) -
     assert client.stack is None
 
 
+def test_deferred_teardown_copes_with_pending_tasks_on_the_loop(
+    client: MCPClient,
+) -> None:
+    """The releasing operation thread may re-enter a stopped loop that still has
+    tasks on it; the deferred teardown must still close the loop and stack."""
+    started, release = threading.Event(), threading.Event()
+    errors: list[BaseException] = []
+
+    async def call() -> None:
+        asyncio.ensure_future(asyncio.sleep(0.3))  # a task the cancel leaves behind
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        finally:
+            while not release.is_set():
+                await asyncio.sleep(0.01)
+
+    def run() -> None:
+        try:
+            client._run_async(call())
+        except BaseException as e:
+            errors.append(e)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    try:
+        assert started.wait(5)
+        client.close()  # times out; the operation thread finishes the teardown
+        assert not client.loop.is_closed()
+    finally:
+        release.set()
+        thread.join(10)
+    assert not thread.is_alive()
+    assert len(errors) == 1
+    assert client.loop.is_closed()
+    assert client.stack is None
+    assert not client._teardown_deferred.is_set()
+
+
 def test_second_call_is_refused_after_close(client: MCPClient) -> None:
     """A second caller racing with close() is refused, not a teardown-path test."""
     started, release = threading.Event(), threading.Event()
@@ -244,7 +283,10 @@ def test_close_timeout_after_the_final_check_still_tears_down(
 def test_deferred_teardown_interrupt_preserves_the_operation_result(
     client: MCPClient, monkeypatch: pytest.MonkeyPatch, stage: str
 ) -> None:
+    reached = threading.Event()
+
     async def interrupted_cleanup() -> None:
+        reached.set()
         raise KeyboardInterrupt
 
     monkeypatch.setattr(client, stage, interrupted_cleanup)
@@ -259,6 +301,7 @@ def test_deferred_teardown_interrupt_preserves_the_operation_result(
     except KeyboardInterrupt:
         pytest.fail("deferred cleanup let a raw KeyboardInterrupt escape")
     assert result == 42
+    assert reached.is_set(), f"{stage} never ran, so nothing was interrupted"
     assert client.loop.is_closed()
     assert client.stack is None
 
