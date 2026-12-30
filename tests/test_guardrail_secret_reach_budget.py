@@ -444,6 +444,7 @@ def test_dot_folders_do_not_starve_a_named_match(
 def test_dot_folder_group_keeps_a_scan_share(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named_count: int
 ) -> None:
+    from gptme.guards._secret_reach import _Budget
     from gptme.hooks import _secret_reach
 
     monkeypatch.chdir(tmp_path)
@@ -456,7 +457,7 @@ def test_dot_folder_group_keeps_a_scan_share(
     def expand(*_args: object, **_kwargs: object) -> Iterator[str]:
         return iter([".", "..", *named])
 
-    def consume(path: str, *, budget: _secret_reach._Budget, **_kwargs: object) -> None:
+    def consume(path: str, *, budget: _Budget, **_kwargs: object) -> None:
         # Exercise only allocation, with no file reads or secret material.
         allocations.append((path, budget.remaining))
         budget.remaining = 0
