@@ -53,7 +53,7 @@ class SkillManifest:
     skills: dict[str, InstalledSkill] = field(default_factory=dict)
 
     def save(self, path: Path) -> None:
-        """Save manifest to YAML file."""
+        """Save manifest to YAML file atomically."""
         data = {
             "version": "1",
             "skills": {
@@ -67,8 +67,29 @@ class SkillManifest:
                 for name, skill in self.skills.items()
             },
         }
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(yaml.dump(data, default_flow_style=False), encoding="utf-8")
+        target_path = Path(os.path.realpath(path))
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        content = yaml.dump(data, default_flow_style=False)
+        existing_mode = (
+            stat.S_IMODE(target_path.stat().st_mode) if target_path.exists() else None
+        )
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{target_path.name}.",
+            suffix=".tmp",
+            dir=target_path.parent,
+        )
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(content)
+                f.flush()
+                os.fsync(f.fileno())
+            if existing_mode is not None:
+                os.chmod(tmp_path, existing_mode)
+            os.replace(tmp_path, target_path)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
 
     @classmethod
     def load(cls, path: Path) -> "SkillManifest":

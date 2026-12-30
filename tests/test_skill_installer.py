@@ -245,6 +245,75 @@ class TestSkillManifest:
         manifest = SkillManifest.load(path)
         assert manifest.skills == {}
 
+    def test_save_is_atomic_on_failure(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        import os
+
+        manifest_dir = tmp_path / "manifests"
+        path = manifest_dir / "manifest.yaml"
+        original = SkillManifest(
+            skills={
+                "keep-me": InstalledSkill(
+                    name="keep-me",
+                    version="1.0.0",
+                    source="local",
+                    install_path=str(tmp_path / "keep-me"),
+                    installed_at="2026-01-01T00:00:00Z",
+                )
+            }
+        )
+        original.save(path)
+        original_content = path.read_text(encoding="utf-8")
+
+        def failing_replace(src, dst):
+            raise OSError("No space left on device")
+
+        monkeypatch.setattr(os, "replace", failing_replace)
+
+        updated = SkillManifest()
+        with pytest.raises(OSError, match="No space left on device"):
+            updated.save(path)
+
+        assert path.read_text(encoding="utf-8") == original_content
+        # No leftover temp files in parent directory
+        assert [p.name for p in manifest_dir.iterdir()] == ["manifest.yaml"]
+
+    def test_save_preserves_symlink_and_mode(self, tmp_path: Path):
+        import stat
+
+        target = tmp_path / "real-manifest.yaml"
+        link = tmp_path / "installed-skills.yaml"
+        manifest = SkillManifest(
+            skills={
+                "skill-a": InstalledSkill(
+                    name="skill-a",
+                    version="1.0.0",
+                    source="local",
+                    install_path=str(tmp_path / "skill-a"),
+                    installed_at="2026-01-01T00:00:00Z",
+                )
+            }
+        )
+        manifest.save(target)
+        target.chmod(0o640)
+        link.symlink_to(target)
+
+        manifest.skills["skill-b"] = InstalledSkill(
+            name="skill-b",
+            version="2.0.0",
+            source="local",
+            install_path=str(tmp_path / "skill-b"),
+            installed_at="2026-01-02T00:00:00Z",
+        )
+        manifest.save(link)
+
+        assert link.is_symlink()
+        assert link.resolve() == target.resolve()
+        assert stat.S_IMODE(target.stat().st_mode) == 0o640
+        loaded = SkillManifest.load(link)
+        assert set(loaded.skills.keys()) == {"skill-a", "skill-b"}
+
 
 class TestInitSkill:
     def test_init_creates_skill(self, tmp_path: Path):
