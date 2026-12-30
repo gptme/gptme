@@ -897,7 +897,7 @@ def api_conversation_step(conversation_id: str):
                         "error": event.get("error", "Unknown error"),
                         "session_id": session_id,
                     }
-                ), _early_error_status(event.get("error"))
+                ), _early_error_status(event.get("error"), event.get("code"))
             if event_type == "generation_progress":
                 # First token received — LLM call succeeded
                 return flask.jsonify(

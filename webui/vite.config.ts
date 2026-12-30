@@ -2,6 +2,7 @@ import { defineConfig, searchForWorkspaceRoot } from 'vite';
 import react from '@vitejs/plugin-react-swc';
 import { fileURLToPath } from 'url';
 import { componentTagger } from 'lovable-tagger';
+import { Features } from 'lightningcss';
 
 const isExtensionBuild = process.env.VITE_EXTENSION_BUILD === '1';
 
@@ -48,6 +49,15 @@ export default defineConfig(({ mode }) => ({
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
+    },
+  },
+  css: {
+    lightningcss: {
+      // The build minifies CSS with lightningcss. For browsers older than :dir()
+      // it rewrites :dir(rtl) into :lang(ar), :lang(he) and so on, which never
+      // match on the <html lang="en"> page, so right-to-left rules would do
+      // nothing in the built app (#7666). Keep :dir() as written.
+      exclude: Features.DirSelector,
     },
   },
   build: {

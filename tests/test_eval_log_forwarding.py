@@ -1,13 +1,17 @@
 """Log forwarding from eval workers: delivery, sweep safety and logger levels."""
 
 import logging
+import logging.handlers
+import signal
+import threading
+import time
 from concurrent.futures import Future
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
-from gptme.eval.run import run_evals
+from gptme.eval.run import EvalInterrupted, run_evals
 from gptme.eval.types import CaseResult, EvalResult, EvalSpec, ModelConfig
 
 
@@ -197,3 +201,127 @@ def test_forwarded_worker_keeps_parent_logger_levels():
         root.handlers[:] = saved[0]
         root.setLevel(saved[1])
         httpx_logger.setLevel(saved[2])
+
+
+def test_dead_manager_does_not_discard_interrupted_results():
+    """Closing log forwarding must let ``EvalInterrupted`` and its results through."""
+    import multiprocessing
+
+    from gptme.eval.main import _forward_worker_logs
+
+    root = logging.getLogger()
+    saved_handlers = root.handlers[:]
+    root.handlers[:] = [_RecordSink()]
+    before = set(multiprocessing.active_children())
+    interrupted = EvalInterrupted({})
+    try:
+        with pytest.raises(EvalInterrupted) as exc_info, _forward_worker_logs():
+            for process in set(multiprocessing.active_children()) - before:
+                process.kill()
+                process.join()
+            raise interrupted
+    finally:
+        root.handlers[:] = saved_handlers
+    assert exc_info.value is interrupted
+
+
+@pytest.mark.skipif(
+    not hasattr(signal, "pthread_kill"), reason="needs signal.pthread_kill"
+)
+def test_repeated_ctrl_c_while_closing_loses_neither_results_nor_logs():
+    """Ctrl-C while the last record is being handled: cleanup still finishes."""
+    import multiprocessing
+
+    from gptme.eval.main import _forward_worker_logs
+
+    real_stop = logging.handlers.QueueListener.stop
+    handling, stopping, release = (threading.Event() for _ in range(3))
+
+    class SlowSink(_RecordSink):
+        def emit(self, record):
+            handling.set()
+            release.wait(10)
+            super().emit(record)
+
+    def stop(self):
+        stopping.set()
+        real_stop(self)
+
+    main = threading.main_thread().ident
+    assert main is not None
+
+    def press_ctrl_c():
+        # The record is still being handled, so the stop can't be over yet.
+        if handling.wait(10) and stopping.wait(10):
+            for _ in range(5):
+                time.sleep(0.05)
+                signal.pthread_kill(main, signal.SIGINT)
+            time.sleep(0.05)
+        release.set()
+
+    root = logging.getLogger()
+    saved_handlers = root.handlers[:]
+    sink = SlowSink()
+    root.handlers[:] = [sink]
+    saved_sigint = signal.signal(signal.SIGINT, signal.default_int_handler)
+    before = set(multiprocessing.active_children())
+    interrupted = EvalInterrupted({})
+    presser = threading.Thread(target=press_ctrl_c)
+    try:
+        with (
+            patch.object(logging.handlers.QueueListener, "stop", stop),
+            pytest.raises(KeyboardInterrupt) as exc_info,
+            _forward_worker_logs() as forwarding,
+        ):
+            assert forwarding is not None
+            record = {"msg": "last", "levelno": logging.WARNING}
+            forwarding.queue.put(logging.makeLogRecord(record))
+            presser.start()
+            raise interrupted
+        # A late Ctrl-C must not abort the test run itself.
+        handler = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        # Read these before the cleanup could finish in the background.
+        messages = [record.getMessage() for record in sink.records]
+        children = set(multiprocessing.active_children()) - before
+    finally:
+        release.set()
+        if presser.ident is not None:  # started
+            presser.join()
+        signal.signal(signal.SIGINT, saved_sigint)
+        root.handlers[:] = saved_handlers
+    assert exc_info.value is interrupted
+    assert messages == ["last"]
+    assert children == set()
+    assert handler is signal.default_int_handler
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        "multiprocessing.managers.SyncManager.Queue",
+        "logging.handlers.QueueListener.start",
+    ],
+)
+def test_failed_setup_leaves_no_manager_process(broken):
+    import multiprocessing
+
+    from gptme.eval.main import _forward_worker_logs
+
+    root = logging.getLogger()
+    saved_handlers = root.handlers[:]
+    root.handlers[:] = [_RecordSink()]
+    before = set(multiprocessing.active_children())
+    try:
+        # ``exc_info`` holds the traceback, so the manager can't be collected
+        # (which would also end its process) before the check.
+        with (
+            patch(broken, side_effect=OSError("no")),
+            pytest.raises(OSError, match="no") as exc_info,
+            _forward_worker_logs(),
+        ):
+            pass
+        left = set(multiprocessing.active_children()) - before
+        del exc_info
+        assert left == set()
+    finally:
+        root.handlers[:] = saved_handlers

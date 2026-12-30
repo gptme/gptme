@@ -33,6 +33,7 @@ from ..config.user import (
     get_user_config_paths,
 )
 from ..credentials import STORED_CREDENTIALS_SOURCE, get_stored_api_key
+from ..util.env_file import load_user_dotenv
 from ..util.stdio import allow_unencodable_stdout
 from ..util.terminal import set_env_hint
 
@@ -652,6 +653,9 @@ def main(check: bool = False, verbose: bool = False) -> None:
     allow_unencodable_stdout()
     if verbose:
         logging.basicConfig(level=logging.DEBUG)
+    # gptme reads keys from the user's .env files, so a key kept only there
+    # must count as configured here too (gptme/gptme#7672).
+    load_user_dotenv()
 
     try:
         sys.exit(_run_wizard(check_only=check))

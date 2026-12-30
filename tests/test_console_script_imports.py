@@ -187,6 +187,37 @@ def test_console_script_help_imports(name: str) -> None:
     )
 
 
+@pytest.mark.parametrize("args", [("recall", "--backend", "overlap"), ("match",)])
+def test_memory_hook_commands_import_only_yaml(
+    args: tuple[str, ...], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Hooks run these on every prompt, so check a real run and not only --help."""
+    from gptme.memory import MemoryEntry
+
+    memories = tmp_path / "memory"
+    memories.mkdir()
+    entry = MemoryEntry(name="deploy", keywords=["staging server"], body="Restart it.")
+    (memories / "deploy.md").write_text(entry.to_markdown())
+    monkeypatch.setenv("GPTME_MEMORY_DIRS", str(memories))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    proc = _run(
+        _scripts()["gptme-util"],
+        "gptme-util",
+        "memory",
+        *args,
+        "--prompt",
+        "restart the staging server",
+    )
+    assert proc.returncode == 0, proc.stderr
+    output, _, modules = proc.stdout.partition("PROBE:")
+    assert "deploy" in output, "the command must find the entry, or it proves nothing"
+    loaded = set(json.loads(modules))
+    tops = {m.split(".")[0] for m in loaded}
+    heavy = {m for m in HEAVY_INTERNAL if m in loaded}
+    heavy |= {*HEAVY_THIRD_PARTY, *FORBIDDEN} & tops
+    assert heavy <= {"yaml"}, f"memory {args[0]} now loads {sorted(heavy)}; defer it"
+
+
 def test_util_completion_does_not_import_subcommands() -> None:
     """Tab completion lists commands; it must not import their modules."""
     code = (

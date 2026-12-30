@@ -534,7 +534,7 @@ async def test_work_overview_no_children_shows_message(tmp_path):
 
         content = app.screen.query_one("#work-overview-content", Static)
         rendered = str(content.render())
-        assert "(No children or monitors for this conversation)" in rendered
+        assert "(No children, monitors or jobs for this conversation)" in rendered
 
 
 @pytest.mark.asyncio

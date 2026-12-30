@@ -7,6 +7,7 @@ and redirection detection in gptme/tools/shell_validation.py.
 import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -2069,6 +2070,78 @@ class TestSensitiveArgs:
         """`~alice/repos/project/README.md` is not a sensitive path — should be auto-approved."""
         assert is_allowlisted("cat ~alice/repos/project/README.md")
 
+    @pytest.mark.parametrize(
+        ("command", "allowed"),
+        [
+            ("cat ~svc/etc/hostname", False),
+            ("head ~svc/proc/self/environ", False),
+            ("cat < ~svc/etc/hostname", False),
+            ("ls ~svc", False),
+            ("cat ~carol/.ssh/id_rsa", False),
+            ("cat ~carol/notes.txt", True),
+            ("cat ~+/notes.txt", False),
+            ("cat ~-/notes.txt", False),
+            ("cat ~1/notes.txt", False),
+            ("grep ~- notes.txt", True),
+            ("grep '~=' notes.txt", True),
+        ],
+    )
+    def test_tilde_username_is_expanded(self, monkeypatch, tmp_path, command, allowed):
+        """`~svc/etc` is `/etc` when the home of that account is `/`."""
+        pwd = pytest.importorskip("pwd")
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        homes = {"svc": "/", "carol": "/home/carol"}
+        monkeypatch.setattr(
+            pwd, "getpwnam", lambda name: SimpleNamespace(pw_dir=homes[name])
+        )
+        assert is_allowlisted(command, tmp_path) is allowed
+
+    @pytest.mark.parametrize("name", ["~", "~nobody-here"])
+    def test_file_named_like_a_home_asks(self, monkeypatch, tmp_path, name):
+        """Quoted, `~/x` is a path in the current folder, which may hold a link."""
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        assert is_allowlisted(f"cat '{name}/etc/hostname'", tmp_path)
+        (tmp_path / name).symlink_to("/")
+        assert not is_allowlisted(f"cat '{name}/etc/hostname'", tmp_path)
+        assert not is_allowlisted(f"cd '{name}/etc' && cat hostname", tmp_path)
+
+    def test_quoted_tilde_link_asks_without_a_workspace(self, monkeypatch, tmp_path):
+        """With no workspace given, the folder the process is in is the one to look at."""
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "~").symlink_to("/")
+        assert not is_allowlisted("cat '~/etc/hostname'")
+
+    def test_misaligned_quotes_do_not_make_a_name_a_home(self, monkeypatch, tmp_path):
+        """Two lexings can give the same word count with the words shifted."""
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        (tmp_path / "~").symlink_to("/")
+        assert not is_allowlisted("cat \"x \\\" 'y\" z '~/etc/hostname'", tmp_path)
+        # Shifted one way and back: same count, same words, other quote pairing.
+        shifted = (
+            'cat "\\" ~/etc/hostname \\"" \'~/etc/hostname\' "a\\" \'b" c e f \'d\''
+        )
+        assert not is_allowlisted(shifted, tmp_path)
+
+    @pytest.mark.parametrize("command", ["cat ~?", "cat ~*/x", "cat ~[x]"])
+    def test_glob_in_a_tilde_prefix_asks(self, tmp_path, command):
+        """`~?` is not a home, so the shell matches it against the folder's names."""
+        (tmp_path / "~x").symlink_to("/etc/hostname")
+        assert not is_allowlisted(command, tmp_path)
+
+    def test_folder_named_tilde_does_not_hide_the_home(self, monkeypatch, tmp_path):
+        """An unquoted `~` is the home folder, so a `~` folder next to it is no reason to ask."""
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        (tmp_path / "~").mkdir()
+        for command in ("cat ~/README.md", "ls ~", "ls ~/projects"):
+            assert is_allowlisted(command, tmp_path), command
+        assert not is_allowlisted("cat '~/README.md'", tmp_path)
+        # Where the quotes cannot be read apart, the `~` may be a name: ask.
+        assert not is_allowlisted('cat "\\"" ~/README.md', tmp_path)
+        # Any quoted character in the prefix makes it a name, not a home.
+        for command in ('cat ~"/"README.md', "cat ~\\/README.md", 'cat "~"/README.md'):
+            assert not is_allowlisted(command, tmp_path), command
+
 
 # ── P2: Unquoted backtick detection ─────────────────────────────────────────
 
@@ -2324,6 +2397,46 @@ class TestGHSAVariantFlags:
 
     def test_sort_temporary_directory(self):
         assert not is_allowlisted("sort -T /tmp/attacker big.txt")
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "tree -Lo 1 out.txt",
+            "tree -aLo 1 out.txt",
+            "tree -Po x out.txt",
+            "tree -Io x out.txt",
+            "tree -Ho x out.txt",
+            "tree -To x out.txt",
+            "tree -L1o out.txt",
+            # --hintro and --houtro take the next word, so -o is a flag here.
+            "tree --hintro -L -o out.txt",
+            "tree --houtro -aL -o out.txt",
+        ],
+    )
+    def test_tree_flag_after_a_value_flag_is_read_as_a_flag(self, cmd):
+        """``tree`` has no attached values: ``-Lo 1 FILE`` is ``-L 1 -o FILE``."""
+        assert not flags_permitted(cmd)
+        assert not is_allowlisted(cmd)
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "tree -R -L 1 .",
+            "tree -aRL 1 src",
+            "tree -L 1 -R src",
+            "tree -H . -R -L 1 src",
+        ],
+    )
+    def test_tree_recurse_flag_is_not_allowlisted(self, cmd):
+        """``tree -R`` writes index files, so it asks like ``-o``."""
+        assert not flags_permitted(cmd)
+        assert not is_allowlisted(cmd)
+
+    @pytest.mark.parametrize(
+        "cmd", ["tree -L 2", "tree -L2 src", "tree -aL 2 src", "tree -I build -L 1"]
+    )
+    def test_tree_with_a_depth_or_a_pattern_is_still_allowlisted(self, cmd):
+        assert is_allowlisted(cmd)
 
     def test_unknown_future_flag_requires_confirmation(self):
         """The point of the model: a flag we have never heard of prompts."""

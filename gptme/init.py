@@ -75,7 +75,8 @@ def init(
         interactive=interactive, no_confirm=no_confirm, server=server
     )
     if _init_done:
-        logger.warning("init() called twice, ignoring")
+        # Expected: every in-process subagent chat re-enters here.
+        logger.debug("init() called twice, only updating the tool format")
         # Always update tool_format even on re-entry, as it may differ
         # between conversations in the same process (e.g. test suite, nested
         # subagent chats). Context-local: a subagent thread's format must not

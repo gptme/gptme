@@ -136,10 +136,13 @@ class MemoryEntry:
 
     def description_in(self, text: str) -> bool:
         """Whether ``text`` says the description, as whole words."""
-        description = re.escape(" ".join(self.description.split()).casefold())
+        description = " ".join(self.description.split()).casefold()
         text = " ".join(text.split()).casefold()
+        # Compiling a regex per entry is slow, and most bodies don't have the text.
+        if description not in text:
+            return False
         # Whole words: "Use uv" is not in "Use uvloop".
-        return re.search(rf"(?<!\w){description}(?!\w)", text) is not None
+        return re.search(rf"(?<!\w){re.escape(description)}(?!\w)", text) is not None
 
     def index_line(self) -> str:
         line = f"- [{self.index_title}]({self.filename}) — {self.description}"
@@ -236,6 +239,37 @@ def split_frontmatter(text: str) -> tuple[str, str] | None:
     if not m:
         return None
     return m.group(1), text[m.end() :]
+
+
+_NAME_KEY_RE = re.compile(r"name[\"']?\s*:")
+# A one-word name, quoted or not: no comment, continuation line, or YAML constant.
+# Only on the first line, since a later one can be inside a quoted string.
+_PLAIN_NAME_RE = re.compile(
+    r"\Aname: (?!(?i:true|false|null)$)([\"']?)([A-Za-z][\w-]{3,})\1$(?!\n[ \t\n#])",
+    re.MULTILINE | re.ASCII,
+)
+# Escapes that can spell a letter, and so hide a ``keywords`` or ``name`` key.
+_LETTER_ESCAPE_RE = re.compile(r"\\[xuU]")
+
+
+def name_if_no_keywords(text: str) -> str | None:
+    """The name of an entry that certainly has no keywords, without parsing YAML.
+
+    ``None`` means "parse it to find out": the frontmatter mentions keywords, or
+    is written in a way (escapes, several ``name:`` keys) this check can't read.
+    """
+    parts = split_frontmatter(text)
+    if parts is None:
+        return None
+    raw = parts[0]
+    if (
+        "keywords" in raw
+        or _LETTER_ESCAPE_RE.search(raw)
+        or len(_NAME_KEY_RE.findall(raw)) != 1
+    ):
+        return None
+    m = _PLAIN_NAME_RE.match(raw)
+    return m.group(2) if m else None
 
 
 def _lenient_load(raw: str) -> dict[str, Any]:

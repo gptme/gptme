@@ -35,6 +35,8 @@ _RETRY_SECONDS = 600.0
 
 _warned_models: set[str] = set()
 
+_ENCODE_PIECE_CHARS = 100_000
+
 logger = logging.getLogger(__name__)
 
 
@@ -294,6 +296,25 @@ def _hash_content(content: str) -> str:
     return hashlib.sha256(content.encode()).hexdigest()
 
 
+def encode_text(tokenizer: "tiktoken.Encoding", text: str) -> list[int]:
+    """Tokenize ``text``, with special tokens like ``<|endoftext|>`` as plain text.
+
+    tiktoken's regex gives up with a ValueError on about a million blanks in a row,
+    which a command or a file can contain. Such text is tokenized in pieces: where
+    two pieces meet, the tokens can differ slightly from those of the whole.
+    """
+    try:
+        return tokenizer.encode(text, disallowed_special=[])
+    except ValueError:
+        return [
+            token
+            for start in range(0, len(text), _ENCODE_PIECE_CHARS)
+            for token in tokenizer.encode(
+                text[start : start + _ENCODE_PIECE_CHARS], disallowed_special=[]
+            )
+        ]
+
+
 def len_tokens(content: "str | Message | list[Message]", model: str) -> int:
     """Get the number of tokens in a string, message, or list of messages.
 
@@ -318,7 +339,7 @@ def len_tokens(content: "str | Message | list[Message]", model: str) -> int:
     # Calculate and cache
     tokenizer = get_tokenizer(model)
     if tokenizer is not None:
-        count = len(tokenizer.encode(content, disallowed_special=[]))
+        count = len(encode_text(tokenizer, content))
         # Only cache real token counts — approximations are not cached so that
         # accurate counts are used if the tokenizer later becomes available
         # (e.g. after network recovery in an offline environment).

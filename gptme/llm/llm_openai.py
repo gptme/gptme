@@ -15,6 +15,7 @@ from functools import lru_cache, wraps
 from itertools import takewhile
 from threading import Lock
 from typing import TYPE_CHECKING, Any, NoReturn, cast
+from urllib.parse import urlsplit
 
 import requests
 
@@ -91,6 +92,7 @@ from .retry_policy import (
     outlasts_retries,
     retry_delay_for_error,
 )
+from .sent_keys import record_sent_key
 from .subagent_deadline import (
     remaining_subagent_timeout,
     subagent_request_timeout,
@@ -661,8 +663,9 @@ def _create_responses_with_reasoning_retry(
 
 _VALID_VERBOSITY = {"low", "medium", "high"}
 _verbosity_warned = False  # warn at most once per process lifetime
-# Azure calls GPT-3.5 `gpt-35-turbo`; it is not a future GPT-35 model.
-_GPT5_PLUS_RE = re.compile(r"^gpt-(?!35-turbo(?:-|$))(?:[5-9]|\d\d)")
+# On Azure the name is the user's own deployment name, often without the dot:
+# `gpt-35-turbo` is GPT-3.5 and `gpt-41` is GPT-4.1, so only 10-29 are two digits.
+_GPT5_PLUS_RE = re.compile(r"^gpt-(?:[5-9]|[12]\d)")
 
 
 def _supports_verbosity(model_meta: ModelMeta) -> bool:
@@ -1079,7 +1082,7 @@ def get_client(provider: Provider) -> OpenAI:
     """Get client for specific provider, initializing if needed."""
     if provider not in clients:
         init(provider, get_config())
-    return clients[provider]
+    return record_sent_key(clients[provider])
 
 
 def has_client(provider: Provider) -> bool:
@@ -1178,6 +1181,30 @@ def _is_proxy(client: OpenAI) -> bool:
         proxy_url = proxy_url + "/messages"
     # Normalize URLs for comparison (remove trailing slashes)
     return str(client.base_url).rstrip("/") == proxy_url.rstrip("/")
+
+
+class NotAChatReplyError(ValueError):
+    """The server answered, but with something other than a chat reply."""
+
+
+def _describe_non_json_reply(provider: str, client: OpenAI, http_response) -> str:
+    """Explain a reply that the SDK could only read as text, such as a web page.
+
+    The text goes into the conversation, so only scheme, host and port of the
+    URL are named: a login or a path can carry credentials.
+    """
+    from .recovery import _netloc  # fmt: skip
+
+    content_type = http_response.headers.get("content-type", "").split(";")[0]
+    kind = "a web page" if "html" in content_type else "something that isn't JSON"
+    url = urlsplit(str(http_response.url))
+    server = f"{url.scheme}://{_netloc(url.hostname or '', url.port)}"
+    text = f"{provider} answered {server} with {kind}, not a chat reply."
+    if (provider == "local" or is_custom_provider(provider)) and not urlsplit(
+        str(client.base_url)
+    ).path.rstrip("/").endswith("/v1"):
+        text += " Check the base URL: it usually ends in /v1."
+    return text
 
 
 def _handle_openai_transient_error(
@@ -1958,6 +1985,11 @@ def chat(
         else:
             raise
     response = raw_response.parse()
+    if isinstance(response, str):
+        # A body that isn't JSON, usually a web page at a base URL without /v1.
+        raise NotAChatReplyError(
+            _describe_non_json_reply(provider, client, raw_response.http_response)
+        )
     if _used_relaxed_fallback:
         _remember_openrouter_relaxed(f"{provider}:{model_meta.model}")
     _or_provider = (
@@ -2471,6 +2503,12 @@ def _stream_responses(
         nonlocal incomplete
         incomplete = True
 
+    empty_message = False
+
+    def _capture_empty_message() -> None:
+        nonlocal empty_message
+        empty_message = True
+
     def _capture_usage(usage: Any) -> None:
         nonlocal captured_metadata
         captured_metadata = _record_usage(
@@ -2508,6 +2546,7 @@ def _stream_responses(
                 usage_callback=_capture_usage,
                 model_callback=_capture_model,
                 incomplete_callback=_capture_incomplete,
+                empty_message_callback=_capture_empty_message,
             ):
                 output.append(chunk)
                 yield chunk
@@ -2530,6 +2569,11 @@ def _stream_responses(
         captured_metadata = cast(
             MessageMetadata,
             {**(captured_metadata or {"model": model}), "incomplete": True},
+        )
+    if empty_message:
+        captured_metadata = cast(
+            MessageMetadata,
+            {**(captured_metadata or {"model": model}), "empty_message": True},
         )
     return phases.metadata(captured_metadata, "".join(output))
 
@@ -2802,6 +2846,17 @@ def _stream_with_client(
                 _used_relaxed_fallback = True
             else:
                 raise
+
+        # A web page has no events, so the stream would end without a finish
+        # reason and be retried for minutes. Say what it is instead.
+        _stream_http = getattr(_stream_obj, "response", None)
+        if _stream_http is not None and "html" in str(
+            _stream_http.headers.get("content-type", "")
+        ):
+            _stream_obj.close()
+            raise NotAChatReplyError(
+                _describe_non_json_reply(provider, client, _stream_http)
+            )
 
         # Capture which subprovider OpenRouter actually used before consuming the
         # stream. The x-openrouter-provider header is available on the initial
@@ -3806,7 +3861,6 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
     proxy_key = config.get_env("LLM_PROXY_API_KEY")
     proxy_url = config.get_env("LLM_PROXY_URL")
 
-    proxied = bool(proxy_key and proxy_url)
     if proxy_key and proxy_url:
         # Use proxy for models endpoint
         # Strip /messages from proxy URL and replace with /models
@@ -3843,7 +3897,7 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
         entry_error: Exception | None = None
         for model in raw_models:
             try:
-                models.append(openrouter_model_to_modelmeta(model, proxied=proxied))
+                models.append(openrouter_model_to_modelmeta(model))
             except (
                 AttributeError,
                 KeyError,
@@ -3953,7 +4007,15 @@ def _get_openai_compatible_models(
 
 
 def _positive_int(value: object) -> int | None:
-    """Listings are untrusted: accept only a positive int (bool is an int subclass)."""
+    """Read a positive whole number from an untrusted model listing, else None.
+
+    Some OpenAI-compatible servers send ``32768.0`` or ``"32768"``. Those name a real
+    limit, so they are converted. Bools (an int subclass) are not numbers here.
+    """
+    if (isinstance(value, float) and value.is_integer()) or (
+        isinstance(value, str) and re.fullmatch(r"[0-9]{1,18}", value)
+    ):
+        value = int(value)
     if isinstance(value, int) and not isinstance(value, bool) and value > 0:
         return value
     return None
@@ -4017,13 +4079,8 @@ def _per_million(price_per_token: object) -> float:
     return price
 
 
-def openrouter_model_to_modelmeta(
-    model_data: dict, *, proxied: bool = False
-) -> ModelMeta:
-    """Convert OpenRouter model data to ModelMeta object.
-
-    ``proxied`` marks data from the Supabase models proxy, which pre-prefixes IDs.
-    """
+def openrouter_model_to_modelmeta(model_data: dict) -> ModelMeta:
+    """Convert OpenRouter model data to ModelMeta object."""
     pricing = model_data.get("pricing", {})
     price_input = _per_million(pricing.get("prompt", 0))
     price_output = _per_million(pricing.get("completion", 0))
@@ -4072,11 +4129,11 @@ def openrouter_model_to_modelmeta(
 
     # The Supabase models proxy pre-prefixes IDs (e.g.
     # "openrouter/anthropic/claude-3-5-sonnet") and ModelMeta.full adds the
-    # provider prefix again, so strip it there. OpenRouter's own API has genuine
-    # IDs starting with "openrouter/" ("openrouter/free", "openrouter/auto"),
-    # which must be kept.
+    # provider prefix again, so strip it there. OpenRouter's own IDs have two
+    # parts, and some start with "openrouter/" ("openrouter/free",
+    # "openrouter/auto"): keep those, also when another proxy passes them on.
     model_id = model_data.get("id", "")
-    if proxied:
+    if model_id.count("/") > 1:
         model_id = model_id.removeprefix("openrouter/")
 
     return ModelMeta(

@@ -464,6 +464,8 @@ def device_flow_authenticate(
         # A longer interval would sleep past the deadline before the first poll.
         if not 0 <= interval < expires_in:
             raise ValueError(f"interval out of range: {interval}")
+        # Zero would poll in a tight loop for as long as the code is valid.
+        interval = max(interval, 1)
     except (KeyError, TypeError, ValueError, OverflowError, OSError) as e:
         raise RuntimeError(f"Invalid device authorization response: {e}") from e
 

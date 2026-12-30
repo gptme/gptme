@@ -812,6 +812,10 @@ jobs:
         with:
           projectPath: tauri
           releaseId: ${{ steps.release.outputs.id }}
+          # Tauri notarizes the .app but not the .dmg around it (#7698).
+          # Notarize and staple the .dmg before the action uploads it. Runs
+          # the workflow's copy, so a recovery of an older tag gets it too.
+          tauriScript: bash ../.workflow-actions/tauri/scripts/release-macos.sh
           releaseBody: ${{ steps.release.outputs.notes }}
           args: ${{ matrix.args }} ${{ steps.updater.outputs.extra }}
 

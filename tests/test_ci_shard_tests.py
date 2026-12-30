@@ -241,3 +241,40 @@ def test_only_restricts_sharding_to_listed_files(
     args = ["--shard", "1", "--total", "1", "--roots", "tests"]
     assert ci_shard_tests.main([*args, "--only", "selected.txt"]) == 0
     assert capsys.readouterr().out == "tests/test_a.py\ntests/test_c.py\n"
+
+
+def test_discover_perf_test_files_and_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_decorator.py").write_text(
+        "import pytest\n@pytest.mark.perf\ndef test_a(): pass\n"
+    )
+    (tmp_path / "tests" / "test_module_mark.py").write_text(
+        "import pytest\npytestmark = pytest.mark.perf\ndef test_b(): pass\n"
+    )
+    (tmp_path / "tests" / "test_plain.py").write_text(
+        "def test_c():\n    # mentions perf in comment only\n    pass\n"
+    )
+    monkeypatch.chdir(tmp_path)
+
+    assert ci_shard_tests.discover_perf_test_files(("tests",), base_dir=tmp_path) == [
+        "tests/test_decorator.py",
+        "tests/test_module_mark.py",
+    ]
+    assert (
+        ci_shard_tests.main(["--perf-files", "--roots", "tests", "--format", "space"])
+        == 0
+    )
+    assert (
+        capsys.readouterr().out == "tests/test_decorator.py tests/test_module_mark.py\n"
+    )
+
+
+def test_repo_perf_files_match_pytest_marker() -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    perf_files = ci_shard_tests.discover_perf_test_files(("tests",), base_dir=repo_root)
+    assert "tests/test_perf.py" in perf_files
+    assert "tests/test_perf_tui.py" in perf_files
+    assert "tests/test_mcp_load_preview.py" in perf_files
+    assert len(perf_files) < 20

@@ -489,6 +489,81 @@ from gptme.message import Message
     assert "not-a-message" in msgs[0].content
 
 
+_TWO_PICTURES = """\
+from gptme.message import Message
+def look(name):
+    return Message("system", f"picture {name}")
+"""
+
+
+@pytest.fixture
+def in_process(monkeypatch):
+    """Not the Jupyter kernel, which gptme picks where ipykernel is installed."""
+    monkeypatch.setattr("gptme.tools.python._resolve_kernel_backend", lambda: False)
+
+
+@pytest.mark.parametrize("cell", ['look("a")\nlook("b")', '[look("a"), look("b")]'])
+def test_every_message_of_a_cell_is_shown(cell, in_process):
+    """Of two view_image() calls the model used to see the second one only."""
+    msgs = list(execute_python(_TWO_PICTURES + cell, [], None))
+    assert [m.content for m in msgs] == ["picture a", "picture b"]
+
+
+def test_messages_keep_what_the_cell_printed(in_process):
+    """Else "page error: ..." before view_image() never reaches the model."""
+    cell = _TWO_PICTURES + 'print("page error: x is not defined")\nlook("a")'
+    first, second = execute_python(cell, [], None)
+    assert first.content == "picture a"
+    assert "page error: x is not defined" in second.content
+    assert "Message" not in second.content
+
+
+def test_messages_before_an_error_or_a_result(in_process, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    cell = _TWO_PICTURES + 'look("a")\n'
+    first, second = execute_python(cell + "1 / 0", [], None)
+    assert first.content == "picture a"
+    assert "ZeroDivisionError" in second.content
+    first, second = execute_python(cell + "6 * 7", [], None)
+    assert first.content == "picture a"
+    assert "42" in second.content
+    # A plot saved by the last line keeps its preview.
+    plot = "from pathlib import Path\nx = Path('p.png').write_bytes(b'png')"
+    first, second = execute_python(cell + plot, [], None)
+    assert first.content == "picture a"
+    assert (second.metadata or {}).get("artifacts")
+    # Nothing is left over for the next cell, and other calls stay unshown.
+    (only,) = execute_python("len('abcde')\nx = 1", [], None)
+    assert only.content.strip() == "Executed code block."
+
+
+def test_messages_survive_a_reset_of_the_shell(in_process):
+    """`%reset` drops the hook the transformer calls; two lines must still run."""
+    list(execute_python("%reset -f", [], None))
+    msgs = list(execute_python(_TWO_PICTURES + 'look("a")\nlook("b")', [], None))
+    assert [m.content for m in msgs] == ["picture a", "picture b"]
+    # Also a reset in the middle of a cell.
+    msgs = list(
+        execute_python(
+            _TWO_PICTURES
+            + '%reset -f\nprint("ok")\nfrom gptme.message import Message\n'
+            'Message("system", "last")',
+            [],
+            None,
+        )
+    )
+    assert any("ok" in m.content for m in msgs)
+
+
+def test_messages_kept_when_the_cell_times_out(in_process, monkeypatch):
+    """A picture loaded before the timeout is not lost to the timeout message."""
+    monkeypatch.setenv("GPTME_IPYTHON_TIMEOUT", "0.5")
+    cell = _TWO_PICTURES + 'look("a")\nimport time\nwhile True:\n    time.sleep(0.01)'
+    first, second = execute_python(cell, [], None)
+    assert first.content == "picture a"
+    assert "timed out" in second.content
+
+
 @pytest.mark.slow
 def test_cap_output_large_stdout():
     """Test that huge stdout is truncated with head+tail shown."""

@@ -36,6 +36,8 @@ from .types import (
 
 if TYPE_CHECKING:
     from collections.abc import Generator
+    from logging.handlers import QueueListener
+    from multiprocessing.managers import SyncManager
 
     from ..tools import ToolFormat
 
@@ -987,21 +989,52 @@ def _forward_worker_logs() -> Generator[LogForwarding | None, None, None]:
 
     # A Manager queue is a picklable proxy, so it can be passed through
     # ProcessPoolExecutor.submit() (a plain multiprocessing.Queue cannot).
-    with multiprocessing.Manager() as manager:
-        listener = logging.handlers.QueueListener(
+    manager = multiprocessing.Manager()
+    listener = None
+    try:
+        starting = logging.handlers.QueueListener(
             manager.Queue(-1), *root.handlers, respect_handler_level=True
         )
-        listener.start()
-        try:
-            logger_levels = {
-                name: lg.level
-                for name, lg in logging.root.manager.loggerDict.items()
-                if isinstance(lg, logging.Logger) and lg.level != logging.NOTSET
-            }
-            yield LogForwarding(listener.queue, root.getEffectiveLevel(), logger_levels)
-        finally:
+        starting.start()
+        listener = starting
+        logger_levels = {
+            name: lg.level
+            for name, lg in logging.root.manager.loggerDict.items()
+            if isinstance(lg, logging.Logger) and lg.level != logging.NOTSET
+        }
+        yield LogForwarding(listener.queue, root.getEffectiveLevel(), logger_levels)
+    finally:
+        _stop_log_forwarding(listener, manager)
+
+
+def _stop_log_forwarding(listener: QueueListener | None, manager: SyncManager) -> None:
+    """Stop the listener, if it was started, and its manager without raising.
+
+    The finished results are not written yet at this point, so neither a second
+    Ctrl-C nor a dead manager may replace ``EvalInterrupted`` and discard them
+    (gptme/gptme#5902). Ctrl-C is therefore ignored until both have stopped.
+    Catching it around ``Thread.join()`` is not enough: on Python 3.11 and 3.12
+    the interrupted join marks a running thread as finished (bpo-45274).
+    """
+    import signal
+    import threading
+
+    # Only the main thread can set signal handlers, or gets a Ctrl-C.
+    in_main = threading.current_thread() is threading.main_thread()
+    previous = signal.signal(signal.SIGINT, signal.SIG_IGN) if in_main else None
+    try:
+        if listener is not None:
             # Drains records already queued before the sentinel, then joins.
             listener.stop()
+    except (EOFError, OSError) as e:
+        logger.warning("Lost the last eval worker logs: %r", e)
+    finally:
+        try:
+            manager.shutdown()
+        finally:
+            if in_main:
+                # None: the handler was not installed from Python.
+                signal.signal(signal.SIGINT, previous or signal.SIG_DFL)
 
 
 def _read_case_results(cases_file: Path) -> Generator[CaseResult, None, None]:

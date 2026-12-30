@@ -88,26 +88,83 @@ from .token_file import read_token_file, remove_token_file, write_token_file
 logger = logging.getLogger(__name__)
 
 
-def _parse_tools_allowlist(tools: str | None) -> list[str] | None:
-    """Parse the --tools value into an allowlist for init().
+def _default_tool_names() -> list[str]:
+    """The tools ``+a`` adds to and ``-a`` removes from.
 
-    Mirrors the main `gptme` CLI semantics:
-    - ``None`` (flag not passed) -> ``None`` ("use default tools").
-    - ``"none"`` -> ``[]`` (disable all tools). Cannot be combined with
-      other tool names.
-    - otherwise -> the comma-separated list of tool names.
+    Plugins can bring default tools, so they are discovered first, after the
+    trust decision that gates them. Both steps are repeated by init(). MCP tools
+    are left out: a new conversation gets them only when they are named.
     """
+    from ..config.trust import approve_project_config
+    from ..init import _init_plugins
+    from ..tools import get_toolchain
+
+    approve_project_config(False, server=True)
+    _init_plugins()
+    return [t.name for t in get_toolchain(None, strict=False, include_mcp=False)]
+
+
+def _parse_tools_allowlist(tools: str | None) -> list[str] | None:
+    """Parse the --tools value into an allowlist for init() and create_app().
+
+    Takes the same syntax as the main `gptme` CLI:
+    - ``None`` (flag not passed) -> ``None`` ("use default tools", no limit).
+    - ``"none"`` -> ``[]`` (disable all tools).
+    - ``"+a,b"``/``"-a,-b"`` -> the default tools with or without these; a lone
+      sign, e.g. from an empty variable, -> the default tools as the limit.
+    - otherwise -> the comma-separated list of tool names.
+
+    An exclusion that names no tool is an error: the tool it was meant for would
+    stay allowed.
+    """
+    from ..config.cli_setup import _resolve_relative_allowlist, parse_tool_specs
+    from ..tools import get_available_tools
+    from ..tools._allowlist import expand_tool_allowlist_presets
+
     if tools is None:
         return None
-    names = [t.strip() for t in tools.split(",") if t.strip()]
-    if any(t.lower() == "none" for t in names):
-        non_none = [t for t in names if t.lower() != "none"]
-        if non_none:
-            raise click.UsageError(
-                f"Cannot combine 'none' with other tools: {', '.join(non_none)}"
-            )
-        return []
+    if not tools.replace(",", "").strip():
+        return []  # only separators: selects nothing
+    try:
+        spec = parse_tool_specs([tools])
+        if spec is None:  # a lone sign
+            return _default_tool_names()
+        if not spec.startswith(("+", "-")):
+            names = [t for t in spec.split(",") if t]
+        else:
+            defaults = _default_tool_names()
+            if spec.startswith("-"):
+                known = {t.name for t in get_available_tools()}
+                if unknown := [t for t in spec[1:].split(",") if t not in known]:
+                    raise ValueError(
+                        f"cannot exclude {', '.join(unknown)}: no such tool "
+                        "(patterns and tool files cannot be excluded)"
+                    )
+            names, _ = _resolve_relative_allowlist(spec, defaults, interactive=False)
+        expand_tool_allowlist_presets(names)  # rejects a preset mixed with tools
+    except ValueError as e:
+        raise click.UsageError(f"Invalid --tools {tools!r}: {e}") from e
     return names
+
+
+def _bind_without_name_lookup() -> None:
+    """Let the server listen without asking for the name of its address first.
+
+    ``http.server.HTTPServer`` looks that name up when it binds
+    (``socket.getfqdn``). Nothing uses it, and on macOS the answer can take
+    35 seconds, in which nobody can connect.
+    """
+    import socketserver
+
+    from werkzeug.serving import BaseWSGIServer
+
+    def server_bind(server: BaseWSGIServer) -> None:
+        socketserver.TCPServer.server_bind(server)
+        if isinstance(server.server_address, tuple):  # not for --host unix://PATH
+            server.server_name = str(server.server_address[0])
+            server.server_port = server.server_address[1]
+
+    BaseWSGIServer.server_bind = server_bind  # type: ignore[method-assign,assignment]
 
 
 def _is_reloader_parent(debug: bool) -> bool:
@@ -294,8 +351,10 @@ def main():
 )
 @click.option(
     "--tools",
-    default=None,
-    help="Tools to enable (comma separated). Use 'none' to disable all tools.",
+    multiple=True,
+    help="Tools to enable (comma separated). '+name' adds to the default tools, "
+    "'-name' removes from them, 'none' disables all. A name can be the path of "
+    "your own tool file. Conversations cannot use any other tools.",
 )
 @click.option(
     "--cors-origin",
@@ -391,7 +450,7 @@ def serve(
     model: str | None,
     host: str,
     port: int,
-    tools: str | None,
+    tools: tuple[str, ...],
     cors_origin: str | None,
     allowed_hosts: str | None,
     webui_dir: Path | None,
@@ -440,6 +499,9 @@ def serve(
     if resolution is not None:
         configured_model = resolution[0]
 
+    # Once, for init() and as the limit that create_app() sets on conversations.
+    tool_allowlist = _parse_tools_allowlist(",".join(tools) if tools else None)
+
     def init_server(model: str | None, require_llm: bool = True) -> None:
         from ..tools import UnknownToolError  # fmt: skip
 
@@ -447,7 +509,7 @@ def serve(
             init(
                 model,
                 interactive=False,
-                tool_allowlist=_parse_tools_allowlist(tools),
+                tool_allowlist=tool_allowlist,
                 tool_format="markdown",
                 server=True,
                 require_llm=require_llm,
@@ -537,7 +599,7 @@ def serve(
         webui_dir=webui_dir,
         default_profile=default_profile,
         default_workspace=default_workspace,
-        tool_allowlist=_parse_tools_allowlist(tools),
+        tool_allowlist=tool_allowlist,
         allowed_hosts=[h.strip() for h in allowed_hosts.split(",") if h.strip()]
         if allowed_hosts
         else None,
@@ -562,6 +624,12 @@ def serve(
         # Written inside the try so a failed startup still removes it.
         if shared_token:
             write_token_file(shared_token)
+        # A slash command that asks a question (`/rename`) would wait for an answer
+        # in this terminal and keep its conversation busy until then. With nothing
+        # to read, the question fails at once. --debug keeps it for breakpoint().
+        if not debug:
+            sys.stdin = open(os.devnull, encoding="utf-8")
+        _bind_without_name_lookup()
         # Flask would otherwise load .env/.flaskenv from the working directory.
         app.run(debug=debug, host=host, port=port, load_dotenv=False)
     finally:

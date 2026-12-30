@@ -121,3 +121,88 @@ it('supports generic tools and empty content', () => {
   rerender(<ToolPreview toolUse={{ tool: 'shell', args: [], content: null }} />);
   expect(container.querySelector('pre')).toBeNull();
 });
+
+describe('a save over an existing file', () => {
+  const diff = '-b = 2\n+b = 20';
+  it('offers Expand for a long whole file even when the changes are short', () => {
+    const content = Array.from({ length: 20 }, (_, n) => `line ${n}`).join('\n');
+    const toolUse = { tool: 'save', args: ['a.txt'], content, diff } as ToolUse;
+    render(<ToolPreview toolUse={toolUse} />);
+    expect(screen.queryByRole('button', { name: 'Expand' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show whole file' }));
+    expect(screen.getByRole('button', { name: 'Expand' })).not.toBeNull();
+  });
+
+  it.each([
+    ['fenced', { tool: 'save', args: ['a.py'], content: 'import a\nb = 20', diff }],
+    [
+      'native',
+      {
+        tool: 'save',
+        args: null,
+        content: null,
+        kwargs: { path: 'a.py', content: 'import a\nb = 20' },
+        diff,
+      },
+    ],
+  ])('shows the changes first and the whole file on request (%s)', (_label, toolUse) => {
+    const { container } = render(<ToolPreview toolUse={toolUse as ToolUse} />);
+    const shown = () => container.querySelector('pre')?.textContent;
+    expect(shown()).toBe(diff);
+    fireEvent.click(screen.getByRole('button', { name: 'Show whole file' }));
+    expect(shown()).toBe('import a\nb = 20');
+    // Highlighted as the file it is, not as JSON.
+    expect(container.querySelector('.hljs-keyword')?.textContent).toBe('import');
+    fireEvent.click(screen.getByRole('button', { name: 'Show changes' }));
+    expect(shown()).toBe(diff);
+  });
+
+  it.each(['fenced', 'native'])('labels and copies the displayed save (%s)', async (format) => {
+    const full = 'import a\nb = 20';
+    const toolUse: ToolUse =
+      format === 'fenced'
+        ? { tool: 'save', args: ['a.py'], content: full, diff }
+        : {
+            tool: 'save',
+            args: null,
+            content: null,
+            kwargs: { path: 'a.py', content: full },
+            diff,
+          };
+    const writeText = jest.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    const { unmount } = render(<ToolPreview toolUse={toolUse} />);
+    expect(screen.queryByRole('button', { name: 'Copy content' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Copy changes' }));
+    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(diff));
+    await screen.findByRole('button', { name: 'Copied' });
+    unmount();
+
+    render(<ToolPreview toolUse={toolUse} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Show whole file' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Copy content' }));
+    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(full));
+    await screen.findByRole('button', { name: 'Copied' });
+  });
+
+  it.each([
+    ['fenced', { tool: 'save', args: ['a.py'], content: '' }],
+    ['native', { tool: 'save', args: null, content: null, kwargs: { path: 'a.py', content: '' } }],
+  ])('keeps the way back to the changes when the file becomes empty (%s)', (_label, toolUse) => {
+    const { container } = render(
+      <ToolPreview toolUse={{ ...toolUse, diff: '-a = 1' } as ToolUse} />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Show whole file' }));
+    expect(screen.getByText(/The file is empty after the change/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Show changes' }));
+    expect(container.querySelector('pre')?.textContent).toBe('-a = 1');
+  });
+
+  it('shows the content alone when the server sends no diff', () => {
+    const { container } = render(
+      <ToolPreview toolUse={{ tool: 'save', args: ['a.py'], content: 'a = 1' }} />
+    );
+    expect(container.querySelector('pre')?.textContent).toBe('a = 1');
+    expect(screen.queryByRole('button', { name: 'Show whole file' })).not.toBeInTheDocument();
+  });
+});

@@ -32,6 +32,7 @@ from .schema import (
     MemoryParseError,
     entry_from_text,
     is_index_file,
+    name_if_no_keywords,
     parse_entry,
     slugify,
 )
@@ -418,10 +419,15 @@ class MemoryStore:
         )
 
     def _entries_from_roots(
-        self, roots: Iterable[MemoryRoot], *, deduplicate: bool = True
+        self,
+        roots: Iterable[MemoryRoot],
+        *,
+        deduplicate: bool = True,
+        keyworded_only: bool = False,
     ) -> list[MemoryEntry]:
         self.errors = []
-        seen: dict[str, MemoryEntry] = {}
+        # None: an entry without keywords, kept because it still shadows its name.
+        seen: dict[str, MemoryEntry | None] = {}
         for r in roots:
             if not r.path.is_dir():
                 continue
@@ -430,12 +436,18 @@ class MemoryStore:
                     continue
                 # A project entry that is a symlink out of the root would read
                 # an arbitrary file into the prompt.
-                if r.scope == "project" and not path.resolve().is_relative_to(
-                    r.path.resolve()
+                if (
+                    r.scope == "project"
+                    and path.is_symlink()
+                    and not path.resolve().is_relative_to(r.path.resolve())
                 ):
                     continue
                 try:
-                    entry = parse_entry(path, scope=r.scope)
+                    text = path.read_text(encoding="utf-8")
+                    if keyworded_only and (name := name_if_no_keywords(text)):
+                        seen.setdefault(name, None)
+                        continue
+                    entry = entry_from_text(text, path=path, scope=r.scope)
                 except (MemoryParseError, OSError, UnicodeDecodeError) as e:
                     self.errors.append((path, str(e)))
                     continue
@@ -443,7 +455,18 @@ class MemoryStore:
                 # retain every filename, including entries with duplicate names.
                 key = entry.name if deduplicate else str(path)
                 seen.setdefault(key, entry)
-        return list(seen.values())
+        return [e for e in seen.values() if e is not None]
+
+    def keyworded_entries(self) -> list[MemoryEntry]:
+        """Living entries with keywords, same as filtering ``entries()``.
+
+        Runs on every prompt and tool call, where most entries have no keywords:
+        those are recognised without parsing their YAML.
+        """
+        entries = self._entries_from_roots(self.roots, keyworded_only=True)
+        return sorted(
+            (e for e in entries if e.keywords and e.is_living), key=lambda e: e.name
+        )
 
     def entries(
         self,

@@ -39,6 +39,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 DEFAULT_RECOVERY_SECONDS = 600.0
+# ChatGPT bills about 4 output tokens for a message without text. A message that
+# billed clearly more has lost its text, even if it was closed properly.
+_EMPTY_MESSAGE_MAX_TOKENS = 16
 T = TypeVar("T")
 # Anthropic error types for HTTP 429/500/529, delivered as SSE error events.
 _ANTHROPIC_SSE_TRANSIENT_TYPES = {"rate_limit_error", "api_error", "overloaded_error"}
@@ -88,10 +91,16 @@ class EmptyStreamError(httpx.RemoteProtocolError):
         # replaying it only repeats the same blank answer.
         output_tokens = (usage or {}).get("output_tokens")
         reasoning_tokens = (usage or {}).get("reasoning_tokens") or 0
+        visible_tokens = (
+            output_tokens - reasoning_tokens if isinstance(output_tokens, int) else 0
+        )
+        # The message did arrive, and there is no text in it.
+        self.empty_message = (
+            bool((metadata or {}).get("empty_message"))
+            and visible_tokens <= _EMPTY_MESSAGE_MAX_TOKENS
+        )
         self.lost_output = (
-            not received_output
-            and isinstance(output_tokens, int)
-            and output_tokens - reasoning_tokens > 0
+            not received_output and not self.empty_message and visible_tokens > 0
         )
         detail = f" (usage: {usage})" if usage else ""
         if self.native_finish_reason:
@@ -676,12 +685,13 @@ def is_transient_provider_error(error: BaseException) -> bool:
         return False
     if (
         isinstance(error, EmptyStreamError)
-        and _empty_reply_ends_turn.get()
+        and (_empty_reply_ends_turn.get() or error.empty_message)
         and error.normal_finish
     ):
         # The caller accepts an empty reply as the model ending its turn (e.g.
         # gpt-6.1-sol after its last tool result, with no `complete` tool):
         # replaying it repeats the same empty answer up to the attempt limit.
+        # So does replaying a message that arrived and is empty, for any caller.
         return False
     if isinstance(
         error,
@@ -753,7 +763,9 @@ def recover_generation(generate: Callable[[], T]) -> T:
     """
     if _recovering.get():
         return generate()
-    with recovery_scope() as budget:
+    from .sent_keys import capture_sent_keys
+
+    with capture_sent_keys(), recovery_scope() as budget:
         return _recover_with_budget(generate, budget)
 
 

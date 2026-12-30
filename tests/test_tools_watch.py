@@ -1140,6 +1140,32 @@ def test_sleep_poll_guard_hook_refuses_with_watch_suggestion():
     assert "until gh pr checks 42 --every 30s" in (result.message or "")
 
 
+@pytest.mark.parametrize("tool_format", ["markdown", "xml", "tool"])
+def test_example_shows_the_command_in_every_format(tool_format):
+    from gptme.tools import watch
+
+    assert "until gh pr checks 42" in watch.tool.get_examples(tool_format)
+
+
+@pytest.mark.parametrize("tool_format", ["markdown", "xml", "tool"])
+def test_sleep_poll_guard_hint_runs_in_the_active_format(monkeypatch, tool_format):
+    """The model copies this hint, so it has to be a call that runs."""
+    from gptme.tools import ToolFormat, tools_loaded_as, watch
+    from gptme.tools.base import ToolUse
+
+    monkeypatch.setattr(watch, "get_tool_format", lambda: tool_format)
+    check = "gh pr checks 42"
+    result = watch.sleep_poll_guard_hook(ToolUse("shell", [], f"sleep 30; {check}"))
+    assert result is not None and result.message
+    text_format: ToolFormat = "xml" if tool_format == "xml" else "markdown"
+    with tools_loaded_as([watch.tool]):
+        (call,) = ToolUse.iter_from_content(
+            result.message, tool_format_override=text_format
+        )
+    assert call.tool == "watch"
+    assert (call.content or "").strip() == f"until {check} --every 30s --timeout 30m"
+
+
 def test_sleep_poll_guard_hook_ignores_other_tools_and_plain_commands():
     from gptme.tools.base import ToolUse
     from gptme.tools.watch import sleep_poll_guard_hook

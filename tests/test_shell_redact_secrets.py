@@ -192,7 +192,7 @@ def test_removed_jwt_line_is_redacted(prefix):
 
 @pytest.mark.parametrize(
     "word",
-    ["x" * 32000, "token" * 6400, "eyJ_" * 64000, "eyJ-" * 64000],
+    ["x" * 32000, "token" * 64000, "eyJ_" * 64000, "eyJ-" * 64000],
     ids=["plain-word", "repeated-keyword", "jwt-underscore", "jwt-hyphen"],
 )
 def test_long_non_matching_output_does_not_stall(word):

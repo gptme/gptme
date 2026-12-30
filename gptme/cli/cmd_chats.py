@@ -93,11 +93,12 @@ def _format_size(size_bytes: int) -> str:
 
 def _init_summary_model() -> None:
     """Set up the provider in use, whose summary model writes the summaries."""
-    from ..init import NoProviderError, init  # fmt: skip
+    from ..init import init  # fmt: skip
 
     try:
         init(None, interactive=False, tool_allowlist=[], tool_format="markdown")
-    except (NoProviderError, KeyError) as e:  # KeyError: the model's key is missing
+    # KeyError: the model's key is missing. ValueError: no provider, or a mistyped model.
+    except (ValueError, KeyError) as e:
         raise click.ClickException(str(e.args[0] if e.args else e)) from e
 
 
@@ -235,6 +236,27 @@ def chats_search(
         search_external_chats(query, max_results=limit)
 
 
+# read_chat() arguments and the `chats read` flags that set them. "max_results=1"
+# comes before its bare name so the whole phrase is replaced.
+_READ_FLAGS = {
+    "max_results=1": "--limit 1",
+    "max_results": "--limit",
+    "full=True": "--full",
+    "start_message": "--start",
+    "context_messages": "--context",
+    "content_offset": "--content-offset",
+    "max_chars": "--max-chars",
+    "incl_system": "--system",
+}
+
+
+def _spell_read_flags(message: str) -> str:
+    """Rewrite a read_chat() argument error in terms of the CLI's own flags."""
+    for arg, flag in _READ_FLAGS.items():
+        message = message.replace(arg, flag)
+    return message
+
+
 @chats.command("read")
 @click.argument("id")
 @click.option(
@@ -329,7 +351,7 @@ def chats_read(
             continuation=continuation,
         )
     except ValueError as e:
-        raise click.UsageError(str(e)) from e
+        raise click.UsageError(_spell_read_flags(str(e))) from e
     except TimeoutError as e:  # a hung harness adapter
         raise click.ClickException(str(e)) from e
 
@@ -810,7 +832,12 @@ def chats_fork(id: str, at_turn: int, fork_name: str | None):
         new_name = fork_name
     else:
         ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-        new_name = f"{id}-fork-{ts}"
+        new_name = base_name = f"{id}-fork-{ts}"
+        # A second fork within the same second gets a number.
+        n = 2
+        while (logs_dir / new_name).exists():
+            new_name = f"{base_name}-{n}"
+            n += 1
 
     name_err = conversation_name_error(new_name)
     if name_err:

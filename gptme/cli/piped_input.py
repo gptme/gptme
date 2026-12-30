@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-import codecs
 import contextlib
 import os
 import select
+import stat
 import sys
 import threading
 import time
+
+from ..util.text_encoding import encoding_note, guess_text
 
 # How long to wait for the first byte. In automation stdin is often an open pipe
 # that nobody writes to.
@@ -16,6 +18,15 @@ _STDIN_PIPE_GRACE_PERIOD = 1.0
 
 # Once input has begun, say after this many seconds that gptme is still reading.
 _NOTICE_AFTER = 3.0
+
+
+def piped_at_a_terminal() -> bool:
+    """Whether somebody typed ``command | gptme`` and is looking at the output."""
+    try:
+        is_pipe = stat.S_ISFIFO(os.fstat(sys.stdin.fileno()).st_mode)
+        return is_pipe and sys.stdout.isatty()
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 def _say_still_reading() -> None:
@@ -32,6 +43,15 @@ def _say_not_waiting() -> None:
         f"Nothing arrived on stdin within {_STDIN_PIPE_GRACE_PERIOD:g}s, so gptme is "
         "not waiting for it. If you piped a slow command, save its output to a file "
         "and give gptme the file.",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
+def say_nothing_was_piped() -> None:
+    print(
+        "The other command wrote nothing into the pipe. To pass on its error "
+        "messages too, write `command 2>&1 | gptme`.",
         file=sys.stderr,
         flush=True,
     )
@@ -150,7 +170,25 @@ def _wait_for_fd_readable(fd: int, timeout: float | None) -> bool:
         return True
 
 
-def read_stdin() -> str:
+def _decode(data: bytes) -> str:
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    guessed = guess_text(data)
+    if guessed is None:
+        return data.decode("utf-8", errors="replace")
+    text, codec = guessed
+    # UTF-16 says what it is. A guess can be wrong, and the model has to know.
+    return f"{text}\n\n{encoding_note(codec, 'input')}" if codec == "cp1252" else text
+
+
+def read_stdin(wait: bool = False) -> str:
+    """Read piped input until its end.
+
+    Gives up if nothing arrives within ``_STDIN_PIPE_GRACE_PERIOD``. ``wait``
+    turns that off, for a pipe that surely has another command at its other end.
+    """
     try:
         fd = sys.stdin.fileno()
     except (OSError, ValueError, AttributeError):
@@ -163,36 +201,36 @@ def read_stdin() -> str:
     # while still giving moderately slow pipeline producers time to write.
     initial_deadline = time.monotonic() + _STDIN_PIPE_GRACE_PERIOD
     initial_chunk: bytes | None = None
-    try:
-        readable, _, _ = select.select([fd], [], [], _STDIN_PIPE_GRACE_PERIOD)
-    except TimeoutError:
-        raise
-    except (OSError, ValueError):
-        # select() does not support pipe/file fds on some platforms (e.g. Windows)
-        # or fds >= FD_SETSIZE on POSIX. Fall back to a bounded initial read so
-        # an idle open pipe still returns "" promptly instead of blocking.
-        timed_out, initial_chunk = _read_first_chunk_with_timeout(
-            fd, _STDIN_PIPE_GRACE_PERIOD
-        )
-        if timed_out:
-            _say_not_waiting()
-        if timed_out or not initial_chunk:
-            return ""
-    else:
-        if not readable:
-            _say_not_waiting()
-            return ""
+    if not wait:
+        try:
+            readable, _, _ = select.select([fd], [], [], _STDIN_PIPE_GRACE_PERIOD)
+        except TimeoutError:
+            raise
+        except (OSError, ValueError):
+            # select() does not support pipe/file fds on some platforms (e.g. Windows)
+            # or fds >= FD_SETSIZE on POSIX. Fall back to a bounded initial read so
+            # an idle open pipe still returns "" promptly instead of blocking.
+            timed_out, initial_chunk = _read_first_chunk_with_timeout(
+                fd, _STDIN_PIPE_GRACE_PERIOD
+            )
+            if timed_out:
+                _say_not_waiting()
+            if timed_out or not initial_chunk:
+                return ""
+        else:
+            if not readable:
+                _say_not_waiting()
+                return ""
 
-    # stdin is readable (data available or EOF). Read raw bytes until EOF and
-    # decode incrementally so multibyte UTF-8 characters split across 4096-byte
-    # read boundaries are preserved and producers pausing between chunks are
-    # not truncated.
-    decoder = codecs.getincrementaldecoder("utf-8")("replace")
-    parts: list[str] = []
-    saw_data = False
+    # stdin is readable (data available or EOF), or worth waiting for. Read raw
+    # bytes until EOF and decode them together, so characters split across 4096-byte
+    # read boundaries are preserved and producers pausing between chunks are not
+    # truncated.
+    parts: list[bytes] = []
+    saw_data = wait  # nothing to give up on
 
     if initial_chunk is not None:
-        parts.append(decoder.decode(initial_chunk))
+        parts.append(initial_chunk)
         saw_data = True
 
     # Only the end of the input ends the wait, as with cat or jq. Say so when it
@@ -206,7 +244,7 @@ def read_stdin() -> str:
                 chunk = os.read(fd, 4096)
             except BlockingIOError:
                 # Non-blocking fd with no data ready yet (producer paused).
-                # Wait for more data or EOF without finalizing the decoder.
+                # Wait for more data or EOF.
                 if not saw_data:
                     remaining = initial_deadline - time.monotonic()
                     if remaining <= 0 or not _wait_for_fd_readable(fd, remaining):
@@ -218,7 +256,7 @@ def read_stdin() -> str:
             if not chunk:
                 break  # EOF
             saw_data = True
-            parts.append(decoder.decode(chunk))
+            parts.append(chunk)
     except TimeoutError:
         raise
     except (OSError, ValueError):
@@ -227,5 +265,4 @@ def read_stdin() -> str:
         notice.cancel()
         notice.join()
 
-    parts.append(decoder.decode(b"", final=True))
-    return "".join(parts)
+    return _decode(b"".join(parts))

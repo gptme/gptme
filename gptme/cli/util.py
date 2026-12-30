@@ -31,6 +31,7 @@ warnings.filterwarnings(
 import fnmatch
 import glob
 import importlib
+import inspect
 import io
 import json
 import locale
@@ -39,11 +40,13 @@ import os
 import subprocess
 import sys
 import time
+import traceback
 from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePath
-from typing import TYPE_CHECKING, NamedTuple, TypeVar, cast
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar, cast, get_type_hints
 
 import click
 
@@ -479,14 +482,25 @@ def providers_test(provider_name: str):
     click.echo()
 
     # Try to connect and list models
+    from ..llm.credential_errors import redact_keys  # fmt: skip
+
     try:
-        from openai import OpenAI  # fmt: skip
+        from openai import NotFoundError, OpenAI  # fmt: skip
 
         client = OpenAI(api_key=api_key, base_url=provider_cfg.base_url, timeout=10)
 
         click.echo("   Connecting...")
         start = time.monotonic()
-        models_response = client.models.list()
+        try:
+            models_response = client.models.list()
+        except (NotFoundError, AttributeError) as e:
+            # Not found, or a web page, which the SDK trips over (AttributeError).
+            click.echo("   ❌ The server answers, but not with a list of models.")
+            if isinstance(e, NotFoundError):
+                click.echo(f"      It says: {redact_keys(str(e), [api_key])}")
+            if not provider_cfg.base_url.rstrip("/").endswith("/v1"):
+                click.echo("      Check the base URL: it usually ends in /v1.")
+            sys.exit(1)
         elapsed = time.monotonic() - start
         model_list = list(models_response)
 
@@ -513,7 +527,8 @@ def providers_test(provider_name: str):
                 )
 
     except Exception as e:
-        click.echo(f"   ❌ Connection failed: {e}")
+        # Some servers repeat the key they refused
+        click.echo(f"   ❌ Connection failed: {redact_keys(str(e), [api_key])}")
         sys.exit(1)
 
 
@@ -1647,6 +1662,61 @@ def tools_info(
     )
 
 
+def _annotations(fn: Callable[..., Any]) -> dict[str, Any]:
+    """The annotations of ``fn``, where a name that is not defined does no harm.
+
+    Python 3.14 evaluates annotations on first access, all of them at once: one
+    type that is only imported for type checking makes the plain attribute raise.
+    """
+    if sys.version_info >= (3, 14):
+        import annotationlib  # fmt: skip
+
+        return annotationlib.get_annotations(fn, format=annotationlib.Format.FORWARDREF)
+    return getattr(fn, "__annotations__", {})
+
+
+def _parse_call_arg(fn: Callable[..., Any], key: str, value: str) -> Any:
+    """Convert a ``key=value`` string to the type ``fn`` declares for ``key``.
+
+    Lists, tuples and dicts are given as JSON. A value stays a string when the
+    parameter accepts one, or when its type is unknown.
+
+    Raises:
+        ValueError: the value does not fit the declared type.
+    """
+    from pydantic import TypeAdapter, ValidationError  # fmt: skip
+    from pydantic.errors import PydanticUserError  # fmt: skip
+
+    fn = inspect.unwrap(fn)
+    try:
+        annotation = _annotations(fn).get(key)
+        if annotation is None:
+            return value
+        # One parameter at a time: another annotation may name a type that is
+        # only imported for type checking.
+        hint = get_type_hints(
+            SimpleNamespace(__annotations__={key: annotation}),
+            globalns=getattr(fn, "__globals__", {}),
+        )[key]
+        adapter = TypeAdapter(hint)
+    except (AttributeError, NameError, TypeError, PydanticUserError):
+        return value
+
+    try:
+        return adapter.validate_python(value)
+    except ValidationError as e:
+        error = e.errors()[0]
+    try:
+        return adapter.validate_json(value)
+    except ValidationError as e:
+        # The JSON was read, so its error names what is wrong inside it.
+        if e.errors()[0]["type"] != "json_invalid":
+            error = e.errors()[0]
+    where = "".join(f"[{part!r}]" for part in error["loc"])
+    prefix = f"{where}: " if where else ""
+    raise ValueError(f"{prefix}{error['msg']}, got: {value}")
+
+
 @tools.command("call")
 @click.argument("tool_name")
 @click.argument("function_name")
@@ -1654,7 +1724,8 @@ def tools_info(
     "--arg",
     "-a",
     multiple=True,
-    help="Arguments to pass to the function. Format: key=value",
+    help="Arguments to pass to the function. Format: key=value "
+    "(lists and dicts as JSON)",
 )
 def tools_call(tool_name: str, function_name: str, arg: list[str]):
     """Call a tool with the given arguments."""
@@ -1727,12 +1798,23 @@ def tools_call(tool_name: str, function_name: str, arg: list[str]):
                 )
                 sys.exit(1)
             key, value = arg_str.split("=", 1)
-            kwargs[key] = value
+            try:
+                kwargs[key] = _parse_call_arg(function[0].fn, key, value)
+            except ValueError as e:
+                click.echo(f"Error: Argument '{key}': {e}", err=True)
+                sys.exit(1)
         try:
             return_val = function[0].fn(**kwargs)
-            print(return_val)
-        except TypeError as e:
-            click.echo(f"Error calling function: {e}", err=True)
+            # Functions that print their result themselves return nothing.
+            if return_val is not None:
+                print(return_val)
+        except Exception as e:
+            # A refused URL or a missing file is the caller's to fix.
+            if click.get_current_context().find_root().params.get("verbose"):
+                traceback.print_exc()
+            click.echo(
+                f"Error calling function: {str(e) or type(e).__name__}", err=True
+            )
             sys.exit(1)
 
 
@@ -2155,6 +2237,12 @@ def models_test(model_name: str | None, as_json: bool):
         model_name = _PROVIDER_DEFAULT_MODELS[provider]
         if not as_json:
             click.echo(f"Using default model for {provider}: {model_name}")
+    elif "/" not in model_name:
+        custom = {p.name: p for p in get_config().user.providers}.get(model_name)
+        if custom and custom.default_model:
+            model_name = f"{custom.name}/{custom.default_model}"
+            if not as_json:
+                click.echo(f"Using default model for {custom.name}: {model_name}")
 
     result: dict = {"model": model_name, "success": False}
 
@@ -2196,22 +2284,29 @@ def models_test(model_name: str | None, as_json: bool):
         click.echo("   Sending test message...")
 
     # Make a minimal API call
+    # Imported out here: init_llm raises too, and the handler needs it.
+    from ..llm.credential_errors import without_sent_key  # fmt: skip
+
     try:
         init_llm(provider)
         from ..llm import _chat_complete  # fmt: skip
+        from ..llm.retry_policy import limit_attempts  # fmt: skip
+        from ..llm.sent_keys import capture_sent_keys  # fmt: skip
 
         start = time.monotonic()
-        response, metadata = _chat_complete(
-            [
-                Message("system", "You are a test assistant."),
-                Message("user", "Reply with exactly: OK"),
-            ],
-            model_name,
-            tools=None,
-            # Thinking counts as output: a tight limit can use it all up
-            # before the answer, and a working model looks broken.
-            max_tokens=2048,
-        )
+        # A chat waits out an outage for minutes. A test has to say what's wrong.
+        with limit_attempts(2), capture_sent_keys():
+            response, metadata = _chat_complete(
+                [
+                    Message("system", "You are a test assistant."),
+                    Message("user", "Reply with exactly: OK"),
+                ],
+                model_name,
+                tools=None,
+                # Thinking counts as output: a tight limit can use it all up
+                # before the answer, and a working model looks broken.
+                max_tokens=2048,
+            )
         elapsed = time.monotonic() - start
 
         result["success"] = True
@@ -2228,11 +2323,17 @@ def models_test(model_name: str | None, as_json: bool):
             click.echo(f"✅ Model {model_name!r} is working correctly")
 
     except Exception as e:
-        result["error"] = str(e)
+        # Some servers repeat the key they refused
+        result["error"] = without_sent_key(str(e), str(provider), e)
         if as_json:
             click.echo(json.dumps(result, indent=2))
         else:
-            click.echo(f"   ❌ Request failed: {e}")
+            click.echo(f"   ❌ Request failed: {result['error']}")
+            from ..llm.llm_openai import NotAChatReplyError  # fmt: skip
+
+            if isinstance(e, NotAChatReplyError):
+                # It says what is wrong: the generic list would point elsewhere.
+                sys.exit(1)
             click.echo()
             click.echo("Common causes:")
             click.echo("  • Invalid or expired API key")

@@ -291,8 +291,11 @@ Commands
 The TUI supports the same :doc:`slash-commands <commands>` as the CLI
 (``/model``, ``/undo``, ``/tokens``, …), with the same Tab completion,
 by routing them through the shared command registry. Command output is
-shown inline in the conversation. ``/quit`` is a TUI-local alias for
-``/exit``, and ``/display`` (see `Display settings`_) is TUI-only.
+shown inline in the conversation. ``/exit`` closes the app first and then
+ends the session, so what ending it says (such as which background shell jobs
+it stopped) is printed in the terminal, as with Ctrl+D. ``/quit`` is a
+TUI-local alias for ``/exit``, and ``/display`` (see `Display settings`_) is
+TUI-only.
 
 Outside commands, Tab completes the last word as a file path, adding a
 trailing ``/`` to directories. Prefix a path with ``@`` to attach it:

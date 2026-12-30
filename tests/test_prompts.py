@@ -44,8 +44,11 @@ def test_get_prompt_short():
     # then to 4600 for the memory tool's type and remember/skip guidance,
     # and to 5100 for feedback's report instructions and optional dev tools,
     # then to 5250 for #6520 (do not invent Ran command / command output),
-    # then to 5400 for #6720 (enable read tool by default)
-    assert 400 < len_tokens(combined_content, "gpt-4") < 5400 + user_config_size
+    # then to 5400 for #6720 (enable read tool by default),
+    # then to 5500 for #7540 (sample calls, as this prompt has no tool examples),
+    # then to 5700 for #7696 (read-before-correct memory guidance, including
+    # optional tools available in development installs)
+    assert 400 < len_tokens(combined_content, "gpt-4") < 5700 + user_config_size
 
 
 def test_get_prompt_custom():

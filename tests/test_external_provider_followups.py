@@ -55,3 +55,17 @@ def test_single_corrupt_transcript_is_reported_without_claiming_shared_failure()
         pytest.raises(ext.ExternalSessionScanError, match="1 external session"),
     ):
         provider.list_sessions()
+
+
+@pytest.mark.parametrize("executable", ["", None])
+def test_tied_to_server_without_interpreter_runs_the_command_unwrapped(
+    executable: str | None,
+) -> None:
+    """sys.executable can be empty or None in embedded hosts: don't wrap with it."""
+    cmd = ["gptme-sessions", "--version"]
+    with (
+        patch.object(ext.sys, "platform", "linux"),
+        patch.object(ext.sys, "executable", executable),
+        patch.object(ext.shutil, "which", return_value="/usr/bin/gptme-sessions"),
+    ):
+        assert ext._tied_to_server(cmd) == cmd
