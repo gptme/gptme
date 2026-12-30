@@ -373,8 +373,8 @@ def take_queued_watch_events(
 def take_queued_watch_events_with_branches(
     logdir: Path | None, *, branch: str | None = None
 ) -> list[tuple[str, str, str, str]]:
-    """Pop (watch_id, text, branch, outcome) for lossless server retries."""
-    return [record[:4] for record in _take_pending(logdir, branch)]
+    """Pop (watch_id, text, branch, outcome) for consumers of any branch."""
+    return [record[:4] for record in take_queued_watch_records(logdir, branch=branch)]
 
 
 def take_queued_watch_messages(
@@ -388,15 +388,17 @@ def take_queued_watch_messages(
     """
     messages: list[Message] = []
     for (watch_id, status, ongoing), group in groupby(
-        _take_pending(logdir, branch), key=lambda r: (r[0], r[3], r[4])
+        take_queued_watch_records(logdir, branch=branch),
+        key=lambda r: (r[0], r[3], r[4]),
     ):
         texts = [record[1] for record in group]
         burst = uuid4().hex if ongoing and len(texts) > 1 else None
-        for text in texts:
+        for index, text in enumerate(texts):
             event: WatchEventMetadata = {"watch_id": watch_id, "status": status}
             if burst:
                 event["burst"] = burst
                 event["burst_size"] = len(texts)
+                event["burst_index"] = index
             messages.append(
                 Message(
                     "system",
@@ -407,10 +409,13 @@ def take_queued_watch_messages(
     return messages
 
 
-def _take_pending(
-    logdir: Path | None, branch: str | None
+def take_queued_watch_records(
+    logdir: Path | None, *, branch: str | None = None
 ) -> list[tuple[str, str, str, str, bool]]:
-    """Pop (watch_id, text, branch, outcome, ongoing) records in queue order."""
+    """Pop (watch_id, text, branch, outcome, ongoing) records in queue order.
+
+    ``requeue_watch_event`` takes the same fields, for lossless server retries.
+    """
     returned: list[tuple[str, str, str, str, bool]] = []
     with _pending_lock:
         retained = type(_pending_deliveries)()
@@ -437,10 +442,13 @@ def requeue_watch_event(
     *,
     branch: str = "main",
     status: str = "fired",
+    ongoing: bool = False,
 ) -> None:
     """Put an event back at the head of the offline queue after a failed retry."""
     with _pending_lock:
-        _pending_deliveries.appendleft((logdir, watch_id, text, branch, status))
+        _pending_deliveries.appendleft(
+            (logdir, watch_id, text, branch, status, ongoing)
+        )
 
 
 def _fire(watch: Watch, text: str, once: bool = True) -> None:

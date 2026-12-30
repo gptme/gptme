@@ -38,7 +38,7 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[None]
         "gptme.server.session_models.SessionManager.request_watch_wake",
         lambda *a, **kw: False,
     )
-    get_config().chat = ChatConfig(watch_autowake=True)
+    monkeypatch.setattr(get_config(), "chat", ChatConfig(watch_autowake=True))
 
     def reset() -> None:
         for w in list(watch._watches.values()):
@@ -286,7 +286,26 @@ def test_inline_mode_prints_a_burst_once(manager: LogManager, expanded: bool) ->
         for item in renderables_for_message(msg, expanded, after=previous):
             console.print(item)
         previous = msg
-    lines = [line.strip() for line in out.getvalue().splitlines() if line.strip()]
-    assert lines[0].startswith("▶ Watch w9 · 5 events · IC_0")
-    assert lines[1:-1] == ([f"• {line}" for line in REVIEW] if expanded else [])
-    assert lines[-1] == "Watch w2 fired: single"
+    title, *lines = [line.strip() for line in out.getvalue().splitlines()]
+    assert title.startswith("▶ Watch w9 · 5 events · IC_0")
+    events = [f"• {line}" for line in REVIEW] if expanded else []
+    assert lines == [*events, "", "Watch w2 fired: single", ""]
+
+
+def test_events_put_back_by_a_failed_server_wake_still_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.server.session_models import SessionManager
+
+    monkeypatch.setattr("gptme.dirs.get_logs_dir", lambda: tmp_path)
+    manager = LogManager([], logdir=tmp_path / "conv", lock=False)
+    monitor = stream(manager, "w9")
+    monitor.logdir = logdir = (tmp_path / "conv").resolve()
+    emit(monitor, "one", "two")
+    # request_watch_wake refuses (see isolated), so both events go back
+    SessionManager.retry_deferred_watch_wakes("conv")
+    emit(monitor, "three")
+    messages = watch.take_queued_watch_messages(logdir)
+    assert [m.content[-5:].split()[-1] for m in messages] == ["one", "two", "three"]
+    bursts = [(m.metadata or {})["watch_event"].get("burst") for m in messages]
+    assert bursts[0] and len(set(bursts)) == 1

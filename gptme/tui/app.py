@@ -1752,16 +1752,19 @@ def renderables_for_message(
     content = msg.content.strip()
     if burst := _watch_burst(msg):
         assert msg.metadata
+        event = msg.metadata["watch_event"]
+        size = event.get("burst_size", 1)
         rows: list = []
         if after is None or _watch_burst(after) != burst:
-            size = msg.metadata["watch_event"].get("burst_size", 1)
             row = Text("▶ ")
             row.append_text(_summary_title(_watch_burst_title(msg, size), highlight))
             row.stylize("dim")
             rows += [row] if expanded else [row, Text()]
         if expanded:
             event_text = Text(f"• {_watch_event_text(msg)}")
-            rows += [Padding(event_text, (0, 0, 0, 2)), Text()]
+            rows.append(Padding(event_text, (0, 0, 0, 2)))
+            if event.get("burst_index", 0) == size - 1:
+                rows.append(Text())
         return rows
     if msg.role == "user":
         return [
