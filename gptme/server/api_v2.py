@@ -5436,7 +5436,7 @@ def api_agents():
         path = conv.agent_path
         if path not in agent_map:
             agent_map[path] = {
-                "name": conv.agent_name or path.split("/")[-1],
+                "name": conv.agent_name or Path(path).name,
                 "path": path,
                 "has_avatar": conv.agent_avatar is not None,
                 "urls": conv.agent_urls,
