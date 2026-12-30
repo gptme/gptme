@@ -1385,6 +1385,7 @@ def test_lesson_cache_load_does_not_undo_clear(
     lesson_path.write_text("---\nmatch:\n  keywords: [alpha]\n---\n# A\nBody\n")
     LessonIndex([tmp_path])
     cache_file = idx._disk_cache_path()
+    assert cache_file is not None
     assert cache_file.exists()
     idx._LESSON_CACHE.clear()
     idx._FILE_SIGNATURES.clear()
@@ -1412,3 +1413,76 @@ def test_lesson_cache_load_does_not_undo_clear(
     assert get_cache_stats() == {"cached_lessons": 0}
     assert idx._FILE_SIGNATURES == {}
     assert not cache_file.exists()
+
+
+@pytest.mark.parametrize("invalidate", ["clear", "delete"])
+def test_lesson_cache_save_discards_invalidated_snapshot(
+    tmp_path, monkeypatch, isolated_lesson_cache, invalidate
+):
+    """An in-flight save must not publish entries cleared or evicted meanwhile."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    import gptme.lessons.index as idx
+
+    lesson_path = tmp_path / "lesson.md"
+    lesson_path.write_text("---\nmatch:\n  keywords: [alpha]\n---\n# A\nBody\n")
+    LessonIndex([tmp_path])
+    cache_file = idx._disk_cache_path()
+    assert cache_file is not None
+    assert cache_file.exists()
+    monkeypatch.setattr(idx, "_disk_cache_dirty", True)
+
+    serializing = Event()
+    resume = Event()
+    original = idx._lesson_to_json
+
+    def paused_serialize(lesson):
+        serializing.set()
+        assert resume.wait(5), "disk save was not released"
+        return original(lesson)
+
+    monkeypatch.setattr(idx, "_lesson_to_json", paused_serialize)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        saving = pool.submit(idx._save_disk_cache)
+        try:
+            assert serializing.wait(5), "disk save did not reach serialization"
+            if invalidate == "clear":
+                clear_cache()
+            else:
+                lesson_path.unlink()
+                assert idx._get_cached_lesson(lesson_path) is None
+        finally:
+            resume.set()
+        saving.result(timeout=5)
+
+    assert get_cache_stats() == {"cached_lessons": 0}
+    if invalidate == "clear":
+        assert not cache_file.exists()
+    else:
+        assert idx._disk_cache_dirty
+        idx._save_disk_cache()
+        assert json.loads(cache_file.read_text())["entries"] == {}
+    assert not list(tmp_path.glob("cache.json.*.tmp"))
+
+
+def test_lesson_cache_deleted_entry_is_removed_from_disk(
+    tmp_path, isolated_lesson_cache
+):
+    """Evicting a deleted file dirties an otherwise clean persistent cache."""
+    import gptme.lessons.index as idx
+
+    lesson_path = tmp_path / "lesson.md"
+    lesson_path.write_text("---\nmatch:\n  keywords: [alpha]\n---\n# A\nBody\n")
+    LessonIndex([tmp_path])
+    cache_file = idx._disk_cache_path()
+    assert cache_file is not None
+    assert not idx._disk_cache_dirty
+    generation = idx._cache_generation
+
+    lesson_path.unlink()
+    assert idx._get_cached_lesson(lesson_path) is None
+    assert idx._disk_cache_dirty
+    assert idx._cache_generation > generation
+    idx._save_disk_cache()
+    assert json.loads(cache_file.read_text())["entries"] == {}

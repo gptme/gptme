@@ -175,10 +175,13 @@ def _save_disk_cache() -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             # dumps, not dump: only dumps uses the fast C encoder
             f.write(json.dumps({"key": _disk_cache_key(), "entries": entries}))
-        os.replace(tmp, path)
         with _CACHE_LOCK:
-            if _cache_generation == snapshot_generation:
-                _disk_cache_dirty = False
+            # Never publish a snapshot invalidated during serialization or I/O.
+            if _cache_generation != snapshot_generation:
+                tmp.unlink()
+                return
+            os.replace(tmp, path)
+            _disk_cache_dirty = False
     except Exception as e:  # cache is best-effort
         logger.debug(f"Could not write lesson disk cache: {e}")
         if tmp is not None:
@@ -296,6 +299,7 @@ def _get_cached_lesson(path: Path) -> Lesson | None:
     Returns:
         Cached lesson if valid, None otherwise
     """
+    global _disk_cache_dirty, _cache_generation
     _load_disk_cache()
     key = os.fspath(path)
     with _CACHE_LOCK:
@@ -322,6 +326,8 @@ def _get_cached_lesson(path: Path) -> Lesson | None:
         with _CACHE_LOCK:
             _LESSON_CACHE.pop(key, None)
             _FILE_SIGNATURES.pop(key, None)
+            _disk_cache_dirty = True
+            _cache_generation += 1
 
     return None
 
@@ -368,12 +374,12 @@ def clear_cache() -> None:
         _disk_cache_loaded = True
         _disk_cache_dirty = False
         _cache_generation += 1
-    path = _disk_cache_path()
-    if path is not None:
-        try:
-            path.unlink()
-        except OSError:
-            pass
+        path = _disk_cache_path()
+        if path is not None:
+            try:
+                path.unlink()
+            except OSError:
+                pass
     logger.info(f"Cleared lesson cache ({cache_size} entries)")
 
 
