@@ -272,19 +272,19 @@ def test_uv_too_old_to_update_changes_nothing(updating):
 def test_updates_with_a_uv_that_is_not_on_path_yet(updating):
     """As in the terminal where the installer has just installed uv."""
     _, home, run = updating
-    uv = home.parent / "bin" / "uv"
+    bin_dir = home.parent / "bin"
     (home / ".local" / "bin").mkdir(parents=True)
-    uv.rename(home / ".local" / "bin" / "uv")
+    (bin_dir / "uv").rename(home / ".local" / "bin" / "uv")
 
     result = run()
 
     assert result.returncode == 0, result.stderr
     assert UPGRADE in (home / "calls").read_text()
-    assert _printed_commands(result.stdout) == [
-        "uv tool update-shell",
-        f'export PATH="{home}/.local/bin:$PATH"',
-        "gptme",
-    ]
+    # Not `uv tool update-shell`: the user's shell doesn't find uv yet.
+    commands = _printed_commands(result.stdout)
+    assert commands == [f'export PATH="{home}/.local/bin:$PATH"', "gptme"]
+    assert _type(commands, home, str(bin_dir)) == "1.2.3\n"
+    assert "If a new terminal does not find gptme" in result.stdout
 
 
 def test_failed_uv_bootstrap_is_an_error(machine):

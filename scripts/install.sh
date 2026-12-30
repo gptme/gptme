@@ -283,7 +283,9 @@ fi
 if [ "$FOUND" = this ]; then
   printf '\nRun \033[1mgptme\033[0m to get started.\n'
 else
-  if [ "$FOUND" = missing ] && [ "$BOOTSTRAP_UV" -eq 0 ]; then
+  # uv may be new, or from an earlier run, and not on the user's PATH: then they can't type it.
+  CAN_TYPE=$(PATH="$USER_PATH"; command -v "$INSTALLER" 2>/dev/null || true)
+  if [ "$FOUND" = missing ] && [ -n "$CAN_TYPE" ]; then
     # Before the export: with $BIN_DIR on PATH, both commands find nothing to do.
     UPDATE_SHELL="uv tool update-shell"
     [ "$INSTALLER" = "uv" ] || UPDATE_SHELL="pipx ensurepath"
@@ -291,7 +293,7 @@ else
   fi
   printf '\nTo start gptme in this terminal, run:\n'
   printf '  %s\n  \033[1mgptme\033[0m\n\n' "export PATH=\"$BIN_DIR:\$PATH\""
-  if [ "$FOUND" = missing ] && [ "$BOOTSTRAP_UV" -eq 1 ]; then
+  if [ "$FOUND" = missing ] && [ -z "$CAN_TYPE" ]; then
     # The uv installer usually did this, but not with UV_INSTALL_DIR or UV_NO_MODIFY_PATH.
     printf 'If a new terminal does not find gptme, add the export line to your shell profile.\n\n'
   fi
