@@ -47,6 +47,15 @@
       "runs": null
     },
     {
+      "name": "plugin with a path",
+      "tool": "note",
+      "kwargs": { "path": "a.py", "content": "x=1" },
+      "title": "x=1",
+      "text": "x=1",
+      "other": { "path": "a.py" },
+      "runs": null
+    },
+    {
       "name": "empty content",
       "tool": "note",
       "kwargs": { "content": "" },

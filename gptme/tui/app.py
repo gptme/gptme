@@ -486,7 +486,8 @@ def _tool_call_renderable(call_text: str) -> tuple[str, str, str]:
     other = {k: v for k, v in args.items() if k != "content"}
     if isinstance(text, str) and path:
         title, body, lang = _tool_renderable(tool_name, str(path), text)
-        other.pop("path")
+        if tool_name in (*_FILE_CONTENT_TOOLS, "patch"):
+            other.pop("path")  # in the title
         if other and text == args.get("content"):
             return title, f"{json.dumps(other, indent=2)}\n\n{body}", "text"
         return title, body, lang
