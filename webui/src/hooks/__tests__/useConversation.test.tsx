@@ -3064,46 +3064,82 @@ describe('useConversation', () => {
     }
   );
 
-  it('leaves a credit refusal to the host that explains it, and toasts every other error', async () => {
-    conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+  describe('with a host that explains its own credit refusals', () => {
     const outOfCredits = 'Error code: 402 - Your free daily allowance is used up.';
-    const { result } = renderHook(() => useConversation('chat-placeholder'), {
-      wrapper: ({ children }) => (
-        <EmbeddedContextProvider
-          getCreditPurchaseUrl={(error, serverUrl) =>
-            error === outOfCredits && serverUrl === getActiveServer()!.baseUrl
-              ? '/account/credits'
-              : undefined
-          }
-        >
-          {children}
-        </EmbeddedContextProvider>
-      ),
-    });
-    await act(async () => {
-      await result.current.sendMessage({ message: 'Draw a chart' });
-    });
-    mockToast.mockClear();
+    const renderInHost = () =>
+      renderHook(() => useConversation('chat-placeholder'), {
+        wrapper: ({ children }) => (
+          <EmbeddedContextProvider
+            getCreditPurchaseUrl={(error, serverUrl) =>
+              error === outOfCredits && serverUrl === getActiveServer()!.baseUrl
+                ? '/account/credits'
+                : undefined
+            }
+          >
+            {children}
+          </EmbeddedContextProvider>
+        ),
+      });
+    const prompts = () =>
+      conversations$
+        .get('chat-placeholder')!
+        .data.log.get()
+        .filter((message) => message.role === 'user');
 
-    act(() => eventHandlers!.onError!(outOfCredits));
-    const prompt = conversations$
-      .get('chat-placeholder')!
-      .data.log.get()
-      .find((message) => message.content === 'Draw a chart')!;
-    expect(prompt._status).toBe('failed');
-    expect(prompt._error).toBe(outOfCredits);
-    expect(mockToast).not.toHaveBeenCalled();
+    it('raises no toast for a refusal kept on the message, and one for anything else', async () => {
+      conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+      const { result } = renderInHost();
+      await act(async () => {
+        await result.current.sendMessage({ message: 'Draw a chart' });
+      });
+      mockToast.mockClear();
 
-    // The turn is over, so no message can carry this one.
-    act(() => eventHandlers!.onError!(outOfCredits));
-    expect(mockToast).toHaveBeenCalledTimes(1);
+      act(() => eventHandlers!.onError!(outOfCredits));
+      expect(prompts().at(-1)).toMatchObject({ _status: 'failed', _error: outOfCredits });
+      expect(mockToast).not.toHaveBeenCalled();
 
-    await act(async () => {
-      await result.current.sendMessage({ message: 'Try another model' });
+      await act(async () => {
+        await result.current.sendMessage({ message: 'Try another model' });
+      });
+      mockToast.mockClear();
+      act(() => eventHandlers!.onError!('Error code: 402 - Key limit exceeded'));
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Payment required' })
+      );
     });
-    mockToast.mockClear();
-    act(() => eventHandlers!.onError!('Error code: 402 - Key limit exceeded'));
-    expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Payment required' }));
+
+    it('raises a toast when no message shows the refusal', async () => {
+      conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+      renderInHost();
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      act(() => eventHandlers!.onError!(outOfCredits));
+      expect(prompts().at(-1)?._error).toBeUndefined();
+      expect(mockToast).toHaveBeenCalledTimes(1);
+    });
+
+    it('raises no toast when the step request itself is refused', async () => {
+      conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+      const { result } = renderInHost();
+      step.mockImplementationOnce(async () => {
+        eventHandlers!.onError!(outOfCredits);
+        throw new ApiClientError(outOfCredits, 500);
+      });
+      await act(async () => {
+        await result.current.sendMessage({ message: 'Draw a chart' });
+      });
+      expect(prompts().at(-1)).toMatchObject({ _status: 'failed', _error: outOfCredits });
+      expect(mockToast).not.toHaveBeenCalled();
+    });
+
+    it('raises no toast when the first step of a new chat is refused', async () => {
+      step.mockRejectedValueOnce(new ApiClientError(outOfCredits, 500));
+      renderInHost();
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      await act(async () => eventHandlers!.onConnected!());
+      expect(prompts().at(-1)).toMatchObject({ _status: 'failed', _error: outOfCredits });
+      act(() => eventHandlers!.onError!(outOfCredits)); // its event can come after the response
+      expect(mockToast).not.toHaveBeenCalled();
+    });
   });
 
   it('allows successive refusal diagnostics but does not blame a late upload', async () => {

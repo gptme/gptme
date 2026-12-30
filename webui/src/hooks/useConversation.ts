@@ -77,7 +77,7 @@ import { markLastReplyInterrupted } from '@/lib/interruptedReply';
 import { reconcileExecutingTool, toAnnouncedTool, trackToolTurn } from '@/lib/toolSnapshots';
 import { makeRoomForStream, showOnScreen } from '@/utils/backgroundStreams';
 import { cancelUnattendedLoad, keepLoading } from '@/lib/unattendedLoads';
-import { useHostCreditRefusal } from '@/hooks/useHostCreditRefusal';
+import { useGenerationErrorToast } from '@/hooks/useGenerationErrorToast';
 import { useOlderMessages } from '@/hooks/useOlderMessages';
 
 export function useConversation(conversationId: string, serverId?: string) {
@@ -94,7 +94,7 @@ export function useConversation(conversationId: string, serverId?: string) {
   const topP = use$(() => conversation$?.topP.get());
 
   const messageJustCompleted = useRef(false);
-  const isHostCreditRefusal = useHostCreditRefusal();
+  const toastGenerationError = useGenerationErrorToast(api.baseUrl);
   // Replace a possibly stale card only without executing IDs or successful replay.
   // Authoritative snapshots reconcile exactly instead.
   const reconcileExecutionRef = useRef(false);
@@ -900,7 +900,9 @@ export function useConversation(conversationId: string, serverId?: string) {
                 fallbackDescription: error,
               });
 
-              let keptOnMessage = false;
+              // A refused request may have marked the prompt before its event arrives.
+              const prompts = messages$?.peek()?.filter((message) => message.role === 'user');
+              let keptOnMessage = prompts?.at(-1)?._error === description;
               // Transport errors share this callback but do not mean the
               // generation was refused. The server may still be working.
               if (isProviderRefusalTitle(title)) {
@@ -940,13 +942,7 @@ export function useConversation(conversationId: string, serverId?: string) {
               conversation$?.generationPrompt.set(undefined);
               conversation$?.pendingGenerationPrompt.set(undefined);
 
-              // The host explains this one and the message shows it: no third notice.
-              if (keptOnMessage && isHostCreditRefusal(error, api.baseUrl)) return;
-              toast({
-                variant: 'destructive',
-                title,
-                description,
-              });
+              toastGenerationError(title, description, keptOnMessage);
             },
             onConfigChanged: (config, changedFields) => {
               updateConversation(conversationId, { chatConfig: config });
@@ -994,8 +990,8 @@ export function useConversation(conversationId: string, serverId?: string) {
                 const { title, description } = getApiErrorPresentation(error);
                 if (prompt?.timestamp && isProviderRefusalTitle(title)) {
                   setMessageStatus(conversationId, prompt.timestamp, 'failed', description);
-                }
-                toastStepStartError(toast, error);
+                  toastGenerationError(title, description, true);
+                } else toastStepStartError(toast, error);
               });
             },
             onConnectionState: (state) => {
@@ -1160,7 +1156,7 @@ export function useConversation(conversationId: string, serverId?: string) {
     toast,
     retryNonce,
     stepForPrompt,
-    isHostCreditRefusal,
+    toastGenerationError,
   ]);
 
   // A new user-initiated generation supersedes any prior Stop. Without this,
@@ -1478,11 +1474,7 @@ export function useConversation(conversationId: string, serverId?: string) {
           api.resyncLogAfterReconnect(conversationId).catch(() => {});
         }, CONFIRM_SAVE_DELAY_MS);
       }
-      toast({
-        variant: 'destructive',
-        title,
-        description,
-      });
+      toastGenerationError(title, description, true);
     }
   };
 
