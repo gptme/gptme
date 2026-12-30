@@ -16,6 +16,7 @@ pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX shell installer")
 UV_STUB = """#!/bin/sh
 echo "uv $*" >> "$HOME/calls"
 case "$*" in
+  "tool dir") echo "$HOME/tools" ;;
   "tool dir --bin") echo "$HOME/.local/bin" ;;
   "tool install"*)
     mkdir -p "$HOME/.local/bin"
@@ -150,7 +151,7 @@ def updating(machine):
         .replace(
             '"tool dir --bin")',
             # No Python to be had from uv, unless a test gives it one.
-            '"tool dir") echo "$HOME/tools" ;;\n  "run "*) exit 2 ;;\n  "tool dir --bin")',
+            '"python find "*|"run "*) exit 2 ;;\n  "tool dir --bin")',
         ),
     )
     tool = home / "tools" / "gptme"
@@ -319,7 +320,9 @@ def test_update_keeps_what_was_added_on_python_3_10(updating):
     assert "gptme[browser,server]" in calls
 
 
-def test_update_keeps_what_was_added_when_its_python_is_gone(updating):
+@pytest.fixture
+def python_gone(updating):
+    """The Python gptme was installed with is gone, and `uv run` gets another."""
     tool, home, run = updating
     python = tool / "bin" / "python"
     python.unlink()
@@ -329,9 +332,19 @@ def test_update_keeps_what_was_added_when_its_python_is_gone(updating):
     _write(
         stub,
         stub.read_text().replace(
-            '"run "*) exit 2', f'"run "*) shift 5; exec "{sys.executable}" "$@"'
+            '"python find "*|"run "*) exit 2',
+            '"python find "*) [ -e "$HOME/has-python" ] || exit 2 ;;\n'
+            f'  "run "*) shift 5; exec "{sys.executable}" "$@"',
         ),
     )
+    return home, run
+
+
+@pytest.mark.parametrize("has_python", [True, False])
+def test_update_keeps_what_was_added_when_its_python_is_gone(python_gone, has_python):
+    home, run = python_gone
+    if has_python:
+        (home / "has-python").touch()
 
     result = run()
 
@@ -339,6 +352,29 @@ def test_update_keeps_what_was_added_when_its_python_is_gone(updating):
     calls = (home / "calls").read_text().splitlines()
     assert "wikipedia" in calls
     assert "gptme[browser,server]" in calls
+
+
+def test_no_python_is_downloaded_before_the_user_agrees(python_gone):
+    home, _ = python_gone
+    bin_dir = home.parent / "bin"
+
+    # No --yes, and a session of its own: no terminal to ask on.
+    result = subprocess.run(
+        [str(bin_dir / "sh"), "-s"],
+        input=SCRIPT.read_text(),
+        env={"PATH": str(bin_dir), "HOME": str(home)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+        start_new_session=True,
+    )
+
+    assert result.returncode == 1
+    assert "uv would download now" in result.stdout
+    calls = (home / "calls").read_text().splitlines()
+    assert "run" not in calls
+    assert "install" not in calls
 
 
 def test_update_says_so_when_it_cannot_read_what_was_added(updating):

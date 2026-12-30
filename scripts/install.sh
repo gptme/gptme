@@ -155,6 +155,15 @@ confirm() {
   case "$ans" in y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
 }
 
+# Is there a Python for uv to use? Asks before downloading one, which is only needed this
+# early to read what was added to gptme.
+find_python() {
+  has uv || return 1
+  uv python find "$UV_PYTHON_RANGE" >/dev/null 2>&1 && return 0
+  confirm "Reading what you added to gptme needs Python, which uv would download now. Download it?" || return 1
+  uv run --no-project --python "$UV_PYTHON_RANGE" python -c "" </dev/null
+}
+
 # --- defaults ---
 DEV=0
 EXTRAS="browser"
@@ -222,9 +231,9 @@ if [ "$INSTALLER" = "uv" ]; then
   TOOL="$TOOL/gptme"
   if [ -f "$TOOL/uv-receipt.toml" ]; then
     # The installed gptme's own Python, as the machine may have no other. If that one is
-    # gone, any that uv finds or gets: the install below needs it too.
+    # gone, any that uv finds, or gets if the user agrees.
     if KEPT=$(read_receipt "$TOOL/uv-receipt.toml" "$TOOL/bin/python") ||
-      KEPT=$(read_receipt "$TOOL/uv-receipt.toml" uv run --no-project --python "$UV_PYTHON_RANGE" python); then
+      { find_python && KEPT=$(read_receipt "$TOOL/uv-receipt.toml" uv run --no-project --python "$UV_PYTHON_RANGE" python); }; then
       KEPT_EXTRAS=
       FIRST=1
       while IFS= read -r line; do
