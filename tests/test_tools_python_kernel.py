@@ -655,6 +655,11 @@ def test_kernel_shows_a_helper_message_once(backend, many):
     assert [m.content for m in backend._bridge.messages] == ["line one\nline two"]
     assert all(isinstance(m, Message) for m in backend._bridge.messages)
 
+    # Beside a new one, only the kept one still has to be delivered.
+    if not many:
+        assert backend.execute("[kept, look()]").result_text is None
+        assert len(backend._bridge.messages) == 2
+
 
 def test_kernel_helper_message_can_be_passed_to_another_helper(backend):
     from gptme.message import Message

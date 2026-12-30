@@ -399,10 +399,6 @@ class _GptmeMessage(_gptme_types.SimpleNamespace):
 # What helpers returned in the current cell. gptme already shows these.
 _gptme_delivered = []
 
-def _gptme_was_delivered(value):
-    values = value if type(value) is list else [value]
-    return bool(values) and all(any(v is d for d in _gptme_delivered) for v in values)
-
 def _gptme_rpc(fn_name, *args, **kwargs):
     '''Call a function in the gptme process via the bridge socket.'''
     with _gptme_socket.socket(_gptme_socket.AF_INET, _gptme_socket.SOCK_STREAM) as _s:
@@ -456,16 +452,16 @@ class _GptmeDisplayHookWrapper:
     '''
     def __call__(self, value):
         if value is not None:
-            if _gptme_was_delivered(value):
-                return
             _t = type(value)
             _tn = _t.__name__
             _mod = getattr(_t, '__module__', '')
             _msgs = None
             _vals = value if _tn == 'list' else [value]
             if _vals and all(type(_m) is _GptmeMessage for _m in _vals):
-                # Kept from an earlier cell: gptme rebuilds and shows it.
-                _msgs = list(_vals)
+                # gptme rebuilds and shows those kept from an earlier cell.
+                _msgs = [_m for _m in _vals if not any(_m is _d for _d in _gptme_delivered)]
+                if not _msgs:
+                    return
             elif _tn == 'Message' and 'gptme' in _mod:
                 _msgs = [value]
             elif _tn == 'list' and value:
