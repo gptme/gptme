@@ -1611,8 +1611,11 @@ def find_secret_reach(
                         (include, value if name == word and not include else name)
                         for include, name in grep.filters
                     ]
+                    # An unknown name is left out: "" would match the name of ".".
                     grep.exclude_dirs = [
-                        value if name == word else name for name in grep.exclude_dirs
+                        value if name == word else name
+                        for name in grep.exclude_dirs
+                        if name != word or value
                     ]
             if implicit_root and moved_to_files and not roles_unclear:
                 # The program searches the word that moved up, not the current

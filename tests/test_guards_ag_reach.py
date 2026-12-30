@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 
 from gptme.guards import _secret_reach
+from gptme.guards._secret_reach import find_secret_reach
 from gptme.guards.secret_path import reads_secret
 from gptme.tools.shell_flags import flags_permitted
 from gptme.tools.shell_validation import is_allowlisted
@@ -434,6 +435,24 @@ def test_a_glob_after_cd_is_expanded_in_another_folder(
         (project / name).write_text("x\n")
     assert reads_secret(command, project)
     assert not reads_secret("grep -r --exclude *.py client_secret | head", project)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "timeout 5 grep -r --exclude-dir su* client_secret",
+        "cd . && grep -r --exclude-dir su* client_secret",
+        "grep -r --exclude-dir s* client_secret .",
+    ],
+)
+def test_an_unknown_folder_name_excludes_nothing(
+    project: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    (project / "src2").mkdir()
+    monkeypatch.chdir(project)
+    # Without a workspace the searched folder is ".", which has an empty name.
+    assert find_secret_reach(command, lambda p: p.endswith("prod.env"), str)
+    assert reads_secret(command, project)
 
 
 def test_a_later_word_can_take_the_file_away_again(project: Path) -> None:
