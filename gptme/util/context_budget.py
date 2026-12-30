@@ -146,6 +146,8 @@ def get_context_budget(
         )
 
     def resolve(value: float | int) -> int | None:
+        if isinstance(value, bool):
+            return None
         parsed = float(value)
         if not math.isfinite(parsed) or parsed <= 0:
             return None
