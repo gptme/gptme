@@ -19707,6 +19707,37 @@ However, we recommend running it in Docker to improve isolation and reproducibil
 Create ``eval_results`` first: if Docker creates it, it belongs to root and the
 results can't be saved after the run.
 
+Timeouts
+--------
+
+When an eval exceeds its timeout, the eval process is sent SIGTERM and, shortly
+after, SIGKILL. It does not resume the agent and does not exit cleanly, so what
+survives is deliberately limited:
+
+- **Kept:** stdout and stderr the eval had captured before the signal, the cost
+  snapshot, and the duration. They are reported as the result with status
+  ``timeout``.
+- **Best-effort cleanup:** temporary workspaces created by ``FileStore`` (for
+  example by ``SimpleExecutionEnv()`` without a ``working_dir``). Their
+  ``atexit`` hook cannot run, so the SIGTERM handler attempts removal. Removal
+  is not guaranteed: descendants may still be writing, filesystem errors are
+  ignored, and the parent's short termination grace period can expire during
+  cleanup of a large directory tree. A partial or complete workspace can remain
+  in the system temp directory. A forked eval process does not remove its
+  parent's workspaces.
+- **Lost:** ``finally`` blocks and ``atexit`` callbacks registered by an agent,
+  and anything still in a userspace buffer, such as an unflushed file or a
+  subprocess's stdio. Running arbitrary callbacks from the handler could hang
+  on the agent's own locks, and the process is killed within seconds anyway.
+  An agent that needs a resource released after a timeout must not rely on
+  Python cleanup code; write files unbuffered or flush them as it goes.
+
+The eval's child processes are terminated as a group. If the signal handler
+stalls, the parent also force-kills the worker's dedicated process group. If
+creating that group failed, the parent kills only the worker rather than signal
+an inherited group containing unrelated processes. The agent's ``workspace_dir``
+and ``log_dir`` are kept for inspection.
+
 Policy-governed sandboxes
 -------------------------
 
@@ -23783,7 +23814,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 409,992 source lines · 643,916 test lines · generated 2026-12-30T20:17:18+00:00
+Profile: **monorepo** · 410,027 source lines · 644,135 test lines · generated 2026-12-30T20:22:09+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23840,14 +23871,14 @@ Counts exclude prose and configuration files.
 | Tools | 72,619 | 0 | 0% | 2026-12-30 |
 | Web UI | 69,736 | 81,623 | 54% | 2026-12-30 |
 | Server | 34,587 | 0 | 0% | 2026-12-30 |
-| Eval | 33,673 | 153 | 0% | 2026-12-30 |
+| Eval | 33,708 | 153 | 0% | 2026-12-30 |
 | LLM | 21,412 | 0 | 0% | 2026-12-30 |
 | scripts | 12,965 | 0 | 0% | 2026-12-30 |
 | Desktop | 4,166 | 267 | 6% | 2026-12-30 |
 | site | 3,437 | 353 | 9% | 2026-12-30 |
 | docs | 734 | 0 | 0% | 2026-12-30 |
 | .github | 88 | 0 | 0% | 2026-12-30 |
-| Tests | 0 | 549,451 | 100% | 2026-12-30 |
+| Tests | 0 | 549,670 | 100% | 2026-12-30 |
 
 # Trend (weekly git samples)
 
@@ -23860,7 +23891,7 @@ Counts exclude prose and configuration files.
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
 | 2026-W52 | 38b893ea56 | 401,373 | 622,740 | `gptme/server/api_v2.py` (6,983) |
-| 2026-W53 | 99806a34a4 | 409,992 | 643,916 | `gptme/server/api_v2.py` (7,079) |
+| 2026-W53 | 484e4c601c | 410,027 | 644,135 | `gptme/server/api_v2.py` (7,079) |
 
 
    :parser: myst_parser.parsers.docutils_
