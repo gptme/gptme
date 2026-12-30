@@ -59,6 +59,15 @@ class TestValidateApiKey:
         )
 
     @patch("gptme.llm.validate._validate_openai_compatible")
+    def test_opencode_go_key_is_checked(self, mock_validate):
+        mock_validate.return_value = (False, "Invalid API key.")
+        is_valid, _ = validate_api_key("opencode-test", "opencode-go")
+        assert not is_valid
+        mock_validate.assert_called_once_with(
+            "opencode-test", 10, "https://opencode.ai/inference/go/openai/v1"
+        )
+
+    @patch("gptme.llm.validate._validate_openai_compatible")
     def test_moonshot_provider_calls_compatible_validator(self, mock_validate):
         mock_validate.return_value = (True, "")
         validate_api_key("moonshot-test", "moonshot")
@@ -481,19 +490,26 @@ class TestValidateOpenAICompatible:
     """Tests for OpenAI-compatible provider key validation."""
 
     @pytest.mark.parametrize(
-        ("status_code", "expected_valid", "expected_message"),
+        ("status_code", "body", "expected_valid", "expected_message"),
         [
-            (200, True, ""),
-            (401, False, "Invalid API key"),
-            (403, False, "forbidden"),
-            (429, True, ""),
+            (200, "", True, ""),
+            (401, "", False, "Invalid API key"),
+            (403, "Missing permission", False, "forbidden"),
+            # Requesty's answer to a wrong key on 30 December 2026
+            (
+                403,
+                '{"error":{"origin":"router","message":"Invalid authorization token"}}',
+                False,
+                "Invalid API key",
+            ),
+            (429, "", True, ""),
         ],
     )
     @patch("gptme.llm.validate.requests.get")
     def test_status_classification(
-        self, mock_get, status_code, expected_valid, expected_message
+        self, mock_get, status_code, body, expected_valid, expected_message
     ):
-        mock_get.return_value = Mock(status_code=status_code)
+        mock_get.return_value = Mock(status_code=status_code, text=body)
         is_valid, error = _validate_openai_compatible(
             "test-key", 10, "https://example.com/v1/"
         )
@@ -556,6 +572,7 @@ class TestProviderDocs:
             "azure",
             "nvidia",
             "requesty",
+            "opencode-go",
             "moonshot",
             "local",
         ]
