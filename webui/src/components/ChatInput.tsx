@@ -902,18 +902,22 @@ export const ChatInput: FC<Props> = ({
 
   // Track previous busy state to detect when the whole step (generation +
   // tool execution/confirmation) completes.
-  const previousStorageKey = useRef(storageKey);
+  const resume = useRef({ key: null as string | null, pending: false });
 
   // Conversation change disarms wasBusy so A's queue cannot flush through B.
   // Returning to idle A with a surviving sendable queue must re-arm, or the
-  // messages sit forever with no Retry control.
+  // messages sit forever with no Retry control. Until A's event stream is back,
+  // idle may only mean that the running turn isn't known yet. If the stream was
+  // given up, try anyway: a send that fails gets its Retry.
+  const streamReady =
+    conversation?.isConnected !== false || conversation.connectionStatus === 'disconnected';
   useEffect(() => {
-    const switched = previousStorageKey.current !== storageKey;
-    previousStorageKey.current = storageKey;
-    if (!switched || isBusy) return;
-    if (!messageQueue.some((queued: QueuedMessage) => !queued.uploadFailed)) return;
+    if (resume.current.key !== storageKey) resume.current = { key: storageKey, pending: true };
+    if (!resume.current.pending || (!isBusy && !streamReady)) return;
+    resume.current.pending = false;
+    if (isBusy || !messageQueue.some((queued: QueuedMessage) => !queued.uploadFailed)) return;
     wasBusy.current = true;
-  }, [storageKey, isBusy, messageQueue]);
+  }, [storageKey, isBusy, messageQueue, streamReady]);
 
   // After a 409 requeue the busy→idle transition may already have happened (the
   // 100ms fallback timer can beat the server's release), so a transition-driven
@@ -1056,6 +1060,7 @@ export const ChatInput: FC<Props> = ({
     editingQueuedMessage,
     storageKey,
     queueBlocked,
+    streamReady,
   ]);
 
   // Sync workspace from sidebar/agent selection (only for new conversations).
