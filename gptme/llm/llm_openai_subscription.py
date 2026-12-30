@@ -77,7 +77,11 @@ from .responses_reasoning import (
     without_reasoning,
 )
 from .retry_abort import backoff_wait, current_generation
-from .retry_policy import is_quota_exhausted, retry_delay_for_error
+from .retry_policy import (
+    is_quota_exhausted,
+    outlasts_retries,
+    retry_delay_for_error,
+)
 from .subagent_deadline import remaining_subagent_timeout
 
 logger = logging.getLogger(__name__)
@@ -902,8 +906,8 @@ class SubscriptionStreamIncompleteError(requests.exceptions.ChunkedEncodingError
 def _is_retryable_status(error: requests.HTTPError) -> bool:
     """429 and 5xx from the Codex backend are transient; other statuses are not.
 
-    A 429 ``usage_limit_reached`` is the plan cap, which resets in hours, so it
-    is not retried (gptme/gptme#5907).
+    A 429 ``usage_limit_reached`` is the plan cap: retried only when it
+    resets within minutes (gptme/gptme#5907).
     """
     status = getattr(error.response, "status_code", None)
     if status == 429:
@@ -1273,7 +1277,11 @@ def stream(
                         e
                     ):
                         raise
-                    if yielded_any or attempts >= max_stream_retries:
+                    if (
+                        yielded_any
+                        or attempts >= max_stream_retries
+                        or outlasts_retries(e, max_stream_retries - attempts)
+                    ):
                         raise
                     # Back off (honoring Retry-After) instead of re-sending at
                     # once: the backend is rate-limiting a shared quota.
