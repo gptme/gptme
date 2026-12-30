@@ -25,6 +25,7 @@ from gptme.acp.types import (
     ToolCall,
     ToolCallStatus,
     ToolKind,
+    gptme_tool_to_acp_kind,
 )
 from gptme.constants import INTERRUPT_CONTENT, INTERRUPTED_SUFFIX
 from gptme.hooks.confirm import ConfirmAction
@@ -553,6 +554,34 @@ class TestRequestToolPermission:
         result = _run(agent._request_tool_permission("session_1", tc))
         assert result is False
         assert agent._permission_policies["session_1"]["execute"] == "reject"
+
+    @pytest.mark.parametrize("answer", ["allow-always", "reject-always"])
+    def test_always_answer_counts_for_what_was_asked(self, answer):
+        """Tools of one kind share it; tools without a kind of their own do not."""
+        agent = GptmeAgent()
+        agent._conn = conn = MagicMock()
+        conn.request_permission = AsyncMock(
+            return_value=_mock_permission_response(option_id=answer)
+        )
+
+        def is_asked(tool: str) -> bool:
+            conn.request_permission.reset_mock()
+            call = ToolCall(
+                tool_call_id="call_1",
+                title=f"Executing {tool}",
+                kind=gptme_tool_to_acp_kind(tool),
+                raw_input={"tool": tool},
+            )
+            allowed = _run(agent._request_tool_permission("session_1", call))
+            assert allowed is (answer == "allow-always")
+            return conn.request_permission.await_count == 1
+
+        assert is_asked("notes.search")
+        assert not is_asked("notes.search")
+        assert is_asked("notes.delete")
+        assert is_asked("subagent")
+        assert is_asked("save")
+        assert not is_asked("patch_many")
 
     def test_cancelled_response(self):
         agent = GptmeAgent()

@@ -1,6 +1,6 @@
 """Bounded glob and shallow recursive-grep reach; not a shell sandbox.
 
-No command evaluation, cwd tracking, deep walk or directory-symlink traversal.
+No command evaluation, deep walk or directory-symlink traversal.
 Complex grep patterns are conservative rather than evaluated with unbounded
 backtracking. File contents never enter refusal messages.
 """
@@ -25,10 +25,18 @@ from ._credential_output import _SHELLS, _command_string, _last_command, _unwrap
 from ._credential_words import _hoisted_words, _split_words, argument_word
 from ._glob_reading import (
     bash_glob_pattern,
+    filter_matches,
     glob_matches,
     glob_with_quotes,
     is_unclear_in_grep,
 )
+from ._grep_options import (
+    GREP_DIRECTORY_ACTIONS,
+    GREP_LONG_OPTIONS,
+    GREP_SAME_OPTION,
+    full_long_option,
+)
+from ._reach_inputs import link_targets, open_regular, ripgrep_config
 from ._secret_lines import READ_LIMIT, env_value_lines, npmrc_other_lines, read_start
 
 if TYPE_CHECKING:
@@ -340,7 +348,7 @@ def _parse_ag(
             break
         if arg.startswith("--"):
             name, eq, value = arg.partition("=")
-            name = _full_long_option(name, _AG_LONG_OPTIONS, _AG_SAME_OPTION)
+            name = full_long_option(name, _AG_LONG_OPTIONS, _AG_SAME_OPTION)
             option(name, value if eq else None)
         elif arg.startswith("-") and len(arg) > 1:
             for index, letter in enumerate(arg[1:], 1):
@@ -505,8 +513,7 @@ def _parse_grep(
                 path = (
                     os.path.join(workspace, value) if workspace is not None else value
                 )
-                fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-                with os.fdopen(fd, "rb") as stream:
+                with open_regular(path) as stream:
                     data = stream.read(65537)
             except OSError:
                 return
@@ -520,7 +527,7 @@ def _parse_grep(
                     result.filters.append((False, os.fsdecode(record)))
         elif flag == "d":
             # The value may be shortened too: `-d rec`.
-            value = _full_long_option(value, _GREP_DIRECTORY_ACTIONS)
+            value = full_long_option(value, GREP_DIRECTORY_ACTIONS)
             if value == "recurse":
                 add_flag("r")
             elif value in {"skip", "read"}:
@@ -542,10 +549,10 @@ def _parse_grep(
             name, eq, value = arg.partition("=")
             name_length = len(name)
             if not ripgrep:  # rg accepts full names only
-                name = _full_long_option(name, _GREP_LONG_OPTIONS, _GREP_SAME_OPTION)
+                name = full_long_option(name, GREP_LONG_OPTIONS, GREP_SAME_OPTION)
                 # Not one of GNU grep's, which has a single option that starts so.
                 if _MAY_BE_BSD_GREP and name.startswith("--include-"):
-                    name = _full_long_option(name, frozenset({"--include-dir"}))
+                    name = full_long_option(name, frozenset({"--include-dir"}))
             # --crlf has no short option; -N is ripgrep --no-line-number.
             if ripgrep and name == "--crlf":
                 result.crlf = True
@@ -644,39 +651,6 @@ def _parse_grep(
 # The grep of macOS and the BSDs reads some options and file name filters differently.
 # GNU grep may be installed there as well, so a filter counts only if it does in both.
 _MAY_BE_BSD_GREP = sys.platform not in {"linux", "win32"}
-
-# GNU grep's long options, all of them: which short forms are unique depends on it.
-_GREP_LONG_OPTIONS = frozenset(
-    f"--{name}"
-    for name in (
-        "after-context basic-regexp before-context binary binary-files byte-offset "
-        "color colour context count dereference-recursive devices directories "
-        "exclude exclude-dir exclude-from extended-regexp file files-with-matches "
-        "files-without-match fixed-regexp fixed-strings group-separator help "
-        "ignore-case include initial-tab invert-match label line-buffered "
-        "line-number line-regexp max-count no-filename no-group-separator "
-        "no-ignore-case no-messages null null-data only-matching perl-regexp quiet "
-        "recursive regexp silent text unix-byte-offsets version with-filename "
-        "word-regexp"
-    ).split()
-)
-_GREP_DIRECTORY_ACTIONS = frozenset({"read", "recurse", "skip"})
-_GREP_SAME_OPTION = {"--fixed-regexp": "--fixed-strings", "--colour": "--color"}
-
-
-def _full_long_option(
-    name: str, options: frozenset[str], same: dict[str, str] | None = None
-) -> str:
-    """Complete a long option the way getopt_long does: any unique start counts.
-
-    An ambiguous or unknown name is returned as it is; the program refuses it.
-    ``same`` maps second names of an option to the first one.
-    """
-    same = same or {}
-    if name in options:
-        return same.get(name, name)
-    found = {same.get(option, option) for option in options if option.startswith(name)}
-    return found.pop() if len(found) == 1 else name
 
 
 def _raw_option_value(raw: str, prefix_length: int) -> str:
@@ -1251,7 +1225,13 @@ def _matches_values(grep: _Grep, path: str) -> bool:
         text = read_start(path)
     except OSError:
         return False
+    if "\0" in text[:4]:
+        # UTF-16, as PowerShell writes it, or UTF-32. rg reads that, this check doesn't.
+        return True
     lines = text.split("\0") if "z" in grep.flags else text.split("\n")
+    if lines[0].startswith("\ufeff"):
+        # rg drops a byte order mark before it matches ``^API_KEY``, grep doesn't.
+        lines.append(lines[0][1:])
     if grep.crlf and "z" not in grep.flags:
         lines = [line.removesuffix("\r") for line in lines]
     if Path(path).name.startswith(".env") and not set(grep.flags) & {"C", "z"}:
@@ -1310,23 +1290,6 @@ def _matches_values(grep: _Grep, path: str) -> bool:
     return False
 
 
-def _filter_matches(name: str, pattern: str, *, include: bool) -> bool:
-    """Whether a file name filter of grep counts for *name*.
-
-    `[^a]` is "not a", but with POSIXLY_CORRECT set, which can't be seen here, it is
-    "^ or a". An include counts in either reading, an exclude only in both. So it is
-    with what is not read here, such as a backslash: `\\p*` is `p*` for grep. The locale
-    says whether `é` is a letter, and whether it is one character or two.
-    """
-    if is_unclear_in_grep(pattern) or (
-        not name.isascii() and any(char in pattern for char in "[?")
-    ):
-        return include
-    readings = {bash_glob_pattern(pattern, caret_negates=c) for c in (True, False)}
-    matches = [fnmatch.fnmatchcase(name, reading) for reading in readings]
-    return any(matches) if include else all(matches)
-
-
 def _selected(grep: _Grep, path: str, root: str, operand: str) -> bool:
     basename = Path(path).name
     below = os.path.relpath(path, root)
@@ -1345,7 +1308,7 @@ def _selected(grep: _Grep, path: str, root: str, operand: str) -> bool:
     selected = not grep.filters or not grep.filters[0][0]
     for include, pattern in grep.filters:
         if any(
-            _filter_matches(n, pattern, include=include)
+            filter_matches(n, pattern, include=include)
             for n in (names if include else [basename])
         ):
             selected = include
@@ -1353,7 +1316,7 @@ def _selected(grep: _Grep, path: str, root: str, operand: str) -> bool:
         return False
     dirs = Path(below).parts[:-1]
     return not any(
-        _filter_matches(d, p, include=False) for d in dirs for p in grep.exclude_dirs
+        filter_matches(d, p, include=False) for d in dirs for p in grep.exclude_dirs
     )
 
 
@@ -1390,7 +1353,7 @@ def _named_file_selected(grep: _Grep, path: str, operand: str) -> bool:
     selected = not grep.filters or not grep.filters[0][0]
     for include, pattern in grep.filters:
         if any(
-            _filter_matches(n, pattern, include=include)
+            filter_matches(n, pattern, include=include)
             for n in (names if include else [os.path.basename(path)])
         ):
             selected = include
@@ -1447,7 +1410,7 @@ def _excludes_operand(grep: _Grep, path: str, operand: str) -> bool:
     if _MAY_BE_BSD_GREP and operand.endswith("/"):
         names.add(operand)  # there `s*` skips `sub/`, but not `./sub/`
     return any(
-        all(_filter_matches(n, p, include=False) for n in names)
+        all(filter_matches(n, p, include=False) for n in names)
         for p in grep.exclude_dirs
     )
 
@@ -1521,7 +1484,34 @@ def find_secret_reach(
     links_to_secret: Callable[[str], bool] = lambda _path: False,
     workspace: Path | None = None,
 ) -> str | None:
-    """Find a literal reader's direct, glob or shallow recursive secret operand."""
+    """Find a literal reader's direct, glob or shallow recursive secret operand.
+
+    With a ripgrep config file, commands are judged both without and with it: it
+    can make rg print less (``--count``), and a command can turn it off.
+    """
+    find = partial(
+        _find_reach,
+        command,
+        is_secret,
+        normalize,
+        links_to_secret=links_to_secret,
+        workspace=workspace,
+    )
+    if found := find(rg_config=[]):
+        return found
+    config = ripgrep_config(workspace)
+    return find(rg_config=config) if config else None
+
+
+def _find_reach(
+    command: str,
+    is_secret: Callable[[str], bool],
+    normalize: Callable[[str], str],
+    *,
+    links_to_secret: Callable[[str], bool],
+    workspace: Path | None,
+    rg_config: list[str],
+) -> str | None:
     from ._bash_parse import parse_readings
 
     def anchor(path: str) -> str:
@@ -1609,6 +1599,14 @@ def find_secret_reach(
             if script := _command_string(words[1:], wrapper=name):
                 add_script(script)
             continue
+        if name == "ln":
+            # The link doesn't exist yet, so what a later command in the same
+            # line reads through it can only be judged here.
+            for linked, folder in link_targets(words[1:]):
+                path = os.path.join(normalize(folder), normalize(linked))
+                if is_secret(path) or links_to_secret(path):
+                    return linked
+            continue
         if name not in _READERS:
             continue
         grep: _Grep | None = None
@@ -1624,8 +1622,11 @@ def find_secret_reach(
                 # core.excludesfile can name one.
                 return (node.text or b"").decode(errors="replace")
         elif name in {"grep", "egrep", "fgrep", "rg"}:
+            # ``--no-config`` is believed only as the first argument: further on it can
+            # also be a pattern (``-e --no-config``) or a path (``-- --no-config``).
+            configured = name == "rg" and words[1:2] != ["--no-config"]
             grep = _parse_grep(
-                words[1:],
+                [*(rg_config if configured else []), *words[1:]],
                 ripgrep=name == "rg",
                 node=node,
                 extra_args=extra_arg_nodes,  # type: ignore[arg-type]

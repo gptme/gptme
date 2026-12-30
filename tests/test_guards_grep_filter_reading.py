@@ -8,12 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from gptme.guards._glob_reading import bash_glob_pattern, is_unclear_in_grep
-from gptme.guards._secret_reach import (
-    _filter_matches,
-    _glob_patterns,
-    _may_give_option,
+from gptme.guards._glob_reading import (
+    bash_glob_pattern,
+    filter_matches,
+    is_unclear_in_grep,
 )
+from gptme.guards._secret_reach import _glob_patterns, _may_give_option
 from gptme.guards.secret_path import reads_secret
 from gptme.tools.shell_validation import is_allowlisted
 
@@ -304,7 +304,7 @@ def test_filters_match_as_in_the_c_library() -> None:
         (name, pattern)
         for name in names
         for pattern in patterns
-        if _filter_matches(name, pattern, include=True)
+        if filter_matches(name, pattern, include=True)
         != (libc.fnmatch(pattern.encode(), name.encode(), 0) == 0)
     ]
     assert different == []
@@ -323,9 +323,9 @@ def test_no_filter_hides_a_file_that_the_c_library_keeps() -> None:
     for pattern in patterns:
         for name in names:
             matches = libc.fnmatch(pattern.encode(), name.encode(), 0) == 0
-            if not matches and _filter_matches(name, pattern, include=False):
+            if not matches and filter_matches(name, pattern, include=False):
                 wrong.append((name, pattern, "exclude"))
-            if matches and not _filter_matches(name, pattern, include=True):
+            if matches and not filter_matches(name, pattern, include=True):
                 wrong.append((name, pattern, "include"))
     assert wrong == []
 

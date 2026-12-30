@@ -151,3 +151,20 @@ def glob_matches(name: str, component: str, *, widest: bool = False) -> bool:
     if name.startswith(".") and not component.startswith("."):
         return False
     return fnmatch.fnmatchcase(name, component)
+
+
+def filter_matches(name: str, pattern: str, *, include: bool) -> bool:
+    """Whether a file name filter of grep counts for *name*.
+
+    `[^a]` is "not a", but with POSIXLY_CORRECT set, which can't be seen here, it is
+    "^ or a". An include counts in either reading, an exclude only in both. So it is
+    with what is not read here, such as a backslash: `\\p*` is `p*` for grep. The locale
+    says whether `é` is a letter, and whether it is one character or two.
+    """
+    if is_unclear_in_grep(pattern) or (
+        not name.isascii() and any(char in pattern for char in "[?")
+    ):
+        return include
+    readings = {bash_glob_pattern(pattern, caret_negates=c) for c in (True, False)}
+    matches = [fnmatch.fnmatchcase(name, reading) for reading in readings]
+    return any(matches) if include else all(matches)
