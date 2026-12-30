@@ -320,10 +320,16 @@ def _simple_command(
 
 
 def _links_credential(words: tuple[Word, ...]) -> bool:
-    """Whether this is ``ln`` making a symbolic link that names a credential."""
-    if _basename(words[0]) != "ln" or not any(
-        _CRED_MENTION_RE.search(w.value) for w in words[1:]
-    ):
+    """Whether this is ``ln`` making a symbolic link that names a credential.
+
+    What a wrapper or interpreter runs is not read, so any ``ln`` in it counts.
+    """
+    name = _basename(words[0])
+    if not any(_CRED_MENTION_RE.search(w.value) for w in words[1:]):
+        return False
+    if name in _WRAPPERS or _INTERPRETER_RE.fullmatch(name):
+        return any(re.search(r"\bln\b", w.value) for w in words[1:])
+    if name != "ln":
         return False
     for word in words[1:]:
         value = word.value
@@ -803,7 +809,7 @@ def _text_reader_risk(text: str, cwd: str | None = None) -> bool:
             return True
         if name in _GREPS and _RECURSIVE_FLAG_RE.search(rest):
             return True
-        if re.search(r"[*?\[]", rest):
+        if re.search(r"[*?\[]|[@+!]\(", rest):  # with extglob, .@(env) is one too
             return True
         # Only the listing-substitution screen needs to cross a newline:
         # `cat $(\nls -A\n)` passes generated paths to cat. Ordinary argument

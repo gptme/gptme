@@ -384,6 +384,9 @@ def test_pattern_file_does_not_replace_implicit_search_root(
         # The override approves its own command, not a later read.
         "AGENT_ALLOW_CREDENTIAL_READ=1 ln -s .env x; cat x",
         "AGENT_ALLOW_CREDENTIAL_READ=1 ln -s .env x && grep KEY x",
+        "AGENT_ALLOW_CREDENTIAL_READ=1 sudo ln -s .env x; cat x",
+        "AGENT_ALLOW_CREDENTIAL_READ=1 env /bin/ln -s .env x; cat x",
+        "AGENT_ALLOW_CREDENTIAL_READ=1 bash -c 'ln -s .env x'; cat x",
     ],
 )
 def test_creating_and_reading_a_credential_alias_is_denied(
@@ -403,6 +406,7 @@ def test_creating_and_reading_a_credential_alias_is_denied(
         "AGENT_ALLOW_CREDENTIAL_READ=1 ln -s .env x; "
         "AGENT_ALLOW_CREDENTIAL_READ=1 cat x",
         "ln -s clean/file.txt x; cat x",
+        "AGENT_ALLOW_CREDENTIAL_READ=1 sudo cat .env; cat clean/file.txt",
         # Not symbolic: "s" belongs to an option value or an operand.
         "ln -S s .env x; cat clean/file.txt",
         "ln -Ss .env x; cat clean/file.txt",
@@ -756,6 +760,9 @@ def test_conservative_exclusion_boundary(
         "shopt -s globstar; cat **/config*",
         "for i in 1 2; do cat *; shopt -s dotglob; done",
         "shopt -s dotglob; grep KEY *",
+        "shopt -s extglob\ncat .@(env)",
+        "shopt -s extglob\ncat .+(env)",
+        "shopt -s extglob\ncat .!(x)",
     ],
 )
 def test_a_glob_setting_of_the_shell_makes_globs_reach_more(
