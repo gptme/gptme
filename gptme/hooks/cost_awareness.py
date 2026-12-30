@@ -234,7 +234,9 @@ def cache_cold_warning_hook(
         return
 
     # Filter for Anthropic entries
-    anthropic_entries = [e for e in costs.entries if e.model.startswith("anthropic/")]
+    anthropic_entries = [
+        e for e in costs.entries if _is_direct_anthropic_model(e.model)
+    ]
     if not anthropic_entries:
         return  # No Anthropic turns yet — nothing to warm up
 

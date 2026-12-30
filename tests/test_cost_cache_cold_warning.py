@@ -157,3 +157,62 @@ def test_multiple_anthropic_calls_uses_most_recent(mock_manager):
     import gptme.hooks.cost_awareness as module
 
     assert module._pending_warning_var.get() is None  # Most recent is warm
+
+
+def test_warning_when_cache_is_cold_for_unprefixed_claude_model(mock_manager):
+    """Test cold-cache warning also matches direct unprefixed claude-* model IDs."""
+    CostTracker.start_session("test")
+    CostTracker.record(
+        CostEntry(
+            timestamp=time.time() - ANTHROPIC_CACHE_TTL_SECS - 120,  # 7 min ago
+            model="claude-sonnet-4-6",
+            input_tokens=1000,
+            output_tokens=500,
+            cache_read_tokens=800,
+            cache_creation_tokens=200,
+            cost=0.01,
+        )
+    )
+
+    result = list(cache_cold_warning_hook(mock_manager))
+    assert len(result) == 0
+
+    import gptme.hooks.cost_awareness as module
+
+    pending = module._pending_warning_var.get()
+    assert pending is not None
+    assert "cache likely cold" in pending
+
+
+def test_warm_unprefixed_claude_model_suppresses_stale_prefixed_warning(mock_manager):
+    """Test a recent unprefixed claude-* call counts as warming the Anthropic cache."""
+    CostTracker.start_session("test")
+    CostTracker.record(
+        CostEntry(
+            timestamp=time.time() - ANTHROPIC_CACHE_TTL_SECS - 300,  # 10 min ago
+            model="anthropic/claude-sonnet-4-6",
+            input_tokens=500,
+            output_tokens=200,
+            cache_read_tokens=0,
+            cache_creation_tokens=500,
+            cost=0.01,
+        )
+    )
+    CostTracker.record(
+        CostEntry(
+            timestamp=time.time() - 30,  # 30 sec ago - warm
+            model="claude-opus-4-7",
+            input_tokens=1000,
+            output_tokens=500,
+            cache_read_tokens=800,
+            cache_creation_tokens=200,
+            cost=0.02,
+        )
+    )
+
+    result = list(cache_cold_warning_hook(mock_manager))
+    assert len(result) == 0
+
+    import gptme.hooks.cost_awareness as module
+
+    assert module._pending_warning_var.get() is None
