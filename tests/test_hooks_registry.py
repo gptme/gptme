@@ -716,6 +716,30 @@ class TestAsyncHooks:
         # Give thread time to complete
         assert error_event.wait(timeout=2.0), "Async error hook did not execute"
 
+    def test_async_generator_hook_typeerror_is_logged(self, caplog):
+        """A TypeError raised inside an async generator hook body must be logged."""
+        registry = HookRegistry()
+
+        def buggy_async_hook(*args, **kwargs):
+            if False:
+                yield None
+            _ = None + 1  # type: ignore[operator]
+
+        registry.register(
+            "buggy-async",
+            HookType.STEP_PRE,
+            buggy_async_hook,
+            async_mode=True,
+        )
+        hook = registry.get_hooks(HookType.STEP_PRE)[0]
+
+        with caplog.at_level(logging.ERROR, logger="gptme.hooks.registry"):
+            registry._run_async_hook(hook, (), {})
+
+        assert any(
+            "buggy-async" in r.getMessage() and r.exc_info for r in caplog.records
+        )
+
 
 # ── HookRegistry: Priority Sorting (Hook.__lt__) ────────────────────
 
