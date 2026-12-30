@@ -435,7 +435,8 @@ def _scan_line(
     *c_comments* also ends the line at a ``//`` comment. *rust* skips lifetimes
     (``&'a str``), which would otherwise open a string that swallows the brackets
     after them, reads ``#`` as code (``#[derive(..)]``) and lets a ``"`` string or
-    a ``/* */`` comment go on over several lines.
+    a ``/* */`` comment go on over several lines. Nested Rust block comments
+    carry one ``*/`` per open level in the returned delimiter.
     """
     depth = 0
     triple: str | None = open_quote  # multi-line string; persists across lines
@@ -450,6 +451,17 @@ def _scan_line(
             i += 1
             continue
         if triple is not None:
+            if triple.startswith("*/"):
+                # Rust comments nest, even when the inner one crosses lines.
+                if line.startswith("/*", i):
+                    triple += "*/"
+                    i += 2
+                elif line.startswith("*/", i):
+                    triple = triple[2:] or None
+                    i += 2
+                else:
+                    i += 1
+                continue
             if triple.startswith("r"):
                 # Rust raw string: no escapes, the terminator ends it.
                 terminator = triple[1:]
@@ -459,7 +471,7 @@ def _scan_line(
                 else:
                     i += 1
                 continue
-            if ch == "\\" and triple != "*/":
+            if ch == "\\":
                 escaped = True
                 i += 1
             elif line.startswith(triple, i):
@@ -663,14 +675,14 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
     code = _code_lines(file_lines[start - 1 :])
 
     def ends_rust_signature(text: str) -> bool:
-        """True when *text* opens the item's body, or ends it without one (``;``).
+        """True when *text* opens/closes the body's braces, or ends with ``;``.
 
         The line has to *end* with the brace: a signature may hold balanced ones
         in a const-generic expression (``fn f() -> [u8; {N}]``), and those do not
-        open the body.
+        open the body. A closing brace also ends a complete one-line item.
         """
         stripped = text.rstrip()
-        return stripped.endswith(("{", ";"))
+        return stripped.endswith(("{", "}", ";"))
 
     # A Rust signature may go on after its brackets close: `) -> T`, `where` and
     # the `{` have lines of their own, at the header's indent.

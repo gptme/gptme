@@ -1,8 +1,11 @@
 """Where a ``PUT N*`` block ends in Rust, JavaScript and shell code."""
 
+from pathlib import Path
+
 import pytest
 
-from gptme.tools.hashline_edit import _resolve_block_end
+from gptme.tools._hashline_snapshot import store_snapshot
+from gptme.tools.hashline_edit import _resolve_block_end, execute_hashline_edit
 
 
 @pytest.mark.parametrize(
@@ -174,6 +177,46 @@ def test_rust_item_header_wins_over_a_hash_comment_line() -> None:
     block = 'fn first() {\n    let doc = r##"\n# heading }\n"##;\n    g();\n}'
     lines = f"{block}\n\nfn second() {{}}\n".splitlines()
     assert _resolve_block_end(lines, 1) == len(block.splitlines())
+
+
+@pytest.mark.parametrize(
+    "item",
+    ["fn main() {}", "fn f() -> u32 { 1 }", "impl Default for X {}"],
+)
+@pytest.mark.parametrize("after", ["", "\nfn g() {\n    work();\n}\n"])
+def test_put_one_line_rust_item_preserves_following_item(
+    tmp_path: Path, item: str, after: str
+) -> None:
+    path = tmp_path / "one_line.rs"
+    original = item + "\n" + after
+    path.write_text(original)
+    tag = store_snapshot(str(path.resolve()), original)
+    edit = f"[{path.resolve()}#{tag}]\nPUT 1*:\n+fn replacement() {{}}\n"
+    messages = [m.content for m in execute_hashline_edit(edit, [str(path)], None)]
+    assert any("applied" in m for m in messages), messages
+    assert path.read_text() == "fn replacement() {}\n" + after
+
+
+@pytest.mark.parametrize("brace", ["{", "}"])
+@pytest.mark.parametrize("multiline", [False, True])
+def test_put_rust_item_with_nested_block_comment(
+    tmp_path: Path, brace: str, multiline: bool
+) -> None:
+    comment = (
+        f"/*\n    let x = 1; /* note */\n    if y {brace}\n*/"
+        if multiline
+        else f"/* outer /* note */ if y {brace} */"
+    )
+    item = f"fn first() {{\n    {comment}\n    work();\n}}\n"
+    after = "\nfn second() {\n    keep();\n}\n"
+    path = tmp_path / "nested.rs"
+    original = item + after
+    path.write_text(original)
+    tag = store_snapshot(str(path.resolve()), original)
+    edit = f"[{path.resolve()}#{tag}]\nPUT 1*:\n+fn replacement() {{}}\n"
+    messages = [m.content for m in execute_hashline_edit(edit, [str(path)], None)]
+    assert any("applied" in m for m in messages), messages
+    assert path.read_text() == "fn replacement() {}\n" + after
 
 
 def test_rust_signature_without_end_is_rejected():
