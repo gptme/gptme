@@ -7,15 +7,17 @@ backtracking. File contents never enter refusal messages.
 
 import fnmatch
 import glob
+import io
 import os
 import re
 import shlex
+import stat
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from ._brace_expansion import expand_braces
 from ._credential_captured_stdin import hoisted_operands
@@ -479,8 +481,7 @@ def _parse_grep(
                 path = (
                     os.path.join(workspace, value) if workspace is not None else value
                 )
-                fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-                with os.fdopen(fd, "rb") as stream:
+                with _open_regular(path) as stream:
                     data = stream.read(65537)
             except OSError:
                 return
@@ -1183,10 +1184,21 @@ def _env_value_lines(lines: list[str]) -> list[str]:
 _READ_LIMIT = 65536
 
 
+def _open_regular(path: str) -> BinaryIO:
+    """Open a file for reading; OSError for a pipe or device, which could wait forever."""
+    # Windows has no O_NONBLOCK, and without O_BINARY reading ends at the first Ctrl-Z.
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise OSError(f"Not a regular file: {path}")
+    return os.fdopen(fd, "rb")
+
+
 def _read_start(path: str) -> str:
-    # O_NONBLOCK avoids blocking if a file is replaced with a FIFO.
-    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-    with os.fdopen(fd, errors="replace", newline="") as stream:
+    with io.TextIOWrapper(
+        _open_regular(path), encoding="utf-8", errors="replace", newline=""
+    ) as stream:
         return stream.read(_READ_LIMIT)
 
 
@@ -1298,7 +1310,13 @@ def _matches_values(grep: _Grep, path: str) -> bool:
         text = _read_start(path)
     except OSError:
         return False
+    if "\0" in text[:4]:
+        # UTF-16, as PowerShell writes it, or UTF-32. rg reads that, this check doesn't.
+        return True
     lines = text.split("\0") if "z" in grep.flags else text.split("\n")
+    if lines[0].startswith("\ufeff"):
+        # rg drops a byte order mark before it matches ``^API_KEY``, grep doesn't.
+        lines.append(lines[0][1:])
     if grep.crlf and "z" not in grep.flags:
         lines = [line.removesuffix("\r") for line in lines]
     if Path(path).name.startswith(".env") and not set(grep.flags) & {"C", "z"}:
