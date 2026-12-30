@@ -19,6 +19,7 @@ resolution-markers = [
 constraints = [
     { name = "filelock", specifier = ">=4.3.0" },
     { name = "soupsieve", specifier = ">=4" },
+    { name = "supabase", specifier = "<3" },
 ]
 overrides = [{ name = "docutils", specifier = ">=0.23.1,<0.24" }]
 
