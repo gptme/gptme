@@ -23,6 +23,7 @@ from ..util.documents import (
     is_document,
 )
 from ..util.output_storage import save_large_output
+from ..util.text_encoding import encoding_note, guess_text
 from ..util.tokens import len_tokens
 from ..util.workspace import current_workspace, resolve_in_workspace
 from .base import (
@@ -416,12 +417,19 @@ def _read_one(
                 document_text if document_text is not None else _read_text_bounded(path)
             )
         except UnicodeDecodeError:
-            if start_line == 1 and end_line is None:
+            # The file was within the limit, but it may have grown since.
+            with path.open("rb") as f:
+                data = f.read(_MAX_READ_BYTES + 1)
+            if len(data) <= _MAX_READ_BYTES and (guessed := guess_text(data)):
+                document_text = content = guessed[0].replace("\r\n", "\n")
+                document_note = encoding_note(guessed[1])
+            elif start_line == 1 and end_line is None:
                 raise
-            # Explicit ranges use the same bounded decoder for damaged small
-            # files as for large files. Unselected bytes must not reject the
-            # requested text; no full, exact snapshot exists in this case.
-            content = None
+            else:
+                # Explicit ranges use the same bounded decoder for damaged small
+                # files as for large files. Unselected bytes must not reject the
+                # requested text; no full, exact snapshot exists in this case.
+                content = None
         if content is None:
             if start_line == 1 and end_line is None:
                 size = path.stat().st_size

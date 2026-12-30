@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import codecs
 import contextlib
 import os
 import select
@@ -10,6 +9,8 @@ import stat
 import sys
 import threading
 import time
+
+from ..util.text_encoding import encoding_note, guess_text
 
 # How long to wait for the first byte. In automation stdin is often an open pipe
 # that nobody writes to.
@@ -169,6 +170,19 @@ def _wait_for_fd_readable(fd: int, timeout: float | None) -> bool:
         return True
 
 
+def _decode(data: bytes) -> str:
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    guessed = guess_text(data)
+    if guessed is None:
+        return data.decode("utf-8", errors="replace")
+    text, codec = guessed
+    # UTF-16 says what it is. A guess can be wrong, and the model has to know.
+    return f"{text}\n\n{encoding_note(codec, 'input')}" if codec == "cp1252" else text
+
+
 def read_stdin(wait: bool = False) -> str:
     """Read piped input until its end.
 
@@ -209,15 +223,14 @@ def read_stdin(wait: bool = False) -> str:
                 return ""
 
     # stdin is readable (data available or EOF), or worth waiting for. Read raw
-    # bytes until EOF and decode incrementally so multibyte UTF-8 characters split
-    # across 4096-byte read boundaries are preserved and producers pausing between
-    # chunks are not truncated.
-    decoder = codecs.getincrementaldecoder("utf-8")("replace")
-    parts: list[str] = []
+    # bytes until EOF and decode them together, so characters split across 4096-byte
+    # read boundaries are preserved and producers pausing between chunks are not
+    # truncated.
+    parts: list[bytes] = []
     saw_data = wait  # nothing to give up on
 
     if initial_chunk is not None:
-        parts.append(decoder.decode(initial_chunk))
+        parts.append(initial_chunk)
         saw_data = True
 
     # Only the end of the input ends the wait, as with cat or jq. Say so when it
@@ -231,7 +244,7 @@ def read_stdin(wait: bool = False) -> str:
                 chunk = os.read(fd, 4096)
             except BlockingIOError:
                 # Non-blocking fd with no data ready yet (producer paused).
-                # Wait for more data or EOF without finalizing the decoder.
+                # Wait for more data or EOF.
                 if not saw_data:
                     remaining = initial_deadline - time.monotonic()
                     if remaining <= 0 or not _wait_for_fd_readable(fd, remaining):
@@ -243,7 +256,7 @@ def read_stdin(wait: bool = False) -> str:
             if not chunk:
                 break  # EOF
             saw_data = True
-            parts.append(decoder.decode(chunk))
+            parts.append(chunk)
     except TimeoutError:
         raise
     except (OSError, ValueError):
@@ -252,5 +265,4 @@ def read_stdin(wait: bool = False) -> str:
         notice.cancel()
         notice.join()
 
-    parts.append(decoder.decode(b"", final=True))
-    return "".join(parts)
+    return _decode(b"".join(parts))

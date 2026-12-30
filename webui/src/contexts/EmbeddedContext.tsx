@@ -35,6 +35,14 @@ interface HostChatOptions {
   hideAdminNav?: boolean;
   /** Return the host's credits page for a message that ran out of host credits. */
   getCreditPurchaseUrl?: (error: string, serverUrl: string) => string | undefined;
+  /**
+   * Why the server would refuse the next message to this model (e.g. no credits
+   * left), as one line for the composer. While it returns text, the composer keeps
+   * what is typed and queued but sends nothing. The model matters because one on
+   * the user's own key or subscription is not the host's to refuse; it is undefined
+   * until known. Pass a new function when the answer changes.
+   */
+  getSendBlockedReason?: (serverUrl: string, model: string | undefined) => string | undefined;
 }
 
 interface EmbeddedContextValue extends HostChatOptions {
@@ -61,6 +69,7 @@ export const EmbeddedContextProvider: FC<PropsWithChildren<HostChatOptions>> = (
   hideLocalConnectionHelp,
   hideAdminNav,
   getCreditPurchaseUrl,
+  getSendBlockedReason,
 }) => {
   const isEmbedded = isEmbeddedMode;
   const [menuItems, setMenuItems] = useState<EmbeddedMenuItem[]>([]);
@@ -188,6 +197,7 @@ export const EmbeddedContextProvider: FC<PropsWithChildren<HostChatOptions>> = (
       hideLocalConnectionHelp,
       hideAdminNav,
       getCreditPurchaseUrl,
+      getSendBlockedReason,
       menuItems,
       account,
       parentOrigin,
@@ -199,6 +209,7 @@ export const EmbeddedContextProvider: FC<PropsWithChildren<HostChatOptions>> = (
       hideLocalConnectionHelp,
       hideAdminNav,
       getCreditPurchaseUrl,
+      getSendBlockedReason,
       menuItems,
       account,
       parentOrigin,
