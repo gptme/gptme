@@ -262,8 +262,10 @@ case "$INSTALLER" in
   pipx)
     if [ -n "$PIPX_ENV" ] && ! python_ok "$PIPX_ENV/bin/python"; then
       # Gone since a system upgrade, or too old for a new gptme. The commands below keep
-      # that Python; this one moves gptme and what was added to it.
-      pipx reinstall --python python3 gptme
+      # that Python, `install --force --python` too; this one moves gptme and what was
+      # added to it. If it fails, only an update needs it: an install can start anew.
+      pipx reinstall --python python3 gptme || [ "$UPDATE" -eq 0 ] ||
+        die "pipx could not move gptme to a newer Python (its reason is above)."
     fi
     if [ "$UPDATE" -eq 1 ]; then
       pipx upgrade gptme

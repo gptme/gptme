@@ -398,6 +398,27 @@ def test_options_reach_a_gptme_from_pipx(from_pipx):
     )
 
 
+@pytest.mark.parametrize("args", [(), ("--extras", "server")])
+def test_only_an_update_needs_the_move_to_another_python(from_pipx, args):
+    bin_dir, home, env, run = from_pipx
+    (env / "bin" / "python").unlink()
+    _write(
+        bin_dir / "pipx",
+        '#!/bin/sh\necho "pipx $*" >> "$HOME/calls"\n[ "$1" != reinstall ]\n',
+    )
+
+    result = run(*args)
+
+    calls = "pipx reinstall --python python3 gptme\n"
+    if args:
+        assert result.returncode == 0, result.stderr
+        calls += "pipx install --force --python python3 gptme[server]\n"
+    else:
+        assert result.returncode != 0
+        assert "could not move gptme" in result.stderr
+    assert (home / "calls").read_text() == calls
+
+
 def test_uv_says_so_when_it_replaces_a_gptme_from_pipx(from_pipx):
     bin_dir, home, _, run = from_pipx
     _write(bin_dir / "uv", UV_STUB)
