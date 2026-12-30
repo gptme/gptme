@@ -60,8 +60,8 @@ def test_close_timeout_defers_teardown_to_the_inflight_call(client: MCPClient) -
     assert client.stack is None
 
 
-def test_close_timeout_defers_teardown_to_a_waiting_call(client: MCPClient) -> None:
-    """A call queued behind the in-flight one is refused, then tears down."""
+def test_second_call_is_refused_after_close(client: MCPClient) -> None:
+    """A second caller racing with close() is refused, not a teardown-path test."""
     started, release = threading.Event(), threading.Event()
     results: list[BaseException | None] = []
 
@@ -105,3 +105,112 @@ def test_close_without_inflight_call_still_closes_immediately(
     client.close()
     assert client.loop.is_closed()
     assert not client._teardown_deferred.is_set()
+
+
+def test_close_timeout_after_the_final_check_still_tears_down(
+    client: MCPClient,
+) -> None:
+    """close() starts after the operation's final check but before lock release."""
+    at_exit, release = threading.Event(), threading.Event()
+    lock = threading.Lock()
+
+    class PausedExitLock:
+        def __enter__(self) -> None:
+            lock.acquire()
+
+        def __exit__(self, *_: object) -> None:
+            at_exit.set()
+            try:
+                assert release.wait(5)
+            finally:
+                lock.release()
+
+        def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+            return lock.acquire(blocking, timeout)
+
+        def release(self) -> None:
+            lock.release()
+
+    client._op_lock = PausedExitLock()  # type: ignore[assignment]
+    errors: list[BaseException] = []
+
+    def call() -> None:
+        try:
+            client._run_async(asyncio.sleep(0))
+        except BaseException as error:
+            errors.append(error)
+
+    thread = threading.Thread(target=call)
+    thread.start()
+    try:
+        assert at_exit.wait(5)
+        client.close()
+        assert not client.loop.is_closed()
+    finally:
+        release.set()
+        thread.join(5)
+    assert not thread.is_alive()
+    assert not errors
+    closed = client.loop.is_closed()
+    if not closed:
+        client.close()  # do not leak the loop when the regression fails
+    assert closed
+
+
+@pytest.mark.parametrize("stage", ["_close_connection", "_settle_loop"])
+def test_deferred_teardown_interrupt_preserves_the_operation_result(
+    client: MCPClient, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    async def interrupted_cleanup() -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(client, stage, interrupted_cleanup)
+
+    async def operation() -> int:
+        # A callback closes its own client: close() must defer until this returns.
+        client.close()
+        return 42
+
+    try:
+        result = client._run_async(operation())
+    except KeyboardInterrupt:
+        pytest.fail("deferred cleanup let a raw KeyboardInterrupt escape")
+    assert result == 42
+    assert client.loop.is_closed()
+    assert client.stack is None
+
+
+def test_direct_close_still_propagates_keyboard_interrupt(
+    client: MCPClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def interrupted_cleanup() -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(client, "_close_connection", interrupted_cleanup)
+    with pytest.raises(KeyboardInterrupt):
+        client.close()
+    assert client.loop.is_closed()
+
+
+@pytest.mark.parametrize("stage", ["oauth", "errlog"])
+def test_deferred_cleanup_error_does_not_skip_loop_close(
+    client: MCPClient, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    def failed_cleanup(*_args: object, **_kwargs: object) -> None:
+        raise OSError("cleanup failed")
+
+    if stage == "oauth":
+        monkeypatch.setattr(mcp_client, "close_oauth_provider", failed_cleanup)
+    else:
+        monkeypatch.setattr(client, "_close_errlog", failed_cleanup)
+
+    async def operation() -> int:
+        client.close()
+        return 42
+
+    try:
+        assert client._run_async(operation()) == 42
+        assert client.loop.is_closed()
+    finally:
+        if not client.loop.is_closed():
+            client.loop.close()

@@ -815,8 +815,8 @@ class MCPClient:
         # already using it.
         self._op_lock = threading.Lock()
         self._closing = threading.Event()
-        # Set when close() gave up waiting for _op_lock; whoever holds the lock
-        # next (normally the in-flight _run_async) finishes the teardown.
+        # Set before close() waits for _op_lock; the last operation to release
+        # the lock finishes teardown if close() could not acquire it in time.
         self._teardown_deferred = threading.Event()
         # Set while close() or Ctrl-C interrupts an in-flight call. close()
         # clears it before transport teardown so queued callbacks cannot cancel it.
@@ -885,13 +885,13 @@ class MCPClient:
         when the user interrupts a conversation. Serialized with close() so
         ACP cancel cannot race this loop from another thread.
         """
-        with self._op_lock:
-            try:
+        try:
+            with self._op_lock:
                 return self._run_async_locked(coro)
-            finally:
-                # close() may have timed out waiting for this call to unwind;
-                # finish the teardown it could not do.
-                self._finish_deferred_teardown()
+        finally:
+            # Check after releasing the lock, so close() cannot time out between
+            # our final check and release and leave nobody to do the teardown.
+            self._finish_deferred_teardown()
 
     def _run_async_locked(self, coro: Coroutine[Any, Any, _T]) -> _T:
         """Body of _run_async(); the caller holds ``_op_lock``."""
@@ -1442,6 +1442,7 @@ class MCPClient:
         on a loop that is already running.
         """
         self._closing.set()
+        self._teardown_deferred.set()
         self._interrupt_ops.set()
         if not self.loop.is_closed():
             try:
@@ -1454,11 +1455,7 @@ class MCPClient:
                 "MCP client close timed out waiting for in-flight operation; "
                 "deferring teardown until it finishes"
             )
-            self._teardown_deferred.set()
-            # The operation may have released the lock between our timeout and
-            # the flag being set; if so nobody else will see the flag.
-            if not self._op_lock.acquire(blocking=False):
-                return
+            return
         try:
             self._teardown()
         finally:
@@ -1467,10 +1464,26 @@ class MCPClient:
     def _finish_deferred_teardown(self) -> None:
         """Run the teardown a timed-out close() left behind.
 
-        Called with ``_op_lock`` held, after an operation has unwound.
+        Called after releasing ``_op_lock``. If another operation or close()
+        acquired it first, that owner will finish the teardown instead.
         """
-        if self._teardown_deferred.is_set():
-            self._teardown()
+        if not self._teardown_deferred.is_set():
+            return
+        if not self._op_lock.acquire(blocking=False):
+            return
+        try:
+            if self._teardown_deferred.is_set():
+                try:
+                    self._teardown()
+                except (asyncio.CancelledError, KeyboardInterrupt, Exception):
+                    # Deferred cleanup must not replace the operation's result
+                    # or exception. Direct close() still propagates interrupts.
+                    logger.debug(
+                        "MCP deferred teardown raised",
+                        exc_info=not needs_scrub(self._server_name),
+                    )
+        finally:
+            self._op_lock.release()
 
     def _teardown(self) -> None:
         """Close the stack, errlog and loop. Caller holds ``_op_lock``."""
@@ -1495,17 +1508,21 @@ class MCPClient:
             self.tools = None
             self._read_stream = None
             self._streamable_http_client = None
-            close_oauth_provider(self._oauth_provider)
-            self._oauth_provider = None
-            self._close_errlog(wait=True)
-            if not self.loop.is_closed():
+            try:
                 try:
-                    if connected:
-                        self.loop.run_until_complete(self._settle_loop())
-                except (asyncio.CancelledError, Exception):
-                    logger.debug("MCP loop cleanup raised", exc_info=True)
+                    close_oauth_provider(self._oauth_provider)
                 finally:
-                    self.loop.close()
+                    self._oauth_provider = None
+                    self._close_errlog(wait=True)
+            finally:
+                if not self.loop.is_closed():
+                    try:
+                        if connected:
+                            self.loop.run_until_complete(self._settle_loop())
+                    except (asyncio.CancelledError, Exception):
+                        logger.debug("MCP loop cleanup raised", exc_info=True)
+                    finally:
+                        self.loop.close()
 
     @staticmethod
     async def _settle_loop() -> None:
