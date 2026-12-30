@@ -298,6 +298,7 @@ def _parse_ag(
     *,
     node: object | None = None,
     extra_args: list[object] | None = None,
+    posix: bool = False,
 ) -> _Grep:
     """Parse the silver searcher's arguments (checked against ag 2.2.0)."""
     result = _Grep(silver_searcher=True)
@@ -363,6 +364,9 @@ def _parse_ag(
                 option(name, None)
         else:
             operands.append((arg, raw))
+            if posix:
+                operands.extend(reversed(pending))
+                break
     result.flags += case
     if operands and not result.lists_folders:
         pattern, raw_pattern = operands.pop(0)
@@ -1606,6 +1610,7 @@ def _find_reach(
                 words[1:],
                 node=node,
                 extra_args=extra_arg_nodes,  # type: ignore[arg-type]
+                posix=posix,
             )
             if grep.debug or grep.unclear:
                 # With debug, which ignore files it loads depends on the folder and on git's

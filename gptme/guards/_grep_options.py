@@ -38,6 +38,12 @@ GREP_SAME_OPTION = {"--fixed-regexp": "--fixed-strings", "--colour": "--color"}
 
 # Commands that set variables or options of the shell by a name in their arguments.
 _SETTERS = frozenset("declare env eval export local readonly set typeset".split())
+# These set a variable without exporting it, which matters after `set -a`.
+_ASSIGNERS = frozenset("getopts printf read wait".split())
+_SHELLS = frozenset("bash dash ksh sh zsh".split())
+_ALL_EXPORTED = re.compile(r"-[A-Za-z]*a[A-Za-z]*|allexport")
+# With `declare -n`, the name that is set stands in the value of another variable.
+_NAME_REFERENCE = re.compile(r"-[A-Za-z]*n[A-Za-z]*")
 _ANSI_C_STRING = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.DOTALL)
 _EXPANSION = re.compile(r"\$\{[^{}]*\}|\$\([^()]*\)|`[^`]*`|\$\w+|\$[@*#?!$-]")
 
@@ -134,19 +140,34 @@ def _outside_searches(root: Any, readers: Iterable[str]) -> str:
     return re.sub(r"[\"'\\\n]", "", text.replace('$"', '"'))
 
 
-def _sets_a_computed_name(root: Any) -> bool:
-    """Whether a command sets something whose name the shell has yet to fill in."""
+def _exports_a_computed_name(root: Any) -> bool:
+    """Whether a command may export something whose name the shell has yet to fill in."""
+    exports_all = False
+    assigns = b"${!" in (root.text or b"")  # `${!name:=value}`
     for node in _commands(root):
-        words = [os.fsdecode(child.text or b"") for child in node.children]
+        words = [
+            re.sub(r"[\"'\\]", "", os.fsdecode(child.text or b""))
+            for child in node.children
+        ]
         for index, word in enumerate(words):
-            if Path(word).name not in _SETTERS:
+            name, following = Path(word).name, words[index + 1 :]
+            if name == "set" or name in _SHELLS:
+                exports_all |= any(_ALL_EXPORTED.fullmatch(w) for w in following)
+                if exports_all and name in _SHELLS:
+                    return True  # its script is read on its own, without this option
+            elif name in _ASSIGNERS:
+                assigns |= any(set("$`") & set(w) for w in following)
+            if name not in _SETTERS:
                 continue
-            following = words[index + 1 :]
             if word == "set" and following[:1] == ["--"]:
                 break  # `set -- $words` sets the positional parameters only
             if any(set("$`") & set(w.partition("=")[0]) for w in following):
                 return True
-    return False
+            if name in {"declare", "local", "typeset"} and any(
+                _NAME_REFERENCE.fullmatch(w) for w in following
+            ):
+                return True
+    return exports_all and assigns
 
 
 def grep_environment(roots: Iterable[Any], readers: Iterable[str]) -> tuple[bool, bool]:
@@ -163,5 +184,5 @@ def grep_environment(roots: Iterable[Any], readers: Iterable[str]) -> tuple[bool
         for reading in (text, _EXPANSION.sub("", text)):
             posix |= "posix" in reading.lower()
             sets_options |= "GREP_OPTIONS" in reading
-        posix = posix or _sets_a_computed_name(root)
+        posix = posix or _exports_a_computed_name(root)
     return posix, sets_options

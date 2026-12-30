@@ -31,7 +31,15 @@ PRINTS = [
     "a=POS b=IXLY_CORRECT; export $a$b=1; grep -r . -l nd",
     "bash -c 'a=POS b=IXLY_CORRECT; export $a$b=1; grep -r . -l nd'",
     "a=pos b=ix; set -a; set -o $a$b; grep -r . -l nd",
+    "a=POS b=IXLY_CORRECT; set -a; read $a$b <<< 1; grep -r . -l nd",
+    "a=POS b=IXLY_CORRECT; set -o allexport; printf -v $a$b 1; grep -r . -l nd",
+    "n=POS; n=${n}IXLY_CORRECT; set -a; : ${!n:=1}; grep -r . -l nd",
+    "a=POS b=IXLY_CORRECT bash -ac 'read $a$b <<< 1; grep -r . -l nd'",
 ]
+# Needs bash 4.3, which a Mac doesn't have.
+NAME_REFERENCE = (
+    "a=POS b=IXLY_CORRECT; declare -n r=$a$b; r=1; export r; grep -r . -l nd"
+)
 # grep 3.6 and later ignore the variable.
 REFUSED = [
     "GREP_OPTIONS=--include=*.env grep -r = --include=*.txt nd",
@@ -53,6 +61,8 @@ HARMLESS = [
     'export A="$HOME/x"; grep -r = nd --include=*.txt',
     "x=1; set -- $x; grep -r = nd --include=*.txt",
     'echo "$HOME"; grep -r = nd --include=*.txt',
+    "set -a; . ./nd/a.txt; set +a; grep -r = nd --include=*.txt",
+    "set -euo pipefail; grep -r . -l nd",
 ]
 
 
@@ -71,7 +81,7 @@ def shell(folder: Path) -> Iterator[ShellSession]:
     session.close()
 
 
-@pytest.mark.parametrize("command", PRINTS + REFUSED)
+@pytest.mark.parametrize("command", [*PRINTS, NAME_REFERENCE, *REFUSED])
 def test_is_refused(folder: Path, command: str) -> None:
     assert reads_secret(command, folder)
     assert detect(command, folder)
@@ -104,6 +114,21 @@ def test_the_lists_are_true(folder: Path, command: str, prints: bool) -> None:
         check=False,
     )
     assert (SECRET in result.stdout) is prints, result.stderr
+
+
+@pytest.mark.parametrize(
+    ("command", "reads"),
+    [
+        ("ag = nd -g x", False),
+        ("POSIXLY_CORRECT=1 ag = nd -g x", True),
+        ("POSIXLY_CORRECT=1 ag -g x nd", False),
+    ],
+)
+def test_ag_reads_its_options_the_same_way(
+    folder: Path, command: str, reads: bool
+) -> None:
+    (folder / "nd" / "prod.env").write_text(f"K={SECRET}\n", encoding="utf-8")
+    assert bool(reads_secret(command, folder)) is reads
 
 
 @pytest.mark.parametrize("letter", ["S", "p"])
