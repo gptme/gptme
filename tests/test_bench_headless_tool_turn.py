@@ -715,25 +715,47 @@ _posix_only = pytest.mark.skipif(
 @_posix_only
 def test_run_measured_reads_the_childs_own_memory_and_cpu(tmp_path: Path) -> None:
     """Each call reports its own child: a big one earlier must not leak into a
-    small one later (``RUSAGE_CHILDREN`` would keep the running maximum)."""
-    big = "b = bytearray(300 * 1024 * 1024); b[::4096] = b'x' * len(b[::4096])"
-    burn = "import time; t = time.process_time()\nwhile time.process_time() - t < 0.3: pass"
+    small one later (``RUSAGE_CHILDREN`` would keep the running maximum).
 
-    code, output, grew = bench.run_measured(
-        [sys.executable, "-c", f"{big}; print('ok')"],
+    Measured from a fresh process, as the script does. On Linux a child's peak
+    starts at the size of the process that launched it, and a pytest worker that
+    has run a few thousand tests is several hundred MB.
+    """
+    driver = f"""
+import dataclasses, importlib.util, json, os, sys
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("bench", {str(bench.__file__)!r})
+bench = importlib.util.module_from_spec(spec)
+sys.modules["bench"] = bench
+spec.loader.exec_module(bench)
+
+big = "b = bytearray(300 * 1024 * 1024); b[::4096] = b'x' * len(b[::4096])"
+burn = "import time\\nwhile time.process_time() < 0.5: pass"
+results = []
+for code in (big + "; print('ok')", burn):
+    returncode, output, usage = bench.run_measured(
+        [sys.executable, "-c", code], cwd=Path.cwd(), env=dict(os.environ), timeout=60
+    )
+    results.append([returncode, output.strip(), usage.peak_rss_mb, usage.cpu_s])
+print(json.dumps(results))
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", driver],
         cwd=tmp_path,
-        env=dict(os.environ),
-        timeout=60,
+        capture_output=True,
+        text=True,
+        timeout=150,
+        check=False,
     )
-    assert (code, output.strip()) == (0, "ok")
-    assert grew.peak_rss_mb is not None and grew.peak_rss_mb > 300
+    assert done.returncode == 0, done.stderr
+    grew, small = json.loads(done.stdout)
 
-    code, _, small = bench.run_measured(
-        [sys.executable, "-c", burn], cwd=tmp_path, env=dict(os.environ), timeout=60
-    )
-    assert code == 0
-    assert small.peak_rss_mb is not None and small.peak_rss_mb < 200
-    assert small.cpu_s is not None and small.cpu_s >= 0.3
+    assert grew[:2] == [0, "ok"]
+    assert grew[2] > 300
+    assert small[0] == 0
+    assert small[2] < 200
+    assert small[3] >= 0.3
 
 
 @_posix_only

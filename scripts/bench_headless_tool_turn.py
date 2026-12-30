@@ -482,6 +482,10 @@ def run_measured(
     reaped here. ``RUSAGE_CHILDREN`` would be a running maximum over every earlier
     sample; ``wait4`` is per child. Output goes to a file so no reader thread is
     needed while polling. Without ``wait4`` (Windows) usage is all ``None``.
+
+    On Linux the peak is never below the caller's own size: the child starts as a
+    copy of it and exec keeps the high-water mark. This script stays far smaller
+    than gptme; a caller that does not would read its own memory here.
     """
     with tempfile.TemporaryFile() as out:
         proc = subprocess.Popen(
