@@ -415,3 +415,107 @@ def test_detail_lists_preserve_types_or_search_fallback(
         assert result.partial_match
     else:
         assert result is None
+
+
+@pytest.mark.parametrize(
+    ("query", "payload", "expected_name"),
+    [
+        (
+            "12345678-1234-1234-1234-1234567890ab",
+            {
+                "name": "io.example/canonical",
+                "id": "12345678-1234-1234-1234-1234567890ab",
+                "config": {"command": "npx"},
+            },
+            "io.example/canonical",
+        ),
+        (
+            "io.example/detail-server-name",
+            {"id": "io.example/by-id", "config": {"command": "npx"}},
+            "io.example/by-id",
+        ),
+        (
+            "io.example/detail-server-name",
+            {"name": None, "id": "io.example/by-id", "config": {"command": "npx"}},
+            "io.example/by-id",
+        ),
+        (
+            "io.example/detail-server-name",
+            {"name": "", "id": "io.example/by-id", "config": {"command": "npx"}},
+            "io.example/by-id",
+        ),
+        (
+            "io.example/detail-server-name",
+            {"name": "   ", "id": "io.example/by-id", "config": {"command": "npx"}},
+            "io.example/by-id",
+        ),
+        (
+            "io.example/detail-server-name",
+            {"config": {"command": "npx"}, "metadata": {}},
+            None,
+        ),
+        (
+            "io.example/detail-server-name",
+            {"name": None, "id": None, "config": {"command": "npx"}},
+            None,
+        ),
+        (
+            "io.example/detail-server-name",
+            {"name": "", "id": "", "config": {"command": "npx"}},
+            None,
+        ),
+        (
+            "io.example/detail-server-name",
+            {"name": "   ", "id": "  ", "config": {"command": "npx"}},
+            None,
+        ),
+        (
+            "io.example/detail-server-name",
+            {"name": 123, "id": "io.example/by-id", "config": {"command": "npx"}},
+            None,
+        ),
+        (
+            "io.example/detail-server-name",
+            {"name": None, "id": 123, "config": {"command": "npx"}},
+            None,
+        ),
+        (
+            "io.example/detail-server-name",
+            {"name": "io.example/canonical", "id": 123, "config": {"command": "npx"}},
+            None,
+        ),
+    ],
+)
+@pytest.mark.parametrize("has_partial_match", [False, True])
+def test_detail_identity_requires_usable_string_or_falls_back(
+    query: str,
+    payload: dict[str, object],
+    expected_name: str | None,
+    has_partial_match: bool,
+) -> None:
+    reg = MCPRegistry()
+    search_response = MagicMock()
+    search_response.json.return_value = {
+        "servers": (
+            [{"server": {"name": query + "-extra"}}] if has_partial_match else []
+        )
+    }
+    detail_response = MagicMock()
+    detail_response.json.return_value = payload
+
+    with patch(
+        "gptme.mcp.registry.requests.get",
+        side_effect=[search_response, detail_response],
+    ):
+        result = reg.get_server_details(query)
+
+    if expected_name is not None:
+        assert result is not None
+        assert result.name == expected_name
+        assert not result.partial_match
+    elif has_partial_match:
+        assert result is not None
+        assert result.name == query + "-extra"
+        assert result.partial_match
+    else:
+        assert result is None

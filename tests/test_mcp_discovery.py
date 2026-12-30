@@ -1707,7 +1707,9 @@ def test_load_connects_only_to_the_approved_registry_entry(
             else:
                 (message,) = execute_mcp(f"load {name}", None, None)
         try:
-            assert get.call_count == 1
+            # Search finds an exact match in 1 call; an unlisted namespaced ID
+            # also tries the direct detail endpoint during that single lookup.
+            assert get.call_count == (1 if listed else 2)
             assert all(later not in preview for preview in previews)
             if listed:
                 assert all(approved in preview for preview in previews)
@@ -1781,7 +1783,7 @@ def test_registry_approval_refuses_a_new_configured_definition(
             assert "definition changed; review it again" in message.content
             connect.assert_not_called()
             assert replacement.enabled is False
-            get.assert_called_once()
+            assert get.call_count == (1 if listed else 2)
         finally:
             unload_mcp_server(name)
 

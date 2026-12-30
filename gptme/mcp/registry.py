@@ -776,8 +776,24 @@ class MCPRegistry:
                 ):
                     raise ValueError("Registry args and tags must be lists of strings")
 
+                raw_name = item.get("name")
+                if raw_name is not None and not isinstance(raw_name, str):
+                    raise ValueError("Registry detail name must be a string")
+                raw_id = item.get("id")
+                if raw_id is not None and not isinstance(raw_id, str):
+                    raise ValueError("Registry detail id must be a string")
+                resolved_name = (
+                    raw_name
+                    if isinstance(raw_name, str) and raw_name.strip()
+                    else (raw_id if isinstance(raw_id, str) and raw_id.strip() else "")
+                )
+                if not resolved_name:
+                    raise ValueError(
+                        "Registry detail response must include a non-empty string name or id"
+                    )
+
                 return MCPServerInfo(
-                    name=item.get("name") or item.get("id") or "",
+                    name=resolved_name,
                     description=item.get("description", ""),
                     command=config.get("command", ""),
                     args=args,
