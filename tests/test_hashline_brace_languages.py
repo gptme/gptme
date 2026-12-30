@@ -30,6 +30,16 @@ from gptme.tools.hashline_edit import _resolve_block_end
             id="rust string over several lines",
         ),
         pytest.param(
+            "fn first() {\n    /* } */\n    g();\n    /* old:\n    }\n    */\n    h();\n}",
+            "fn main() {}",
+            id="rust brace in a block comment",
+        ),
+        pytest.param(
+            "fn first<'a>(\n    x: &'a str,\n) -> &'a str {\n    x\n}",
+            "#![allow(dead_code)]",
+            id="rust file with an inner attribute",
+        ),
+        pytest.param(
             "fn next<'a>(&'a self) -> Option<&'a str>;",
             "fn main() {}",
             id="rust signature without a body",

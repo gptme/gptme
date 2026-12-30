@@ -342,8 +342,9 @@ _RE_C_BLOCK_HEADER = re.compile(
 # `${path//a/b}` or `https://`.
 _RE_C_LINE_COMMENT = re.compile(r"(?<![^\s;{}(),])//")
 # A `# comment` line: the file is shell or Python, where `//` is code (in a shell
-# function it is often jq's `//`). `#include`, `#[derive]` and `#field` are not one.
-_RE_HASH_COMMENT_LINE = re.compile(r"\s*#(?:[!\s]|$)")
+# function it is often jq's `//`). `#include`, `#[derive]`, `#![allow]` and `#field`
+# are not one.
+_RE_HASH_COMMENT_LINE = re.compile(r"\s*#(?:!\s*/|\s|$)")
 
 
 def _scan_line(
@@ -363,8 +364,8 @@ def _scan_line(
 
     *c_comments* also ends the line at a ``//`` comment. *rust* skips lifetimes
     (``&'a str``), which would otherwise open a string that swallows the brackets
-    after them, reads ``#`` as code (``#[derive(..)]``) and lets a ``"`` string go
-    on over several lines.
+    after them, reads ``#`` as code (``#[derive(..)]``) and lets a ``"`` string or
+    a ``/* */`` comment go on over several lines.
     """
     depth = 0
     triple: str | None = open_quote  # multi-line string; persists across lines
@@ -379,7 +380,7 @@ def _scan_line(
             i += 1
             continue
         if triple is not None:
-            if ch == "\\":
+            if ch == "\\" and triple != "*/":
                 escaped = True
                 i += 1
             elif line.startswith(triple, i):
@@ -401,6 +402,10 @@ def _scan_line(
             break
         if rust and ch == "'" and (lifetime := _RE_RUST_LIFETIME.match(line, i)):
             i = lifetime.end()
+            continue
+        if rust and line.startswith("/*", i):
+            triple = "*/"
+            i += 2
             continue
         if rust and ch == '"':
             triple = ch
