@@ -13,9 +13,10 @@ from gptme.eval.agents import Agent
 from gptme.eval.run import execute
 from gptme.eval.types import EvalResult
 
-pytestmark = pytest.mark.skipif(
-    sys.platform == "win32", reason="process groups are POSIX"
-)
+pytestmark = [
+    pytest.mark.slow,
+    pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX"),
+]
 
 _STUBBORN = (
     "import os, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
@@ -28,9 +29,16 @@ from gptme.eval.run import _graceful_killpg
 os.setpgrp()
 child = subprocess.Popen([sys.executable, '-c', sys.argv[1]], stdout=subprocess.PIPE)
 child.stdout.readline()
+group = os.getpgrp()
+assert os.getpgid(child.pid) == group
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
+if sys.argv[3] == 'detach':
+    os.setpgid(0, os.getpgid(os.getppid()))
+    assert os.getpgrp() != group
+    assert os.getpgid(child.pid) == group
 start = time.time()
-_graceful_killpg(os.getpgrp(), grace_period=float(sys.argv[2]))
+_graceful_killpg(group, grace_period=float(sys.argv[2]))
+assert os.getpgrp() != group
 print('SURVIVED %.2f' % (time.time() - start))
 child.wait(timeout=5)
 """
@@ -46,9 +54,18 @@ def _is_running(pid: int) -> bool:
     return bool(out) and not out.startswith("Z")
 
 
-def _cleanup_seconds(child_code: str, grace: float) -> float:
+def _cleanup_seconds(
+    child_code: str, grace: float, detach_first: bool = False
+) -> float:
     p = subprocess.run(
-        [sys.executable, "-c", _KILLPG_SCRIPT, child_code, str(grace)],
+        [
+            sys.executable,
+            "-c",
+            _KILLPG_SCRIPT,
+            child_code,
+            str(grace),
+            "detach" if detach_first else "stay",
+        ],
         check=False,
         capture_output=True,
         text=True,
@@ -59,23 +76,44 @@ def _cleanup_seconds(child_code: str, grace: float) -> float:
     return float(p.stdout.split()[1])
 
 
+@pytest.mark.skipif(not hasattr(os, "WNOWAIT"), reason="requires non-reaping waitid")
+def test_exited_child_keeps_its_pid_until_reaped():
+    """Natural exit does not free the PID used by the parent's killpg call."""
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    try:
+        exited = os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+        assert exited is not None and exited.si_pid == child.pid
+        assert os.getpgid(child.pid) == os.getpgrp()
+    finally:
+        child.wait(timeout=5)
+
+
 def test_cleanup_does_not_wait_for_or_kill_the_caller():
     """The child dies of SIGTERM, so there is nothing left to wait for."""
     child = "import time; print(1, flush=True); time.sleep(60)"
     assert _cleanup_seconds(child, grace=10) < 5
 
 
-def test_cleanup_kills_a_child_that_ignores_sigterm():
-    """``child.wait()`` in the script only returns in time if it was killed."""
-    assert _cleanup_seconds(_STUBBORN, grace=0.5) >= 0.5
+@pytest.mark.parametrize("detach_first", [False, True])
+def test_cleanup_kills_a_child_that_ignores_sigterm(detach_first: bool):
+    """The child stays in its group when the worker leaves, and gets killed."""
+    bystander = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True
+    )
+    try:
+        assert _cleanup_seconds(_STUBBORN, grace=0.5, detach_first=detach_first) >= 0.5
+        assert bystander.poll() is None
+    finally:
+        bystander.kill()
+        bystander.wait(timeout=5)
 
 
 class _OverrunningAgent(Agent):
-    """Finishes just after the timeout."""
+    """Would finish when the timeout's SIGTERM handler returns."""
 
     def act(self, files, prompt):
         print("partial output")
-        time.sleep(2.5)
+        signal.pause()
         return {}
 
 
@@ -92,11 +130,22 @@ class _NoGroupAgent(Agent):
 class _StubbornChildAgent(Agent):
     """Leaves a child that ignores SIGTERM; its PID goes to the file ``prompt``."""
 
+    wait_for_timeout = True
+
     def act(self, files, prompt):
-        with open(prompt, "w", encoding="utf-8") as f:
-            subprocess.Popen([sys.executable, "-c", _STUBBORN], stdout=f)
-        time.sleep(60)
+        child = subprocess.Popen(
+            [sys.executable, "-c", _STUBBORN], stdout=subprocess.PIPE, text=True
+        )
+        assert child.stdout is not None
+        # Publication follows the child's acknowledgment that SIGTERM is ignored.
+        Path(prompt).write_text(child.stdout.readline(), encoding="utf-8")
+        if self.wait_for_timeout:
+            signal.pause()
         return {}
+
+
+class _CompletingChildAgent(_StubbornChildAgent):
+    wait_for_timeout = False
 
 
 def _execute_with_timeout(agent: type[Agent], prompt: str = "") -> EvalResult:
@@ -135,13 +184,17 @@ def test_killing_a_worker_without_its_own_group_spares_the_parent():
         bystander.wait()
 
 
-def test_timed_out_eval_leaves_no_child(tmp_path: Path):
-    """The parent stops waiting before the worker's own SIGKILL is due."""
+@pytest.mark.parametrize(
+    ("agent", "expected"),
+    [(_StubbornChildAgent, "timeout"), (_CompletingChildAgent, "success")],
+)
+def test_eval_leaves_no_child(tmp_path: Path, agent: type[Agent], expected: str):
+    """Both normal completion and the parent's timeout clean up stubborn children."""
     pid_file = tmp_path / "pid"
-    status = _execute_with_timeout(_StubbornChildAgent, str(pid_file)).status
+    status = _execute_with_timeout(agent, str(pid_file)).status
     pid = int(pid_file.read_text(encoding="utf-8"))
     try:
-        assert status == "timeout"
+        assert status == expected
         deadline = time.time() + 5
         while _is_running(pid) and time.time() < deadline:
             time.sleep(0.05)
