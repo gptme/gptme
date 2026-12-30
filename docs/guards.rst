@@ -178,8 +178,8 @@ command-scoped ``AGENT_ALLOW_CREDENTIAL_READ=1`` or
 ``BOB_ALLOW_CREDENTIAL_READ=1`` remain supported. An override affects this
 rule and simple command only, and cannot exempt other rules. Creating a
 symbolic link to a credential file is allowed, but not in one command with
-anything that could read it. Only ``ln`` with the credential file spelled out is
-recognized as such, not a glob, ``cp -s`` or ``busybox ln``.
+anything that could read it. This recognizes a plain
+``ln`` that names the file; it does not cover every way to make a link.
 
 Exclusion matching is deliberately narrower than the readers' full syntax.
 Directory exclusions prune descendants, not an explicitly named search root.
