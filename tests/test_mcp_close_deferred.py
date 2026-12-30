@@ -56,6 +56,7 @@ def test_close_timeout_defers_teardown_to_the_inflight_call(client: MCPClient) -
     t.join(5)
     assert not t.is_alive()
     assert len(errors) == 1
+    assert isinstance(errors[0], RuntimeError)  # the cancel surfaces to the caller
     assert client.loop.is_closed()
     assert client.stack is None
 
@@ -94,6 +95,7 @@ def test_deferred_teardown_copes_with_pending_tasks_on_the_loop(
         thread.join(10)
     assert not thread.is_alive()
     assert len(errors) == 1
+    assert isinstance(errors[0], RuntimeError)  # the cancel surfaces to the caller
     assert client.loop.is_closed()
     assert client.stack is None
     assert not client._teardown_deferred.is_set()
@@ -164,10 +166,14 @@ def test_teardown_handoff_is_not_armed_while_close_is_still_waiting(
     assert client.loop.is_closed()
 
 
-def test_close_reclaims_teardown_released_at_the_timeout(
+def test_close_reclaims_teardown_when_the_wait_times_out(
     client: MCPClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A release that lands just after the deadline still tears down in close()."""
+    """close() whose wait timed out still tears down itself if the lock is free.
+
+    That is the release that lands just after the deadline; the lock is free at
+    the retry, and no operation thread is left to race it.
+    """
 
     async def interrupted_cleanup() -> None:
         raise KeyboardInterrupt
@@ -175,7 +181,8 @@ def test_close_reclaims_teardown_released_at_the_timeout(
     monkeypatch.setattr(client, "_close_connection", interrupted_cleanup)
     client._op_lock = _LateReleaseLock()  # type: ignore[assignment]
 
-    # The deferred path swallows this and leaves the loop open.
+    # Deferring instead would swallow this and leave the caller thinking the
+    # close succeeded.
     with pytest.raises(KeyboardInterrupt):
         client.close()
     assert client.loop.is_closed()
