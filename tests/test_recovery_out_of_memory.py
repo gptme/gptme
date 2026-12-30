@@ -56,7 +56,8 @@ def test_out_of_memory_is_explained_and_not_replayed(message: str) -> None:
     # _reason_in_body collapses whitespace and cuts at 400 chars, so a long
     # original message is not a substring of what we show.
     assert " ".join(message.split())[:60] in " ".join(shown.split())
-    assert "not enough memory for this model" in shown
+    # The web UI shows only the first line at the prompt.
+    assert "not enough memory for this model" in shown.splitlines()[0]
     assert _is_users_to_fix(error)  # not "Fatal error occurred"
     assert not recovery.is_transient_provider_error(error)
     with pytest.raises(openai.InternalServerError):  # the adapter's own retry loop
@@ -92,6 +93,6 @@ def test_out_of_memory_is_explained_with_the_anthropic_sdk() -> None:
     )
     mark_llm_reply_origin(error)
     shown = describe_provider_failure(error)
-    assert shown.startswith(f"Error code: 500 - {message}\n")
-    assert "not enough memory for this model" in shown
+    assert "not enough memory for this model" in shown.splitlines()[0]
+    assert shown.endswith(f"\nError code: 500 - {message}")
     assert not recovery.is_transient_provider_error(error)
