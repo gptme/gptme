@@ -79,11 +79,54 @@ from gptme.tools.hashline_edit import _resolve_block_end
         pytest.param(
             "else {\n    // done }\nreturn 1;\n}", "after();", id="c else block"
         ),
+        # `trait X {` is also PHP and Scala, where single quotes are strings.
+        pytest.param(
+            "trait Loggable {\n"
+            "    function log() { $this->write('Saving user', ['id' => 1]); }\n"
+            "    function tail() { return $x = 'a b' . ')'; }\n"
+            "}",
+            "class Next {}",
+            id="php trait with single-quoted strings",
+        ),
+        pytest.param(
+            "trait Named {\n    // done }\n    def name: Char = 'a'\n}",
+            "object Next",
+            id="scala trait with a brace in a comment",
+        ),
+        # Rust raw strings: no escapes, quotes stay inside.
+        pytest.param(
+            'fn first() {\n    let sep = r"\\";\n    g();\n}',
+            "fn main() {}",
+            id="rust raw string holding a backslash",
+        ),
+        pytest.param(
+            'fn first() {\n    let s = r#"say "hi" and }"#;\n    g();\n}',
+            "fn main() {}",
+            id="rust hashed raw string holding a quote and a brace",
+        ),
     ],
 )
 def test_quotes_and_comments_of_brace_languages(block: str, after: str):
     lines = f"{block}\n\n{after}\n".splitlines()
     assert _resolve_block_end(lines, 1) == len(block.splitlines())
+
+
+@pytest.mark.parametrize(
+    "shebang",
+    ["#!/usr/bin/env node", "#!/usr/bin/env -S node --experimental-strip-types"],
+)
+def test_shebang_of_a_c_style_language_is_not_a_hash_comment(shebang: str) -> None:
+    """A Node script reads `//` as a comment even though it has a shebang."""
+    block = "function first() {\n    // done }\nreturn 1;\n}"
+    lines = f"{shebang}\n{block}\n\nfunction second() {{}}\n".splitlines()
+    assert _resolve_block_end(lines, 2) == len(block.splitlines()) + 1
+
+
+def test_shell_shebang_still_marks_hash_comments() -> None:
+    """A shell shebang keeps `//` as code, so a jq object does not end the block."""
+    block = "#!/bin/bash\nget() {\n  jq '[.[] | (.a // {}\n    | .b)]' <<< \"$1\"\n}"
+    lines = f"{block}\n\nput() {{\n".splitlines()
+    assert _resolve_block_end(lines, 2) == len(block.splitlines())
 
 
 def test_rust_signature_without_end_is_rejected():

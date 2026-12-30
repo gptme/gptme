@@ -333,6 +333,8 @@ _RE_RUST_ITEM = re.compile(
     r"|(?:struct|enum|union)\s+\w+\s*<\s*'[A-Za-z_]\w*\s*[,:>])"
 )
 _RE_RUST_LIFETIME = re.compile(r"'[A-Za-z_]\w*(?!['\w])")
+# `trait X {` is valid Rust, PHP and Scala; only the Rust one is followed by `fn`.
+_RE_TRAIT_HEADER = re.compile(r"\btrait\s+\w+")
 # A header whose `{` opens a code block: `f() {`, `() => {`, `class A {`. A Python
 # dict or set (`x = {`, `return {`) does not match: there `//` is a division.
 _RE_C_BLOCK_HEADER = re.compile(
@@ -346,7 +348,69 @@ _RE_C_LINE_COMMENT = re.compile(r"(?<![^\s;{}(),])//")
 # A `# comment` line: the file is shell or Python, where `//` is code (in a shell
 # function it is often jq's `//`). `#include`, `#[derive]`, `#![allow]` and `#field`
 # are not one.
-_RE_HASH_COMMENT_LINE = re.compile(r"\s*#(?:!\s*/|\s|$)")
+_RE_HASH_COMMENT_LINE = re.compile(r"\s*#(?:\s|$)")
+# A shebang names the interpreter, which says how the file comments. `node` and
+# friends read `//`, so a Node script's `#!/usr/bin/env node` must not make the
+# whole file look like shell (gptme#7786).
+# The kernel only accepts an absolute interpreter path, which also keeps Rust's
+# `#![allow(...)]` inner attribute out of this.
+_RE_SHEBANG_LINE = re.compile(r"\s*#!\s*(/\S+)(?:\s+(.*))?$")
+_NON_HASH_INTERPRETERS = frozenset({"node", "nodejs", "deno", "bun"})
+# A Rust `fn` declaration. Every Rust file that holds a trait has one; PHP writes
+# `function`, Scala `def`, so this is what tells a Rust trait from theirs.
+_RE_RUST_FN_DECL = re.compile(r"\bfn\s+\w+\s*[<(]")
+# A quote can only open a lifetime after one of these: `&'a`, `Vec<'a>`, `<'a, 'b>`,
+# `where 'a: 'b`, `Box<dyn T + 'a>`. An opening paren, bracket or `=` is how PHP and
+# Scala write a string, so there the quote stays a string (gptme#7786).
+_RE_RUST_LIFETIME_PRECEDER = re.compile(r"(?:[&<,:+=]|\b(?:where|for|impl|dyn))\s*$")
+# A raw string opener: `r"`, `r#"`, `br##"`. The scanner only needs the terminator,
+# because the `r` and the `#`s before the quote were already read as code.
+_RE_RUST_RAW_PREFIX = re.compile(r"[bBcC]?[rR](#*)$")
+
+
+def _has_hash_comments(lines: list[str]) -> bool:
+    """True when *lines* write ``#`` comments rather than only a C-style shebang."""
+    for line in lines:
+        if _RE_HASH_COMMENT_LINE.match(line):
+            return True
+        shebang = _RE_SHEBANG_LINE.match(line)
+        if shebang is None:
+            continue
+        args = [shebang.group(1), *(shebang.group(2) or "").split()]
+        if args[0].rsplit("/", 1)[-1] == "env":
+            # `env` forwards to the real interpreter; skip its flags (`-S`).
+            args = [a for a in args[1:] if not a.startswith("-")]
+        if not args or args[0].rsplit("/", 1)[-1] not in _NON_HASH_INTERPRETERS:
+            return True
+    return False
+
+
+def _starts_rust_lifetime(line: str, i: int) -> bool:
+    """True when the ``'`` at *i* reads as a lifetime, not a quoted string.
+
+    A closed single-quoted span such as ``'Saving user'`` already fails the
+    lifetime pattern, but ``'Saving user'`` looks like a lifetime up to its first
+    space, so PHP's ``write('Saving user')`` was read as one. What follows the
+    quote is also where they differ: a lifetime follows ``&``, ``<``, ``,``,
+    ``:``, ``+`` or ``=``, while a string follows an operator or a word.
+    """
+    j = i - 1
+    while j >= 0 and line[j] in " \t":
+        j -= 1
+    if j < 0:
+        return True  # at line start `'x` can only be a lifetime: `'x'` closes
+    return bool(_RE_RUST_LIFETIME_PRECEDER.search(line[: j + 1]))
+
+
+def _rust_raw_terminator(line: str, i: int) -> str | None:
+    """Return the encoded terminator of the raw string opened at *i*, else None."""
+    raw = _RE_RUST_RAW_PREFIX.search(line[:i])
+    if raw is None:
+        return None
+    before = line[raw.start() - 1] if raw.start() > 0 else ""
+    if before.isalnum() or before == "_":
+        return None  # `placeholder"` is an identifier followed by a string
+    return 'r"' + raw.group(1)
 
 
 def _scan_line(
@@ -382,6 +446,15 @@ def _scan_line(
             i += 1
             continue
         if triple is not None:
+            if triple.startswith("r"):
+                # Rust raw string: no escapes, the terminator ends it.
+                terminator = triple[1:]
+                if line.startswith(terminator, i):
+                    i += len(terminator)
+                    triple = None
+                else:
+                    i += 1
+                continue
             if ch == "\\" and triple != "*/":
                 escaped = True
                 i += 1
@@ -402,7 +475,12 @@ def _scan_line(
             break
         if c_comments and ch == "/" and _RE_C_LINE_COMMENT.match(line, i):
             break
-        if rust and ch == "'" and (lifetime := _RE_RUST_LIFETIME.match(line, i)):
+        if (
+            rust
+            and ch == "'"
+            and _starts_rust_lifetime(line, i)
+            and (lifetime := _RE_RUST_LIFETIME.match(line, i))
+        ):
             i = lifetime.end()
             continue
         if rust and line.startswith("/*", i):
@@ -410,7 +488,7 @@ def _scan_line(
             i += 2
             continue
         if rust and ch == '"':
-            triple = ch
+            triple = _rust_raw_terminator(line, i) or ch
             i += 1
             continue
         if ch in {"'", '"'}:
@@ -545,8 +623,18 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
     header = file_lines[start - 1]
     header_indent = len(header) - len(header.lstrip())
     python_compound = bool(_RE_PYTHON_COMPOUND_HEADER.match(header.lstrip()))
-    hash_comments = any(map(_RE_HASH_COMMENT_LINE.match, file_lines))
-    rust = not hash_comments and bool(_RE_RUST_ITEM.match(header))
+    hash_comments = _has_hash_comments(file_lines)
+    rust = (
+        not hash_comments
+        and bool(_RE_RUST_ITEM.match(header))
+        # `trait X {` is also PHP and Scala. Both write `function`/`def`, so a
+        # Rust `fn` somewhere in the file is what makes this a Rust trait
+        # (gptme#7786).
+        and (
+            not _RE_TRAIT_HEADER.search(_strip_c_noise(header))
+            or any(map(_RE_RUST_FN_DECL.search, file_lines))
+        )
+    )
     c_comments = rust or (
         not hash_comments
         and bool(_RE_C_BLOCK_HEADER.search(_strip_c_noise(header).rstrip()))
