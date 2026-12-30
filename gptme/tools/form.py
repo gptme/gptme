@@ -110,7 +110,7 @@ def parse_field(line: str) -> dict | None:
     if select_match:
         options_str = select_match.group(1)
         prompt = rest[: select_match.start()].strip()
-        options = [opt.strip() for opt in options_str.split(",")]
+        options = [opt.strip() for opt in options_str.split(",") if opt.strip()]
 
         # Check if it's a boolean field [yes/no]
         if re.fullmatch(r"yes\s*/\s*no", options_str.strip(), re.IGNORECASE) or {
@@ -121,12 +121,15 @@ def parse_field(line: str) -> dict | None:
                 "prompt": prompt or f"{name}?",
                 "type": "boolean",
             }
-        return {
-            "name": name,
-            "prompt": prompt or f"Select {name}:",
-            "type": "select",
-            "options": options,
-        }
+        # One entry is no choice but a hint, such as a default [8080] or [optional].
+        # As a select, it would be the only answer the user can give.
+        if len(options) > 1:
+            return {
+                "name": name,
+                "prompt": prompt or f"Select {name}:",
+                "type": "select",
+                "options": options,
+            }
 
     # Check for number field (number)
     if "(number)" in rest.lower():
