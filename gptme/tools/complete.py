@@ -1040,7 +1040,10 @@ def _auto_reply_nudge_interactive(
     logger.info("Auto-nudge: think-only in -y mode, injecting continuation hint")
     yield Message(
         "user",
-        "<system>No tool call detected. Please continue with a tool call, or use `complete` if done.</system>",
+        "<system>No tool call detected. This is an automatic check, not a reply from "
+        "the user. If the request is not done yet, please continue with a tool call. If "
+        "it is done, use `complete`, and leave anything you only offered or suggested "
+        "undone.</system>",
         quiet=True,
         metadata=_nudge_metadata(),
     )
