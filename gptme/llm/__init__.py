@@ -29,8 +29,8 @@ from ..util import console
 from ..util.terminal import reply_line_done, reply_wrote, strip_escape_sequences
 from ..util.tool_display import ToolCallDisplay, ToolCodeDisplay
 from ..util.unrun_results import (
-    REMOVED_MARKER,
     cut_invented_result,
+    cut_marker,
     cut_while_streaming,
 )
 from .models import (
@@ -1366,9 +1366,9 @@ def _reply_stream(
             output, invented = cut, True
         if invented:
             if display_enabled:
-                rprint(Text(f"\n{REMOVED_MARKER}"), end="")
+                rprint(Text(f"\n{cut_marker(output)}"), end="")
             if on_token is not None:
-                on_token(f"\n{REMOVED_MARKER}")
+                on_token(f"\n{cut_marker(output)}")
 
     except Exception as exc:
         setattr(exc, _LLM_CHUNK_HOOK_EMITTED_ATTR, chunk_hook_emitted)

@@ -14,6 +14,7 @@ from gptme.tools import get_tools, init_tools, set_tools
 from gptme.tools.base import get_tool_format, set_tool_format
 from gptme.util.unrun_results import (
     REMOVED_MARKER,
+    WAIT_MARKER,
     correction_after_step,
     cut_invented_result,
     cut_while_streaming,
@@ -85,6 +86,65 @@ def test_quoted_results_stay(reply):
     assert cut_invented_result(reply) is None
 
 
+READ = "```shell\ncat a.py\n```"
+SAVE = "```save a.py\nprint(2)\n```"
+
+
+@pytest.mark.parametrize(
+    "between",
+    [
+        "",
+        "Now I see the problem.\n\n",
+        # The invented listing of gptme/gptme#6542.
+        "```python\ndef show(name='tracks.csv'):\n    pass\n```\n\nI'll patch it.\n\n",
+        "The file:\n\n```\nprint(1)\n```\n\n",
+    ],
+)
+def test_a_change_waits_for_what_the_reply_asked_to_see(between):
+    reply = f"Let me look.\n\n{READ}\n\n{between}{SAVE}\n\nDone."
+    expected = f"Let me look.\n\n{READ}\n\n{WAIT_MARKER}"
+    assert cut_invented_result(reply) == expected
+    # While streaming, before a line of the new content arrives.
+    lines = reply.splitlines(keepends=True)
+    cuts = [cut_while_streaming("".join(lines[: i + 1])) for i in range(len(lines))]
+    assert next(i for i, cut in enumerate(cuts) if cut) == lines.index("```save a.py\n")
+    assert next(cut for cut in cuts if cut) == expected
+
+
+def test_every_read_before_the_change_runs():
+    reads = f"{READ}\n\n```shell\ncat b.py\n```"
+    assert cut_invented_result(f"{reads}\n\n{SAVE}") == f"{reads}\n\n{WAIT_MARKER}"
+    # A change, then its test, then a change that rests on the test.
+    reply = f"{SAVE}\n\n{CALL}"
+    assert cut_invented_result(f"{reply}\n\n{SAVE}") == f"{reply}\n\n{WAIT_MARKER}"
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        f"{READ}\n\n{CALL}",
+        f"{SAVE}\n\n{CALL}",
+        f"{SAVE}\n\n{SAVE}",
+        f"<thinking>\n{READ}\n</thinking>\n{SAVE}",
+        f"````text\n{READ}\n\n{SAVE}\n````",
+        f"```save notes.md\n{READ}\n\n{SAVE}\n```",
+    ],
+)
+def test_calls_that_do_not_depend_on_a_result_stay_together(reply):
+    assert cut_invented_result(reply) is None
+
+
+def test_a_change_after_a_read_runs_when_asked_to_run_all_calls(monkeypatch):
+    monkeypatch.setenv("GPTME_BREAK_ON_TOOLUSE", "0")
+    assert cut_invented_result(f"{READ}\n\n{SAVE}") is None
+    monkeypatch.setenv("GPTME_BREAK_ON_TOOLUSE", "1")
+    assert cut_invented_result(f"{READ}\n\n{SAVE}") is not None
+
+
+def test_a_change_beside_native_calls_stays():
+    assert cut_invented_result(f"{READ}\n\n{SAVE}", tool_format="tool") is None
+
+
 def test_an_example_beside_native_calls_stays():
     reply = f"Usage:\n{CALL}\nOutput:\n```json\n{{}}\n```"
     assert cut_invented_result(reply) is not None
@@ -138,6 +198,7 @@ def test_a_checkpoint_may_restate_earlier_results():
     # An older result, and a call with its output.
     text = f"{RESULT}\n\n{CALL}\n\n```stdout\n1\n```\n"
     assert cut_invented_result(text, [ask]) is None
+    assert cut_invented_result(f"{READ}\n\n{SAVE}", [ask]) is None
     assert cut_while_streaming(text, [ask]) is None
     assert cut_invented_result(text, [Message("user", "hi")]) == REMOVED_MARKER
     assert cut_while_streaming(text, [Message("user", "hi")]) is not None
