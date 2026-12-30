@@ -71,6 +71,40 @@ def test_todowrite_add():
     assert "2" in _get_todos()
 
 
+@pytest.mark.parametrize(
+    ("written", "state"),
+    [
+        ("done", "completed"),
+        ("complete", "completed"),
+        ("Completed", "completed"),
+        ("in-progress", "in_progress"),
+        ("in progress", "in_progress"),
+    ],
+)
+def test_update_accepts_common_state_spellings(written, state):
+    """A state in another spelling must not replace the todo's text."""
+    from gptme.tools.todo import execute_todo, has_incomplete_todos
+
+    list(execute_todo('add "Write tests"', ["write"], None))
+    msgs = list(execute_todo(f"update 1 {written}", ["write"], None))
+
+    assert msgs[0].content == f"Updated todo 1 state to: {state}"
+    assert _get_todos()["1"]["text"] == "Write tests"
+    assert _get_todos()["1"]["state"] == state
+    assert has_incomplete_todos() is (state != "completed")
+
+
+def test_update_text_that_contains_a_state_word():
+    """Only a value that is nothing but a state changes the state."""
+    from gptme.tools.todo import execute_todo
+
+    list(execute_todo('add "Write tests"', ["write"], None))
+    list(execute_todo('update 1 "Get the login page done"', ["write"], None))
+
+    assert _get_todos()["1"]["text"] == "Get the login page done"
+    assert _get_todos()["1"]["state"] == "pending"
+
+
 def test_todowrite_add_with_quotes():
     """Syntax quotes are removed once, by tokenization in the real handler."""
     from gptme.tools.todo import execute_todo
