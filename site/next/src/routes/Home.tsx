@@ -285,7 +285,7 @@ function Terminal() {
         </div>
       </div>
       <figcaption className="text-right text-[13px] text-muted-text max-sm:text-left max-sm:text-xs">
-        Illustrative session. The live site replays a recorded run.
+        A made-up example session
       </figcaption>
     </figure>
   );
