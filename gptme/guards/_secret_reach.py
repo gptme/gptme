@@ -1883,7 +1883,8 @@ def find_secret_reach(
                 # spent the entry budget twice over on the same tree and left a
                 # named hidden folder unscanned, so a secret in it was missed
                 # (`grep -r TOKEN .*` with a crowded folder). Check the named
-                # matches first; the two dot folders then share what is left.
+                # matches first, reserving one group share for the dot folders
+                # so an expensive named match cannot drain their budget.
                 order = sorted(
                     range(len(matches)), key=lambda i: _is_dot_folder(matches[i])
                 )
@@ -1894,12 +1895,11 @@ def find_secret_reach(
                     for path, scans_path in zip(matches, scan_flags, strict=True)
                     if scans_path and _is_dot_folder(path)
                 )
-                matches_left = sum(scan_flags) - dot_left
+                matches_left = sum(scan_flags) - dot_left + bool(dot_left)
                 for path, scans_path in zip(matches, scan_flags, strict=True):
-                    if _is_dot_folder(path):
-                        # Reached the dot folders: they share the leftovers now,
-                        # not the budget a named match still needs.
-                        matches_left += dot_left
+                    if _is_dot_folder(path) and dot_left:
+                        # Replace the group's one share with its member shares.
+                        matches_left += dot_left - 1
                         dot_left = 0
                     shares_left = (
                         operands_left - (1 if needs_share else 0) + matches_left

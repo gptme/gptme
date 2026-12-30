@@ -2,6 +2,7 @@
 
 import os
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -437,3 +438,37 @@ def test_dot_folders_do_not_starve_a_named_match(
     )
     found = _find_secret_path_in_cmd("grep -r TOKEN .*")
     assert found is not None and found.endswith("zz.pem")
+
+
+@pytest.mark.parametrize("named_count", [1, 3])
+def test_dot_folder_group_keeps_a_scan_share(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named_count: int
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    monkeypatch.chdir(tmp_path)
+    named = [f".folder{index}" for index in range(named_count)]
+    for name in named:
+        (tmp_path / name).mkdir()
+    monkeypatch.setattr(_secret_reach, "_LIMIT", 120)
+    allocations: list[tuple[str, int]] = []
+
+    def expand(*_args: object, **_kwargs: object) -> Iterator[str]:
+        return iter([".", "..", *named])
+
+    def consume(path: str, *, budget: _secret_reach._Budget, **_kwargs: object) -> None:
+        # Exercise only allocation, with no file reads or secret material.
+        allocations.append((path, budget.remaining))
+        budget.remaining = 0
+
+    monkeypatch.setattr(_secret_reach, "_expand", expand)
+    monkeypatch.setattr(_secret_reach, "_check_reader_path", consume)
+    assert _find_secret_path_in_cmd("grep -r TODO .*") is None
+    assert [path for path, _ in allocations] == [*named, ".", ".."]
+    # The dot-folder group reserves one share while named folders run, then
+    # splits that share between its two members.
+    named_share = 120 // (named_count + 1)
+    assert [share for _, share in allocations[:named_count]] == [
+        named_share
+    ] * named_count
+    assert [share for _, share in allocations[named_count:]] == [named_share // 2] * 2
