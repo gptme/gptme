@@ -974,9 +974,12 @@ def _dot_folders(component: str) -> list[str]:
     return [".", ".."] if fnmatch.fnmatchcase("..", component) else []
 
 
-def _is_dot_folder(path: str) -> bool:
-    """Whether a match is the `.` or `..` that a glob such as `.*` stands for."""
-    return os.path.basename(path) in (".", "..")
+def _via_dot_folder(path: str) -> bool:
+    """Whether a match is, or is below, the `.` or `..` that `.*` stands for.
+
+    The first part is the folder that `_expand` starts in, which can be `.` too.
+    """
+    return not {".", ".."}.isdisjoint(path.split(os.sep)[1:])
 
 
 def _expand(
@@ -1844,7 +1847,11 @@ def find_secret_reach(
         # Only globs and directories take a share. Count each occurrence once
         # (even repeated argv words) and reserve its share until it is processed.
         operands_left = sum(needs_share for _, needs_share in operands)
-        cut_short: list[tuple[str, bool, str, int]] = []
+        # `.*` also stands for `.` and `..`, which hold the same tree as the names
+        # it matched. In one budget, either side can leave the other unscanned, so
+        # what is reached through them (key True) has a budget of its own.
+        budgets = {False: budget, True: _Budget()}
+        cut_short: dict[bool, list[tuple[str, bool, str, int]]] = {False: [], True: []}
         for operand, needs_share in operands:
             if operand in patterns:
                 # Listings no longer spend the entry budget, so an operand's
@@ -1878,43 +1885,29 @@ def find_secret_reach(
                     and not (grep and _excludes_operand(grep, path, operand))
                     for path in matches
                 ]
-                # `.` and `..` are the folder the other matches were listed from
-                # and its parent, not names the user wrote. As peer shares they
-                # spent the entry budget twice over on the same tree and left a
-                # named hidden folder unscanned, so a secret in it was missed
-                # (`grep -r TOKEN .*` with a crowded folder). Check the named
-                # matches first, reserving one group share for the dot folders
-                # so an expensive named match cannot drain their budget.
-                order = sorted(
-                    range(len(matches)), key=lambda i: _is_dot_folder(matches[i])
-                )
-                matches = [matches[i] for i in order]
-                scan_flags = [scan_flags[i] for i in order]
-                dot_left = sum(
-                    1
+                matches_left = Counter(
+                    _via_dot_folder(path)
                     for path, scans_path in zip(matches, scan_flags, strict=True)
-                    if scans_path and _is_dot_folder(path)
+                    if scans_path
                 )
-                matches_left = sum(scan_flags) - dot_left + bool(dot_left)
                 for path, scans_path in zip(matches, scan_flags, strict=True):
-                    if _is_dot_folder(path) and dot_left:
-                        # Replace the group's one share with its member shares.
-                        matches_left += dot_left - 1
-                        dot_left = 0
+                    via_dot = _via_dot_folder(path)
                     shares_left = (
-                        operands_left - (1 if needs_share else 0) + matches_left
+                        operands_left
+                        - (1 if needs_share else 0)
+                        + matches_left[via_dot]
                     )
                     found = _check_with_share(
                         check_path,
                         path,
                         scanned=True,
                         operand=operand,
-                        budget=budget,
+                        budget=budgets[via_dot],
                         operands_left=shares_left,
-                        cut_short=cut_short,
+                        cut_short=cut_short[via_dot],
                     )
                     if scans_path:
-                        matches_left -= 1
+                        matches_left[via_dot] -= 1
                     if found is not None:
                         return found
                 # A glob cut short by the listing/name budget is not evidence
@@ -1938,7 +1931,7 @@ def find_secret_reach(
                     operand=operand,
                     budget=budget,
                     operands_left=operands_left,
-                    cut_short=cut_short,
+                    cut_short=cut_short[False],
                 )
                 if found is not None:
                     return found
@@ -1947,21 +1940,25 @@ def find_secret_reach(
         # A retry can free more budget for another cut-short scan, so keep
         # redistributing until every unfinished scan completes or no entries
         # are left to give.
-        while cut_short and budget.remaining > 0:
-            unfinished: list[tuple[str, bool, str, int]] = []
-            for index, (path, scanned, operand, used) in enumerate(cut_short):
-                left = len(cut_short) - index
-                extra = max(1, budget.remaining // left)
-                retry = _Budget(
-                    remaining=used + extra, listing_remaining=0, names_remaining=0
-                )
-                found = check_path(path, scanned=scanned, operand=operand, budget=retry)
-                if found is not None:
-                    return found
-                budget.remaining -= max(0, extra - retry.remaining)
-                if retry.remaining <= 0:
-                    unfinished.append((path, scanned, operand, used + extra))
-                if budget.remaining <= 0:
-                    break
-            cut_short = unfinished
+        for via_dot, pool in budgets.items():
+            scans = cut_short[via_dot]
+            while scans and pool.remaining > 0:
+                unfinished: list[tuple[str, bool, str, int]] = []
+                for index, (path, scanned, operand, used) in enumerate(scans):
+                    left = len(scans) - index
+                    extra = max(1, pool.remaining // left)
+                    retry = _Budget(
+                        remaining=used + extra, listing_remaining=0, names_remaining=0
+                    )
+                    found = check_path(
+                        path, scanned=scanned, operand=operand, budget=retry
+                    )
+                    if found is not None:
+                        return found
+                    pool.remaining -= max(0, extra - retry.remaining)
+                    if retry.remaining <= 0:
+                        unfinished.append((path, scanned, operand, used + extra))
+                    if pool.remaining <= 0:
+                        break
+                scans = unfinished
     return None
