@@ -652,3 +652,23 @@ def test_current_folder_is_not_searched_if_the_glob_is_clear(tmp_path: Path) -> 
     # `.v*` can't match `.` or `..`.
     for command in ("rg -g *.py client_secret", "grep -r client_secret --exclude .v*"):
         assert not reads_secret(command, tmp_path)
+
+
+@pytest.mark.parametrize("reader", ["cat", "grep TODO", "grep -r TODO --exclude"])
+def test_repeated_dot_globs_do_not_multiply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reader: str
+) -> None:
+    given = 0
+    dot_folders = _secret_reach._dot_folders
+
+    def counted(component: str) -> list[str]:
+        nonlocal given
+        given += 1
+        # Stop here: without a limit, 40 steps never end.
+        assert given < 5_000
+        return dot_folders(component)
+
+    monkeypatch.setattr(_secret_reach, "_dot_folders", counted)
+    (tmp_path / ".a").write_text("x\n")
+    # What was not looked at can hold a secret, so this asks.
+    assert reads_secret(f"{reader} {'/'.join(['.*'] * 40)}", tmp_path)

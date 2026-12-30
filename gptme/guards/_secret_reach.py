@@ -75,6 +75,9 @@ class _Budget:
     # Directories fully listed through the name budget, so later globs over
     # the same directory reuse the names instead of scanning it again.
     name_cache: dict[str, list[str]] = field(default_factory=dict)
+    # `.*` gives `.` and `..` in every folder, and nothing is listed for them. So
+    # `.*/.*/.*` doubles the paths at each step unless they are counted too.
+    dot_folders_remaining: int = field(default_factory=lambda: _LIMIT)
 
     @property
     def listing_exhausted(self) -> bool:
@@ -998,9 +1001,12 @@ def _expand(
         next_paths: list[str] = []
         for parent in paths:
             if glob.has_magic(component):
-                next_paths.extend(
-                    os.path.join(parent, name) for name in _dot_folders(component)
-                )
+                dot_folders = _dot_folders(component)
+                if len(dot_folders) > budget.dot_folders_remaining:
+                    budget.expansion_truncated = True
+                    dot_folders = []
+                budget.dot_folders_remaining -= len(dot_folders)
+                next_paths.extend(os.path.join(parent, name) for name in dot_folders)
                 first = len(next_paths)
                 next_paths.extend(
                     entry.path
