@@ -233,13 +233,208 @@ def test_plugin_rules_load_from_entry_points(monkeypatch):
     monkeypatch.setattr(guards, "_rules", {})
     monkeypatch.setattr(guards, "_plugins_loaded", False)
     monkeypatch.setattr(
-        "importlib.metadata.entry_points",
-        lambda group: [
+        guards,
+        "_plugin_entry_points",
+        lambda: [
             EntryPoint("broken", broken),
             EntryPoint("mine", lambda: lambda *_: deny),
         ],
     )
     assert guards.check("ls") == deny
+
+
+def _dist_info(root: Path, name: str, entry_points: str) -> None:
+    info = root / f"{name}-1.0.dist-info"
+    info.mkdir(parents=True)
+    (info / "METADATA").write_text(
+        f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n"
+    )
+    (info / "entry_points.txt").write_text(entry_points)
+
+
+@pytest.fixture(params=[False, True], ids=["stdlib", "backport-removed-finder"])
+def standard_distribution_finders(monkeypatch, request):
+    from importlib.machinery import BuiltinImporter, FrozenImporter, PathFinder
+    from importlib.metadata import MetadataPathFinder
+
+    if request.param:
+        monkeypatch.delattr(PathFinder, "find_distributions", raising=False)
+    # The importlib_metadata backport removes this method when installing its
+    # own finder. Restore both parts of stdlib discovery, irrespective of which
+    # tests imported the backport earlier in the worker.
+    monkeypatch.setattr(
+        PathFinder,
+        "find_distributions",
+        MetadataPathFinder.find_distributions,
+        raising=False,
+    )
+    monkeypatch.setattr(sys, "meta_path", [BuiltinImporter, FrozenImporter, PathFinder])
+
+
+def test_plugin_scan_finds_a_declared_group_through_importlib(monkeypatch, tmp_path):
+    _dist_info(tmp_path, "other", "[console_scripts]\nx = y:z\n")
+    _dist_info(tmp_path, "mine", f"[{guards.ENTRYPOINT_GROUP}]\nmine = mod:rule\n")
+    monkeypatch.setattr(sys, "path", [str(tmp_path), "/does/not/exist"])
+    assert [ep.name for ep in guards._plugin_entry_points()] == ["mine"]
+
+
+def test_plugin_scan_reads_only_distributions_declaring_guards(
+    monkeypatch, tmp_path, standard_distribution_finders
+):
+    from importlib.metadata import entry_points
+
+    _dist_info(tmp_path, "other", "[console_scripts]\nx = y:z\n")
+    _dist_info(tmp_path, "mine", f"[{guards.ENTRYPOINT_GROUP}]\nmine = mod:rule\n")
+    _dist_info(
+        tmp_path, "another", f"[{guards.ENTRYPOINT_GROUP}]\nextra = extra:rule\n"
+    )
+    monkeypatch.setattr(sys, "path", [str(tmp_path)])
+    expected = list(entry_points(group=guards.ENTRYPOINT_GROUP))
+
+    def full_scan(**kwargs):
+        pytest.fail("a regular plugin must not trigger a full entry-point scan")
+
+    monkeypatch.setattr("importlib.metadata.entry_points", full_scan)
+    points = list(guards._plugin_entry_points())
+    assert {ep.name for ep in points} == {"mine", "extra"}
+    assert points == expected
+    mine = next(ep for ep in points if ep.name == "mine")
+    assert mine.dist is not None
+    assert mine.dist.metadata["Name"] == "mine"
+
+
+@pytest.mark.parametrize("first_declares", [False, True])
+def test_plugin_scan_preserves_distribution_precedence(
+    monkeypatch, tmp_path, first_declares, standard_distribution_finders
+):
+    first, second = tmp_path / "first", tmp_path / "second"
+    group = f"[{guards.ENTRYPOINT_GROUP}]\nmine = mod:rule\n"
+    _dist_info(first, "Mine_Project", group if first_declares else "")
+    if not first_declares:
+        (first / "Mine_Project-1.0.dist-info/entry_points.txt").unlink()
+    _dist_info(second, "mine.project", group)
+    monkeypatch.setattr(sys, "path", [str(first), str(second)])
+    points = list(guards._plugin_entry_points())
+    assert [ep.name for ep in points] == (["mine"] if first_declares else [])
+    if first_declares:
+        assert points[0].dist is not None
+        assert points[0].dist.metadata["Name"] == "Mine_Project"
+
+
+@pytest.mark.parametrize("metadata_name", ["legacy.egg-info", "nonstandard.dist-info"])
+def test_plugin_scan_defers_nonstandard_metadata_to_importlib(
+    monkeypatch, tmp_path, metadata_name, standard_distribution_finders
+):
+    info = tmp_path / metadata_name
+    info.mkdir()
+    (info / "entry_points.txt").write_text(
+        f"[{guards.ENTRYPOINT_GROUP}]\nmine = mod:rule\n"
+    )
+    monkeypatch.setattr(sys, "path", [str(tmp_path)])
+    seen = []
+
+    def full_scan(group):
+        seen.append(group)
+        return []
+
+    monkeypatch.setattr("importlib.metadata.entry_points", full_scan)
+    assert list(guards._plugin_entry_points()) == []
+    assert seen == [guards.ENTRYPOINT_GROUP]
+
+
+@pytest.mark.parametrize(
+    "layout",
+    ["regular", "duplicate-name", "duplicate-path", "egg-info", "egg-info-file"],
+)
+def test_plugin_scan_skips_importlib_metadata_when_nothing_declares_the_group(
+    tmp_path,
+    layout,
+):
+    """Importing importlib.metadata and reading every distribution is ~45 ms."""
+    _dist_info(tmp_path, "other", "[console_scripts]\nx = y:z\n")
+    paths = [str(tmp_path)]
+    if layout == "duplicate-name":
+        _dist_info(tmp_path, "some_project", "")
+        _dist_info(tmp_path, "Some.Project", "[console_scripts]\nx = y:z\n")
+    elif layout == "duplicate-path":
+        paths.append(str(tmp_path))
+    elif layout == "egg-info":
+        info = tmp_path / "legacy.egg-info"
+        info.mkdir()
+        (info / "entry_points.txt").write_text("[console_scripts]\nx = y:z\n")
+    elif layout == "egg-info-file":
+        (tmp_path / "legacy.egg-info").write_text("Name: legacy\nVersion: 1.0\n")
+    code = (
+        "import sys\n"
+        "import gptme.guards as g\n"
+        "class NoMetadataImport:\n"
+        "    def find_spec(self, fullname, path, target=None):\n"
+        "        assert fullname != 'importlib.metadata', 'unnecessary metadata import'\n"
+        "sys.meta_path.insert(0, NoMetadataImport())\n"
+        f"sys.path[:] = {paths!r}\n"
+        "assert list(g._plugin_entry_points()) == []\n"
+        "assert 'tmux-server' in g.rule_names()\n"
+        "assert 'importlib.metadata' not in sys.modules\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        check=False,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_plugin_scan_leaves_egg_directories_and_other_finders_to_importlib(
+    monkeypatch, tmp_path
+):
+    seen: list[str] = []
+
+    def entry_points(group: str) -> list[object]:
+        seen.append(group)
+        return []
+
+    monkeypatch.setattr("importlib.metadata.entry_points", entry_points)
+    (tmp_path / "Foo-1.0-py3.12.EGG").mkdir()
+    monkeypatch.setattr(sys, "path", [str(tmp_path)])
+    assert list(guards._plugin_entry_points()) == []
+    assert seen == [guards.ENTRYPOINT_GROUP]
+
+    # An unpacked egg directly on sys.path: its root holds EGG-INFO.
+    seen.clear()
+    egg = tmp_path / "Bar-1.0-py3.12.egg"
+    (egg / "EGG-INFO").mkdir(parents=True)
+    monkeypatch.setattr(sys, "path", [str(egg)])
+    assert list(guards._plugin_entry_points()) == []
+    assert seen == [guards.ENTRYPOINT_GROUP]
+
+    class Finder:
+        def find_distributions(self, context=None):
+            return []
+
+    seen.clear()
+    monkeypatch.setattr(sys, "path", [])
+    monkeypatch.setattr(sys, "meta_path", [*sys.meta_path, Finder()])
+    assert list(guards._plugin_entry_points()) == []
+    assert seen == [guards.ENTRYPOINT_GROUP]
+
+
+def test_plugin_scan_leaves_an_unlistable_path_entry_to_importlib(
+    monkeypatch, tmp_path
+):
+    archive = tmp_path / "libs.zip"
+    archive.write_bytes(b"")
+    seen: list[str] = []
+
+    def entry_points(group: str) -> list[object]:
+        seen.append(group)
+        return []
+
+    monkeypatch.setattr(sys, "path", [str(archive)])
+    monkeypatch.setattr("importlib.metadata.entry_points", entry_points)
+    assert list(guards._plugin_entry_points()) == []
+    assert seen == [guards.ENTRYPOINT_GROUP]
 
 
 def test_concurrent_check_waits_for_plugin_rules(monkeypatch):
@@ -258,7 +453,7 @@ def test_concurrent_check_waits_for_plugin_rules(monkeypatch):
     deny = guards.Decision("deny", "no", "mine")
     monkeypatch.setattr(guards, "_rules", {})
     monkeypatch.setattr(guards, "_plugins_loaded", False)
-    monkeypatch.setattr("importlib.metadata.entry_points", lambda group: [EntryPoint()])
+    monkeypatch.setattr(guards, "_plugin_entry_points", lambda: [EntryPoint()])
 
     results: list[guards.Decision] = []
     first = threading.Thread(target=lambda: results.append(guards.check("ls")))
@@ -285,6 +480,91 @@ def test_main_reads_stdin(fmt, monkeypatch, capsys, tmp_path):
     monkeypatch.setattr(sys, "stdin", io.StringIO(payload))
     assert adapters.main(["--format", fmt]) == 0
     assert _action(fmt, json.loads(capsys.readouterr().out)) == "deny"
+
+
+def _run_main(args, command, monkeypatch, capsys, tmp_path):
+    payload = json.dumps(_payload("claude", command, tmp_path))
+    monkeypatch.setattr(sys, "stdin", io.StringIO(payload))
+    code = adapters.main(args)
+    return code, capsys.readouterr()
+
+
+@pytest.mark.parametrize(
+    "only",
+    [
+        ["--only", "tmux-server"],
+        ["--only=tmux-server"],
+        ["--only", "tmux-kill-server"],  # the id denials and the docs use
+    ],
+)
+def test_only_keeps_the_scope_of_the_hook_it_replaces(
+    only, monkeypatch, capsys, tmp_path
+):
+    # tmux is what this hook is for; the denylist rule would refuse `rm -rf /`.
+    for command, action in [("tmux kill-server", "deny"), ("rm -rf /", None)]:
+        code, out = _run_main(
+            ["--format", "claude", *only], command, monkeypatch, capsys, tmp_path
+        )
+        assert code == 0
+        if action is None:
+            assert out.out == ""
+        else:
+            decision = json.loads(out.out)["hookSpecificOutput"]
+            assert decision["permissionDecision"] == action
+    code, out = _run_main(
+        ["--format", "claude"], "rm -rf /", monkeypatch, capsys, tmp_path
+    )
+    assert json.loads(out.out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_only_applies_to_the_corrected_command_too(monkeypatch, capsys, tmp_path):
+    # The corrected command is checked again; rules outside --only stay out of it.
+    code, out = _run_main(
+        ["--format", "claude", "--rewrite", "--only", "verify-pipe"],
+        "pytest | tail -1; git push",
+        monkeypatch,
+        capsys,
+        tmp_path,
+    )
+    assert code == 0
+    assert "updatedInput" in json.loads(out.out)["hookSpecificOutput"]
+    # A command another rule would deny: with no --only it stays denied; with
+    # --only verify-pipe the re-check leaves that rule out, so it is corrected.
+    command = "pytest | tail -1; git push; rm -rf /"
+    code, out = _run_main(
+        ["--format", "claude", "--rewrite", "--only", "verify-pipe"],
+        command,
+        monkeypatch,
+        capsys,
+        tmp_path,
+    )
+    assert "updatedInput" in json.loads(out.out)["hookSpecificOutput"]
+    code, out = _run_main(
+        ["--format", "claude", "--rewrite"], command, monkeypatch, capsys, tmp_path
+    )
+    assert "permissionDecision" in json.loads(out.out)["hookSpecificOutput"]
+
+
+@pytest.mark.parametrize("only", ["tmux-sever", "", "tmux-server,nope"])
+def test_only_with_an_unknown_rule_fails_visibly(only, monkeypatch, capsys, tmp_path):
+    code, out = _run_main(
+        ["--format", "claude", "--only", only],
+        "tmux kill-server",
+        monkeypatch,
+        capsys,
+        tmp_path,
+    )
+    assert code == 1  # not 2, which harnesses read as "block"
+    assert out.out == ""
+    assert "unknown rule" in out.err
+
+
+def test_only_without_a_value_is_a_usage_error(monkeypatch, capsys, tmp_path):
+    code, out = _run_main(
+        ["--format", "claude", "--only"], "ls", monkeypatch, capsys, tmp_path
+    )
+    assert code == 1
+    assert "--only" in out.err
 
 
 @pytest.mark.parametrize(

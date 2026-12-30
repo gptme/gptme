@@ -138,8 +138,9 @@ def _poll_device_authorization(
 
     ``poll`` returns ``None`` while authorization is pending, ``_SlowDown`` to
     back off, or the final result. It raises ``_DeviceAuthError`` for terminal
-    failures. Network errors are retried until the deadline: the device code
-    stays valid, so a blip during browser approval shouldn't abort the login.
+    failures. Network and server errors (5xx) are retried until the deadline: the
+    device code stays valid, so a blip during browser approval shouldn't abort
+    the login.
     """
     import requests  # lazy: ~40 ms, only needed once a flow actually starts
 
@@ -149,7 +150,8 @@ def _poll_device_authorization(
     last_network_error: Exception | None = None
 
     while time.monotonic() < deadline:
-        time.sleep(current_interval)
+        # A server that sends 0 must not make us poll in a tight loop.
+        time.sleep(max(current_interval, 1))
         console.print(".", end="")  # progress dots while polling
 
         try:
@@ -157,6 +159,7 @@ def _poll_device_authorization(
         except (
             requests.exceptions.ConnectionError,
             requests.exceptions.Timeout,
+            requests.exceptions.HTTPError,
         ) as e:
             last_network_error = e
             console.print("[dim]![/dim]", end="")
@@ -178,7 +181,7 @@ def _poll_device_authorization(
     console.print("  The code has expired. Start the sign-in again to get a new one.")
     if last_network_error is not None:
         console.print(
-            f"  The token endpoint was unreachable at the end: {escape(str(last_network_error))}"
+            f"  The token endpoint was unavailable at the end: {escape(str(last_network_error))}"
         )
     sys.exit(1)
 
@@ -239,7 +242,13 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
 
     # Step 1: Request device authorization
     try:
-        resp = requests.post(authorize_url, json={"client_id": "gptme-cli"}, timeout=15)
+        for wait in (1, 3, None):
+            resp = requests.post(
+                authorize_url, json={"client_id": "gptme-cli"}, timeout=15
+            )
+            if resp.status_code < 500 or wait is None:
+                break
+            time.sleep(wait)  # a server restarting behind its proxy
         resp.raise_for_status()
     except requests.exceptions.Timeout:
         console.print(f"[red]✗ Timed out connecting to {escape(auth_base)}[/red]")
@@ -294,6 +303,11 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
                 raise _DeviceAuthError(f"Unexpected token response: {e}") from e
             return token_data
 
+        if poll_resp.status_code >= 500:
+            raise requests.exceptions.HTTPError(
+                f"HTTP {poll_resp.status_code}", response=poll_resp
+            )
+
         try:
             error_data = poll_resp.json()
             error = error_data.get("error", "unknown_error")
@@ -337,7 +351,7 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
     if sub:
         console.print(f"  Logged in as: {escape(str(sub))}")
     console.print(f"  Token saved for {escape(base_url)}")
-    console.print("\n  You can now use: [cyan]gptme -m gptme/claude-sonnet-4-6[/cyan]")
+    console.print("\n  You can now use: [cyan]gptme -m gptme[/cyan]")
 
 
 @main.command("logout")
@@ -604,6 +618,8 @@ def auth_grok_subscription(no_browser: bool):
 
     import requests  # lazy: only needed for the PKCE flow
 
+    from ..util.loopback_server import LoopbackHTTPServer
+
     console.print("\n[bold]Grok Subscription Authentication[/bold]\n")
     if _should_open_browser(no_browser):
         console.print("This will open your browser to log in with your xAI account.")
@@ -661,7 +677,7 @@ def auth_grok_subscription(no_browser: bool):
             self.wfile.write(body)
 
     try:
-        server = http.server.HTTPServer(("127.0.0.1", OAUTH_CALLBACK_PORT), _Handler)
+        server = LoopbackHTTPServer(("127.0.0.1", OAUTH_CALLBACK_PORT), _Handler)
         server.timeout = 120
     except OSError as e:
         console.print(

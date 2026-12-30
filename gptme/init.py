@@ -1,6 +1,7 @@
 import atexit
 import logging
 import os
+import sys
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -74,7 +75,8 @@ def init(
         interactive=interactive, no_confirm=no_confirm, server=server
     )
     if _init_done:
-        logger.warning("init() called twice, ignoring")
+        # Expected: every in-process subagent chat re-enters here.
+        logger.debug("init() called twice, only updating the tool format")
         # Always update tool_format even on re-entry, as it may differ
         # between conversations in the same process (e.g. test suite, nested
         # subagent chats). Context-local: a subagent thread's format must not
@@ -191,11 +193,23 @@ class NoProviderError(ValueError):
     """No model was requested and no provider is set up to pick one from."""
 
 
+def _can_read_answers() -> bool:
+    """Whether a question asked here can read what the user types.
+
+    After reading a piped prompt, the CLI replaces ``sys.stdin`` with
+    ``sys.stdout``: a terminal, but one that can only be written to.
+    """
+    stdin = sys.stdin
+    return stdin is not None and stdin.isatty() and stdin.readable()
+
+
 def init_model(
     model: str | None = None,
     interactive: bool = False,
 ):
     config = get_config()
+    # Without a readable terminal nobody can answer the setup or sign-in question.
+    interactive = interactive and _can_read_answers()
 
     # Save original input for provenance tracking before precedence resolution.
     _requested_model = model
@@ -224,7 +238,11 @@ def init_model(
 
     # ask user for API key
     if not model and interactive:
-        model, _ = ask_for_api_key()
+        try:
+            model, _ = ask_for_api_key()
+        except EOFError:
+            # Ctrl-D leaves setup: report it like any start without a provider.
+            console.print()
 
     # fail with actionable guidance
     if not model:

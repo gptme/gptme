@@ -5,6 +5,7 @@ when the dialog opened just before the "a" of "also".
 """
 
 import asyncio
+import threading
 from unittest.mock import Mock
 
 import pytest
@@ -511,6 +512,71 @@ async def test_nothing_is_lost_right_after_esc(app, kind, burst):
         await pilot.pause()
         assert answered.call_args.args[0].value == "hunter2"
         assert app.query_one("#input", ChatInput).text == "check "
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("draft", ["check ", ""])
+async def test_password_typed_between_two_questions_is_never_sent(
+    app, monkeypatch, draft
+):
+    """No dialog is open from the answer to one question until the next one."""
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        app.generating = True  # submissions queue
+        composer = app.query_one("#input", ChatInput)
+        history = list(composer._history)
+        await pilot.press(*draft)
+        form = ElicitationRequest(
+            type="form",
+            prompt="Login",
+            fields=[
+                FormField(name="user", prompt="User?"),
+                FormField(name="password", prompt="Password?", type="secret"),
+            ],
+        )
+        between, go_on = asyncio.Event(), threading.Event()
+        ask = app._ask_elicit
+
+        def ask_and_wait(request, *args):
+            if request.prompt == "Other?":
+                return ElicitationResponse.cancel()
+            answer = ask(request, *args)
+            if request.type != "secret":
+                app.call_from_thread(between.set)
+                go_on.wait(10)
+            return answer
+
+        monkeypatch.setattr(app, "_ask_elicit", ask_and_wait)
+        worker = asyncio.create_task(asyncio.to_thread(app._tui_elicit_hook, form))
+        try:
+            while not isinstance(app.screen, ElicitScreen):
+                await pilot.pause(0.01)
+            await pilot.press(*(["escape"] if draft else []), *"al", "enter")
+            await asyncio.wait_for(between.wait(), 10)
+            assert not isinstance(app.screen, ElicitScreen)
+            # a form without a secret comes and goes on another thread
+            other = ElicitationRequest(
+                type="form", prompt="", fields=[FormField(name="x", prompt="Other?")]
+            )
+            await asyncio.to_thread(app._tui_elicit_hook, other)
+            await pilot.press(*"hunter2", "enter")
+            await pilot.pause()
+        finally:
+            go_on.set()
+        assert app.prompt_queue == []
+        assert composer._history == history
+        assert composer.text == draft + "hunter2"  # in sight, to be removed
+
+        while not isinstance(app.screen, ElicitScreen):
+            await pilot.pause(0.01)
+        app.screen.dismiss(ElicitationResponse.cancel())
+        assert (await worker).cancelled
+
+        # the form is over: Enter sends again
+        await pilot.press("ctrl+u", "o", "k", "enter")
+        await pilot.pause()
+        assert app.prompt_queue == ["ok"]
+        app.generating = False
 
 
 def test_only_later_questions_of_a_form_follow_up(app, monkeypatch):

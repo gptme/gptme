@@ -963,6 +963,38 @@ class TestTmuxInlineMode:
         assert pane.index("Echo: hello inline") < pane.rindex("Ctrl+J newline")
 
     @pytest.mark.slow
+    def test_inline_approval_shows_whole_command(self, tmp_path):
+        """On a full screen, neither the dialog nor the call above loses lines."""
+        command = [f"touch file{i}" for i in range(1, 13)]
+        tui = TmuxTUI(tmp_path, "-t shell --inline", size=(80, 24))
+        try:
+            tui.wait_ready()
+            for i, line in enumerate(["run this:", "```shell", *command, "```"]):
+                if i:
+                    tui.send_key("C-j")
+                tui.send(line)
+            tui.send_key("Enter")
+            tui.wait_for("Execute shell?")
+            deadline = time.monotonic() + 10
+            while True:  # until the dialog has settled
+                pane = tui.capture_scrollback()
+                above, dialog = pane.rsplit("Execute shell?", 1)
+                # without its title, which names the first line, too
+                call = above[above.rindex("shell: touch file1") :].split("\n", 1)[1]
+                missing = [
+                    line
+                    for part in (call, dialog)
+                    for line in command
+                    if f"{line} " not in part
+                ]
+                if not missing or time.monotonic() > deadline:
+                    break
+                time.sleep(0.1)
+        finally:
+            tui.kill()
+        assert missing == [], pane
+
+    @pytest.mark.slow
     def test_inline_tool_flow(self, tmux_tui, tmp_path):
         marker = tmp_path / "inline_marker"
         tui = tmux_tui(extra_args="-t shell --inline")

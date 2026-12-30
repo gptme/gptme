@@ -2568,6 +2568,21 @@ class TestToolConfirmEndpoint:
         finally:
             session.pending_tools.pop(tool_id, None)
 
+    @pytest.mark.parametrize(
+        ("tooluse", "editable"),
+        [
+            (ToolUse("shell", [], "ls"), True),
+            (ToolUse("patch", ["a.txt"], "<<<<<<< ORIGINAL"), True),
+            (ToolUse("gh", ["repo", "view", "acme/prod"], ""), False),
+            (ToolUse("shell", None, None, kwargs={"command": "ls"}), False),
+        ],
+        ids=["shell", "patch", "gh", "native"],
+    )
+    def test_pending_dict_says_whether_edit_is_accepted(self, tooluse, editable):
+        """tool_pending carries the verdict POST /tool/confirm gives an edit (#7261)."""
+        pending = ToolExecution(tool_id="t", tooluse=tooluse).to_pending_dict()
+        assert pending["tooluse"]["editable"] is editable
+
     def test_edit_rejects_native_kwargs_call(self, conv, client: FlaskClient):
         """Edit on a native call returns 400 instead of running the original kwargs."""
         session = SessionManager.get_session(conv["session_id"])
@@ -2650,6 +2665,18 @@ class TestToolConfirmEndpoint:
             assert tool_id in session.pending_tools
         finally:
             session.pending_tools.pop(tool_id, None)
+
+    def test_tool_confirm_openapi_description_matches_editable_allowlist(self):
+        """OpenAPI docs for ToolConfirmRequest.content name the exact editable allowlist."""
+        from gptme.server.api_v2_common import _CONTENT_EDITABLE_TOOLS
+        from gptme.server.openapi_docs import ToolConfirmRequest
+
+        description = ToolConfirmRequest.model_fields["content"].description or ""
+        assert "tools that run args rather than content" not in description
+        for tool in sorted(_CONTENT_EDITABLE_TOOLS):
+            assert tool in description
+        assert "native tool calls" in description
+        assert "all other tools" in description
 
     @pytest.mark.parametrize(
         ("tooluse", "edited"),
@@ -4432,6 +4459,7 @@ def test_native_kwargs_tool_pending_sse_and_snapshot_keep_arguments(
         "args": None,
         "content": None,
         "kwargs": {"command": command},
+        "editable": False,
     }
 
     # Live SSE payload
@@ -4650,6 +4678,10 @@ def test_classify_generation_error_payment(raw):
         "Daily credit limit reached (500 credits). Your limit resets at midnight UTC.",
         "Daily allowance used, resets at midnight UTC",
         "Payment required: card declined",  # gptme/gptme#6854: a word beyond the status
+        # gptme/gptme#6857: numbers outside an HTTP version carry information.
+        "Payment required: $5.00",
+        "Payment Required 1005",
+        "Payment required 2026-12-31",
     ],
 )
 def test_classify_generation_error_keeps_the_payment_reason(reason):
@@ -4782,6 +4814,32 @@ def test_persisted_responses_stream_refusal_is_classified(
         .log.messages[-1]
         .content.startswith(f"Error: {expected}")
     )
+
+
+def test_persisted_generation_error_is_not_sent_to_the_model(tmp_path):
+    """Going on after a refusal must not tell the model that it still holds."""
+    from gptme.logmanager import LogManager, prepare_messages
+    from gptme.message import Message
+    from gptme.server.session_step import _persist_generation_error
+
+    manager = LogManager(logdir=tmp_path)
+    manager.append(Message("user", "Make a bar chart"))
+    session = MagicMock()
+    session.conversation_id = "test-refusal-not-sent"
+
+    _persist_generation_error(
+        manager, session, "Error code: 402 - Your free daily allowance is used up."
+    )
+
+    saved = LogManager.load(tmp_path, lock=False).log.messages
+    assert "allowance is used up" in saved[-1].content
+    with (
+        patch("gptme.llm.models.get_default_model", return_value=MagicMock()),
+        patch("gptme.logmanager.manager.limit_log", side_effect=lambda m: m),
+    ):
+        sent = prepare_messages(saved)
+    assert [m.content for m in sent if m.role == "user"] == ["Make a bar chart"]
+    assert not any("allowance" in m.content for m in sent)
 
 
 def test_persisted_generation_error_is_classified(tmp_path):

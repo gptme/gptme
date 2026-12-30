@@ -2174,7 +2174,7 @@ def test_compact_auto_handler_honors_env_keep_head(monkeypatch):
     )
 
 
-def test_autocompact_hook_honors_keep_head(monkeypatch):
+def test_autocompact_hook_honors_keep_head(monkeypatch, tmp_path):
     """The automatic compaction hook must pass keep_head via CompressionConfig.
 
     Regression test: hook.py constructed CompressionConfig without keep_head,
@@ -2194,7 +2194,7 @@ def test_autocompact_hook_honors_keep_head(monkeypatch):
     ]
 
     mock_manager = MagicMock()
-    mock_manager.logdir = MagicMock()
+    mock_manager.logdir = tmp_path
     mock_manager.log.messages = msgs
     # Reset rate-limiting timer so the hook doesn't short-circuit
     hook_module._last_autocompact_attempt.clear()
@@ -6397,3 +6397,235 @@ def test_resume_via_llm_chunks_history_larger_than_window(
     # Chunk requests for the omitted prefix, then the final summarizer request.
     assert len(requests) > 1, "no chunk requests: oldest history was dropped"
     assert any("OLDEST-0 " in m.content for m in requests[0])
+
+
+_FILLER = [f"Point {i} describes the ordinary case number {i}." for i in range(12)]
+
+
+@pytest.mark.parametrize(
+    ("opening", "closing"),
+    [("````md\n```py\n", "\n```\n````"), ("~~~py\n", "\n~~~")],
+)
+def test_compress_content_keeps_code_in_every_kind_of_fence(opening, closing):
+    from gptme.tools.autocompact import compress_content
+
+    code = "# Step one. Then two.\na = 1\n# Read it. Close it. Go on.\nreturn a"
+    block = f"{opening}{code}{closing}"
+    content = "\n\n".join([*_FILLER[:6], block, *_FILLER[6:]])
+
+    compressed = compress_content(content)
+
+    assert len(compressed) < len(content)
+    assert block in compressed
+
+
+def test_compress_content_keeps_lines_and_list_numbers():
+    from gptme.tools.autocompact import compress_content
+
+    lines = [f"{i}. Item {i} is one step of the plan." for i in range(1, 21)]
+    content = "Here is the plan.\n\n" + "\n".join(lines) + "\n\nThat is all of it."
+
+    compressed = compress_content(content)
+
+    kept = [line for line in compressed.split("\n") if line]
+    assert 5 < len(kept) < len(lines)
+    assert set(kept) <= {"Here is the plan.", *lines, "That is all of it."}
+
+
+def test_compress_content_keeps_a_paragraph_break_before_a_dropped_sentence():
+    from gptme.tools.autocompact.scoring import _join_kept, _split_sentences
+
+    sentences, separators = _split_sentences("One.\n\nTwo. Three.\n  Four.")
+    assert sentences == ["One.", "Two.", "Three.", "Four."]
+    assert _join_kept([(0, "One."), (2, "Three.")], separators) == "One.\n\nThree."
+    assert _join_kept([(0, "One."), (3, "Four.")], separators) == "One.\n\n  Four."
+
+
+def test_compress_content_restores_code_inside_reasoning():
+    from gptme.tools.autocompact import compress_content
+
+    think = "<think>Try this.\n```py\nx = 1\n```\nIt works.</think>"
+    assert think in compress_content("\n\n".join([think, *_FILLER]))
+
+
+def test_second_compression_keeps_the_pointer_to_the_full_text(tmp_path):
+    """Errors and paths score higher than the pointer, which then was dropped."""
+    from gptme.logmanager import LogManager
+    from gptme.tools.autocompact import auto_compact_log
+
+    answer = "\n\n".join(
+        f"Fixed the error in /src/mod{i}.py, so test {i} no longer failed."
+        for i in range(300)
+    )
+    manager = LogManager(
+        [
+            Message("user", "hi"),
+            Message("assistant", answer),
+            *(Message("user", f"question {i}") for i in range(4)),
+        ],
+        logdir=tmp_path / "conversation",
+        lock=False,
+    )
+    manager.write()
+
+    log = manager.log.messages
+    lengths = [len(answer)]
+    for _ in range(2):
+        log = list(
+            auto_compact_log(
+                log,
+                limit=1_000_000,
+                logdir=manager.logdir,
+                source_logfile=manager.logfile,
+            )
+        )
+        lengths.append(len(log[1].content))
+        assert log[1].content.count(f"Master context: {manager.logfile} (bytes ") == 1
+    assert lengths[0] > lengths[1] > lengths[2]
+
+
+def test_mostly_code_answer_is_left_whole_when_the_pointer_costs_more(tmp_path):
+    from gptme.logmanager import LogManager
+    from gptme.tools.autocompact import auto_compact_log
+
+    code = "\n".join(f"value_{i} = compute({i})" for i in range(400))
+    answer = f"One. Two. Three. Four. Five.\n\n```js\n{code}\n```"
+    manager = LogManager(
+        [
+            Message("user", "hi"),
+            Message("assistant", answer),
+            *(Message("user", f"question {i}") for i in range(4)),
+        ],
+        logdir=tmp_path / "conversation",
+        lock=False,
+    )
+    manager.write()
+
+    log = list(
+        auto_compact_log(
+            manager.log.messages,
+            limit=1_000_000,
+            logdir=manager.logdir,
+            source_logfile=manager.logfile,
+        )
+    )
+    assert log[1].content == answer
+
+
+def _pointer(start: int) -> str:
+    from gptme.util.master_context import (
+        MessageByteRange,
+        create_master_context_reference,
+    )
+
+    return create_master_context_reference(
+        Path("/logs/x/conversation.jsonl"),
+        MessageByteRange(1, start, start + 9000),
+        3000,
+        preview="Fixed the error in /src/mod0.py.",
+    )
+
+
+def test_compress_content_keeps_every_pointer_at_the_end():
+    from gptme.tools.autocompact import compress_content
+
+    body = "\n\n".join(
+        f"Fixed the error in /src/mod{i}.py, so test {i} no longer failed."
+        for i in range(40)
+    )
+    pointers = f"\n\n{_pointer(10)}\n\n{_pointer(20000)}"
+
+    compressed = compress_content(body + pointers)
+
+    assert compressed.endswith(pointers)
+    assert len(compressed) < len(body + pointers)
+
+
+def test_compress_content_treats_a_quoted_pointer_as_text():
+    from gptme.tools.autocompact import compress_content
+
+    block = f"```txt\nOne. Two. Three. Four.\n\n{_pointer(10)}\n```"
+    content = "\n\n".join([*_FILLER[:6], block, *_FILLER[6:]])
+
+    compressed = compress_content(content)
+
+    assert block in compressed
+    assert len(compressed) < len(content)
+
+
+def test_split_sentences_splits_lists_at_their_top_level_items():
+    from gptme.tools.autocompact.scoring import _split_sentences
+
+    text = (
+        "Steps:\n\n1. Install deps\n2. Run it. Twice.\n   - with a flag\n"
+        "3) Deploy.\n\n   Then wait. Check.\n\nDone. Bye."
+    )
+    sentences, separators = _split_sentences(text)
+
+    assert sentences == [
+        "Steps:",
+        "1. Install deps",
+        "2. Run it. Twice.\n   - with a flag",
+        "3) Deploy.\n\n   Then wait. Check.",
+        "Done.",
+        "Bye.",
+    ]
+    pairs = zip(separators, sentences, strict=True)
+    assert "".join(sep + sentence for sep, sentence in pairs) == text
+
+
+def test_compress_content_drops_single_items_of_a_list_without_full_stops():
+    from gptme.tools.autocompact import compress_content
+
+    lines = [f"{i}. Item {i} is one step of the plan" for i in range(1, 21)]
+    compressed = compress_content("Here is the plan:\n" + "\n".join(lines))
+
+    kept = [line for line in lines if line in compressed.split("\n")]
+    assert 10 < len(kept) < len(lines)
+
+
+@pytest.mark.parametrize("stop", ["", "."])
+def test_compress_content_never_moves_a_nested_item_to_another_parent(stop):
+    from gptme.tools.autocompact import compress_content
+
+    pairs = [
+        f"- Install part {i}{stop}\n  - with the flag --part-{i}{stop}"
+        for i in range(30)
+    ]
+    compressed = compress_content("\n".join(pairs))
+
+    assert len(compressed) < len("\n".join(pairs))
+    kept = [pair for pair in pairs if pair in compressed]
+    assert compressed == "\n".join(kept)
+
+
+def test_split_sentences_ends_an_item_at_a_line_that_is_not_indented():
+    from gptme.tools.autocompact.scoring import _split_sentences
+
+    text = "- Done. Twice.\n  Indented, still the item.\nNot the item. Neither.\n- B."
+    sentences, separators = _split_sentences(text)
+
+    assert sentences == [
+        "- Done. Twice.\n  Indented, still the item.",
+        "Not the item.",
+        "Neither.",
+        "- B.",
+    ]
+    pairs = zip(separators, sentences, strict=True)
+    assert "".join(sep + sentence for sep, sentence in pairs) == text
+
+
+@pytest.mark.parametrize("item", ["- Done", "- Done.", "1. Done."])
+def test_compress_content_shortens_text_after_a_single_list_line(item):
+    """gptme/gptme#7670: all the text after one list line counted as that item."""
+    from gptme.tools.autocompact import compress_content
+
+    prose = "\n".join(
+        f"Sentence number {i} says something minor about it." for i in range(200)
+    )
+    content = f"Summary:\n{item}\n{prose}"
+
+    compressed = compress_content(content)
+
+    assert len(compressed) < 0.8 * len(content)
+    assert f"Summary:\n{item}\n" in compressed

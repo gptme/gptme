@@ -64,7 +64,7 @@ resolve() (
       *)  file=$(dirname "$file")/$link ;;
     esac
   done
-  printf '%s/%s\n' "$(cd -P "$(dirname "$file")" && pwd)" "${file##*/}"
+  printf '%s/%s\n' "$(CDPATH='' cd -P -- "$(dirname "$file")" && pwd)" "${file##*/}"
 )
 
 confirm() {

@@ -73,7 +73,8 @@ test: ## Run fast tests
 		$(if $(PROFILE), --profile-svg)
 
 test-perf: ## Run performance tests without xdist worker contention
-	uv run pytest tests -v --log-level INFO --durations=5 --no-cov -n 0 \
+	@perf_files=$$(python3 scripts/ci_shard_tests.py --perf-files --roots tests --format space); \
+	uv run pytest $${perf_files:-tests} -v --log-level INFO --durations=5 --no-cov -n 0 \
 		-m "perf$(if $(SLOW),, and not slow)" \
 		--timeout 60 --retries 2 --retry-delay 5 --junitxml=junit-perf.xml \
 		-o junit_family=legacy

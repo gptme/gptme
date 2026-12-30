@@ -429,7 +429,7 @@ def list_models(
             if (not provider_filter or provider == provider_filter)
             and (not available_only or provider in configured_set)
         ]
-
+        printed = False
         for provider, models in zip(
             selected, _fetch_models_parallel(selected, dynamic_fetch), strict=True
         ):
@@ -448,3 +448,13 @@ def list_models(
                 dynamic_fetch,
                 is_configured=is_configured,
             )
+            printed = True
+
+        if available_only and not printed:
+            if not configured_set:
+                print("  None. Run `gptme-onboard` to set up a provider.")
+            elif provider_filter and provider_filter not in configured_set:
+                print(f"  None: provider '{provider_filter}' is not set up.")
+            else:
+                names = provider_filter or ", ".join(sorted(configured_set))
+                print(f"  None: no matching models from {names}.")

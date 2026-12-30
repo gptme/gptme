@@ -2,6 +2,7 @@ import { Button } from '@/components/ui/button';
 import { useState, useEffect, useRef, type CSSProperties } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useApi } from '@/contexts/ApiContext';
+import { useCloudInstance } from '@/hooks/useCloudInstance';
 import { useConnectionStatus } from '@/hooks/useConnectionStatus';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -9,6 +10,8 @@ import { use$, useObservable } from '@legendapp/state/react';
 import { ChatInput, type ChatOptions, type ChatInputHandle } from '@/components/ChatInput';
 import { AlertTriangle, History, Server, Copy, RotateCcw } from 'lucide-react';
 import { useSettings } from '@/contexts/SettingsContext';
+import { CloudInstanceNotice } from '@/components/CloudInstanceNotice';
+import { CloudSignInEndedBanner } from '@/components/CloudSignInEndedBanner';
 import { ExamplesSection } from '@/components/ExamplesSection';
 import { serverRegistry$, getConnectedServers } from '@/stores/servers';
 import { getExamples } from '@/utils/examples';
@@ -35,6 +38,7 @@ import { useEmbeddedContext } from '@/contexts/EmbeddedContext';
 import { navigateTo } from '@/utils/navigation';
 import { composerDraftKey } from '@/utils/composerDraft';
 import { useComposerDraft } from '@/hooks/useComposerDraft';
+import { useWorkspaceSelection } from '@/hooks/useWorkspaceSelection';
 
 import { isDefaultLocalServerUrl } from '@/utils/localServer';
 import { emitUserMessageSent } from '@/lib/hostAnalytics';
@@ -116,10 +120,12 @@ export const WelcomeView = () => {
   const isTauri = isTauriEnvironment();
   const { managesLocalServer, serverStatus: tauriServerStatus } = useTauriServerStatus();
   const queryClient = useQueryClient();
+  const { workspace: selectedWorkspace, replaceWorkspace } = useWorkspaceSelection();
   const isConnected = use$(isConnected$);
   const isAutoConnecting = use$(isAutoConnecting$);
   const connectionStatus = useConnectionStatus();
   const lastConnectionResult = use$(api.lastConnectionResult$);
+  const signInEnded = use$(api.signInEnded$);
   const compatibilityWarning = use$(api.compatibilityWarning$);
   const providerStatusVersion = use$(setupWizard$.providerStatusVersion);
   const registry = use$(serverRegistry$);
@@ -171,7 +177,9 @@ export const WelcomeView = () => {
           if (isCurrent()) setSidecarRunning(status.running);
         })
         .catch(() => {
-          if (isCurrent()) setSidecarRunning(null);
+          // A status we cannot read is not proof the process is alive: don't keep
+          // saying "starting". The next successful poll corrects this.
+          if (isCurrent()) setSidecarRunning(false);
         });
     };
     void check();
@@ -193,6 +201,26 @@ export const WelcomeView = () => {
     } catch {
       const server = registry.servers.find((s) => s.id === serverId);
       toast.error(`Failed to switch to "${server?.name || 'server'}"`);
+    }
+  };
+
+  // The chat list shows only chats whose folder equals the selected one. The
+  // server resolves `~` and links, so take its path for a folder that was typed.
+  const selectResolvedWorkspace = async (
+    conversationId: string,
+    chosen: string | undefined,
+    listRefreshed: Promise<void>
+  ) => {
+    // '@log' gives every chat a folder of its own, so there is none to share.
+    if (!chosen || chosen === '@log' || chosen !== selectedWorkspace) return;
+    try {
+      const { workspace_path } = await api.getChatConfig(conversationId);
+      // Until then the list has the new chat under the typed path.
+      await listRefreshed;
+      if (workspace_path) replaceWorkspace(chosen, workspace_path);
+    } catch (error) {
+      // The chat itself is fine; only the list stays filtered by the typed path.
+      console.warn('Failed to read the folder of the new conversation:', error);
     }
   };
 
@@ -234,9 +262,10 @@ export const WelcomeView = () => {
       // Navigate first, but don't refetch the sidebar until the new chat exists.
       // Keep this running after unmount: navigating away must not skip refresh.
       await api.waitForConversationCreation(conversationId);
-      void queryClient.invalidateQueries({
+      const listRefreshed = queryClient.invalidateQueries({
         queryKey: conversationsQueryKey(connectionConfig.baseUrl),
       });
+      void selectResolvedWorkspace(conversationId, options?.workspace, listRefreshed);
     } catch (error) {
       // Propagate attachment failures so ChatInput retains the unsent draft.
       console.error('Failed to create conversation:', error);
@@ -261,9 +290,10 @@ export const WelcomeView = () => {
       },
     });
     if (mountedRef.current) navigate(chatRoute(conversationId));
-    void queryClient.invalidateQueries({
+    const listRefreshed = queryClient.invalidateQueries({
       queryKey: conversationsQueryKey(connectionConfig.baseUrl),
     });
+    void selectResolvedWorkspace(conversationId, options.workspace, listRefreshed);
     return conversationId;
   };
 
@@ -380,6 +410,10 @@ export const WelcomeView = () => {
   const tauriStatusPending = isTauri && managesLocalServer === null;
   const showDisconnected =
     connectionStatus === 'disconnected' && !hostHandlesConnection && !tauriStatusPending;
+  const cloudInstance = useCloudInstance(
+    api,
+    showDisconnected && !signInEnded ? 'unreachable' : null
+  );
   const showWizardCta = isDefaultLocalServer && !demoMode && (!isTauri || isRemoteOnlyTauri);
 
   // Classify the last connection failure into actionable buckets for targeted guidance.
@@ -488,6 +522,14 @@ export const WelcomeView = () => {
       return `Chrome blocked this connection (Local Network Access). Click Allow if a permission prompt appeared, then retry. If no prompt appeared, try opening ${activeServerBaseUrl} directly in your browser first. If gptme-server is not running, start it first.`;
     }
     if (errorBucket === 'cors') {
+      // Something answered, but it may be a proxy in front of a stopped server.
+      if (
+        lastConnectionResult &&
+        !lastConnectionResult.ok &&
+        lastConnectionResult.blocker === 'cross_origin'
+      ) {
+        return lastConnectionResult.message;
+      }
       return `The server rejected cross-origin requests from ${window.location.origin}. Restart it with --cors-origin to allow this page.`;
     }
     if (errorBucket === 'timeout') {
@@ -576,7 +618,19 @@ export const WelcomeView = () => {
               </Alert>
             )}
 
-            {showDisconnected && (
+            {signInEnded && (
+              <div className="mx-auto w-full max-w-2xl text-left">
+                <CloudSignInEndedBanner inChat={false} />
+              </div>
+            )}
+
+            {showDisconnected && !signInEnded && cloudInstance.state && (
+              <div className="mx-auto w-full max-w-2xl">
+                <CloudInstanceNotice state={cloudInstance.state} onWake={cloudInstance.wake} />
+              </div>
+            )}
+
+            {showDisconnected && !signInEnded && !cloudInstance.state && (
               <Alert className="mx-auto w-full max-w-2xl border-amber-500/30 bg-amber-500/10 text-left">
                 <Server className="h-4 w-4 text-amber-700 dark:text-amber-300" />
                 <AlertTitle>
@@ -799,7 +853,7 @@ export const WelcomeView = () => {
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="rounded-full border-border/70 bg-background/70 text-xs text-muted-foreground hover:bg-background hover:text-foreground"
+                    className="rounded-full border-border/70 bg-background/70 text-xs text-muted-foreground hover:bg-background hover:text-foreground coarse:h-11"
                     onClick={() => handleInputChange(suggestion)}
                     disabled={isSubmitting}
                   >
@@ -816,7 +870,7 @@ export const WelcomeView = () => {
                     <Button
                       variant="ghost"
                       size="sm"
-                      className="rounded-full border border-transparent text-muted-foreground hover:border-border/70 hover:bg-background/70"
+                      className="rounded-full border border-transparent text-muted-foreground hover:border-border/70 hover:bg-background/70 coarse:h-11"
                     >
                       <Server className="mr-2 h-4 w-4" />
                       {activeServer?.name || 'Server'}
@@ -843,7 +897,7 @@ export const WelcomeView = () => {
                 variant="ghost"
                 size="sm"
                 onClick={() => navigate(appRoute('/history'))}
-                className="rounded-full border border-transparent text-muted-foreground hover:border-border/70 hover:bg-background/70"
+                className="rounded-full border border-transparent text-muted-foreground hover:border-border/70 hover:bg-background/70 coarse:h-11"
               >
                 <History className="mr-2 h-4 w-4" />
                 Show history

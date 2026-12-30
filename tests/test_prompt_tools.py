@@ -13,7 +13,14 @@ from gptme.prompts import (
     prompt_tools,
     prompt_user,
 )
-from gptme.tools import ToolFormat, ToolSpec, clear_tools, get_tools, init_tools
+from gptme.tools import (
+    ToolFormat,
+    ToolSpec,
+    ToolUse,
+    clear_tools,
+    get_tools,
+    init_tools,
+)
 
 
 @pytest.mark.parametrize(
@@ -32,8 +39,8 @@ from gptme.tools import ToolFormat, ToolSpec, clear_tools, get_tools, init_tools
         (
             "markdown",
             False,
-            "Executes shell commands",
-            ["```shell\nls", "### Examples"],
+            ["Executes shell commands", "## How to call a tool", "```shell\nls"],
+            ["### Examples"],
         ),
         (
             "xml",
@@ -57,10 +64,11 @@ from gptme.tools import ToolFormat, ToolSpec, clear_tools, get_tools, init_tools
                 "<tools>",
                 '<tool name="shell">',
                 "<description>Executes shell commands",
+                "<call-format>",
+                "<tool-use>\n<shell>\nls\n</shell>\n</tool-use>",
                 "</tools>",
             ],
             [
-                "<tool-use>\n<shell>\nls\n</shell>\n</tool-use>",
                 "<examples>",
                 "# Tools Overview",
             ],
@@ -105,6 +113,27 @@ def test_prompt_tools(tool_format: ToolFormat, example: bool, expected, not_expe
 
     for not_expect in not_expected:
         assert not_expect not in prompt
+
+
+@pytest.mark.parametrize("tool_format", ["markdown", "xml"])
+def test_prompt_without_examples_shows_a_patch_that_applies(
+    tool_format, tmp_path, monkeypatch
+):
+    """The instructions only name the markers, so `--system short` never showed them."""
+    clear_tools()
+    tools = init_tools(allowlist=["patch", "shell", "save", "read"])
+    prompt = next(prompt_tools(tools, tool_format, examples=False)).content
+
+    call = next(
+        use
+        for use in ToolUse.iter_from_content(prompt, tool_format_override=tool_format)
+        if use.tool == "patch"
+    )
+    file = tmp_path / "hello.py"
+    file.write_text('print("Hello world")\n')
+    monkeypatch.chdir(tmp_path)
+    list(call.execute())
+    assert file.read_text() == 'print("Hello Bob")\n'
 
 
 def test_prompt_tools_reasoning_model_skips_examples_native_format():
@@ -440,3 +469,48 @@ def test_shell_prompt_native_tool_format_unchanged():
     from gptme.tools.shell import tool as shell_tool
 
     assert "runs as soon as" not in shell_tool.get_tool_prompt(False, "tool")
+
+
+@pytest.mark.parametrize("tool_format", ["markdown", "xml"])
+@pytest.mark.parametrize(
+    "allowlist", [["read", "save", "shell"], ["shell"], ["patch"], ["browser"]]
+)
+def test_text_format_without_examples_shows_runnable_calls(tool_format, allowlist):
+    """Without examples nothing else shows the syntax, so models use their own."""
+    if "browser" in allowlist:
+        from gptme.tools.browser import tool as browser_tool
+
+        # init_tools raises for a named tool whose optional dependency is missing.
+        if not browser_tool.is_available:
+            pytest.skip("browser tool is not available")
+    clear_tools()
+    tools = init_tools(allowlist=allowlist)
+    prompt = next(prompt_tools(tools, tool_format, examples=False)).content
+
+    assert "### Examples" not in prompt
+    calls = list(ToolUse.iter_from_content(prompt, tool_format_override=tool_format))
+    assert [call.tool for call in calls] == allowlist
+    assert all(call.content for call in calls)
+
+
+@pytest.mark.parametrize("tool_format", ["markdown", "xml"])
+def test_tool_without_a_sample_shows_its_own_example_call(tool_format):
+    """A bare block with no path or body would not run: append needs both."""
+    clear_tools()
+    tools = init_tools(allowlist=["append"])
+    prompt = next(prompt_tools(tools, tool_format, examples=False)).content
+
+    assert "(input for the tool)" not in prompt
+    (call,) = ToolUse.iter_from_content(prompt, tool_format_override=tool_format)
+    assert call.tool == "append"
+    assert call.args and call.content
+
+
+@pytest.mark.parametrize(
+    ("tool_format", "examples"), [("tool", False), ("markdown", True)]
+)
+def test_sample_calls_only_when_the_syntax_is_missing(tool_format, examples):
+    clear_tools()
+    tools = init_tools(allowlist=["save"])
+    prompt = next(prompt_tools(tools, tool_format, examples=examples)).content
+    assert "exactly like this" not in prompt

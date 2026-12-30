@@ -187,7 +187,10 @@ def cmd_delete(ctx: CommandContext) -> None:
             response = input(
                 f"Delete conversation '{conv_id}'? This cannot be undone. [y/N] "
             )
-        except (EOFError, KeyboardInterrupt):
+        except EOFError:  # Ctrl-D, or nobody to ask (the TUI)
+            print(f"Cancelled. To delete without asking: /delete --force {conv_id}")
+            return
+        except KeyboardInterrupt:
             print("Cancelled.")
             return
         confirmed = response.lower().strip() in ("y", "yes")
@@ -212,7 +215,7 @@ def cmd_edit(ctx: CommandContext) -> None:
 def cmd_undo(ctx: CommandContext) -> None:
     """Undo the last action(s)."""
     from ..config.trust import sanitize_for_prompt  # fmt: skip
-    from ..message import turn_messages  # fmt: skip
+    from ..message import conversation_start, turn_messages  # fmt: skip
 
     # auto_undo already removed the '/undo' command itself
     # if int, undo n messages. Restrict to ASCII decimals: str.isdigit() is also
@@ -221,13 +224,38 @@ def cmd_undo(ctx: CommandContext) -> None:
     arg = ctx.args[0] if ctx.args else ""
     n = int(arg) if arg.isascii() and arg.isdecimal() else 1
     from ..util import file_history
+    from ..util.content import is_message_command  # fmt: skip
 
     messages = ctx.manager.log.messages
+    # What a command printed in the web UI is not a step to take back by itself.
+    for i, m in enumerate(reversed(messages)):
+        if i >= n:
+            break
+        if m.ui_only and (m.metadata or {}).get("command_output"):
+            n += 1
+    start = conversation_start(messages)
+    if messages:
+        if start == len(messages):
+            print("Nothing to undo.")
+            return
+        n = min(n, len(messages) - start)
     cut = len(messages) - n
+    # A list printed by /skills, /mcp, ... goes together with the command.
+    if (
+        0 < cut < len(messages)
+        and (messages[cut].metadata or {}).get("command_output")
+        and messages[cut - 1].role == "user"
+        and is_message_command(messages[cut - 1].content)
+    ):
+        n += 1
+        cut -= 1
     turns, partial = file_history.turns_of_tail(messages, n)
     ctx.manager.undo(n)
     # The chat loop waits for the user instead of answering what is last now.
     ctx.manager.undone_to = turn_messages(ctx.manager.log)
+    # Making room for one take-back must not drop the others, nor the rest of a
+    # partly undone turn, which is offered below.
+    offered = (*turns, partial[0]) if partial else tuple(turns)
     for turn in turns:
         for command_line in file_history.commands_in_turn(
             messages, turn, from_index=cut
@@ -236,9 +264,16 @@ def cmd_undo(ctx: CommandContext) -> None:
                 "Not taken back, this command may have changed files: "
                 f"{sanitize_for_prompt(command_line)}"
             )
+        for edit in file_history.edits_without_history(
+            ctx.manager.logdir, messages, turn, from_index=cut
+        ):
+            print(
+                "Not taken back, no earlier version was kept: "
+                f"{sanitize_for_prompt(edit)}"
+            )
         # The messages are gone already: one unreadable record must not hide the rest.
         try:
-            _offer_take_back(ctx.manager.logdir, turn, keep=tuple(turns))
+            _offer_take_back(ctx.manager.logdir, turn, keep=offered)
         except (OSError, ValueError) as e:
             print(
                 "Could not take back all files of that turn: "
@@ -254,6 +289,13 @@ def cmd_undo(ctx: CommandContext) -> None:
             print(
                 "Not taken back, this command may have changed files: "
                 f"{sanitize_for_prompt(command_line)}"
+            )
+        for edit in file_history.edits_without_history(
+            ctx.manager.logdir, messages, partial[0], from_index=cut
+        ):
+            print(
+                "Not taken back, no earlier version was kept: "
+                f"{sanitize_for_prompt(edit)}"
             )
         try:
             found = file_history.changes(ctx.manager.logdir, partial[0])
@@ -302,6 +344,8 @@ def _offer_take_back(logdir: Path, turn: str, keep: tuple[str, ...] = ()) -> Non
         print(f"  {verb} {shown(path)}{mark}")
     for path in found.not_kept:
         print(f"  changed {shown(path)} (too large, its earlier version was not kept)")
+    if not found.changed and not found.created:
+        return  # nothing to offer: no earlier version was kept
     # A server started from a terminal has a tty too, but nobody in the web UI
     # can answer there, and the command would hang.
     if not can_prompt():

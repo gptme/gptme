@@ -9,12 +9,17 @@ import {
   conversations$,
   initConversation,
   replaceLog,
+  setConnected,
   setGenerating,
   updateConversationData,
 } from '@/stores/conversations';
 
 let mockClient: ApiClient;
 const mockToast = jest.fn();
+jest.mock('@/hooks/useServerDefaultWorkspace', () => ({
+  useServerDefaultWorkspaceLabel: () => undefined,
+}));
+
 jest.mock('@/contexts/ApiContext', () => ({
   useApi: () => ({
     api: mockClient,
@@ -145,6 +150,7 @@ beforeEach(() => {
     },
     {}
   );
+  setConnected('upload-existing', true);
 });
 afterEach(() => {
   jest.restoreAllMocks();

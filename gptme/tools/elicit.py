@@ -59,7 +59,7 @@ chat — a plain assistant message is clearer and less disruptive in those cases
 - multi_choice: Multiple selections from a list (specify options)
 - secret: Hidden from display; LLM receives the value in-context to act on it
 - confirmation: Yes/No question
-- form: Multiple fields at once (specify JSON field definitions)
+- form: Multiple fields at once (specify JSON field definitions); ask for secrets separately, not in a form
 """.strip()
 
 instructions_format = {
@@ -87,7 +87,7 @@ def examples(tool_format):
             ),
         ).to_output(tool_format)
     }
-> System: User provided secret value (not shown)
+> System: Secret value provided by user: sk-...
 
 ### Ask user to choose an option
 
@@ -223,6 +223,23 @@ def execute_elicit(
         yield Message(
             "system",
             "Invalid elicitation spec (expected JSON with 'type' and 'prompt')",
+        )
+        return
+
+    # The terminal, the TUI and the web UI drop secrets from a form's answer.
+    # Say so before the user types a password that nobody receives. A
+    # "password" field is no known type and would be asked in plain sight.
+    secret_fields = [
+        str(f.name or f.prompt or "the secret")
+        for f in request.fields or []
+        if str(f.type).lower() in ("secret", "password")
+    ]
+    if request.type == "form" and secret_fields:
+        yield Message(
+            "system",
+            "The user was not asked: a form does not pass secrets on to you. "
+            f"Leave out {', '.join(secret_fields)} and ask for each one "
+            "with an elicit call of its own, with type 'secret'.",
         )
         return
 

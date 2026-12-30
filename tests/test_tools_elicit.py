@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from gptme.tools.elicit import execute_elicit, parse_elicitation_spec
 
 # --- parse_elicitation_spec: valid specs ---
@@ -227,6 +229,23 @@ def test_execute_invalid_type():
     messages = list(execute_elicit(spec, None, None))
     assert len(messages) == 1
     assert "Invalid elicitation spec" in messages[0].content
+
+
+@pytest.mark.parametrize("secret_type", ["secret", "Secret", "password"])
+def test_form_with_secret_is_refused_before_asking(monkeypatch, secret_type):
+    """Nobody types a password that the agent then doesn't get."""
+    asked: list = []
+    monkeypatch.setattr("gptme.tools.elicit.elicit", asked.append)
+    fields = [
+        {"name": "user", "prompt": "User name?"},
+        {"name": "password", "prompt": "Password?", "type": secret_type},
+    ]
+    spec = json.dumps({"type": "form", "prompt": "Log in:", "fields": fields})
+    messages = list(execute_elicit(spec, None, None))
+    assert not asked
+    assert len(messages) == 1
+    assert "The user was not asked" in messages[0].content
+    assert "Leave out password and ask" in messages[0].content
 
 
 # --- Tool registration ---

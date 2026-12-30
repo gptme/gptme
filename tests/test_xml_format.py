@@ -3,7 +3,8 @@
 import pytest
 
 import gptme.tools.base as _base
-from gptme.tools.base import ToolUse
+from gptme.tools import init_tools
+from gptme.tools.base import ToolSpec, ToolUse
 
 
 def test_gptme_xml_format():
@@ -199,3 +200,124 @@ echo hello
     assert len(tools) == 1
     assert tools[0].tool == "shell"
     assert tools[0].content == "echo hello"
+
+
+_PAGE = "<!DOCTYPE html>\n<h1>Tags</h1>\n<p>Use &lt;b&gt; &amp; &nbsp;</p>"
+
+
+@pytest.mark.parametrize(
+    ("body", "content"),
+    [
+        (_PAGE, _PAGE),
+        ("cat <<EOF > f\n<b>x</b>\nEOF", "cat <<EOF > f\n<b>x</b>\nEOF"),
+        ("curl 'x?a=1&copy=2&notify=3'", "curl 'x?a=1&copy=2&notify=3'"),
+        ("ls <file> 2>&1 | sort", "ls <file> 2>&1 | sort"),
+        ("make &amp;&amp; sort &lt; in", "make && sort < in"),
+        ("echo &amp;lt; &#39;x&#39;", "echo &lt; 'x'"),
+        ("echo '</shell>' done", "echo '</shell>' done"),
+        ("<![CDATA[echo '<b>' &amp;]]>", "echo '<b>' &amp;"),
+        ("<![CDATA[\necho '</shell>'\n]]>", "echo '</shell>'"),
+        (
+            "<![CDATA[echo '<tool-use><shell>x</shell></tool-use>']]>",
+            "echo '<tool-use><shell>x</shell></tool-use>'",
+        ),
+    ],
+)
+def test_xml_call_content_is_kept_as_written(body, content):
+    """Models rarely escape content, and an HTML parser would change it."""
+    message = f"Is 1 < 2?\n<tool-use>\n<shell>\n{body}\n</shell>\n</tool-use>"
+    [call] = ToolUse.iter_from_content(message, tool_format_override="xml")
+    assert (call.tool, call.args, call.content) == ("shell", [], content)
+    assert call.start == message.index("<shell>")
+
+
+@pytest.mark.parametrize("lxml", [True, False])
+def test_xml_calls_of_all_kinds_keep_their_order(monkeypatch, lxml):
+    """The <function_calls> block is read by lxml, or by etree without it."""
+    if lxml:
+        pytest.importorskip("lxml")
+    monkeypatch.setattr("gptme.tools.base._LXML_AVAILABLE", lxml)
+    message = (
+        "<!-- <tool-use><shell>no</shell></tool-use> -->\n"
+        '<tool-use><save args="a&amp;b.html?x=1&copy=2"><i>1</i></save>'
+        "<read>2</read></tool-use>\n"
+        '<function_calls><invoke name="shell"><command>3</command></invoke>'
+        "</function_calls>\n"
+        "<tool-use><shell>4</shell></tool-use>"
+    )
+    calls = list(ToolUse.iter_from_content(message, tool_format_override="xml"))
+    assert [(c.tool, c.args, c.content) for c in calls] == [
+        ("save", ["a&b.html?x=1&copy=2"], "<i>1</i>"),
+        ("read", [], "2"),
+        ("shell", [], "3"),
+        ("shell", [], "4"),
+    ]
+
+
+def test_malformed_xml_call_still_goes_to_the_lenient_parser():
+    pytest.importorskip("lxml")
+    message = "<tool-use>\n<shell>ls\n</tool-use>"
+    [call] = ToolUse.iter_from_content(message, tool_format_override="xml")
+    assert (call.tool, call.content) == ("shell", "ls")
+
+
+def test_xml_tool_name_in_capitals(monkeypatch):
+    """<Shell> is the shell tool, but a tool that is loaded with capitals keeps them."""
+    loaded = {name: ToolSpec(name, "") for name in ("shell", "github.getIssue")}
+    monkeypatch.setattr("gptme.tools.get_tool", loaded.get)
+    message = (
+        "<tool-use><Shell>ls</Shell><github.getIssue>{}</github.getIssue></tool-use>"
+    )
+    calls = ToolUse.iter_from_content(message, tool_format_override="xml")
+    assert [c.tool for c in calls] == ["shell", "github.getIssue"]
+
+
+@pytest.mark.parametrize("lxml", [True, False])
+@pytest.mark.parametrize(
+    "template",
+    [
+        "<tool-use>\n<append args='a.py'>{}</append>\n</tool-use>",
+        "<tool-use>\n<append args='a.py'><![CDATA[{}]]></append>\n</tool-use>",
+        # Not a row of closed tags, so the lenient parsers read it.
+        "<tool-use>\nHere:\n<append args='a.py'>{}</append>\n</tool-use>",
+        '<function_calls>\n<invoke name="append" args="a.py">{}</invoke>\n</function_calls>',
+    ],
+)
+@pytest.mark.parametrize(
+    ("body", "content"),
+    [
+        ("\n    def b(self):\n        pass\n", "    def b(self):\n        pass"),
+        ("    def b(self):\n        pass\n", "    def b(self):\n        pass"),
+        ("\n\tgo build\n", "\tgo build"),
+        # Blank lines around the content and spaces in a one-line call are layout.
+        ("\n  \n  a\n\n  b\n\n  ", "  a\n\n  b"),
+        (" ls ", "ls"),
+        (" \n ", ""),
+    ],
+)
+def test_xml_call_keeps_the_indentation_of_its_first_line(
+    monkeypatch, lxml, template, body, content
+):
+    if lxml:
+        pytest.importorskip("lxml")
+    monkeypatch.setattr("gptme.tools.base._LXML_AVAILABLE", lxml)
+    message = template.format(body)
+    [call] = ToolUse.iter_from_content(message, tool_format_override="xml")
+    assert (call.tool, call.args, call.content) == ("append", ["a.py"], content)
+
+
+def test_xml_append_keeps_a_method_in_its_class(tmp_path):
+    """Without its indentation the method leaves the class, and the file still runs."""
+    init_tools(["append"])
+    path = tmp_path / "a.py"
+    path.write_text("class A:\n    def a(self):\n        return 1\n\n")
+    message = (
+        f"<tool-use>\n<append args='{path}'>\n"
+        "    def b(self):\n        return 2\n"
+        "</append>\n</tool-use>"
+    )
+    [call] = ToolUse.iter_from_content(message, tool_format_override="xml")
+    list(call.execute())
+    namespace: dict = {}
+    exec(path.read_text(), namespace)
+    assert namespace["A"]().b() == 2

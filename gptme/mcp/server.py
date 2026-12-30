@@ -24,6 +24,7 @@ import asyncio
 import logging
 import os
 import threading
+from collections.abc import Generator
 from io import TextIOWrapper
 from typing import IO, TYPE_CHECKING, Any
 
@@ -44,7 +45,7 @@ from ..util.interrupt import (
 from .agent_tools import AGENT_TOOLS
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator
+    from collections.abc import Callable
 
     from ..tools.base import ToolSpec
     from ..tools.shell import ShellSession
@@ -121,7 +122,10 @@ def _toolspec_to_mcp_tool(tool: ToolSpec) -> types.Tool:
 
 def _collect_tool_output(gen: Generator[Any, None, None]) -> str:
     """Collect text output from a tool execute() generator."""
-    return "\n".join(msg.content for msg in gen if msg.content)
+    from ..tools._results import tool_result_message
+
+    messages = (tool_result_message(result) for result in gen)
+    return "\n".join(msg.content for msg in messages if msg.content)
 
 
 class _InterruptibleCall:
@@ -197,6 +201,9 @@ class GptmeMCPServer:
         # on first use; injected into each executor thread via _shell_var so that
         # stateful tools (shell, ipython) retain state between MCP requests.
         self._shell_session: ShellSession | None = None
+        # Folder and exports of a shell that went to the background with its
+        # command, for the shell that takes its place.
+        self._next_shell_seed: tuple[str | None, str | None] = (None, None)
         # Hook registry from _init_tools. run_in_executor threads get a fresh
         # ContextVar default (empty registry), so we inject this object there
         # the same way we inject _shell_session. Without it, TOOL_CONFIRM
@@ -218,9 +225,17 @@ class GptmeMCPServer:
         """
         # An interrupted command that does not stop takes its shell down with it.
         if self._shell_session is None or self._shell_session._closed:
-            from ..tools.shell import ShellSession
+            from ..tools.shell import ShellSession, _apply_promoted_state
+            from ..util.workspace import _promoted_next_cwd, _promoted_next_state
 
-            self._shell_session = ShellSession(cwd=self._workspace)
+            cwd, state = self._next_shell_seed
+            self._next_shell_seed = (None, None)
+            # Not started in the old folder: a sandbox is pinned to where it starts.
+            shell = ShellSession(cwd=self._workspace)
+            _promoted_next_cwd.set(cwd)
+            _promoted_next_state.set(state or (":" if cwd else None))
+            _apply_promoted_state(shell)
+            self._shell_session = shell
         return self._shell_session
 
     def _setup_handlers(self) -> None:
@@ -267,14 +282,17 @@ class GptmeMCPServer:
                 from ..hooks import ConfirmAction, get_confirmation
                 from ..hooks.confirm import preconfirmed
                 from ..hooks.registry import set_registry
+                from ..tools._results import tool_result_message
                 from ..tools.base import ToolUse, using_current_tool_use
                 from ..tools.shell import _shell_var as _shell_ctxvar
 
                 set_registry(hook_registry)
                 # Skip the shell for tools that never touch it: the agent-profile
                 # tools must not spawn a shell process.
+                shell = None
                 if name not in AGENT_TOOLS:
-                    _shell_ctxvar.set(self._get_or_create_shell_session())
+                    shell = self._get_or_create_shell_session()
+                    _shell_ctxvar.set(shell)
 
                 tool_use = ToolUse(tool=name, args=None, content=None, kwargs=kwargs)
                 with using_current_tool_use(tool_use):
@@ -307,19 +325,36 @@ class GptmeMCPServer:
                     # re-dispatch TOOL_CONFIRM (hooks must fire once per MCP op).
                     with preconfirmed(tool_use):
                         result = tool.execute(None, None, kwargs)  # type: ignore[misc]
-                        if hasattr(result, "__iter__"):
-                            output = _collect_tool_output(result)  # type: ignore[arg-type]
+                        if result is None:
+                            output = ""
+                        elif isinstance(result, Generator):
+                            output = _collect_tool_output(result)
                         else:
-                            output = (
-                                str(result.content) if result and result.content else ""
-                            )
+                            output = tool_result_message(result).content
 
-                # Sync back any session replaced during execution (e.g. by set_shell).
-                updated = _shell_ctxvar.get()
-                if updated is not None:
-                    self._shell_session = updated
+                if name in AGENT_TOOLS:
+                    return output
 
-                return output
+                # Sync back any session replaced during execution (e.g. by
+                # set_shell). None: the shell went to the background with a long
+                # command, and the next call needs a new one instead of waiting.
+                from ..tools.shell_background import background_job_completion_hook
+                from ..util.workspace import _promoted_next_cwd, _promoted_next_state
+
+                notes: list[str] = []
+                self._shell_session = _shell_ctxvar.get()
+                if shell is not None and self._shell_session is None:
+                    self._next_shell_seed = (
+                        _promoted_next_cwd.get(),
+                        _promoted_next_state.get(),
+                    )
+                    notes.append(
+                        "The result comes with the first call to a gptme tool "
+                        "after the job has finished."
+                    )
+                # No chat loop delivers finished jobs here, so each answer does.
+                notes += [m.content for m in background_job_completion_hook(None)]
+                return "\n\n".join(filter(None, [output, *notes]))
 
             # Serialize tool calls to prevent concurrent access to stateful tools
             # (shell subprocess, IPython REPL) which share session state.

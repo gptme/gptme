@@ -585,6 +585,40 @@ class TestExecuteCmd:
         assert execute_cmd(msg, manager, report_errors=True)
         assert [m.content for m in manager.log] == ["hello"]
 
+    @pytest.mark.parametrize("line", ["/rename", "/fork", "/replay", "/impersonate"])
+    def test_ctrl_d_at_a_commands_own_question_cancels_only_the_command(
+        self, tmp_path, capsys, line
+    ):
+        msg = Message("user", line)
+        manager = LogManager([Message("user", "hello")], logdir=tmp_path, lock=False)
+        manager.append(msg)
+        with patch("builtins.input", side_effect=EOFError):
+            assert execute_cmd(msg, manager, from_user=True, report_errors=True)
+        assert [m.content for m in manager.log] == ["hello"]
+        out = capsys.readouterr().out
+        assert f"{line} cancelled." in out
+        assert "failed" not in out
+
+    def test_a_file_cut_short_is_a_failure_not_a_cancelled_command(
+        self, clean_registry, mock_manager, capsys
+    ):
+        @command("testfail")
+        def cmd_fail(ctx: CommandContext) -> None:
+            raise EOFError("Compressed file ended early")
+
+        msg = Message("user", "/testfail")
+        assert execute_cmd(msg, mock_manager, report_errors=True)
+        assert (
+            "/testfail failed: Compressed file ended early" in capsys.readouterr().out
+        )
+
+    def test_end_of_input_still_reaches_callers_that_cannot_ask(self, tmp_path):
+        """A scripted run exits non-zero, and the TUI says to pass arguments."""
+        msg = Message("user", "/rename")
+        manager = LogManager([msg], logdir=tmp_path, lock=False)
+        with patch("builtins.input", side_effect=EOFError), pytest.raises(EOFError):
+            execute_cmd(msg, manager)
+
     def test_rename_keeps_every_word_on_one_line(self, mock_manager):
         with patch("gptme.commands.session._rename") as rename:
             execute_cmd(Message("user", "/rename my long\nday"), mock_manager)

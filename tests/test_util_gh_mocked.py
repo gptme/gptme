@@ -5,6 +5,7 @@ of the code context and suggestion extraction functionality.
 """
 
 import json
+import subprocess
 from collections.abc import Iterator
 from unittest.mock import MagicMock, patch
 
@@ -790,6 +791,63 @@ More analysis at the end."""
     assert "fixed_code = True" in result
 
 
+def test_pr_content_includes_actions_status(monkeypatch):
+    """The ``GitHub Actions Status`` section is built from the head commit's check runs."""
+    import json
+
+    from gptme.util import gh
+
+    def mock_run(cmd, **kwargs):
+        class MockResult:
+            returncode = 0
+            stdout = ""
+
+        if "check-runs" in str(cmd):
+            MockResult.stdout = json.dumps(
+                {
+                    "total_count": 2,
+                    "check_runs": [
+                        {
+                            "id": 1,
+                            "name": "lint",
+                            "status": "completed",
+                            "conclusion": "success",
+                        },
+                        {
+                            "id": 2,
+                            "name": "unit",
+                            "status": "completed",
+                            "conclusion": "failure",
+                        },
+                    ],
+                }
+            )
+        elif "api" in cmd and "graphql" in cmd:
+            MockResult.stdout = json.dumps(
+                {
+                    "data": {
+                        "repository": {"pullRequest": {"reviewThreads": {"nodes": []}}}
+                    }
+                }
+            )
+        elif "api" in cmd and "/comments" in str(cmd):
+            MockResult.stdout = "[]"
+        elif "api" in cmd:
+            MockResult.stdout = json.dumps({"head": {"sha": "abc123"}})
+        else:
+            MockResult.stdout = "PR Title\nPR Body"
+
+        return MockResult()
+
+    monkeypatch.setattr("subprocess.run", mock_run)
+
+    result = gh.get_github_pr_content("https://github.com/test/repo/pull/1")
+    assert result is not None
+    assert "## GitHub Actions Status" in result
+    assert "unit" in result
+    assert "lint" in result
+
+
 # --- get_github_pr_diff ---
 
 
@@ -1096,3 +1154,27 @@ class TestGetLinkedPrs:
         mock_run.return_value = MagicMock(returncode=0, stdout="not json")
         result = _get_linked_prs("owner", "repo", "42")
         assert result is None
+
+
+@pytest.mark.parametrize(
+    ("returncode", "stderr", "expected"),
+    [
+        (
+            4,
+            "To get started with GitHub CLI, please run:  gh auth login",
+            "not signed in",
+        ),
+        (1, "GraphQL: Could not resolve to a PullRequest\nmore", "Could not resolve"),
+    ],
+)
+def test_failed_gh_call_says_why(caplog, returncode, stderr, expected):
+    """The warning names the reason, not the command that failed."""
+    error = subprocess.CalledProcessError(returncode, ["gh", "pr"], stderr=stderr)
+    with (
+        patch("gptme.util.gh.shutil.which", return_value="/usr/bin/gh"),
+        patch("gptme.util.gh.subprocess.run", side_effect=error),
+    ):
+        assert get_github_pr_content("https://github.com/owner/repo/pull/1") is None
+        assert get_github_issue_content("owner", "repo", "1") is None
+    assert caplog.text.count(expected) == 2
+    assert "non-zero exit status" not in caplog.text

@@ -15,12 +15,13 @@ from unittest.mock import patch
 import pytest
 from click.testing import CliRunner
 
-from gptme.config import get_config
+from gptme.config import ChatConfig, get_config
 from gptme.eval import execute, tests
 from gptme.eval.agents import Agent, GPTMe
 from gptme.eval.cost import CostSummary
 from gptme.eval.main import main, resolve_eval_names, results_to_json
 from gptme.eval.run import (
+    LogForwarding,
     ProcessError,
     SyncedDict,
     _write_result_unless_success,
@@ -438,6 +439,11 @@ tests = [
 
     runner = CliRunner()
     saved_path = list(sys.path)
+    # The CLI starts a multiprocessing Manager for worker log forwarding; import
+    # its stdlib modules first so the cleanup below does not evict them (a later
+    # re-import creates duplicate classes that cannot be pickled).
+    import multiprocessing.managers  # noqa: F401
+
     modules_before = frozenset(sys.modules)
     try:
         with (
@@ -495,25 +501,18 @@ def test_eval_cli_user_context_flag_propagation():
         assert captured == [True]
 
 
-def test_eval_cli_restores_root_log_handlers():
-    """multiprocessing_logging wrappers must not outlive the eval run.
+def test_eval_cli_leaves_root_log_handlers_untouched():
+    """Forwarding worker logs must not swap or wrap the parent's root handlers.
 
-    Leaked ``MultiProcessingHandler`` wrappers on the root logger clear
+    The previous ``multiprocessing_logging`` wrappers replaced them and cleared
     ``exc_info`` on every later record, which broke unrelated caplog-based
     tests running in the same pytest worker.
     """
-    import multiprocessing_logging
-
     root = logging.getLogger()
-    seen_during_run: list[bool] = []
+    seen_during_run: list[tuple[list[logging.Handler], LogForwarding | None]] = []
 
     def fake_run_evals(evals, *args, **kwargs):
-        seen_during_run.append(
-            any(
-                isinstance(h, multiprocessing_logging.MultiProcessingHandler)
-                for h in root.handlers
-            )
-        )
+        seen_during_run.append((list(root.handlers), kwargs["log_forwarding"]))
         return {}
 
     handlers_before = list(root.handlers)
@@ -526,10 +525,10 @@ def test_eval_cli_restores_root_log_handlers():
     ):
         result = runner.invoke(main, ["hello", "--model", "anthropic"])
     assert result.exit_code == 0, result.output
-    assert seen_during_run == [True]
-    # handlers_before comparison already guarantees no new wrappers remain;
-    # a standalone MultiProcessingHandler check would false-fail if the ambient
-    # environment already had such a handler before the test.
+    assert len(seen_during_run) == 1
+    handlers_during, log_forwarding = seen_during_run[0]
+    assert handlers_during == handlers_before
+    assert log_forwarding is not None
     assert root.handlers == handlers_before
 
 
@@ -582,10 +581,13 @@ def test_eval_agent_attaches_fixture_files(monkeypatch, tmp_path):
         lambda *args, **kwargs: [Message("system", "base prompt")],
     )
 
-    def fake_chat(messages, *args, **kwargs):
+    def fake_chat(messages, *args, logdir, **kwargs):
         captured_messages.extend(messages)
+        assert os.environ["GPTME_RUN_KIND"] == "eval"
+        assert not (logdir / "config.toml").exists()  # a new conversation
 
     monkeypatch.setattr("gptme.eval.agents.gptme_chat", fake_chat)
+    monkeypatch.setenv("GPTME_RUN_KIND", "test")
 
     agent = GPTMe(model="test-model", tool_format="markdown")
     agent.act({"stats.py": "x = 1\n", "test_stats.py": "assert True\n"}, "fix bug")
@@ -598,6 +600,31 @@ def test_eval_agent_attaches_fixture_files(monkeypatch, tmp_path):
     assert {p.name for p in fixture_paths} == {"stats.py", "test_stats.py"}
     assert all(p.parent == agent.workspace_dir for p in fixture_paths)
     assert all(p.exists() for p in fixture_paths)
+    # and the log says that it was an eval
+    assert ChatConfig.from_logdir(agent.log_dir).run_kind == "eval"
+    assert os.environ["GPTME_RUN_KIND"] == "test"
+
+
+def test_eval_agent_finishes_when_the_label_cannot_be_saved(
+    monkeypatch, tmp_path, caplog
+):
+    monkeypatch.setattr("gptme.eval.agents.get_logs_dir", lambda: tmp_path)
+    monkeypatch.setattr("gptme.eval.agents.get_prompt", lambda *args, **kwargs: [])
+    monkeypatch.delenv("GPTME_RUN_KIND")
+
+    def fake_chat(*args, logdir, **kwargs):
+        logdir.mkdir(parents=True, exist_ok=True)
+        (logdir / "config.toml").write_text("not toml [")
+        raise SystemExit(1)
+
+    monkeypatch.setattr("gptme.eval.agents.gptme_chat", fake_chat)
+
+    agent = GPTMe(model="test-model", tool_format="markdown")
+    files = agent.act({"a.py": "x = 1\n"}, "fix bug")
+
+    assert "a.py" in files
+    assert "as an eval" in caplog.text
+    assert "GPTME_RUN_KIND" not in os.environ
 
 
 def _detect_model():

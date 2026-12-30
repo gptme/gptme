@@ -589,3 +589,26 @@ def test_read_master_messages_ascii_log_under_legacy_locale(tmp_path: Path):
 
     assert len(messages) == 1
     assert messages[0]["content"] == "Hello, developer!"
+
+
+def test_inject_skips_oversized_candidate_for_smaller_match(tmp_path: Path):
+    """An oversized top-ranked candidate should be skipped instead of aborting injection."""
+    oversized = "flurbwidget " * 200_000  # ~600k est tokens, exceeds any 20% budget
+    small = "flurbwidget detail: 42"
+    logfile = _make_master_log(
+        [
+            {"role": "user", "content": oversized},
+            {"role": "assistant", "content": small},
+        ],
+        tmp_path,
+    )
+    working = [
+        Message("system", "sys", pinned=True),
+        Message("user", "tell me about flurbwidget"),
+    ]
+
+    result = inject_relevant_evidence(working, logfile, top_k=3)
+
+    injected = [m for m in result if "[Evidence from earlier" in m.content]
+    assert len(injected) == 1
+    assert small in injected[0].content

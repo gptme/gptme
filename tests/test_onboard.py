@@ -80,14 +80,15 @@ class TestDetectProviders:
                 assert preview is not None
                 assert "(config)" in preview
 
-    def test_detect_with_config_model(self):
-        """Test detection finds provider from configured model."""
-        env_vars = ["OPENAI_API_KEY"]
+    @patch("gptme.llm.list_available_providers", return_value=[])
+    def test_detect_ignores_model_without_credentials(self, _mock_providers):
+        """Setting chat.model or MODEL without credentials does not configure a provider."""
+        env_vars = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY"]
         with patch.dict(os.environ, dict.fromkeys(env_vars, ""), clear=False):
             for k in env_vars:
                 os.environ.pop(k, None)
 
-            # Mock config with a model set but no API key
+            # Mock config with chat.model set but no API key
             mock_config = _mock_empty_config()
             mock_config.get_env.return_value = None
             mock_chat = MagicMock()
@@ -96,9 +97,21 @@ class TestDetectProviders:
             with patch("gptme.config.get_config", return_value=mock_config):
                 providers = _detect_providers()
                 has_key, preview = providers.get("openai", (False, None))
-                assert has_key, "OpenAI should be detected from config model"
-                assert preview is not None
-                assert "model:" in preview
+                assert not has_key, (
+                    "OpenAI should not be detected from chat.model alone"
+                )
+                assert preview is None
+
+            # Mock config with MODEL env var set but no API key
+            mock_config = _mock_empty_config()
+            mock_config.get_env.side_effect = lambda key: (
+                "anthropic/claude-sonnet-4-6" if key == "MODEL" else None
+            )
+            with patch("gptme.config.get_config", return_value=mock_config):
+                providers = _detect_providers()
+                has_key, preview = providers.get("anthropic", (False, None))
+                assert not has_key, "Anthropic should not be detected from MODEL alone"
+                assert preview is None
 
     @patch(
         "gptme.llm.list_available_providers",
@@ -423,3 +436,47 @@ def test_broken_config_does_not_stop_a_provider_with_a_key(monkeypatch):
         validate.return_value = (ApiKeyValidationStatus.UNSUPPORTED, "")
         assert _test_provider("openai")[0]
     assert _get_default_model("openai").startswith("openai/")
+
+
+def test_check_counts_a_key_kept_only_in_home_dotenv(monkeypatch, tmp_path):
+    """gptme reads ~/.env, so --check must too (gptme/gptme#7672)."""
+    from click.testing import CliRunner
+
+    from gptme.cli.onboard import PROVIDER_ENV_VARS, main
+    from gptme.util import env_file
+
+    # Keep the real loader, but exclude the developer's checkout .env and
+    # restore all loaded variables, including ones we do not know to clear.
+    original_env = os.environ
+    original_values = dict(original_env)
+    monkeypatch.setattr(os, "environ", original_values.copy())
+    monkeypatch.delenv("GPTME_DOTENV_TEST_EXTRA", raising=False)
+    monkeypatch.setattr(
+        env_file, "__file__", str(tmp_path / "install/gptme/util/env_file.py")
+    )
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    # Would turn the load into a no-op and the test into a false pass.
+    monkeypatch.delenv("PYTHON_DOTENV_DISABLED", raising=False)
+    for env_var in PROVIDER_ENV_VARS.values():
+        # delenv records the unset state, so teardown also removes the
+        # variable the command loads from the file.
+        monkeypatch.delenv(env_var, raising=False)
+        monkeypatch.delenv(f"GPTME_{env_var}", raising=False)
+    # The test session points a local server at OPENAI_BASE_URL, which would
+    # count as a configured provider of its own.
+    for env_var in ("MODEL", "OPENAI_BASE_URL"):
+        monkeypatch.delenv(env_var, raising=False)
+        monkeypatch.delenv(f"GPTME_{env_var}", raising=False)
+    (tmp_path / ".env").write_text(
+        "OPENAI_API_KEY=sk-made-up\nGPTME_DOTENV_TEST_EXTRA=from-home-test\n",
+        encoding="utf-8",
+    )
+
+    result = CliRunner().invoke(main, ["--check"])
+
+    assert "No provider configured" not in result.output
+    assert "1 provider(s) configured" in result.output
+    assert result.exit_code == 0
+    assert os.environ["GPTME_DOTENV_TEST_EXTRA"] == "from-home-test"
+    assert dict(original_env) == original_values

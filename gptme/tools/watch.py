@@ -33,8 +33,11 @@ from ..util.workspace import current_workspace
 from .base import (
     Parameter,
     ToolSpec,
+    ToolUse,
+    get_tool_format,
 )
 from .shell_validation import is_allowlisted, is_denylisted
+from .tmux import _exact_target
 
 logger = logging.getLogger(__name__)
 
@@ -291,8 +294,27 @@ def format_watch_event(watch_id: str, text: str, status: str = "fired") -> str:
     return f"Watch {watch_id} {status}: {text}"
 
 
+def _screened_event_text(text: str) -> str:
+    """Return event text with the injection-screening warning attached, if any.
+
+    The screening hook only sees tool results (TOOL_EXECUTE_POST); watch
+    output is delivered later as a system message (server wake, or the
+    STEP_PRE queue drained between turns), so it is screened at delivery
+    time instead, exactly the way the tool hook would have flagged it.
+    """
+    from ..hooks.injection_screening import screen_untrusted_text
+
+    if warning := screen_untrusted_text("watch", "watch output", text):
+        return f"{text}\n{warning}"
+    return text
+
+
 def _deliver(watch: Watch, text: str, *, status: str = "fired") -> None:
     """Deliver a fired event: server wake if possible, else STEP_PRE queue."""
+    # The model sees this text as a system message outside any tool call,
+    # so screen it here once; the warning then rides the wake message and
+    # the queued record through every downstream delivery path.
+    screened = _screened_event_text(text)
     conversation_id = watch.logdir.name if watch.logdir else None
     if conversation_id:
         try:
@@ -311,7 +333,9 @@ def _deliver(watch: Watch, text: str, *, status: str = "fired") -> None:
             )
             woke = SessionManager.request_watch_wake(
                 conversation_id,
-                Message("system", f"Watch {watch.id} ({watch.kind}) {status}: {text}"),
+                Message(
+                    "system", f"Watch {watch.id} ({watch.kind}) {status}: {screened}"
+                ),
                 branch=watch.branch,
             )
             if woke:
@@ -322,7 +346,9 @@ def _deliver(watch: Watch, text: str, *, status: str = "fired") -> None:
         except Exception:
             logger.debug("server delivery failed for %s", watch.id, exc_info=True)
     with _pending_lock:
-        _pending_deliveries.append((watch.logdir, watch.id, text, watch.branch, status))
+        _pending_deliveries.append(
+            (watch.logdir, watch.id, screened, watch.branch, status)
+        )
     from ..util.notification_ready import signal
 
     signal(watch.logdir)
@@ -803,7 +829,7 @@ def _poll_tmux(
             return
         try:
             proc = subprocess.run(
-                ["tmux", "capture-pane", "-p", "-t", session],
+                ["tmux", "capture-pane", "-p", "-t", _exact_target(session)],
                 capture_output=True,
                 text=True,
                 timeout=10,
@@ -1198,7 +1224,10 @@ def sleep_poll_guard_hook(
     if has_pipe:
         watch_hint = f"`watch timer {every}`"
     else:
-        watch_hint = f"```watch\nuntil {check} --every {every} --timeout {timeout}\n```"
+        # Native calls keep the block: their rendering drops the optional content.
+        watch_hint = ToolUse(
+            "watch", [], f"until {check} --every {every} --timeout {timeout}"
+        ).to_output("xml" if get_tool_format() == "xml" else "markdown")
     return ConfirmationResult.skip(
         f"Refused a `sleep {every}` polling chain. Arm a watch and keep working "
         f"instead of blocking:\n"
@@ -1428,6 +1457,17 @@ def _watch(
     )
 
 
+def examples(tool_format):
+    command = "until gh pr checks 42 --repo gptme/gptme --every 60s --timeout 30m"
+    call = ToolUse("watch", [], command, kwargs={"content": command})
+    return f"""
+> User: Wait for CI on PR 42 without blocking
+> Assistant:
+{call.to_output(tool_format)}
+> System: Watch w1 (until) fired: condition met: All checks passed
+""".strip()
+
+
 tool = ToolSpec(
     name="watch",
     desc="Arm event sources (run/until/stream/timer/tmux) and get woken when they fire",
@@ -1466,13 +1506,7 @@ tool = ToolSpec(
         "(allowlisted probes auto-confirm; others prompt). `list`/`cancel`/"
         "`wait`/`timer`/`tmux` do not execute a user command, so they skip it."
     ),
-    examples=(
-        "> User: Wait for CI on PR 42 without blocking\n"
-        "```watch\n"
-        "until gh pr checks 42 --repo gptme/gptme --every 60s --timeout 30m\n"
-        "```\n"
-        "System: Watch w1 (until) fired: condition met: All checks passed"
-    ),
+    examples=examples,
     execute=execute_watch,
     block_types=["watch"],
     disabled_by_default=True,

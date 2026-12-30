@@ -30,7 +30,7 @@ from ..util.interrupt import (
     start_tracking,
     stop_tracking,
 )
-from .api_v2_common import EventType
+from .api_v2_common import EventType, tool_edit_refusal
 
 if TYPE_CHECKING:
     from ..config import ChatConfig
@@ -122,6 +122,8 @@ class ToolExecution:
     approval_reason: str | None = None
     # What the guardrail warns about, for clients to show before the approval.
     guardrail_warning: str | None = None
+    # What a save changes in the existing file, for clients to show.
+    save_diff: str | None = None
     # Which check wrote it (see ConversationSession.next_guardrail_check).
     guardrail_check: int = 0
     registered_at: datetime = field(
@@ -150,6 +152,8 @@ class ToolExecution:
             "args": self.tooluse.args,
             "content": self.tooluse.content,
             "kwargs": self.tooluse.kwargs,
+            # Lets clients hide Edit instead of offering a POST the server refuses.
+            "editable": tool_edit_refusal(self.tooluse) is None,
         }
         header = self.tooluse.confirmation_header
         if self.restored:
@@ -158,6 +162,8 @@ class ToolExecution:
             tooluse["confirmation_header"] = header
         if self.guardrail_warning is not None:
             tooluse["guardrail_warning"] = self.guardrail_warning
+        if self.save_diff is not None:
+            tooluse["diff"] = self.save_diff
         return {
             "tool_id": self.tool_id,
             "tooluse": tooluse,
@@ -209,6 +215,8 @@ class ConversationSession(BaseSession):
     generating: bool = False
     # Branch of the current generation reservation; None until one is admitted.
     generating_branch: str | None = None
+    # When a turn last began on request (step, rerun) or by background work.
+    woken_at: float = 0.0
     # Plain serialized metadata from the generation worker, replaced atomically
     # under step_lock. Request threads must not introspect their own toolchain.
     tool_palette: dict[str, Any] | None = field(default=None, repr=False)
@@ -1096,6 +1104,7 @@ class SessionManager:
                 session.generating = True
                 session.generating_branch = branch
                 session.generating_since = datetime.now(tz=timezone.utc)
+                session.woken_at = session.generating_since.timestamp()
                 if shell_session_id is None:
                     cls.clear_interrupted(conversation_id)
                 else:
@@ -1343,6 +1352,7 @@ class SessionManager:
                     session.generating = True
                     session.generating_branch = branch
                     session.generating_since = datetime.now(tz=timezone.utc)
+                    session.woken_at = session.generating_since.timestamp()
                     if session.writer_manager is None:
                         session.writer_manager = manager
                         session._writer_closing = False
@@ -1573,6 +1583,8 @@ class SessionManager:
             acp_rt = session.acp_runtime
             cls._drop_session_pending_continuations_locked(conversation_id, session)
             del cls._sessions[session_id]
+        # An open stream ends when its session is gone; don't let it sleep first.
+        session.event_flag.set()
 
         # Phase 2: outside lock — long-running side-effects
         with session.step_lock:

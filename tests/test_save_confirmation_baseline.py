@@ -165,13 +165,15 @@ def test_save_baseline_controls(
     expected = (
         b"CONCURRENT\n"
         if kind == "skip"
+        else b"\xff\xfe"  # save refuses to replace what is not UTF-8
+        if kind == "binary"
         else b"REPLACEMENT\r\n"
         if kind == "crlf"
         else b"REPLACEMENT\n"
     )
     assert target.read_bytes() == expected
     assert any("Saved to" in message.content for message in messages) == (
-        kind != "skip"
+        kind not in ("skip", "binary")
     )
     assert target.is_symlink() == (kind == "symlink")
 
@@ -209,12 +211,12 @@ def test_save_revalidates_after_interactive_boundaries(
 
     monkeypatch.setattr(hooks, "trigger_hook", trigger)
 
-    def mkdir_confirm(prompt: str) -> bool:
+    def mkdir_confirm(preview: str) -> ConfirmationResult:
         target.parent.mkdir()
         target.write_text("CONCURRENT\n")
-        return True
+        return ConfirmationResult.confirm()
 
-    monkeypatch.setattr(save, "confirm", mkdir_confirm)
+    monkeypatch.setattr(save, "get_confirmation", mkdir_confirm)
     operation = execute_save(content, [str(target)], None)
     messages = []
     if boundary == "yielded_hook":

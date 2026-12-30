@@ -325,7 +325,7 @@ Assistant: I'll spawn a researcher subagent with a faster model for web research
         ToolUse(
             "ipython",
             [],
-            'subagent("researcher", "Research error handling best practices in Python", model="openai/gpt-4o-mini")',
+            'subagent("researcher", "Research error handling best practices in Python", model="openai/gpt-6-luna")',
         ).to_output(tool_format)
     }
 System: Subagent started successfully.
@@ -389,7 +389,7 @@ Subagents support a "fire-and-forget-then-get-alerted" pattern:
 - Call subagent() to start an async task (returns immediately)
 - Continue with other work
 - Receive completion messages via the LOOP_CONTINUE hook
-- Optionally use subagent_wait() for explicit synchronization
+- Optionally use subagent_wait() for explicit synchronization (a result you read this way is not announced again)
 
 Key features:
 - Agent profiles: Use profile names as agent_id for automatic profile detection
@@ -499,7 +499,7 @@ When agent_id matches a profile name, the profile is auto-applied:
 - browser-use: Web interaction and testing specialist (tools: browser, screenshot, vision, shell) — supports interactive browsing (open_page, click, fill, scroll) and one-shot reads
 
 Example: `subagent("explorer", "Explore codebase")`
-With model override: `subagent("researcher", "Find docs", model="openai/gpt-4o-mini")`
+With model override: `subagent("researcher", "Find docs", model="openai/gpt-6-luna")`
 Computer-use example: `subagent("computer-use", "Click the Submit button, wait for the modal, and screenshot the result")`
 Browser-use example: `subagent("browser-use", "Open localhost:5173, fill the chat input, click send, and report the result")`
 

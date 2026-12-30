@@ -19,8 +19,12 @@ if TYPE_CHECKING:
 
 from ..cli.completion import complete_model
 from ..cli.fatal_error import ReportLogsDirError
-from ..commands.resume_prompt import ResumePromptArgs, append_cli_resume_prompt
-from ..config import require_workspace_exists, setup_config_from_cli
+from ..commands.resume_prompt import (
+    ResumePromptArgs,
+    append_cli_resume_prompt,
+    undo_unfinished_model_switch,
+)
+from ..config import get_config, require_workspace_exists, setup_config_from_cli
 from ..config.trust import sanitize_for_prompt
 from ..dirs import create_logs_dir, get_logs_dir
 from ..init import init, init_logging
@@ -546,17 +550,21 @@ def main(
         raise click.UsageError(f"Workspace is not a directory: {workspace_path}")
     logdir = _select_logdir(name, resume)
 
-    config = setup_config_from_cli(
-        workspace=workspace_path,
-        logdir=logdir,
-        model=model,
-        tool_allowlist=tool_allowlist,
-        tool_format=tool_format,  # type: ignore[arg-type]
-        # The TUI renders streamed output; never inherit a saved --no-stream.
-        stream=True,
-        interactive=True,
-        workspace_explicit=bool(workspace),
-    )
+    click.get_current_context().call_on_close(undo_unfinished_model_switch)
+    try:
+        config = setup_config_from_cli(
+            workspace=workspace_path,
+            logdir=logdir,
+            model=model,
+            tool_allowlist=tool_allowlist,
+            tool_format=tool_format,  # type: ignore[arg-type]
+            # The TUI renders streamed output; never inherit a saved --no-stream.
+            stream=True,
+            interactive=True,
+            workspace_explicit=bool(workspace),
+        )
+    except ValueError as e:  # e.g. a config file with a syntax error, as in the CLI
+        raise click.UsageError(str(e)) from e
     assert config.chat and config.chat.tool_format
     # A resume without -w returns to the conversation's own workspace, as in the CLI.
     workspace_path = config.chat.workspace
@@ -610,7 +618,8 @@ def main(
     # A resume keeps the persisted system prompt. When -m switched the model,
     # append a replacement prompt for the new model/tool format, as /model does.
     if is_existing:
-        config._cli_resume_prompt = ResumePromptArgs()
+        # init() may have reloaded the config after API key entry.
+        get_config()._cli_resume_prompt = ResumePromptArgs()
         append_cli_resume_prompt(
             manager, model=config.chat.model, tool_format=config.chat.tool_format
         )

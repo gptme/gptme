@@ -489,21 +489,21 @@ describe('standardMarkdown mode', () => {
 });
 
 describe('inline code block langtag', () => {
-  // The body is a bare `1` so highlight.js auto-detection keeps the fence
+  // The body is a bare `.` so highlight.js auto-detection keeps the fence
   // tag as the class; asserting on it below keeps the test from passing
   // without exercising the hostile tag.
   it.each([
     ['img onerror', 'x"><img/src/onerror=alert(1)>'],
     ['attribute breakout', 'x"/onmouseover="alert(1)'],
   ])('does not turn a hostile langtag into markup (%s)', (_name, langtag) => {
-    const div = parse('```' + langtag + '\n1\n```\n');
+    const div = parse('```' + langtag + '\n.\n```\n');
     const inline = div.querySelector('.inline-codeblock');
     expect(inline).not.toBeNull();
     expect(div.querySelector('img')).toBeNull();
     const code = inline!.querySelector('code');
     expect(code).not.toBeNull();
     expect(code!.getAttribute('onmouseover')).toBeNull();
-    expect(code!.textContent).toBe('1');
+    expect(code!.textContent).toBe('.');
     expect(code!.className).toContain(`language-${langtag}`);
   });
 });
@@ -861,6 +861,49 @@ describe('characters that are not markdown stay in the text', () => {
         expect(div.querySelector('h1')).toHaveTextContent('Next');
         expect(div.querySelector('strong')).toHaveTextContent('bold');
       }
+    });
+
+    it(`a blank line stays inside display math alone on its line (${how})`, () => {
+      for (const [open, close] of [
+        ['$$', '$$'],
+        ['\\[', '\\]'],
+      ]) {
+        const div = parse(`${open}\na\n\nb\n${close}\nAfter **bold**`, streaming);
+        expect(div.querySelector('equation-block')?.textContent).toBe(`${open}\na\n\nb\n${close}`);
+        expect(div.querySelector('strong')).toHaveTextContent('bold');
+        expect(div.textContent).not.toContain('**');
+      }
+    });
+
+    it(`a $$ after a list marker, heading marker or table pipe is not display math (${how})`, () => {
+      for (const input of [
+        '- $$ is the pid\n\nafter **bold**',
+        '# $$ pid\n\nafter **bold**',
+        '| a |\n|---|\n| $$\n\nafter **bold**',
+      ]) {
+        const div = parse(input, streaming);
+        expect(div.querySelector('strong')).toHaveTextContent('bold');
+        expect(div.textContent).not.toContain('**');
+      }
+    });
+
+    it(`trailing whitespace after the opening $$ keeps it display math (${how})`, () => {
+      const div = parse('$$ \t\na\n\nb\n$$\nAfter **bold**', streaming);
+      expect(div.querySelectorAll('equation-block')).toHaveLength(1);
+      expect(div.querySelector('strong')).toHaveTextContent('bold');
+    });
+
+    it(`a $ inside display math does not end the block early (${how})`, () => {
+      const div = parse('$$\nP = \\$q\n\nb\n$$\nAfter **bold**', streaming);
+      expect(div.querySelectorAll('equation-block')).toHaveLength(1);
+      expect(div.querySelector('equation-block')?.textContent).toBe('$$\nP = \\$q\n\nb\n$$');
+      expect(div.querySelector('strong')).toHaveTextContent('bold');
+    });
+
+    it(`display math with a blank line ends at its closing delimiter, not the next equation (${how})`, () => {
+      const div = parse('$$\na\n\nb\n$$\n\nthen $$c$$ and **bold**', streaming);
+      expect(div.querySelectorAll('equation-block')).toHaveLength(2);
+      expect(div.querySelector('strong')).toHaveTextContent('bold');
     });
 
     it(`a * after a space cannot close an emphasis (${how})`, () => {

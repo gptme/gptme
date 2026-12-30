@@ -2,6 +2,7 @@
 
 import json
 import logging
+import math
 import os
 import sqlite3
 import threading
@@ -25,6 +26,7 @@ from ..message import Message
 from ..prompt_queue import PromptQueueError, queue_prompt
 from ..prompts import get_prompt
 from ..tools import get_toolchain
+from ..util.clock import isoformat_with_offset
 from ..util.content import is_message_command
 from . import a2a_peers
 from .a2a_proxy import endpoint_url
@@ -54,6 +56,7 @@ JSONRPC_INTERNAL_ERROR = -32603
 
 A2A_TASK_NOT_FOUND = -32001
 A2A_CONTENT_TYPE_NOT_SUPPORTED = -32005
+DEFAULT_A2A_BLOCKING_TIMEOUT = 120.0
 
 # Sentinel file written to a task's logdir when its blocking run fails. It lets
 # GetTask report TASK_STATE_FAILED even after the in-memory session is GC'd
@@ -413,7 +416,7 @@ def _request_peer() -> str | None:
         return a2a_peers.request_peer()
     except ValueError as exc:
         raise A2AError(
-            JSONRPC_INVALID_PARAMS, "Invalid verified peer grant ID"
+            JSONRPC_INVALID_PARAMS, "Invalid or missing verified A2A identity"
         ) from exc
 
 
@@ -552,6 +555,29 @@ def _start_task(task_id: str, session: ConversationSession) -> int:
     return initial_event_count
 
 
+def _blocking_timeout() -> float:
+    raw = os.environ.get("GPTME_A2A_BLOCKING_TIMEOUT")
+    if raw is None:
+        return DEFAULT_A2A_BLOCKING_TIMEOUT
+    try:
+        value = float(raw)
+    except ValueError:
+        logger.warning(
+            "Invalid GPTME_A2A_BLOCKING_TIMEOUT=%r, falling back to %.0fs",
+            raw,
+            DEFAULT_A2A_BLOCKING_TIMEOUT,
+        )
+        return DEFAULT_A2A_BLOCKING_TIMEOUT
+    if math.isnan(value) or value < 0:
+        logger.warning(
+            "Invalid GPTME_A2A_BLOCKING_TIMEOUT=%r, falling back to %.0fs",
+            raw,
+            DEFAULT_A2A_BLOCKING_TIMEOUT,
+        )
+        return DEFAULT_A2A_BLOCKING_TIMEOUT
+    return value
+
+
 def _run_task_blocking(
     task_id: str,
     session: ConversationSession,
@@ -560,7 +586,7 @@ def _run_task_blocking(
 ) -> None:
     if initial_event_count is None:
         initial_event_count = _start_task(task_id, session)
-    timeout = float(os.environ.get("GPTME_A2A_BLOCKING_TIMEOUT", "120"))
+    timeout = _blocking_timeout()
     deadline = time.monotonic() + timeout
     event_index = initial_event_count
 
@@ -710,7 +736,7 @@ def _task_from_conversation(
         "contextId": context_id,
         "status": {
             "state": state,
-            "timestamp": timestamp.isoformat(),
+            "timestamp": isoformat_with_offset(timestamp),
         },
         "metadata": {
             "conversationId": task_id,

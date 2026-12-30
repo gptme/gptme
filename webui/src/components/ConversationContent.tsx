@@ -9,7 +9,7 @@ import { MergedUserMessage } from './MergedUserMessage';
 import { mergeUserRuns } from '@/utils/messageUtils';
 import { deriveTurnTicks, turnPreview, type TurnTick } from '@/utils/turnMinimap';
 import { ConversationMinimap } from './ConversationMinimap';
-import { ChatInput, type ChatOptions } from './ChatInput';
+import { ChatInput, type ChatOptions, type PickedModel } from './ChatInput';
 import { CollapsedStepGroup } from './CollapsedStepGroup';
 import { TurnFileChangesRow } from './TurnFileChangesRow';
 import { isCommandMessage, turnBefore, useTurnFileChanges } from '@/hooks/useTurnFileChanges';
@@ -43,20 +43,24 @@ import {
 } from '@/stores/sidebar';
 import type { Message } from '@/types/conversation';
 
+import { ChatAnnouncer } from './ChatAnnouncer';
 import { InlineToolConfirmation } from './InlineToolConfirmation';
 import { InlineElicitation } from './InlineElicitation';
 import { MessageSearchBar } from './MessageSearchBar';
 import { InlineToolExecution } from './InlineToolExecution';
 import { OpenConversationPathButton } from './OpenConversationPathButton';
+import { CloudInstanceNotice } from './CloudInstanceNotice';
+import { ConversationLoadError } from './ConversationLoadError';
 import { CloudSignInEndedBanner } from './CloudSignInEndedBanner';
 import { observable } from '@legendapp/state';
 import { Memo, use$, useObservable, useObserveEffect } from '@legendapp/state/react';
 import { useApi } from '@/contexts/ApiContext';
+import { useCloudInstance } from '@/hooks/useCloudInstance';
 import { useConnectionStatus } from '@/hooks/useConnectionStatus';
 import { useSettings } from '@/contexts/SettingsContext';
 import { useModels } from '@/hooks/useModels';
 import { appRoute, chatRoute } from '@/utils/routes';
-import { AlertTriangle, ArrowDown, ChevronUp, RefreshCw, WifiOff } from 'lucide-react';
+import { ArrowDown, ChevronUp, RefreshCw, WifiOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { isDemoMode } from '@/utils/connectionConfig';
 import { isLikelyChromeCorsPna } from '@/utils/api';
@@ -114,6 +118,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // Store the previous conversation ID to detect changes
   const prevConversationIdRef = useRef<string | null>(null);
   const paneRef = useRef<HTMLElement | null>(null);
+  const pickedModelRef = useRef<PickedModel | undefined>(undefined);
   const paneOwnerRef = useRef<symbol>(Symbol('conversation-pane'));
 
   const { api, connectionConfig, connect, getClient } = useApi();
@@ -1223,7 +1228,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // step and row measurement, so new functions would re-render every row.
   const messageActions = useStableActions(
     {
-      onRetry: retryMessage,
+      onRetry: (message: Message) => retryMessage(message, pickedModelRef.current),
       onEdit: editMessage,
       onDelete: deleteMessage,
       onRerun: rerunFromMessage,
@@ -1256,15 +1261,25 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   const showServerDisconnectedBanner =
     (serverNotFound || serverConnectionStatus === 'disconnected') &&
     !hostHandlesConnection &&
+    !(signInEnded && !isReadOnly) &&
     !isDemoMode();
+  const cloudInstance = useCloudInstance(
+    serverClient,
+    showServerDisconnectedBanner && !serverNotFound
+      ? 'unreachable'
+      : showConnectionBanner
+        ? connectionStatus
+        : null
+  );
 
   // Classify failure reason to give actionable guidance (mirrors WelcomeView logic).
   const disconnectedDesc = (() => {
     if (!lastConnectionResult || lastConnectionResult.ok) return null;
     const { reason, url, blocker, message } = lastConnectionResult;
-    if (blocker === 'insecure_content') return message;
+    // Both carry a message that names what the probe could and could not tell.
+    if (blocker === 'insecure_content' || blocker === 'cross_origin') return message;
     if (reason === 'cors') {
-      return blocker !== 'cross_origin' && isLikelyChromeCorsPna(url)
+      return isLikelyChromeCorsPna(url)
         ? 'Chrome blocked this connection (Local Network Access). Allow the permission prompt, then retry.'
         : `The server rejected cross-origin requests from this page. Restart it with --cors-origin='${window.location.origin}' to allow this page.`;
     }
@@ -1330,20 +1345,13 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
 
   if (loadError && messageCount === 0) {
     return (
-      <div className="flex h-full items-center justify-center p-6">
-        <div className="flex max-w-md flex-col items-center gap-3 text-center">
-          <AlertTriangle className="h-8 w-8 text-destructive" />
-          <div className="font-medium">Failed to load conversation</div>
-          <div className="break-words text-sm text-muted-foreground">{loadError}</div>
-          <Button variant="outline" size="sm" onClick={() => void retryLoad()}>
-            <RefreshCw className="mr-2 h-4 w-4" />
-            Retry
-          </Button>
-          <Button variant="ghost" size="sm" onClick={() => navigate(appRoute('/chat'))}>
-            New chat
-          </Button>
-        </div>
-      </div>
+      <ConversationLoadError
+        error={loadError}
+        signInEnded={signInEnded && !isReadOnly}
+        cloudInstance={cloudInstance}
+        onRetry={retryLoad}
+        onNewChat={() => navigate(appRoute('/chat'))}
+      />
     );
   }
 
@@ -1371,7 +1379,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         }
       </Memo>
 
-      {showServerDisconnectedBanner && (
+      {showServerDisconnectedBanner && !cloudInstance.state && (
         <div className="flex shrink-0 items-center gap-3 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-sm">
           <WifiOff className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
           <span className="min-w-0 flex-1 text-amber-800 dark:text-amber-200">
@@ -1835,13 +1843,16 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
           {/* In flow, not absolute: an overlay covered the queued-message badge and
               its inline editor and swallowed clicks on Save while reconnecting. */}
           {signInEnded && !isReadOnly && <CloudSignInEndedBanner />}
-          {showConnectionBanner && (
+          {cloudInstance.state && (
+            <CloudInstanceNotice state={cloudInstance.state} onWake={cloudInstance.wake} />
+          )}
+          {showConnectionBanner && !cloudInstance.state && (
             <div className="mb-2 rounded-md border border-border bg-background/95 px-3 py-2 text-sm shadow-sm">
               {connectionStatus === 'reconnecting' ? (
                 <div className="flex items-center gap-2 text-muted-foreground">
                   <RefreshCw className="h-4 w-4 shrink-0 animate-spin text-amber-500" />
-                  <span className="truncate">
-                    Reconnecting event stream
+                  <span className={connectionError ? 'min-w-0 break-words' : 'truncate'}>
+                    {connectionError ? `${connectionError} ` : ''}Reconnecting event stream
                     {reconnectAttempt && reconnectMaxAttempts
                       ? ` (${reconnectAttempt}/${reconnectMaxAttempts})`
                       : ''}
@@ -1851,7 +1862,9 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
               ) : (
                 <div className="flex items-center gap-2 text-muted-foreground">
                   <WifiOff className="h-4 w-4 shrink-0 text-destructive" />
-                  <span className="truncate">{connectionError || 'Event stream disconnected'}</span>
+                  <span className="min-w-0 break-words">
+                    {connectionError || 'Event stream disconnected'}
+                  </span>
                 </div>
               )}
             </div>
@@ -1871,6 +1884,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
             </div>
           )}
           <ChatInput
+            pickedModelRef={pickedModelRef}
             conversationId={conversationId}
             serverId={serverId}
             onSend={handleSendMessage}
@@ -1882,6 +1896,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
           />
         </div>
       </div>
+      <ChatAnnouncer conversation$={conversation$} isActivePane={isActivePane} />
     </main>
   );
 };

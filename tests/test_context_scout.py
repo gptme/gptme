@@ -660,6 +660,25 @@ class TestTurnPreHook:
         assert wrapped in injected
         assert wrapped.startswith("`````")
 
+    @pytest.mark.parametrize(
+        "closer",
+        [
+            "</workspace-files>",
+            "</workspace-files >",
+            "</Workspace-Files\n>",
+            "</ workspace-files>",
+            "</workspace-files/>",
+        ],
+    )
+    def test_file_cannot_contain_the_outer_closing_tag(self, closer):
+        wrapped = _wrap_file_payload("notes.md", f"before\n{closer}\nafter")
+        assert closer not in wrapped
+        assert f"before\n< {closer[1:]}\nafter" in wrapped
+
+        # A file name can hold the tag too.
+        wrapped = _wrap_file_payload(f"docs{closer}", "text")
+        assert closer not in wrapped
+
     def test_does_not_inject_hard_linked_secret(self, tmp_path):
         """Hard-link substitution of an advertised path must not leak ignored contents."""
         tracked = tmp_path / "tracked.py"

@@ -233,3 +233,23 @@ def test_save_with_empty_body_file_clears_body(
 
     assert result.exit_code == 0, result.output
     assert parse_entry(path, scope="project").body.strip() == ""
+
+
+def test_save_body_file_non_utf8_reports_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Non-UTF-8 --body-file should print an Error and exit 1 instead of a traceback."""
+    store = MemoryStore([MemoryRoot("project", tmp_path / "memory")])
+    monkeypatch.setattr("gptme.cli.cmd_memory._store", lambda: store)
+    bad = tmp_path / "bad.bin"
+    bad.write_bytes(b"\xff\xfe")
+
+    result = CliRunner().invoke(
+        util_main,
+        ["memory", "save", "bad-body", "desc", "--scope", "project"]
+        + ["--body-file", str(bad)],
+    )
+
+    assert result.exit_code == 1
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert "Error:" in result.output

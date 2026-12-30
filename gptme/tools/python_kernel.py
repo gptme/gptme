@@ -28,7 +28,6 @@ import signal
 import socket
 import struct
 import subprocess
-import sys
 import threading
 from collections.abc import Callable
 from contextvars import Context, copy_context
@@ -37,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from ..util.install import get_extras_install_command
+from ..util.processes import list_processes
 from ..util.workspace import current_workspace
 from .shell_memory import Target as MemoryTarget
 from .shell_memory import group_alive, kill_group
@@ -1240,36 +1240,7 @@ class KernelBackend:
                 self._active_execute_msg_id = None
                 break
 
-    @staticmethod
-    def _list_processes() -> list[tuple[int, int, int]]:
-        """Return ``(pid, ppid, pgid)`` for every visible process.
-
-        Linux reads procfs directly: slim container images ship without ``ps``.
-        """
-        processes = []
-        if sys.platform == "linux":
-            for entry in os.listdir("/proc"):
-                if not entry.isdigit():
-                    continue
-                try:
-                    stat = Path(f"/proc/{entry}/stat").read_bytes()
-                except OSError:  # exited since the listing, or hidden from us
-                    continue
-                # The parenthesised command name may contain spaces or ")".
-                fields = stat.rpartition(b")")[2].split()
-                processes.append((int(entry), int(fields[1]), int(fields[2])))
-            return processes
-        listing = subprocess.run(
-            ["ps", "-A", "-o", "pid=,ppid=,pgid="],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=5,
-        )
-        for line in listing.stdout.splitlines():
-            pid, ppid, pgid = map(int, line.split())
-            processes.append((pid, ppid, pgid))
-        return processes
+    _list_processes = staticmethod(list_processes)
 
     def _interrupt_uv_workers(self) -> bool:
         """Signal cell workers without signalling uv or the kernel twice.

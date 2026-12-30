@@ -92,6 +92,12 @@ from ..guards.secret_path import (
     _find_secret_path_in_cmd as _find_secret_path_in_cmd,
 )
 from ..guards.secret_path import (
+    _glob_may_name_secret as _glob_may_name_secret,
+)
+from ..guards.secret_path import (
+    _is_secret_basename as _is_secret_basename,
+)
+from ..guards.secret_path import (
     _is_secret_path as _is_secret_path,
 )
 from ..guards.secret_path import (
@@ -120,6 +126,9 @@ from ..guards.secret_path import (
 )
 from ..guards.secret_path import (
     _substitution_read_secret as _substitution_read_secret,
+)
+from ..guards.secret_path import (
+    note_dirs_open,
 )
 from ..message import Message
 from ._policy_block import policy_block_message
@@ -156,6 +165,7 @@ def _read_paths_from_tool_use(tool_use: "ToolUse") -> list[str]:
     return []
 
 
+@note_dirs_open()
 def _read_secret_path_reason(
     tool_use: "ToolUse",
     preview: str | None = None,
@@ -173,12 +183,15 @@ def _read_secret_path_reason(
     the live one, so it is not used as the anchor.
     """
     path_candidates = _read_paths_from_tool_use(tool_use)
-    if preview:
-        path_candidates = path_candidates or [
+    if not path_candidates:
+        path_candidates = [
             line.strip()
-            for line in preview.splitlines()
+            for line in (preview or "").splitlines()
             if line.strip() and not line.strip().startswith("#")
         ]
+        # Without a path, read lists the working directory. The preview doesn't say
+        # so: it can be the arguments themselves, "{}".
+        path_candidates = [*path_candidates, "."]
     from ..tools.read import _configured_read_root
     from ..util.workspace import current_workspace
 
@@ -213,6 +226,7 @@ def _read_secret_path_reason(
     return None
 
 
+@note_dirs_open()
 def _patch_many_secret_path_reason(
     tool_use: "ToolUse", preview: str | None = None
 ) -> str | None:
@@ -277,6 +291,7 @@ def _file_tool_paths(tool_use: "ToolUse") -> list[str]:
     return [c for c in candidates if c.strip()]
 
 
+@note_dirs_open()
 def _file_tool_secret_path_reason(tool_use: "ToolUse") -> str | None:
     """Return the block reason if a file tool targets a secret path.
 
@@ -1321,10 +1336,8 @@ def guardrail_hook(
 def _ipython_cell_text(tool_use: "ToolUse", preview: str | None) -> str:
     """The cell ``execute_python`` will run, selected the way it selects it.
 
-    ``preview_content`` prefers ``command`` because the ``shell`` and ``tmux``
-    tools run that key. A tool-format ``ipython`` call with both ``command``
-    and ``code`` would then be checked as the harmless one while
-    ``execute_python`` runs ``code``.
+    A tool-format call can carry both ``command`` and ``code``. Checked by the
+    wrong key, it would pass as harmless while ``execute_python`` runs ``code``.
     """
     if tool_use.content is not None and tool_use.args is not None:
         return tool_use.content.strip()
@@ -1340,11 +1353,28 @@ def _tool_block_reason(
     block_reason: str | None = None
 
     if tool_use.tool == "shell":
-        cmd = (preview or tool_use.preview_content or "").strip()
-        if cmd:
+        # Check every text that may run, not one preferred source: a Markdown
+        # call keeps its command in ``content`` while ``preview`` is a rendered
+        # (fenced) copy, so judging only the preview lets command-position rules
+        # (the secret-name glob check) miss the executed command.
+        content = getattr(tool_use, "content", None)
+        kwargs_command = (getattr(tool_use, "kwargs", None) or {}).get("command")
+        texts: list[str] = []
+        for text in (
+            content,
+            kwargs_command,
+            preview,
+            getattr(tool_use, "preview_content", None),
+        ):
+            cmd = (text or "").strip()
+            if cmd and cmd not in texts:
+                texts.append(cmd)
+        for cmd in texts:
             block_reason = _shell_text_block_reason(
                 cmd, "shell command", workspace, _shell_cwd(workspace)
             )
+            if block_reason:
+                break
 
     elif tool_use.tool == "read":
         # Not dead code: reads dispatched by ToolUse.execute() are policed at

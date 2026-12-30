@@ -1070,12 +1070,34 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
     # Requesty — OpenAI-compatible LLM gateway, provider/model naming.
     # Model keys use the full sub-provider/model path (everything after "requesty/").
     "requesty": {
+        # https://router.requesty.ai/v1/models (verified 2026-12-25)
+        "anthropic/claude-haiku-5-5": {
+            "context": 1_000_000,
+            "max_output": 128_000,
+            "price_input": 0.1,
+            "price_output": 0.5,
+            "price_cache_read": 0.01,
+            "price_tiers": (
+                PriceTier(
+                    min_prompt_tokens=100_000,
+                    price_input=0.5,
+                    price_output=2.5,
+                    price_cache_read=0.05,
+                ),
+            ),
+            "supports_vision": True,
+            "supports_reasoning": True,
+            "supports_parallel_tool_calls": True,
+            "preferred_edit_format": "diff",
+        },
+        # OpenAI shuts it down 2027-01-14
         "openai/gpt-4o-mini": {
             "context": 128_000,
             "price_input": 0.15,
             "price_output": 0.6,
             "supports_vision": True,
             "preferred_edit_format": "whole",
+            "deprecated": True,
         },
     },
     # gptme managed service — proxies to multiple providers

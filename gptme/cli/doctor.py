@@ -45,6 +45,7 @@ from ..credentials import (
     get_stored_api_key,
 )
 from ..info import get_config_info, get_installed_extras
+from ..util.env_file import load_user_dotenv
 from ..util.install import (
     detect_install_environment,
     get_browser_install_command,
@@ -630,20 +631,14 @@ def _validate_oauth_for_repair(results: list[CheckResult]) -> None:
 
 
 def _model_override_blocking_repair() -> str | None:
-    """Return a model source that writing main user config cannot replace."""
+    """Return a model source that saving a user default cannot replace."""
     resolution = resolve_model_source(_doctor_config())
     if resolution is None:
         return None
     _model, source = resolution
-    if source == "models.default":
-        origin = get_model_source_origin(source)
-        return (
-            origin
-            if origin not in (None, "config.toml", "config.runtime.toml")
-            else None
-        )
-    if source == "MODEL":
-        # User [env].MODEL is below a newly written [models].default.
+    if source in ("models.default", "MODEL"):
+        # save_default_model() replaces [models].default in the file that sets it,
+        # and user [env].MODEL is below that.
         return None
     return _model_source_label(source)
 
@@ -709,11 +704,6 @@ def _check_tools(verbose: bool = False) -> list[CheckResult]:
             "pdftoppm",
             "PDF page rasterizer - enables PDF preview in browser tool",
             "Usually provided by the poppler-utils package",
-        ),
-        (
-            "pandoc",
-            "Document converter - enables HTML→Markdown for browser tool",
-            "Install from https://pandoc.org/installing.html or your package manager",
         ),
         (
             "convert",
@@ -1602,6 +1592,17 @@ def _check_browser(verbose: bool = False) -> list[CheckResult]:
     if not importlib.util.find_spec("playwright"):
         return results
 
+    # `pip install -U gptme` does not install what an extra has gained since.
+    if not importlib.util.find_spec("markdownify"):
+        results.append(
+            CheckResult(
+                name="Browser: markdownify",
+                status=CheckStatus.WARNING,
+                message="Not installed, so web pages can't be read",
+                fix_hint=get_extras_install_command("browser"),
+            )
+        )
+
     # Check if browsers are installed by looking at the standard cache directory
     # Playwright stores browsers in PLAYWRIGHT_BROWSERS_PATH or a platform-specific default
     browsers_path = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
@@ -2422,7 +2423,7 @@ def _check_plugins(verbose: bool = False) -> list[CheckResult]:
                                 "budget, so its source was not fully inspected; "
                                 "there is no setting to raise the budget. The "
                                 "budget is shared across the package's files, so "
-                                "reduce its repetitive code overall (run with "
+                                "reduce its overall size or repetitive code (run with "
                                 "--verbose to see where the budget ran out), or "
                                 "remove it"
                             )
@@ -2760,6 +2761,10 @@ def main(verbose: bool = False, output_json: bool = False, fix: bool = False):
         gptme-doctor --fix        # Repair config corruption and provider setup
     """
     allow_unencodable_stdout()
+    # gptme reads keys and settings from the user's .env files; diagnose the
+    # same environment it runs in (gptme/gptme#7672). The /doctor chat command
+    # skips this: init() has already loaded them.
+    load_user_dotenv()
     sys.exit(doctor(verbose, output_json, fix))
 
 
@@ -2825,7 +2830,7 @@ def doctor(verbose: bool = False, output_json: bool = False, fix: bool = False) 
     subscription = _subscription_default_candidate(results)
     try:
         if subscription:
-            from ..config import set_config_value
+            from ..config import save_default_model
             from ..llm.models import get_recommended_model
 
             model = f"{subscription}/{get_recommended_model(subscription)}"
@@ -2834,7 +2839,7 @@ def doctor(verbose: bool = False, output_json: bool = False, fix: bool = False) 
                 default=True,
             ):
                 return exit_code
-            set_config_value("models.default", model)
+            save_default_model(model)
         else:
             if not click.confirm(
                 "No working provider is configured. Run provider setup now?",
@@ -2844,13 +2849,13 @@ def doctor(verbose: bool = False, output_json: bool = False, fix: bool = False) 
             from .setup import ask_for_api_key
 
             provider, _ = ask_for_api_key(require_default_model=True)
-            from ..config import set_config_value
+            from ..config import save_default_model
             from ..llm.models import get_model
 
             selected_model = get_model(provider).model
             if not selected_model.startswith(f"{provider}/"):
                 selected_model = f"{provider}/{selected_model}"
-            set_config_value("models.default", selected_model)
+            save_default_model(selected_model)
     except (KeyboardInterrupt, click.Abort):
         click.echo("\nProvider repair cancelled.")
         return exit_code

@@ -304,6 +304,9 @@ class TestSystemdManager:
         timer_content = timer_path.read_text()
         assert "OnCalendar=*:00/30" in timer_content
         assert "Persistent=true" in timer_content
+        # Would start a run with the timer (install, start, every boot), and
+        # stop the timer whenever somebody stops a run
+        assert "Requires=" not in timer_content
 
     def test_install_puts_gptme_on_path(self, manager, tmp_path, monkeypatch):
         """A server's user manager has no ~/.local/bin on its PATH."""
@@ -496,6 +499,30 @@ class TestSystemdManager:
 
         assert status is not None
         assert status.running is running
+
+    @pytest.mark.parametrize(
+        ("service_end", "expected"),
+        [("Sat 15:42", "Sat 15:42"), ("", "Fri 06:00")],
+        ids=["run by hand", "after a reboot"],
+    )
+    def test_status_last_run(self, manager, service_end, expected):
+        known = {
+            "service": {"ExecMainExitTimestamp": service_end},
+            "timer": {"LastTriggerUSec": "Fri 06:00"},
+        }
+
+        def show(command, unit, *args):
+            """Like systemctl: says nothing about a property it doesn't know."""
+            asked = args[0].removeprefix("--property=").split(",") if args else []
+            props = known[unit.rsplit(".", 1)[1]]
+            lines = [f"{key}={props[key]}" for key in asked if key in props]
+            return MagicMock(returncode=0, stdout="\n".join(lines))
+
+        with patch.object(manager, "_run_systemctl", side_effect=show):
+            status = manager.status("test")
+
+        assert status is not None
+        assert status.last_run == expected
 
     def test_uninstall_removes_files(self, manager, tmp_path):
         """Test that uninstall removes service and timer files."""
@@ -882,12 +909,17 @@ class TestCLI:
     @pytest.mark.timeout(
         240
     )  # clones from GitHub + submodules; 120s was too tight in CI
+    @pytest.mark.skipif(
+        os.environ.get("GITHUB_EVENT_NAME") in ("pull_request", "merge_group"),
+        reason="needs github.com; required checks must not (runs nightly)",
+    )
     def test_create_template_mode_e2e(self, runner, tmp_path, monkeypatch):
         """Test full `gptme-agent create` using the real gptme-agent-template repo.
 
         This exercises the actual critical path: clone real template, run real
         fork.sh, verify real workspace structure and name substitution.
         Marked slow because it clones from GitHub.
+        ``test_create_workspace_leaves_no_clone_behind`` covers a local template.
         """
         # Set git identity for CI environments where it's not configured
         monkeypatch.setenv("GIT_AUTHOR_NAME", "Test")

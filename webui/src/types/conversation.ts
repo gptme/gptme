@@ -18,6 +18,8 @@ export interface SourceDescriptor {
 }
 
 export interface MessageMetadata {
+  /** What a slash command answered; the model does not reply to it. */
+  command_output?: boolean;
   model?: string;
   /** The subprovider that actually served the request (set when OpenRouter auto-routed
    *  to a different provider than what the model string alone implies). Format:
@@ -35,10 +37,14 @@ export interface MessageMetadata {
   sources?: SourceDescriptor[];
   /** Set on user-role messages the harness sent itself (completion nudges). */
   harness_nudge?: boolean;
+  /** Hidden marker: the turn ended on an empty reply after a tool result. */
+  empty_reply?: boolean;
   /** Set on generated user messages that are context for the model, not a request. */
   context_only?: boolean;
   /** Set on the user message that starts a compaction checkpoint turn. */
   compaction_checkpoint_view?: string;
+  /** The `_sendId` the message was sent with, by any window. */
+  client_id?: string;
 }
 
 export interface Message {
@@ -69,6 +75,8 @@ export interface Message {
     continuation?: Pick<Message, 'role' | 'content' | 'timestamp'>[];
     /** `uncreated`: the first message of a chat whose creation failed. */
     persistence: 'saved' | 'rejected' | 'unknown' | 'uncreated';
+    /** `/step` failed ambiguously after the prompt was saved; clear once a reply follows. */
+    stepUnconfirmed?: true;
     options: {
       model?: string;
       reasoningEffort?: string;
@@ -92,8 +100,12 @@ export interface ToolUse {
   kwargs?: Record<string, unknown> | null;
   // Non-editable confirmation metadata, not part of the execution content
   confirmation_header?: string | null;
+  // False when the server would refuse an edit of this call; absent on older servers
+  editable?: boolean;
   // Why the guardrail warns about this call, in words for the user
   guardrail_warning?: string | null;
+  // What a save changes in the file that is there now; absent for a new file
+  diff?: string;
 }
 
 export interface ConversationSummary {

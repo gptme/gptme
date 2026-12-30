@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 import tomllib
 
+from gptme.constants import DECLINED_CONTENT
 from gptme.hooks import ConfirmationResult
 from gptme.mcp.registry import (
     MCPRegistry,
@@ -354,7 +355,10 @@ def test_load_remote_from_official_registry(
     connection = (ListToolsResult(tools=[]), MagicMock())
     with (
         patch("gptme.tools.mcp_adapter.get_config", return_value=Config()),
-        patch("gptme.tools.mcp.confirm", return_value=True),
+        patch(
+            "gptme.tools.mcp.get_confirmation",
+            return_value=ConfirmationResult.confirm(),
+        ),
         patch("gptme.mcp.registry.requests.get") as get,
         patch("gptme.mcp.client.build_oauth_provider", return_value=None),
         patch.object(
@@ -630,7 +634,10 @@ def test_load_remote_from_official_registry_carries_headers() -> None:
     with (
         patch("gptme.config.get_config", return_value=config),
         patch("gptme.tools.mcp_adapter.get_config", return_value=config),
-        patch("gptme.tools.mcp.confirm", return_value=True),
+        patch(
+            "gptme.tools.mcp.get_confirmation",
+            return_value=ConfirmationResult.confirm(),
+        ),
         patch("gptme.mcp.registry.requests.get") as get,
         patch("gptme.mcp.client.build_oauth_provider", return_value=None),
         patch.object(
@@ -704,7 +711,10 @@ def test_load_remote_with_unresolved_registry_configuration_requests_override() 
     with (
         patch("gptme.config.get_config", return_value=config),
         patch("gptme.tools.mcp_adapter.get_config", return_value=config),
-        patch("gptme.tools.mcp.confirm", return_value=True),
+        patch(
+            "gptme.tools.mcp.get_confirmation",
+            return_value=ConfirmationResult.confirm(),
+        ),
         patch("gptme.mcp.registry.requests.get") as get,
         patch("gptme.mcp.client.build_oauth_provider", return_value=None),
         patch.object(
@@ -1045,7 +1055,10 @@ def test_load_override_switches_saved_transport() -> None:
     with (
         patch("gptme.config.get_config", return_value=config),
         patch("gptme.tools.mcp_adapter.get_config", return_value=config),
-        patch("gptme.tools.mcp.confirm", return_value=True),
+        patch(
+            "gptme.tools.mcp.get_confirmation",
+            return_value=ConfirmationResult.confirm(),
+        ),
         patch("gptme.mcp.client.build_oauth_provider", return_value=None),
         patch.object(
             MCPClient, "_setup_http_connection", return_value=connection
@@ -1076,7 +1089,10 @@ def test_load_override_switches_saved_transport() -> None:
     with (
         patch("gptme.config.get_config", return_value=config),
         patch("gptme.tools.mcp_adapter.get_config", return_value=config),
-        patch("gptme.tools.mcp.confirm", return_value=True),
+        patch(
+            "gptme.tools.mcp.get_confirmation",
+            return_value=ConfirmationResult.confirm(),
+        ),
         patch("gptme.mcp.client.build_oauth_provider", return_value=None),
         patch.object(
             MCPClient,
@@ -1311,7 +1327,7 @@ def test_execute_mcp_load_cancelled():
 
         assert len(messages) == 1
         assert messages[0].role == "system"
-        assert "Cancelled" in messages[0].content
+        assert messages[0].content == DECLINED_CONTENT
 
 
 def test_execute_mcp_load_with_config_override():
@@ -1333,17 +1349,6 @@ def test_execute_mcp_unload_no_server_name():
     assert len(messages) == 1
     assert messages[0].role == "system"
     assert "Usage: unload <server-name>" in messages[0].content
-
-
-def test_execute_mcp_unload_cancelled():
-    """Test unload command when user cancels confirmation."""
-    # Patch the hook-based confirm function to return False (user cancels)
-    with patch("gptme.tools.mcp.confirm", return_value=False):
-        messages = list(execute_mcp("unload test-server", None, None))
-
-        assert len(messages) == 1
-        assert messages[0].role == "system"
-        assert "Cancelled" in messages[0].content
 
 
 def test_execute_mcp_exception_handling():
@@ -1855,7 +1860,10 @@ def test_unload_and_reload_config_started_server(inherited_secrets: bool) -> Non
     with (
         patch("gptme.config.get_config", return_value=config),
         patch("gptme.tools.mcp_adapter.get_config", return_value=config),
-        patch("gptme.tools.mcp.confirm", return_value=True),
+        patch(
+            "gptme.tools.mcp.get_confirmation",
+            return_value=ConfirmationResult.confirm(),
+        ),
         patch.object(MCPClient, "_setup_stdio_connection", return_value=connection),
     ):
         # Session start: config servers land in _mcp_clients, not _dynamic_servers.

@@ -2,7 +2,7 @@ import json
 import logging
 import os
 import threading
-import time
+import time  # noqa: F401 - retained for compatibility with deadline test hooks
 import zlib
 from bisect import bisect_right
 from collections.abc import Callable, Generator, Iterable
@@ -45,6 +45,14 @@ from .retry_policy import (
     get_max_retries,
     outlasts_retries,
     retry_delay_for_error,
+)
+from .sent_keys import record_sent_key
+from .subagent_deadline import (
+    remaining_subagent_timeout as _remaining_subagent_timeout,
+)
+from .subagent_deadline import (
+    set_subagent_request_deadline,  # noqa: F401 - compatibility re-export
+    subagent_request_timeout,
 )
 from .utils import (
     apply_cache_control,
@@ -114,9 +122,6 @@ logger = logging.getLogger(__name__)
 _anthropic: "Anthropic | None" = None
 _is_proxy: bool = False
 
-# Thread-local absolute deadline for thread-mode subagent requests. The absolute
-# value lets each request and retry recompute its shrinking remaining budget.
-_subagent_deadline = threading.local()
 
 # Per-thread opt-out of the native web search tool, so a caller can offer no
 # tools for one request without touching process-wide environment variables.
@@ -132,22 +137,6 @@ def native_web_search_disabled() -> Generator[None, None, None]:
         yield
     finally:
         _native_web_search_off.value = previous
-
-
-def set_subagent_request_deadline(deadline: float | None) -> None:
-    """Set an absolute wall-clock deadline for the current thread."""
-    _subagent_deadline.value = deadline
-
-
-def _remaining_subagent_timeout() -> float | None:
-    """Return the current deadline budget, raising once it has expired."""
-    deadline = getattr(_subagent_deadline, "value", None)
-    if deadline is None:
-        return None
-    remaining = deadline - time.time()
-    if remaining <= 0:
-        raise TimeoutError("Subagent deadline expired before LLM request")
-    return remaining
 
 
 def _inject_schema_instruction(messages, schema_name):
@@ -991,6 +980,11 @@ _anthropic_gptme: "Anthropic | None" = None
 _anthropic_gptme_key: str | None = None
 
 
+def _request_client(via_gptme: bool) -> "Anthropic | None":
+    """The client a request is sent with, and its key noted for a 401 message."""
+    return record_sent_key(_get_gptme_client() if via_gptme else _anthropic)
+
+
 def _get_gptme_client() -> "Anthropic":
     """Lazily build the Anthropic client pointed at the gptme.ai gateway.
 
@@ -1114,7 +1108,7 @@ def chat(
         from ..config import get_config
 
         init(get_config())
-    client = _get_gptme_client() if via_gptme else _anthropic
+    client = _request_client(via_gptme)
     if not client:
         raise RuntimeError("LLM not initialized")
     messages_dicts, system_messages, tools_dict = _prepare_messages_for_api(
@@ -1168,14 +1162,8 @@ def chat(
     # client created by the parent.
     _deadline_timeout = _remaining_subagent_timeout()
     if _deadline_timeout is not None:
-        _client_timeout = client.timeout
-        if isinstance(_client_timeout, Timeout):
-            _client_timeout = _client_timeout.read
-        _call_timeout: float = (
-            min(_deadline_timeout, _client_timeout)
-            if _client_timeout is not None
-            else _deadline_timeout
-        )
+        _call_timeout = subagent_request_timeout(client.timeout)
+        assert _call_timeout is not None
     else:
         _call_timeout = _chat_timeout()
 
@@ -1193,7 +1181,12 @@ def chat(
         # requirement; do not let it override bounded_client's deadline cap.
         timeout = _call_timeout
         if (remaining := recovery_remaining_seconds()) is not None:
-            timeout = cap_timeout(send_client.timeout, min(_call_timeout, remaining))
+            if isinstance(_call_timeout, (int, float)):
+                timeout = cap_timeout(
+                    send_client.timeout, min(_call_timeout, remaining)
+                )
+            else:
+                timeout = cap_timeout(_call_timeout, remaining)
         optional_params: _ChatOptionalParams = {}
         if tools_dict:
             optional_params["tools"] = tools_dict
@@ -1290,7 +1283,7 @@ def stream(
     _partial: dict | None = None,
     via_gptme: bool = False,
 ) -> Generator[str, None, MessageMetadata | None]:
-    client = _get_gptme_client() if via_gptme else _anthropic
+    client = _request_client(via_gptme)
     if not client:
         raise RuntimeError("LLM not initialized")
     with bounded_client(client, "anthropic") as send_client:

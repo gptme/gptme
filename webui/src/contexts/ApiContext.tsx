@@ -4,6 +4,7 @@ import {
   processConnectionFromHash,
   type ConnectionConfig,
 } from '@/utils/connectionConfig';
+import { CLOUD_SIGN_IN_ENDED } from '@/utils/cloudSession';
 import {
   getActiveServer,
   keepServerCopy,
@@ -186,6 +187,7 @@ const isPermanentFailure = (probe: ConnectionProbeResult | null): boolean =>
 const probeFailureMessage = (probe: ConnectionProbeResult | null): string => {
   const message = 'Could not connect to gptme instance.';
   if (!probe || probe.ok) return message;
+  if (probe.message === CLOUD_SIGN_IN_ENDED) return probe.message;
   if (probe.reason === 'http_error' && probe.status === 403) {
     return `${message} Tried ${probe.url}. Server returned 403 Forbidden — check auth token / permissions.`;
   }
@@ -425,21 +427,18 @@ export function ApiProvider({
           // Show the URL we tried, distinguish 401 from "server not running",
           // and explain CORS issues so users know what to fix.
           errorMessage += ` Tried ${probe.url}.`;
-          if (probe.reason === 'http_error' && probe.status === 401) {
+          if (probe.message === CLOUD_SIGN_IN_ENDED) {
+            errorMessage = probe.message;
+          } else if (probe.reason === 'http_error' && probe.status === 401) {
             errorMessage +=
               ' Server is running but rejected the request (401). Check the API key / auth token in settings.';
           } else if (probe.reason === 'http_error' && probe.status === 403) {
             errorMessage += ' Server returned 403 Forbidden — check auth token / permissions.';
-          } else if (probe.reason === 'http_error') {
-            errorMessage += ` ${probe.message}.`;
-          } else if (probe.reason === 'cors') {
-            errorMessage += ` ${probe.message}.`;
           } else if (probe.reason === 'parse_error') {
             errorMessage += ` ${probe.message} — is this URL really a gptme server?`;
-          } else if (probe.reason === 'timeout') {
-            errorMessage += ` ${probe.message}.`;
           } else {
-            errorMessage += ` ${probe.message}.`;
+            // Some reasons are whole sentences already.
+            errorMessage += ` ${probe.message.replace(/\.$/, '')}.`;
           }
         } else if (error instanceof Error) {
           if (error.message.includes('NetworkError') || error.message.includes('CORS')) {
@@ -599,8 +598,9 @@ export function ApiProvider({
           // This toast must carry the two facts the user needs: which URL was
           // refused and which origin the server has to allow.
           toast.error(
-            // No server setting lifts a mixed-content block, so say what does.
-            lastResult.blocker === 'insecure_content'
+            // No server setting lifts a mixed-content block, so say what does; an
+            // answer refused by CORS may come from a proxy, not gptme-server.
+            lastResult.blocker
               ? lastResult.message
               : `Server blocked the connection (CORS) — check server config. Tried ${lastResult.url}. Allow requests from ${window.location.origin}.`
           );

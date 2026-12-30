@@ -149,6 +149,7 @@ class TestOutputFormatValidation:
             output_format="text",
             resume_msgs=None,
             stop_on_answer=False,
+            piped_input=None,
         ):
             received.append((interactive, output_format))
 
@@ -659,6 +660,7 @@ class TestJSONOutputIntegration:
             output_format="text",
             resume_msgs=None,
             stop_on_answer=False,
+            piped_input=None,
         ):
             prev_fmt = get_output_format()
             try:
@@ -775,6 +777,7 @@ class TestJSONOutputIntegration:
             output_format="text",
             resume_msgs=None,
             stop_on_answer=False,
+            piped_input=None,
         ):
             assert stop_on_answer is stop
             received_format.append(output_format)

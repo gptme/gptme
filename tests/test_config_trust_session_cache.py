@@ -179,6 +179,7 @@ def test_in_session_denial_holds_after_external_approval(
     ws = _write_project(tmp_path, "repo", 'context_cmd = "echo d"\n')
     project = ProjectConfig(_workspace=ws, context_cmd="echo d")
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdin, "readable", lambda: True)
     monkeypatch.setattr(trust_mod, "_prompt_user", lambda *a, **k: False)
 
     assert trust_mod.check_project_trust(project, ws, interactive=True) is False
@@ -240,6 +241,8 @@ def test_interactive_denial_does_not_reprompt_after_other_workspace_approval(
         return next(answers)
 
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+
+    monkeypatch.setattr(sys.stdin, "readable", lambda: True)
     monkeypatch.setattr(trust_mod, "_prompt_user", fake_prompt)
 
     assert trust_mod.check_project_trust(proj_a, ws_a, interactive=True) is False
@@ -305,6 +308,8 @@ def test_unsaved_session_denial_survives_external_db_change(
     trust_mod._record(trust_mod.compute_shell_hash("echo d", []), True, ws)
 
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+
+    monkeypatch.setattr(sys.stdin, "readable", lambda: True)
     monkeypatch.setattr(trust_mod, "_prompt_user", lambda *a, **k: False)
     real_save = trust_mod._save_db
     monkeypatch.setattr(trust_mod, "_save_db", lambda *a, **k: None)  # write fails
@@ -335,6 +340,8 @@ def test_approval_revoked_between_record_and_cache_is_not_adopted(
     project = ProjectConfig(_workspace=ws, context_cmd="echo r", env={"K": "v"})
 
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+
+    monkeypatch.setattr(sys.stdin, "readable", lambda: True)
     monkeypatch.setattr(trust_mod, "_prompt_user", lambda *a, **k: True)
     real_record = trust_mod._record
 
@@ -361,6 +368,8 @@ def test_approval_revoked_after_adoption_is_not_cached_again(
     project = ProjectConfig(_workspace=ws, context_cmd="echo a", env={"K": "v"})
 
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+
+    monkeypatch.setattr(sys.stdin, "readable", lambda: True)
     monkeypatch.setattr(trust_mod, "_prompt_user", lambda *a, **k: True)
     real_adopt = trust_mod._adopt_saved_approval
 
@@ -383,6 +392,8 @@ def test_unsaved_approval_is_still_cached_for_the_session(
     project = ProjectConfig(_workspace=ws, context_cmd="echo u", env={"K": "v"})
 
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+
+    monkeypatch.setattr(sys.stdin, "readable", lambda: True)
     monkeypatch.setattr(trust_mod, "_prompt_user", lambda *a, **k: True)
     monkeypatch.setattr(trust_mod, "_save_db", lambda *a, **k: False)
 
@@ -420,6 +431,8 @@ def test_unsaved_approval_survives_own_later_denial(
     trust_mod._trust_db_path().write_text("", encoding="utf-8")
 
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+
+    monkeypatch.setattr(sys.stdin, "readable", lambda: True)
     _refuse_approval_saves(monkeypatch)
     monkeypatch.setattr(trust_mod, "_prompt_user", lambda *a, **k: True)
     assert trust_mod.check_project_trust(project, ws, interactive=True) is True
@@ -445,6 +458,8 @@ def test_unsaved_approval_survives_unrelated_external_write(
     project = ProjectConfig(_workspace=ws, context_cmd="echo x", env={"K": "v"})
 
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+
+    monkeypatch.setattr(sys.stdin, "readable", lambda: True)
     monkeypatch.setattr(trust_mod, "_prompt_user", lambda *a, **k: True)
     real_save = _refuse_approval_saves(monkeypatch)
     assert trust_mod.check_project_trust(project, ws, interactive=True) is True
@@ -467,6 +482,8 @@ def test_unsaved_approval_yields_to_external_denial(
     project = ProjectConfig(_workspace=ws, context_cmd="echo y", env={"K": "v"})
 
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+
+    monkeypatch.setattr(sys.stdin, "readable", lambda: True)
     monkeypatch.setattr(trust_mod, "_prompt_user", lambda *a, **k: True)
     real_save = _refuse_approval_saves(monkeypatch)
     assert trust_mod.check_project_trust(project, ws, interactive=True) is True
@@ -497,6 +514,8 @@ def test_unsaved_approval_rejects_denial_written_while_answering(
     project = ProjectConfig(_workspace=ws, context_cmd="echo q", env={"K": "v"})
 
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+
+    monkeypatch.setattr(sys.stdin, "readable", lambda: True)
     real_save = _refuse_approval_saves(monkeypatch)
 
     def prompt_then_concurrent_denial(*args, **kwargs):
@@ -524,6 +543,8 @@ def test_unsaved_approval_rejects_denial_written_after_the_answer(
     project = ProjectConfig(_workspace=ws, context_cmd="echo c", env={"K": "v"})
 
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+
+    monkeypatch.setattr(sys.stdin, "readable", lambda: True)
     monkeypatch.setattr(trust_mod, "_prompt_user", lambda *a, **k: True)
     real_save = _refuse_approval_saves(monkeypatch)
     real_record = trust_mod._record
@@ -564,6 +585,8 @@ def test_unsaved_approval_outranks_older_stored_denial(
     _store_denial(project, ws, "2026-12-01T00:00:00+00:00", real_save)
 
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+
+    monkeypatch.setattr(sys.stdin, "readable", lambda: True)
     _refuse_approval_saves(monkeypatch)
     monkeypatch.setattr(trust_mod, "_prompt_user", lambda *a, **k: True)
     assert trust_mod.check_project_trust(project, ws, interactive=True) is True
@@ -588,6 +611,8 @@ def test_unsaved_approval_yields_to_newer_denial_over_older_one(
     _store_denial(project, ws, "2026-12-01T00:00:00+00:00", real_save)
 
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+
+    monkeypatch.setattr(sys.stdin, "readable", lambda: True)
     _refuse_approval_saves(monkeypatch)
     monkeypatch.setattr(trust_mod, "_prompt_user", lambda *a, **k: True)
     assert trust_mod.check_project_trust(project, ws, interactive=True) is True
@@ -612,6 +637,8 @@ def test_unsaved_approval_yields_to_a_wiped_trust_db(
     project = ProjectConfig(_workspace=ws, context_cmd="echo w", env={"K": "v"})
 
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+
+    monkeypatch.setattr(sys.stdin, "readable", lambda: True)
     monkeypatch.setattr(trust_mod, "_prompt_user", lambda *a, **k: True)
     real_save = _refuse_approval_saves(monkeypatch)
     # A db that already holds another workspace's entry, as on a real machine.

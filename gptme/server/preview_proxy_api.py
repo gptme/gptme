@@ -21,6 +21,11 @@ Route (WebSocket)::
     WS  /preview/<port>/[<path>]           →  ws://127.0.0.1:<port>/[<path>]
     (detected by ``Upgrade: websocket`` request header)
 
+Route (with a ticket, for a page in a sandboxed iframe)::
+
+    POST /api/v2/preview/<port>/ticket                      →  {ticket, path, ...}
+    GET/WS /preview/<port>/~ticket/<ticket>/[<path>]        →  as above
+
 gptme.ai cloud
 --------------
 This path is the *backend* of cloud previews, not a URL to hand to users.
@@ -49,6 +54,9 @@ Security
 - Browser WebSocket handshakes must come from the server's own origin or a
   ``--cors-origin``. Preview documents are sandboxed and so send
   ``Origin: null``, which is refused: any site can produce it.
+- Under ``~ticket/<ticket>/`` the ticket is the only credential: the cookie and
+  the origin are not looked at. It opens one port, for ``GET``, ``HEAD`` and
+  WebSockets, and is worth nothing under ``/api/``. See ``preview_tickets``.
 - HTML-like responses get ``Content-Security-Policy: sandbox`` *without*
   ``allow-same-origin``, so preview documents run in an opaque origin and
   cannot inherit API privileges. Upstream CSP is stripped so a malicious
@@ -64,8 +72,8 @@ Interactive noVNC (websockify on :6080) is proxied via::
     /preview/6080/vnc.html
     /preview/6080/websockify   (WebSocket)
 
-The ``ComputerPreview`` webui component should build this URL from the
-server-relative base path instead of hard-coding ``http://localhost:6080``.
+The ``ComputerPreview`` webui component shows it in a sandboxed iframe, where the
+page can only load its scripts and connect through a ticket (see above).
 
 Unreachable targets
 -------------------
@@ -85,16 +93,21 @@ import select
 import socket
 import threading
 import time
-from typing import TYPE_CHECKING, Any
+from contextlib import ExitStack
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import parse_qsl, urlencode
 
 import flask
 import requests as req_lib
+from werkzeug.wsgi import ClosingIterator
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterable, Iterator
 
+from ..util.url_redaction import redact_preview_tickets
 from .auth import require_auth, validate_websocket_origin
+from .openapi_docs import ErrorResponse, PreviewTicketResponse, api_doc
+from .preview_tickets import TICKET_IDLE_SECONDS, preview_tickets
 
 logger = logging.getLogger(__name__)
 
@@ -372,7 +385,11 @@ def _unreachable_response(port: int, exc: Exception) -> flask.Response:
 
 
 def _sanitize_query_string(qs: str) -> str:
-    """Drop the deprecated ``token`` auth query param before forwarding."""
+    """Drop the deprecated ``token`` auth query param and tickets before forwarding.
+
+    noVNC's page is told in its query where to connect, with the ticket. Only the
+    page reads that; the app and the logs on the way there must not get it.
+    """
     if not qs:
         return ""
     pairs = [
@@ -380,7 +397,7 @@ def _sanitize_query_string(qs: str) -> str:
         for key, value in parse_qsl(qs, keep_blank_values=True)
         if key.lower() != "token"
     ]
-    return urlencode(pairs)
+    return redact_preview_tickets(urlencode(pairs))
 
 
 def _forward_request_headers(
@@ -817,3 +834,91 @@ def preview_proxy(port: int, subpath: str) -> flask.typing.ResponseReturnValue:
         return _websocket_tunnel(port, subpath, flask.request.environ)
 
     return _http_stream_proxy(port, subpath)
+
+
+@preview_proxy_api.route("/api/v2/preview/<int:port>/ticket", methods=["POST"])
+@require_auth
+@api_doc(
+    summary="Get a preview ticket",
+    description="Issue a ticket for showing one preview port in a sandboxed iframe. "
+    "Such a page has no origin, so the browser sends no auth cookie with what it "
+    "loads. Under the returned path the ticket stands in for it. Anyone who has the "
+    "path can open that port until the ticket ends.",
+    responses={200: PreviewTicketResponse, 400: ErrorResponse},
+    parameters=[
+        {
+            "name": "port",
+            "in": "path",
+            "required": True,
+            "schema": {"type": "integer"},
+            "description": "Preview port",
+        }
+    ],
+    tags=["preview"],
+)
+def preview_ticket(port: int) -> flask.typing.ResponseReturnValue:
+    """Issue a ticket for one preview port."""
+    if err := _check_port(port):
+        return _json_error(err, 400)
+    ticket = preview_tickets.issue(port)
+    response = flask.jsonify(
+        {
+            "ticket": ticket,
+            "path": f"/preview/{port}/~ticket/{ticket}/",
+            "expires_in": TICKET_IDLE_SECONDS,
+        }
+    )
+    response.headers["Cache-Control"] = PREVIEW_CACHE_CONTROL
+    return response
+
+
+# All methods, though only reading is allowed: one that is missing here would match
+# the route above, which looks at the login and forwards the ticket to the app.
+@preview_proxy_api.route(
+    "/preview/<int:port>/~ticket/<ticket>/",
+    defaults={"subpath": ""},
+    methods=_PROXY_METHODS,
+)
+@preview_proxy_api.route(
+    "/preview/<int:port>/~ticket/<ticket>/<path:subpath>",
+    methods=_PROXY_METHODS,
+)
+@preview_proxy_api.route(
+    "/preview/<int:port>/~ticket/<ticket>/",
+    defaults={"subpath": ""},
+    methods=["GET"],
+    websocket=True,
+)
+@preview_proxy_api.route(
+    "/preview/<int:port>/~ticket/<ticket>/<path:subpath>",
+    methods=["GET"],
+    websocket=True,
+)
+def preview_proxy_with_ticket(
+    port: int, ticket: str, subpath: str
+) -> flask.typing.ResponseReturnValue:
+    """Proxy for a sandboxed page. No ``require_auth``: the ticket is the credential."""
+    if flask.request.method not in ("GET", "HEAD"):
+        response = _json_error("a preview ticket only allows GET and HEAD", 405)
+        response.headers["Allow"] = "GET, HEAD"
+        return response
+    with ExitStack() as in_use:
+        if not in_use.enter_context(preview_tickets.use(ticket, port)):
+            return _json_error("invalid or expired preview ticket", 401)
+        if err := _check_port(port):
+            return _json_error(err, 400)
+        if _is_websocket_upgrade(flask.request):
+            return _websocket_tunnel(port, subpath, flask.request.environ)
+        response = _http_stream_proxy(port, subpath)
+        if response.direct_passthrough and flask.request.method == "GET":
+            # The body is still to be sent, and an event stream can take hours. The
+            # server closes the body itself: such a response gets no call_on_close.
+            response.response = ClosingIterator(
+                cast("Iterable[bytes]", response.response), in_use.pop_all().close
+            )
+    # Module scripts and fonts are CORS requests, and the page has no origin to
+    # name. Nothing here depends on who asks, so any origin may read the answer.
+    response.headers["Access-Control-Allow-Origin"] = "*"
+    # The address holds the ticket: do not send it to sites the page links to.
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response

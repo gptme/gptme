@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 from gptme.__version__ import __version__
 
 from ._macos_permissions import PermissionState
+from .api_v2_common import _CONTENT_EDITABLE_TOOLS
 
 # API versioning: the URL-prefix is the major version (/api/v2).
 # Increment CONTRACT_REVISION for additive (backward-compatible) changes;
@@ -45,7 +46,9 @@ API_VERSION = 2
 # `tool_call`. An older server silently skips the unknown role (HTTP 200,
 # possibly `already_acked`), so a separately released voice sidecar needs the
 # revision to tell whether tool-call turns are stored.
-CONTRACT_REVISION = 5
+# Revision 6 — optional /api/v2 "default_workspace" (server --default-workspace),
+# so clients can show where a new conversation will run before the first send.
+CONTRACT_REVISION = 6
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +139,11 @@ class SteerRequest(BaseModel):
     """Request to steer a running turn."""
 
     content: str = Field(..., description="User message to add to the running turn")
+    client_id: str | None = Field(
+        None,
+        description="Up to 100 characters. A message sent again with the same id "
+        "is accepted but not queued twice, even if the turn has ended.",
+    )
 
 
 class GenerateRequest(BaseModel):
@@ -223,6 +231,15 @@ class ApiCapabilities(BaseModel):
     )
 
 
+class DefaultWorkspaceInfo(BaseModel):
+    """The deployment's default workspace for new conversations."""
+
+    path: str = Field(..., description="Absolute workspace path")
+    agent_name: str | None = Field(
+        None, description="Agent name from the workspace's gptme.toml, if any"
+    )
+
+
 class ApiRootResponse(BaseModel):
     """Response from the V2 API root endpoint."""
 
@@ -242,6 +259,10 @@ class ApiRootResponse(BaseModel):
     provider_configured: bool = Field(
         True,
         description="Whether an LLM provider is configured. False means the server started in degraded mode with no API keys or cloud auth. Clients should surface onboarding UI when false.",
+    )
+    default_workspace: DefaultWorkspaceInfo | None = Field(
+        None,
+        description="Workspace applied to new conversations that name none (server --default-workspace). Null means either they get an isolated per-conversation workspace (@log), or the caller is unauthenticated: the path is deployment detail, so it is only advertised to authenticated requests.",
     )
 
 
@@ -422,7 +443,7 @@ class SubscriptionConnectStatusResponse(BaseModel):
     task_id: str = Field(..., description="Opaque task ID")
     status: str = Field(
         ...,
-        description="One of: pending, connected, error",
+        description="One of: pending, connected, error, cancelled",
     )
     provider: str = Field(..., description="Subscription provider slug")
     model: str | None = Field(
@@ -638,9 +659,11 @@ class ToolConfirmRequest(BaseModel):
     action: str = Field(..., description="Action: confirm, edit, skip, auto")
     content: str | None = Field(
         None,
-        description="Modified content (for edit action). Edit is refused with 400 "
-        "for native tool calls and for tools that run args rather than content, "
-        "such as gh; skip those calls instead.",
+        description=(
+            "Modified content (for edit action). Only supported for text-format "
+            f"calls to {', '.join(sorted(_CONTENT_EDITABLE_TOOLS))}; edit is refused "
+            "with 400 for native tool calls and all other tools — skip those calls instead."
+        ),
     )
     count: int | None = Field(None, description="Auto-confirm count (for auto action)")
 
@@ -752,6 +775,18 @@ class VoiceSessionRequest(BaseModel):
 
     provider: str | None = Field(
         None, description="Provider id; defaults to the server's default provider"
+    )
+
+
+class PreviewTicketResponse(BaseModel):
+    """Ticket for showing one preview port in a sandboxed iframe."""
+
+    ticket: str = Field(..., description="The ticket")
+    path: str = Field(
+        ..., description="Server path of the preview's root, with the ticket in it"
+    )
+    expires_in: float = Field(
+        ..., description="Seconds without use after which the ticket ends"
     )
 
 

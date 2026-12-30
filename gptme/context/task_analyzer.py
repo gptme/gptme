@@ -5,6 +5,8 @@ for context selection. It classifies tasks into types (diagnostic, fix, implemen
 exploration, refactor) and adjusts compression based on task complexity.
 """
 
+import functools
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -122,6 +124,108 @@ def extract_features(
     return features
 
 
+# Inflectional suffixes accepted after a keyword, e.g. "bugs", "fixes",
+# "fixed", "fixing", "implemented". Restricting matches to these suffixes
+# keeps whole-word matching from rejecting common inflections while still
+# rejecting unrelated words that merely contain a keyword ("bug" in "debug",
+# "add" in "padding" or "address").
+_INFLECTION_SUFFIXES = ("s", "es", "d", "ed", "ing")
+
+
+def _keyword_forms(keyword: str) -> set[str]:
+    """Return a keyword together with its common English inflections."""
+    forms = {keyword}
+    forms.update(keyword + suffix for suffix in _INFLECTION_SUFFIXES)
+    if keyword.endswith("e"):
+        # create -> creating/created
+        stem = keyword[:-1]
+        forms.update(stem + suffix for suffix in ("ing", "ed"))
+    if keyword.endswith("y"):
+        # simplify -> simplifies/simplified
+        stem = keyword[:-1]
+        forms.update(stem + suffix for suffix in ("ies", "ied"))
+    if keyword[-1] not in "aeiouwxy":
+        # debug -> debugging/debugged
+        doubled = keyword + keyword[-1]
+        forms.update(doubled + suffix for suffix in ("ing", "ed"))
+    return forms
+
+
+# Derived nouns, agent nouns and adjectives built on the same stem as a
+# keyword. The original substring check matched those of them that contain the
+# keyword literally (e.g. "implementation", "improvement", "correction",
+# "debugger"); forms that change the stem (e.g. "creation", "comparison") are
+# included as well. They are matched as whole words, so unrelated words that
+# merely contain a keyword ("bug" in "debug", "add" in "padding" or
+# "address") are still rejected.
+_DERIVED_FORMS: dict[str, tuple[str, ...]] = {
+    "debug": ("debugger", "debuggers"),
+    "investigate": (
+        "investigation",
+        "investigations",
+        "investigative",
+        "investigator",
+        "investigators",
+    ),
+    "problem": ("problematic",),
+    "implement": (
+        "implementation",
+        "implementations",
+        "implementer",
+        "implementers",
+    ),
+    "create": ("creation", "creations", "creator", "creators"),
+    "build": ("builder", "builders"),
+    "add": ("addition", "additions", "additional", "additionally"),
+    "new": ("newly",),
+    "fix": (
+        "fixer",
+        "fixers",
+        "bugfix",
+        "bugfixes",
+        "hotfix",
+        "hotfixes",
+        "quickfix",
+        "quickfixes",
+    ),
+    "resolve": ("resolver", "resolvers"),
+    "correct": (
+        "correction",
+        "corrections",
+        "corrective",
+        "correctly",
+        "correctness",
+    ),
+    "bug": ("buggy", "bugfix", "bugfixes"),
+    "explore": ("exploration", "explorations", "explorer", "explorers"),
+    "research": ("researcher", "researchers"),
+    "options": ("option", "optional", "optionally"),
+    "compare": ("comparison", "comparisons", "comparative"),
+    "alternatives": ("alternative", "alternatively"),
+    "refactor": ("refactorings",),
+    "restructure": ("restructurings",),
+    "reorganize": ("reorganization", "reorganizations"),
+    "improve": ("improvement", "improvements"),
+    "simplify": ("simplification", "simplifications"),
+}
+
+
+@functools.cache
+def _keyword_pattern(keyword: str) -> re.Pattern[str]:
+    all_forms = _keyword_forms(keyword) | set(_DERIVED_FORMS.get(keyword, ()))
+    forms = sorted(all_forms, key=len, reverse=True)
+    alternation = "|".join(re.escape(form) for form in forms)
+    return re.compile(rf"(?<!\w)(?:{alternation})(?!\w)")
+
+
+def _count_keyword_matches(prompt_lower: str, keywords: list[str]) -> int:
+    """Count keywords that occur as whole words, or inflections, in the prompt.
+
+    ``prompt_lower`` is the lowercased prompt text.
+    """
+    return sum(1 for kw in keywords if _keyword_pattern(kw).search(prompt_lower))
+
+
 def _extract_prompt_signals(prompt: str) -> dict[str, float]:
     """Extract keyword-based signals from prompt text.
 
@@ -165,14 +269,13 @@ def _extract_prompt_signals(prompt: str) -> dict[str, float]:
         "simplify",
     ]
 
-    # Count keyword matches
-    diagnostic_count = sum(1 for kw in diagnostic_keywords if kw in prompt_lower)
-    implementation_count = sum(
-        1 for kw in implementation_keywords if kw in prompt_lower
-    )
-    fix_count = sum(1 for kw in fix_keywords if kw in prompt_lower)
-    exploration_count = sum(1 for kw in exploration_keywords if kw in prompt_lower)
-    refactor_count = sum(1 for kw in refactor_keywords if kw in prompt_lower)
+    # Count keyword matches on whole words, so e.g. "bug" does not match
+    # inside "debug" and "add" does not match inside "padding"
+    diagnostic_count = _count_keyword_matches(prompt_lower, diagnostic_keywords)
+    implementation_count = _count_keyword_matches(prompt_lower, implementation_keywords)
+    fix_count = _count_keyword_matches(prompt_lower, fix_keywords)
+    exploration_count = _count_keyword_matches(prompt_lower, exploration_keywords)
+    refactor_count = _count_keyword_matches(prompt_lower, refactor_keywords)
 
     # Normalize scores (cap at 1.0)
     return {
@@ -250,6 +353,10 @@ def _extract_workspace_context(
         features.pattern_matches = reference_count
 
 
+# Upper bound on confidence when the prompt contains no task keywords
+_NO_KEYWORD_CONFIDENCE_CAP = 0.5
+
+
 def classify_task(features: TaskFeatures) -> TaskClassification:
     """Classify task based on extracted features.
 
@@ -271,7 +378,8 @@ def classify_task(features: TaskFeatures) -> TaskClassification:
     }
 
     # Rule 1: File impact classification
-    if features.files_to_modify <= 2 and features.new_files_count == 0:
+    few_files = features.files_to_modify <= 2 and features.new_files_count == 0
+    if few_files:
         scores["fix"] += 0.3
         scores["diagnostic"] += 0.2
 
@@ -309,7 +417,19 @@ def classify_task(features: TaskFeatures) -> TaskClassification:
 
     # Select primary type (highest score)
     primary_type = max(scores, key=lambda k: scores[k])
-    confidence = scores[primary_type]
+
+    # Confidence is the winner's share of the total score mass, so it reflects
+    # how clearly the primary type wins. Normalizing by the max score alone
+    # made the winner's score (and thus the confidence) always 1.0.
+    total_score = sum(scores.values())
+    confidence = scores[primary_type] / total_score if total_score > 0 else 0.0
+
+    # Without any prompt keywords, a "few files to modify" result rests on the
+    # default rule, which also applies when nothing is known about the task.
+    # Cap it below the low-confidence threshold so callers treat it as
+    # uncertain. Many or new files are evidence of their own, so no cap there.
+    if few_files and not any(v > 0 for v in features.prompt_signals.values()):
+        confidence = min(confidence, _NO_KEYWORD_CONFIDENCE_CAP)
 
     # Secondary types (score > 0.5)
     secondary_types = [k for k, v in scores.items() if k != primary_type and v > 0.5]
@@ -395,12 +515,21 @@ def select_compression_ratio(
         # Use higher ratio (less compression) to preserve references
         ratio = ratios["max"]
 
-    # Adjust for confidence
+    # Adjust for confidence. Confidence is the primary type's share of the
+    # total score, so with five task types even a clear winner usually scores
+    # well below the 0.9 that meant "high confidence" when confidence was
+    # normalised by the max score. A low share only triggers the conservative
+    # moderate ratio when the prompt itself gives no keyword evidence for the
+    # primary type (no keywords at all, or keywords for other types only);
+    # otherwise the per-type default is kept.
+    primary_signal = features.prompt_signals.get(
+        f"{classification.primary_type}_score", 0.0
+    )
     if classification.confidence >= 0.9:
         # High confidence → use default
         pass
-    elif classification.confidence < 0.6:
-        # Low confidence → use moderate compression (safer)
+    elif classification.confidence < 0.6 and primary_signal <= 0.0:
+        # Low confidence without prompt support → moderate compression (safer)
         ratio = 0.25
 
     # Adjust for workspace size

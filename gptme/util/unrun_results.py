@@ -15,6 +15,7 @@ Two checks, both against what the tools really returned:
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -475,6 +476,18 @@ def _test_claim_problem(history: Sequence[Message]) -> str | None:
     )
 
 
+def _failed(msg: Message) -> bool:
+    """Whether ``msg`` is the result of a call that failed."""
+    if msg.role != "system" or not _TOOL_OUTPUT.match(msg.content):
+        return False
+    return (
+        msg.content.startswith("Error during execution:")
+        or bool((msg.metadata or {}).get("tool_status"))
+        or re.search(r"^Return code: [1-9]\d*\s*\Z", msg.content, re.MULTILINE)
+        is not None
+    )
+
+
 def _file_claim_problem(
     paths: list[str], evidence: str, workspace: Path | None
 ) -> str | None:
@@ -501,6 +514,101 @@ def _file_claim_problem(
     return None
 
 
+def _json_objects(text: str) -> list[dict[str, str]]:
+    """Every JSON object in ``text``, nested ones too, with its values as JSON."""
+    decoder = json.JSONDecoder()
+    found: list[dict[str, str]] = []
+    at = text.find("{")
+    while at != -1:
+        try:
+            value, end = decoder.raw_decode(text, at)
+        except (ValueError, RecursionError):
+            end = at + 1
+        else:
+            todo = [value]
+            while todo:
+                item = todo.pop()
+                if isinstance(item, dict):
+                    found.append({k: json.dumps(v) for k, v in item.items()})
+                    todo.extend(item.values())
+                elif isinstance(item, list):
+                    todo.extend(item)
+        at = text.find("{", end)
+    return found
+
+
+def _outside_json(text: str) -> str:
+    """``text`` with every JSON object blanked out, so only printed text is left."""
+    decoder = json.JSONDecoder()
+    parts: list[str] = []
+    done = 0
+    at = text.find("{")
+    while at != -1:
+        try:
+            _, end = decoder.raw_decode(text, at)
+        except (ValueError, RecursionError):
+            end = at + 1
+        else:
+            parts += [text[done:at], " "]
+            done = end
+        at = text.find("{", end)
+    parts.append(text[done:])
+    return "".join(parts)
+
+
+# Values that nobody shortens or rounds.
+_EXACT = re.compile(r"-?\d+|true|false")
+
+
+# The `2.` or `2)` that starts an item of a numbered list is not a printed value.
+_LIST_NUMBER = re.compile(r"^[ \t]*\d+[.)](?=[ \t]+\S)", re.MULTILINE)
+
+
+def _exact_in_text(value: str, evidence: str) -> bool:
+    """Whether ``value`` appears as a whole token in the evidence outside any JSON.
+
+    A tool may print a value as text (``side=55``) rather than inside a JSON object,
+    so an unseen number is not an invention when the output names it there. The JSON
+    objects are left out: a value found under another key is not that key's value.
+    """
+    # Case-insensitive: Python prints a JSON `true` as `True`.
+    # A trailing `.` ends a sentence (`side set to 55.`) unless a word follows
+    # (`55.3`, `55.json`).
+    pattern = rf"(?<![\w.-]){re.escape(value)}(?!\w|\.\w)"
+    text = _LIST_NUMBER.sub("", _outside_json(evidence))
+    return re.search(pattern, text, re.IGNORECASE) is not None
+
+
+def _unreturned_object(shown: str, evidence: str) -> dict[str, str] | None:
+    """A shown JSON object that differs from every real one like it, or None.
+
+    Only objects with the same keys are compared, so a selection of fields is left
+    alone. So is a value no tool returned, unless it and all real ones under its key
+    are whole numbers or booleans: it may be shortened, rounded or reformatted. A
+    number or boolean that the evidence names outside the JSON (``side=55``) was
+    returned, just not as JSON, so it is left alone too.
+    """
+    if not (objects := [o for o in _json_objects(shown) if len(o) > 1]):
+        return None
+    real = _json_objects(evidence)
+    for obj in objects:
+        alike = [r for r in real if r.keys() == obj.keys()]
+        if (
+            alike
+            and obj not in alike
+            and all(
+                any(r[key] == value for r in alike)
+                or (
+                    all(_EXACT.fullmatch(v) for v in (value, *(r[key] for r in alike)))
+                    and not _exact_in_text(value, evidence)
+                )
+                for key, value in obj.items()
+            )
+        ):
+            return obj
+    return None
+
+
 def _shown_output_problem(answer: str, evidence: str) -> str | None:
     """Why a block shown as output is not backed by the tool results, or None."""
     lines = answer.split("\n")
@@ -520,10 +628,88 @@ def _shown_output_problem(answer: str, evidence: str) -> str | None:
                 "tool returned that. Show what the tools really returned, run it now, "
                 "or say plainly that it is what you expect."
             )
+        # Nearly every line can be real while the object they form is not.
+        if unreturned := _unreturned_object(
+            "\n".join(lines[first + 1 : last]), evidence
+        ):
+            text = ", ".join(f'"{k}": {v}' for k, v in unreturned.items())
+            if len(text) > 120:  # cut between entries, never inside an escape
+                text = text[:120].rsplit(", ", 1)[0] + ", ..."
+            return (
+                f"Your answer shows `{{{text}}}` in an output, but no tool "
+                "returned these values together. Show what the tools really "
+                "returned, run it now, or say plainly that it is what you expect."
+            )
     return None
 
 
-def _correction(kind: Literal["invented", "claim"], text: str) -> Message:
+_PICTURE = re.compile(r"\.(?:png|jpe?g|gif|webp)$", re.IGNORECASE)
+
+
+def _mentions(text: str, name: str) -> bool:
+    """Whether a file name appears as a whole name: `a.png` is not in `data.png`."""
+    return (
+        re.search(rf"(?<![\w.-]){re.escape(name)}(?!\w)", text, re.IGNORECASE)
+        is not None
+    )
+
+
+_PICTURE_WORD = re.compile(
+    r"\b(?:pictures?|images?|scans?|screenshots?|photos?)\b", re.IGNORECASE
+)
+
+
+def _unseen_picture_problem(
+    messages: Sequence[Message], turn_at: int, answer: str, claims_file: bool
+) -> str | None:
+    """Why an answer that rests on a picture the model never got is unbacked, or None.
+
+    A model without vision gets only a notice in place of the picture, and some
+    then write what the picture "shows" (gptme/gptme#6520). Text read by a tool
+    such as OCR is fine, but the check cannot tell where the text came from, so
+    it asks once. Telling an honest answer from an invented one by its wording was
+    a regex that every review round found a hole in, so an honest answer pays one
+    extra step instead.
+    """
+    from ..llm.models import get_default_model
+
+    model = get_default_model()
+    if model is None or model.supports_vision:
+        return None
+    request = messages[turn_at] if turn_at < len(messages) else None
+    if request is None:
+        return None
+    # Only pictures the request is about: named in it, or attached to it (an upload
+    # has no name in the text). A picture a tool or the model made on the way, a
+    # chart or a screenshot, is the model's own work and not one it failed to see.
+    attached = {Path(str(f)).name for f in request.files}
+    names: list[str] = []
+    for msg in messages:
+        for file in msg.files:
+            name = Path(str(file)).name
+            if (
+                _PICTURE.search(name)
+                and name not in names
+                and (name in attached or _mentions(request.content, name))
+            ):
+                names.append(name)
+    if not names:
+        return None
+    named = [name for name in names if _mentions(answer, name)]
+    # A written file counts only when the answer also speaks of a picture: "Saved the
+    # fix to foo.py" beside a picture of a traceback is not a claim about the picture.
+    if not named and not (claims_file and _PICTURE_WORD.search(answer)):
+        return None
+    return (
+        f"You never saw `{(named or names)[0]}`: this model cannot view pictures, and "
+        "the tool result only says that one was attached. If your answer says "
+        "anything about what is in it (rows, values, text, or a file written from it) "
+        "that did not come from a tool such as OCR, remove it and tell the user you "
+        "could not read the picture. If a tool did give you the text, say which."
+    )
+
+
+def _correction(kind: Literal["invented", "claim", "picture"], text: str) -> Message:
     from ..message import Message
 
     return Message(
@@ -590,15 +776,29 @@ def correction_after_step(
             "To quote an earlier result, put it in a code block.",
         )
 
-    if "claim" in sent or get_config().get_env_bool("GPTME_CHECK_CLAIMS") is False:
+    if get_config().get_env_bool("GPTME_CHECK_CLAIMS") is False:
         return None
+    # A claim correction was sent: those checks are done, the picture check is not.
+    spent = "claim" in sent
     # A compaction checkpoint repeats earlier results; it answers nobody.
     if "compaction_checkpoint_view" in (messages[turn_at].metadata or {}):
         return None
     calls = tool_uses(reply)
-    # Claims are judged on the final answer, not beside calls still to run.
+    # Claims are judged on the final answer, not beside calls still to run. With
+    # `complete` beside them no other answer follows: the model never saw a failure.
     if any(c.tool != "complete" for c in calls if c.is_runnable or c.call_id):
-        return None
+        if spent:
+            return None
+        failed = next(filter(_failed, messages[reply_at + 1 :]), None)
+        if failed is None or all(c.tool != "complete" for c in calls):
+            return None
+        command = (_ran_command(failed.content) or "a call").strip().split("\n")[0]
+        return _correction(
+            "claim",
+            "You ended the task in the same reply as your calls, before any result "
+            f"was there, and `{command[:120]}` failed. Read the results now, then "
+            "correct your answer or go on.",
+        )
     answer = _prose(reply.content)
     for call in calls:
         answer += "\n" + str((call.kwargs or {}).get("result") or call.content or "")
@@ -622,7 +822,11 @@ def correction_after_step(
         and not m.pinned
         and (is_tool_result_message(history, i) or _TOOL_OUTPUT.match(m.content))
     ]
-    if _claims_all_pass(answer) and (problem := _test_claim_problem(history)):
+    if (
+        not spent
+        and _claims_all_pass(answer)
+        and (problem := _test_claim_problem(history))
+    ):
         return _correction("claim", problem)
 
     evidence = "\n".join(
@@ -638,10 +842,24 @@ def correction_after_step(
         ]
     )
     paths = [m.group("path") for m in _claims(_FILE_WRITTEN, answer)]
-    if paths and (problem := _file_claim_problem(paths, evidence, workspace)):
+    if (
+        not spent
+        and paths
+        and (problem := _file_claim_problem(paths, evidence, workspace))
+    ):
         return _correction("claim", problem)
     shown = remove_reasoning(reply.content, drop_unclosed=True)
     # Without a single tool result, an "output" is an explanation, not a report.
-    if results and (problem := _shown_output_problem(shown, evidence)):
+    if not spent and results and (problem := _shown_output_problem(shown, evidence)):
         return _correction("claim", problem)
+    # Last: it shares the one claim correction and also fires on honest answers,
+    # so it must not take the place of a check that names a specific line.
+    # Pictures that went to the model since the user last spoke.
+    # Its own kind: a false alarm must not use up the budget of the claim checks.
+    if "picture" not in sent and (
+        problem := _unseen_picture_problem(
+            messages[:reply_at], turn_at, answer, bool(paths)
+        )
+    ):
+        return _correction("picture", problem)
     return None

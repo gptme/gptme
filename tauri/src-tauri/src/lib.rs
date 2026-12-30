@@ -24,8 +24,12 @@ use tauri_plugin_shell::ShellExt;
 use tauri_plugin_updater::UpdaterExt;
 
 mod computer_permissions;
+#[cfg(target_os = "linux")]
+mod deep_link_handler;
 mod downloads;
 mod lan_access;
+mod private_dirs;
+mod redact;
 use lan_access::{disable_lan_access, enable_lan_access, get_lan_access_status, LanAccess};
 
 const GPTME_SERVER_PORT: u16 = 5700;
@@ -741,7 +745,7 @@ fn auth_code_injection_js(code: &str) -> String {
 
 fn handle_deep_link_urls(app: &tauri::AppHandle, urls: Vec<url::Url>) {
     for url in &urls {
-        log::info!("Deep link received: {}", url);
+        log::info!("Deep link received: {}", redact::url(url));
 
         if let Some(code) = extract_auth_code(url) {
             log::info!("Auth code extracted from deep link, injecting into webview");
@@ -915,7 +919,7 @@ pub fn run() {
     #[cfg(desktop)]
     {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            log::info!("Single-instance callback: argv={:?}", argv);
+            log::info!("Single-instance callback: argv={:?}", redact::args(&argv));
 
             let urls: Vec<url::Url> = argv
                 .iter()
@@ -967,6 +971,7 @@ pub fn run() {
             get_lan_access_status,
         ])
         .setup(|app| {
+            private_dirs::make_private(app.handle());
             log::info!("Starting gptme application");
 
             // Build the config-defined main window here instead of letting
@@ -997,17 +1002,21 @@ pub fn run() {
                 } else {
                     log::info!("Deep-link scheme 'gptme://' registered");
                 }
+                // Also after an error: the plugin writes the entry before the
+                // steps that can fail.
+                #[cfg(target_os = "linux")]
+                if let Err(e) = deep_link_handler::unquote(app.handle()) {
+                    log::warn!("Failed to simplify the deep-link handler: {}", e);
+                }
             }
 
             if let Ok(Some(urls)) = app.deep_link().get_current() {
-                log::info!("App launched with deep link URLs: {:?}", urls);
                 handle_deep_link_urls(app.handle(), urls);
             }
 
             let handle = app.handle().clone();
             app.deep_link().on_open_url(move |event| {
                 let urls = event.urls();
-                log::info!("Deep link event received: {:?}", urls);
                 handle_deep_link_urls(&handle, urls);
             });
 

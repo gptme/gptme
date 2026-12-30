@@ -49,7 +49,7 @@ To select a provider and model, run ``gptme`` with the ``-m``/``--model`` flag s
     gptme "hello" -m grok-subscription/grok-4.6  # uses your SuperGrok subscription
     gptme "hello" -m gemini  # uses the current recommended Gemini model
     gptme "hello" -m groq/openai/gpt-oss-120b
-    gptme "hello" -m gptme/claude-sonnet-4-6  # use the gptme managed service as router
+    gptme "hello" -m gptme  # uses the current recommended model through gptme.ai
     gptme "hello" -m local/llama3.2:1b  # uses a local OpenAI-compatible server (e.g. ollama)
     gptme "hello" -m custom/model  # use a custom provider plugin
 
@@ -118,7 +118,7 @@ Each links to its setup details on :doc:`providers-supported`.
      - ``gptme-auth login``, or ``GPTME_CLOUD_API_KEY``
    * - :ref:`Local server <local-providers>`
      - ``local/``
-     - ``OPENAI_BASE_URL`` pointing at an OpenAI-compatible server
+     - none for Ollama; else ``OPENAI_BASE_URL`` pointing at an OpenAI-compatible server
 
 .. _default-models:
 

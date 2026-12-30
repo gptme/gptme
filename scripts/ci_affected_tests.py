@@ -254,13 +254,12 @@ def starts_gptme(source: str) -> bool:
                     and _is_gptme_module(module)
                 ):
                     return True
-        # f"{sys.executable} -m gptme" in a command line.
+        # f"{python} -m gptme" in a command line (any interpreter expression).
         elif isinstance(node, ast.JoinedStr):
             values = node.values
             for head, tail in zip(values, values[1:]):
                 if (
                     isinstance(head, ast.FormattedValue)
-                    and ast.unparse(head.value) == "sys.executable"
                     and isinstance(tail, ast.Constant)
                     and isinstance(tail.value, str)
                     and re.match(r" -m gptme\b", tail.value)

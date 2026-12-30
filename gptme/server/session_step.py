@@ -40,11 +40,15 @@ from ..llm.credential_errors import describe_provider_failure, tag_provider
 from ..llm.recovery import (
     RetryNotice,
     describe_failed_attempt,
+    empty_reply_ends_turn,
     generation_gate,
+    recover_generation,
     recovery_notifications,
+    recovery_scope,
 )
+from ..llm.retry_policy import is_out_of_credits
 from ..logmanager import LogManager, prepare_messages
-from ..logmanager.locking import hold_conversation
+from ..logmanager.locking import held_by_another_process, hold_conversation
 from ..message import Message, MessageMetadata
 from ..prompt_queue import (
     append_steer_prompts,
@@ -57,6 +61,7 @@ from ..tools import ToolUse, get_native_tools, stamp_tool_result_timing
 from ..tools._url_safety import set_session_allow_hosts
 from ..tools.autocompact.recovery import overflow_advice, recover_reply
 from ..tools.base import toolcall_re, unanswered_call_ids
+from ..tools.shell_job_marker import forget_lost_job, has_marks, lost_jobs
 from ..util.context_measurement import anchor_context_usage, input_log_digest
 from ..util.cost_tracker import CostTracker, session_id_for_logdir
 from ..util.reduce import ContextLimitError
@@ -86,7 +91,7 @@ from .approval_policy import (
     session_policy_allows,
 )
 from .pending_approvals import forget_pending_approval, save_pending_approvals
-from .risk_approval import assess_tool_risk
+from .risk_approval import assess_tool_risk, pending_save_diff
 from .session_cwd import publish_cwd, published_cwd, start_cwd
 from .session_models import (
     ConversationSession,
@@ -932,6 +937,89 @@ def _repair_dangling_calls(conversation_id: str, branch: str) -> bool:
     return True
 
 
+def _report_lost_jobs(conversation_id: str) -> None:
+    """Say which background jobs had no report yet when their server ended.
+
+    Their calls are answered ("reported automatically when it finishes"), so the
+    log looks fine while the user waits for a report that cannot come.
+    """
+    for path, job in lost_jobs(get_logs_dir() / conversation_id):
+        try:
+            manager = LogManager.load(conversation_id, branch=job["branch"], lock=False)
+        except FileNotFoundError:
+            # The branch is gone, and with it the call that started the job.
+            forget_lost_job(path)
+            continue
+        # The web UI keeps a message that starts like this visible (stepGrouping.ts).
+        note = manager.append(
+            Message(
+                "system",
+                "The gptme server restarted before it could report background shell "
+                f"job #{job['id']}: `{job['command']}`\n\n"
+                "Its result will not be reported.",
+            )
+        )
+        forget_lost_job(path)
+        SessionManager.add_event(
+            conversation_id,
+            {
+                "type": "message_added",
+                "message": msg2dict(note, manager.workspace, manager.logdir),
+            },
+        )
+
+
+# Conversations looked at by close_calls_of_ended_process in this process.
+_opened_conversations: set[str] = set()
+
+
+def close_calls_of_ended_process(conversation_id: str) -> None:
+    """Say in an opened conversation that a restart ended its running commands.
+
+    :func:`_repair_dangling_calls` closes such a call when the next message is
+    sent. Until then the conversation ends on a command that seems to run, and
+    the user waits for a result that cannot come.
+
+    Only a call of the last turn that an ended process made is closed here:
+    opening an old conversation must not rewrite its history. Caller holds
+    ``conversation_lock`` and has restored the approvals that still wait.
+    """
+    first_time = conversation_id not in _opened_conversations
+    if (
+        # Another server's job can be lost later, when that server ends.
+        not (first_time or has_marks(get_logs_dir() / conversation_id))
+        or SessionManager._conversation_busy(
+            conversation_id,
+            SessionManager.get_sessions_for_conversation(conversation_id),
+        )
+        # A terminal that has the conversation open may be running the call.
+        or held_by_another_process(get_logs_dir() / conversation_id)
+    ):
+        return
+    try:
+        with hold_conversation(get_logs_dir() / conversation_id):
+            if first_time:
+                messages = LogManager.load(
+                    conversation_id, branch="main", lock=False
+                ).log.messages
+                reply = next(
+                    (m for m in reversed(messages) if m.role == "assistant"), None
+                )
+                if (
+                    reply is not None
+                    and reply.timestamp.astimezone() < _PROCESS_STARTED
+                    and unanswered_call_ids(messages)
+                ):
+                    _repair_dangling_calls(conversation_id, "main")
+            _report_lost_jobs(conversation_id)
+            _opened_conversations.add(conversation_id)
+    except Exception:
+        # The next connection tries again. The event stream must open regardless.
+        logger.warning(
+            "Could not close the ended calls of %s", conversation_id, exc_info=True
+        )
+
+
 def _mark_if_revoked(session: ConversationSession, tool_id: str, msg: Message):
     """Turn a revoked or deleted worker's result into a plain note.
 
@@ -976,17 +1064,30 @@ _STATUS_LABEL_RE = re.compile(
 # (429). Any other early error, including a provider 401 (our own key is bad),
 # is a server fault and stays a 500.
 _CALLER_ACTIONABLE_STATUSES = frozenset({402, 429})
+# A 429 carrying this code is the operator's own OpenAI account out of credits,
+# which the caller cannot fix or wait out: a server fault, so callers must not
+# back off and retry it as a rate limit. ``usage_limit_reached`` is not listed:
+# it is a plan cap that resets, and per-user allowance limits may use it too.
+_OPERATOR_QUOTA_CODE = "insufficient_quota"
 
 
-def _early_error_status(error: object) -> int:
+def _early_error_status(error: object, code: object = None) -> int:
     """HTTP status for an error event the step endpoint sees while a step starts.
 
     The provider's status survives only as an ``Error code: 402 - ...`` label
     in the error text; a quota refusal returned as 500 reads as a server fault.
+    *code* is the event's own ``code``: the text shown to people drops it.
     """
-    match = _STATUS_LABEL_RE.match(str(error).strip())
+    text = str(error).strip()
+    match = _STATUS_LABEL_RE.match(text)
     if match and int(match.group(1)) in _CALLER_ACTIONABLE_STATUSES:
-        return int(match.group(1))
+        status = int(match.group(1))
+        # Only a 429 is rewritten: a 402 stays the caller's own payment refusal.
+        if status == 429 and (
+            code == _OPERATOR_QUOTA_CODE or _OPERATOR_QUOTA_CODE in text
+        ):
+            return 500
+        return status
     return 500
 
 
@@ -1002,18 +1103,20 @@ _PAYMENT_REASON_RE = re.compile(
 
 # Words of an HTTP status rendering. A reason made only of these
 # (``HTTP 402 Payment Required``, ``Payment Required (402)``) restates the
-# label. Version digits (``HTTP/1.1`` → ``1``) are accepted separately:
-# ``[^\W_]+`` splits them out of the protocol token.
+# label. Strip an HTTP protocol version (``HTTP/1.1``, ``HTTP/2``) before
+# tokenizing so arbitrary numbers (amounts, error codes, dates) are kept.
 _PAYMENT_STATUS_WORDS = frozenset(
     {"http", "status", "error", "code", "402", "payment", "required"}
 )
+_HTTP_VERSION_RE = re.compile(r"\bhttp/\d+(?:\.\d+)?\b", re.IGNORECASE)
 
 
 def _is_uninformative_payment_reason(reason: str) -> bool:
     """True for a status phrase, a bare machine code, or a null scalar."""
     text = reason.strip().rstrip(".").strip("'\"")
-    words = re.findall(r"[^\W_]+", text.lower())
-    if words and all(word in _PAYMENT_STATUS_WORDS or word.isdigit() for word in words):
+    normalized = _HTTP_VERSION_RE.sub("http", text)
+    words = re.findall(r"[^\W_]+", normalized.lower())
+    if words and all(word in _PAYMENT_STATUS_WORDS for word in words):
         return True
     return bool(
         re.fullmatch(
@@ -1075,7 +1178,7 @@ def classify_generation_error(error_message: str) -> str:
             "Add credits or switch models, then retry."
         )
     # describe_rejected_credentials' text already says what to do: only label it
-    if re.match(r"^\S+ rejected the (?:api key|sign-in) \(401:", lowered):
+    if re.match(r"^\S+ rejected the (?:api key|sign-in) \(\d{3}:", lowered):
         return f"Authentication failed — {error_message}"
     if (
         status_code == "401"
@@ -1089,15 +1192,38 @@ def classify_generation_error(error_message: str) -> str:
     return error_message
 
 
+# The web UI recognizes this text and offers to set up a provider.
+NO_MODEL_ERROR = "No model specified and no default model set"
+
+
 def _persist_generation_error(
     manager: LogManager,
     session: ConversationSession,
     error_message: str,
 ) -> None:
-    """Persist a visible generation error message and notify SSE clients."""
+    """Persist a visible generation error message and notify SSE clients.
+
+    For the user only: a model that reads an old refusal ("allowance used up")
+    believes it still holds, and declines to go on with the task.
+    """
     message = classify_generation_error(error_message)
-    _append_and_notify(manager, session, Message("system", f"Error: {message}"))
+    _append_and_notify(
+        manager, session, Message("system", f"Error: {message}", ui_only=True)
+    )
     manager.write()
+
+
+def _persist_no_model_error(
+    conversation_id: str, session: ConversationSession, branch: str
+) -> None:
+    """Keep the reason an unanswered message got no reply, also after a reload."""
+    try:
+        manager = LogManager.load(conversation_id, branch=branch, lock=False)
+        # Once per message: a retry would only repeat it.
+        if manager.log.messages and manager.log.messages[-1].role == "user":
+            _persist_generation_error(manager, session, NO_MODEL_ERROR)
+    except Exception:
+        logger.warning("Could not save the error to the conversation", exc_info=True)
 
 
 def _auto_name_and_notify(
@@ -2284,6 +2410,10 @@ def step(
     model_meta = get_model(model)
     set_default_model(model_meta)
     record_runtime_selection(model, "api_request")
+    if "/" not in model:
+        # `gptme -m claude-sonnet-5-5` or `-m openai-subscription` is saved in the
+        # chat as typed, but everything below needs to know the provider.
+        model = model_meta.full
 
     # Trigger SESSION_START hook for new conversations
     assistant_messages = [m for m in manager.log.messages if m.role == "assistant"]
@@ -2586,83 +2716,95 @@ def step(
                         with sibling.step_lock:
                             sibling.tool_palette = None
 
-            try:
-                if stream:
-                    stream_wrapper = _stream(
-                        generation_msgs,
-                        model,
-                        tools,
-                        max_tokens=effective_max_tokens,
-                        temperature=effective_temperature,
-                        top_p=effective_top_p,
-                    )
-                    chunks: Iterable[str] = stream_wrapper
-                else:
-                    response, metadata = _chat_complete(
-                        generation_msgs,
-                        model,
-                        tools,
-                        max_tokens=effective_max_tokens,
-                        temperature=effective_temperature,
-                        top_p=effective_top_p,
-                    )
-                    chunks = [response]  # Wrap in list to iterate
-                    stream_wrapper = None
+            stream_wrapper = None
 
-                for token in (char for chunk in chunks for char in chunk):
-                    # check if interrupted
-                    if (
-                        not session.generating
-                        or session.interrupted
-                        or session.step_seq != my_step_seq
-                    ):
-                        output += INTERRUPTED_SUFFIX
-                        break
+            def request() -> None:
+                nonlocal output, tooluses, invented, metadata, stream_wrapper
+                # A replay starts over: the failed attempt's text is not kept.
+                output, tooluses, invented = "", [], False
+                sse_token_batch.clear()
+                try:
+                    if stream:
+                        stream_wrapper = _stream(
+                            generation_msgs,
+                            model,
+                            tools,
+                            max_tokens=effective_max_tokens,
+                            temperature=effective_temperature,
+                            top_p=effective_top_p,
+                        )
+                        chunks: Iterable[str] = stream_wrapper
+                    else:
+                        response, metadata = _chat_complete(
+                            generation_msgs,
+                            model,
+                            tools,
+                            max_tokens=effective_max_tokens,
+                            temperature=effective_temperature,
+                            top_p=effective_top_p,
+                        )
+                        chunks = [response]  # Wrap in list to iterate
+                        stream_wrapper = None
 
-                    output += token
-                    sse_token_batch.append(token)
+                    for token in (char for chunk in chunks for char in chunk):
+                        # check if interrupted
+                        if (
+                            not session.generating
+                            or session.interrupted
+                            or session.step_seq != my_step_seq
+                        ):
+                            output += INTERRUPTED_SUFFIX
+                            break
 
-                    # The model may start writing a tool result itself: stop
-                    # there (gptme/gptme#6520).
-                    if token == "\n" and (
-                        cut := cut_while_streaming(output, generation_msgs, tool_format)
-                    ):
-                        output, invented = cut, True
+                        output += token
+                        sse_token_batch.append(token)
+
+                        # The model may start writing a tool result itself: stop
+                        # there (gptme/gptme#6520).
+                        if token == "\n" and (
+                            cut := cut_while_streaming(
+                                output, generation_msgs, tool_format
+                            )
+                        ):
+                            output, invented = cut, True
+                            tooluses = list(
+                                ToolUse.iter_from_content(
+                                    output, tool_format_override=tool_format
+                                )
+                            )
+                            sse_token_batch.clear()
+                            break
+
+                        # Flush batch: on newline (tool detection needs it) or at batch cap
+                        if token == "\n" or len(sse_token_batch) >= _SSE_BATCH_SIZE:
+                            _flush_sse_batch()
+
+                        # Check for complete tool uses on \n.
+                        # For native "tool" format, multiple calls arrive as separate
+                        # lines in the same turn — skip the early break and let the
+                        # stream finish so iter_from_content sees all of them.
+                        if "\n" in token and tool_format != "tool":
+                            if tooluses := list(
+                                ToolUse.iter_from_content(
+                                    output, tool_format_override=tool_format
+                                )
+                            ):
+                                _flush_sse_batch()  # flush remaining before break
+                                break
+                    else:
                         tooluses = list(
                             ToolUse.iter_from_content(
                                 output, tool_format_override=tool_format
                             )
                         )
-                        sse_token_batch.clear()
-                        break
 
-                    # Flush batch: on newline (tool detection needs it) or at batch cap
-                    if token == "\n" or len(sse_token_batch) >= _SSE_BATCH_SIZE:
-                        _flush_sse_batch()
+                except Exception as error:
+                    mark_llm_reply_origin(error, output_emitted=bool(output))
+                    tag_provider(error, model_meta.full)
+                    raise
 
-                    # Check for complete tool uses on \n.
-                    # For native "tool" format, multiple calls arrive as separate
-                    # lines in the same turn — skip the early break and let the
-                    # stream finish so iter_from_content sees all of them.
-                    if "\n" in token and tool_format != "tool":
-                        if tooluses := list(
-                            ToolUse.iter_from_content(
-                                output, tool_format_override=tool_format
-                            )
-                        ):
-                            _flush_sse_batch()  # flush remaining before break
-                            break
-                else:
-                    tooluses = list(
-                        ToolUse.iter_from_content(
-                            output, tool_format_override=tool_format
-                        )
-                    )
-
-            except Exception as error:
-                mark_llm_reply_origin(error, output_emitted=bool(output))
-                tag_provider(error, model_meta.full)
-                raise
+            # A connection that drops halfway through is asked again, as in reply().
+            recover_generation(request)
 
             # Flush any remaining buffered tokens before completion
             _flush_sse_batch()
@@ -2708,7 +2850,12 @@ def step(
 
         def notify_retry(notice: RetryNotice) -> None:
             # Without this the client only sees a spinner while attempts fail.
-            if retry_allowed():
+            with session.step_lock:
+                if not retry_allowed():
+                    return
+                # Clients drop the half reply now, so a stop must not save it.
+                if session.streamed_reply is not None:
+                    session.streamed_reply.chunks.clear()
                 SessionManager.add_event(
                     conversation_id,
                     {
@@ -2717,6 +2864,7 @@ def step(
                         "max_attempts": notice.max_attempts,
                         "delay": notice.delay,
                         "reason": describe_failed_attempt(notice.error)
+                        or (notice.partial_output and "The reply broke off")
                         or type(notice.error).__name__,
                     },
                 )
@@ -2726,18 +2874,38 @@ def step(
                 raise InterruptedError("Step no longer owns generation")
 
         # The gate ends a retry backoff on Stop, before another paid request.
-        with (
-            recovery_notifications(notify_retry, adapter_retries=True),
-            generation_gate(stop_retrying),
-        ):
-            msg = recover_reply(
-                manager,
-                msgs,
-                model_meta.full,
-                generate,
-                lambda messages: prepare_messages(messages, logdir=manager.logdir),
-                retry_guard=overflow_guard,
-            )
+        ended_empty = False
+        try:
+            with (
+                recovery_notifications(notify_retry, adapter_retries=True),
+                generation_gate(stop_retrying),
+                recovery_scope(),
+                # An empty reply is reported at once: asking again rarely helps.
+                empty_reply_ends_turn(),
+            ):
+                msg = recover_reply(
+                    manager,
+                    msgs,
+                    model_meta.full,
+                    generate,
+                    lambda messages: prepare_messages(messages, logdir=manager.logdir),
+                    retry_guard=overflow_guard,
+                )
+        except EmptyStreamError as exc:
+            from ..chat import _empty_reply_ends_turn  # fmt: skip
+            from ..tools.complete import empty_reply_marker  # fmt: skip
+
+            if not (
+                exc.empty_message
+                and exc.normal_finish
+                and _empty_reply_ends_turn(manager.log.messages, arrived=True)
+            ):
+                raise
+            # The model's last message arrived and is empty: it has nothing to add
+            # to what the tools did. The turn ends like after a text reply, but
+            # only a hidden marker is kept, no empty reply (#4222).
+            msg = empty_reply_marker(headless=False)
+            ended_empty = True
 
         # A successful retry can race an interrupt or replacement step: the last
         # overflow_guard check finished before this point, so re-verify ownership
@@ -2768,10 +2936,12 @@ def step(
         # Trigger GENERATION_POST hooks (as the CLI loop does after `reply()`).
         # Like the CLI, yielded messages are only logged: the reply is already
         # committed, and hooks that need to act do so via side effects.
-        if generation_post_msgs := trigger_hook(
-            HookType.GENERATION_POST,
-            message=msg,
-            workspace=workspace,
+        if not ended_empty and (
+            generation_post_msgs := trigger_hook(
+                HookType.GENERATION_POST,
+                message=msg,
+                workspace=workspace,
+            )
         ):
             for generation_post_msg in generation_post_msgs:
                 logger.debug(f"Generation post hook yielded: {generation_post_msg}")
@@ -2824,13 +2994,14 @@ def step(
                 return
             manager.write(sync=True)
             logger.debug("Generation complete")
-            SessionManager.add_event(
-                conversation_id,
-                {
-                    "type": "generation_complete",
-                    "message": msg2dict(msg, manager.workspace, manager.logdir),
-                },
-            )
+            if not ended_empty:  # no reply to show: step_complete says it's over
+                SessionManager.add_event(
+                    conversation_id,
+                    {
+                        "type": "generation_complete",
+                        "message": msg2dict(msg, manager.workspace, manager.logdir),
+                    },
+                )
 
             if stopped:
                 session.checkpoint_needs_continuation = False
@@ -2852,6 +3023,13 @@ def step(
         first_auto_id: str | None = None
         # Before the locks: the check for a tmux call asks tmux for the pane's directory.
         warnings = [guardrail_warning(tooluse) for tooluse in tooluses]
+        # Only for the first call: one before it could still change the file.
+        # refresh_guardrail_warnings fills it in for the others when their turn comes.
+        save_diff = (
+            pending_save_diff(tooluses[0], workspace, current_workspace())
+            if tooluses
+            else None
+        )
         # An interrupt can land after the reply commits. It revokes this epoch
         # and clears pending_tools, so check and register under one lock hold:
         # approvals registered afterwards would block every later /step and
@@ -2895,6 +3073,7 @@ def step(
                     risk_class=risk.risk_class if risk else None,
                     approval_reason=risk.reason if risk else None,
                     guardrail_warning=warning,
+                    save_diff=save_diff if tooluse is tooluses[0] else None,
                     branch=branch,
                     assistant_msg_timestamp=msg.timestamp,
                     max_tokens=max_tokens,
@@ -2950,7 +3129,9 @@ def step(
                 for tool_id in list(session._executing_tools)
             )
         ):
-            skill_outcome = "completed" if output.strip() else "abandoned"
+            skill_outcome = (
+                "completed" if ended_empty or output.strip() else "abandoned"
+            )
             turn_over = True
 
         # Start execution for only the first auto-confirm tool.
@@ -2975,6 +3156,7 @@ def step(
                         max_tokens=max_tokens,
                         temperature=temperature,
                         top_p=top_p,
+                        model_is_default=True,
                     )
         if first_auto_id is None and not session.pending_tools:
             # A checkpoint request is a real follow-up turn, not a status
@@ -3065,9 +3247,10 @@ def step(
                     _persist_generation_error(manager, session, error_message)
             except Exception:
                 logger.exception("Failed to persist generation error message")
-            SessionManager.add_event(
-                conversation_id, {"type": "error", "error": error_message}
-            )
+            failure_event: ErrorEvent = {"type": "error", "error": error_message}
+            if is_out_of_credits(e):
+                failure_event["code"] = _OPERATOR_QUOTA_CODE
+            SessionManager.add_event(conversation_id, failure_event)
     finally:
         # Only release generating if this step still owns the reservation.
         # A fast tool may finish, increment step_seq, set generating=True for
@@ -3321,9 +3504,11 @@ def _dispatch_pending_tool_continuation(conversation_id: str) -> bool | None:
 def refresh_guardrail_warnings(
     conversation_id: str, session: ConversationSession, branch: str
 ) -> None:
-    """Work out again what the guardrail warns about for the calls that still wait.
+    """Work out again what the guardrail warns about for the calls that still wait,
+    and what the next one changes if it is a ``save``.
 
-    A call before them may have changed the directory their paths resolve against.
+    A call before them may have changed the directory their paths resolve against,
+    or the file.
     That is the published directory, where the next call starts, not the one of the
     caller: a worker's own shell can be behind it (a sibling published a ``cd``
     meanwhile) or somewhere else (an interrupt revoked the worker).
@@ -3346,20 +3531,30 @@ def refresh_guardrail_warnings(
             and tool_id not in session.handled_tools
         ]
 
-    def check_waiting() -> list[str | None]:
+    def check_waiting() -> list[tuple[str | None, str | None]]:
         start_workspace_context(workspace, cwd)
-        return [guardrail_warning(tool.tooluse) for tool in waiting]
+        return [
+            (
+                guardrail_warning(tool.tooluse),
+                pending_save_diff(tool.tooluse, workspace, cwd)
+                if tool is waiting[0]
+                else None,
+            )
+            for tool in waiting
+        ]
 
     # In a copy of the context: the caller keeps its own shell and directory.
-    warnings = contextvars.copy_context().run(check_waiting)
+    checks = contextvars.copy_context().run(check_waiting)
     with SessionManager.conversation_lock(conversation_id):
         changed = False
-        for tool, warning in zip(waiting, warnings, strict=True):
+        for tool, (warning, save_diff) in zip(waiting, checks, strict=True):
             if check < tool.guardrail_check:
                 continue
             tool.guardrail_check = check
-            changed = changed or warning != tool.guardrail_warning
+            now = (tool.guardrail_warning, tool.save_diff)
+            changed = changed or (warning, save_diff) != now
             tool.guardrail_warning = warning
+            tool.save_diff = save_diff
         if changed:
             from .api_v2_sessions import _publish_tool_state
 
@@ -3385,6 +3580,7 @@ def start_tool_execution(
     max_tokens: int | None = None,
     temperature: float | None = None,
     top_p: float | None = None,
+    model_is_default: bool = False,
 ) -> threading.Thread:
     """Execute a tool and handle its output.
 
@@ -3398,6 +3594,9 @@ def start_tool_execution(
     that tool execution reads from and writes to the correct branch, and so that
     the continuation step (started after all tools finish) also runs on the same
     branch.  Defaults to ``"main"`` to match the default in ``step()``.
+
+    ``model_is_default`` says that the caller's context already has ``model`` as
+    its default model, as in ``step()``, so it need not be looked up again.
     """
 
     # Capture the generation epoch at queue time, not thread-start time. If an
@@ -3467,6 +3666,26 @@ def start_tool_execution(
                 server=True,
                 saved_tools=chat_config._saved_tools,
             )
+
+            # An approved tool starts from the HTTP request's context, where the
+            # default is still the server's model. Hooks and compaction must use
+            # the conversation's.
+            if not model_is_default:
+                from ..llm.models import ModelMeta, get_model, set_default_model
+
+                try:
+                    model_meta = get_model(model)
+                except Exception:
+                    # A failed catalog lookup must not stop an approved tool.
+                    logger.warning(
+                        "Could not look up model %s; assuming a 128k context",
+                        model,
+                        exc_info=True,
+                    )
+                    model_meta = ModelMeta(
+                        provider="unknown", model=model, context=128_000
+                    )
+                set_default_model(model_meta)
 
             # Execute tools serially. When break_on_tooluse=False, a single
             # assistant message may contain multiple tool uses. After completing

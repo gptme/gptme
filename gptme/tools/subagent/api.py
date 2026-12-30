@@ -49,6 +49,7 @@ def _without_inprocess_cwd_pin(fn: _F) -> _F:
     return wrapper  # type: ignore[return-value]
 
 
+from ...util.interrupt import stop_worker_tool
 from ...util.workspace import current_workspace, resolve_in_workspace
 from .. import get_session_allowlist, set_session_allowlist
 from .._url_safety import (
@@ -59,13 +60,14 @@ from .._url_safety import (
 from . import execution as _exec
 from .concurrency import get_slot_sem
 from .control import append_control_op, discard_control_ops
-from .hooks import notify_completion
+from .hooks import mark_result_delivered, notify_completion
 from .persistence import (
     load_subagent_by_id,
     persist_subagent_meta,
     remove_subagent_meta,
     scan_rehydrate_subagents,
 )
+from .stop import stop_subagents_of
 from .types import (
     ReturnType,
     Role,
@@ -716,8 +718,8 @@ def _spawn_subagent(
             marks the subagent result as ``"timeout"`` after ``max_time`` seconds
             and delivers a timeout status notification via the LOOP_CONTINUE hook.
             In subprocess mode the child process is terminated. In thread mode
-            the child stops at its next step boundary; an in-flight call can
-            finish first. Defaults to ``None`` (no limit).
+            the command or provider read in progress is stopped, and the child
+            ends at its next step boundary. Defaults to ``None`` (no limit).
 
             Use this for defensive orchestration (prevent a stuck subagent from
             blocking the parent) or hard time budgets in autonomous sessions.
@@ -958,13 +960,8 @@ def _spawn_subagent(
         if not workdir_path.is_dir():
             raise ValueError(f"workdir is not a directory: {workdir_path}")
 
-    # Clear any stale cached result for this agent_id before starting a new run.
-    # Without this, a reused deterministic id (e.g. "<item>-s0" in a pipeline) can
-    # return the previous run's terminal result from the shared cache, hiding the
-    # current run entirely.
-    with _subagent_results_lock:
-        _subagent_results.pop(agent_id, None)
-
+    # Each path below drops the ID's cached result when it registers the new run, so
+    # that a reused ID doesn't return the old one. A refused call must keep it.
     if mode == "planner":
         if context_turns is not None:
             logger.warning(
@@ -1066,6 +1063,9 @@ def _spawn_subagent(
 
     # Validate backend restrictions and tool selection before isolation allocation.
     parent_tool_allowlist = get_session_allowlist()
+    # Capture before the child thread starts: a fresh context defaults
+    # ``_get_allow_hosts()`` to None (unrestricted). See #6730.
+    parent_allow_hosts = _exec._capture_parent_allow_hosts()
     # Captured in the spawning session's context: the launcher/child thread is a
     # plain thread that does not inherit ContextVars (#6729).
     from ...hooks.confirm import (  # fmt: skip
@@ -1079,14 +1079,15 @@ def _spawn_subagent(
         raise ValueError(
             "ACP cannot enforce the parent tool allowlist; use thread or subprocess mode."
         )
+    if use_acp and parent_allow_hosts is not None:
+        raise ValueError(
+            "ACP cannot enforce the parent host allowlist; use thread or subprocess mode."
+        )
     tools_arg = (
         _exec._capture_subprocess_tools(profile, parent_tool_allowlist)
         if use_subprocess and not use_acp
         else None
     )
-    # The launcher thread starts with a fresh context, where the host allowlist
-    # reads as None (unrestricted); capture the parent's here.
-    parent_allow_hosts = _get_allow_hosts()
 
     # Preserve the pre-isolation workspace so clarification replies can recreate
     # isolation even when the original workspace was not a Git repository.
@@ -1216,6 +1217,7 @@ def _spawn_subagent(
                         _exec._summarize_result(result, max_chars=2000),
                         parent_logdir=parent_logdir,
                         parent_branch=parent_branch,
+                        run=own_run,
                     )
                 except Exception as e:
                     logger.error(f"ACP subagent {agent_id} failed: {e}", exc_info=True)
@@ -1231,6 +1233,7 @@ def _spawn_subagent(
                         f"ACP error: {e}",
                         parent_logdir=parent_logdir,
                         parent_branch=parent_branch,
+                        run=own_run,
                     )
                 finally:
                     # ACP always caches a result above before reaching this
@@ -1357,6 +1360,8 @@ def _spawn_subagent(
                         context_include=context_include,
                         output_schema=output_schema_str,
                         output_schema_dict=output_schema_dict,
+                        # A schema needs a `complete` call, not a text answer.
+                        stop_on_answer=output_schema is None,
                         profile=profile,
                         reasoning_effort=reasoning_effort,
                         context_window=context_window,
@@ -1370,14 +1375,7 @@ def _spawn_subagent(
                 # Subagent is a frozen dataclass; install the live process on the
                 # pre-registered object so queued agents become inspectable once
                 # they leave the semaphore.
-                with sa._cancel_lock:
-                    object.__setattr__(sa, "process", process)
-                    cancelled_before_publish = sa.cancel_event.is_set()
-                    if cancelled_before_publish:
-                        object.__setattr__(sa, "_reap_started", True)
-                    launch_ready.set()
-                if cancelled_before_publish:
-                    _exec._reap_pipeline_subprocess(sa, process)
+                _publish_process(sa, process, launch_ready)
                 # Monitor blocks until the process finishes (slot stays acquired)
                 _exec._monitor_subprocess(sa)
             except Exception as e:
@@ -1395,6 +1393,7 @@ def _spawn_subagent(
                         f"Subprocess failed: {e}",
                         parent_logdir=sa.parent_logdir,
                         parent_branch=sa.parent_branch,
+                        run=sa,
                     )
                 _exec._cleanup_isolation(sa)
             finally:
@@ -1512,6 +1511,7 @@ def _spawn_subagent(
                         require_confirmation=require_confirmation,
                         server_read_checks=server_read_checks,
                         parent_tool_allowlist=parent_tool_allowlist,
+                        parent_allow_hosts=parent_allow_hosts,
                         prompt=prompt,
                         logdir=logdir,
                         model=model_name,
@@ -1563,6 +1563,7 @@ def _spawn_subagent(
                             f"Execution failed: {e}{notice}",
                             parent_logdir=parent_logdir,
                             parent_branch=parent_branch,
+                            run=sa,
                         )
                     except Exception as notify_err:
                         logger.warning(f"Failed to notify subagent error: {notify_err}")
@@ -1610,6 +1611,7 @@ def _spawn_subagent(
                             summary,
                             parent_logdir=sa.parent_logdir,
                             parent_branch=sa.parent_branch,
+                            run=sa,
                         )
                     except Exception as e:
                         logger.warning(f"Failed to notify subagent completion: {e}")
@@ -1642,6 +1644,7 @@ def _spawn_subagent(
             process=None,
             execution_mode="thread",
             parent_tool_allowlist=parent_tool_allowlist,
+            parent_allow_hosts=parent_allow_hosts,
             workdir=workspace,
             base_workdir=base_workdir,
             isolated=bool(isolated),
@@ -1701,6 +1704,21 @@ def _public_subagent(fn: Callable[_P, Subagent | None]) -> Callable[_P, None]:
 subagent = _public_subagent(_spawn_subagent)
 
 
+def _publish_process(
+    sa: Subagent, process: subprocess.Popen, ready: threading.Event | None = None
+) -> None:
+    """Make a launched process visible, or end it if ``sa`` was cancelled meanwhile."""
+    with sa._cancel_lock:
+        object.__setattr__(sa, "process", process)
+        cancelled = sa.cancel_event.is_set()
+        if cancelled:
+            object.__setattr__(sa, "_reap_started", True)
+        if ready is not None:
+            ready.set()
+    if cancelled:
+        _exec._reap_pipeline_subprocess(sa, process)
+
+
 def _timeout_subagent(
     agent_id: str, max_time: float, expected_run: Subagent | None = None
 ) -> None:
@@ -1740,9 +1758,10 @@ def _timeout_subagent(
         )
     elif sa.execution_mode == "thread":
         if sa.thread is not None:
+            stop_worker_tool(sa.thread)
             abort_thread(sa.thread)
         logger.info(
-            "Subagent '%s' timed out after %ss; aborting a registered provider read.",
+            "Subagent '%s' timed out after %ss; stopping its tool or provider read.",
             agent_id,
             max_time,
         )
@@ -1753,7 +1772,10 @@ def _timeout_subagent(
         f"Timed out after {max_time}s",
         parent_logdir=sa.parent_logdir,
         parent_branch=sa.parent_branch,
+        run=sa,
     )
+    if sa.execution_mode == "thread":
+        stop_subagents_of(sa, "Its parent sub-agent timed out")
 
 
 def subagent_cancel(agent_id: str) -> str:
@@ -1764,10 +1786,11 @@ def subagent_cancel(agent_id: str) -> str:
     then sends SIGTERM (and SIGKILL after 5s) as escalation.
 
     For thread-mode subagents, writes the cancel op and marks the result cache.
-    A non-streaming read on that worker's private HTTP client is aborted once
-    its socket is registered, so a call blocked before response headers can
-    raise and the worker can exit. The shared provider client is not closed
-    and the thread is not killed. A call that has not reached the provider
+    The tool it is running is stopped, as Ctrl+C does, along with the command it
+    started. A non-streaming read on that worker's private HTTP client is
+    aborted once its socket is registered, so a call blocked before response
+    headers can raise and the worker can exit. The shared provider client is
+    not closed. A call that has not reached the provider
     stops at the cancel flag or its next STEP_PRE checkpoint. A user-supplied
     transport is not replaced, and a connect that has not exposed a socket yet
     is not aborted.
@@ -1812,6 +1835,8 @@ def _cancel_pipeline_attempt(sa: Subagent) -> str:
         if sa.execution_mode == "subprocess" and process is not None:
             _exec._reap_pipeline_subprocess(sa, process)
     if sa.execution_mode == "thread" and cancelled:
+        if sa.thread is not None:
+            stop_worker_tool(sa.thread)
         with _subagents_lock:
             current = next(
                 (s for s in reversed(_subagents) if s.agent_id == sa.agent_id), None
@@ -1822,14 +1847,13 @@ def _cancel_pipeline_attempt(sa: Subagent) -> str:
                 except OSError:
                     # The attempt's checkpoint already observes cancel_event.
                     logger.debug("Could not queue cancel for '%s'", sa.agent_id)
+        stop_subagents_of(sa, "Cancelled by orchestrator")
     return f"Subagent '{sa.agent_id}' marked cancelled."
 
 
 def _cancel_subagent(
     agent_id: str, *, _attempt: Subagent | None = None, _play_cue: bool = False
 ) -> str:
-    from ...util.sound import play_tool_sound
-
     if _attempt is not None:
         if _attempt.agent_id != agent_id:
             raise ValueError(f"Subagent with ID {agent_id} not found.")
@@ -1838,24 +1862,51 @@ def _cancel_subagent(
 
     if sa is None:
         raise ValueError(f"Subagent with ID {agent_id} not found.")
+    return _cancel_run(sa, _play_cue=_play_cue)
 
+
+def _cancel_run(
+    sa: Subagent, *, reason: str = "Cancelled by orchestrator", _play_cue: bool = False
+) -> str:
+    """Cancel this run, which the caller has looked up."""
+    from ...util.sound import play_tool_sound
+
+    agent_id = sa.agent_id
     if not sa.is_running():
         return f"Subagent '{agent_id}' is not running (already finished)."
 
-    cancelled_result = ended_now(
-        "cancelled", "Cancelled by orchestrator", sa.started_at
-    )
+    cancelled_result = ended_now("cancelled", reason, sa.started_at)
 
-    if sa.execution_mode == "subprocess" and sa.process:
+    process = None
+    launching = False
+    cached: bool | None = None
+    if sa.execution_mode == "subprocess":
+        # Cache the result before the event is visible: a launcher that sees the
+        # event ends the process at once, and its monitor must not cache first.
+        cached = set_subagent_result_if_absent(agent_id, cancelled_result, attempt=sa)
+        # _publish_process() sets the process and reads the event under this lock:
+        # either we get the process here, or the launcher ends it.
+        with sa._cancel_lock:
+            process = sa.process
+            if process is None:
+                sa.cancel_event.set()
+                # Set under this lock once the launcher has begun, so a run still
+                # in the queue (skipped by its launcher) is not waited for.
+                launching = sa._launch_ready is not None
+    if process is not None:
         # Mark result BEFORE writing the control file so the cooperative checkpoint
         # can never observe the cancel op without a "cancelled" result already in
         # the cache — preventing a race where the hook's set_subagent_result_if_absent
         # would win with the wrong status.
-        if not set_subagent_result_if_absent(agent_id, cancelled_result, attempt=sa):
+        if not cached:
+            if sa._reap_started:
+                # A pipeline cancel is still ending the process; a caller that
+                # waits for it to be gone (a headless Stop) must wait too.
+                sa._pipeline_reap_done.wait(10)
             return f"Subagent '{agent_id}' already finished before cancellation."
         with _subagents_lock:
             current = next(
-                (s for s in reversed(_subagents) if s.agent_id == agent_id), None
+                (s for s in reversed(_subagents) if s.logdir == sa.logdir), None
             )
             if current is not sa:
                 return f"Subagent '{agent_id}' changed before cancellation."
@@ -1865,27 +1916,34 @@ def _cancel_subagent(
                 logger.warning(
                     "Failed to write cancel control op for '%s': %s", agent_id, e
                 )
-            # Shell PGIDs also live in the shared logdir: finish escalation before
-            # a continuation can publish a new attempt and replace that file.
-            _exec._terminate_subprocess(
-                sa.process, sa.logdir / _exec._SHELL_PGIDS_FILENAME
-            )
+        # Reap outside the registry lock so independent children stop in parallel.
+        # This reaper fences shared shell PGIDs with the writer lease and attempt
+        # metadata, so a continuation's shell groups cannot be killed by this run.
+        # A pipeline cancel may have claimed the same handle: one of us reaps it,
+        # and the other waits, as a caller relies on the process being gone.
+        with sa._cancel_lock:
+            claimed = not sa._reap_started
+            object.__setattr__(sa, "_reap_started", True)
+        if claimed:
+            _exec._reap_pipeline_subprocess(sa, process)
+        else:
+            sa._pipeline_reap_done.wait(10)
         logger.info(f"Subagent '{agent_id}' subprocess terminated.")
         if _play_cue:
             play_tool_sound("cancel")
         return f"Subagent '{agent_id}' cancelled."
     if sa.execution_mode == "thread":
         # Thread mode: mark result BEFORE writing the control file (same race fix).
-        # Then abort a registered non-streaming read so the worker can exit.
-        # A call that has not reached the provider still stops at STEP_PRE.
-        # This does not kill the thread or close the shared client.
+        # Then stop its running tool, or abort a registered non-streaming read,
+        # so the worker can exit. A call that has not reached the provider still
+        # stops at STEP_PRE. This does not close the shared client.
         if not set_subagent_result_if_absent(agent_id, cancelled_result, attempt=sa):
             return f"Subagent '{agent_id}' already finished before cancellation."
         # Serialize the enqueue with continuation's queue cleanup/publication.
         # Result persistence above can yield after the old child has stopped.
         with _subagents_lock:
             current = next(
-                (s for s in reversed(_subagents) if s.agent_id == agent_id), None
+                (s for s in reversed(_subagents) if s.logdir == sa.logdir), None
             )
             if current is not sa:
                 return f"Subagent '{agent_id}' changed before cancellation."
@@ -1902,20 +1960,29 @@ def _cancel_subagent(
                 # STEP_PRE checkpoint hook can still stop it at its next step.
                 sa.cancel_event.set()
         if sa.thread is not None:
+            stop_worker_tool(sa.thread)
             abort_thread(sa.thread)
+        stop_subagents_of(sa, reason)
         logger.info(
-            "Subagent '%s' marked cancelled; aborting a registered provider read.",
+            "Subagent '%s' marked cancelled; stopping its tool or provider read.",
             agent_id,
         )
         if _play_cue:
             play_tool_sound("cancel")
         return (
             f"Subagent '{agent_id}' marked as cancelled. "
-            "A registered non-streaming provider read is aborted; "
-            "the thread is not killed."
+            "Its running command or non-streaming provider read is stopped."
         )
     # ACP mode: threads cannot be stopped; keep cache-mark-only behavior.
-    if not set_subagent_result_if_absent(agent_id, cancelled_result, attempt=sa):
+    # A subprocess that has not started yet is ended by its launcher.
+    if cached is None:
+        cached = set_subagent_result_if_absent(agent_id, cancelled_result, attempt=sa)
+    if launching:
+        # The launcher ends the process it is starting once it has published it.
+        # A caller that waits for the process to be gone (a headless Stop) needs
+        # that done before it returns, whoever cached the result.
+        sa._pipeline_reap_done.wait(10)
+    if not cached:
         return f"Subagent '{agent_id}' already finished before cancellation."
     logger.info(
         f"Subagent '{agent_id}' (ACP) marked cancelled (no cooperative checkpoint)."
@@ -2344,6 +2411,9 @@ def subagent_continue(
     parent_tool_allowlist = _exec._intersect_tool_allowlists(
         sa.parent_tool_allowlist, get_session_allowlist()
     )
+    parent_allow_hosts = _intersect_allow_hosts(
+        sa.parent_allow_hosts, _exec._capture_parent_allow_hosts()
+    )
     # Captured in the continuing session's context before the thread starts.
     from ...hooks.confirm import (  # fmt: skip
         session_requires_confirmation,
@@ -2356,14 +2426,15 @@ def subagent_continue(
         raise ValueError(
             "ACP cannot enforce the parent tool allowlist; use thread or subprocess mode."
         )
+    if sa.use_acp and parent_allow_hosts is not None:
+        raise ValueError(
+            "ACP cannot enforce the parent host allowlist; use thread or subprocess mode."
+        )
     # Tool selection may raise; do it before taking ownership of the writer lease.
     tools_arg = (
         _exec._capture_subprocess_tools(sa.profile, parent_tool_allowlist)
         if sa.execution_mode == "subprocess"
         else None
-    )
-    parent_allow_hosts = _intersect_allow_hosts(
-        sa.parent_allow_hosts, _get_allow_hosts()
     )
 
     # Take the cross-process writer lease BEFORE publishing the new attempt, so a
@@ -2412,6 +2483,7 @@ def subagent_continue(
                         require_confirmation=require_confirmation,
                         server_read_checks=server_read_checks,
                         parent_tool_allowlist=parent_tool_allowlist,
+                        parent_allow_hosts=parent_allow_hosts,
                         prompt=message,
                         logdir=sa.logdir,
                         model=sa.model,
@@ -2432,24 +2504,41 @@ def subagent_continue(
                         fork_tool_schema=sa.fork_tool_schema,
                     )
                 elif sa.execution_mode == "subprocess":
-                    process = _exec._run_subagent_subprocess(
-                        require_confirmation=require_confirmation,
-                        server_read_checks=server_read_checks,
-                        tools_arg=tools_arg,
-                        parent_tool_allowlist=parent_tool_allowlist,
-                        parent_allow_hosts=parent_allow_hosts,
-                        prompt=message,
-                        logdir=sa.logdir,
-                        model=sa.model,
-                        workspace=workspace,
-                        context_mode=sa.context_mode,
-                        context_include=sa.context_include,
-                        profile=sa.profile,
-                        reasoning_effort=sa.reasoning_effort,
-                        context_window=sa.context_window,
-                        resume=True,
-                        writer_lease=writer_lease,
-                    )
+                    # Same handshake as the first launch: a Stop that catches
+                    # this run before its process exists waits for it to be ended.
+                    launch_ready = threading.Event()
+                    this_run = _continued_ref[0]
+                    with this_run._cancel_lock:
+                        if this_run.cancel_event.is_set():
+                            # Stopped while queued for a slot: do not start it.
+                            this_run._pipeline_reap_done.set()
+                            raise RequestAborted
+                        object.__setattr__(this_run, "_launch_ready", launch_ready)
+                    try:
+                        process = _exec._run_subagent_subprocess(
+                            require_confirmation=require_confirmation,
+                            server_read_checks=server_read_checks,
+                            tools_arg=tools_arg,
+                            parent_tool_allowlist=parent_tool_allowlist,
+                            parent_allow_hosts=parent_allow_hosts,
+                            prompt=message,
+                            logdir=sa.logdir,
+                            model=sa.model,
+                            workspace=workspace,
+                            context_mode=sa.context_mode,
+                            context_include=sa.context_include,
+                            profile=sa.profile,
+                            reasoning_effort=sa.reasoning_effort,
+                            context_window=sa.context_window,
+                            resume=True,
+                            stop_on_answer=sa.output_schema is None,
+                            writer_lease=writer_lease,
+                        )
+                    except BaseException:
+                        # No handle will be published: release a waiting Stop.
+                        this_run._pipeline_reap_done.set()
+                        launch_ready.set()
+                        raise
                     with _subagents_lock:
                         current = next(
                             (s for s in _subagents if s.agent_id == agent_id), None
@@ -2458,8 +2547,11 @@ def subagent_continue(
                         raise RuntimeError(
                             f"Subagent '{agent_id}' disappeared during continuation."
                         )
-                    object.__setattr__(current, "process", process)
-                    _exec._monitor_subprocess(current)
+                    # The handshake, the cancel event and the Stop that may be
+                    # waiting all belong to this run, not to whichever entry the
+                    # lookup above found first.
+                    _publish_process(this_run, process, launch_ready)
+                    _exec._monitor_subprocess(this_run)
                     completion_notified = True
                 elif sa.execution_mode == "acp":
                     import asyncio
@@ -2514,6 +2606,7 @@ def subagent_continue(
                     _exec._summarize_result(result, max_chars=2000),
                     parent_logdir=sa.parent_logdir,
                     parent_branch=sa.parent_branch,
+                    run=_continued_ref[0] if _continued_ref else None,
                 )
         finally:
             if writer_lease is not None:
@@ -2968,7 +3061,21 @@ def subagent_status(agent_id: str) -> dict:
     sa = _find_subagent(agent_id)
     if sa is None:
         raise ValueError(f"Subagent with ID {agent_id} not found.")
-    return asdict(sa.status())
+    status = sa.status()
+    if status.status != "running":
+        mark_result_delivered(sa)
+    return asdict(status)
+
+
+def _join(thread: threading.Thread, timeout: float) -> None:
+    """Wait for ``thread``, stopping at once on Ctrl+C.
+
+    Not Thread.join(): before Python 3.13 an interrupt that lands there marks
+    the *waited-for* thread as finished, and a running sub-agent reads as failed.
+    """
+    deadline = time.monotonic() + timeout
+    while thread.is_alive() and (left := deadline - time.monotonic()) > 0:
+        time.sleep(min(left, 0.05))
 
 
 def _wait_for_subprocess_outcome(
@@ -2985,7 +3092,7 @@ def _wait_for_subprocess_outcome(
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return ReturnType("running")
-        launcher.join(timeout=min(remaining, 0.05))
+        time.sleep(min(remaining, 0.05))
 
 
 def subagent_wait(
@@ -3003,7 +3110,7 @@ def subagent_wait(
     Returns:
         Status dict with 'status' and 'result' keys
     """
-    return _wait_subagent(agent_id, timeout, max_result_chars)
+    return _wait_subagent(agent_id, timeout, max_result_chars, _deliver=True)
 
 
 @_without_inprocess_cwd_pin
@@ -3013,7 +3120,10 @@ def _wait_subagent(
     max_result_chars: int = 2000,
     *,
     _attempt: Subagent | None = None,
+    _deliver: bool = False,
 ) -> dict:
+    # ``_deliver``: the result goes straight to the parent. Batch workers leave it
+    # off, since nobody may read what they return; the batch marks it instead.
     # Public waits resolve the newest attempt. The pipeline can supply its
     # original handle instead, including when an ID is reused mid-wait.
     sa = _attempt if _attempt is not None else _find_subagent(agent_id, newest=True)
@@ -3042,7 +3152,7 @@ def _wait_subagent(
             )
     elif sa.execution_mode == "acp" and sa.thread:
         # ACP mode: wait for the wrapper thread
-        sa.thread.join(timeout=timeout)
+        _join(sa.thread, timeout)
         if sa.thread.is_alive():
             logger.warning(
                 f"Subagent {agent_id} ACP thread still running after {timeout}s timeout"
@@ -3050,7 +3160,7 @@ def _wait_subagent(
             )
     elif sa.thread:
         # Thread mode: join thread
-        sa.thread.join(timeout=timeout)
+        _join(sa.thread, timeout)
 
     if status is None:
         # Shadowed runs report their own outcome via sa.status() instead of
@@ -3063,6 +3173,8 @@ def _wait_subagent(
             )
         if status is None:
             status = sa.status(_exact=True) if exact else sa.status()
+    if _deliver and status.status != "running":
+        mark_result_delivered(sa)
     result_dict = asdict(status)
 
     # Apply output_schema parsing before truncation — the parsed object may be

@@ -380,10 +380,13 @@ nitpick_ignore = [
     ("py:class", "Path"),
     ("py:class", "PIL.Image.Image"),
     ("py:class", "gptme.tools.subagent.SubtaskDef"),
+    ("py:class", "gptme.tools.subagent.types.Subagent"),
     ("py:class", "gptme.tools.shell.BackgroundJob"),
     ("py:class", "gptme.tools.shell.ShellSession"),
     # TeeIO.__init__ takes the internal per-cell output scope, which has no API page.
     ("py:class", "gptme.util.output_scope.OutputScope"),
+    # What append knows about the file is private too.
+    ("py:class", "gptme.tools.save._AppendTarget"),
     # Save's confirmation baseline is private, not a public autodoc target.
     ("py:class", "gptme.tools.save._SaveBaseline"),
     # replace_lesson_index (tools/lessons.py) takes the internal index type,

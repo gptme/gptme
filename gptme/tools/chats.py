@@ -366,7 +366,7 @@ def _search_codex_session(path: Path, query: str) -> list[dict]:
     query_lower = query.lower()
     results: list[dict] = []
     try:
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        for line in path.read_text(encoding="utf-8", errors="replace").split("\n"):
             line = line.strip()
             if not line:
                 continue
@@ -732,7 +732,7 @@ def print_chat(
             raise ValueError(
                 f"{', '.join(unsupported)} not supported for another harness's "
                 "session; it reads the most recent messages (use max_results, "
-                "full and max_chars)"
+                "full=True and max_chars)"
             )
         for ext in external.read(max_results):
             text = str(ext.get("content") or "")
@@ -1134,11 +1134,13 @@ def conversation_stats(
 
     # Histogram window: match the --since window (or default to 14 days).
     # Cap at 365 to avoid thousands of output lines for old --since dates.
-    if since_ts:
-        hist_days = min(
-            365,
-            max(1, (now - datetime.fromtimestamp(since_ts, tz=timezone.utc)).days),
-        )
+    if since_ts is not None and since is not None:
+        cutoff = datetime.fromtimestamp(since_ts, tz=timezone.utc)
+        days = (now - cutoff).days
+        # A calendar date includes both the start day and today.
+        if not since.endswith("d"):
+            days += 1
+        hist_days = min(365, max(1, days))
     else:
         hist_days = 14
 
