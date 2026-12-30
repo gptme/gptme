@@ -90,6 +90,37 @@ def test_sleep_poll_guard_does_not_suggest_half_a_heredoc_command():
     assert "until" not in result.message
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sleep 30; grep -q done f.log 2>/dev/null",
+        "sleep 30; curl -s localhost:5700 > /dev/null",
+        "sleep 30; test -f done || ls | wc -l",
+    ],
+)
+def test_sleep_poll_guard_hint_matches_what_until_accepts(command: str):
+    """`until` refuses any unquoted operator; the hint must not suggest it then."""
+    from gptme.tools.base import ToolUse
+    from gptme.tools.watch import sleep_poll_guard_hook
+
+    result = sleep_poll_guard_hook(ToolUse("shell", [], command))
+    assert result is not None
+    assert result.message is not None
+    assert "watch timer 30s" in result.message
+    assert "until" not in result.message
+
+
+def test_sleep_poll_guard_keeps_the_until_hint_for_a_quoted_heredoc_word():
+    """A quoted `<<` is an argument, so the check still runs under `until`."""
+    from gptme.tools.base import ToolUse
+    from gptme.tools.watch import sleep_poll_guard_hook
+
+    result = sleep_poll_guard_hook(ToolUse("shell", [], 'sleep 30; grep -q "<<" log'))
+    assert result is not None
+    assert result.message is not None
+    assert "until" in result.message
+
+
 def test_sleep_poll_guard_hook_ignores_other_tools_and_plain_commands():
     from gptme.tools.base import ToolUse
     from gptme.tools.watch import sleep_poll_guard_hook
