@@ -304,6 +304,11 @@ def _load_token(
                 f"gptme token expired at {ended:%Y-%m-%d %H:%M:%S} UTC, "
                 "run `gptme-auth login` to re-authenticate"
             )
+        else:
+            log_warn_once(
+                "gptme token has missing or zero expires_at, treating as expired; "
+                "run `gptme-auth login` to re-authenticate"
+            )
         return None
 
     return data

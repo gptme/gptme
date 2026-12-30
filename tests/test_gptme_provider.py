@@ -1483,14 +1483,33 @@ def test_auth_status_calls_a_token_without_expiry_expired(saved_sign_in):
         get_api_key(_mock_config())
 
 
-def test_listing_calls_a_token_without_expiry_expired(saved_sign_in, caplog):
-    """The model listing must not add "not logged in" to an expired sign-in."""
-    from gptme.llm.llm_gptme import _get_token_path, get_api_key
+@pytest.mark.parametrize("expiry", [{}, {"expires_at": 0}])
+def test_listing_calls_a_token_without_expiry_expired(saved_sign_in, caplog, expiry):
+    """Repeated real model-listing lookups explain an unusable saved sign-in once."""
+    from gptme.llm import llm_gptme, llm_openai
     from gptme.llm.models.listing import _get_models_for_provider
 
-    _get_token_path().write_text(json.dumps({"access_token": "tok"}))
+    llm_gptme._get_token_path().write_text(
+        json.dumps({"access_token": "tok", **expiry})
+    )
 
-    with patch("gptme.llm.get_available_models", lambda _: get_api_key(_mock_config())):
-        assert _get_models_for_provider("gptme") == []
+    llm_openai.get_available_models.cache_clear()
+    try:
+        with (
+            patch.object(llm_openai, "get_config", return_value=_mock_config()),
+            patch("requests.get") as request,
+        ):
+            for _ in range(3):
+                assert _get_models_for_provider("gptme") == []
+            request.assert_not_called()
+        assert (
+            llm_gptme.get_api_key(_mock_config({"GPTME_CLOUD_API_KEY": "key"})) == "key"
+        )
+    finally:
+        llm_openai.get_available_models.cache_clear()
 
     assert "not logged in" not in caplog.text
+    assert [r.getMessage() for r in caplog.records] == [
+        "gptme token has missing or zero expires_at, treating as expired; "
+        "run `gptme-auth login` to re-authenticate"
+    ]
