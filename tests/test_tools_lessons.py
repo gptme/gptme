@@ -636,6 +636,11 @@ class TestAutoIncludeLessonsHook:
             )
             assert len(list(auto_include_lessons_hook(manager))) == 1
 
+    def _added(self, log: list[Message]) -> list[Message]:
+        """Messages one run of the hook adds to ``log``."""
+        added = auto_include_lessons_hook(self._make_manager(log))
+        return [m for m in added if isinstance(m, Message)]
+
     def _run_with_settings(self, mock_config, mock_index, lessons, settings, log):
         """Run the hook once; every lesson in ``lessons`` matches, in order."""
         config = mock_config.return_value
@@ -646,7 +651,7 @@ class TestAutoIncludeLessonsHook:
             MockMatcher.return_value.match.return_value = [
                 _match_result(lesson) for lesson in lessons
             ]
-            return list(auto_include_lessons_hook(self._make_manager(log)))
+            return self._added(log)
 
     @patch("gptme.tools.lessons._get_lesson_index")
     @patch("gptme.tools.lessons.get_config")
@@ -748,7 +753,7 @@ class TestAutoIncludeLessonsHook:
                 metadata={"harness_nudge": True},
             ),
         ]
-        (msg,) = auto_include_lessons_hook(self._make_manager(log))
+        (msg,) = self._added(log)
         assert "## User" in msg.content
         assert ("## Agent" in msg.content) is not user_only
         assert ("## Nudge" in msg.content) is not user_only
@@ -768,14 +773,14 @@ class TestAutoIncludeLessonsHook:
             for i in range(3)
         ]
         log = [_msg("user", "deploy it")]
-        log += auto_include_lessons_hook(self._make_manager(log))
+        log += self._added(log)
         assert len(log) == 2
         log += [_msg("assistant", "```shell\nls\n```"), _msg("system", "output")]
         if resume:
             _reset_session_stats()
-        assert not list(auto_include_lessons_hook(self._make_manager(log)))
+        assert not self._added(log)
         log.append(_msg("user", "deploy again"))
-        assert len(list(auto_include_lessons_hook(self._make_manager(log)))) == 1
+        assert len(self._added(log)) == 1
 
     @pytest.mark.parametrize("limit", [None, "0", "-1", "invalid"])
     @patch("gptme.tools.lessons._get_lesson_index")
