@@ -1296,6 +1296,7 @@ def test_an_add_in_quotes_does_not_make_up_for_a_hidden_one(
     [
         "echo 'now git add -A here'; git add -A",
         "git add . && git commit -m 'stop using git add . here'",
+        'git add -A && git commit -m "document git add -A usage"',
         "git add . && git commit -F - <<'EOF'\nuse git add . less\nEOF",
         "git add . && git commit -F - <<EOF\nuse git add . less\nEOF",
     ],
@@ -1313,11 +1314,13 @@ def test_opt_out_holds_when_plain_text_names_the_command(
     "seen",
     [
         "bash <<'EOF'\ngit add -A\nEOF",
+        'echo "$(echo "a"; git add -A; echo "b")"',
+        """echo "$(echo "it's $(git add -A) ")" '""" + "'",
         "cat <<EOF\n$(git add -A)\nEOF",
         "cat <<'A' <<B\nx\nA\n$(git add -A)\nB",
     ],
 )
-def test_an_add_in_a_heredoc_does_not_make_up_for_a_hidden_one(
+def test_an_add_that_runs_does_not_make_up_for_a_hidden_one(
     tmp_path, isolated_git_config, seen
 ):
     fresh = _repo(tmp_path / "fresh", commit=False)

@@ -422,23 +422,29 @@ def _matches_any(patterns: list[str], words: str) -> bool:
 # The one heredoc of a line, with a quoted delimiter: its body is plain text.
 _LITERAL_HEREDOC_RE = re.compile(r"(?:(?!<<).)*<<-?[ \t]*['\"\\](?:(?!<<).)*")
 
+_SUBSTITUTION_RE = re.compile(r"\$\(|`")
 _SHELL_NAME_RE = re.compile(r"\b(?:ba|da|fi|k|z)?sh\b")
 
 
 def _literal_positions(cmd: str, positions: set[int]) -> set[int]:
     """Those of *positions* in text that bash never runs, such as a commit message.
 
-    Not in double quotes, or in a heredoc that a shell reads or that can hold a
-    ``$(...)``: :func:`gptme.guards.git.broad_staging_exempt` looks into those.
+    :func:`gptme.guards.git.broad_staging_exempt` looks into a ``$(...)`` and into a
+    heredoc that a shell reads, so nothing that may be in one counts as such.
     """
-    contexts = _shell_context(_blank_heredoc_bodies(cmd))
-    literal = {pos for pos in positions if contexts[pos] in (_SINGLE, _ANSI_C)}
+    text = _blank_heredoc_bodies(cmd)
+    contexts = _shell_context(text)
+    literal: set[int] = set()
+    # Quotes inside ``"$(...)"`` pair up differently from what the contexts say.
+    if not any(contexts[m.start()] == _DOUBLE for m in _SUBSTITUTION_RE.finditer(text)):
+        quoted = (_SINGLE, _ANSI_C, _DOUBLE)
+        literal = {pos for pos in positions if contexts[pos] in quoted}
     if _SHELL_NAME_RE.search(cmd):
         return literal
     for start, end in _find_heredoc_regions(cmd):
         header = cmd[cmd.rfind("\n", 0, start - 1) + 1 : start - 1]
         body = cmd[start:end]
-        if _LITERAL_HEREDOC_RE.fullmatch(header) or not re.search(r"\$\(|`", body):
+        if _LITERAL_HEREDOC_RE.fullmatch(header) or not _SUBSTITUTION_RE.search(body):
             literal.update(pos for pos in positions if start <= pos < end)
     return literal
 
@@ -466,7 +472,7 @@ def is_denylisted(
     # further would break heredoc detection.
     for patterns, reason in deny_groups:
         found: list[re.Match[str]] = []
-        mentions: set[int] = set()  # also in double quotes
+        mentions: set[int] = set()  # also in quotes
         for pattern in patterns:
             for match in re.finditer(pattern, cmd, re.IGNORECASE):
                 mentions.add(match.start())
