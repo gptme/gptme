@@ -12,6 +12,13 @@ from gptme.guards.secret_path import reads_secret
 from gptme.tools.shell_validation import is_allowlisted
 
 
+def _bash_words(text: str, option: str) -> str:
+    script = f"set -f {option}; X=v; printf '<%s>' {text}"
+    return subprocess.run(
+        ["bash", "-c", script], capture_output=True, text=True, check=True
+    ).stdout
+
+
 @pytest.mark.parametrize(
     "word",
     [
@@ -48,19 +55,29 @@ from gptme.tools.shell_validation import is_allowlisted
         "{a,b}{},c}",
         "{x..},z}",
         "{x..y},z}",
-        "{a..{b,c}}",
-        "{x..{1..3}}k{a,b}",
-        "{'a,b'..c}",
     ],
 )
 def test_expansion_is_what_bash_makes_of_it(word: str) -> None:
-    def words(text: str, option: str) -> str:
-        script = f"set -f {option}; X=v; printf '<%s>' {text}"
-        return subprocess.run(
-            ["bash", "-c", script], capture_output=True, text=True, check=True
-        ).stdout
+    assert _bash_words(" ".join(expand_word(word)), "+B") == _bash_words(word, "-B")
 
-    assert words(" ".join(expand_word(word)), "+B") == words(word, "-B")
+
+@pytest.mark.parametrize(
+    ("word", "since_5_3"),
+    [
+        ("{a..{b,c}}", "<{a..b}><{a..c}>"),
+        (
+            "{x..{1..3}}k{a,b}",
+            "<{x..1}ka><{x..1}kb><{x..2}ka><{x..2}kb><{x..3}ka><{x..3}kb>",
+        ),
+        ("{'a,b'..c}", "<{a,b..c}>"),
+    ],
+)
+def test_malformed_range_is_read_as_before_bash_5_3(word: str, since_5_3: str) -> None:
+    # bash 5.3 keeps the outer braces. The guard keeps the older reading, which
+    # is the one that can name a real file.
+    ours = _bash_words(" ".join(expand_word(word)), "+B")
+    assert ours != since_5_3
+    assert _bash_words(word, "-B") in (ours, since_5_3)
 
 
 def test_only_words_of_commands_are_expanded() -> None:
@@ -294,6 +311,8 @@ def test_size_of_the_copies_is_bounded() -> None:
 def test_closing_brace_that_is_text_hides_no_file(tmp_path: Path, command: str) -> None:
     (tmp_path / "prod.env").write_text("client_secret=hunter2\n")
     (tmp_path / "prod.env..").write_text("client_secret=hunter2\n")
+    if ".." in command and "{" in _bash_words("{prod.env..{,x}}", "-B"):
+        pytest.skip("bash 5.3 keeps the outer braces, so no file has this name")
     shown = subprocess.run(
         ["bash", "-c", command],
         capture_output=True,
