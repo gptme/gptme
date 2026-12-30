@@ -37,6 +37,31 @@ def _write(path: Path, text: str) -> None:
     path.chmod(0o755)
 
 
+def _printed_commands(stdout: str) -> list[str]:
+    """The commands the installer tells the user to type, in order."""
+    return [
+        re.sub(r"\x1b\[\d*m", "", line).strip()
+        for line in stdout.split("Installation complete!")[1].splitlines()
+        if line.startswith("  ")
+    ]
+
+
+def _type(commands: list[str], home: Path, path: str) -> str:
+    """Run the commands in one shell that has the user's own PATH."""
+    sh = shutil.which("sh")
+    assert sh
+    result = subprocess.run(
+        [sh, "-ec", "\n".join(commands)],
+        env={"PATH": path, "HOME": str(home)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
 @pytest.fixture
 def machine(tmp_path):
     """A machine with basic tools but no Python, pip, pipx or uv."""
@@ -115,11 +140,7 @@ def test_last_lines_start_gptme_in_the_same_terminal(machine, installer):
     result = run("--no-extras")
 
     assert result.returncode == 0, result.stderr
-    commands = [
-        re.sub(r"\x1b\[\d*m", "", line).strip()
-        for line in result.stdout.split("Installation complete!")[1].splitlines()
-        if line.startswith("  ") and "installed:" not in line
-    ]
+    commands = _printed_commands(result.stdout)
     # Before the export: with the directory on PATH, these two find nothing to do.
     update_shell = {"uv": ["uv tool update-shell"], "pipx": ["pipx ensurepath"]}
     assert commands == [
@@ -128,16 +149,32 @@ def test_last_lines_start_gptme_in_the_same_terminal(machine, installer):
         f'export PATH="{home}/.local/bin:$PATH"',
         "gptme",
     ]
-    user_shell = subprocess.run(
-        [str(bin_dir / "sh"), "-ec", "\n".join(commands)],
-        env={"PATH": str(bin_dir), "HOME": str(home)},
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert user_shell.returncode == 0, user_shell.stderr
-    assert user_shell.stdout == "1.2.3\n"
+    assert _type(commands, home, str(bin_dir)) == "1.2.3\n"
+
+
+@pytest.mark.parametrize(
+    ("env", "profile_done"),
+    [
+        ({}, True),
+        ({"UV_INSTALL_DIR": "uv"}, False),
+        ({"UV_NO_MODIFY_PATH": "1"}, False),
+    ],
+)
+def test_new_terminals_after_installing_uv(machine, env, profile_done):
+    """The uv installer only adds uv's own directory to the shell profile."""
+    bin_dir, home, run = machine
+    _write(home / "uv-stub", UV_STUB)
+    curl = BOOTSTRAP_CURL
+    if "UV_INSTALL_DIR" in env:
+        env = {"UV_INSTALL_DIR": str(home / "uv")}
+        curl = curl.replace("$HOME/.local/bin", "$HOME/uv")
+    _write(bin_dir / "curl", curl)
+
+    result = run("--no-extras", **env)
+
+    assert result.returncode == 0, result.stderr
+    assert ("In a new terminal, gptme is enough" in result.stdout) == profile_done
+    assert "export line" in result.stdout
 
 
 def test_finds_uv_installed_next_to_xdg_data_home(machine):
@@ -197,11 +234,14 @@ def test_warns_when_an_older_gptme_comes_first_on_path(machine, install_dir_is):
         "first": [install_dir, old_dir],
     }[install_dir_is]
 
-    result = run("--no-extras", PATH=":".join(map(str, [bin_dir, *dirs])))
+    path = ":".join(map(str, [bin_dir, *dirs]))
+    result = run("--no-extras", PATH=path)
 
     assert result.returncode == 0, result.stderr
     assert "gptme installed: 1.2.3" in result.stdout
-    assert "in this terminal" not in result.stdout
+    # Whatever comes first, the last lines start the gptme just installed.
+    commands = _printed_commands(result.stdout)
+    assert _type(commands or ["gptme"], home, path) == "1.2.3\n"
     if install_dir_is != "first":
         assert (
             f"runs another copy: {old_dir}/gptme, not {install_dir}/gptme"
