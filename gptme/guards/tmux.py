@@ -148,14 +148,21 @@ def _killall_targets_tmux(args: Sequence[str], tmux_env: str | None = None) -> b
     A name containing ``/`` is an executable path: killall kills every process
     running that file, so ``/usr/bin/tmux`` hits the server like ``tmux`` does.
     """
-    if any(
-        a == "--regexp" or (a.startswith("-") and not a.startswith("--") and "r" in a)
-        for a in args
-    ):
-        return _pkill_targets_tmux(args, tmux_env)
-    return any(
-        not a.startswith("-") and os.path.basename(a).lower() == "tmux" for a in args
-    )
+    regexp = False
+    targets: list[str] = []
+    options_ended = False
+    for a in args:
+        if not options_ended and a == "--":
+            options_ended = True
+            continue
+        if not options_ended and a.startswith("-"):
+            if a == "--regexp" or (not a.startswith("--") and "r" in a):
+                regexp = True
+            continue
+        targets.append(a)
+    if regexp:
+        return any(_pattern_targets_tmux(t, tmux_env) for t in targets)
+    return any(os.path.basename(t).lower() == "tmux" for t in targets)
 
 
 def _head(argv: Sequence[str]) -> tuple[str, list[str]]:
