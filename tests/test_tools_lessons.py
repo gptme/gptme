@@ -692,6 +692,26 @@ class TestAutoIncludeLessonsHook:
         total = sum(len(m.content.encode()) for m in log if m.role == "system")
         assert total <= 1600
 
+    @patch("gptme.tools.lessons.refine_matches")
+    @patch("gptme.tools.lessons._get_lesson_index")
+    @patch("gptme.tools.lessons.get_config")
+    def test_spent_session_bytes_skip_matching(
+        self, mock_config, mock_index, mock_refine
+    ):
+        """No selector call when no lesson could be included anyway."""
+        mock_refine.side_effect = lambda matches, *_: matches
+        lessons = [_lesson(path=f"/lessons/l{i}.md", body="x" * 600) for i in range(2)]
+        log = [_msg("user", "trigger content")]
+        added = self._run_with_settings(mock_config, mock_index, lessons[:1], {}, log)
+        log.extend(added)
+        used = len(added[0].content.encode())
+        assert mock_refine.call_count == 1
+        settings = {"GPTME_LESSONS_MAX_SESSION_BYTES": str(used)}
+        assert not self._run_with_settings(
+            mock_config, mock_index, lessons, settings, log
+        )
+        assert mock_refine.call_count == 1
+
     @pytest.mark.parametrize("value", [None, "0", "-1", "invalid"])
     @patch("gptme.tools.lessons._get_lesson_index")
     @patch("gptme.tools.lessons.get_config")

@@ -610,6 +610,11 @@ def _auto_include_lessons(
         )
         return
 
+    # Stop before matching: the selector can cost a provider call.
+    if 0 < max_session_bytes <= stats.total_bytes + len(_LESSONS_HEADER):
+        logger.debug(f"Session lesson bytes used up ({stats.total_bytes} B)")
+        return
+
     if max_per_turn > 0:
         # STEP_PRE repeats after tools; only a new user prompt starts a turn.
         # Harness nudges (e.g. "No tool call detected") are user-role but stay
