@@ -161,7 +161,10 @@ async def test_idle_burst_is_one_row_that_expands_to_every_event(
 
 @pytest.mark.asyncio
 async def test_only_adjacent_events_of_one_batch_share_a_row(
-    manager: LogManager, turns: Turns, tmp_path: Path
+    manager: LogManager,
+    turns: Turns,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     app = GptmeApp(manager, workspace=tmp_path)
     async with app.run_test(size=(120, 40)) as pilot:
@@ -183,6 +186,17 @@ async def test_only_adjacent_events_of_one_batch_share_a_row(
         emit(a, "a6", "a7")
         await settle(app, pilot)
         assert rows(app) == [*first, "Watch wa · 2 events · a6"]
+        assert len(turns) == 2
+
+        # also with nothing shown between the two deliveries
+        monkeypatch.setattr(get_config(), "chat", ChatConfig(watch_autowake=False))
+        for lines in (("a8", "a9"), ("a10", "a11")):
+            emit(a, *lines)
+            await settle(app, pilot)
+        assert rows(app)[-2:] == [
+            "Watch wa · 2 events · a8",
+            "Watch wa · 2 events · a10",
+        ]
         assert len(turns) == 2
 
         # text that only looks like a watch event is an ordinary message
