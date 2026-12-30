@@ -423,6 +423,7 @@ def _scan_line(
     *,
     c_comments: bool = False,
     rust: bool = False,
+    code: list[str] | None = None,
 ) -> tuple[int, str | None]:
     """Scan *line*, returning ``(net bracket depth, triple-quote left open)``.
 
@@ -436,7 +437,9 @@ def _scan_line(
     (``&'a str``), which would otherwise open a string that swallows the brackets
     after them, reads ``#`` as code (``#[derive(..)]``) and lets a ``"`` string or
     a ``/* */`` comment go on over several lines. Nested Rust block comments
-    carry one ``*/`` per open level in the returned delimiter.
+    carry one ``*/`` per open level in the returned delimiter. When supplied,
+    *code* collects characters outside strings and comments, using the same
+    lexical state as the bracket scan.
     """
     depth = 0
     triple: str | None = open_quote  # multi-line string; persists across lines
@@ -522,6 +525,8 @@ def _scan_line(
                 single = ch
                 i += 1
             continue
+        if code is not None:
+            code.append(ch)
         if ch in "([{":
             depth += 1
         elif ch in ")]}":
@@ -662,10 +667,12 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
     )
     c_comments = rust or (
         not hash_comments
-        and bool(_RE_C_BLOCK_HEADER.search(_strip_c_noise(header).rstrip()))
+        # The word-boundary lookbehinds must not depend on whitespace width.
+        and bool(_RE_C_BLOCK_HEADER.search(" ".join(_strip_c_noise(header).split())))
     )
     scan = functools.partial(_scan_line, c_comments=c_comments, rust=rust)
-    bracket_depth, open_quote = scan(header)
+    rust_code: list[str] = []
+    bracket_depth, open_quote = scan(header, code=rust_code)
     # Raw text first: a `//` inside a single-quoted string would cut the stripped one.
     header_opens_brace = header.rstrip().endswith("{") or _strip_c_noise(
         header
@@ -686,8 +693,8 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
 
     # A Rust signature may go on after its brackets close: `) -> T`, `where` and
     # the `{` have lines of their own, at the header's indent.
-    in_signature = rust and not ends_rust_signature(code[0])
-    if rust and not in_signature and bracket_depth <= 0:
+    in_signature = rust and not ends_rust_signature("".join(rust_code))
+    if rust and not in_signature and bracket_depth <= 0 and open_quote is None:
         return start  # `fn f();` or `fn f() {}`
     end = start
     i = start  # file_lines[start] is the line AFTER the header (0-indexed)
@@ -702,9 +709,10 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
         if bracket_depth > 0 or open_quote is not None or in_signature:
             # Inside a multi-line header or a multi-line string: consume the line
             # verbatim, indentation carries no meaning here.
-            delta, open_quote = scan(line, open_quote)
+            rust_code.clear()
+            delta, open_quote = scan(line, open_quote, code=rust_code)
             bracket_depth += delta
-            in_signature = in_signature and not ends_rust_signature(code[i - start + 1])
+            in_signature = in_signature and not ends_rust_signature("".join(rust_code))
             # A later clause's `{` may follow a multi-line condition.
             if _opens_c_brace(code[i - start + 1]):
                 scan_closed_header = False
@@ -716,7 +724,7 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
                 scan_closed_header = True
             end = i + 1
             i += 1
-            if rust and not in_signature and bracket_depth <= 0:
+            if rust and not in_signature and bracket_depth <= 0 and open_quote is None:
                 break  # a Rust item ends where its brackets close
             continue
         if not line.strip():

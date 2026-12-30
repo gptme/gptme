@@ -181,7 +181,13 @@ def test_rust_item_header_wins_over_a_hash_comment_line() -> None:
 
 @pytest.mark.parametrize(
     "item",
-    ["fn main() {}", "fn f() -> u32 { 1 }", "impl Default for X {}"],
+    [
+        "fn main() {}",
+        "fn f() -> u32 { 1 }",
+        "impl Default for X {}",
+        "fn first() {} /* outer /* inner */ tail */",
+        "fn first() {} /* outer\n /* inner */ tail\n */",
+    ],
 )
 @pytest.mark.parametrize("after", ["", "\nfn g() {\n    work();\n}\n"])
 def test_put_one_line_rust_item_preserves_following_item(
@@ -217,6 +223,21 @@ def test_put_rust_item_with_nested_block_comment(
     messages = [m.content for m in execute_hashline_edit(edit, [str(path)], None)]
     assert any("applied" in m for m in messages), messages
     assert path.read_text() == "fn replacement() {}\n" + after
+
+
+@pytest.mark.parametrize("space", [" ", "  ", "\t"])
+def test_put_python_conditional_dict_with_floor_division(
+    tmp_path: Path, space: str
+) -> None:
+    original = f"x = a if b{space}else {{\n    'v': 7 // 2, }}\ny = 1\n"
+    compile(original, "conditional.py", "exec")
+    path = tmp_path / "conditional.py"
+    path.write_text(original)
+    tag = store_snapshot(str(path.resolve()), original)
+    edit = f"[{path.resolve()}#{tag}]\nPUT 1*:\n+x = 0\n"
+    messages = [m.content for m in execute_hashline_edit(edit, [str(path)], None)]
+    assert any("applied" in m for m in messages), messages
+    assert path.read_text() == "x = 0\ny = 1\n"
 
 
 def test_rust_signature_without_end_is_rejected():
