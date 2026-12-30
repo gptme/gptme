@@ -22,6 +22,10 @@ from ._credential_captured_stdin import hoisted_operands
 from ._credential_output import _SHELLS, _command_string, _last_command, _unwrap
 from ._credential_words import _hoisted_words, _split_words, argument_word
 
+# O_NONBLOCK avoids blocking if a file is replaced with a FIFO; Windows has neither.
+# There, reading without O_BINARY would end at the first Ctrl-Z.
+_READ_FLAGS = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+
 _LIMIT = 256
 # Names a command's globs may list after the entry budget runs out. Every
 # match is then checked (about 70us each), so this bounds the guard's latency.
@@ -479,7 +483,7 @@ def _parse_grep(
                 path = (
                     os.path.join(workspace, value) if workspace is not None else value
                 )
-                fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+                fd = os.open(path, _READ_FLAGS)
                 with os.fdopen(fd, "rb") as stream:
                     data = stream.read(65537)
             except OSError:
@@ -1184,8 +1188,7 @@ _READ_LIMIT = 65536
 
 
 def _read_start(path: str) -> str:
-    # O_NONBLOCK avoids blocking if a file is replaced with a FIFO. Windows has neither.
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    fd = os.open(path, _READ_FLAGS)
     with os.fdopen(fd, errors="replace", newline="") as stream:
         return stream.read(_READ_LIMIT)
 
