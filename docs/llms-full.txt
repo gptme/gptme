@@ -23710,7 +23710,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 408,692 source lines · 640,244 test lines · generated 2026-12-30T07:36:48+00:00
+Profile: **monorepo** · 408,752 source lines · 640,315 test lines · generated 2026-12-30T07:43:09+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23769,12 +23769,12 @@ Counts exclude prose and configuration files.
 | Server | 34,580 | 0 | 0% | 2026-12-30 |
 | Eval | 33,583 | 153 | 0% | 2026-12-30 |
 | LLM | 21,372 | 0 | 0% | 2026-12-30 |
-| scripts | 12,839 | 0 | 0% | 2026-12-30 |
+| scripts | 12,899 | 0 | 0% | 2026-12-30 |
 | Desktop | 4,166 | 267 | 6% | 2026-12-29 |
 | site | 3,437 | 353 | 9% | 2026-12-26 |
 | docs | 734 | 0 | 0% | 2026-12-30 |
 | .github | 88 | 0 | 0% | 2026-12-30 |
-| Tests | 0 | 545,924 | 100% | 2026-12-30 |
+| Tests | 0 | 545,995 | 100% | 2026-12-30 |
 
 # Trend (weekly git samples)
 
@@ -23787,7 +23787,7 @@ Counts exclude prose and configuration files.
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
 | 2026-W52 | 38b893ea56 | 401,373 | 622,740 | `gptme/server/api_v2.py` (6,983) |
-| 2026-W53 | 7db50edabc | 408,692 | 640,244 | `gptme/server/api_v2.py` (7,079) |
+| 2026-W53 | bf7836a9c8 | 408,752 | 640,315 | `gptme/server/api_v2.py` (7,079) |
 
 
    :parser: myst_parser.parsers.docutils_
