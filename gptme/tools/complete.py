@@ -732,6 +732,10 @@ def _complete_hook(
                 notice = notice_for_last_complete(episode)
                 if notice is None and (notice := ran_vs_asked_notice(episode)):
                     owner.append(notice)
+                    # Prepared before this append, so the snapshot can't show the
+                    # notice, even if a tool printed the same words.
+                    yield notice
+                    return
                 if notice is not None:
                     if not shows_notice(messages):
                         yield notice

@@ -13,7 +13,11 @@ from gptme.tools.complete import (
     SessionCompleteException,
     complete_hook,
 )
-from gptme.util.ran_vs_asked import count_notices, ran_vs_asked_notice
+from gptme.util.ran_vs_asked import (
+    _NOTICE_OPEN,
+    count_notices,
+    ran_vs_asked_notice,
+)
 
 RUN = Message("assistant", "```shell\npython check_viewer.py\n```")
 SAVE = Message("assistant", "```save a.txt\nhello\n```")
@@ -71,6 +75,14 @@ def test_retry_of_the_same_complete_does_not_end_or_repeat(tmp_path):
     # A snapshot without it gets the saved notice again.
     assert len(list(complete_hook(before, manager=manager))) == 1
     assert count_notices(manager.log.messages) == 1
+
+
+def test_a_tool_that_prints_the_notice_does_not_hide_it(tmp_path):
+    """`cat` on this module, in the same reply as `complete`, prints the words."""
+    printed = Message("system", f"Ran command: `cat x`\n\n{_NOTICE_OPEN}")
+    manager = _log(tmp_path, RUN, COMPLETE[0], printed, COMPLETE[1])
+    (notice,) = _complete(manager)
+    assert "- shell: python check_viewer.py" in notice.content
 
 
 def test_a_new_request_gets_its_own_notice(tmp_path):
