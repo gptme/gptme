@@ -51,7 +51,12 @@ from .oauth import (
     has_authorization_header,
     static_oauth_client,
 )
-from .tool_changes import _snapshot_tools, audit_changed_tools
+from .tool_changes import (
+    _snapshot_tools,
+    audit_changed_tools,
+    drain_pending_notifications,
+    stream_closed,
+)
 
 # Type alias for elicitation callback
 ElicitationCallback = Callable[
@@ -1169,13 +1174,21 @@ class MCPClient:
         )
         return True
 
+    async def _drain_and_refresh_tools(
+        self, *, known_tools: Iterable[str] = ()
+    ) -> bool:
+        await drain_pending_notifications(
+            self._tools_dirty, self._read_stream, _PRE_SEND_DRAIN_STEPS
+        )
+        if not self._tools_dirty.is_set() or stream_closed(self._read_stream):
+            return False
+        return await self._refresh_tools_after_change(known_tools=known_tools)
+
     def refresh_tools_if_changed(self, *, known_tools: Iterable[str] = ()) -> bool:
         """Re-fetch and lint tools if ``notifications/tools/list_changed`` arrived."""
-        if not self._tools_dirty.is_set() or not self.session:
+        if not self.session or self._closing.is_set() or self.loop.is_closed():
             return False
-        return self._run_async(
-            self._refresh_tools_after_change(known_tools=known_tools)
-        )
+        return self._run_async(self._drain_and_refresh_tools(known_tools=known_tools))
 
     async def _setup_stdio_connection(
         self, server_params: StdioServerParameters, errlog: TextIO | None = None
@@ -1719,8 +1732,7 @@ class MCPClient:
                 raise RuntimeError("Should not be None")
             if self._tool_transport_failed:
                 raise ConnectionError("MCP transport closed after the previous call")
-            if self._tools_dirty.is_set():
-                await self._refresh_tools_after_change()
+            await self._drain_and_refresh_tools()
             try:
                 request = session.call_tool(tool_name, arguments)
                 if self._streamable_http_client is not None:
@@ -1732,8 +1744,7 @@ class MCPClient:
             except MCPUnknownOutcomeError:
                 self._tool_transport_failed = True
                 raise
-            if self._tools_dirty.is_set():
-                await self._refresh_tools_after_change()
+            await self._drain_and_refresh_tools()
             # Safely access content for logging
             if (
                 result.content

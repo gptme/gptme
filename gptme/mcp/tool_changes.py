@@ -2,16 +2,38 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from .description_lint import _display, warn_suspicious_tool_metadata
 
 if TYPE_CHECKING:
     import logging
+    import threading
     from collections.abc import Iterable
 
     from mcp import types
+
+
+def stream_closed(stream: Any) -> bool:
+    """Return True if an anyio read stream's writer side has closed."""
+    if stream is None:
+        return False
+    stats = getattr(stream, "statistics", None)
+    return callable(stats) and bool(stats().open_send_streams == 0)
+
+
+async def drain_pending_notifications(
+    tools_dirty: threading.Event,
+    stream: Any,
+    steps: int,
+) -> None:
+    """Tick the event loop so reader tasks process notifications received while idle."""
+    for _ in range(steps):
+        if tools_dirty.is_set() or stream_closed(stream):
+            break
+        await asyncio.sleep(0)
 
 
 def _tool_fingerprint(tool: types.Tool) -> tuple[str | None, str]:

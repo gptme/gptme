@@ -604,7 +604,16 @@ def create_mcp_tools(
                 if live_client_reusable(live, server_config):
                     assert live is not None and live.tools is not None
                     if hasattr(live, "refresh_tools_if_changed"):
-                        live.refresh_tools_if_changed()
+                        try:
+                            live.refresh_tools_if_changed()
+                        except (Exception, asyncio.CancelledError) as refresh_err:
+                            logger.warning(
+                                "Failed to refresh tools for reused MCP server %s: %s",
+                                server_config.name,
+                                _scrub_error(refresh_err, server_config.name),
+                            )
+                    if live.tools is None:
+                        continue
                     live_specs = _build_tool_specs_for_server(
                         server_config,
                         live.tools,
