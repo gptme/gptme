@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { QueryClient } from '@tanstack/react-query';
+import { composerDraftKey } from '@/utils/composerDraft';
 import {
   conversationsCredentialsScope,
   conversationsDataQueryKey,
@@ -87,6 +88,26 @@ describe('conversationsQueryKey', () => {
     expect(scope('opaque-token')).toMatch(/^token-[0-9a-f]{16}$/);
     expect(scope('opaque-token')).not.toBe(scope('opaque-tokeN'));
     expect(scope('opaque-token-1')).not.toBe(scope('opaque-token-2'));
+  });
+
+  it('keeps one scope across new sign-ins with the gptme.ai app pass, so the unsent message stays', () => {
+    const owner = (authToken: string, baseUrl = 'https://gptme.ai/api/v1/instances/abc') => ({
+      baseUrl,
+      useAuthToken: true,
+      authToken,
+    });
+    const first = owner('gptme_pat_first');
+    const second = owner('gptme_pat_second');
+    expect(conversationsCredentialsScope(first)).toBe(conversationsCredentialsScope(second));
+    expect(composerDraftKey(first, 'chat-1')).toBe(composerDraftKey(second, 'chat-1'));
+    expect(composerDraftKey(first)).toBe(composerDraftKey(second));
+    // Another instance, or any other token, still gets a draft of its own.
+    expect(composerDraftKey(first, 'chat-1')).not.toBe(
+      composerDraftKey(owner('gptme_pat_first', 'https://gptme.ai/api/v1/instances/def'), 'chat-1')
+    );
+    expect(composerDraftKey(first, 'chat-1')).not.toBe(
+      composerDraftKey(owner('some-other-token'), 'chat-1')
+    );
   });
 
   it('still invalidates every credential scope through the prefix key', async () => {
