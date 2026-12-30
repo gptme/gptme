@@ -513,8 +513,8 @@ This opens your browser to approve access, then stores a token locally at ``~/.c
 
 .. code-block:: sh
 
-    gptme "hello" -m gptme/claude-sonnet-4-6
-    gptme "hello" -m gptme                    # uses default model
+    gptme "hello" -m gptme                                         # uses the recommended model
+    gptme "hello" -m gptme/openrouter/anthropic/claude-sonnet-5.5  # names one
 
 Models are pass-through: ``gptme/<model>`` proxies to the corresponding backend provider.
 
