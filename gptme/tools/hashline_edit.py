@@ -421,6 +421,10 @@ def _rust_raw_terminator(line: str, i: int) -> str | None:
     return 'r"' + raw.group(1)
 
 
+_RE_ANGLE_BRACE_OPEN = re.compile(r"<\s*\{")
+_RE_ANGLE_BRACE_CLOSE = re.compile(r"\}\s*>")
+
+
 def _scan_line(
     line: str,
     open_quote: str | None = None,
@@ -696,12 +700,17 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
         open the body. A closing brace also ends a complete one-line item.
         A semicolon only ends the item outside brackets, not inside ``[T; N]``.
         """
-        # Called once per line: track `[` and generic `<` so a brace inside an
-        # unfinished type (`[u8; {` ... `}]`, `W<{` ... `}>`) is not the body's.
-        # `->` and `=>` carry a `>` that closes nothing.
-        arrows = text.replace("->", "").replace("=>", "")
+        # Called once per line: track `[` and `<{` so a brace inside an unfinished
+        # type (`[u8; {` ... `}]`, `W<{` ... `}>`) is not the body's. Only the
+        # `<{`/`}>` pair counts as an angle bracket: a bare `<` may be the
+        # comparison in an inline body (`fn f() -> bool { 1 < 2 }`).
         square_depth[0] += text.count("[") - text.count("]")
-        angle_depth[0] = max(0, angle_depth[0] + arrows.count("<") - arrows.count(">"))
+        angle_depth[0] = max(
+            0,
+            angle_depth[0]
+            + len(_RE_ANGLE_BRACE_OPEN.findall(text))
+            - len(_RE_ANGLE_BRACE_CLOSE.findall(text)),
+        )
         stripped = text.rstrip()
         if stripped.endswith(("{", "}")):
             return square_depth[0] <= 0 and angle_depth[0] <= 0
