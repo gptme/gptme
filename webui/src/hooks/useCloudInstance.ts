@@ -5,6 +5,8 @@ import { streamTokenUrl } from '@/utils/cloudSession';
 
 const POLL_MS = 3000;
 const GIVE_UP_MS = 180_000;
+/** After that: it may still finish booting, so look on, only less often. */
+const LATE_POLL_MS = 30_000;
 
 export type CloudInstanceState = 'asleep' | 'waking' | 'failed';
 
@@ -34,6 +36,8 @@ export function useCloudInstance(client: IApiClient, trouble: string | null) {
   // may still be in flight when the app changes servers (or unmounts).
   const clientGeneration = useRef(0);
   const wakeAttempt = useRef(0);
+  // 'failed' because the time was up, not because gptme.ai refused or reported an error.
+  const timedOut = useRef(false);
   useEffect(() => {
     const generation = clientGeneration.current;
     setState(null);
@@ -57,6 +61,8 @@ export function useCloudInstance(client: IApiClient, trouble: string | null) {
           // Don't take back what a click on "Wake it up" has started meanwhile.
           if (isAsleep(status)) setState((now) => now ?? 'asleep');
           else if (status === 'creating') setState('waking');
+          // It woke up after all, such as from another tab: 'waking' connects to it.
+          else if (status === 'ready') setState((now) => now && 'waking');
         },
         (err) => {
           // A permanent refusal needs changed credentials or an instance, not polling.
@@ -75,11 +81,16 @@ export function useCloudInstance(client: IApiClient, trouble: string | null) {
   }, [client, isInstance, trouble]);
 
   useEffect(() => {
-    if (state !== 'waking') return;
+    if (state === 'waking') timedOut.current = false;
+    else if (state !== 'failed' || !timedOut.current) return;
+    const pollMs = state === 'waking' ? POLL_MS : LATE_POLL_MS;
     let current = true;
     let timer: number;
     // The limit must also fire while a lookup or connection probe is awaiting a body.
-    const giveUp = window.setTimeout(() => setState('failed'), GIVE_UP_MS);
+    const giveUp = window.setTimeout(() => {
+      timedOut.current = true;
+      setState('failed');
+    }, GIVE_UP_MS);
     const look = async () => {
       const status = await client
         .getCloudInstanceStatus()
@@ -94,9 +105,9 @@ export function useCloudInstance(client: IApiClient, trouble: string | null) {
       }
       if (!current) return;
       if (status === 'error') setState('failed');
-      else timer = window.setTimeout(look, POLL_MS);
+      else timer = window.setTimeout(look, pollMs);
     };
-    timer = window.setTimeout(look, POLL_MS);
+    timer = window.setTimeout(look, pollMs);
     return () => {
       current = false;
       window.clearTimeout(timer);

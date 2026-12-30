@@ -529,6 +529,14 @@ _CALL_FORMAT_SAMPLES: list[tuple[str, str, list[str], str]] = [
         ["hello.py"],
         'print("Hello world")',
     ),
+    # Its instructions name the conflict markers but don't show them.
+    (
+        "make hello.py greet Bob",
+        "patch",
+        ["hello.py"],
+        '<<<<<<< ORIGINAL\nprint("Hello world")\n=======\n'
+        'print("Hello Bob")\n>>>>>>> UPDATED',
+    ),
     ("list the files", "shell", [], "ls"),
     ("add 1 and 1", "ipython", [], "1 + 1"),
 ]
