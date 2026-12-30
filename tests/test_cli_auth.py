@@ -661,3 +661,15 @@ def test_device_poll_waits_when_server_sends_zero():
 
     assert result == "token"
     assert [call.args[0] for call in sleep.call_args_list] == [1, 1, 1]
+
+
+def test_login_invalid_auth_url_scheme_exits_cleanly():
+    """Schemeless --auth-url should exit cleanly instead of raising unhandled MissingSchema (#7731)."""
+    runner = CliRunner()
+    result = runner.invoke(
+        main,
+        ["login", "--auth-url", "example.com", "--no-browser"],
+    )
+    assert result.exit_code == 1
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert "Invalid" in result.output or "auth-url" in result.output

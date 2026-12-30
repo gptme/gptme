@@ -261,6 +261,10 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
         status = e.response.status_code if e.response is not None else "unknown"
         console.print(f"[red]✗ Authorization request failed: {status}[/red]")
         sys.exit(1)
+    except requests.exceptions.RequestException as e:
+        console.print(f"[red]✗ Invalid or failed request to {escape(auth_base)}: {escape(str(e))}[/red]")
+        console.print("  Check your --auth-url argument (include http:// or https://).")
+        sys.exit(1)
 
     try:
         data = resp.json()
