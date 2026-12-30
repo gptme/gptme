@@ -1301,6 +1301,9 @@ def _matches_values(grep: _Grep, path: str) -> bool:
         text = _read_start(path)
     except OSError:
         return False
+    if "\0" in text and "z" not in grep.flags:
+        # Probably UTF-16, as PowerShell writes it. rg reads that, this check doesn't.
+        return True
     lines = text.split("\0") if "z" in grep.flags else text.split("\n")
     if grep.crlf and "z" not in grep.flags:
         lines = [line.removesuffix("\r") for line in lines]

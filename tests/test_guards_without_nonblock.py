@@ -42,6 +42,15 @@ def test_guard_reads_utf8_whatever_the_locale(tmp_path, monkeypatch):
     assert not is_allowlisted("grep -r café .", cwd=tmp_path)
 
 
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le", "utf-16-be", "utf-32"])
+def test_guard_does_not_trust_what_it_cannot_read(tmp_path, monkeypatch, encoding):
+    # Windows PowerShell writes UTF-16, and rg finds words in it.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_bytes("API_KEY=made-up\n".encode(encoding))
+    assert _find_secret_path_in_cmd("rg --hidden made .", tmp_path)
+    assert not is_allowlisted("rg --hidden made .", cwd=tmp_path)
+
+
 def test_guard_loads_and_reads_without_nonblock(tmp_path):
     """The same on Linux and macOS, with the flag taken away before the import."""
     (tmp_path / ".npmrc").write_text(LOGIN, encoding="utf-8")
