@@ -65,8 +65,14 @@ def get_slot_sem() -> threading.BoundedSemaphore:
 def _reset_slot_sem(max_concurrent: int | None = None) -> None:
     """Reset the semaphore (for testing only)."""
     global _slot_sem
-    if max_concurrent is not None and max_concurrent < 1:
-        raise ValueError(f"max_concurrent must be >= 1, got {max_concurrent}")
+    if max_concurrent is not None and (
+        not isinstance(max_concurrent, int)
+        or isinstance(max_concurrent, bool)
+        or max_concurrent < 1
+    ):
+        raise ValueError(
+            f"max_concurrent must be >= 1 integer, got {max_concurrent!r}"
+        )
     with _slot_sem_lock:
         _slot_sem = (
             threading.BoundedSemaphore(max_concurrent)

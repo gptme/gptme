@@ -162,6 +162,12 @@ class TestGetSlotSem:
         with pytest.raises(ValueError, match="must be >= 1"):
             _reset_slot_sem(-1)
 
+    @pytest.mark.parametrize("bad_value", [True, False, 1.5, "2"])
+    def test_reset_non_int_or_bool_raises(self, bad_value):
+        """_reset_slot_sem must reject booleans and non-integers like _max_concurrent."""
+        with pytest.raises(ValueError, match="must be >= 1"):
+            _reset_slot_sem(bad_value)  # type: ignore[arg-type]
+
     def test_reset_with_explicit_count(self, monkeypatch):
         monkeypatch.delenv("GPTME_SUBAGENT_MAX_CONCURRENT", raising=False)
         _reset_slot_sem(max_concurrent=4)
