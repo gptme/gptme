@@ -23,6 +23,8 @@ PRINTS_ON_A_MAC = [
     "grep -r --include='*/*.env' client",
     "grep -r --include-dir '*' client .",
     "grep -rF --include-d '*' client .",
+    "grep -r --exclude-dir=sub --include-dir='*' client .",
+    "grep -r --exclude-dir=sub --include-dir '*' client sub",
     "grep --context client sub/prod.env",
     "grep --context -r client .",
     "grep --context -rS client links",
@@ -71,6 +73,12 @@ def test_operand_with_several_slashes(folder: Path) -> None:
     """Which of them the names keep may depend on the version, so both count."""
     for include in ("sub/*", "sub//*"):
         assert reads_secret(f"grep -r --include='{include}' client sub//", folder)
+
+
+@pytest.mark.usefixtures("mac")
+def test_an_exclude_after_an_include_dir_still_counts(folder: Path) -> None:
+    command = "grep -r --include-dir='*' --exclude-dir=sub --exclude-dir=links client ."
+    assert not reads_secret(command, folder)
 
 
 @pytest.mark.usefixtures("mac")

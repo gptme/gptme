@@ -464,7 +464,7 @@ def _parse_grep(
                 "--exclude-from": "exclude_from",
             }
         )
-        if _MAY_BE_BSD_GREP:  # only narrows the search, so the value is dropped
+        if _MAY_BE_BSD_GREP:
             value_flags["--include-dir"] = "include_dir"
 
     def add_flag(flag: str) -> None:
@@ -495,6 +495,9 @@ def _parse_grep(
             # BSD grep keeps it, and then the pattern skips nothing.
             if not (_MAY_BE_BSD_GREP and value.endswith("/")):
                 result.exclude_dirs.append(value.rstrip("/") or value)
+        elif flag == "include_dir":
+            # The last match wins, so this can bring back what was excluded before it.
+            result.exclude_dirs.clear()
         elif flag == "exclude_from":
             try:
                 path = (
