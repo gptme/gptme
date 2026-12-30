@@ -1207,6 +1207,17 @@ def _describe_non_json_reply(provider: str, client: OpenAI, http_response) -> st
     return text
 
 
+def is_tool_calls_unsupported(e: BaseException) -> bool:
+    """Whether the server refused the request because it can't do native tool calls."""
+    if getattr(e, "status_code", None) != 400:
+        return False
+    text = f"{e} {getattr(e, 'body', None)}".lower()
+    return (
+        "does not support tools" in text  # Ollama
+        or "tool choice requires" in text  # vLLM
+    )
+
+
 def _handle_openai_transient_error(
     e, attempt, max_retries, base_delay, generation=None
 ):
@@ -1322,6 +1333,11 @@ def _handle_openai_transient_error(
                 # diagnostic when the body identifies a credits/budget cause.
                 # A generic 402 (e.g. "Unauthorized") gets no diagnostic so we
                 # don't mislabel auth failures as out-of-credits.
+                # The diagnostic is advice only: the error raised below carries the
+                # provider's reason, and quoting it here showed it twice.
+                from .recovery import restore_provider_reason  # fmt: skip
+
+                restore_provider_reason(e)  # str(e) can be just the code
                 if any(
                     hint in combined_error
                     for hint in ("affordable", "more credits", "fewer max_tokens")
@@ -1329,17 +1345,14 @@ def _handle_openai_transient_error(
                     # OpenRouter reserves model.max_output + reasoning_budget
                     # worth of credits when max_tokens is omitted. A partially-
                     # spent key then rejects requests as 402 even with plenty of
-                    # room for the actual response. Eval callers silently swallow
-                    # the resulting APIStatusError as gen_stderr and write empty
-                    # conversation.jsonl, so surface guidance before re-raising.
+                    # room for the actual response. Say how to lower the
+                    # reservation; the raised error names the affordable size.
                     # See: https://github.com/gptme/gptme/issues/2383
                     logger.warning(
                         "OpenAI/OpenRouter 402 insufficient credits — the request "
                         "reservation exceeds available key budget. Lower the "
                         "reservation by setting --max-tokens (or GPTME_MAX_TOKENS), "
-                        "or top up / switch the key. "
-                        "Detail: %s",
-                        combined_error[:500],
+                        "or top up / switch the key."
                     )
                 elif any(
                     hint in combined_error
@@ -1357,19 +1370,12 @@ def _handle_openai_transient_error(
                     # or gateway (e.g. the gptme.ai LLM gateway). Non-transient:
                     # the account/key needs a top-up or switch, retrying will not
                     # help. See: https://github.com/gptme/gptme-cloud/issues/61
-                    from .recovery import restore_provider_reason  # fmt: skip
-
-                    restore_provider_reason(e)  # str(e) can be just the code
                     logger.warning(
                         "402 payment required — the provider or gateway reports "
                         "the account is out of credits. Top up or switch the API "
-                        "key / account; gptme will not retry. Detail: %s",
-                        str(e)[:500],
+                        "key / account; gptme will not retry."
                     )
-            elif e.status_code == 400 and (
-                "does not support tools" in combined_error  # Ollama
-                or "tool choice requires" in combined_error  # vLLM
-            ):
+            elif is_tool_calls_unsupported(e):
                 logger.warning(
                     "The server does not accept native tool calls for this model. "
                     "Start gptme with --tool-format markdown to use tools without them."

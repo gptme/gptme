@@ -15,7 +15,7 @@ from gptme.util.context import (
     _parse_prompt_files,
     _resource_to_codeblock,
 )
-from gptme.util.text_encoding import guess_text
+from gptme.util.text_encoding import guess_text, is_garbled_utf8
 
 BANK = "Empfänger;Betrag\r\nBäckerei Größenwahn;-7,40 €\r\nCafé Köln;-12,00 €\r\n"
 
@@ -29,6 +29,9 @@ BANK = "Empfänger;Betrag\r\nBäckerei Größenwahn;-7,40 €\r\nCafé Köln;-12
         (BANK.encode("utf-16"), "utf-16"),
         (b"\xfe\xff" + BANK.encode("utf-16-be"), "utf-16"),
         ("名前 住所\n".encode("utf-16"), "utf-16"),
+        # The last byte could also be the first of a longer UTF-8 character.
+        ("Name;Ort\r\nJosé".encode("cp1252"), "cp1252"),
+        ("CAFÉ".encode("cp1252"), "cp1252"),
     ],
 )
 def test_reads_text_in_another_encoding(data: bytes, codec: str) -> None:
@@ -48,6 +51,7 @@ def test_reads_text_in_another_encoding(data: bytes, codec: str) -> None:
             id="one-utf8-line-among-many-others",
         ),
         pytest.param("notes”".encode()[:-1], id="utf8-cut-in-a-character"),
+        pytest.param("notes é".encode()[:-1], id="utf8-cut-after-one-byte"),
         pytest.param(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj\n", id="pdf"),
         pytest.param("Получатель платежа\n".encode("cp1251"), id="russian"),
         pytest.param("受取人の名前\n".encode("cp932"), id="japanese"),
@@ -76,6 +80,159 @@ def test_attached_file_is_shown_with_its_encoding(tmp_path: Path, codec: str) ->
     assert "Binary file" not in block
     # The copy that is attached to the message takes the same way.
     assert _parse_prompt_files(str(path)) == path
+
+
+@pytest.mark.parametrize(
+    ("machine", "codec", "text"),
+    [
+        ("cp1252", "cp1252", BANK),
+        ("ISO-8859-1", "iso8859-1", "Käse\n"),
+        ("cp936", "gbk", "name: 名前\n"),
+    ],
+)
+def test_attached_file_in_the_machines_encoding_has_the_note_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, machine: str, codec: str, text: str
+) -> None:
+    monkeypatch.setattr("locale.getpreferredencoding", lambda _=True: machine)
+    path = tmp_path / "bank.csv"
+    path.write_bytes(text.encode(codec))
+    block = _resource_to_codeblock(str(path), literal_path=True)
+    assert block is not None
+    assert text.replace("\r\n", "\n") in block
+    assert "which is a guess" in block
+    assert f"encoding='{codec}'" in block
+    path.write_bytes(BANK.encode())
+    assert "guess" not in (_resource_to_codeblock(str(path), literal_path=True) or "")
+
+
+@pytest.mark.parametrize("codec", ["cp1252", "utf-16"])
+def test_range_of_a_file_above_the_read_limit(
+    tmp_path: Path, codec: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("gptme.tools.read._MAX_READ_BYTES", 1001)
+    path = tmp_path / "bank.csv"
+    path.write_bytes((BANK * 100).encode(codec))
+    lines = {"path": str(path), "start_line": "299", "end_line": "300"}
+    content = next(iter(execute_read(None, None, lines))).content
+    assert "299\tBäckerei Größenwahn;-7,40 €\n300\tCafé Köln;-12,00 €\n" in content
+    assert f"encoding='{codec}'" in content
+    assert "Warning" not in content
+
+
+@pytest.mark.parametrize(
+    ("codec", "damage", "name"),
+    [
+        ("cp1252", b"\x81", "Windows-1252"),
+        pytest.param("utf-16", b"\x00\xd8", "UTF-16", id="half-a-pair"),
+        pytest.param("utf-16", b"a", "UTF-16", id="half-a-character"),
+    ],
+)
+def test_damage_far_down_in_a_large_file_is_reported(
+    tmp_path: Path,
+    codec: str,
+    damage: bytes,
+    name: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("gptme.tools.read._MAX_READ_BYTES", 1001)
+    path = tmp_path / "bank.csv"
+    path.write_bytes((BANK * 100).encode(codec) + damage)
+    lines = {"path": str(path), "start_line": "300"}
+    content = next(iter(execute_read(None, None, lines))).content
+    assert "300\tCafé Köln;-12,00 €\n301\t\N{REPLACEMENT CHARACTER}\n" in content
+    assert f"contains invalid {name} bytes" in content
+
+
+def test_one_damaged_byte_does_not_garble_a_large_utf8_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("gptme.tools.read._MAX_READ_BYTES", 1001)
+    path = tmp_path / "app.log"
+    path.write_bytes(b"it\x92s\n" + b"plain\n" * 300 + "Café → Köln\n".encode())
+    lines = {"path": str(path), "start_line": "301", "end_line": "302"}
+    content = next(iter(execute_read(None, None, lines))).content
+    assert "301\tplain\n302\tCafé → Köln\n" in content
+    assert "guess" not in content
+
+    # The lines before that don't show it, so the guess says what it rests on.
+    for start in ("1", "2"):
+        lines = {"path": str(path), "start_line": start, "end_line": "300"}
+        content = next(iter(execute_read(None, None, lines))).content
+        assert "can also be UTF-8 with a few damaged bytes" in content
+
+    # With the damaged byte in the range, the warning names the right encoding.
+    path.write_bytes(
+        b"plain\n" * 160 + b"it\x92s\n" + b"plain\n" * 10 + "Café → Köln\n".encode()
+    )
+    lines = {"path": str(path), "start_line": "161", "end_line": "172"}
+    content = next(iter(execute_read(None, None, lines))).content
+    assert "172\tCafé → Köln\n" in content
+    assert "contains invalid UTF-8 bytes" in content
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Café",
+        "it’s",
+        "10 m² für Käse",
+        "say “hi”",
+        "Zürich",
+        "Ölpreis",
+        "École",
+        "MÜNCHEN",
+        "名前",
+        "привет",
+        "Γειά",
+        "שלום",
+        "a → b",
+        "done ✓",
+        "🎉",
+    ],
+)
+def test_a_few_damaged_bytes_do_not_garble_one_letter_far_down(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: str
+) -> None:
+    monkeypatch.setattr("gptme.tools.read._MAX_READ_BYTES", 1001)
+    path = tmp_path / "app.log"
+    path.write_bytes(b"it\x92s\n" * 5 + b"plain\n" * 300 + line.encode())
+    lines = {"path": str(path), "start_line": "306", "end_line": "306"}
+    content = next(iter(execute_read(None, None, lines))).content
+    assert f"306\t{line}\n" in content
+    assert "guess" not in content
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Er rief „Gruß“ und ging.",
+        "Maß…",
+        "Straße–Köln",
+        "mangé\u00a0» dit-il",
+        "AMANHÃ—disse",
+        "AMANHÃ\u00a0de",
+        "CAFÉ’s",
+        "«\u00a0À\u00a0» et «\u00a0é\u00a0»",
+        "idée…» «été»…",
+    ],
+)
+def test_real_windows_1252_with_pairs_as_in_utf8_stays_as_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: str
+) -> None:
+    monkeypatch.setattr("gptme.tools.read._MAX_READ_BYTES", 1001)
+    path = tmp_path / "umsatz.csv"
+    path.write_bytes(("Empfänger;Käse\n" * 100 + line + "\n").encode("cp1252"))
+    lines = {"path": str(path), "start_line": "101", "end_line": "101"}
+    content = next(iter(execute_read(None, None, lines))).content
+    assert f"101\t{line}\n" in content
+    assert "encoding='cp1252'" in content
+    assert "invalid" not in content
+
+
+def test_curly_quotes_count_as_utf8() -> None:
+    # The last byte of "”" means nothing in Windows-1252 and is shown as U+FFFD.
+    shown = "say “hi”".encode().decode("cp1252", "replace")
+    assert is_garbled_utf8(shown, b"it\x92s")
 
 
 @pytest.mark.parametrize("codec", ["cp1252", "utf-16"])

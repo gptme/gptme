@@ -7,6 +7,7 @@ import { ChatInput, type PickedModel } from '../ChatInput';
 import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
 import { ApiClientError, AttachmentUploadError, type IApiClient } from '@/utils/api';
 import { conversationTurnActions } from '@/utils/conversationTurnActions';
+import { forgetQueueMemory } from '@/hooks/useMessageQueue';
 import type { Message } from '@/types/conversation';
 import type { ModelInfo } from '@/hooks/useModels';
 import type { PendingElicitation } from '@/stores/conversations';
@@ -353,6 +354,7 @@ describe('ChatInput', () => {
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'long original prompt' } });
     fireEvent.submit(screen.getByRole('textbox').closest('form')!);
     first.unmount();
+    forgetQueueMemory(); // reload
     render(<ChatInput {...props} />);
     expect(screen.getByText('Queued: long original prompt')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Edit queued message' }));
@@ -1029,6 +1031,7 @@ describe('ChatInput', () => {
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'think carefully' } });
     fireEvent.submit(screen.getByRole('textbox').closest('form')!);
     first.unmount();
+    forgetQueueMemory(); // reload
     mockConversation$.chatConfig.set({ chat: { reasoning_effort: 'low' } });
     render(<ChatInput {...props} />);
     act(() => mockConversation$.isGenerating.set(false));
@@ -1094,6 +1097,7 @@ describe('ChatInput', () => {
     });
     // Abandon the edit by reloading: the draft survives as an unsaved edit.
     first.unmount();
+    forgetQueueMemory(); // reload
     render(<ChatInput {...props} />);
     expect(screen.getByText('Unsaved edit recovered')).toBeInTheDocument();
     const confirm = jest.spyOn(window, 'confirm').mockReturnValue(true);
@@ -1189,6 +1193,7 @@ describe('ChatInput', () => {
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'needs reattach' } });
     fireEvent.submit(screen.getByRole('textbox').closest('form')!);
     first.unmount();
+    forgetQueueMemory(); // reload
     const second = render(<ChatInput {...props} />);
     fireEvent.change(second.container.querySelector('input[type="file"]')!, {
       target: { files: [new File(['new'], 'draft.txt')] },

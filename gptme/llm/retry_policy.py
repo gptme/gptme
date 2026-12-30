@@ -41,12 +41,15 @@ DEFAULT_MAX_RETRIES = 11
 DEFAULT_BASE_DELAY = 1.0
 MAX_RETRY_DELAY = 60.0
 
+# Longest wait for a plan cap to reset: about what the default retries add up to.
+MAX_QUOTA_WAIT = 300.0
+
 
 # Permanent quota errors: retrying cannot succeed before the quota resets
 # (hours away for a plan cap). ``insufficient_quota`` is the OpenAI API billing
 # error (always permanent); ``usage_limit_reached`` is the ChatGPT-plan cap from
 # the Codex backend, which is permanent unless ``resets_in_seconds`` falls within
-# ``MAX_RETRY_DELAY``.
+# ``MAX_QUOTA_WAIT``.
 _PERMANENT_QUOTA_CODES = frozenset({"insufficient_quota"})
 _RESETTABLE_QUOTA_CODES = frozenset({"usage_limit_reached"})
 
@@ -112,7 +115,8 @@ def is_quota_exhausted(error: BaseException) -> bool:
 
     ``insufficient_quota`` is always permanent. ``usage_limit_reached`` is
     permanent unless ``resets_in_seconds`` is present and within
-    ``MAX_RETRY_DELAY``, so an imminent rolling-window reset can still retry.
+    ``MAX_QUOTA_WAIT``, so an imminent rolling-window reset can still retry.
+    Callers with fewer retries left also check ``outlasts_retries``.
     """
     body = _error_body(error)
     codes = _error_codes(body)
@@ -120,7 +124,7 @@ def is_quota_exhausted(error: BaseException) -> bool:
         return True
     if codes & _RESETTABLE_QUOTA_CODES:
         resets_in = _resets_in_seconds(body)
-        return resets_in is None or resets_in > MAX_RETRY_DELAY
+        return resets_in is None or resets_in > MAX_QUOTA_WAIT
     return False
 
 
