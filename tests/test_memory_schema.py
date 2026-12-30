@@ -2,62 +2,40 @@
 
 import pytest
 
-from gptme.memory.schema import entry_from_text
+from gptme.memory.schema import MemoryEntry, entry_from_text
+
+
+def _entry(block: str, description: str) -> MemoryEntry:
+    return entry_from_text(
+        f"---\nname: odd\ndescription: {description}\n"
+        f"metadata:\n  type: project\n{block}status: living\n---\nbody\n"
+    )
 
 
 @pytest.mark.parametrize(
     ("block", "expected"),
     [
-        (
-            'keywords:\n  - "raise money"\n  - seed round\n',
-            ["raise money", "seed round"],
-        ),
-        ("keywords:\n- fundraising\n", ["fundraising"]),
+        ('keywords:\n  - "raise money"\n  - seed\n', ["raise money", "seed"]),
+        ("keywords:\n- fundraising\n\n- seed # round\n", ["fundraising", "seed"]),
         ('keywords: ["raise money", seed]\n', ["raise money", "seed"]),
-        ("keywords: [no, null, 42]\n", ["no", "null", "42"]),
-        ("keywords: [python, error: timeout]\n", ["python", "error: timeout"]),
-        ("keywords:\n  - python\n  - error: timeout\n", ["python", "error: timeout"]),
-        (
-            'keywords:\n  - python  # language\n  - "raise money" # funding\n',
-            ["python", "raise money"],
-        ),
-        ("keywords:\n  - error: at: once\n", ["error: at: once"]),
-        ("keywords:\n  -  \n  - # later\n  - python\n", ["python"]),
-        (
-            "keywords:\n  - error: [a, b]\n  - error:\n  - at: once # why\n",
-            ["error: [a, b]", "error:", "at: once"],
-        ),
-        (
-            "keywords: [error: [a, b], [c], {}, d]\n",
-            ["error: [a, b]", "[c]", "{}", "d"],
-        ),
-        ("keywords: [{c: d}, e]\n", ["{c: d}", "e"]),
+        ("keywords: [\n  a,\n  b\n  ]\n", ["a", "b"]),
+        ("keywords: seed\n", ["seed"]),
         ("keywords:\n", []),
     ],
 )
-def test_keywords_survive_invalid_yaml(block, expected):
+def test_keywords_read_as_in_a_valid_file(block, expected):
     """A colon in the description must not turn the keywords into "{}"."""
-    entry = entry_from_text(
-        "---\nname: odd\ndescription: note: a colon\n"
-        f"metadata:\n  type: project\n{block}status: living\n---\nbody\n"
-    )
-    assert entry.keywords == expected
-    assert entry.type == "project"
-    assert entry.status == "living"
+    broken = _entry(block, "note: a colon")
+    assert broken.keywords == _entry(block, "no colon").keywords == expected
+    assert broken.type == "project"
+    assert broken.status == "living"
 
 
-def test_bracketed_text_stays_text():
-    """Only list fields are read as lists; a bracketed name keeps its brackets."""
-    entry = entry_from_text(
-        "---\nname: [draft]\ntitle: [WIP]\ndescription: note: a colon\n---\nbody\n"
-    )
-    assert entry.name == "[draft]"
-    assert entry.title == "[WIP]"
-
-
-def test_deep_nesting_does_not_raise():
-    """One damaged file must not stop a listing of the whole store."""
-    entry = entry_from_text(
-        f"---\nname: odd\ndescription: note: x\nkeywords: {'[' * 5000}\n---\nbody\n"
-    )
+@pytest.mark.parametrize(
+    "value", [" [a, b", "[a, b]", "\n  - a: b: c", " " + "[" * 5000]
+)
+def test_invalid_keywords_are_dropped(value):
+    """Not even a damaged list may stop a listing of the whole store."""
+    entry = _entry(f"keywords:{value}\n", "note: a colon")
+    assert entry.keywords == []
     assert entry.name == "odd"

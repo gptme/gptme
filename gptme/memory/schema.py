@@ -29,8 +29,10 @@ _FRONTMATTER_RE = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*\r?\n?", re.DO
 _KV_RE = re.compile(
     r"^(?P<indent> *)(?P<key>[A-Za-z_][A-Za-z0-9_-]*):[ \t]*(?P<value>.*)$"
 )
-_LIST_ITEM_RE = re.compile(r"^ *-[ \t]+(.+)$")
-_LIST_FIELDS = ("keywords", "supersedes")
+# A top-level list field with the lines that belong to it.
+_LIST_FIELD_RE = re.compile(
+    r"^(keywords|supersedes):.*(?:\n(?:[ \t-].*)?)*", re.MULTILINE
+)
 
 
 class MemoryParseError(ValueError):
@@ -274,73 +276,52 @@ def name_if_no_keywords(text: str) -> str | None:
     return m.group(2) if m else None
 
 
-def _yaml_list(text: str) -> list[str] | None:
-    """Items of ``[a, b]`` or ``- a`` as written, or None if it is not a list.
+def _list_fields(raw: str) -> dict[str, Any]:
+    """The list fields of frontmatter that is invalid elsewhere.
 
-    Loading the values would turn ``no`` into the keyword "False" and
-    ``error: x`` into the text of a mapping, so anything but a plain or quoted
-    text is copied from the source.
+    Each field is loaded on its own, so it reads as it would in a valid file. A
+    field that is itself invalid is empty.
     """
     import yaml  # fmt: skip
 
-    if not text.startswith(("[", "-")):
-        return None
-    try:
-        root = yaml.compose(text, Loader=yaml.SafeLoader)
-    except (yaml.YAMLError, RecursionError):  # thousands of open brackets
-        return None
-    if not isinstance(root, yaml.SequenceNode):
-        return None
-    items = []
-    for node in root.value:
-        if isinstance(node, yaml.ScalarNode):
-            items.append(node.value)
-            continue
-        last = node
-        if isinstance(node, yaml.MappingNode) and not node.flow_style:
-            # A block mapping ends after a trailing comment, its last value before.
-            last = node.value[-1][1]
-        items.append(text[node.start_mark.index : last.end_mark.index].strip())
-    return [item for item in items if item]
+    from ..util.frontmatter_yaml import load_frontmatter_yaml  # fmt: skip
+
+    fields: dict[str, Any] = {}
+    for m in _LIST_FIELD_RE.finditer(raw):
+        try:
+            loaded = load_frontmatter_yaml(m[0])
+        except (yaml.YAMLError, ValueError, RecursionError):
+            loaded = None
+        # ``keywords:[a]`` without a space loads as text, not as a mapping
+        fields[m[1]] = loaded.get(m[1]) if isinstance(loaded, dict) else None
+    return fields
 
 
 def _lenient_load(raw: str) -> dict[str, Any]:
     """Line-based fallback for frontmatter that PyYAML rejects (unquoted colons etc.).
 
-    Handles top-level scalars, top-level lists (``keywords:``) and a one-level
-    nested block (``metadata:``). Deeper nesting is dropped; ``audit`` flags
-    those files.
+    Handles top-level scalars, the list fields and a one-level nested block
+    (``metadata:``). Other lists and deeper nesting are dropped; ``audit`` will
+    flag those files later.
     """
     data: dict[str, Any] = {}
     current: dict[str, Any] | None = None
-    key = ""
     for line in raw.splitlines():
-        item = _LIST_ITEM_RE.match(line)
-        if item and key in _LIST_FIELDS and data[key] == {}:
-            data[key] = []
-        if item and isinstance(data.get(key), list):
-            text = item.group(1).strip()
-            items = _yaml_list(f"- {text}")
-            data[key] += [text.strip("'\"")] if items is None else items
-            continue
         m = _KV_RE.match(line)
         if not m:
             continue
-        value = m.group("value").strip()
+        key, value = m.group("key"), m.group("value").strip()
         if m.group("indent"):
             if current is not None:
-                current[m.group("key")] = value.strip("'\"")
+                current[key] = value.strip("'\"")
             continue
-        key = m.group("key")
         if value == "":
             current = {}
             data[key] = current
         else:
             current = None
-            data[key] = _yaml_list(value) if key in _LIST_FIELDS else None
-            if data[key] is None:
-                data[key] = value.strip("'\"")
-    return data
+            data[key] = value.strip("'\"")
+    return data | _list_fields(raw)
 
 
 def parse_frontmatter(raw: str, *, strict: bool = False) -> dict[str, Any]:
@@ -373,9 +354,6 @@ def _as_list(
         not isinstance(value, list) or not all(isinstance(v, str) for v in value)
     ):
         raise MemoryFrontmatterError(f"invalid {field_name}: expected string list")
-    if isinstance(value, dict):
-        # An empty ``keywords:`` block; as text it would be the keyword "{}".
-        return []
     if not isinstance(value, list):
         return [str(value)]
     return [str(v) for v in value]
