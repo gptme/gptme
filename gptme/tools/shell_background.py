@@ -1408,8 +1408,9 @@ def control_commands_help(job_id: int) -> str:
             f"`kill {job_id}` or `kill %{job_id}` do not reach it."
         )
     return (
-        f"#{job_id} reports its exit code and output automatically when it finishes, "
-        "and the session is woken: do not call `job_wait` just to wait for it. "
+        f"#{job_id} reports its exit code and output automatically when it finishes "
+        "(a notice in an interactive session, a completion prompt/hook in a "
+        "non-interactive one): do not call `job_wait` just to wait for it. "
         "Continue with other work, or use the controls below when needed.\n"
         "Control it with the `jobs` tool (typed calls, not shell commands):\n"
         f"- `job_output({job_id})` - show recent output (`job_output({job_id}, new=True)` "

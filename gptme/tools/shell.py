@@ -334,8 +334,9 @@ each job must `cd` to an absolute path with `&&`, set variables and verify
 its checkout.
 Soft-timeout automatic promotion preserves the running command/state.
 Bash `&` inherits shell state. Managed jobs report exit/output automatically
-and wake the session when they finish: do not call `job_wait` just to wait.
-Continue with other work; use `job_wait` only to deliberately block this turn.
+when they finish: an interactive session gets a notice, a non-interactive one
+a completion prompt/hook. Do not call `job_wait` just to wait; continue with
+other work, and use `job_wait` only to deliberately block this turn.
 `timeout DURATION` keeps work foreground that long.
 {{% if tools: jobs %}}
 Control background jobs with the `jobs` tool, not shell text: `kill N`, `jobs`
