@@ -485,7 +485,14 @@ def _resolve_model(model: str) -> ModelMeta:
         if custom_provider:
             # Custom provider - store full model path, use "unknown" as provider type
             # The routing logic in __init__.py handles custom providers via is_custom_provider()
-            return ModelMeta(provider="unknown", model=model, context=128_000)
+            # Custom providers are OpenAI-compatible and support the tools API, so
+            # default to the native "tool" format like OPENAI_COMPAT_PROVIDERS do.
+            return ModelMeta(
+                provider="unknown",
+                model=model,
+                context=128_000,
+                default_tool_format="tool",
+            )
 
         # Check if model starts with a plugin provider prefix
         from ..provider_plugins import get_provider_plugin  # fmt: skip
