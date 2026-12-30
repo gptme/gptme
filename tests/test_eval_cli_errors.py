@@ -1,0 +1,75 @@
+"""What `gptme-eval` says when it can't do what was asked."""
+
+import importlib
+from unittest.mock import patch
+
+import pytest
+from click.testing import CliRunner
+
+pytest.importorskip("tabulate")
+
+# `gptme.eval.main` the attribute is the Click command, not the module.
+eval_module = importlib.import_module("gptme.eval.main")
+
+
+class _NoKeys:
+    def get_env(self, _key, default=None):
+        return default
+
+
+@pytest.fixture
+def run(tmp_path, monkeypatch):
+    """Run the CLI with no API key; it must fail with a message, not a traceback."""
+    monkeypatch.chdir(tmp_path)
+
+    def invoke(*args: str) -> str:
+        with (
+            patch.object(eval_module, "get_config", _NoKeys),
+            patch.object(eval_module, "run_evals") as run_evals,
+        ):
+            result = CliRunner().invoke(eval_module.main, list(args))
+        run_evals.assert_not_called()
+        assert isinstance(result.exception, SystemExit), repr(result.exception)
+        assert result.exit_code != 0
+        return " ".join(result.output.split())
+
+    return invoke
+
+
+@pytest.mark.parametrize("args", [(), ("hello",)])
+def test_no_model_is_an_error_not_an_empty_success(run, args):
+    output = run(*args)
+    assert "No model to evaluate" in output
+    assert "Results saved" not in output
+
+
+def test_unknown_eval_names_the_closest_one(run):
+    output = run("helo", "-m", "mock/echo")
+    assert "'helo' not found" in output
+    assert "Did you mean 'hello'?" in output
+    assert "--list" in output
+
+
+def test_missing_results_file(run):
+    assert "Results file 'nope.csv' not found" in run("nope.csv")
+
+
+@pytest.mark.parametrize("content", ["", "a,b\n1,2\n"])
+@pytest.mark.parametrize("count", [1, 2])
+def test_csv_that_is_not_a_results_file(run, tmp_path, content, count):
+    names = [f"other{i}.csv" for i in range(count)]
+    for name in names:
+        (tmp_path / name).write_text(content)
+    assert "'other0.csv' is not a gptme-eval results file" in run(*names)
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "message"),
+    [
+        ("with-dash.py", "tests = []", "not a usable Python module name"),
+        ("no_tests_2346.py", "x = 1", "must define a 'tests' list"),
+    ],
+)
+def test_unusable_eval_module(run, tmp_path, name, content, message):
+    (tmp_path / name).write_text(content)
+    assert message in run("-m", "mock/echo", "--eval-module", name)
