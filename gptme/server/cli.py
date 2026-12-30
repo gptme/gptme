@@ -160,8 +160,9 @@ def _bind_without_name_lookup() -> None:
 
     def server_bind(server: BaseWSGIServer) -> None:
         socketserver.TCPServer.server_bind(server)
-        host, port = server.server_address[:2]
-        server.server_name, server.server_port = str(host), int(port)
+        if isinstance(server.server_address, tuple):  # not for --host unix://PATH
+            server.server_name = str(server.server_address[0])
+            server.server_port = server.server_address[1]
 
     BaseWSGIServer.server_bind = server_bind  # type: ignore[method-assign,assignment]
 
