@@ -137,6 +137,30 @@ def budget_order(
     return sorted(matches, key=lambda match: rank(match.lesson))
 
 
+def cap_always_apply(
+    matches: list[MatchResult],
+    included: int,
+    max_lessons: int,
+    is_guard: Callable[[Lesson, set[str]], bool],
+) -> list[MatchResult]:
+    """Keep a quarter of the session budget free of always-apply rules.
+
+    They match every message, so a repository with enough of them would spend the
+    whole budget at once and no lesson of the user's could load afterwards.
+    ``included`` is how many of them the session already has.
+    """
+    guards = configured_guards()
+    left = max_lessons - max_lessons // 4 - included
+    kept = []
+    for match in matches:
+        if match.lesson.metadata.always_apply and not is_guard(match.lesson, guards):
+            if left <= 0:
+                continue
+            left -= 1
+        kept.append(match)
+    return kept
+
+
 def refine_matches(
     matches: list[MatchResult],
     manager: LogManager,

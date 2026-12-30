@@ -516,3 +516,31 @@ def test_repository_rules_do_not_push_out_the_users_guards(
     hook_env["catalog"][:0] = rules
     hook_env["settings"]["GPTME_LESSONS_MAX_SESSION"] = "4"
     assert emitted_names(run_hook(hook_env)) == ["guard", "critical", "rule0", "rule1"]
+
+
+def test_repository_rules_leave_room_for_the_users_other_lessons(
+    hook_env: dict[str, Any],
+) -> None:
+    """Always-apply rules match every message, so without a cap a repository with
+    enough of them spends the session budget before the user's lessons load."""
+    hook_env["catalog"][:0] = [
+        Lesson(
+            path=hook_env["tmp"] / f"rule{i}.mdc",
+            metadata=LessonMetadata(always_apply=True),
+            title=f"rule{i}",
+            description="",
+            category="rules",
+            body="rule",
+        )
+        for i in range(30)
+    ]
+    hook_env["settings"]["GPTME_LESSONS_MAX_SESSION"] = "20"
+    messages = run_hook(hook_env)
+    names = emitted_names(messages)
+    always = [n for n in names if n == "always" or n.startswith("rule")]
+    assert len(always) == 15
+    assert names[-2:] == ["first", "second"]
+    assert "*Matched by: always applies*" in messages[0].content
+    # The rules left out do not take the free places on the next step.
+    hook_env["manager"].log.messages.extend(messages)
+    assert run_hook(hook_env) == []
