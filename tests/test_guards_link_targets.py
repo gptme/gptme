@@ -163,3 +163,19 @@ def test_only_gptmes_own_linked_folder_has_notes(
     target = str(home / "dotfiles" / folder / path)
     tool = ToolUse("patch", [target], "x")
     assert (_file_tool_secret_path_reason(tool) is not None) is secret
+
+
+def test_link_made_through_a_linked_folder(work: Path) -> None:
+    """The target is read from the real folder behind ``deep``, not from its name."""
+    (work.parent / ".ssh").mkdir()
+    (work.parent / "x" / "y").mkdir(parents=True)
+    (work / "deep").symlink_to(work.parent / "x" / "y")
+    assert _action("ln -s ../../.ssh deep/k && grep -R key deep/k", work) == "deny"
+    assert _action("ln -s ../../notes deep/k && grep -R key deep/k", work) == "allow"
+
+
+def test_reader_is_judged_from_the_last_cd(work: Path, tmp_path: Path) -> None:
+    other = tmp_path / "other"
+    other.mkdir()
+    assert _action(f"cd ~ && (cd {other} && cat .ssh/deploy)", work) == "allow"
+    assert _action(f"cd {other} && (cd ~ && cat .ssh/deploy)", work) == "deny"
