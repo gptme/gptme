@@ -52,10 +52,11 @@ deny_groups = [
             r"git\s+(?:add|stage)\s+(?:(?:-u|--update)\s+)?(?:--\s+)?(?:\.|:/)(?:\s|$|[;&|)<>])",  # not '.gitignore' or ':/src'
             r"git\s+(?:add|stage)\s+(?:-A|--all)(?:\s|$|[;&|)<>])",
             # `-u`, `-uv`, `-u -v`, `-u --` without a path; `-u <path>` is scoped, `-n` is a dry run.
+            # `(?-i:` as the patterns ignore case, but `-N` (--intent-to-add) stages.
             r"git\s+(?:add|stage)"
-            r"(?![^;&|\n]*[ \t](?:-[a-zA-Z]*n[a-zA-Z]*|--dry-run)(?![\w-]))"
-            r"(?=[^;&|\n]*[ \t](?:-[a-zA-Z]*u[a-zA-Z]*|--update)(?![\w-]))"
-            r"(?:[ \t]+-(?!-(?:\s|$))[\w-]+)+(?:[ \t]+--)?(?=[ \t]*(?:$|[;&|)\n#]|\d*[<>]))",
+            r"(?![^;&|\n]*[ \t](?:(?-i:-[a-zA-Z]*n[a-zA-Z]*)|--dry-run)(?![\w-]))"
+            r"(?=[^;&|\n]*[ \t](?:(?-i:-[a-zA-Z]*u[a-zA-Z]*)|--update)(?![\w-]))"
+            r"(?:[ \t]+-(?!-(?:\s|$))[\w-]+)+(?:[ \t]+--)?(?=[ \t]*(?:$|\\;|[;&|)\n#]|\d*[<>]))",
             r"git\s+commit\s+-a[a-zA-Z]*(?:\s|$|[;&|)<>])",  # -a / -am, not -ma / --amend
             r"git\s+commit\s+--all(?:\s|$|[;&|)<>])",
         ],
@@ -418,6 +419,30 @@ def _matches_any(patterns: list[str], words: str) -> bool:
     return any(re.match(p, words, re.IGNORECASE) for p in patterns)
 
 
+# The one heredoc of a line, with a quoted delimiter: its body is plain text.
+_LITERAL_HEREDOC_RE = re.compile(r"(?:(?!<<).)*<<-?[ \t]*['\"\\](?:(?!<<).)*")
+
+_SHELL_NAME_RE = re.compile(r"\b(?:ba|da|fi|k|z)?sh\b")
+
+
+def _literal_positions(cmd: str, positions: set[int]) -> set[int]:
+    """Those of *positions* in text that bash never runs, such as a commit message.
+
+    Not in double quotes, or in a heredoc that a shell reads or that can hold a
+    ``$(...)``: :func:`gptme.guards.git.broad_staging_exempt` looks into those.
+    """
+    contexts = _shell_context(_blank_heredoc_bodies(cmd))
+    literal = {pos for pos in positions if contexts[pos] in (_SINGLE, _ANSI_C)}
+    if _SHELL_NAME_RE.search(cmd):
+        return literal
+    for start, end in _find_heredoc_regions(cmd):
+        header = cmd[cmd.rfind("\n", 0, start - 1) + 1 : start - 1]
+        body = cmd[start:end]
+        if _LITERAL_HEREDOC_RE.fullmatch(header) or not re.search(r"\$\(|`", body):
+            literal.update(pos for pos in positions if start <= pos < end)
+    return literal
+
+
 def is_denylisted(
     cmd: str, cwd: Path | None = None, env: Mapping[str, str] | None = None
 ) -> tuple[bool, str | None, str | None]:
@@ -441,7 +466,7 @@ def is_denylisted(
     # further would break heredoc detection.
     for patterns, reason in deny_groups:
         found: list[re.Match[str]] = []
-        mentions: set[int] = set()  # also in quotes
+        mentions: set[int] = set()  # also in double quotes
         for pattern in patterns:
             for match in re.finditer(pattern, cmd, re.IGNORECASE):
                 mentions.add(match.start())
@@ -464,6 +489,7 @@ def is_denylisted(
             from . import git
 
             try:
+                mentions -= _literal_positions(cmd, mentions)
                 if git.broad_staging_exempt(
                     cmd,
                     (cwd or Path.cwd()).resolve(),

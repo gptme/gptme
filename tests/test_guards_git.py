@@ -1291,6 +1291,60 @@ def test_an_add_in_quotes_does_not_make_up_for_a_hidden_one(
     assert check(command, cwd=fresh).rule == "shell-denylist"
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 'now git add -A here'; git add -A",
+        "git add . && git commit -m 'stop using git add . here'",
+        "git add . && git commit -F - <<'EOF'\nuse git add . less\nEOF",
+        "git add . && git commit -F - <<EOF\nuse git add . less\nEOF",
+    ],
+)
+def test_opt_out_holds_when_plain_text_names_the_command(
+    tmp_path, isolated_git_config, command
+):
+    repo = _repo(tmp_path / "repo")
+    assert check(command, cwd=repo).rule == "shell-denylist"
+    _git("config", "safety.allowBroadStaging", "true", cwd=repo)
+    assert check(command, cwd=repo).action == "allow"
+
+
+@pytest.mark.parametrize(
+    "seen",
+    [
+        "bash <<'EOF'\ngit add -A\nEOF",
+        "cat <<EOF\n$(git add -A)\nEOF",
+        "cat <<'A' <<B\nx\nA\n$(git add -A)\nB",
+    ],
+)
+def test_an_add_in_a_heredoc_does_not_make_up_for_a_hidden_one(
+    tmp_path, isolated_git_config, seen
+):
+    fresh = _repo(tmp_path / "fresh", commit=False)
+    committed = _repo(tmp_path / "committed")
+    command = f"{seen}\nfind {committed} -maxdepth 0 -execdir git add -A \\;"
+    assert check(command, cwd=fresh).rule == "shell-denylist"
+
+
+@pytest.mark.parametrize(
+    ("command", "refused"),
+    [
+        ("git add -u -N", True),
+        ("git add -uN", True),
+        ("git add -N -u", True),
+        ("find . -maxdepth 0 -execdir git add -u \\;", True),
+        ("git add -u -n", False),
+        ("git add -un", False),
+        ("git add -N new.py", False),
+    ],
+)
+def test_only_a_dry_run_or_a_path_excuses_add_update(
+    tmp_path, isolated_git_config, command, refused
+):
+    repo = _repo(tmp_path / "repo")
+    assert (check(command, cwd=repo).rule == "shell-denylist") is refused
+
+
 def test_first_add_in_the_command_that_creates_the_repo(tmp_path, isolated_git_config):
     command = "mkdir new && cd new && git init && git add . && git commit -m x"
     assert check(command, cwd=tmp_path).action == "allow"
