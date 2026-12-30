@@ -76,8 +76,11 @@ def _open(path: str, flags: int) -> int:
     return os.open(path, flags | getattr(os, "O_NONBLOCK", 0))
 
 
-def _read(path: Path, limit: int) -> bytes | None:
-    """The file's content, or None if it is too large or not for us to read."""
+def _read(path: Path, limit: int, *, confined: bool = True) -> bytes | None:
+    """The file's content, or None if it is too large or not for us to read.
+
+    ``confined=False`` is for our own copies, which lie outside the sandbox.
+    """
     try:
         with open(path, "rb", opener=_open) as file:
             info = os.fstat(file.fileno())
@@ -86,7 +89,7 @@ def _read(path: Path, limit: int) -> bytes | None:
             # Ask where the open file is, not where the path leads: a process
             # that a command left behind can change that at any time. Both
             # sandboxes exist only on Linux, and so does /proc.
-            if sandbox := _sandbox():
+            if confined and (sandbox := _sandbox()):
                 place = Path(os.readlink(f"/proc/self/fd/{file.fileno()}"))
                 if not place.is_relative_to(sandbox.resolve()):
                     return None
@@ -190,15 +193,18 @@ def _keep(name: str, data: bytes, in_use: Collection[Path]) -> Path:
     """Save the file as it was; the same content is kept only once.
 
     Not just the latest per file: that one may be damaged already, by the
-    command before. The files in use are those the command worked on. An earlier
-    copy can be one of them, and what the command made of it must stay.
+    command before. If an earlier copy was changed since, that is somebody's work
+    and must stay. The files in use are those the command worked on.
     """
     folder = get_state_dir().resolve() / "workbooks"
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     digest = hashlib.sha256(data).hexdigest()[:16]
     place = folder / digest
     number = 1
-    while (copy := place / name) in in_use and _read(copy, len(data)) != data:
+    while (
+        os.path.lexists(copy := place / name)
+        and _read(copy, len(data), confined=False) != data
+    ):
         number += 1
         place = folder / f"{digest}-{number}"
     place.mkdir(mode=0o700, exist_ok=True)
@@ -221,8 +227,10 @@ def _remove_old_copies(folder: Path, busy: Collection[Path]) -> None:
 def lost_parts_note(before: dict[Path, Workbook]) -> str:
     """Say what is gone from the files, and where they are as they were."""
     notes = []
+    total = 0
     for path, old in before.items():
-        data = _read(path, _MAX_TOTAL_BYTES)
+        data = _read(path, _MAX_TOTAL_BYTES - total)
+        total += len(data or b"")
         parts = None if data is None else _count_parts(data)
         if parts is None:
             continue

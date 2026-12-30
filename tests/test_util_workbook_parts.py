@@ -250,6 +250,18 @@ def test_all_files_together_have_a_limit(tmp_path, monkeypatch):
     assert list(workbooks_in(command, tmp_path)) == [first.resolve()]
 
 
+def test_all_files_together_have_a_limit_after_the_command_too(tmp_path, monkeypatch):
+    books = [write(tmp_path / name) for name in ("a.xlsx", "b.xlsx")]
+    before = workbooks_in("python edit.py a.xlsx b.xlsx", tmp_path)
+    for book in books:
+        write(book, drawing="")
+    size = books[0].stat().st_size
+    monkeypatch.setattr(workbook_parts, "_MAX_TOTAL_BYTES", 2 * size)
+    assert lost_parts_note(before).count("` lost ") == 2
+    monkeypatch.setattr(workbook_parts, "_MAX_TOTAL_BYTES", 2 * size - 1)
+    assert lost_parts_note(before).count("` lost ") == 1
+
+
 def test_does_not_unpack_huge_drawings(tmp_path):
     book = tmp_path / "budget.xlsx"
     blanks = " " * workbook_parts._MAX_DRAWING_BYTES
@@ -379,7 +391,6 @@ def test_keeps_each_earlier_file_once_and_for_a_week(tmp_path, state):
 
     first = lose()
     assert state in first.parents
-    first.write_bytes(b"changed by the model")
     assert lose() == first
     assert zipfile.is_zipfile(first)
 
@@ -421,6 +432,20 @@ def test_keeps_what_a_command_made_of_an_earlier_copy(tmp_path):
         assert kept(note) != copy
         assert kept(note).name == "budget.xlsx"
         assert kept(note).read_bytes() == original
+
+
+@pytest.mark.parametrize("sandbox", ["none", "bwrap"])
+def test_keeps_what_an_earlier_command_made_of_a_copy(tmp_path, monkeypatch, sandbox):
+    monkeypatch.setenv("GPTME_SANDBOX", sandbox)
+    copy = workbook_parts._keep("budget.xlsx", b"earlier", [])
+    assert workbook_parts._keep("budget.xlsx", b"earlier", []) == copy
+    copy.write_bytes(b"repaired by the model")
+
+    second = workbook_parts._keep("budget.xlsx", b"earlier", [])
+    assert second != copy
+    assert second.read_bytes() == b"earlier"
+    assert copy.read_bytes() == b"repaired by the model"
+    assert workbook_parts._keep("budget.xlsx", b"earlier", []) == second
 
 
 def test_an_old_copy_used_again_is_fresh_before_it_is_written(tmp_path, monkeypatch):
