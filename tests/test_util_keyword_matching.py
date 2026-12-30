@@ -255,6 +255,7 @@ class TestMatchKeyword:
             ("--force", "x--force", True),
             # Accented letters and Cyrillic are letters too
             ("tat", "état", False),
+            ("tat", "e\u0301tat", False),
             ("шибка", "ошибка", False),
             # No spaces between words: matches anywhere
             ("错误", "出现错误了", True),

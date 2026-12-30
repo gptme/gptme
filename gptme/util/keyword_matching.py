@@ -20,7 +20,8 @@ logger = logging.getLogger(__name__)
 # the character before a word says nothing about where the word starts there.
 # (?-i:) keeps IGNORECASE from widening the ranges; U+212A is the Kelvin sign,
 # which _ascii_folded turns into "k".
-_WORD_CHAR = r"(?-i:(?=[\x00-\u052f\u1e00-\u1fff\u212a])[^\W_])"
+# U+0300-U+036F are accents stored as their own character, as in macOS file names.
+_WORD_CHAR = r"(?-i:(?=[\x00-\u052f\u1e00-\u1fff\u212a])[^\W_]|[\u0300-\u036f])"
 _is_word_char = re.compile(_WORD_CHAR).match
 
 
