@@ -333,6 +333,15 @@ def _graceful_killpg(pgrp: int, grace_period: float = 2.0) -> None:
     parent's group: otherwise it would wait for itself and then SIGKILL itself.
     ``pgrp`` is its own PID, which stays reserved while it lives, so signals to
     the group can't reach unrelated processes.
+
+    This is terminal teardown and it takes over the exit status of the group's
+    children: ``waitpid(-pgrp)`` reaps every exited member, including children
+    the agent holds as ``subprocess.Popen``. A later ``wait()``/``poll()`` on
+    one gets ECHILD, which Python reports as status 0, so a child that failed
+    reads as a success. Its only caller, ``act_process``, runs it after the
+    eval result is stored and reads no child status afterwards. Children of
+    ``execenv`` start their own session and are outside the group. Read a
+    status before calling this if a caller ever needs it.
     """
     try:
         if os.getpgrp() == pgrp:
