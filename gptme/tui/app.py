@@ -408,6 +408,31 @@ def _flow_kind(msg: Message) -> str:
     return "other"
 
 
+def _watch_burst(msg: Message) -> str | None:
+    """Which burst of one watch a message belongs to (take_queued_watch_messages)."""
+    event = (msg.metadata or {}).get("watch_event")
+    return event.get("burst") if event else None
+
+
+def _watch_event_text(msg: Message) -> str:
+    """The event itself, without the "Watch w1 fired:" the burst's title replaces."""
+    event = (msg.metadata or {}).get("watch_event")
+    content = msg.content.strip()
+    if not event:
+        return content
+    return content.removeprefix(f"Watch {event['watch_id']} {event['status']}: ")
+
+
+def _watch_burst_title(first: Message, count: int) -> str:
+    """One line for a burst: its watch, its size and the first event."""
+    event = (first.metadata or {})["watch_event"]
+    head = f"Watch {event['watch_id']} · {count} event{'s' if count != 1 else ''} · "
+    lines = _watch_event_text(first).splitlines() or [""]
+    room = SUMMARY_MAXLEN - len(head)
+    preview = lines[0] if len(lines[0]) <= room else lines[0][: room - 1] + "…"
+    return head + preview
+
+
 def _call_index(msg: Message) -> int | None:
     """Which tool call of its step a result came from (see execute_msg)."""
     call = (msg.metadata or {}).get("tool_call")
@@ -1682,15 +1707,62 @@ class BouncingError(Static):
         )
 
 
+class WatchBurst(Vertical):
+    """Events one watch delivered together: one row, expanding to all of them."""
+
+    def __init__(
+        self, first: Message, highlight: bool = True, expanded: bool = False
+    ) -> None:
+        super().__init__(classes="message system")
+        self.events = [first]
+        self.highlight = highlight
+        self._body = Static(self._text())
+        self._row = Collapsible(self._body, title=self._title(), collapsed=not expanded)
+
+    def compose(self) -> ComposeResult:
+        yield self._row
+
+    def add_event(self, msg: Message) -> None:
+        self.events.append(msg)
+        self._row.title = self._title()
+        self._body.update(self._text())
+
+    def _title(self) -> str:
+        title = _watch_burst_title(self.events[0], len(self.events))
+        return _summary_title(title, self.highlight)  # type: ignore[return-value]
+
+    def _text(self) -> Text:
+        # plain text: event lines come from a command, not from the agent
+        return Text("\n".join(f"• {_watch_event_text(e)}" for e in self.events))
+
+
 def renderables_for_message(
     msg: Message,
     expanded: bool = False,
     show_thinking: bool = True,
     highlight: bool = True,
+    after: Message | None = None,
 ) -> list:
-    """Rich renderables for a message, for native-scrollback (inline) mode."""
+    """Rich renderables for a message, for native-scrollback (inline) mode.
+
+    ``after`` is the message shown before it: printed lines can't be changed,
+    so a watch burst's row is printed whole with its first event.
+    """
 
     content = msg.content.strip()
+    if burst := _watch_burst(msg):
+        assert msg.metadata
+        rows: list = []
+        if after is None or _watch_burst(after) != burst:
+            size = msg.metadata["watch_event"].get("burst_size", 1)
+            row = Text("▶ ")
+            row.append_text(_summary_title(_watch_burst_title(msg, size), highlight))
+            row.stylize("dim")
+            rows += [row] if expanded else [row, Text()]
+        if expanded:
+            event_text = Text(f"• {_watch_event_text(msg)}")
+            rows += [Padding(event_text, (0, 0, 0, 2)), Text()]
+        return rows
     if msg.role == "user":
         return [
             Text(
@@ -3157,6 +3229,8 @@ def message_widget(
             msg.content, show_thinking=show_thinking, highlight=highlight
         )
     if msg.role == "system":
+        if _watch_burst(msg):
+            return WatchBurst(msg, highlight=highlight, expanded=expanded)
         return SystemMessage(msg.content, highlight=highlight, expanded=expanded)
     return None
 
@@ -3983,6 +4057,9 @@ class GptmeApp(App):
         self._flow_prev: str | None = None
         # the turn's latest step, whose tool calls take their results
         self._turn_step: Widget | None = None
+        # the last chat item if it is a watch burst: its next events join it
+        self._watch_burst: WatchBurst | None = None
+        self._last_printed: Message | None = None  # inline mode
         self._stdio_sink: IO[str] | None = None
         self._real_stdout: IO[str] | None = None
         self._real_stderr: IO[str] | None = None
@@ -4258,7 +4335,7 @@ class GptmeApp(App):
             take_queued_completions,
             take_queued_progress,
         )
-        from ..tools.watch import format_watch_event, take_queued_watch_events
+        from ..tools.watch import take_queued_watch_messages
 
         manager = self.manager
         branch = manager.current_branch
@@ -4272,12 +4349,7 @@ class GptmeApp(App):
                 manager.logdir, branch=branch
             )
         ]
-        terminal.extend(
-            Message("system", format_watch_event(watch_id, text, status))
-            for watch_id, text, status in take_queued_watch_events(
-                manager.logdir, branch=branch
-            )
-        )
+        terminal.extend(take_queued_watch_messages(manager.logdir, branch=branch))
         for msg in messages + terminal:
             manager.append(msg)
             self._on_step_message(msg)
@@ -4568,10 +4640,14 @@ class GptmeApp(App):
             msgs = msgs[-MAX_INITIAL_MESSAGES:]
         self._flow_prev = None
         self._turn_step = None
+        self._watch_burst = None
         for msg in msgs:
+            if self._join_watch_burst(msg):
+                continue
             widget = self._widget_for(msg)
             if not widget:
                 continue
+            self._watch_burst = widget if isinstance(widget, WatchBurst) else None
             slot = self._place_in_turn(widget, _flow_kind(msg), msg)
             if slot is None:
                 chat.mount(widget)
@@ -4604,6 +4680,14 @@ class GptmeApp(App):
             highlight=self.highlight,
             expanded=self._outputs_expanded,
         )
+
+    def _join_watch_burst(self, msg: Message) -> bool:
+        """Add a watch event to the row of its burst, if that is the last item."""
+        row = self._watch_burst
+        if row is None or _watch_burst(msg) != _watch_burst(row.events[0]):
+            return False
+        row.add_event(msg)
+        return True
 
     def _print_above(self, *renderables) -> None:
         """Print rich renderables into the terminal's native scrollback,
@@ -4651,10 +4735,15 @@ class GptmeApp(App):
                 self._outputs_expanded,
                 show_thinking=self.show_thinking,
                 highlight=self.highlight,
+                after=self._last_printed,
             )
+            self._last_printed = msg
             if cost_text:
                 renderables.insert(-1, Text(cost_text, style="dim"))
-            self._print_above(*renderables)
+            if renderables:
+                self._print_above(*renderables)
+            return
+        if self._join_watch_burst(msg):
             return
         widget = self._widget_for(msg)
         slot = self._place_in_turn(widget, _flow_kind(msg), msg) if widget else None
@@ -4668,6 +4757,7 @@ class GptmeApp(App):
                 delivered.remove()
         elif widget:
             self._mount_in_chat(widget, into=slot)
+            self._watch_burst = widget if isinstance(widget, WatchBurst) else None
         if cost_text:
             self._mount_in_chat(CostMessage(cost_text))
 
@@ -4755,6 +4845,8 @@ class GptmeApp(App):
             into.pending.append(widget)  # shown with the message it is in
             return
         chat = self.query_one("#chat", VerticalScroll)
+        if not at_end:  # queued prompts wait below the conversation
+            self._watch_burst = None
         if before is None:
             before = replaces
         if before is None and not at_end and into is None:
