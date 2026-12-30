@@ -16,6 +16,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from ._brace_expansion import expand_braces
 from ._credential_captured_stdin import hoisted_operands
 from ._credential_output import _SHELLS, _command_string, _last_command, _unwrap
 from ._credential_words import _hoisted_words, _split_words, argument_word
@@ -467,7 +468,8 @@ def _parse_grep(
         elif flag in {"include", "exclude"}:
             result.filters.append((flag == "include", value))
         elif flag == "exclude_dir":
-            result.exclude_dirs.append(value)
+            # grep drops a slash at the end of the pattern, but not of the folder.
+            result.exclude_dirs.append(value.rstrip("/") or value)
         elif flag == "exclude_from":
             try:
                 path = (
@@ -1302,18 +1304,71 @@ def _matches_values(grep: _Grep, path: str) -> bool:
     return False
 
 
+def _filter_matches(name: str, pattern: str, *, include: bool) -> bool:
+    """Whether a file name filter of grep counts for *name*.
+
+    `[^a]` is "not a", but with POSIXLY_CORRECT set, which can't be seen here, it is
+    "^ or a". An include counts in either reading, an exclude only in both.
+    """
+    readings = {pattern, _bash_glob_pattern(pattern)}
+    matches = [fnmatch.fnmatchcase(name, reading) for reading in readings]
+    return any(matches) if include else all(matches)
+
+
 def _selected(grep: _Grep, path: str, root: str) -> bool:
     basename = Path(path).name
     # GNU grep uses the last matching rule; an initial include changes the
     # default to exclusion, while an initial exclude leaves it inclusion.
     selected = not grep.filters or not grep.filters[0][0]
     for include, pattern in grep.filters:
-        if fnmatch.fnmatchcase(basename, pattern):
+        if _filter_matches(basename, pattern, include=include):
             selected = include
     if not selected:
         return False
     dirs = Path(os.path.relpath(path, root)).parts[:-1]
-    return not any(fnmatch.fnmatchcase(d, p) for d in dirs for p in grep.exclude_dirs)
+    return not any(
+        _filter_matches(d, p, include=False) for d in dirs for p in grep.exclude_dirs
+    )
+
+
+def _operand_spellings(path: str, operand: str) -> list[str]:
+    """How grep may see the operand that led to *path*.
+
+    That is as typed, with the names a glob matched. *path* alone won't do: it has
+    lost a leading `./` and has the folders of the workspace, which grep never sees.
+    """
+    parts = operand.split("/")
+    # The shell puts something else there, so grep may see the whole path.
+    unclear = operand.startswith("~") or bool(set("$`") & set(operand))
+    if glob.has_magic(operand):
+        unclear |= ".." in parts
+        names = path.split("/")
+        for i in reversed(range(len(parts))):
+            if parts[i] not in ("", ".") and names:
+                parts[i] = names.pop()
+    return ["/".join(parts), *([operand, path] if unclear else [])]
+
+
+def _named_file_selected(grep: _Grep, path: str, operand: str) -> bool:
+    """`_selected` for a file named on the command line.
+
+    An include is compared with the path as given there, from any `/` on:
+    `--include='[!p]*' x ./prod.env` reads the file, because of the dot.
+    """
+    tails = [
+        "/".join(parts[i:])
+        for parts in (s.split("/") for s in _operand_spellings(path, operand))
+        for i in range(len(parts))
+    ]
+    names = [*tails, *(f"./{tail}" for tail in tails)]
+    selected = not grep.filters or not grep.filters[0][0]
+    for include, pattern in grep.filters:
+        if any(
+            _filter_matches(n, pattern, include=include)
+            for n in (names if include else [os.path.basename(path)])
+        ):
+            selected = include
+    return selected
 
 
 def _stdin_from_pipeline(node: object) -> bool:
@@ -1346,6 +1401,25 @@ def _reader_operands(args: list[str]) -> list[str]:
     return operands
 
 
+def _excludes_operand(grep: _Grep, path: str, operand: str) -> bool:
+    """Whether ``--exclude-dir`` skips a folder named on the command line.
+
+    grep compares the name as typed, and never skips `.`: neither `*` nor the name
+    of the current folder keeps it from searching there. A slash at the end belongs
+    to the name, so `--exclude-dir=sub` doesn't skip `sub/`.
+    """
+    if os.path.basename(operand.rstrip("/")) == ".":
+        return False
+    name = Path(path).name
+    names = {f"{name}/" if operand.endswith("/") else name}
+    if set("$`") & set(operand):  # the slash can come out of a variable
+        names = {name, f"{name}/"}
+    return any(
+        all(_filter_matches(n, p, include=False) for n in names)
+        for p in grep.exclude_dirs
+    )
+
+
 def _check_reader_path(
     path: str,
     scanned: bool,
@@ -1371,12 +1445,12 @@ def _check_reader_path(
         # given; --include/--exclude then do not apply.
         skip_name_filters = operand in stdin_operands and not recursive
         if grep is None or (
-            (skip_name_filters or _selected(grep, path, os.path.dirname(path)))
+            (skip_name_filters or _named_file_selected(grep, path, operand))
             and _matches_values(grep, path)
         ):
             return path
     if recursive and grep:
-        if any(fnmatch.fnmatchcase(Path(path).name, p) for p in grep.exclude_dirs):
+        if _excludes_operand(grep, path, operand):
             return None
         for reached in _shallow_files(
             path,
@@ -1415,9 +1489,21 @@ def find_secret_reach(
 
     # Each script brings its own redirect table: byte offsets start at 0 in every
     # parsed tree, so a shared one would hand a command another script's redirects.
-    pending: list[tuple[Any, dict[tuple[int, int, str], list[object]]]] = [
-        (root, {}) for root in parse_readings(command.encode())
-    ]
+    pending: list[tuple[Any, dict[tuple[int, int, str], list[object]]]] = []
+    unjudged: set[bytes] = set()  # commands with too many words in their braces
+    # Braces copy a substitution: `{1..1000}$(bash -c ...)` has 1,000 equal commands,
+    # and a script in each of them can do the same again. One of them is enough.
+    judged: set[tuple[bytes | None, tuple[bytes | None, ...], bool]] = set()
+
+    def add_script(script: str) -> None:
+        # As written too: `sh` may be a shell that expands no braces.
+        source = script.encode()
+        expanded, left = expand_braces(source)
+        unjudged.update(left)
+        for reading in dict.fromkeys([source, expanded]):
+            pending.extend((root, {}) for root in parse_readings(reading))
+
+    add_script(command)
     while pending:
         node, redirected = pending.pop()
         pending.extend((child, redirected) for child in node.named_children)
@@ -1432,15 +1518,25 @@ def find_secret_reach(
                     (target.start_byte, target.end_byte, target.type), []
                 ).extend(redirect_nodes)
             continue
+        if node.type == "command_name" and node.text in unjudged:
+            return (node.text or b"").decode(errors="replace")
         if node.type != "command":
             continue
+        hoisted = redirected.get((node.start_byte, node.end_byte, node.type), [])
+        key = (
+            node.text,
+            tuple(n.text for n in hoisted),  # type: ignore[attr-defined]
+            _stdin_from_pipeline(node),
+        )
+        if key in judged:
+            continue
+        judged.add(key)
         # One budget per command. A shallow recursive scan in an unrelated
         # command (e.g. a plain `rg TODO`) must not drain the entries a later
         # command's glob needs to resolve, which would refuse a harmless
         # `cat docs/*.md` as an unresolved operand. Within a command the budget
         # stays shared so no operand can starve another.
         budget = _Budget()
-        hoisted = redirected.get((node.start_byte, node.end_byte, node.type), [])
         extra_arg_nodes = hoisted_operands(hoisted)  # type: ignore[arg-type]
         node_words = _split_words(node)
         hoisted_words = _hoisted_words(hoisted)  # type: ignore[arg-type]
@@ -1450,14 +1546,23 @@ def find_secret_reach(
             return (node.text or b"").decode(errors="replace")
         raw_words = [*node_words, *hoisted_words]
         words = _unwrap(raw_words)
+        name = Path(words[0]).name if words else ""
+        if any(n.text in unjudged for n in [node, *hoisted]):
+            # Braces can also hold the command's name: `{cat,.env}`, `env {-i,cat}`.
+            head = raw_words[: len(raw_words) - len(words) + 1]
+            if (
+                name in _READERS
+                or name in _SHELLS
+                or any(set("{}") & set(w) for w in head)
+            ):
+                return (node.text or b"").decode(errors="replace")
         if not words:
             continue
-        name = Path(words[0]).name
         if name in _SHELLS:
             # `bash -c 'cat .env'`: the script is judged like the outer command.
             # Each nested script is shorter than its parent, so this ends.
             if script := _command_string(words[1:], wrapper=name):
-                pending.extend((root, {}) for root in parse_readings(script.encode()))
+                add_script(script)
             continue
         if name not in _READERS:
             continue
@@ -1619,10 +1724,7 @@ def find_secret_reach(
                 scan_flags = [
                     recursive
                     and os.path.isdir(path)
-                    and not any(
-                        fnmatch.fnmatchcase(Path(path).name, pattern)
-                        for pattern in (grep.exclude_dirs if grep else [])
-                    )
+                    and not (grep and _excludes_operand(grep, path, operand))
                     for path in matches
                 ]
                 matches_left = sum(scan_flags)
