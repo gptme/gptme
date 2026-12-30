@@ -132,7 +132,10 @@ print('SURVIVED', flush=True)
 
 
 @pytest.mark.parametrize("sigterm", ["ignored", "handled"])
-def test_failed_group_move_ends_the_caller_not_a_bystander(sigterm: str):
+@pytest.mark.parametrize("wait_before_read", [False, True])
+def test_failed_group_move_ends_the_caller_not_a_bystander(
+    sigterm: str, wait_before_read: bool
+):
     """When the worker can't leave its group it is signalled with it.
 
     The fallback is deliberate: it stays in the group, so cleanup returns
@@ -147,20 +150,24 @@ def test_failed_group_move_ends_the_caller_not_a_bystander(sigterm: str):
     p = subprocess.Popen(
         [sys.executable, "-c", _SESSION_LEADER_SCRIPT, _STUBBORN, "0.5", sigterm],
         stdout=subprocess.PIPE,
-        text=True,
+        # readline must not read ahead of the PID: communicate reads the fd.
+        bufsize=0,
     )
     child_pid = None
     try:
         assert p.stdout is not None
+        if wait_before_read:
+            # All output is available before readline, exposing buffered read-ahead.
+            p.wait(timeout=15)
         child_pid = int(p.stdout.readline())
         out, _ = p.communicate(timeout=15)
         ended = time.monotonic()
-        lines = out.splitlines()
+        lines = out.decode().splitlines()
         marker, started = lines[0].split()
         assert marker == "START"
         elapsed = ended - float(started)
         assert p.returncode == -signal.SIGKILL
-        assert "SURVIVED" not in out
+        assert b"SURVIVED" not in out
         assert lines[1:] == (["SIGTERM"] if sigterm == "handled" else [])
         assert 0.5 <= elapsed < 10
         deadline = time.time() + 5
