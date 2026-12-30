@@ -274,18 +274,18 @@ def name_if_no_keywords(text: str) -> str | None:
     return m.group(2) if m else None
 
 
-def _flow_list(value: str) -> list[str] | None:
-    """``[a, b]`` as a list of the texts as written, or None if it is not one.
+def _yaml_list(text: str) -> list[str] | None:
+    """``[a, b]`` or ``- a`` as a list of the texts as written, or None.
 
     Typed loading would turn ``no`` into the keyword "False" and ``error: x``
     into the text of a mapping.
     """
     import yaml  # fmt: skip
 
-    if not value.startswith("["):
+    if not text.startswith(("[", "-")):
         return None
     try:
-        loaded = yaml.load(value, Loader=yaml.BaseLoader)
+        loaded = yaml.load(text, Loader=yaml.BaseLoader)
     except yaml.YAMLError:
         return None
     if not isinstance(loaded, list):
@@ -314,7 +314,8 @@ def _lenient_load(raw: str) -> dict[str, Any]:
         if item and key in _LIST_FIELDS and data[key] == {}:
             data[key] = []
         if item and isinstance(data.get(key), list):
-            data[key].append(item.group(1).strip().strip("'\""))
+            text = item.group(1).strip()
+            data[key] += _yaml_list(f"- {text}") or [text.strip("'\"")]
             continue
         m = _KV_RE.match(line)
         if not m:
@@ -330,7 +331,7 @@ def _lenient_load(raw: str) -> dict[str, Any]:
             data[key] = current
         else:
             current = None
-            data[key] = _flow_list(value) if key in _LIST_FIELDS else None
+            data[key] = _yaml_list(value) if key in _LIST_FIELDS else None
             if data[key] is None:
                 data[key] = value.strip("'\"")
     return data
