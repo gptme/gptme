@@ -689,16 +689,20 @@ and the system packages individual tools need.</p></li>
 </div>
 <section id="updating">
 <h3>Updating<a class="headerlink" href="#updating" title="Link to this heading">#</a></h3>
-<p>To see whether there is a newer version, run <code class="docutils literal notranslate"><span class="pre">gptme-doctor</span></code>. What installs it depends on how
-you installed gptme:</p>
+<p>To see whether there is a newer version, run <code class="docutils literal notranslate"><span class="pre">gptme-doctor</span></code>. To update, run the one-line
+installer again. It finds out whether uv or pipx installed gptme:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>-sSf<span class="w"> </span>https://gptme.ai/install.sh<span class="w"> </span><span class="p">|</span><span class="w"> </span>sh
+</pre></div>
+</div>
+<p>Or update with the tool you installed gptme with:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>uv<span class="w"> </span>tool<span class="w"> </span>upgrade<span class="w"> </span>gptme
 <span class="c1"># or</span>
 pipx<span class="w"> </span>upgrade<span class="w"> </span>gptme
 </pre></div>
 </div>
-<p>If you used the one-line installer and don’t know which one it chose, <code class="docutils literal notranslate"><span class="pre">uv</span> <span class="pre">tool</span> <span class="pre">list</span></code> and
-<code class="docutils literal notranslate"><span class="pre">pipx</span> <span class="pre">list</span></code> show it. Your chats and settings stay as they are, and so do extras and
-packages you added. What changed is in the <a class="reference internal" href="changelog.html"><span class="doc">changelog</span></a>.</p>
+<p>Your chats and settings stay as they are, and so do extras and packages you added. If you
+installed gptme with a version limit, such as <code class="docutils literal notranslate"><span class="pre">gptme&lt;0.40</span></code>, uv stays within it.
+What changed is in the <a class="reference internal" href="changelog.html"><span class="doc">changelog</span></a>.</p>
 </section>
 </section>
 <section id="usage">

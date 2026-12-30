@@ -56,8 +56,14 @@ If ``uv`` is not installed, you can install it using pip, pipx, or your system p
 Updating
 ~~~~~~~~
 
-To see whether there is a newer version, run ``gptme-doctor``. What installs it depends on how
-you installed gptme:
+To see whether there is a newer version, run ``gptme-doctor``. To update, run the one-line
+installer again. It finds out whether uv or pipx installed gptme:
+
+.. code-block:: bash
+
+    curl -sSf https://gptme.ai/install.sh | sh
+
+Or update with the tool you installed gptme with:
 
 .. code-block:: bash
 
@@ -65,9 +71,9 @@ you installed gptme:
     # or
     pipx upgrade gptme
 
-If you used the one-line installer and don't know which one it chose, ``uv tool list`` and
-``pipx list`` show it. Your chats and settings stay as they are, and so do extras and
-packages you added. What changed is in the :doc:`changelog <changelog>`.
+Your chats and settings stay as they are, and so do extras and packages you added. If you
+installed gptme with a version limit, such as ``gptme<0.40``, uv stays within it.
+What changed is in the :doc:`changelog <changelog>`.
 
 Usage
 -----

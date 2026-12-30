@@ -191,8 +191,14 @@ If ``uv`` is not installed, you can install it using pip, pipx, or your system p
 Updating
 ~~~~~~~~
 
-To see whether there is a newer version, run ``gptme-doctor``. What installs it depends on how
-you installed gptme:
+To see whether there is a newer version, run ``gptme-doctor``. To update, run the one-line
+installer again. It finds out whether uv or pipx installed gptme:
+
+.. code-block:: bash
+
+    curl -sSf https://gptme.ai/install.sh | sh
+
+Or update with the tool you installed gptme with:
 
 .. code-block:: bash
 
@@ -200,9 +206,9 @@ you installed gptme:
     # or
     pipx upgrade gptme
 
-If you used the one-line installer and don't know which one it chose, ``uv tool list`` and
-``pipx list`` show it. Your chats and settings stay as they are, and so do extras and
-packages you added. What changed is in the :doc:`changelog <changelog>`.
+Your chats and settings stay as they are, and so do extras and packages you added. If you
+installed gptme with a version limit, such as ``gptme<0.40``, uv stays within it.
+What changed is in the :doc:`changelog <changelog>`.
 
 Usage
 -----
@@ -23815,7 +23821,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 410,519 source lines · 645,507 test lines · generated 2026-12-30T22:53:17+00:00
+Profile: **monorepo** · 410,562 source lines · 645,688 test lines · generated 2026-12-30T22:56:41+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23874,12 +23880,12 @@ Counts exclude prose and configuration files.
 | Server | 34,587 | 0 | 0% | 2026-12-30 |
 | Eval | 33,721 | 153 | 0% | 2026-12-30 |
 | LLM | 21,412 | 0 | 0% | 2026-12-30 |
-| scripts | 12,965 | 0 | 0% | 2026-12-30 |
+| scripts | 13,008 | 0 | 0% | 2026-12-30 |
 | Desktop | 4,166 | 267 | 6% | 2026-12-30 |
 | site | 3,437 | 353 | 9% | 2026-12-30 |
 | docs | 734 | 0 | 0% | 2026-12-30 |
 | .github | 88 | 0 | 0% | 2026-12-30 |
-| Tests | 0 | 551,042 | 100% | 2026-12-30 |
+| Tests | 0 | 551,223 | 100% | 2026-12-30 |
 
 # Trend (weekly git samples)
 
@@ -23892,7 +23898,7 @@ Counts exclude prose and configuration files.
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
 | 2026-W52 | 38b893ea56 | 401,373 | 622,740 | `gptme/server/api_v2.py` (6,983) |
-| 2026-W53 | 05625c52da | 410,519 | 645,507 | `gptme/server/api_v2.py` (7,079) |
+| 2026-W53 | 73a0abd267 | 410,562 | 645,688 | `gptme/server/api_v2.py` (7,079) |
 
 
    :parser: myst_parser.parsers.docutils_
