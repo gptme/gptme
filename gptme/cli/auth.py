@@ -261,6 +261,9 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
         status = e.response.status_code if e.response is not None else "unknown"
         console.print(f"[red]✗ Authorization request failed: {status}[/red]")
         sys.exit(1)
+    except requests.exceptions.InvalidProxyURL as e:
+        console.print(f"[red]✗ Authorization request failed: {escape(str(e))}[/red]")
+        sys.exit(1)
     except (
         requests.exceptions.MissingSchema,
         requests.exceptions.InvalidSchema,

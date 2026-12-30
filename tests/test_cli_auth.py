@@ -148,6 +148,40 @@ def test_login_invalid_auth_url_exits_cleanly(auth_url):
     assert not isinstance(result.exception, requests.exceptions.RequestException)
 
 
+@pytest.mark.parametrize(
+    ("proxy_var", "args"),
+    [
+        ("HTTPS_PROXY", []),
+        ("https_proxy", []),
+        ("HTTP_PROXY", ["--auth-url", "http://example.test"]),
+        ("http_proxy", ["--auth-url", "http://example.test"]),
+        ("ALL_PROXY", []),
+        ("all_proxy", []),
+    ],
+)
+def test_login_invalid_proxy_reports_proxy_error(monkeypatch, proxy_var, args):
+    """Real requests proxy validation must not blame the auth endpoint."""
+    for var in (
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv(proxy_var, "http://")
+    result = CliRunner().invoke(main, ["login", *args, "--no-browser"])
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "Authorization request failed" in result.output
+    assert "Please check proxy URL" in result.output
+    assert "Invalid auth URL" not in result.output
+    assert "Include the scheme" not in result.output
+
+
 def test_authorize_other_request_error_exits_cleanly():
     result, _, _, _ = _login([requests.exceptions.TooManyRedirects("loop")])
     assert result.exit_code == 1
