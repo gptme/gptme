@@ -3094,6 +3094,14 @@ describe('useConversation', () => {
     expect(prompt._error).toBe(outOfCredits);
     expect(mockToast).not.toHaveBeenCalled();
 
+    // The turn is over, so no message can carry this one.
+    act(() => eventHandlers!.onError!(outOfCredits));
+    expect(mockToast).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await result.current.sendMessage({ message: 'Try another model' });
+    });
+    mockToast.mockClear();
     act(() => eventHandlers!.onError!('Error code: 402 - Key limit exceeded'));
     expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Payment required' }));
   });

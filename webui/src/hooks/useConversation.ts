@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApi } from '@/contexts/ApiContext';
-import { useEmbeddedContext } from '@/contexts/EmbeddedContext';
 import { useToast } from '@/components/ui/use-toast';
 import type { Message, StreamingMessage } from '@/types/conversation';
 import { conversationTurnActions, ownDeliveredSteer } from '@/utils/conversationTurnActions';
@@ -48,7 +47,10 @@ import {
 } from '@/stores/conversations';
 import { playChime } from '@/utils/audio';
 import { speakText } from '@/utils/tts';
-import { findLatestAssistantIndexForError } from '@/utils/conversationErrorHandling';
+import {
+  findLatestAssistantIndexForError,
+  retryAfterRefusal,
+} from '@/utils/conversationErrorHandling';
 import { notifyGenerationComplete, notifyToolConfirmation } from '@/utils/notifications';
 import {
   ApiClientError,
@@ -75,6 +77,7 @@ import { markLastReplyInterrupted } from '@/lib/interruptedReply';
 import { reconcileExecutingTool, toAnnouncedTool, trackToolTurn } from '@/lib/toolSnapshots';
 import { makeRoomForStream, showOnScreen } from '@/utils/backgroundStreams';
 import { cancelUnattendedLoad, keepLoading } from '@/lib/unattendedLoads';
+import { useHostCreditRefusal } from '@/hooks/useHostCreditRefusal';
 import { useOlderMessages } from '@/hooks/useOlderMessages';
 
 export function useConversation(conversationId: string, serverId?: string) {
@@ -91,10 +94,7 @@ export function useConversation(conversationId: string, serverId?: string) {
   const topP = use$(() => conversation$?.topP.get());
 
   const messageJustCompleted = useRef(false);
-  // A ref, so a host passing a new function doesn't resubscribe the event stream.
-  const { getCreditPurchaseUrl } = useEmbeddedContext();
-  const getCreditPurchaseUrlRef = useRef(getCreditPurchaseUrl);
-  getCreditPurchaseUrlRef.current = getCreditPurchaseUrl;
+  const isHostCreditRefusal = useHostCreditRefusal();
   // Replace a possibly stale card only without executing IDs or successful replay.
   // Authoritative snapshots reconcile exactly instead.
   const reconcileExecutionRef = useRef(false);
@@ -900,6 +900,7 @@ export function useConversation(conversationId: string, serverId?: string) {
                 fallbackDescription: error,
               });
 
+              let keptOnMessage = false;
               // Transport errors share this callback but do not mean the
               // generation was refused. The server may still be working.
               if (isProviderRefusalTitle(title)) {
@@ -916,21 +917,12 @@ export function useConversation(conversationId: string, serverId?: string) {
                 const timestamp = userMessage?.timestamp;
                 if (timestamp) {
                   if (userMessage._retry) {
-                    messages$![index]._retry.set({
-                      ...userMessage._retry,
-                      // Snapshot only the active turn. A newer queued user prompt
-                      // must never become part of an earlier prompt's Retry.
-                      continuation: log.slice(index + 1).some((message) => message.role === 'user')
-                        ? undefined
-                        : log
-                            .slice(index + 1)
-                            .map(({ role, content, timestamp }) => ({ role, content, timestamp })),
-                      diagnostics: [
-                        ...new Set([...(userMessage._retry.diagnostics ?? []), `Error: ${error}`]),
-                      ],
-                    });
+                    messages$![index]._retry.set(
+                      retryAfterRefusal(userMessage._retry, log.slice(index + 1), error)
+                    );
                   }
                   setMessageStatus(conversationId, timestamp, 'failed', description);
+                  keptOnMessage = true;
                 }
               }
               // Keep a recovery candidate separate from active ownership. Only a
@@ -948,9 +940,8 @@ export function useConversation(conversationId: string, serverId?: string) {
               conversation$?.generationPrompt.set(undefined);
               conversation$?.pendingGenerationPrompt.set(undefined);
 
-              // The host explains its own credit refusals, and the message keeps
-              // the error. A toast would be a third notice on top of both.
-              if (getCreditPurchaseUrlRef.current?.(error, api.baseUrl)) return;
+              // The host explains this one and the message shows it: no third notice.
+              if (keptOnMessage && isHostCreditRefusal(error, api.baseUrl)) return;
               toast({
                 variant: 'destructive',
                 title,
@@ -1161,7 +1152,16 @@ export function useConversation(conversationId: string, serverId?: string) {
         setConnected(conversationId, false);
       }
     };
-  }, [conversationId, isConnected, api, conversation$, toast, retryNonce, stepForPrompt]);
+  }, [
+    conversationId,
+    isConnected,
+    api,
+    conversation$,
+    toast,
+    retryNonce,
+    stepForPrompt,
+    isHostCreditRefusal,
+  ]);
 
   // A new user-initiated generation supersedes any prior Stop. Without this,
   // onMessageStart treats the next edit/rerun/regenerate as part of the
