@@ -861,8 +861,9 @@ def tokenize(command: str, *, keep_stdin: bool = False) -> list[str] | None:
             i = header[3]
         elif c in "<>" or command.startswith("&>", i):
             # A redirection: drop a pending fd number and the target word.
-            to_stdin = c == "<" and (not in_word or "".join(word) == "0")
-            if in_word and "".join(word).isdigit():
+            fd = "".join(word) if in_word else ""
+            to_stdin = c == "<" and (fd == "0" or not fd.isdigit())
+            if fd.isdigit():
                 word.clear()
                 in_word = False
             end_word()

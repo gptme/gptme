@@ -27,7 +27,14 @@ import posixpath
 import re
 from typing import TYPE_CHECKING
 
-from .shell import WRAPPERS, Op, Stdin, strip_wrappers, tokenize
+from .shell import (
+    WRAPPERS,
+    Op,
+    Stdin,
+    _cluster_ends_with_value_option,
+    strip_wrappers,
+    tokenize,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -83,7 +90,7 @@ _VALUES: dict[str, frozenset[str]] = {
     "ls": frozenset("-I -w -T --ignore --width".split()),
     "tree": frozenset("-L -I -P -o --filelimit".split()),
 }
-_SSH_VALUES = frozenset(f"-{c}" for c in "bcDEeFIiJLlmOopQRSWw")
+_SSH_VALUES = frozenset(f"-{c}" for c in "BbcDEeFIiJLlmOoPpQRSWw")
 _DEPTH = {
     "rg": ("-d", "--max-depth"),
     "fd": ("-d", "--max-depth", "--exact-depth"),
@@ -266,11 +273,24 @@ def _is_big_repo(path: str) -> bool:
 
 def _script(args: list[str], fed: str | None) -> str | None:
     """What a shell runs: its ``-c``, or the heredoc *fed* to it."""
-    for option, script in zip(args, args[1:]):
-        if re.fullmatch(r"-[a-z]*c", option):
-            return script
+    for i, option in enumerate(args):
+        if re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", option):
+            return next((a for a in args[i + 1 :] if not a.startswith("-")), None)
     file = any(not a.startswith("-") for a in args)
     return None if file and "-s" not in args else fed
+
+
+def _remote(args: list[str]) -> str:
+    """What ssh runs on the other host. It reads options on both sides of the host."""
+    i, host = 0, False
+    while i < len(args) and (args[i].startswith("-") or not host):
+        a = args[i]
+        if not a.startswith("-"):
+            host = True
+        elif a in _SSH_VALUES or _cluster_ends_with_value_option(a, _SSH_VALUES):
+            i += 1
+        i += 1
+    return " ".join(args[i:])
 
 
 def _find_wide(
@@ -317,10 +337,7 @@ def _find_wide(
             if script and (hit := _find_wide(script, cwd, home, limit, level + 1)):
                 return hit
         elif prog == "ssh":
-            i = 0
-            while i < len(rest) and rest[i].startswith("-"):
-                i += 2 if rest[i] in _SSH_VALUES else 1
-            remote = " ".join(rest[i + 1 :])
+            remote = _remote(rest)
             run = strip_wrappers(remote.split())
             shell_there = not run or posixpath.basename(run[0]) in _SHELLS
             if fed and shell_there and _script(run[1:], fed) is fed:

@@ -363,12 +363,36 @@ def test_gptme_warns_by_default_and_blocks_when_told_to(
         ("cd ~ && rg foo 3< notes.txt", True),
         ("cd ~ && rg foo < notes.txt", False),
         ("cd ~ && rg foo 0<notes.txt", False),
+        ("cd ~ && rg foo<notes.txt", False),
         ("cd ~ && rg foo <<< text", False),
         ("cd ~ && rg foo <<'EOF'\ntext\nEOF", False),
         ("bash < find.sh", False),
     ],
 )
 def test_timeouts_and_input_belong_to_their_own_command(
+    command: str, denied: bool
+) -> None:
+    assert bool(detect(command, REPO, HOME)) is denied
+
+
+@pytest.mark.parametrize(
+    ("command", "denied"),
+    [
+        ("bash -ce 'find / -name x'", True),
+        ("bash -c -e 'find / -name x'", True),
+        ("bash -o pipefail -c 'find / -name x'", True),
+        ("bash --norc import.sh 'find / -name x'", False),
+        ("ssh -B eth0 host 'find / -name x'", True),
+        ("ssh -Tp 2222 host 'find / -name x'", True),
+        ("ssh -p2222 host 'find / -name x'", True),
+        ("ssh host -t 'find / -name x'", True),
+        ("ssh host -p 2222 -- find / -name x", True),
+        ("ssh host -t 'find /srv -name x'", False),
+        ("ssh host", False),
+        ("ssh", False),
+    ],
+)
+def test_options_of_a_shell_and_ssh_are_not_the_script(
     command: str, denied: bool
 ) -> None:
     assert bool(detect(command, REPO, HOME)) is denied
