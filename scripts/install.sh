@@ -153,7 +153,8 @@ if [ -L "$PIPX_LINK" ]; then
   [ -f "$PIPX_ENV/pipx_metadata.json" ] || PIPX_ENV=
 fi
 
-if [ -n "$PIPX_ENV" ] && has pipx && python_ok python3; then
+if [ -n "$PIPX_ENV" ] && has pipx &&
+  { python_ok "$PIPX_ENV/bin/python" || python_ok python3; }; then
   # Also when there is uv: it would install a second gptme, without what the user added.
   INSTALLER="pipx"
   ok "Found pipx, which installed your gptme"
@@ -263,15 +264,18 @@ case "$INSTALLER" in
     if [ -n "$PIPX_ENV" ] && ! python_ok "$PIPX_ENV/bin/python"; then
       # Gone since a system upgrade, or too old for a new gptme. The commands below keep
       # that Python, `install --force --python` too; this one moves gptme and what was
-      # added to it. If it fails, only an update needs it: an install can start anew.
-      pipx reinstall --python python3 gptme || [ "$UPDATE" -eq 0 ] ||
+      # added to it. It removes the old environment first. So if it fails after that, an
+      # install with options can still start anew.
+      pipx reinstall --python python3 gptme ||
+        { [ "$UPDATE" -eq 0 ] && [ ! -d "$PIPX_ENV" ]; } ||
         die "pipx could not move gptme to a newer Python (its reason is above)."
     fi
     if [ "$UPDATE" -eq 1 ]; then
       pipx upgrade gptme
     else
       # --force handles re-installs cleanly (plain install exits 1 if already installed).
-      # --python is the interpreter checked above; pipx would otherwise use its own.
+      # --python is the interpreter checked above; pipx would otherwise use its own. An
+      # environment that is there keeps its Python, which was checked too.
       pipx install --force --python python3 "$PKG"
     fi
     BIN_DIR="${PIPX_BIN_DIR:-$HOME/.local/bin}"

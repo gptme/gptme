@@ -398,20 +398,38 @@ def test_options_reach_a_gptme_from_pipx(from_pipx):
     )
 
 
+def test_pipx_updates_a_gptme_with_a_python_of_its_own(from_pipx):
+    """From `pipx install --python python3.12 gptme`, where python3 is too old."""
+    bin_dir, home, _, run = from_pipx
+    _write(bin_dir / "uv", UV_STUB)
+    _write(bin_dir / "python3", "#!/bin/sh\nexit 1\n")
+
+    result = run()
+
+    assert result.returncode == 0, result.stderr
+    assert (home / "calls").read_text() == "pipx upgrade gptme\n"
+
+
+# pipx removes the environment, then installs. If it fails before that, `install --force`
+# would use the old Python, and could install an old gptme.
+@pytest.mark.parametrize("removed", [True, False])
 @pytest.mark.parametrize("args", [(), ("--extras", "server")])
-def test_only_an_update_needs_the_move_to_another_python(from_pipx, args):
+def test_a_failed_move_to_another_python(from_pipx, args, removed):
     bin_dir, home, env, run = from_pipx
     (env / "bin" / "python").unlink()
     _write(
         bin_dir / "pipx",
-        '#!/bin/sh\necho "pipx $*" >> "$HOME/calls"\n[ "$1" != reinstall ]\n',
+        '#!/bin/sh\necho "pipx $*" >> "$HOME/calls"\n[ "$1" = reinstall ] || exit 0\n'
+        + (f'/bin/rm -r "{env}"\n' if removed else "")
+        + "exit 1\n",
     )
 
     result = run(*args)
 
     calls = "pipx reinstall --python python3 gptme\n"
-    if args:
-        assert result.returncode == 0, result.stderr
+    if args and removed:
+        # The stand-in for pipx installs nothing, so the script stops after it.
+        assert "does not start" in result.stderr
         calls += "pipx install --force --python python3 gptme[server]\n"
     else:
         assert result.returncode != 0
