@@ -5213,9 +5213,10 @@ class GptmeApp(App):
     async def on_chat_input_submitted(self, event: ChatInput.Submitted) -> None:
         chat_input = self.query_one("#input", ChatInput)
         if self._child_view is not None:
-            # ChildView owns its composer; never route it to parent. This was
-            # submitted just before the view opened: keep it for later.
-            chat_input._set_text(_restore_input_text(chat_input.text, event.value))
+            # ChildView owns its composer; never route it to parent.
+            if event._sender is chat_input:
+                # Submitted just before the view opened: keep it for later.
+                chat_input._set_text(_restore_input_text(chat_input.text, event.value))
             return
         text = event.value.strip()
         if text:

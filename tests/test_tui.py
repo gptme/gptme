@@ -4954,6 +4954,27 @@ async def test_keys_typed_right_after_enter_are_kept(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("from_parent", [True, False])
+async def test_submit_under_a_child_view_goes_back_to_its_own_composer(
+    tmp_path, monkeypatch, from_parent
+):
+    from textual import events
+
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+    async with app.run_test() as pilot:
+        chat_input = app.query_one("#input", ChatInput)
+        monkeypatch.setattr(app, "_child_view", object())
+        if from_parent:
+            chat_input.text = "hello"
+            chat_input.post_message(events.Key("enter", "\r"))
+        else:
+            app.post_message(ChatInput.Submitted("hello"))
+        await pilot.pause()
+        assert chat_input.text == ("hello" if from_parent else "")
+        monkeypatch.undo()
+
+
+@pytest.mark.asyncio
 async def test_typing_works_while_the_log_is_counted(tmp_path, monkeypatch):
     """A long log, or a tokenizer download, must not hold up the composer."""
     from gptme.llm.models import ModelMeta

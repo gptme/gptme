@@ -29,6 +29,8 @@ def test_a_freeze_is_measured_and_fails_the_limit(tmp_path, monkeypatch):
     argv += ["--stall", "1.5", "--max-delay-ms", "1000"]
     argv += ["--output", str(output), "--markdown", str(summary)]
     monkeypatch.setattr(sys, "argv", argv)
+    # main() sets it when it isn't set; later tests must not inherit that.
+    monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(tmp_path / "tokenizer"))
 
     assert bench.main() == 1
 
