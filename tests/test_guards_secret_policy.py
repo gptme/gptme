@@ -797,3 +797,14 @@ def test_a_glob_that_reaches_no_credential_is_allowed(
 ) -> None:
     (workspace / "settings").unlink()
     assert judge(command, workspace) == "allow"
+
+
+@pytest.mark.parametrize("name", [".ignore", ".gitignore"])
+def test_a_byte_order_mark_does_not_hide_an_ignore_negation(
+    name: str, workspace: Path
+) -> None:
+    # ripgrep 15 drops the mark, so the search prints .env.
+    (workspace / "sub" / "nested" / "config.local.toml").unlink()
+    assert judge("rg SYNTHETIC", workspace) == "allow"
+    (workspace / name).write_bytes(b"\xef\xbb\xbf!.env\n")
+    assert judge("rg SYNTHETIC", workspace) == "deny"

@@ -199,6 +199,8 @@ def _ignore_whitelists(directory: Path) -> bool:
             text = stream.read(65537)
         if len(text) > 65536:
             raise _Unresolved
+        # ripgrep 15 and git skip a byte order mark at the start.
+        text = text.removeprefix(b"\xef\xbb\xbf")
         if any(line.startswith(b"!") for line in text.splitlines()):
             return True
     return False
