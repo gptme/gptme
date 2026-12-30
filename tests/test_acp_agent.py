@@ -1310,6 +1310,48 @@ class TestHandleSlashCommand:
         assert result["stop_reason"] == "end_turn"
         agent._conn.session_update.assert_awaited_once()
 
+    def test_model_command_switches_the_session_and_hides_its_prompt(self, monkeypatch):
+        """/model said "Set model", showed the new system prompt and changed nothing."""
+        if not _import_acp():
+            pytest.skip("acp not installed")
+        from gptme.acp.adapter import text_block, update_agent_message
+        from gptme.llm.models import set_default_model
+        from gptme.message import Message
+
+        def fake_cmd(content, log, from_user):
+            set_default_model("openai/gpt-4o")
+            print("Set model to openai/gpt-4o")
+            yield Message("system", "You are gptme", hide=True)
+            yield Message("system", "a visible note")
+
+        monkeypatch.setattr("gptme.commands.handle_cmd", fake_cmd)
+        agent = GptmeAgent()
+        agent._conn = MagicMock()
+        agent._conn.session_update = AsyncMock()
+        agent._session_models = {"s1": "openai/gpt-4o-mini", "s2": "openai/gpt-4o-mini"}
+        log = _make_mock_log()
+
+        async def command():
+            set_default_model("openai/gpt-4o-mini")  # as prompt() does
+            await agent._handle_slash_command(
+                Message("user", "/model openai/gpt-4o"),
+                log,
+                "s1",
+                text_block,
+                update_agent_message,
+            )
+
+        _run(command())
+
+        assert agent._session_models == {
+            "s1": "openai/gpt-4o",
+            "s2": "openai/gpt-4o-mini",
+        }
+        shown = agent._conn.session_update.call_args.kwargs["update"].content.text
+        assert shown == "Set model to openai/gpt-4o\na visible note"
+        # The model still gets the prompt.
+        assert log.append.call_count == 2
+
     @pytest.mark.parametrize("content", ["/", "/   "])
     def test_bare_slash_returns_end_turn(self, content):
         """A bare '/' or '/   ' prompt should not crash with IndexError."""
