@@ -102,20 +102,27 @@ def _alternatives(pieces: list[str], start: int) -> tuple[list[str], int] | None
     """The expanded alternatives of the group opening at *start*, and its end."""
     depth = 0
     cuts = [start]
+    dots = False
     for index in range(start, len(pieces)):
         if pieces[index] == "{":
             depth += 1
+        elif pieces[index] == "}" and depth > 1:
+            depth -= 1
+        elif pieces[index] == "}" and (dots or len(cuts) > 1):
+            break
+        # Without a comma or ".." before it, that brace is text: `{x},y}` is `x} y`.
         elif pieces[index] == "," and depth == 1:
             cuts.append(index)
-        elif pieces[index] == "}":
-            depth -= 1
-            if depth == 0:
-                break
+        elif pieces[index : index + 2] == [".", "."] and depth == 1:
+            dots |= pieces[index + 2 : index + 3] != ["}"]
     else:
         return None
-    if len(cuts) == 1:
-        values = _range("".join(pieces[start + 1 : index]))
-        return (values, index) if values else None
+    body = "".join(pieces[start + 1 : index])
+    # Any comma makes it a list, also one in quotes or in braces of its own:
+    # `{a..{b,c}}` is `a..b a..c`.
+    if len(cuts) == 1 and "," not in re.sub(r"\\.", "", body, flags=re.DOTALL):
+        # What is no range stays as it is, with the braces in it.
+        return _range(body) or ["{" + body + "}"], index
     ends = [*cuts[1:], index]
     found: list[str] = []
     for cut, end in zip(cuts, ends, strict=True):
@@ -127,8 +134,13 @@ def _expand_pieces(pieces: list[str]) -> list[str]:
     factors: list[list[str]] = []
     index = 0
     total = 1
+    begins = True  # nothing before it, or only a group
     while index < len(pieces):
-        group = _alternatives(pieces, index) if pieces[index] == "{" else None
+        group = None
+        # `{}` is text there, but `q{},a}` is `q} qa`.
+        if pieces[index] == "{" and not (begins and pieces[index + 1 :][:1] == ["}"]):
+            group = _alternatives(pieces, index)
+        begins = group is not None
         values, index = group or ([pieces[index]], index)
         index += 1
         factors.append(values)

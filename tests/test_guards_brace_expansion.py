@@ -41,6 +41,16 @@ from gptme.tools.shell_validation import is_allowlisted
         r"\\{A..z..27}",
         "{A..z..27}{A..z..27}",
         "{A..z..27}{'q r',$X}",
+        # A closing brace with no comma or range before it is text.
+        "{x},*.env}",
+        "q{},a}",
+        "{},a}",
+        "{a,b}{},c}",
+        "{x..},z}",
+        "{x..y},z}",
+        "{a..{b,c}}",
+        "{x..{1..3}}k{a,b}",
+        "{'a,b'..c}",
     ],
 )
 def test_expansion_is_what_bash_makes_of_it(word: str) -> None:
@@ -269,3 +279,26 @@ def test_size_of_the_copies_is_bounded() -> None:
         expand_word("{1..1000}$(echo " + "x" * 1000 + ")")
     long = "'{" + "x" * 2**19 + "'"
     assert expand_word(long) == [long]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "grep -r --include={x},*.env} client .",
+        "cat {x},prod.env}",
+        "cat {prod.env..{,x}}",
+    ],
+)
+def test_closing_brace_that_is_text_hides_no_file(tmp_path: Path, command: str) -> None:
+    (tmp_path / "prod.env").write_text("client_secret=hunter2\n")
+    (tmp_path / "prod.env..").write_text("client_secret=hunter2\n")
+    shown = subprocess.run(
+        ["bash", "-c", command],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        check=False,  # one of the words names no file
+    )
+    assert "hunter2" in shown.stdout
+    assert reads_secret(command, tmp_path)
+    assert not is_allowlisted(command, cwd=tmp_path)
