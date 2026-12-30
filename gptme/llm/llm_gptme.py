@@ -312,8 +312,12 @@ def _load_token(
 def sign_in_expired(service_url: str | None = None) -> bool:
     """Whether there is a stored sign-in and only its age makes it unusable."""
     data = _load_token(service_url, allow_expired=True)
-    expires_at = data.get("expires_at", 0) if data else 0
-    return bool(expires_at) and time.time() > expires_at - _EXPIRY_MARGIN_S
+    if not data:
+        return False
+    expires_at = data.get("expires_at", 0)
+    # _load_token() rejects a missing or zero expires_at as expired; say the same
+    # here, or `status`/the auth error call such a stored sign-in "not logged in".
+    return not expires_at or time.time() > expires_at - _EXPIRY_MARGIN_S
 
 
 def get_api_key(config: Config) -> str:

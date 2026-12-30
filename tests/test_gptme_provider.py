@@ -1456,3 +1456,28 @@ def test_auth_status_remedy_names_a_custom_url(saved_sign_in, ends_in: int | Non
 
     assert result.exit_code == 0, result.output
     assert "Run: gptme-auth login --url https://my-server.example.com" in result.output
+    # A default-URL sign-in is a different sign-in: don't offer it as the fix.
+    if ends_in is not None:
+        assert "has expired" in result.output
+
+    # The default URL keeps the bare hint, which is what `login` defaults to.
+    default = CliRunner().invoke(main, ["status"])
+    assert default.exit_code == 0, default.output
+    assert "--url" not in default.output
+
+
+def test_auth_status_calls_a_token_without_expiry_expired(saved_sign_in):
+    """`_load_token` rejects a missing expires_at; `status` must agree."""
+    from click.testing import CliRunner
+
+    from gptme.cli.auth import main
+    from gptme.llm.llm_gptme import GptmeAuthError, _get_token_path, get_api_key
+
+    _get_token_path().write_text(json.dumps({"access_token": "tok"}))
+
+    result = CliRunner().invoke(main, ["status"])
+    assert result.exit_code == 0, result.output
+    assert "has expired" in result.output, result.output
+
+    with pytest.raises(GptmeAuthError, match="sign-in has expired"):
+        get_api_key(_mock_config())
