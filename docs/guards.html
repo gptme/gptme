@@ -803,15 +803,24 @@ Bash correction. Its <code class="docutils literal notranslate"><span class="pre
 a tuple of parsed <code class="docutils literal notranslate"><span class="pre">Word</span></code> objects. They add protections; built-in publications
 remain protected. A claim’s failure gates any later command, even when that
 command does not publish. A standalone piped claim has no later work to gate.</p>
+<p>A stage holds every word of the command, including leading assignments and
+wrappers: <code class="docutils literal notranslate"><span class="pre">FOO=1</span> <span class="pre">claim-work</span></code>, <code class="docutils literal notranslate"><span class="pre">timeout</span> <span class="pre">60</span> <span class="pre">claim-work</span></code> and
+<code class="docutils literal notranslate"><span class="pre">./bin/claim-work</span></code> all run <code class="docutils literal notranslate"><span class="pre">claim-work</span></code>, but none has it as the first word.
+Compare the base name of every word, as the built-in rules do. This also matches
+a command that only mentions the name, such as
+<code class="docutils literal notranslate"><span class="pre">grep</span> <span class="pre">claim-work</span> <span class="pre">notes.txt</span> <span class="pre">|</span> <span class="pre">tail;</span> <span class="pre">ls</span></code>.</p>
 <p>The <code class="docutils literal notranslate"><span class="pre">relevant(command)</span></code> callback is a conservative text screen for the agent’s
 names. When it matches unread syntax containing a pipe, evaluation denies and
 correction abstains. Keep literal data out of this screen where possible;
 a broad screen can refuse harmless quoted text in unsupported syntax.</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">gptme.guards</span><span class="w"> </span><span class="kn">import</span> <span class="n">Decision</span><span class="p">,</span> <span class="n">verify_pipe</span>
 
+<span class="k">def</span><span class="w"> </span><span class="nf">names</span><span class="p">(</span><span class="n">stage</span><span class="p">,</span> <span class="n">command</span><span class="p">):</span>
+    <span class="k">return</span> <span class="nb">any</span><span class="p">(</span><span class="n">word</span><span class="o">.</span><span class="n">value</span><span class="o">.</span><span class="n">rsplit</span><span class="p">(</span><span class="s2">"/"</span><span class="p">,</span> <span class="mi">1</span><span class="p">)[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">==</span> <span class="n">command</span> <span class="k">for</span> <span class="n">word</span> <span class="ow">in</span> <span class="n">stage</span><span class="p">)</span>
+
 <span class="n">policy</span> <span class="o">=</span> <span class="n">verify_pipe</span><span class="o">.</span><span class="n">Policy</span><span class="p">(</span>
-    <span class="n">publication</span><span class="o">=</span><span class="k">lambda</span> <span class="n">stage</span><span class="p">:</span> <span class="n">stage</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">value</span> <span class="o">==</span> <span class="s2">"publish-result"</span><span class="p">,</span>
-    <span class="n">claim</span><span class="o">=</span><span class="k">lambda</span> <span class="n">stage</span><span class="p">:</span> <span class="n">stage</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">value</span> <span class="o">==</span> <span class="s2">"claim-work"</span><span class="p">,</span>
+    <span class="n">publication</span><span class="o">=</span><span class="k">lambda</span> <span class="n">stage</span><span class="p">:</span> <span class="n">names</span><span class="p">(</span><span class="n">stage</span><span class="p">,</span> <span class="s2">"publish-result"</span><span class="p">),</span>
+    <span class="n">claim</span><span class="o">=</span><span class="k">lambda</span> <span class="n">stage</span><span class="p">:</span> <span class="n">names</span><span class="p">(</span><span class="n">stage</span><span class="p">,</span> <span class="s2">"claim-work"</span><span class="p">),</span>
     <span class="n">relevant</span><span class="o">=</span><span class="k">lambda</span> <span class="n">text</span><span class="p">:</span> <span class="s2">"publish-result"</span> <span class="ow">in</span> <span class="n">text</span> <span class="ow">or</span> <span class="s2">"claim-work"</span> <span class="ow">in</span> <span class="n">text</span><span class="p">,</span>
 <span class="p">)</span>
 
