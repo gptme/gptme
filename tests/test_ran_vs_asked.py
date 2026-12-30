@@ -92,6 +92,7 @@ def test_a_retry_shows_the_notice_again_if_only_a_tool_printed_it(tmp_path):
     _complete(manager)
     # Prepared without the saved notice: the tool output must not stand in for it.
     (notice,) = complete_hook(before, manager=manager)
+    assert isinstance(notice, Message)
     assert "- shell: python check_viewer.py" in notice.content
 
 
