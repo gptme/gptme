@@ -8,8 +8,21 @@ import tomlkit
 from gptme.mcp.registry import MCPRegistry, format_server_details, format_server_list
 
 
-def test_search_official_registry_handles_null_package_arguments():
-    """search_official_registry should tolerate JSON null packageArguments."""
+@pytest.mark.parametrize(
+    "package_arguments",
+    [
+        None,
+        # Truthy non-lists: without the isinstance guard these reach `for arg in
+        # pkg_args` and raise TypeError.
+        42,
+        {"name": "x"},
+        "oops",
+    ],
+)
+def test_search_official_registry_handles_malformed_package_arguments(
+    package_arguments: object,
+) -> None:
+    """search_official_registry should tolerate null and non-list packageArguments."""
     reg = MCPRegistry()
     fake_resp = MagicMock()
     fake_resp.raise_for_status.return_value = None
@@ -26,7 +39,7 @@ def test_search_official_registry_handles_null_package_arguments():
                             "identifier": "@example/server",
                             "version": "1.0.0",
                             "transport": {"type": "stdio"},
-                            "packageArguments": None,
+                            "packageArguments": package_arguments,
                         }
                     ],
                 },
@@ -467,6 +480,21 @@ def test_detail_lists_preserve_types_or_search_fallback(
             "io.example/detail-server-name",
             {"name": "IO.Example/Detail-Server-Name"},
             "IO.Example/Detail-Server-Name",
+        ),
+        (
+            # A namespaced id that disagrees with the query names another server.
+            "io.example/detail-server-name",
+            {"name": "io.example/detail-server-name", "id": "io.example/other"},
+            None,
+        ),
+        (
+            # A UUID id is not a second identity; the matching name is enough.
+            "io.example/detail-server-name",
+            {
+                "name": "io.example/detail-server-name",
+                "id": "12345678-1234-1234-1234-1234567890ab",
+            },
+            "io.example/detail-server-name",
         ),
         (
             "io.example/detail-server-name",

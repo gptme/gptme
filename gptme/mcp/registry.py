@@ -815,15 +815,24 @@ class MCPRegistry:
                         "Registry detail response must include a non-empty string name or id"
                     )
                 # A UUID resolves to its canonical name, but a namespaced ID asked
-                # for by name has one possible answer: a different name means the
-                # registry answered with another server, which must not be presented
-                # as the requested one.
-                if "/" in name and (
-                    resolved_name.strip().lower() != name.strip().lower()
-                ):
-                    raise ValueError(
-                        "Registry detail response named a different server"
-                    )
+                # for by name has one possible answer: a name or a namespaced id
+                # that says a different server must not be presented as the one
+                # that was requested. A UUID id is not a second identity, so it is
+                # left alone.
+                if "/" in name:
+                    requested = name.strip().lower()
+                    if resolved_name.strip().lower() != requested:
+                        raise ValueError(
+                            "Registry detail response named a different server"
+                        )
+                    if (
+                        isinstance(raw_id, str)
+                        and "/" in raw_id
+                        and raw_id.strip().lower() != requested
+                    ):
+                        raise ValueError(
+                            "Registry detail response id named a different server"
+                        )
 
                 text_fields = [
                     item.get("description"),
