@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -58,7 +61,7 @@ def _install_stub_gh(
 
     gh_script = bin_dir / "gh"
     gh_script.write_text(
-        f"""#!/usr/bin/env python3
+        f"""#!{sys.executable}
 import json, sys
 args = sys.argv[1:]
 responses = json.loads(open({str(responses_path)!r}).read())
@@ -85,6 +88,10 @@ def test_merge_group_shards_fail_fast_only_in_merge_group() -> None:
     assert wf["jobs"]["test-minimal-shard"]["strategy"]["fail-fast"] == expected
 
 
+@pytest.mark.skipif(
+    not (shutil.which("bash") and shutil.which("jq")),
+    reason="requires bash and jq",
+)
 def test_merge_group_cancels_only_older_superseded_runs_for_same_pr(
     tmp_path: Path,
 ) -> None:
@@ -209,6 +216,10 @@ def test_merge_group_cancels_only_older_superseded_runs_for_same_pr(
     ]
 
 
+@pytest.mark.skipif(
+    not (shutil.which("bash") and shutil.which("jq")),
+    reason="requires bash and jq",
+)
 def test_lint_failure_in_merge_group_cancels_matching_sha_test_run(
     tmp_path: Path,
 ) -> None:
