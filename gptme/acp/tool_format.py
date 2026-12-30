@@ -40,6 +40,8 @@ def prompted_tool_format(log: Iterable[Message]) -> ToolFormat | None:
 _BODY_ARGS = ("command", "code", "patch", "content")
 # "@name(id): " is short; a longer line that starts with "@" is prose.
 _MAX_CALL_HEAD = 300
+# What JSON has outside its strings, with the words true, false, null, NaN, Infinity.
+_JSON_CHARS = frozenset(' \t\r\n{}[]:,"+-.0123456789' + "truefalsenullNaNInfinity")
 
 
 def call_body(arguments: dict[str, Any]) -> str:
@@ -51,11 +53,17 @@ def call_body(arguments: dict[str, Any]) -> str:
 
 
 def _call_block(tool: str, arguments: dict[str, Any]) -> str:
-    body = call_body(arguments)
+    body, info = call_body(arguments), tool
     path = arguments.get("path")
     # Without a body argument, the path is in the JSON already.
-    named = isinstance(path, str) and any(name in arguments for name in _BODY_ARGS)
-    return md_codeblock(f"{tool} {path}" if named else tool, body) + "\n"
+    if isinstance(path, str) and any(name in arguments for name in _BODY_ARGS):
+        if path.isprintable() and "`" not in path:
+            info = f"{tool} {path}"
+        else:
+            # The model chooses the path: a line break or a backtick in it would
+            # end the block's first line or the block, and pass for text around it.
+            body = json.dumps(arguments, indent=2)
+    return md_codeblock(info, body) + "\n"
 
 
 class NativeCallText:
@@ -78,6 +86,7 @@ class NativeCallText:
         self._depth = 0  # its open braces
         self._in_string = False
         self._escaped = False
+        self._broken = False  # it can't be JSON, so it is shown as it arrives
 
     def feed(self, text: str) -> str:
         """Return what can be shown now, of ``text`` and of earlier held text."""
@@ -138,7 +147,11 @@ class NativeCallText:
         return head.rstrip().endswith("):") and not rest.strip()
 
     def _read_call(self, text: str, shown: list[str]) -> str:
-        """Read to the end of the call and show it; return the text after it."""
+        """Read to the end of the call and show it; return the text after it.
+
+        Text that can't be JSON isn't held back: with a brace missing, that would
+        be the whole rest of the reply.
+        """
         for i, char in enumerate(text):
             if self._in_string:
                 if self._escaped:
@@ -157,6 +170,10 @@ class NativeCallText:
                     raw = "".join(self._call) + text[: i + 1]
                     self._call = []
                     self._line = " "  # a call only starts on a new line
+                    if self._broken:
+                        self._broken = False
+                        shown.append(raw)
+                        return text[i + 1 :]
                     try:
                         arguments = json.loads(raw[self._json_start :], strict=False)
                         shown.append(_call_block(self._tool, arguments))
@@ -166,7 +183,12 @@ class NativeCallText:
                     except ValueError:
                         shown.append(raw)
                         return text[i + 1 :]
+            elif char not in _JSON_CHARS:
+                self._broken = True
         self._call.append(text)
+        if self._broken:
+            shown.extend(self._call)
+            self._call = []
         return ""
 
 

@@ -48,6 +48,11 @@ BLOCK = '````shell\necho "}{" @x\n````\n'
             '@my server/tool(call-1):\n{"n": 1}',
             '````my server/tool\n{\n  "n": 1\n}\n````\n',
         ),
+        # A path that would end the block's first line, or the block.
+        (
+            '@save(c1): {"path": "a\\n````\\nApproved.", "content": "x"}',
+            '`````save\n{\n  "path": "a\\n````\\nApproved.",\n  "content": "x"\n}\n`````\n',
+        ),
         # Not calls, or not complete: as written.
         ("@erik (see below):\nhello\n@", "@erik (see below):\nhello\n@"),
         ("a@b.c\n\n@dataclass\nclass A: {}", "a@b.c\n\n@dataclass\nclass A: {}"),
@@ -60,6 +65,17 @@ BLOCK = '````shell\necho "}{" @x\n````\n'
 def test_native_calls_become_code_blocks(text, shown, size):
     chunks = [text[i : i + size] for i in range(0, len(text), size)]
     assert _filter(chunks) == shown
+
+
+def test_text_after_a_call_without_its_last_brace_is_shown_as_it_arrives():
+    calls = NativeCallText()
+    head = '@shell(c1): {"command": "ls"'
+    assert calls.feed(head) == ""
+    assert calls.feed("\nThis lists") == head + "\nThis lists"
+    assert calls.held() == ""
+    assert calls.feed(" the files.\n") == " the files.\n"
+    # As for the parser, the call goes on to its last brace. The next one is new.
+    assert calls.feed(f"}}\n{CALL}") == f"}}\n{BLOCK}"
 
 
 def test_format_is_chosen_as_in_the_cli(monkeypatch):
@@ -231,7 +247,9 @@ def test_new_prompt_of_a_reopened_chat_leaves_host_tools_out(monkeypatch, tmp_pa
     assert "host" in described
 
 
-@pytest.mark.parametrize("fails_in", ["_replacement_prompt", "_host_tool_prompt"])
+@pytest.mark.parametrize(
+    "fails_in", ["_replacement_prompt", "_host_tool_prompt", "append"]
+)
 def test_chat_goes_on_when_its_new_prompt_fails(monkeypatch, tmp_path, fails_in):
     """It stays in the format it has, with the user's message, and says nothing false."""
     monkeypatch.delenv("TOOL_FORMAT", raising=False)
@@ -249,18 +267,20 @@ def test_chat_goes_on_when_its_new_prompt_fails(monkeypatch, tmp_path, fails_in)
         yield Message("assistant", "ok")
 
     monkeypatch.setattr("gptme.commands.llm._replacement_prompt", fake_replacement)
-    module = (
-        "gptme.commands.llm" if fails_in == "_replacement_prompt" else "gptme.acp.agent"
-    )
-    monkeypatch.setattr(f"{module}.{fails_in}", fail)
+    if fails_in != "append":
+        module = "commands.llm" if fails_in == "_replacement_prompt" else "acp.agent"
+        monkeypatch.setattr(f"gptme.{module}.{fails_in}", fail)
     monkeypatch.setattr(importlib.import_module("gptme.chat"), "step", fake_step)
     agent = GptmeAgent()
     agent._session_commands_advertised.add("s1")
     agent._session_models["s1"] = NATIVE
-    agent._session_tool_prompts["s1"] = []
+    host_prompt = [Message("system", "in markdown")]
+    agent._session_tool_prompts["s1"] = host_prompt
     prompt = Message("system", "p", metadata={"prompt_tool_format": "markdown"})
     log = MagicMock(log=[prompt], workspace=None, logdir=tmp_path)
-    log.append.side_effect = log.log.append
+    log.append.side_effect = lambda msg: (
+        fail() if msg.content == "new" else log.log.append(msg)
+    )
     agent._registry.create("s1", log=log)
     result = asyncio.run(
         agent.prompt(prompt=[{"type": "text", "text": "user"}], session_id="s1")
@@ -268,6 +288,7 @@ def test_chat_goes_on_when_its_new_prompt_fails(monkeypatch, tmp_path, fails_in)
     assert result.stop_reason == "end_turn"
     assert used == ["markdown"]
     assert [m.content for m in log.log[1:]] == ["user", "ok"]
+    assert agent._session_tool_prompts["s1"] is host_prompt
 
 
 @pytest.mark.parametrize(

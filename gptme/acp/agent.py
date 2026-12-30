@@ -1563,7 +1563,7 @@ class GptmeAgent:
         finally:
             set_tools(session_tools)
         if reopened:
-            self._session_tool_prompts[session_id] = _host_tool_prompt(
+            host_prompt = _host_tool_prompt(
                 [tool for tool in session_tools if tool not in own_tools],
                 wanted,
                 model,
@@ -1571,6 +1571,8 @@ class GptmeAgent:
         # Last, so that an error before it leaves the chat in the format it had.
         for msg in messages:
             log.append(msg)
+        if reopened:
+            self._session_tool_prompts[session_id] = host_prompt
 
     async def prompt(
         self,
