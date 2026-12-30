@@ -731,9 +731,11 @@ without it.</p></li>
 </section>
 <section id="issue-resolver-label-triggered">
 <h2>Issue resolver (label-triggered)<a class="headerlink" href="#issue-resolver-label-triggered" title="Link to this heading">#</a></h2>
-<p>The action also has a <code class="docutils literal notranslate"><span class="pre">resolve</span></code> mode: add a label (by default <code class="docutils literal notranslate"><span class="pre">bot:resolve</span></code>) to
-an issue, and the bot reads the issue, implements a fix, and opens a draft PR.
-Only users on the <code class="docutils literal notranslate"><span class="pre">allowlist</span></code> can trigger it (the label-adder is checked).</p>
+<p>Add a label to an issue, and gptme reads the issue, implements a fix, and opens
+a draft PR. For this, use the resolver workflow in
+<a class="reference external" href="https://github.com/gptme/gptme-contrib/tree/master/scripts/github_isolated_resolver">gptme-contrib</a>
+rather than the action above. It runs the agent in a sandbox without a GitHub
+token, and a separate job checks the resulting patch and opens the PR:</p>
 <div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">gptme-bot</span>
 
 <span class="nt">on</span><span class="p">:</span>
@@ -742,28 +744,22 @@ Only users on the <code class="docutils literal notranslate"><span class="pre">a
 
 <span class="nt">permissions</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">contents</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">write</span>
-<span class="w">  </span><span class="nt">issues</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">write</span>
 <span class="w">  </span><span class="nt">pull-requests</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">write</span>
 
 <span class="nt">jobs</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">resolve</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">if</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">github.event.label.name == 'bot:resolve'</span>
-<span class="w">    </span><span class="c1"># one resolver run per issue; job-level so other labels can't replace it</span>
-<span class="w">    </span><span class="nt">concurrency</span><span class="p">:</span>
-<span class="w">      </span><span class="nt">group</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">gptme-bot-${{ github.event.issue.number }}</span>
-<span class="w">      </span><span class="nt">cancel-in-progress</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
-<span class="w">    </span><span class="nt">runs-on</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ubuntu-latest</span>
-<span class="w">    </span><span class="nt">timeout-minutes</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">15</span>
-<span class="w">    </span><span class="nt">steps</span><span class="p">:</span>
-<span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">actions/checkout@v4</span>
-<span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">gptme/gptme/.github/actions/bot@master</span>
-<span class="w">        </span><span class="nt">with</span><span class="p">:</span>
-<span class="w">          </span><span class="nt">mode</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">resolve</span>
-<span class="w">          </span><span class="nt">anthropic_api_key</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">${{ secrets.ANTHROPIC_API_KEY }}</span>
-<span class="w">          </span><span class="nt">github_token</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">${{ secrets.GITHUB_TOKEN }}</span>
-<span class="w">          </span><span class="nt">allowlist</span><span class="p">:</span><span class="w"> </span><span class="s">"your-username"</span>
+<span class="w">    </span><span class="c1"># without this line, anyone who can label issues can start a run</span>
+<span class="w">    </span><span class="nt">if</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">github.event.sender.login == 'your-username'</span>
+<span class="w">    </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">gptme/gptme-contrib/.github/workflows/issue-resolver.yml@&lt;commit SHA&gt;</span>
+<span class="w">    </span><span class="nt">with</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">trigger-label</span><span class="p">:</span><span class="w"> </span><span class="s">"bot:resolve"</span>
+<span class="w">    </span><span class="nt">secrets</span><span class="p">:</span>
+<span class="w">      </span><span class="c1"># an Anthropic or OpenRouter key, ideally with a spend limit</span>
+<span class="w">      </span><span class="nt">gptme-provider-key</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">${{ secrets.ANTHROPIC_API_KEY }}</span>
 </pre></div>
 </div>
+<p>The repository also needs <strong>Settings → Actions → General → Allow GitHub Actions
+to create and approve pull requests</strong>.</p>
 <p>A label trigger is cheaper than a comment trigger: GitHub can’t filter
 <code class="docutils literal notranslate"><span class="pre">issue_comment</span></code> events by their text, so a workflow that triggers on comments
 starts (and skips) a run for every comment in the repository. The gptme
@@ -858,6 +854,7 @@ repository itself uses only the label trigger.</p>
 </section>
 <section id="security-considerations">
 <h2>Security Considerations<a class="headerlink" href="#security-considerations" title="Link to this heading">#</a></h2>
+<p>These points are about the action’s <code class="docutils literal notranslate"><span class="pre">&#64;gptme</span></code> comment mode. For the label-triggered resolver, see <a class="reference external" href="https://github.com/gptme/gptme-contrib/tree/master/scripts/github_isolated_resolver#limits">its limits</a>, and keep the example’s <code class="docutils literal notranslate"><span class="pre">if:</span></code> so that only you can start it.</p>
 <ol class="arabic simple">
 <li><p><strong>Allowlist</strong> - Only users on the allowlist can trigger the bot</p></li>
 <li><p><strong>Permissions</strong> - The bot can push branches and write to issues and PRs, so protect your allowlist</p></li>
