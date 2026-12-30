@@ -705,12 +705,7 @@ def sandbox_exec_wasmtime(
 
             wasi_cfg = wasmtime.WasiConfig()
             wasi_cfg.argv = ["python", "/work/script.py"]
-            wasi_cfg.preopen_dir(
-                str(temp_path),
-                "/work",
-                dir_perms=wasmtime.DirPerms.READ_ONLY,
-                file_perms=wasmtime.FilePerms.READ_ONLY,
-            )
+            wasi_cfg.preopen_dir(str(temp_path), "/work", fs_mutable=False)
             # wasmtime-py exposes these as write-only properties, not methods.
             wasi_cfg.stdout_file = str(out_path)
             wasi_cfg.stderr_file = str(err_path)

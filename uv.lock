@@ -2391,7 +2391,7 @@ requires-dist = [
     { name = "tree-sitter", specifier = ">=0.25,<0.28" },
     { name = "tree-sitter-bash", specifier = ">=0.25.1,<0.26" },
     { name = "typing-extensions" },
-    { name = "wasmtime", marker = "extra == 'sandbox'", specifier = ">=47.0.1" },
+    { name = "wasmtime", marker = "extra == 'sandbox'", specifier = ">=48" },
 ]
 provides-extras = ["server", "browser", "docs", "minimal", "datascience", "sandbox", "kernel", "sounds", "computer", "pyinstaller", "acp", "tui", "telemetry", "dspy", "swebench", "eval", "all"]
 
