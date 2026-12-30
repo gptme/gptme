@@ -32,12 +32,14 @@ _FIRST_MEMBER = r"(?:\]|(?!\]))"
 _BRACKETS = re.compile(
     rf"\[({_NEGATION})({_FIRST_MEMBER}(?:{_CLASS_IN_BRACKETS}|[^\]])*)\]", re.DOTALL
 )
+_DASH_AFTER_CLASS = re.compile(r"[:=]\]-.", re.DOTALL)
 _PLAIN_BRACKETS = re.compile(rf"\[(?:{_NEGATION}){_FIRST_MEMBER}[^\]]*\]")
 # grep has no `[:word:]` or `[:ascii:]`, and `[=a=]`, `[.a.]` and a range up to a class
 # have rules of their own. `[^]` ends only where `^` is no negation, and for Python a
-# range that runs backwards vanishes, so that a `!` after it negates.
+# range that runs backwards vanishes, so that a `!` after it negates. A `-` after a
+# class is itself for grep, but would make a range once the class is written out.
 _UNCLEAR_IN_GREP = re.compile(
-    r"\[[.=](?!\])|\[[!^]?\]?[^\]\[]*\[[.=]|-\[:|\[\^\]|-.!"
+    r"\[[.=](?!\])|\[[!^]?\]?[^\]\[]*\[[.=]|-\[:|:\]-(?!\])|\[\^\]|-.!"
     r"|\[:(?!(?:alnum|alpha|blank|cntrl|digit|graph|lower|print|punct|space|upper|xdigit):\])"
 )
 
@@ -78,10 +80,14 @@ def bash_glob_pattern(pattern: str, *, caret_negates: bool = True) -> str:
 
     def brackets(match: re.Match[str]) -> str:
         negation = "!" if match[1] == "^" and caret_negates else match[1]
-        # A range up to a class has rules of its own.
-        if "-[:" in match[2] or any(
-            members(found) is None
-            for found in re.finditer(_CLASS_IN_BRACKETS, match[2], re.DOTALL)
+        # A range up to a class has rules of its own, and a `-` after one makes no range.
+        if (
+            "-[:" in match[2]
+            or _DASH_AFTER_CLASS.search(match[2])
+            or any(
+                members(found) is None
+                for found in re.finditer(_CLASS_IN_BRACKETS, match[2], re.DOTALL)
+            )
         ):
             return "?"
 

@@ -1,6 +1,7 @@
 """grep and the shell read a pattern in their own way, and a glob can give an option."""
 
 import ctypes
+import itertools
 import subprocess
 import time
 from pathlib import Path
@@ -58,6 +59,12 @@ def _prints_secret(folder: Path, command: str) -> bool:
         "grep -r --exclude='[!][:upper:][:digit:]*' client .",
         "grep -r --exclude-dir='[][:lower:][:upper:]*' client .",
         "grep -r --exclude='[x-.!]*' client .",
+        # A `-` after a class is itself, and makes no range with what follows.
+        "grep -r --exclude='[[:blank:]-z]*' client .",
+        "grep -r --exclude-dir='[[:blank:]-z]*' client .",
+        "grep -r --include='[![:blank:]-z]*' client .",
+        "cat sub/[![:blank:]-z]*",
+        "cat sub/[![=a=]-z]*",
         "cat sub/[[=!=]p]*",
         "cat sub/[[.hyphen.]p]*",
         "cat sub/[![:nothing:]]*",
@@ -202,6 +209,26 @@ def test_filters_match_as_in_the_c_library() -> None:
         != (libc.fnmatch(pattern.encode(), name.encode(), 0) == 0)
     ]
     assert different == []
+
+
+def test_no_filter_hides_a_file_that_the_c_library_keeps() -> None:
+    libc = ctypes.CDLL(None)
+    names = ["prod.env", ".env", "Prod1", "9", "_x", "-", "^p", "~"]
+    parts = ["[:blank:]", "[:cntrl:]", "[:lower:]", "-", "!", "^", "z", ".", "]"]
+    patterns = [
+        f"[{''.join(inside)}]*"
+        for count in range(1, 5)
+        for inside in itertools.product(parts, repeat=count)
+    ]
+    wrong = []
+    for pattern in patterns:
+        for name in names:
+            matches = libc.fnmatch(pattern.encode(), name.encode(), 0) == 0
+            if not matches and _filter_matches(name, pattern, include=False):
+                wrong.append((name, pattern, "exclude"))
+            if matches and not _filter_matches(name, pattern, include=True):
+                wrong.append((name, pattern, "include"))
+    assert wrong == []
 
 
 @pytest.mark.parametrize(
