@@ -610,6 +610,20 @@ def _todowrite(operation: str, *args: str) -> str:
         return _apply_write(_get_todos(), *parts)
 
 
+_STATES = ("pending", "in_progress", "completed", "paused")
+
+
+def _parse_state(value: str) -> str | None:
+    """Return the state ``value`` names, or None if it is todo text.
+
+    Models also write states as ``done``, ``Completed`` or ``in-progress``.
+    """
+    state = re.sub(r"[\s-]+", "_", value.strip().lower())
+    if state in ("done", "complete"):
+        return "completed"
+    return state if state in _STATES else None
+
+
 def _apply_write(todos: dict[str, dict], operation: str, *args: str) -> str:
     """Apply one operation to an explicitly owned store (also used by replay)."""
     operation = operation.lower()
@@ -637,11 +651,11 @@ def _apply_write(todos: dict[str, dict], operation: str, *args: str) -> str:
         update_value = " ".join(args[1:])
 
         # Check if it's a state update or text update
-        valid_states = ["pending", "in_progress", "completed", "paused"]
-        if update_value in valid_states:
-            todos[todo_id]["state"] = update_value
+        state = _parse_state(update_value)
+        if state:
+            todos[todo_id]["state"] = state
             todos[todo_id]["updated"] = datetime.now(tz=timezone.utc).isoformat()
-            return f"Updated todo {todo_id} state to: {update_value}"
+            return f"Updated todo {todo_id} state to: {state}"
         todos[todo_id]["text"] = update_value
         todos[todo_id]["updated"] = datetime.now(tz=timezone.utc).isoformat()
         return f"Updated todo {todo_id} text to: {update_value}"
