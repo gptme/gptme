@@ -89,6 +89,10 @@ def test_leaves_everything_else_alone(data: bytes) -> None:
         "LǓ",
         "Oț",
         "Kɔfi",
+        "Kɔ",
+        "X\u0305",  # a Roman number with a line above it
+        "XX\u0305",
+        "ΑΒΓ",
         "Oʻzbekiston",
     ],
 )
