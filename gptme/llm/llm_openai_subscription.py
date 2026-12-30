@@ -56,6 +56,7 @@ from ..credentials import get_credentials_dir
 from ..message import Message, MessageMetadata
 from ..telemetry import record_llm_request
 from ..util.file_write import write_private_text
+from ..util.loopback_server import LoopbackHTTPServer
 from .oauth_signin import (
     CANCEL_POLL_S,
     CANCEL_READ_TIMEOUT_S,
@@ -476,7 +477,7 @@ def oauth_authenticate(
     _OAuthCallbackHandler.error = None
     _OAuthCallbackHandler.expected_state = state  # For CSRF validation
 
-    server = http.server.HTTPServer(
+    server = LoopbackHTTPServer(
         ("127.0.0.1", OAUTH_CALLBACK_PORT),
         _OAuthCallbackHandler,
     )
