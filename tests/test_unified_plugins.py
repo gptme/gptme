@@ -916,40 +916,77 @@ class TestUnifiedRegistry:
         assert len(results) == 4
         assert init_calls == 1
 
+    @pytest.mark.slow
     def test_init_may_reenter_discovery(self):
-        """A plugin init() that triggers discovery on the same thread must not deadlock."""
-        import threading
+        """Unconditional nested discovery initializes each plugin once, without deadlock."""
+        import subprocess
+        import textwrap
 
-        done = threading.Event()
-        calls = 0
+        # Keep a deadlocked registry and its patches out of the pytest process:
+        # subprocess.run kills and waits for the child if the timeout expires.
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                textwrap.dedent(
+                    """\
+                    from unittest.mock import MagicMock, patch
+                    from gptme.plugins.plugin import GptmePlugin
+                    from gptme.plugins.registry import clear_registry, discover_all_plugins
 
-        def reentrant_init(config):
-            nonlocal calls
-            calls += 1
-            if calls == 1:
-                discover_all_plugins()
+                    calls = {"first": 0, "second": 0}
+                    errors = []
 
-        plugin = GptmePlugin(name="reentrant-plugin", init=reentrant_init)
+                    def init(name):
+                        def reentrant_init(config):
+                            calls[name] += 1
+                            discover_all_plugins(errors=errors)
+                        return reentrant_init
 
-        def run():
-            with (
-                patch(
-                    "gptme.plugins.registry.discover_entrypoint_plugins",
-                    return_value=(plugin,),
+                    plugins = tuple(GptmePlugin(name=name, init=init(name)) for name in calls)
+                    with (
+                        patch("gptme.plugins.registry.discover_entrypoint_plugins", return_value=plugins),
+                        patch("gptme.plugins.registry._discover_legacy_provider_plugins", return_value=[]),
+                        patch("gptme.config.get_config", return_value=MagicMock()),
+                    ):
+                        assert discover_all_plugins(errors=errors) == list(plugins)
+                        assert discover_all_plugins(errors=errors) == list(plugins)
+                        assert calls == {"first": 1, "second": 1}, calls
+                        assert not errors, errors
+                    clear_registry()
+                    """
                 ),
-                patch(
-                    "gptme.plugins.registry._discover_legacy_provider_plugins",
-                    return_value=[],
-                ),
-                patch("gptme.config.get_config") as mock_config,
-            ):
-                mock_config.return_value = MagicMock()
-                discover_all_plugins()
-            done.set()
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
 
-        t = threading.Thread(target=run, daemon=True)
-        t.start()
-        assert done.wait(timeout=10), "discover_all_plugins deadlocked on re-entry"
+    def test_failed_init_can_be_retried(self):
+        """An in-progress guard is removed on failure, not treated as success."""
+        init = MagicMock(side_effect=[RuntimeError("try again"), None])
+        plugin = GptmePlugin(name="retry-plugin", init=init)
+        errors: list[tuple[str, Exception]] = []
+        with (
+            patch(
+                "gptme.plugins.registry.discover_entrypoint_plugins",
+                return_value=(plugin,),
+            ),
+            patch(
+                "gptme.plugins.registry._discover_legacy_provider_plugins",
+                return_value=[],
+            ),
+            patch("gptme.config.get_config", return_value=MagicMock()),
+        ):
+            for _ in range(3):
+                assert discover_all_plugins(errors=errors) == [plugin]
+
+        assert init.call_count == 2
+        assert len(errors) == 1
+        assert errors[0][0] == plugin.name
+        assert isinstance(errors[0][1], RuntimeError)
 
 
 # --- Provider plugin backward compatibility ---

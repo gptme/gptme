@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 _all_plugins: list[GptmePlugin] = []
 _initialized = False
 _initialized_plugins: set[str] = set()
+_initializing_plugins: set[str] = set()
 # Serializes discovery so concurrent callers (e.g. gptme-server request threads)
 # cannot both pass the ``_initialized_plugins`` check and run a plugin's
 # ``init()`` twice. Reentrant so a plugin ``init()`` that itself triggers
@@ -183,7 +184,13 @@ def _discover_all_plugins_locked(
 
     config = get_config()
     for p in plugins:
-        if p.init and p.name not in _initialized_plugins:
+        if (
+            p.init
+            and p.name not in _initialized_plugins
+            and p.name not in _initializing_plugins
+        ):
+            # Nested discovery must skip this plugin until its init returns.
+            _initializing_plugins.add(p.name)
             try:
                 p.init(config)
                 _initialized_plugins.add(p.name)
@@ -191,6 +198,8 @@ def _discover_all_plugins_locked(
                 logger.warning("Plugin %r init failed: %s", p.name, exc)
                 if errors is not None:
                     errors.append((p.name, exc))
+            finally:
+                _initializing_plugins.remove(p.name)
 
     _all_plugins[:] = plugins
     _initialized = True
