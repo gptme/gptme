@@ -22,6 +22,7 @@ from gptme.memory.schema import entry_from_text
             ["python", "raise money"],
         ),
         ("keywords:\n  - error: at: once\n", ["error: at: once"]),
+        ("keywords:\n  -  \n  - # later\n  - python\n", ["python"]),
         ("keywords:\n", []),
     ],
 )

@@ -294,7 +294,7 @@ def _yaml_list(text: str) -> list[str] | None:
     for item in loaded:
         if isinstance(item, dict):
             items += [f"{k}: {v}" for k, v in item.items() if isinstance(v, str)]
-        elif isinstance(item, str):
+        elif isinstance(item, str) and item:
             items.append(item)
     return items
 
@@ -315,7 +315,8 @@ def _lenient_load(raw: str) -> dict[str, Any]:
             data[key] = []
         if item and isinstance(data.get(key), list):
             text = item.group(1).strip()
-            data[key] += _yaml_list(f"- {text}") or [text.strip("'\"")]
+            items = _yaml_list(f"- {text}")
+            data[key] += [text.strip("'\"")] if items is None else items
             continue
         m = _KV_RE.match(line)
         if not m:
