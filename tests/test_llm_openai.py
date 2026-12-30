@@ -2408,9 +2408,7 @@ class TestOpenAIRetryLogic:
         )
 
     @staticmethod
-    def _warnings_for(
-        caplog, status: int, message: str, text: str | None = None
-    ) -> list[str]:
+    def _warnings_for(caplog, status: int, message: str) -> list[str]:
         import httpx2
         from openai import APIStatusError
 
@@ -2418,9 +2416,9 @@ class TestOpenAIRetryLogic:
 
         response = httpx2.Response(status, request=httpx2.Request("POST", "http://x"))
         error = APIStatusError(
-            text or f"Error code: {status} - {message}",
+            f"Error code: {status} - {message}",
             response=response,
-            body={"detail" if text else "message": message},
+            body={"message": message},
         )
         with caplog.at_level("WARNING"), pytest.raises(APIStatusError):
             _handle_openai_transient_error(
@@ -2428,18 +2426,48 @@ class TestOpenAIRetryLogic:
             )
         return [r.getMessage() for r in caplog.records]
 
-    def test_out_of_credits_says_the_reason_once(self, caplog):
-        reason = "Insufficient credits. Add more at https://example.com/Credits"
-        (warning,) = self._warnings_for(caplog, 402, reason)
-        assert warning.count(reason) == 1
-        assert "{" not in warning
+    @pytest.mark.parametrize("reason_in_text", [True, False])
+    @pytest.mark.parametrize(
+        ("reason", "advice"),
+        [
+            ("Insufficient credits. Add more at https://example.com/C", "Top up"),
+            (
+                "This request requires more credits, or fewer max_tokens. You "
+                "requested up to 65536 tokens, but can only afford 200.",
+                "--max-tokens",
+            ),
+        ],
+    )
+    def test_out_of_credits_says_the_reason_once(
+        self, caplog, reason, advice, reason_in_text
+    ):
+        """The warning advises; only the raised error quotes the provider.
 
-    def test_out_of_credits_reason_only_in_the_body(self, caplog):
-        """openai 3 leaves just the code in the text for some body shapes."""
-        (warning,) = self._warnings_for(
-            caplog, 402, "Insufficient credits", text="Error code: 402"
+        openai 3 leaves just the code in the text for some body shapes.
+        """
+        import httpx2
+        from openai import APIStatusError
+
+        from gptme.llm.llm_openai import _handle_openai_transient_error
+
+        response = httpx2.Response(402, request=httpx2.Request("POST", "http://x"))
+        error = APIStatusError(
+            f"Error code: 402 - {reason}" if reason_in_text else "Error code: 402",
+            response=response,
+            body={"message" if reason_in_text else "detail": reason},
         )
-        assert "Insufficient credits" in warning
+        with (
+            caplog.at_level("WARNING"),
+            pytest.raises(APIStatusError) as raised,
+        ):
+            _handle_openai_transient_error(
+                error, attempt=0, max_retries=3, base_delay=0.1
+            )
+        (warning,) = [r.getMessage() for r in caplog.records]
+        assert advice in warning
+        assert reason.lower() not in warning.lower()
+        assert "{" not in warning
+        assert str(raised.value).count(reason) == 1
 
     @pytest.mark.parametrize(
         "message",
