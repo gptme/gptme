@@ -29,9 +29,9 @@ _FRONTMATTER_RE = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*\r?\n?", re.DO
 _KV_RE = re.compile(
     r"^(?P<indent> *)(?P<key>[A-Za-z_][A-Za-z0-9_-]*):[ \t]*(?P<value>.*)$"
 )
-# A top-level list field with the lines that belong to it.
+# A top-level list field, up to the next top-level key.
 _LIST_FIELD_RE = re.compile(
-    r"^(keywords|supersedes):.*(?:\n(?:[ \t-].*)?)*", re.MULTILINE
+    r"^(keywords|supersedes):.*(?:\n(?![A-Za-z_][A-Za-z0-9_-]*:).*)*", re.MULTILINE
 )
 
 
