@@ -26,3 +26,12 @@ def test_keywords_survive_invalid_yaml(block, expected):
     assert entry.keywords == expected
     assert entry.type == "project"
     assert entry.status == "living"
+
+
+def test_bracketed_text_stays_text():
+    """Only list fields are read as lists; a bracketed name keeps its brackets."""
+    entry = entry_from_text(
+        "---\nname: [draft]\ntitle: [WIP]\ndescription: note: a colon\n---\nbody\n"
+    )
+    assert entry.name == "[draft]"
+    assert entry.title == "[WIP]"

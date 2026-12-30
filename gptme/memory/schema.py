@@ -30,6 +30,7 @@ _KV_RE = re.compile(
     r"^(?P<indent> *)(?P<key>[A-Za-z_][A-Za-z0-9_-]*):[ \t]*(?P<value>.*)$"
 )
 _LIST_ITEM_RE = re.compile(r"^ *-[ \t]+(.+)$")
+_LIST_FIELDS = ("keywords", "supersedes")
 
 
 class MemoryParseError(ValueError):
@@ -273,6 +274,19 @@ def name_if_no_keywords(text: str) -> str | None:
     return m.group(2) if m else None
 
 
+def _flow_list(value: str) -> list[Any] | None:
+    """``[a, b]`` as a list, or None if the value is not a valid YAML list."""
+    import yaml  # fmt: skip
+
+    if not value.startswith("["):
+        return None
+    try:
+        loaded = yaml.safe_load(value)
+    except (yaml.YAMLError, ValueError):
+        return None
+    return loaded if isinstance(loaded, list) else None
+
+
 def _lenient_load(raw: str) -> dict[str, Any]:
     """Line-based fallback for frontmatter that PyYAML rejects (unquoted colons etc.).
 
@@ -280,26 +294,12 @@ def _lenient_load(raw: str) -> dict[str, Any]:
     nested block (``metadata:``). Deeper nesting is dropped; ``audit`` flags
     those files.
     """
-    import yaml  # fmt: skip
-
-    def scalar_or_list(value: str) -> Any:
-        if value.startswith("["):
-            try:
-                loaded = yaml.safe_load(value)
-            except (yaml.YAMLError, ValueError):
-                loaded = None
-            if isinstance(loaded, list):
-                return loaded
-        return value.strip("'\"")
-
     data: dict[str, Any] = {}
     current: dict[str, Any] | None = None
     key = ""
     for line in raw.splitlines():
         item = _LIST_ITEM_RE.match(line)
-        # An item right after ``key:`` starts a list; one inside a nested block
-        # belongs to a deeper level.
-        if item and key and not current and data.get(key) in ({}, None):
+        if item and key in _LIST_FIELDS and data[key] == {}:
             data[key] = []
         if item and isinstance(data.get(key), list):
             data[key].append(item.group(1).strip().strip("'\""))
@@ -318,7 +318,9 @@ def _lenient_load(raw: str) -> dict[str, Any]:
             data[key] = current
         else:
             current = None
-            data[key] = scalar_or_list(value)
+            data[key] = _flow_list(value) if key in _LIST_FIELDS else None
+            if data[key] is None:
+                data[key] = value.strip("'\"")
     return data
 
 
