@@ -1,0 +1,72 @@
+from gptme.llm.dsml import normalize_dsml_tool_calls
+from gptme.tools.base import ToolUse
+
+MARK = "\uff5c"
+
+
+def _block(name: str, params: str) -> str:
+    open_calls = f"<{MARK}DSML{MARK} calls>"
+    open_invoke = f'<{MARK}DSML{MARK} invoke name="{name}">'
+    close_invoke = f"</{MARK}DSML{MARK} invoke>"
+    close_calls = f"</{MARK}DSML{MARK} calls>"
+    return f"{open_calls}\n{open_invoke}\n{params}\n{close_invoke}\n{close_calls}"
+
+
+def _param(name: str, value: str, kind: str | None = None) -> str:
+    attrs = f' name="{name}"' + (f' string="{kind}"' if kind else "")
+    return f"<{MARK}DSML{MARK} parameter{attrs}>{value}</{MARK}DSML{MARK} parameter>"
+
+
+def test_normalize_dsml_in_reasoning_to_native_call():
+    content = (
+        "<think>\nLet me run it.\n\n"
+        + _block("shell", _param("command", "echo hello", "true"))
+        + "\n</think>\n"
+    )
+    out = normalize_dsml_tool_calls(content, "tool")
+    assert f"<{MARK}DSML{MARK}" not in out
+    assert "@shell(call_dsml_" in out
+    tooluses = list(ToolUse.iter_from_content(out, tool_format_override="tool"))
+    assert len(tooluses) == 1
+    assert tooluses[0].tool == "shell"
+    assert tooluses[0].kwargs == {"command": "echo hello"}
+    assert tooluses[0].call_id and tooluses[0].call_id.startswith("call_dsml_")
+
+
+def test_normalize_dsml_multiple_calls_and_types():
+    params = _param("count", "3", "false") + _param("flag", "true", "false")
+    content = _block("todo", params)
+    out = normalize_dsml_tool_calls(content, "tool")
+    tooluses = list(ToolUse.iter_from_content(out, tool_format_override="tool"))
+    assert len(tooluses) == 1
+    assert tooluses[0].kwargs == {"count": 3, "flag": True}
+
+
+def test_normalize_dsml_noop_for_other_formats_and_plain_text():
+    block = _block("shell", _param("command", "echo hello", "true"))
+    assert normalize_dsml_tool_calls(block, "markdown") == block
+    assert normalize_dsml_tool_calls("plain text", "tool") == "plain text"
+
+
+def test_sanitize_reasoning_think_delimiters():
+    from gptme.llm.utils import sanitize_think_delimiters
+
+    raw = "plan</think>\nstill thinking <thinking>nested</thinking> done"
+    cleaned = sanitize_think_delimiters(raw)
+    assert cleaned == "plan\nstill thinking nested done"
+    assert sanitize_think_delimiters("plain thought") == "plain thought"
+
+
+def test_dsml_after_think_delimiter_in_reasoning_is_recovered():
+    from gptme.llm.utils import sanitize_think_delimiters
+
+    reasoning = "plan</think>\n" + _block(
+        "shell", _param("command", "echo hello", "true")
+    )
+    content = f"<think>\n{sanitize_think_delimiters(reasoning)}\n</think>\n"
+    assert content.count("<think>") == content.count("</think>") == 1
+    out = normalize_dsml_tool_calls(content, "tool")
+    assert f"<{MARK}DSML{MARK}" not in out
+    assert "@shell(call_dsml_" in out
+    tooluses = list(ToolUse.iter_from_content(out, tool_format_override="tool"))
+    assert [t.kwargs for t in tooluses] == [{"command": "echo hello"}]

@@ -35,6 +35,7 @@ from ..util.unrun_results import (
     cut_while_streaming,
 )
 from ._tool_break import ToolBreakGate
+from .dsml import normalize_dsml_tool_calls
 from .models import (
     MODELS,
     PROVIDERS_OPENAI,
@@ -639,6 +640,7 @@ def _reply_after_hooks(
     except Exception as exc:
         mark_llm_reply_origin(exc)
         raise
+    response = normalize_dsml_tool_calls(response)
     if (cut := cut_invented_result(response, generation_msgs)) is not None:
         response = cut
         if cut_marker(cut) == REMOVED_MARKER:
@@ -1480,6 +1482,7 @@ def _reply_stream(
         metadata = cast(
             MessageMetadata, {**(metadata or {}), "invented_result_removed": True}
         )
+    output = normalize_dsml_tool_calls(output, get_tool_format())
     return Message("assistant", output, metadata=metadata)
 
 

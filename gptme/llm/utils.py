@@ -5,6 +5,7 @@ Shared utilities for LLM implementations.
 import base64
 import io
 import logging
+import re
 from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
@@ -447,3 +448,18 @@ def apply_cache_control(
             _apply_cache_to_message(idx)
 
     return messages, system_messages
+
+
+_THINK_TAG_RE = re.compile(r"</?think(?:ing)?\b[^>]*>", re.IGNORECASE)
+
+
+def sanitize_think_delimiters(content: str) -> str:
+    """Strip think delimiters from provider reasoning text.
+
+    Reasoning content is wrapped in gptme's synthetic ``...``
+    block. A literal delimiter emitted by the model inside that reasoning
+    would close or nest the block and leak the rest into the visible reply.
+    """
+    if "think" not in content.lower():
+        return content
+    return _THINK_TAG_RE.sub("", content)
