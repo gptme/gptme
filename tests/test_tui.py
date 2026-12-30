@@ -5133,6 +5133,27 @@ async def test_restored_submit_precedes_keys_typed_after_enter(
 
 @pytest.mark.asyncio
 @pytest.mark.slow
+async def test_an_empty_enter_under_a_child_view_restores_no_blank_lines(
+    tmp_path, typing_child_snapshot
+):
+    from textual import events
+
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+    async with app.run_test() as pilot:
+        chat_input = app.query_one("#input", ChatInput)
+        app.open_child(typing_child_snapshot)
+        await pilot.pause()
+        for key in ["enter", *"fix", "enter"]:
+            char = "\r" if key == "enter" else key
+            chat_input.post_message(events.Key(key, char))
+        await pilot.pause()
+        app.close_child()
+        await pilot.pause()
+        assert chat_input.text == "fix"
+
+
+@pytest.mark.asyncio
+@pytest.mark.slow
 async def test_restored_submit_is_not_expanded_by_a_newer_paste(
     tmp_path, monkeypatch, typing_child_snapshot
 ):

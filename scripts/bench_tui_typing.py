@@ -26,6 +26,7 @@ typing goes on, to check that the benchmark sees a freeze.
 from __future__ import annotations
 
 import argparse
+import codecs
 import fcntl
 import json
 import os
@@ -266,6 +267,9 @@ def measure_typing(tui: TerminalTUI, chars: str, stall: float = 0) -> list[float
     sent: dict[str, float] = {}
     shown: dict[str, float] = {}
     tui.output = b""
+    # Look at new output only: searching all of it again and again would take
+    # ever longer, and that time would count as the TUI's delay.
+    decoder = codecs.getincrementaldecoder("utf-8")("ignore")
     give_up = start + len(chars) * PACE + 30
     while len(shown) < len(chars) and time.monotonic() < give_up:
         if len(sent) < len(chars):
@@ -285,9 +289,10 @@ def measure_typing(tui: TerminalTUI, chars: str, stall: float = 0) -> list[float
             due = give_up
         if tui.read_until(due):
             now = time.monotonic()
-            text = tui.output.decode("utf-8", errors="ignore")
-            for char in sent:
-                if char not in shown and char in text:
+            text = decoder.decode(tui.output)
+            tui.output = b""
+            for char in sent.keys() - shown.keys():
+                if char in text:
                     shown[char] = now
     if missing := [c for c in chars if c not in shown]:
         raise AssertionError(f"{len(missing)} of {len(chars)} characters never showed")

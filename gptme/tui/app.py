@@ -5331,8 +5331,10 @@ class GptmeApp(App):
             # ChildView owns its composer; never route it to parent.
             if event._sender is chat_input:
                 # Keep submits delayed by opening the view in arrival order.
-                # close_child restores the batch before any newer draft.
-                self._pending_parent_submissions.append(event.value)
+                # close_child restores the batch before any newer draft. An empty
+                # Enter leaves no text to restore.
+                if event.value.strip():
+                    self._pending_parent_submissions.append(event.value)
             return
         text = event.value.strip()
         if text:
