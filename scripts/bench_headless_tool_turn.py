@@ -491,7 +491,6 @@ def run_measured(
         )
         timed_out = False
         usage = Usage()
-        deadline = time.monotonic() + timeout
         if not hasattr(os, "wait4"):
             try:
                 returncode = proc.wait(timeout=timeout)
@@ -500,16 +499,28 @@ def run_measured(
                 returncode = proc.wait()
                 timed_out = True
         else:
-            while True:
-                pid, status, ru = os.wait4(proc.pid, os.WNOHANG)
-                if pid:
-                    break
-                if time.monotonic() > deadline:
-                    proc.kill()
-                    pid, status, ru = os.wait4(proc.pid, 0)
-                    timed_out = True
-                    break
-                time.sleep(0.01)
+            # A blocking wait4 in a helper thread reaps at the true exit time;
+            # polling with WNOHANG would add 0-10 ms to every sample's wall and
+            # shutdown time.
+            reaped: list[tuple[int, int, object]] = []
+            reap_error: list[BaseException] = []
+
+            def reap() -> None:
+                try:
+                    reaped.append(os.wait4(proc.pid, 0))
+                except BaseException as e:  # surfaced on the caller's thread
+                    reap_error.append(e)
+
+            reaper = threading.Thread(target=reap, daemon=True)
+            reaper.start()
+            reaper.join(timeout)
+            if reaper.is_alive():
+                proc.kill()
+                timed_out = True
+                reaper.join()
+            if reap_error:
+                raise reap_error[0]
+            _, status, ru = reaped[0]
             proc.returncode = os.waitstatus_to_exitcode(status)  # Popen never waited
             returncode = proc.returncode
             usage = Usage(

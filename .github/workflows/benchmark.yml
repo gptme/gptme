@@ -201,6 +201,8 @@ jobs:
         fi
 
     - name: Get the last master run's measurements
+      # Also after a failed threshold: that is when the side-by-side helps most.
+      if: ${{ !cancelled() && steps.cold.outcome != 'skipped' }}
       # Only for the comparison table; a missing or unreadable artifact (first
       # run, expired after 90 days, a fork PR's read-only token) is not a failure.
       continue-on-error: true

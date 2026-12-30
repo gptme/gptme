@@ -768,6 +768,26 @@ def test_run_measured_reports_exit_code_output_and_timeout(tmp_path: Path) -> No
     assert time.monotonic() - start < 30
 
 
+@_posix_only
+def test_run_measured_reaps_at_exit_without_polling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Polling wait4(WNOHANG) with a sleep adds 0-10 ms to every sample's wall time."""
+
+    def no_poll(_: float) -> None:
+        raise AssertionError("run_measured must block in wait4, not poll with sleep")
+
+    monkeypatch.setattr(bench.time, "sleep", no_poll)
+    code, _, usage = bench.run_measured(
+        [sys.executable, "-c", "import time; time.sleep(0.3)"],
+        cwd=tmp_path,
+        env=dict(os.environ),
+        timeout=60,
+    )
+    assert code == 0
+    assert usage.peak_rss_mb is not None
+
+
 def test_rss_is_kib_on_linux_and_bytes_on_macos() -> None:
     assert bench.rss_mb(143_360, "linux") == 140.0
     assert bench.rss_mb(150_994_944, "darwin") == 144.0
