@@ -592,8 +592,10 @@ class MCPRegistry:
 
                     # Add package arguments if needed
                     pkg_args = stdio_pkg.get("packageArguments") or []
+                    if not isinstance(pkg_args, list):
+                        pkg_args = []
                     for arg in pkg_args:
-                        if arg.get("isRequired"):
+                        if isinstance(arg, dict) and arg.get("isRequired"):
                             arg_name = arg.get("name", "")
                             args.append(f"--{arg_name}")
                             if "default" in arg:
@@ -754,19 +756,31 @@ class MCPRegistry:
                     metadata = {}
                 if not isinstance(config, dict) or not isinstance(metadata, dict):
                     raise ValueError("Registry config and metadata must be objects")
+                args = config.get("args")
+                tags = metadata.get("tags")
+                if args is None:
+                    args = []
+                if tags is None:
+                    tags = []
+                if not all(
+                    isinstance(values, list)
+                    and all(isinstance(value, str) for value in values)
+                    for values in (args, tags)
+                ):
+                    raise ValueError("Registry args and tags must be lists of strings")
 
                 return MCPServerInfo(
                     name=item.get("name") or item.get("id") or "",
                     description=item.get("description", ""),
                     command=config.get("command", ""),
-                    args=config.get("args", []),
+                    args=args,
                     url=(
                         config["url"]
                         if is_acceptable_remote_url(config.get("url"))
                         else ""
                     ),
                     registry="official",
-                    tags=metadata.get("tags", []),
+                    tags=tags,
                     author=metadata.get("author", ""),
                     repository=item.get("repository", metadata.get("repository", "")),
                     version=metadata.get("version", ""),

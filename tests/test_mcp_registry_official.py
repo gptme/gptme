@@ -285,3 +285,106 @@ def test_invalid_detail_body_preserves_search_fallback(
         assert result.partial_match
     else:
         assert result is None
+
+
+@pytest.mark.parametrize(
+    "package_arguments",
+    [
+        [None],
+        ["foo"],
+        "foo",
+        42,
+        {"name": "x"},
+        [None, {"isRequired": True, "name": "port", "default": 3000}, "foo"],
+    ],
+)
+@pytest.mark.parametrize(
+    "caller", ["search_all", "get_exact_server", "get_server_details"]
+)
+def test_malformed_package_arguments_preserve_search_results(
+    package_arguments: object, caller: str
+) -> None:
+    reg = MCPRegistry()
+    response = MagicMock()
+    response.json.return_value = {
+        "servers": [
+            {"server": {"name": "io.example/before"}},
+            {
+                "server": {
+                    "name": "io.example/package",
+                    "packages": [
+                        {
+                            "registryType": "npm",
+                            "identifier": "@example/server",
+                            "version": "1.0.0",
+                            "transport": {"type": "stdio"},
+                            "packageArguments": package_arguments,
+                        }
+                    ],
+                }
+            },
+            {"server": {"name": "io.example/after"}},
+        ]
+    }
+
+    with patch("gptme.mcp.registry.requests.get", return_value=response):
+        result = getattr(reg, caller)("io.example/after")
+
+    if caller == "search_all":
+        assert [server.name for server in result] == [
+            "io.example/before",
+            "io.example/package",
+            "io.example/after",
+        ]
+        expected = ["@example/server@1.0.0"]
+        if isinstance(package_arguments, list) and len(package_arguments) == 3:
+            expected += ["--port", "3000"]
+        assert result[1].args == expected
+    else:
+        assert result is not None
+        assert result.name == "io.example/after"
+        assert not result.partial_match
+
+
+@pytest.mark.parametrize("field", ["args", "tags"])
+@pytest.mark.parametrize(
+    "value", [None, [], ["--x"], "--x", 42, {"x": "y"}, [None], ["valid", 42]]
+)
+@pytest.mark.parametrize("has_partial_match", [False, True])
+def test_detail_lists_preserve_types_or_search_fallback(
+    field: str, value: object, has_partial_match: bool
+) -> None:
+    reg = MCPRegistry()
+    name = "io.example/detail-server-name"
+    search_response = MagicMock()
+    search_response.json.return_value = {
+        "servers": (
+            [{"server": {"name": name + "-extra"}}] if has_partial_match else []
+        )
+    }
+    detail_response = MagicMock()
+    detail_response.json.return_value = {
+        "name": name,
+        "config": {"command": "npx", **({field: value} if field == "args" else {})},
+        "metadata": {field: value} if field == "tags" else {},
+    }
+
+    with patch(
+        "gptme.mcp.registry.requests.get",
+        side_effect=[search_response, detail_response],
+    ):
+        result = reg.get_server_details(name)
+
+    if value is None or value == [] or value == ["--x"]:
+        assert result is not None
+        assert result.name == name
+        assert not result.partial_match
+        expected = [] if value is None else value
+        assert getattr(result, field) == expected
+        assert result.to_dict()[field] == expected
+    elif has_partial_match:
+        assert result is not None
+        assert result.name == name + "-extra"
+        assert result.partial_match
+    else:
+        assert result is None
