@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import cast
 from uuid import uuid4
 
+from ..guards._shell_heredoc import _blank_heredoc_bodies
 from ..message import Message, WatchEventMetadata
 from ..util.ask_execute import execute_with_confirmation
 from ..util.workspace import current_workspace
@@ -1175,8 +1176,11 @@ def _find_sleep_poll(command: str) -> tuple[float, str] | None:
     A chain is a sleep of at least ``_SLEEP_POLL_MIN_SECONDS`` combined with
     another command, in either order or inside a loop. A bare ``sleep`` is
     allowed: there is nothing to poll, so a watch has nothing to replace.
+
+    Here-document bodies are skipped: they are input for a command, such as a
+    script for ``ssh host bash``, and don't run in this shell.
     """
-    segments = _split_shell_commands(command)
+    segments = _split_shell_commands(_blank_heredoc_bodies(command))
     seconds = 0.0
     others: list[str] = []
     for seg in segments:
@@ -1203,33 +1207,6 @@ def _find_sleep_poll(command: str) -> tuple[float, str] | None:
         others[-1],
     )
     return seconds, check
-
-
-def _has_unquoted_pipe(s: str) -> bool:
-    """Return True if ``s`` contains a ``|`` outside quoted strings.
-
-    ``||`` (logical-OR) is not a pipe and is excluded.
-    Backslash-escaped ``\\|`` is also excluded (it is a literal character,
-    not a pipeline operator).
-    """
-    quote = ""
-    i = 0
-    while i < len(s):
-        ch = s[i]
-        if quote:
-            if ch == quote:
-                quote = ""
-        elif ch == "\\" and not quote:
-            i += 1  # skip the escaped character — it is a literal, not an operator
-        elif ch in ('"', "'"):
-            quote = ch
-        elif ch == "|":
-            if s[i : i + 2] == "||":
-                i += 1  # skip the second `|` so we don't re-examine it
-            else:
-                return True
-        i += 1
-    return False
 
 
 def sleep_poll_guard_hook(
@@ -1262,10 +1239,15 @@ def sleep_poll_guard_hook(
     # timeout must exceed every so the watch can retry at least once.
     timeout_s = max(int(seconds) * 2, 30 * 60)
     timeout = f"{timeout_s // 60}m" if timeout_s % 60 == 0 else f"{timeout_s}s"
-    # Watches cannot run piped commands; omit the specific suggestion when the
-    # check contains an unquoted pipe and fall back to the generic timer hint.
-    has_pipe = _has_unquoted_pipe(check)
-    if has_pipe:
+    # `until` refuses any unquoted operator (pipe, redirect, `$(...)`, and the
+    # `<<` of a here-document, whose body is not part of `check`); suggest the
+    # generic timer unless the check passes the same test `_watch` applies.
+    try:
+        _reject_unquoted_operators(check)
+        until_can_run = True
+    except ValueError:
+        until_can_run = False
+    if not until_can_run:
         watch_hint = f"`watch timer {every}`"
     else:
         # Native calls keep the block: their rendering drops the optional content.
