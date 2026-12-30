@@ -1,6 +1,5 @@
 """One row for the events one watch delivers together (gptme/gptme#7870)."""
 
-import io
 import threading
 import time
 from collections.abc import Callable, Generator, Iterable
@@ -10,7 +9,6 @@ import pytest
 
 pytest.importorskip("textual")
 
-from rich.console import Console
 from textual.pilot import Pilot
 from textual.widgets import Collapsible, Static
 
@@ -23,6 +21,7 @@ from gptme.tui.app import (
     GptmeApp,
     SystemMessage,
     WatchBurst,
+    message_widget,
     renderables_for_message,
 )
 
@@ -274,22 +273,14 @@ async def test_burst_of_a_real_stream_during_a_turn(
         assert calls == [1]
 
 
-@pytest.mark.parametrize("expanded", [False, True])
-def test_inline_mode_prints_a_burst_once(manager: LogManager, expanded: bool) -> None:
-    monitor = stream(manager, "w9")
-    emit(monitor, *REVIEW)
-    emit(stream(manager, "w2"), "single")
-    out = io.StringIO()
-    console = Console(file=out, width=200)
-    previous = None
-    for msg in watch.take_queued_watch_messages(manager.logdir):
-        for item in renderables_for_message(msg, expanded, after=previous):
-            console.print(item)
-        previous = msg
-    title, *lines = [line.strip() for line in out.getvalue().splitlines()]
-    assert title.startswith("▶ Watch w9 · 5 events · IC_0")
-    events = [f"• {line}" for line in REVIEW] if expanded else []
-    assert lines == [*events, "", "Watch w2 fired: single", ""]
+def test_inline_mode_and_child_view_show_every_event(manager: LogManager) -> None:
+    """Printed scrollback can't be expanded later, so nothing is folded away."""
+    emit(stream(manager, "w9"), "one", "two", "three")
+    messages = watch.take_queued_watch_messages(manager.logdir)
+    printed = [str(renderables_for_message(msg)[0]) for msg in messages]
+    assert printed == [f"Watch w9 fired: {n}" for n in ("one", "two", "three")]
+    # the child view tracks one widget per message
+    assert all(isinstance(message_widget(msg), SystemMessage) for msg in messages)
 
 
 def test_events_put_back_by_a_failed_server_wake_still_group(

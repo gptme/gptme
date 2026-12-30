@@ -393,12 +393,10 @@ def take_queued_watch_messages(
     ):
         texts = [record[1] for record in group]
         burst = uuid4().hex if ongoing and len(texts) > 1 else None
-        for index, text in enumerate(texts):
+        for text in texts:
             event: WatchEventMetadata = {"watch_id": watch_id, "status": status}
             if burst:
                 event["burst"] = burst
-                event["burst_size"] = len(texts)
-                event["burst_index"] = index
             messages.append(
                 Message(
                     "system",

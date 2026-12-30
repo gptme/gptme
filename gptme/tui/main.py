@@ -110,13 +110,11 @@ def _print_history(manager: LogManager, limit: int = 50) -> None:
         msgs = msgs[-limit:]
     show_thinking = _show_thinking_default()
     highlight = _highlight_default()
-    previous = None
     for msg in msgs:
         for renderable in renderables_for_message(
-            msg, show_thinking=show_thinking, highlight=highlight, after=previous
+            msg, show_thinking=show_thinking, highlight=highlight
         ):
             console.print(WithoutControls(renderable))
-        previous = msg
 
 
 # Ctrl+C presses this soon after the TUI quits are treated as reflexive and

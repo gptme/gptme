@@ -1741,31 +1741,10 @@ def renderables_for_message(
     expanded: bool = False,
     show_thinking: bool = True,
     highlight: bool = True,
-    after: Message | None = None,
 ) -> list:
-    """Rich renderables for a message, for native-scrollback (inline) mode.
-
-    ``after`` is the message shown before it: printed lines can't be changed,
-    so a watch burst's row is printed whole with its first event.
-    """
+    """Rich renderables for a message, for native-scrollback (inline) mode."""
 
     content = msg.content.strip()
-    if burst := _watch_burst(msg):
-        assert msg.metadata
-        event = msg.metadata["watch_event"]
-        size = event.get("burst_size", 1)
-        rows: list = []
-        if after is None or _watch_burst(after) != burst:
-            row = Text("▶ ")
-            row.append_text(_summary_title(_watch_burst_title(msg, size), highlight))
-            row.stylize("dim")
-            rows += [row] if expanded else [row, Text()]
-        if expanded:
-            event_text = Text(f"• {_watch_event_text(msg)}")
-            rows.append(Padding(event_text, (0, 0, 0, 2)))
-            if event.get("burst_index", 0) == size - 1:
-                rows.append(Text())
-        return rows
     if msg.role == "user":
         return [
             Text(
@@ -3232,8 +3211,6 @@ def message_widget(
             msg.content, show_thinking=show_thinking, highlight=highlight
         )
     if msg.role == "system":
-        if _watch_burst(msg):
-            return WatchBurst(msg, highlight=highlight, expanded=expanded)
         return SystemMessage(msg.content, highlight=highlight, expanded=expanded)
     return None
 
@@ -4062,7 +4039,6 @@ class GptmeApp(App):
         self._turn_step: Widget | None = None
         # the last chat item if it is a watch burst: its next events join it
         self._watch_burst: WatchBurst | None = None
-        self._last_printed: Message | None = None  # inline mode
         self._stdio_sink: IO[str] | None = None
         self._real_stdout: IO[str] | None = None
         self._real_stderr: IO[str] | None = None
@@ -4677,6 +4653,10 @@ class GptmeApp(App):
             chat.anchor()
 
     def _widget_for(self, msg: Message) -> Widget | None:
+        if _watch_burst(msg):
+            return WatchBurst(
+                msg, highlight=self.highlight, expanded=self._outputs_expanded
+            )
         return message_widget(
             msg,
             show_thinking=self.show_thinking,
@@ -4738,13 +4718,10 @@ class GptmeApp(App):
                 self._outputs_expanded,
                 show_thinking=self.show_thinking,
                 highlight=self.highlight,
-                after=self._last_printed,
             )
-            self._last_printed = msg
             if cost_text:
                 renderables.insert(-1, Text(cost_text, style="dim"))
-            if renderables:
-                self._print_above(*renderables)
+            self._print_above(*renderables)
             return
         if self._join_watch_burst(msg):
             return

@@ -249,8 +249,6 @@ class WatchEventMetadata(TypedDict):
     watch_id: str
     status: str
     burst: NotRequired[str]
-    burst_size: NotRequired[int]
-    burst_index: NotRequired[int]  # from 0
 
 
 class MessageMetadata(TypedDict, total=False):
