@@ -386,7 +386,7 @@ function keepPageServerSelected(incoming: ServerRegistry): void {
 }
 
 /** Normalize URL for duplicate detection: lowercase, strip trailing slash */
-function normalizeUrl(url: string): string {
+export function normalizeUrl(url: string): string {
   return url.toLowerCase().replace(/\/+$/, '');
 }
 
@@ -681,6 +681,8 @@ export function findOrCreateServerByUrl(
         // server removes INSTANCE_TOKEN_SECRET and re-auth returns no sseToken).
         // Only undefined (field absent) is treated as "no change".
         ...(defaults.sseToken !== undefined && { sseToken: defaults.sseToken }),
+        // A new token drops the account the old one was made for, unless the sign-in names one.
+        ...(defaults?.authToken !== undefined && { passAccount: defaults.passAccount ?? null }),
       });
     }
     return serverRegistry$.get().servers.find((s) => s.id === existing.id)!;
@@ -694,6 +696,7 @@ export function findOrCreateServerByUrl(
     authToken: defaults?.authToken ?? null,
     useAuthToken: defaults?.useAuthToken ?? false,
     ...(defaults?.sseToken != null && { sseToken: defaults.sseToken }),
+    ...(defaults?.passAccount && { passAccount: defaults.passAccount }),
   });
 }
 
