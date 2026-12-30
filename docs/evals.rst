@@ -75,9 +75,14 @@ survives is deliberately limited:
 - **Kept:** stdout and stderr the eval had captured before the signal, the cost
   snapshot, and the duration. They are reported as the result with status
   ``timeout``.
-- **Cleaned up:** temporary workspaces created by ``FileStore`` (for example by
-  ``SimpleExecutionEnv()`` without a ``working_dir``). Their ``atexit`` hook
-  cannot run, so the SIGTERM handler removes them.
+- **Best-effort cleanup:** temporary workspaces created by ``FileStore`` (for
+  example by ``SimpleExecutionEnv()`` without a ``working_dir``). Their
+  ``atexit`` hook cannot run, so the SIGTERM handler attempts removal. Removal
+  is not guaranteed: descendants may still be writing, filesystem errors are
+  ignored, and the parent's short termination grace period can expire during
+  cleanup of a large directory tree. A partial or complete workspace can remain
+  in the system temp directory. A forked eval process does not remove its
+  parent's workspaces.
 - **Lost:** ``finally`` blocks and ``atexit`` callbacks registered by an agent,
   and anything still in a userspace buffer, such as an unflushed file or a
   subprocess's stdio. Running arbitrary callbacks from the handler could hang

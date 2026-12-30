@@ -1047,8 +1047,10 @@ def act_process(
     # - Kept: what ``stdout``/``stderr`` (``StreamTee``) captured before the
     #   signal, the cost snapshot, and the duration. They are written to
     #   ``sync_dict`` first, so a later kill cannot lose them.
-    # - Cleaned up here: ``FileStore`` temp directories this process created.
+    # - Best-effort cleanup: ``FileStore`` temp directories this process created.
     #   Their ``atexit`` hook never runs, because the process ends by SIGKILL.
+    #   Descendants can still write; filesystem errors or the parent's SIGKILL
+    #   deadline can leave directories behind.
     # - Lost: ``finally`` blocks and ``atexit`` callbacks, and anything still
     #   in a userspace buffer (an unflushed ``open()``, a subprocess's stdio).
     #   Running arbitrary callbacks here could hang on the agent's own locks
