@@ -23821,7 +23821,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 410,572 source lines · 645,730 test lines · generated 2026-12-30T23:22:00+00:00
+Profile: **monorepo** · 410,820 source lines · 646,126 test lines · generated 2026-12-30T23:35:29+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23834,7 +23834,7 @@ Counts exclude prose and configuration files.
 | 5,064 | `gptme/tools/shell.py` | Tools | 53 |
 | 4,717 | `gptme/server/session_step.py` | Server | 100 |
 | 4,241 | `gptme/llm/llm_openai.py` | LLM | 75 |
-| 4,039 | `webui/src/utils/api.ts` | Web UI | 41 |
+| 4,039 | `webui/src/utils/api.ts` | Web UI | 40 |
 | 3,859 | `gptme/logmanager/manager.py` | Core | 71 |
 | 3,307 | `gptme/tools/subagent/api.py` | Tools | 48 |
 | 3,016 | `gptme/tools/computer.py` | Tools | 7 |
@@ -23860,7 +23860,7 @@ Counts exclude prose and configuration files.
 | 37213 | 5,064 | 53 | `gptme/tools/shell.py` |
 | 36972 | 4,241 | 75 | `gptme/llm/llm_openai.py` |
 | 32745 | 3,859 | 71 | `gptme/logmanager/manager.py` |
-| 26176 | 4,039 | 41 | `webui/src/utils/api.ts` |
+| 25862 | 4,039 | 40 | `webui/src/utils/api.ts` |
 | 23149 | 3,307 | 48 | `gptme/tools/subagent/api.py` |
 | 17207 | 2,624 | 42 | `gptme/tools/subagent/execution.py` |
 | 15826 | 1,948 | 65 | `gptme/server/api_v2_sessions.py` |
@@ -23874,18 +23874,18 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 157,053 | 12,069 | 7% | 2026-12-30 |
+| Core | 157,090 | 12,069 | 7% | 2026-12-30 |
 | Tools | 72,630 | 0 | 0% | 2026-12-30 |
 | Web UI | 69,736 | 81,623 | 54% | 2026-12-30 |
 | Server | 34,587 | 0 | 0% | 2026-12-30 |
 | Eval | 33,721 | 153 | 0% | 2026-12-30 |
 | LLM | 21,412 | 0 | 0% | 2026-12-30 |
-| scripts | 13,008 | 0 | 0% | 2026-12-30 |
+| scripts | 13,219 | 0 | 0% | 2026-12-30 |
 | Desktop | 4,166 | 267 | 6% | 2026-12-30 |
 | site | 3,437 | 353 | 9% | 2026-12-30 |
 | docs | 734 | 0 | 0% | 2026-12-30 |
 | .github | 88 | 0 | 0% | 2026-12-30 |
-| Tests | 0 | 551,265 | 100% | 2026-12-30 |
+| Tests | 0 | 551,661 | 100% | 2026-12-30 |
 
 # Trend (weekly git samples)
 
@@ -23898,7 +23898,7 @@ Counts exclude prose and configuration files.
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
 | 2026-W52 | 38b893ea56 | 401,373 | 622,740 | `gptme/server/api_v2.py` (6,983) |
-| 2026-W53 | 70d99497a1 | 410,572 | 645,730 | `gptme/server/api_v2.py` (7,079) |
+| 2026-W53 | 3538839b99 | 410,820 | 646,126 | `gptme/server/api_v2.py` (7,079) |
 
 
    :parser: myst_parser.parsers.docutils_
