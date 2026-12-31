@@ -7,6 +7,7 @@ Tests cover:
 - tool spec: registration, hooks, commands
 """
 
+import os
 import subprocess
 from collections.abc import Generator
 from unittest.mock import MagicMock, patch
@@ -228,6 +229,10 @@ class TestAutocommit:
         """A new repository has no HEAD to compare with."""
         _inspect_prefix.return_value = ["git"]
         monkeypatch.chdir(tmp_path)
+        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+        monkeypatch.setenv("LC_ALL", "C")
         subprocess.run(["git", "init", "-q", "."], check=True)
         (tmp_path / "a.py").write_text("x = 1\n")
         subprocess.run(["git", "add", "-A"], check=True)

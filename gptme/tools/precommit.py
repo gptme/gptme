@@ -626,7 +626,7 @@ def run_full_precommit_checks(
         yield Message(
             "system",
             f"Pre-commit check failed: {e}",
-            hide=True,
+            quiet=False,
             metadata={"modification_check": True},
         )
         # Autocommit would say that the checks have passed

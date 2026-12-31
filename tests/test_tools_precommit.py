@@ -1091,6 +1091,7 @@ class TestRunFullPrecommitChecks:
             msg, stop = run_full_precommit_checks(manager)
         assert isinstance(msg, Message)
         assert "failed" in msg.content.lower()
+        assert not msg.hide  # or the turn ends without a reason
         assert isinstance(stop, StopPropagation)
 
 
