@@ -513,7 +513,10 @@ def test_a_link_to_a_deleted_pipx_environment_is_no_error(from_pipx):
 
 @pytest.mark.parametrize(
     ("missing", "reason"),
-    [("pipx", "pipx command was not found"), ("python", "no Python 3.11.5 to 3.14")],
+    [
+        ("pipx", "pipx command was not found"),
+        ("python", "nor python3 is version 3.11.5 to 3.14"),
+    ],
 )
 def test_uv_says_so_when_it_replaces_a_gptme_from_pipx(from_pipx, missing, reason):
     bin_dir, home, env, run = from_pipx

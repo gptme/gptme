@@ -248,7 +248,7 @@ elif [ -n "$INSTALLED" ]; then
   warn "This replaces your installed gptme. Other extras and packages you added will be gone."
 elif [ -n "$PIPX_ENV" ] && [ "$INSTALLER" = "uv" ]; then
   if has pipx; then
-    warn "pipx installed your gptme, but there is no Python 3.11.5 to 3.14 it could use."
+    warn "pipx installed your gptme, but neither its Python nor python3 is version 3.11.5 to 3.14."
   else
     warn "pipx installed your gptme, but the pipx command was not found."
   fi
