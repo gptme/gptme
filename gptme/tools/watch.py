@@ -1029,21 +1029,28 @@ def _reject_unquoted_operators(raw: str) -> None:
     must not be rejected, while an unquoted ``>`` in the raw text still is
     (after splitting, ``shlex.join`` would quote it as a literal argument and
     the watch would report a result for a different command than requested).
+
+    Command substitution also runs inside double quotes, so it is refused there
+    too: the approval and the allowlist are about a single command.
     """
     quote = ""
     i = 0
     while i < len(raw):
         ch = raw[i]
-        if quote:
-            if ch == quote:
-                quote = ""
-            i += 1
-            continue
-        if ch == "\\":
+        if ch == "\\" and quote != "'":
             # Escaped operator (``echo \|``) is a literal, same as quoting.
             i += 2
             continue
-        if ch in "\"'":
+        if quote != "'" and (ch == "`" or raw.startswith("$(", i)):
+            raise ValueError(
+                "watch commands do not support shell operators such as command "
+                "substitution (`...` or $(...)); put it in single quotes if it is "
+                "meant literally, or wrap the command in a script"
+            )
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "\"'":
             quote = ch
         elif ch in _UNQUOTED_OPERATOR_CHARS:
             raise ValueError(
@@ -1054,9 +1061,69 @@ def _reject_unquoted_operators(raw: str) -> None:
         i += 1
 
 
+class _Word(str):
+    """A word of the watch text without its quotes, and how to pass it on."""
+
+    source: str  # as written, quotes and escapes included
+
+
+def _split_words(text: str) -> list[str]:
+    """``shlex.split`` whose words remember how they were written."""
+    tokens = shlex.split(text)  # raises on an unclosed quote
+    # The added newline ends the last word like the others: a word's source is
+    # then all the lexer read for it, without that one closing whitespace.
+    stream = io.StringIO(text + "\n")
+    lexer = shlex.shlex(stream, posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    words: list[str] = []
+    for token in tokens:
+        start = stream.tell()
+        lexer.get_token()
+        word = _Word(token)
+        word.source = text[start : stream.tell() - 1].lstrip(lexer.whitespace)
+        words.append(word)
+    return words
+
+
+def _shell_acts_on(source: str) -> bool:
+    """Whether the shell expands this word: ``~``, ``$HOME``, ``*.log``; or ``!``."""
+    if source == "!" or source.startswith("~"):
+        return True
+    quote = ""
+    i = 0
+    while i < len(source):
+        ch = source[i]
+        if ch == "\\" and quote != "'":
+            if quote and source[i + 1 : i + 2] in ("$", "`"):
+                return True  # the shell drops this backslash, shlex keeps it
+            i += 2
+            continue
+        if ch == "$" and quote != "'":
+            return True
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "\"'":
+            quote = ch
+        elif ch in "*?[":
+            return True
+        i += 1
+    return False
+
+
 def _join_command(positional: list[str]) -> str:
-    """Join command tokens into the command string run by the worker."""
-    return shlex.join(positional)
+    """Join command words into the command string run by the worker.
+
+    A word that the shell expands stays as written. Every other word is quoted
+    anew, so the checks and the approval read it in its plain form.
+    """
+    return " ".join(
+        word.source
+        if isinstance(word, _Word) and _shell_acts_on(word.source)
+        else shlex.quote(word)
+        for word in positional
+    )
 
 
 def _require_safe_command(command: str) -> None:
@@ -1069,7 +1136,7 @@ def _require_safe_command(command: str) -> None:
 def _command_from_watch_content(content: str) -> str | None:
     """Return the inner shell command for ``run``/``until``/``stream``, else None."""
     try:
-        tokens = shlex.split(content or "")
+        tokens = _split_words(content or "")
     except ValueError:
         return None
     if not tokens or tokens[0] not in ("run", "until", "stream"):
@@ -1323,7 +1390,7 @@ def _watch(
     manager = LogManager.get_current_log()
     logdir = getattr(manager, "logdir", None) if manager else None
     branch = getattr(manager, "current_branch", "main")
-    tokens = shlex.split(code or "")
+    tokens = _split_words(code or "")
     if not tokens:
         raise ValueError(
             "usage: watch <run|until|stream|timer|tmux|list|cancel|wait> ..."
