@@ -15,6 +15,8 @@ if TYPE_CHECKING:
     from collections.abc import Generator, Iterable
 
     from ..config import ChatConfig
+    from ..llm.models import ModelMeta
+    from ..logmanager import LogManager
     from ..message import Message
     from ..prompts import ContextMode
     from ..tools import ToolFormat
@@ -608,32 +610,26 @@ def _answer_without_thinking(content: str) -> str:
     return text
 
 
-@command("btw")
-def cmd_btw(ctx: CommandContext) -> None:
-    """Ask a side question about the conversation without saving it.
+def _btw_model(question: str) -> "tuple[ModelMeta | None, str]":
+    """The model to ask, or None and the reason why the question can't be asked."""
+    from ..llm.models import get_default_model  # fmt: skip
 
-    The model sees the conversation so far, but the question and answer are
-    never added to the log, and no tools are offered or executed.
-    """
+    if not question:
+        return None, "Usage: /btw <question>  (ask a side question; not saved)"
+    if (model := get_default_model()) is None:
+        return None, "No model loaded; cannot answer /btw."
+    return model, ""
+
+
+def _ask_btw(manager: "LogManager", question: str, model: "ModelMeta") -> "Message":
     from ..llm import reply  # fmt: skip
     from ..llm.llm_anthropic import native_web_search_disabled  # fmt: skip
-    from ..llm.models import get_default_model  # fmt: skip
+    from ..llm.recovery import independent_recovery_scope  # fmt: skip
     from ..logmanager import prepare_messages  # fmt: skip
-    from ..message import Message, is_output_json, is_output_quiet  # fmt: skip
+    from ..message import Message  # fmt: skip
 
-    question = ctx.full_args.strip()
-    if not question:
-        print("Usage: /btw <question>  (ask a side question; not saved)")
-        return
-
-    model = get_default_model()
-    if model is None:
-        print("No model loaded; cannot answer /btw.")
-        return
-
-    # The /btw message itself was already undone by the command decorator.
     msgs = prepare_messages(
-        ctx.manager.log.messages, ctx.manager.workspace, logdir=ctx.manager.logdir
+        manager.log.messages, manager.workspace, logdir=manager.logdir
     )
     msgs.append(Message("user", f"{_BTW_INSTRUCTION}\n\nSide question: {question}"))
 
@@ -641,10 +637,41 @@ def cmd_btw(ctx: CommandContext) -> None:
     # the log or passed to execute_msg, so any tool block in it is ignored.
     # The Anthropic adapter adds its native search tool from an env var even
     # when tools=None, so opt this thread's request out of it.
-    with native_web_search_disabled():
-        answer = reply(
-            msgs, model.full, stream=True, tools=None, workspace=ctx.manager.workspace
+    with (
+        native_web_search_disabled(),
+        independent_recovery_scope(inherit_deadline=False),
+    ):
+        return reply(
+            msgs, model.full, stream=True, tools=None, workspace=manager.workspace
         )
+
+
+def answer_side_question(ctx: CommandContext) -> str:
+    """Answer ``/btw`` as text. Only reads the log, so it can run beside a turn."""
+    question = ctx.full_args.strip()
+    model, problem = _btw_model(question)
+    if model is None:
+        return problem
+    return _answer_without_thinking(_ask_btw(ctx.manager, question, model).content)
+
+
+@command("btw")
+def cmd_btw(ctx: CommandContext) -> None:
+    """Ask a side question about the conversation without saving it.
+
+    The model sees the conversation so far, but the question and answer are
+    never added to the log, and no tools are offered or executed.
+    """
+    from ..message import is_output_json, is_output_quiet  # fmt: skip
+
+    question = ctx.full_args.strip()
+    model, problem = _btw_model(question)
+    if model is None:
+        print(problem)
+        return
+
+    # The /btw message itself was already undone by the command decorator.
+    answer = _ask_btw(ctx.manager, question, model)
 
     # reply() streams the answer itself only in text mode. In quiet mode (the
     # TUI captures stdout during commands) and JSON mode it prints nothing, so
