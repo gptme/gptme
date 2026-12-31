@@ -274,6 +274,25 @@ def test_replay_old_clear_done_before_a_refused_write(refused):
     assert {k: t["text"] for k, t in _get_todos().items()} == {"1": "delta"}
 
 
+def test_replay_old_clear_done_before_a_line_it_could_not_read():
+    from gptme.message import Message
+
+    def call(body: str) -> Message:
+        return Message("assistant", f"```todo write\n{body}\n```")
+
+    log = [
+        Message("user", "hi"),
+        call('add "alpha"\nadd "beta"\nupdate 1 done'),
+        Message("system", "Added todo 1: alpha\nAdded todo 2: beta"),
+        call("clear done\nadd Fix the user's login"),
+        # Older versions gave only the error, not what the lines before it did
+        Message("system", "Error executing tool 'todo': No closing quotation"),
+        call('add "delta"'),
+    ]
+    list(replay_todos(log))
+    assert {k: t["text"] for k, t in _get_todos().items()} == {"1": "delta"}
+
+
 def test_todowrite_clear_completed():
     """Test clearing only completed todos."""
     # Add todos

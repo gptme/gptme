@@ -276,12 +276,15 @@ def _cleared_all_in_an_old_version(
 
     It did before ``clear`` read its word like ``update``. Its output then was
     that of a plain ``clear``, so there is one more of those than plain calls.
+    If it then failed at a line it couldn't read, that error was all it output.
     """
     plain = other = 0
+    stopped = False
     for line in _write_operations(call):
         try:
             parts = _drop_repeated_write(shlex.split(line))
         except ValueError:
+            stopped = True
             break  # execution stopped here
         words = [part.lower() for part in parts]
         if words[:1] != ["clear"] or words[1:2] == ["completed"]:
@@ -301,6 +304,8 @@ def _cleared_all_in_an_old_version(
         provenance = (msg.metadata or {}).get("tool_call")
         if msg.role != "system" or provenance not in (None, call_index):
             continue
+        if stopped and msg.content.startswith("Error executing tool 'todo':"):
+            return True
         cleared_all += len(re.findall(r"(?m)^Cleared \d+ todos$", msg.content))
     return cleared_all > plain
 
