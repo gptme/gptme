@@ -1970,3 +1970,47 @@ def test_gh_tool_has_available_hint():
 
     assert tool.available_hint
     assert "gh" in tool.available_hint.lower()
+
+
+@pytest.mark.parametrize(
+    ("text", "tool_format", "expected"),
+    [
+        (
+            '```gh issue comment 5 --repo o/r --body "Fixed it"\n```',
+            "markdown",
+            ["issue", "comment", "5", "--repo", "o/r", "--body", "Fixed it"],
+        ),
+        (
+            "```gh api repos/o/r/pulls --jq '.[].title'\n```",
+            "markdown",
+            ["api", "repos/o/r/pulls", "--jq", ".[].title"],
+        ),
+        (
+            '<tool-use>\n<gh args="api repos/o/r/pulls">\n</gh>\n</tool-use>',
+            "xml",
+            ["api", "repos/o/r/pulls"],
+        ),
+    ],
+)
+def test_arguments_are_read_like_a_shell_command(text, tool_format, expected):
+    from gptme.tools import ToolUse, init_tools
+
+    init_tools(["gh"])
+    [use] = ToolUse.iter_from_content(text, tool_format)
+    with patch("gptme.tools.gh._passthrough_gh", return_value=iter(())) as run:
+        list(use.execute())
+    assert run.call_args.args[0] == expected
+
+
+def test_arguments_that_are_already_split_stay_as_they_are():
+    args = ["issue", "comment", "5", "--body", 'say "hi" twice']
+    with patch("gptme.tools.gh._passthrough_gh", return_value=iter(())) as run:
+        list(execute_gh(None, args, None))
+    assert run.call_args.args[0] == args
+
+
+def test_an_unclosed_quote_on_the_first_line_is_reported():
+    with patch("gptme.tools.gh._passthrough_gh") as run:
+        [msg] = execute_gh(None, ["issue", "close", "5", "--comment", '"Fixed'], None)
+    assert "Error parsing command" in msg.content
+    run.assert_not_called()

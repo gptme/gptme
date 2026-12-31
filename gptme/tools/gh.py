@@ -1317,6 +1317,20 @@ def _apply_repo_flag(args: list[str]) -> tuple[list[str], str | None]:
     return [*args[:2], *positional], None
 
 
+def _shell_words(args: list[str]) -> list[str]:
+    """Read ``args`` as a shell would, unless they already are single words.
+
+    A fence line arrives cut at every space, with its quotes, and an XML ``args``
+    attribute as one string. An argument with a space among others can only come
+    from a caller that has split the command itself.
+    """
+    if len(args) > 1 and (
+        any(" " in arg for arg in args) or not re.search(r"[\"'\\]", "".join(args))
+    ):
+        return args
+    return shlex.split(" ".join(args))
+
+
 def execute_gh(
     code: str | None,
     args: list[str] | None,
@@ -1334,6 +1348,12 @@ def execute_gh(
     if not args and kwargs and kwargs.get("command"):
         try:
             args = shlex.split(kwargs["command"])
+        except ValueError as e:
+            yield Message("system", f"Error parsing command: {e}")
+            return
+    elif args:
+        try:
+            args = _shell_words(args)
         except ValueError as e:
             yield Message("system", f"Error parsing command: {e}")
             return
