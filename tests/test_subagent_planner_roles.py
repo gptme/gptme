@@ -424,6 +424,11 @@ def test_planner_tool_refusal_does_not_launch_earlier_children(
     planner_env["create_thread"].assert_not_called()
     create_worktree.assert_not_called()
     assert [s.agent_id for s in _registered()] == ["planner-refused"]
+    # Parallel planners have a real status monitor, even when dispatch refuses.
+    planner = _registered()[0]
+    assert planner.thread is not None
+    planner.thread.join(timeout=5)
+    assert not planner.thread.is_alive()
     with _subagent_results_lock:
         result = _subagent_results["planner-refused"]
     assert result.status == "failure"
