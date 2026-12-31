@@ -146,10 +146,18 @@ def test_server_settings_preserve_explicit_prompt(
         assert build_prompt.call_args.kwargs["prompt"] == "short"
 
 
+@pytest.mark.parametrize("context_tree", [False, True])
+@pytest.mark.parametrize("workspace", ["project", "@log"])
 @pytest.mark.parametrize("initial_message", [False, True])
 def test_server_settings_can_enable_prompt_from_none(
-    client: FlaskClient, project: Path, initial_message: bool
+    client: FlaskClient,
+    project: Path,
+    initial_message: bool,
+    workspace: str,
+    context_tree: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("GPTME_CONTEXT_TREE", str(context_tree).lower())
     cid = f"enable-prompt-{uuid4().hex}"
     messages = (
         [{"role": "user", "content": "Keep this question"}] if initial_message else []
@@ -159,13 +167,20 @@ def test_server_settings_can_enable_prompt_from_none(
         json={
             "prompt": "none",
             "messages": messages,
-            "config": {"chat": {"workspace": str(project), "tools": []}},
+            "config": {
+                "chat": {
+                    "workspace": str(project) if workspace == "project" else workspace,
+                    "tools": [],
+                }
+            },
         },
     )
     assert created.status_code == 200, created.get_json()
     before = client.get(f"/api/v2/conversations/{cid}").get_json()["log"]
-    # "none" disables the base prompt, not the workspace context messages.
+    # get_prompt treats "none" as custom text, so even an empty workspace has
+    # a leading system message and enters the settings PATCH rebuild path.
     assert before[0]["role"] == "system"
+    assert before[0]["content"].startswith("none")
     response = client.patch(
         f"/api/v2/conversations/{cid}/config", json={"chat": {"prompt": "short"}}
     )
