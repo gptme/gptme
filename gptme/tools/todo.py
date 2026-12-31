@@ -252,12 +252,21 @@ def _refused_repeated_write(
                     parts = shlex.split(line)
                 except ValueError:
                     return False  # execution raised before yielding any result
+                parts = _old_clear(parts)
                 if parts:
                     results.append(_apply_write(old_todos, parts[0], *parts[1:]))
             legacy_output = "\n".join(results)
         if msg.content == legacy_output:
             return True
     return False
+
+
+def _old_clear(parts: list[str]) -> list[str]:
+    """Read ``clear <word>`` like older versions: only ``completed`` was known."""
+    if len(parts) > 1 and parts[0].lower() == "clear":
+        if parts[1].lower() != "completed":
+            return parts[:1]
+    return parts
 
 
 def _cleared_all_in_an_old_version(
@@ -485,7 +494,8 @@ def _restore_todos(
             refused = _refused_repeated_write(
                 tooluse, messages, index, call_index, todos
             )
-            cleared_all = _cleared_all_in_an_old_version(
+            # Every version that refused a repeated ``write`` also cleared all.
+            cleared_all = refused or _cleared_all_in_an_old_version(
                 tooluse, messages, index, call_index
             )
             for line in _write_operations(tooluse):
@@ -493,13 +503,8 @@ def _restore_todos(
                     parts = shlex.split(line)
                     if not refused:
                         parts = _drop_repeated_write(parts)
-                    if (
-                        cleared_all
-                        and len(parts) > 1
-                        and parts[0].lower() == "clear"
-                        and parts[1].lower() != "completed"
-                    ):
-                        parts = parts[:1]
+                    if cleared_all:
+                        parts = _old_clear(parts)
                     if parts:
                         _apply_write(todos, parts[0], *parts[1:])
                         restored = True

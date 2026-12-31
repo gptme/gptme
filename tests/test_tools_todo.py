@@ -252,6 +252,28 @@ def test_replay_clear_done_follows_what_it_did(output, left):
     assert [t["text"] for t in _get_todos().values()] == left
 
 
+@pytest.mark.parametrize(
+    "refused", [['write add "gamma"'], ["write clear", 'write add "gamma"']]
+)
+def test_replay_old_clear_done_before_a_refused_write(refused):
+    from gptme.message import Message
+
+    def call(body: str) -> Message:
+        return Message("assistant", f"```todo write\n{body}\n```")
+
+    error = "Error: Unknown operation 'write'. Use: add, update, remove, clear"
+    log = [
+        Message("user", "hi"),
+        call('add "alpha"\nadd "beta"\nupdate 1 done'),
+        Message("system", "Added todo 1: alpha\nAdded todo 2: beta"),
+        call("\n".join(["clear done", *refused])),
+        Message("system", "\n".join(["Cleared 2 todos", *[error] * len(refused)])),
+        call('add "delta"'),
+    ]
+    list(replay_todos(log))
+    assert {k: t["text"] for k, t in _get_todos().items()} == {"1": "delta"}
+
+
 def test_todowrite_clear_completed():
     """Test clearing only completed todos."""
     # Add todos
