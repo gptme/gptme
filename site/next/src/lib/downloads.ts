@@ -11,8 +11,10 @@
 
 const REPO = "gptme/gptme";
 export const RELEASES_URL = `https://github.com/${REPO}/releases`;
-// The dev pick (newest prerelease with desktop assets) can be several releases back.
-export const RELEASES_API = `https://api.github.com/repos/${REPO}/releases?per_page=30`;
+// The dev pick (newest prerelease with desktop assets) can be several releases
+// back, and the previous stable (macFallback) further: 42 between v0.31 and
+// v0.32, when dev builds came daily. 100 is the most GitHub gives in one page.
+export const RELEASES_API = `https://api.github.com/repos/${REPO}/releases?per_page=100`;
 
 export interface Asset {
   name: string;

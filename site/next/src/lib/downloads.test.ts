@@ -128,6 +128,26 @@ test("the previous version's Mac file goes away once the release has its own", (
   assert.ok(!mac.includes("v0.41.1"));
 });
 
+test("the previous version's Mac file is found behind weeks of daily dev builds", async (t) => {
+  const releases = withoutMac();
+  const previous = releases.pop()!;
+  const daily = Array.from({ length: 42 }, (_, i): Release => ({
+    tag_name: `v0.41.2.dev${i}`,
+    prerelease: true,
+    draft: false,
+    published_at: "2026-12-21T00:00:00Z",
+    assets: [],
+  }));
+  const all = [...releases, ...daily, previous];
+  // GitHub returns only as many releases as the request asks for.
+  t.mock.method(globalThis, "fetch", async (url: string) =>
+    Response.json(all.slice(0, Number(new URL(url).searchParams.get("per_page")))),
+  );
+  const page = { innerHTML: "" };
+  await refreshReleases(page, () => {});
+  assert.match(macCard(page.innerHTML), /Disk image \(\.dmg\), 0\.41\.1</);
+});
+
 test("no Mac fallback from a prerelease, a draft, a newer release, or when there is nothing older", () => {
   assert.equal(macFallback(withoutMac())?.release.tag_name, "v0.41.1");
   for (const [field, value] of [
