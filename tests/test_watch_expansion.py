@@ -21,6 +21,7 @@ def home(tmp_path, monkeypatch):
     (folder / "done.flag").write_text("ready\n")
     (folder / "a.log").write_text("ERROR one\n")
     monkeypatch.setenv("HOME", str(folder))
+    monkeypatch.delenv("PWD_MISSING", raising=False)
     monkeypatch.chdir(folder)
     return folder
 
