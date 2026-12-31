@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from gptme.tools import ToolUse, init_tools
 from gptme.tools.patch import Patch, apply, execute_patch
 
 example_patch = """
@@ -458,6 +459,25 @@ Some gptme features require system packages.
     result = apply(codeblock, content)
     assert "system packages" in result
     assert "===================" in result  # RST underline preserved
+
+
+def test_patch_original_ending_in_a_seven_character_underline(tmp_path, monkeypatch):
+    """A seven-character underline in ORIGINAL must not leave dividers in the file.
+
+    Regression test for https://github.com/gptme/gptme/issues/7964
+    """
+    monkeypatch.chdir(tmp_path)
+    init_tools(["patch"])
+    f = tmp_path / "README.rst"
+    before = "Install\n=======\n\nRun pip.\n"
+    f.write_text(before)
+    patch = (
+        "<<<<<<< ORIGINAL\nInstall\n=======\n=======\n"
+        "Installation\n============\n>>>>>>> UPDATED"
+    )
+    list(ToolUse("patch", ["README.rst"], patch).execute())
+    # Either the right edit or a refusal, never a heading wrapped in dividers.
+    assert f.read_text() in (before, "Installation\n============\n\nRun pip.\n")
 
 
 def test_apply_rst_heading_in_updated_content():
