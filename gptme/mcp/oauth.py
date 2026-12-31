@@ -594,9 +594,13 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         """
         stored = await self.context.storage.get_tokens()
         info = await self.context.storage.get_client_info()
-        if stored and info:
+        if info:
             current = self.context.current_tokens
-            if current is None or current.access_token != stored.access_token:
+            if (
+                stored is None
+                or current is None
+                or current.access_token != stored.access_token
+            ):
                 # The in-memory expiry belongs to the old access token.
                 self.context.token_expiry_time = None
             self.context.current_tokens = stored

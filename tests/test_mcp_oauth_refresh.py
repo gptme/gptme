@@ -309,6 +309,40 @@ def test_refused_refresh_asks_for_a_new_sign_in_once(server, session, status):
     asyncio.run(run())
 
 
+@pytest.mark.slow
+def test_cancelled_replacement_registration_does_not_mix_client_tokens(
+    server, session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        server.scope_required = True
+        replacement = session()
+
+        def cancel(url: str) -> bool:
+            replacement.handler.receiver.close()
+            return False
+
+        monkeypatch.setattr("gptme.mcp.oauth.webbrowser.open", cancel)
+        with pytest.raises(OAuthLoginUnavailable):
+            await replacement.call()
+        path = token_storage_path("srv", URL, config_dir=tmp_path)
+        cancelled = json.loads(path.read_text(encoding="utf-8"))
+        assert cancelled["client_info"]["client_id"] == "client-2"
+        assert "tokens" not in cancelled
+
+        monkeypatch.setattr("gptme.mcp.oauth.webbrowser.open", server.open_browser)
+        server.scope_required = False
+        first.expire()
+        assert await first.call() == 200
+        assert server.sent_refresh == []  # never spend client-1's refresh token
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        assert saved["client_info"]["client_id"] == "client-3"
+        assert saved["tokens"]["access_token"] == "a2"
+
+    asyncio.run(run())
+
+
 def test_refused_refresh_in_a_running_session_is_not_repeated(server, session):
     async def run() -> None:
         s = session()
