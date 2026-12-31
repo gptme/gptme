@@ -7,6 +7,7 @@ restart dropped the card without a word.
 import json
 import os
 import threading
+import time
 import uuid
 from dataclasses import replace
 from datetime import timedelta
@@ -841,7 +842,10 @@ class _OpenPage:
         self.stream = iter(self.response.response)
 
     def until(self, kind: str) -> dict:
-        for _ in range(12):
+        # Between events the stream only pings, every 15 s, so one late ping is
+        # enough to know that the event isn't coming.
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
             chunk = next(self.stream)
             text = chunk.decode() if isinstance(chunk, bytes) else chunk
             event = json.loads(text.removeprefix("data: "))
@@ -900,22 +904,26 @@ def test_rest_of_an_auto_approved_batch_asks_after_a_failed_save(client):
     """The worker that would have run the next call is gone, so nothing else will."""
     from gptme.server import session_step
 
-    conversation_id = _waiting(client)
+    reply = (
+        '@shell(call_a): {"command": "echo a"}\n\n'
+        '@save(call_b): {"path": "notes.txt", "content": "new line"}'
+    )
+    conversation_id = _waiting(client, reply)
     (session,) = SessionManager.get_sessions_for_conversation(conversation_id)
     first, second = session.pending_tools.values()
     for tool in (first, second):
         tool.auto_confirm = True
     newer = replace(second, tool_id="newer", step_seq=session.step_seq + 1)
     session.pending_tools["newer"] = newer
-    config = ChatConfig.load_or_create(
-        LogManager.load(conversation_id, lock=False).logdir, ChatConfig()
-    )
+    manager = LogManager.load(conversation_id, lock=False)
+    config = ChatConfig.load_or_create(manager.logdir, ChatConfig())
+    (manager.workspace / "notes.txt").write_text("old line\n")
     page = _OpenPage(client, conversation_id)
     disk_full = OSError(28, "No space left on device")
     ran = []
 
     def execute(self, *args, **kwargs):
-        ran.append(self.kwargs["command"])
+        ran.append(self.kwargs.get("command"))
         yield Message("system", "ran", call_id=self.call_id)
 
     try:
@@ -938,8 +946,11 @@ def test_rest_of_an_auto_approved_batch_asks_after_a_failed_save(client):
             assert not thread.is_alive()
         assert ran == ["echo a"]
 
-        shown = page.until("tool_state")
-        assert [t["tool_id"] for t in shown["pending_tools"]] == [second.tool_id]
+        (shown,) = page.until("tool_state")["pending_tools"]
+        assert shown["tool_id"] == second.tool_id
+        # The card also gets the diff that a queued save doesn't carry.
+        (shown,) = page.until("tool_state")["pending_tools"]
+        assert "+new line" in shown["tooluse"]["diff"]
         # A newer turn's worker still owes this one its run.
         assert newer.auto_confirm
         del session.pending_tools["newer"]
@@ -947,6 +958,6 @@ def test_rest_of_an_auto_approved_batch_asks_after_a_failed_save(client):
         # It is an ordinary approval now: one click runs it.
         connected = {"session_id": session.id}
         response, ran = _run(client, conversation_id, connected, second.tool_id)
-        assert (response.status_code, ran) == (200, ["echo b"])
+        assert (response.status_code, len(ran)) == (200, 1)
     finally:
         page.response.close()

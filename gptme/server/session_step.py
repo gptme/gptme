@@ -4323,6 +4323,15 @@ def start_tool_execution(
             logger.exception(
                 f"Unhandled error in tool execution thread for {conversation_id}"
             )
+            if released:
+                # Queued calls carry no diff, and their warnings predate the calls
+                # before them. The cards are out already; this only completes them.
+                try:
+                    refresh_guardrail_warnings(conversation_id, session, branch)
+                except Exception:
+                    logger.exception(
+                        "Failed to refresh the waiting calls of %s", conversation_id
+                    )
             if reserved:
                 with session.step_lock:
                     # If the election block advanced step_seq (setting
