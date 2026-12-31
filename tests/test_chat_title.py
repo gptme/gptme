@@ -376,3 +376,22 @@ def test_auto_naming_without_a_snapshot_keeps_a_pin(
     config = ChatConfig(_logdir=logdir)
     assert auto_naming.try_auto_name(config, MESSAGES, "test/model") is None
     assert (_title(logdir).name, _title(logdir).pinned) == (None, True)
+
+
+def test_auto_naming_without_a_snapshot_keeps_a_newer_choice(logs, monkeypatch):
+    """A config built from just the logdir has no title to compare with: the one
+    on disk before generating is the baseline, also when the chat is unnamed
+    again by the time the name is saved."""
+    logdir = _chat(logs)
+
+    def generate(messages, model):
+        rename_conversation(logdir.name, "Mine")
+        config = ChatConfig.from_logdir(logdir)
+        config.set_title(None, origin="manual", pinned=False)  # away and back
+        config.save()
+        return "Generated"
+
+    monkeypatch.setattr(auto_naming, "auto_generate_display_name", generate)
+    config = ChatConfig(_logdir=logdir)
+    assert auto_naming.try_auto_name(config, MESSAGES, "test/model") is None
+    assert _title(logdir).name is None

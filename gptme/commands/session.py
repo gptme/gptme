@@ -103,8 +103,9 @@ def cmd_fork(ctx: CommandContext) -> None:
     except FileExistsError:
         print(f"❌ There is already a conversation named {new_name!r}")
         return
-    _follow_fork(source, ctx.manager.logdir)
+    # manager.fork() already switched: report the new ID even if following fails
     set_conversation(ctx.manager.logdir.name)
+    _follow_fork(source, ctx.manager.logdir)
     print(f"✅ Forked conversation to: {ctx.manager.logdir}")
 
 

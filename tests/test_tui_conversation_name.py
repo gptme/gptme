@@ -2,6 +2,7 @@
 
 import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -313,3 +314,55 @@ async def test_fork_reports_the_new_conversation_id(tmp_path, monkeypatch):
         manager.logdir = fork
         app._finish_command("fork", [], _CommandResult(handled=True))
         assert ":conversation=forked\x1b" in reports[-1]
+
+
+@pytest.mark.asyncio
+async def test_name_is_shown_after_an_unreadable_config_is_readable_again(
+    tmp_path, monkeypatch
+):
+    """chmod changes neither mtime, size nor inode: the poll must not cache the
+    stat of a config it could not read."""
+    logdir = _named_logdir(tmp_path, "old name")
+    app = GptmeApp(LogManager([], logdir=logdir, lock=False), workspace=tmp_path)
+    app._statusline_cmd = None
+    _spy_driver(monkeypatch)
+    config = logdir / "config.toml"
+
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        _save_name(logdir, "new name")
+        config.chmod(0o000)
+        try:
+            if config.open("rb"):  # root ignores the mode: nothing to test
+                pytest.skip("config.toml is readable despite chmod 000")
+        except PermissionError:
+            pass
+        try:
+            app._poll_conversation_name()  # unreadable: falls back to the ID
+            time.sleep(0.05)  # file times have the kernel's tick as resolution
+        finally:
+            config.chmod(0o644)
+        app._poll_conversation_name()
+        assert app._conversation_name == "new name"
+
+
+@pytest.mark.asyncio
+async def test_fork_reports_the_new_id_even_if_following_the_workspace_fails(
+    tmp_path, monkeypatch
+):
+    from gptme.commands import session
+    from gptme.util import program_status
+
+    logdir = _named_logdir(tmp_path, "same title")
+    manager = LogManager([], logdir=logdir, lock=False)
+    seen: list[str] = []
+    monkeypatch.setattr(program_status, "set_conversation", seen.append)
+
+    def broken(source: Path, dest: Path) -> None:
+        raise BrokenPipeError
+
+    monkeypatch.setattr(session, "_follow_fork", broken)
+    ctx = SimpleNamespace(args=["forked"], manager=manager)
+    with pytest.raises(BrokenPipeError):
+        session.cmd_fork(ctx)  # type: ignore[arg-type]
+    assert seen == ["forked"]

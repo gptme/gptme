@@ -381,6 +381,16 @@ def try_auto_name(
     # A rename, pin or undo while the name is generated makes it stale, also when
     # the conversation is unnamed again by then.
     title = getattr(config, "_title", None)
+    logdir = getattr(config, "_logdir", None)
+    if title is None and logdir and Path(logdir).exists():
+        # A config built without loading (no snapshot) would otherwise compare
+        # against no revision: take the one on disk before generating.
+        try:
+            from ..config import ChatConfig as _ChatConfig
+
+            title = _ChatConfig.from_logdir(Path(logdir), create_workspace=False).title
+        except Exception:
+            logger.debug("Could not read the title before naming", exc_info=True)
     if title is not None and title.pinned:
         return None
     revision = title.revision if title is not None else None
@@ -391,7 +401,6 @@ def try_auto_name(
     try:
         display_name = auto_generate_display_name(messages, model)
         if display_name:
-            logdir = getattr(config, "_logdir", None)
             if logdir:
                 from ..config import ChatConfig as _ChatConfig
                 from ..config.chat import chat_config_lock

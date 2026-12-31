@@ -4051,7 +4051,7 @@ class GptmeApp(App):
         self.state = "idle"
         self._terminal_outcome: State = "idle"
         self._last_program_status: tuple[State, Kind | None, str] | None = None
-        self._name_stat: tuple[Path, int, int, int] | None = None
+        self._name_stat: tuple[Path, int, int, int, int] | None = None
         self._interrupt_event = threading.Event()
         # see _interrupt_step()
         self._generation_thread: int | None = None
@@ -5281,7 +5281,9 @@ class GptmeApp(App):
             st = (logdir / "config.toml").stat()
         except OSError:
             return
-        key = (logdir, st.st_mtime_ns, st.st_size, st.st_ino)
+        # ctime moves on chmod: a config that was unreadable and is readable again
+        # keeps its mtime, size and inode.
+        key = (logdir, st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns)
         if key != self._name_stat:
             self._name_stat = key
             self._refresh_conversation_name()
