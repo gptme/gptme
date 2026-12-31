@@ -442,6 +442,7 @@ def test_server_create_request_model_preserves_prompt_omission(
 
 
 def test_server_create_request_schema_has_no_fixed_prompt_default() -> None:
+    pytest.importorskip("flask", reason="install server extras (-E server)")
     from gptme.server.openapi_docs import ConversationCreateRequest
 
     schema = ConversationCreateRequest.model_json_schema()
