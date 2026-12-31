@@ -245,7 +245,7 @@ def build_report(fields: dict[str, str]) -> FeedbackReport | str:
     title = " ".join(redact(fields.get("title") or "").split())
     summary = redact(fields.get("summary") or "")
     if not title or not summary.strip():
-        return "a report needs a title and a summary"
+        return "needs a title and a summary (or /feedback <text>)"
     repro = redact(fields.get("repro") or "").strip() or None
     return FeedbackReport(
         category=category,
@@ -470,12 +470,6 @@ def execute_feedback(
             "retry": kwargs.get("retry"),
         }
         fields = {k: str(v) for k, v in native.items() if v is not None}
-    elif code is not None and not code.strip():
-        yield Message(
-            "system",
-            "feedback: nothing sent. Say what went wrong: /feedback <description>",
-        )
-        return
     else:
         fields = parse_block(code or "")
 

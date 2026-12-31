@@ -137,17 +137,14 @@ class TestDraft:
         assert isinstance(report, fb.FeedbackReport)
         assert (report.title, report.summary) == (title, summary)
 
-    @pytest.mark.parametrize("typed", ["", "  \n"])
-    def test_nothing_typed_shows_how_to_use_it(self, typed, tmp_path):
-        output = run(typed)
-        assert "nothing sent" in output
-        assert "/feedback <description>" in output
+    @pytest.mark.parametrize(
+        ("code", "kwargs"), [("", None), ("  \n", None), (None, {}), (None, None)]
+    )
+    def test_an_empty_report_says_what_is_missing(self, code, kwargs, tmp_path):
+        assert run(code, kwargs) == (
+            "feedback: needs a title and a summary (or /feedback <text>); nothing sent."
+        )
         assert not local_copies(tmp_path)
-
-    def test_empty_native_call_names_the_missing_fields(self):
-        output = run(None, {})
-        assert "needs a title and a summary" in output
-        assert "/feedback" not in output
 
     def test_defaults_and_validation(self):
         report = fb.build_report({"title": "t", "summary": "s"})
