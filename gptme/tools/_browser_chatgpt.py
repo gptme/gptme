@@ -8,7 +8,10 @@ who signed in with ChatGPT and has no search key this is the one that works.
 import logging
 import re
 import time
+from collections.abc import Iterator
 from typing import Any
+
+import requests
 
 logger = logging.getLogger(__name__)
 
@@ -81,12 +84,20 @@ def _ask(query: str, model: str) -> list[dict[str, Any]]:
         return left
 
     # Cutting a renewal short can lose the new refresh token when the old one is
-    # already used up, and with it the login. So give it its time (it can take
-    # two requests) or leave it to the chat.
+    # already used up, and with it the login. So give it its time (twice, as
+    # another process may be renewing it first) or leave it to the chat.
     if time_left() < 2 * sum(_RENEWAL_TIMEOUT) and subscription.needs_renewal():
         raise TimeoutError("not enough time left to renew the ChatGPT login")
     auth = subscription.get_auth(timeout=_RENEWAL_TIMEOUT)
     left = time_left()
+
+    def lines(response: requests.Response) -> Iterator[bytes]:
+        try:
+            yield from response.iter_lines()
+        except requests.RequestException:
+            time_left()  # A chunked reply that we cut off ourselves raises here.
+            raise
+
     items: list[dict[str, Any]] = []
     with (
         subscription._http_session.post(
@@ -107,7 +118,7 @@ def _ask(query: str, model: str) -> list[dict[str, Any]]:
     ):
         if response.status_code != 200:
             raise RuntimeError(f"HTTP {response.status_code}: {response.text[:300]}")
-        for line in response.iter_lines():
+        for line in lines(response):
             time_left()
             event = subscription._parse_sse_response(line) or {}
             kind = event.get("type")

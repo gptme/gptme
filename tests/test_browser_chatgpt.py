@@ -173,8 +173,9 @@ def test_a_subagent_out_of_time_asks_no_other_engine(post, monkeypatch, engine):
 
 
 @pytest.fixture
-def silent_server(monkeypatch):
+def silent_server(monkeypatch, request):
     """A real connection that sends its headers and then goes silent."""
+    more_headers = getattr(request, "param", b"")
     server = socket.create_server(("127.0.0.1", 0))
     done = threading.Event()
     requested = threading.Event()
@@ -185,7 +186,9 @@ def silent_server(monkeypatch):
             connection.recv(65536)
             requested.set()
             connection.sendall(
-                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+                + more_headers
+                + b"\r\n"
             )
             done.wait(20)
 
@@ -211,6 +214,12 @@ def test_a_search_does_not_outlast_the_subagent(silent_server, monkeypatch):
     assert time.time() - started < 5
 
 
+@pytest.mark.parametrize(
+    "silent_server",
+    [b"", b"Transfer-Encoding: chunked\r\n"],
+    ids=["plain", "chunked"],
+    indirect=True,
+)
 def test_a_silent_read_ends_with_the_search_time(silent_server, monkeypatch, caplog):
     """Outside a subagent, too, and before the longer limit for silence."""
     monkeypatch.setattr("gptme.tools._browser_chatgpt._TOTAL_TIMEOUT", 1)
@@ -240,8 +249,8 @@ def test_the_timeouts_shrink_to_the_time_the_subagent_has_left(post, monkeypatch
 @pytest.mark.parametrize(
     ("seconds_left", "waits"),
     [
-        pytest.param(None, [(10, 30), (10, 30)], id="no-subagent"),
-        pytest.param(100.0, [(10, 30), (10, 30)], id="enough-time"),
+        pytest.param(None, [(10, 30)], id="no-subagent"),
+        pytest.param(100.0, [(10, 30)], id="enough-time"),
         pytest.param(60.0, [], id="too-little-time"),
     ],
 )
