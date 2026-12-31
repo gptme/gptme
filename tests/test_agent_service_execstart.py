@@ -17,11 +17,9 @@ if TYPE_CHECKING:
 
 
 @pytest.fixture
-def manager(tmp_path: Path) -> SystemdManager:
-    manager = SystemdManager()
-    manager.user_dir = tmp_path / "systemd" / "user"
-    manager.user_dir.mkdir(parents=True)
-    return manager
+def manager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SystemdManager:
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+    return SystemdManager()
 
 
 def _install(manager: SystemdManager, workspace: Path) -> str:
@@ -29,6 +27,11 @@ def _install(manager: SystemdManager, workspace: Path) -> str:
     with patch.object(manager, "_run_systemctl", return_value=MagicMock(returncode=0)):
         assert manager.install("test", workspace, schedule="*:00/30")
     return manager._service_path("test").read_text()
+
+
+def test_manager_uses_temporary_home(manager: SystemdManager, tmp_path: Path):
+    assert manager.user_dir == tmp_path / ".config/systemd/user"
+    assert manager.user_dir.is_dir()
 
 
 def test_execstart_quotes_a_workspace_path_with_a_space(
