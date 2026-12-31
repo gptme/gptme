@@ -282,7 +282,8 @@ def test_concurrent_descendants_survive_publication(
     inode = dest.stat().st_ino
     other = tmp_path / "other"
     other.write_text("theirs")
-    real_mkdir, real_copystat = Path.mkdir, shutil.copystat
+    real_mkdir, real_copyfileobj = Path.mkdir, shutil.copyfileobj
+    real_copystat = shutil.copystat
     inserted = False
     target = dest / "scripts" / ("theirs" if collision == "rollback" else "fork.sh")
 
@@ -300,13 +301,21 @@ def test_concurrent_descendants_survive_publication(
                 target.write_text("theirs")
         return result
 
-    def fail_after_scripts(src, dst, *, follow_symlinks=True):
+    def fail_after_scripts(src, dst, length=0):
+        if collision == "rollback" and Path(dst.name) == dest / "z-failure":
+            raise OSError(errno.ENOSPC, "disk full after publishing scripts")
+        return real_copyfileobj(src, dst, length)
+
+    def fail_old_copy_after_scripts(src, dst, *, follow_symlinks=True):
+        # Also reproduce rollback against the former copytree/copy2 path,
+        # whose platform fast-copy operation need not call copyfileobj.
         if collision == "rollback" and Path(dst) == dest / "z-failure":
             raise OSError(errno.ENOSPC, "disk full after publishing scripts")
         return real_copystat(src, dst, follow_symlinks=follow_symlinks)
 
     monkeypatch.setattr(Path, "mkdir", mkdir_then_add_descendant)
-    monkeypatch.setattr(shutil, "copystat", fail_after_scripts)
+    monkeypatch.setattr(shutil, "copyfileobj", fail_after_scripts)
+    monkeypatch.setattr(shutil, "copystat", fail_old_copy_after_scripts)
     with pytest.raises(WorkspaceError, match="Failed to move the workspace"):
         _create(tpl, dest, fork_command=fork_command)
     assert inserted
@@ -321,3 +330,55 @@ def test_concurrent_descendants_survive_publication(
     assert list(dest.iterdir()) == [dest / "scripts"]
     assert list((dest / "scripts").iterdir()) == [target]
     assert not list(tmp_path.glob(".agent.*"))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("fork_command", [None, "./scripts/fork.sh {path} {name}"])
+@pytest.mark.parametrize("replacement", ["file", "symlink"])
+def test_replacement_during_copy_does_not_receive_template_metadata(
+    tmp_path: Path, monkeypatch, fork_command: str | None, replacement: str
+):
+    """copystat must not follow the pathname after the exclusive open."""
+    from pathlib import Path
+
+    tpl = _template(tmp_path, '#!/bin/sh\nset -e\ncp -r . "$1"\n')
+    dest = tmp_path / "agent"
+    dest.mkdir()
+    target = dest / "scripts" / "fork.sh"
+    other = tmp_path / "other"
+    other.write_text("theirs")
+    other.chmod(0o600)
+    os.utime(other, ns=(1_000_000_000, 2_000_000_000))
+    original_metadata = other.stat()
+    original_copyfileobj = shutil.copyfileobj
+    swapped = False
+
+    def copy_then_replace(src, dst, length=0):
+        nonlocal swapped
+        result = original_copyfileobj(src, dst, length)
+        if Path(dst.name) == target:
+            swapped = True
+            # Keep our original inode alive, ruling out immediate inode reuse.
+            target.rename(tmp_path / "original-output")
+            if replacement == "symlink":
+                target.symlink_to(other)
+            else:
+                target.write_bytes(other.read_bytes())
+                target.chmod(0o600)
+                os.utime(target, ns=(1_000_000_000, 2_000_000_000))
+        return result
+
+    monkeypatch.setattr(shutil, "copyfileobj", copy_then_replace)
+    error = None
+    try:
+        _create(tpl, dest, fork_command=fork_command)
+    except WorkspaceError as exc:
+        error = exc
+    assert swapped
+    assert target.read_text() == "theirs"
+    assert target.is_symlink() == (replacement == "symlink")
+    for path in (other, target):
+        assert path.stat().st_mode == original_metadata.st_mode
+        assert path.stat().st_mtime_ns == original_metadata.st_mtime_ns
+    assert error is not None
+    assert "Failed to move the workspace" in str(error)

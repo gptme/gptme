@@ -312,25 +312,61 @@ def _move_contents_into(src: Path, dest: Path) -> None:
         raise WorkspaceError(f"Destination path is no longer empty: {dest}")
     created: list[tuple[Path, os.stat_result]] = []
 
+    def copy_metadata(entry: Path, descriptor: int) -> None:
+        # Never chmod/utime a pathname after copying: it may now name someone
+        # else's file, or a symlink to one. Leave creation defaults on platforms
+        # without descriptor-based metadata operations.
+        metadata = entry.stat()
+        if os.chmod in os.supports_fd:
+            os.chmod(descriptor, stat.S_IMODE(metadata.st_mode))
+        if os.utime in os.supports_fd:
+            os.utime(descriptor, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
+
+    def check_identity(target: Path, original: os.stat_result) -> None:
+        current = target.lstat()
+        if (current.st_dev, current.st_ino) != (original.st_dev, original.st_ino):
+            raise FileExistsError(
+                errno.EEXIST, "Destination entry changed", str(target)
+            )
+
     def copy_entry(entry: Path, target: Path) -> None:
         if entry.is_symlink():
             target.symlink_to(os.readlink(entry), target_is_directory=entry.is_dir())
             created.append((target, target.lstat()))
-            shutil.copystat(entry, target, follow_symlinks=False)
         elif entry.is_dir():
             target.mkdir()
-            created.append((target, target.lstat()))
+            original = target.lstat()
+            created.append((target, original))
             for child in sorted(entry.iterdir()):
                 copy_entry(child, target / child.name)
-            shutil.copystat(entry, target)
+            if os.name != "nt":
+                # Windows cannot open directories this way; keep its defaults.
+                descriptor = os.open(
+                    target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                )
+                try:
+                    check_identity(target, original)
+                    opened = os.fstat(descriptor)
+                    if (opened.st_dev, opened.st_ino) != (
+                        original.st_dev,
+                        original.st_ino,
+                    ):
+                        raise FileExistsError(
+                            errno.EEXIST, "Destination entry changed", str(target)
+                        )
+                    copy_metadata(entry, descriptor)
+                finally:
+                    os.close(descriptor)
         else:
-            # Keep the exclusive descriptor open throughout the copy rather
-            # than reopening a path that another writer might have replaced.
+            # Keep the exclusive descriptor open for contents AND metadata.
             with target.open("xb") as output:
-                created.append((target, os.fstat(output.fileno())))
+                original = os.fstat(output.fileno())
+                created.append((target, original))
                 with entry.open("rb") as source:
                     shutil.copyfileobj(source, output)
-            shutil.copystat(entry, target)
+                output.flush()
+                copy_metadata(entry, output.fileno())
+                check_identity(target, original)
 
     try:
         for entry in sorted(src.iterdir()):
