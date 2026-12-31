@@ -35,6 +35,23 @@ def install(path: Path, scroll: bool = False) -> None:
                 json.dumps({"event": event, "at": time.monotonic(), **numbers}) + "\n"
             )
 
+    scroll_inputs = 0
+    if scroll:
+        # Count wheel inputs actually applied to the chat viewport. A single
+        # frame can render several inputs, so movement is not a one-to-one ack.
+        def wheel(method: Callable[..., bool]) -> Callable[..., bool]:
+            def counted(self: VerticalScroll, *args: Any, **kwargs: Any) -> bool:
+                nonlocal scroll_inputs
+                moved = method(self, *args, **kwargs)
+                if self.id == "chat" and moved:
+                    scroll_inputs += 1
+                return moved
+
+            return counted
+
+        for name in ("_scroll_up_for_pointer", "_scroll_down_for_pointer"):
+            setattr(VerticalScroll, name, wheel(getattr(VerticalScroll, name)))
+
     mounted = GptmeApp.on_mount
 
     async def on_mount(self: GptmeApp) -> None:
@@ -85,12 +102,13 @@ def install(path: Path, scroll: bool = False) -> None:
                 frame=frame_number,
                 scroll_y=chat.scroll_y,
                 max_scroll_y=chat.max_scroll_y,
+                scroll_inputs=scroll_inputs,
             )
             # Textual's Linux writer is asynchronous and flush() is a no-op.
             # Queue an invisible marker AFTER the frame through the same FIFO;
             # the parent measures receipt at the PTY, not submission here.
             driver.write(
-                f"\x1b]777;gptme-bench;{frame_number};{chat.scroll_y};{chat.max_scroll_y}\x07"
+                f"\x1b]777;gptme-bench;{frame_number};{chat.scroll_y};{chat.max_scroll_y};{scroll_inputs}\x07"
             )
 
     GptmeApp.on_mount = on_mount  # type: ignore[method-assign]

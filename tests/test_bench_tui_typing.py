@@ -141,11 +141,22 @@ def test_scroll_reports_a_freeze_with_a_loop_gap_and_flushed_frames(tmp_path):
     # No key or message text: only numeric metadata and known event names.
     assert all(
         set(e)
-        <= {"event", "at", "gap_ms", "scroll_y", "max_scroll_y", "count", "frame"}
+        <= {
+            "event",
+            "at",
+            "gap_ms",
+            "scroll_y",
+            "max_scroll_y",
+            "count",
+            "frame",
+            "scroll_inputs",
+        }
         for e in scroll["timeline"]
     )
     frames = [e for e in scroll["timeline"] if e["event"] == "visible_frame"]
     assert all(0 < e["scroll_y"] < e["max_scroll_y"] for e in frames)
+    assert frames[-1]["scroll_inputs"] == 50
+    assert scroll["pending_at_end"] is False
 
 
 @pytest.mark.slow
@@ -192,7 +203,7 @@ def test_frame_markers_survive_split_reads_without_counting_twice(monkeypatch):
     tui = bench.TerminalTUI.__new__(bench.TerminalTUI)
     tui.frames, tui._marker_tail = [], b""
     monkeypatch.setattr(bench.time, "monotonic", lambda: 5.0)
-    marker = b"\x1b]777;gptme-bench;7;100.5;500\x07"
+    marker = b"\x1b]777;gptme-bench;7;100.5;500;3\x07"
     for byte in marker:
         tui._collect_frames(bytes([byte]))
     tui._collect_frames(b"unrelated output")
@@ -203,6 +214,7 @@ def test_frame_markers_survive_split_reads_without_counting_twice(monkeypatch):
             "frame": 7,
             "scroll_y": 100.5,
             "max_scroll_y": 500.0,
+            "scroll_inputs": 3,
         }
     ]
 
@@ -224,6 +236,7 @@ def test_scroll_waits_for_pty_receipt_even_when_child_redraws_are_healthy(
             "frame": 0,
             "scroll_y": 100,
             "max_scroll_y": 500,
+            "scroll_inputs": 0,
         }
     ]
     tui.trace = tmp_path / "timings.jsonl"
@@ -245,7 +258,7 @@ def test_scroll_waits_for_pty_receipt_even_when_child_redraws_are_healthy(
     pending = [
         (
             max(i / 10 + 0.02, 2.0) if 5 <= i <= 19 else i / 10 + 0.02,
-            f"\x1b]777;gptme-bench;{i + 1};{101 + i};500\x07".encode(),
+            f"\x1b]777;gptme-bench;{i + 1};{101 + i};500;{i + 1}\x07".encode(),
         )
         for i in range(50)
     ]
@@ -269,6 +282,58 @@ def test_scroll_waits_for_pty_receipt_even_when_child_redraws_are_healthy(
     else:
         assert 1490 <= result["pending_no_progress_ms_max"] <= 1520
         assert result["viewport_moves"] == 50
+
+
+@pytest.mark.parametrize("rendered_inputs", [1, 3])
+def test_scroll_keeps_unrendered_inputs_pending_after_a_batched_move(
+    monkeypatch, rendered_inputs
+):
+    """One visible frame may contain one wheel input or the whole batch."""
+    clock = [0.0]
+    monkeypatch.setattr(bench.time, "monotonic", lambda: clock[0])
+    written: list[bytes] = []
+
+    def write(fd: int, data: bytes) -> int:
+        written.append(data)
+        return len(data)
+
+    monkeypatch.setattr(bench.os, "write", write)
+    tui = bench.TerminalTUI.__new__(bench.TerminalTUI)
+    tui.master, tui.output, tui._marker_tail = 42, b"", b""
+    tui.frames = [
+        {
+            "event": "visible_frame",
+            "at": -1,
+            "frame": 0,
+            "scroll_y": 100,
+            "max_scroll_y": 500,
+            "scroll_inputs": 0,
+        }
+    ]
+
+    def read_until(deadline):
+        clock[0] = deadline
+        if len(tui.frames) == 1 and deadline >= 0.25:
+            # Inputs at 0, .1, .2; frame at .25, then no output until 2.3.
+            tui.frames.append(
+                {
+                    "event": "visible_frame",
+                    "at": 0.25,
+                    "frame": 1,
+                    "scroll_y": 100 - 3 * rendered_inputs,
+                    "max_scroll_y": 500,
+                    "scroll_inputs": rendered_inputs,
+                }
+            )
+        return True
+
+    monkeypatch.setattr(tui, "read_until", read_until)
+    result = bench.measure_scroll(tui, 3)
+    assert written == [b"\x1b[<64;40;12M"] * 3
+    assert result["viewport_moves"] == 1
+    assert result["pending_at_end"] is (rendered_inputs < 3)
+    expected = 2050 if rendered_inputs < 3 else 250
+    assert result["pending_no_progress_ms_max"] == pytest.approx(expected, abs=20)
 
 
 @pytest.mark.parametrize(("second_delay", "expected_exit"), [(20, 0), (2500, 1)])

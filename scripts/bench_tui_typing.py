@@ -59,7 +59,7 @@ FIRST_CHAR = 0x4E00
 PACE = 0.1
 STREAM_PACE = 0.02
 LOAD_PROMPT = "start the load"
-FRAME_MARKER = re.compile(rb"\x1b\]777;gptme-bench;(\d+);([0-9.]+);([0-9.]+)\x07")
+FRAME_MARKER = re.compile(rb"\x1b\]777;gptme-bench;(\d+);([0-9.]+);([0-9.]+);(\d+)\x07")
 TOOL_TICK = "tool-tick"
 
 
@@ -269,6 +269,7 @@ class TerminalTUI:
                     "frame": int(marker[1]),
                     "scroll_y": float(marker[2]),
                     "max_scroll_y": float(marker[3]),
+                    "scroll_inputs": int(marker[4]),
                 }
             )
             end = marker.end()
@@ -442,13 +443,24 @@ def measure_scroll(tui: TerminalTUI, count: int, stall: float = 0) -> dict:
     )
     pending: float | None = None
     longest = 0.0
-    for at, is_move in sorted([(t, False) for t in sent] + [(t, True) for t in moves]):
-        if is_move:
-            if pending is not None:
-                longest = max(longest, at - pending)
-                pending = None
-        elif pending is None:
-            pending = at
+    sent_count = visible_count = 0
+    # The frame watermark acknowledges all wheel inputs rendered in that frame,
+    # not just one per movement (Textual may coalesce them). A partial ack resets
+    # the no-progress clock, but cannot clear later inputs still awaiting output.
+    observations = [(t, False, i + 1) for i, t in enumerate(sent)] + [
+        (frame["at"], True, frame["scroll_inputs"]) for frame in frames
+    ]
+    for at, is_frame, count_at in sorted(observations):
+        if is_frame:
+            if count_at > visible_count:
+                visible_count = count_at
+                if pending is not None:
+                    longest = max(longest, at - pending)
+                    pending = at if sent_count > visible_count else None
+        else:
+            sent_count = count_at
+            if pending is None:
+                pending = at
     if pending is not None:
         longest = max(longest, time.monotonic() - pending)
     return {
