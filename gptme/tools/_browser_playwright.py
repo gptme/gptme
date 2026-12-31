@@ -469,36 +469,44 @@ def _extract_main_content(page: Page) -> str:
         "[data-hide-on-error]",
     ]
 
-    # Find the first matching content selector
+    # Only a unique outermost container can stand for the page. Nested matches
+    # belong to it; sibling articles or content classes must not be discarded.
     main_content = None
     found_content_selector = False
-    for selector in content_selectors:
-        try:
-            elem = page.query_selector(selector)
-            if elem and elem.inner_text().strip():
+    # For SPAs, retry once if no non-empty content candidates have appeared.
+    for attempt in range(2):
+        if attempt:
+            try:
+                page.wait_for_timeout(1000)
+            except Exception:
+                pass
+        required_content: list[ElementHandle] = []
+        for selector in content_selectors:
+            try:
+                matches = page.query_selector_all(
+                    f"{selector}:not({selector} {selector})"
+                )
+                matches = [match for match in matches if match.inner_text().strip()]
+                if len(matches) != 1:
+                    required_content.extend(matches)
+                    continue
+                elem = matches[0]
+                # A later wrapper must contain every earlier unselected match,
+                # rather than narrowing the page to just one sibling.
+                if required_content and not elem.evaluate(
+                    "(el, others) => others.every(other => el.contains(other))",
+                    required_content,
+                ):
+                    required_content.append(elem)
+                    continue
                 main_content = elem
                 found_content_selector = True
                 logger.debug(f"Found main content with selector: {selector}")
                 break
-        except Exception:
-            continue
-
-    # For SPAs: if nothing found yet, wait briefly and retry
-    if not found_content_selector:
-        try:
-            page.wait_for_timeout(1000)
-        except Exception:
-            pass
-        for selector in content_selectors:
-            try:
-                elem = page.query_selector(selector)
-                if elem and elem.inner_text().strip():
-                    main_content = elem
-                    found_content_selector = True
-                    logger.debug(f"Found content after wait with selector: {selector}")
-                    break
             except Exception:
                 continue
+        if found_content_selector or required_content:
+            break
 
     if main_content is None:
         # Fall back to body
@@ -512,12 +520,20 @@ def _extract_main_content(page: Page) -> str:
     if found_content_selector:
         return main_content.inner_html()
 
-    # Fell back to body: strip noise elements first
+    # Fell back to body: strip noise outside the candidate content containers.
+    # Keep their descendants, as with a unique match, and their ancestors.
     for selector in noise_selectors:
         try:
             page.evaluate(
-                "(selector) => document.querySelectorAll(selector).forEach((el) => el.remove())",
-                selector,
+                """([selector, candidates]) => {
+                    document.querySelectorAll(selector).forEach((el) => {
+                        if (!candidates.some(candidate =>
+                            candidate.contains(el) || el.contains(candidate))) {
+                            el.remove();
+                        }
+                    });
+                }""",
+                [selector, required_content],
             )
         except Exception:
             pass

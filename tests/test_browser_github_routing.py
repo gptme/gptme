@@ -49,6 +49,9 @@ def test_extract_main_content_passes_noise_selector_as_argument():
                 return FakeElement()
             return None
 
+        def query_selector_all(self, selector):
+            return []
+
         def wait_for_timeout(self, timeout_ms):
             assert timeout_ms == 1000
 
@@ -65,7 +68,10 @@ def test_extract_main_content_passes_noise_selector_as_argument():
     result = _extract_main_content(page)
 
     assert result == "<body>body text</body>"
-    assert any(arg == "[aria-hidden='true']" for _, arg in fake_page.evaluate_calls)
+    assert any(
+        arg == ["[aria-hidden='true']", []] for _, arg in fake_page.evaluate_calls
+    )
+    assert all(candidates == [] for _, (_, candidates) in fake_page.evaluate_calls)
     assert all(
         "querySelectorAll(selector)" in expression
         for expression, _ in fake_page.evaluate_calls
