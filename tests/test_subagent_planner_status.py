@@ -200,13 +200,18 @@ def test_planner_stops_children_during_dispatch(
     persist = execution.persist_subagent_meta
 
     def persist_child(sa):
-        if scenario == "dispatch_error" and sa.agent_id.endswith("-b"):
+        if scenario in ("dispatch_error", "poll_error") and sa.agent_id.endswith("-b"):
             assert started.wait(2)
-            raise RuntimeError("second dispatch failed")
+            if scenario == "dispatch_error":
+                raise RuntimeError("second dispatch failed")
         persist(sa)
 
     monkeypatch.setattr(execution, "_create_subagent_thread", executor)
     monkeypatch.setattr(execution, "persist_subagent_meta", persist_child)
+    if scenario == "poll_error":
+        # The second child is registered but queued behind the running first.
+        slot = threading.Semaphore(1)
+        monkeypatch.setattr(execution, "get_slot_sem", lambda: slot)
     original_status = Subagent.status
     poll_failed = threading.Event()
 
@@ -254,9 +259,7 @@ def test_planner_stops_children_during_dispatch(
         assert planner.thread is not None
         planner.thread.join(2)
         assert not planner.thread.is_alive()
-        assert sorted(launched) == (
-            ["dispatch-a", "dispatch-b"] if scenario == "poll_error" else ["dispatch-a"]
-        )
+        assert launched == ["dispatch-a"]
         assert subagent_status("dispatch-a")["status"] == "cancelled"
         if scenario == "poll_error":
             assert subagent_status("dispatch-b")["status"] == "cancelled"
@@ -761,7 +764,7 @@ def test_planner_waits_for_subprocess_outcome_publication(
         )
         assert cleanup_entered.wait(3)
         # Poll through several monitor ticks with an exited process but no outcome.
-        assert subagent_wait(agent_id, timeout=0.25)["status"] == "running"
+        assert subagent_wait(agent_id, timeout=1)["status"] == "running"
         release_cleanup.set()
         result = subagent_wait(agent_id, timeout=5, max_result_chars=0)
         assert result["status"] == ("failure" if timed_out else "success")
