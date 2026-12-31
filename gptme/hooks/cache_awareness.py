@@ -341,7 +341,7 @@ def _handle_cache_invalidated(
     )
 
     # Notify registered callbacks
-    for callback in state._callbacks:
+    for callback in list(state._callbacks):
         try:
             callback(state)
         except Exception as e:
