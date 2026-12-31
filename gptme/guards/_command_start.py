@@ -12,6 +12,13 @@ _SUDO_SETTING = re.compile(
     r"[^-/=$`~{][^=$`{]*=|[^-/=~][^/=]*=[^/]*\Z|(?!-)[^/~]*[*?][^/]*\Z", re.DOTALL
 )
 
+# Further options of env, which count behind an expansion: `env $x -v tool`. Any other
+# option there belongs to the program that the expansion names, since env has no such one.
+_ENV_SPLIT = re.compile(r"-[i0v]*S.*|--s.*", re.DOTALL)
+_ENV_MORE_FLAGS = re.compile(
+    r"-[i0v]+|-[i0v]*[uCaP].+|--(?:ig|nu|de|bl|li|un.*=|ch.*=|ar.*=).*", re.DOTALL
+)
+_ENV_MORE_VALUES = re.compile(r"-[i0v]*[uCaP]|--(?:un|ch|ar)[^=]*")
 
 _LONGEST_SUBSTITUTION = 256  # words
 
@@ -63,7 +70,14 @@ def env_command_index(args: list[str]) -> int:
         elif options and arg.startswith("-"):
             attached = arg.startswith(("--unset=", "--chdir=", "-u", "-C"))
             if arg not in _ENV_FLAGS and not attached:
-                break
+                if expanded is None:
+                    break
+                if _ENV_SPLIT.fullmatch(arg):
+                    return index
+                if _ENV_MORE_VALUES.fullmatch(arg):
+                    end += 1
+                elif not _ENV_MORE_FLAGS.fullmatch(arg):
+                    break
         elif arg != "[" and set("=*?[") & set(arg):
             # env takes any word with a `=`, such as `a-b=1`, and a glob can match a
             # file with such a name.
@@ -86,16 +100,29 @@ def sudo_command_index(
     setting.
     """
     start = 0
+    expanded = None
     while True:
         index = option_end("sudo", args, start)
         if index is None or not 0 <= index < len(args):
-            return None
+            # `sudo "$PYTHON" -m pytest`: the expansion is the program.
+            return expanded
         # After `--` a word with a `=` is the command, unless the `--` is the value of
         # an option: `sudo -p -- A=1 tool`.
         options = args[start : index - 1] if index > start else []
         ended = index > start and args[index - 1] == "--"
-        if ended and option_end("sudo", options, 0) == len(options):
-            return index
-        start = _word_end(args, index)
-        if not _SUDO_SETTING.match(" ".join(args[index:start])):
+        ended = ended and option_end("sudo", options, 0) == len(options)
+        while True:
+            start = _word_end(args, index)
+            word = " ".join(args[index:start])
+            if not _is_only_expanded(word):
+                break
+            # `$x` can be nothing at all.
+            expanded = index
+            if not ended or start >= len(args):
+                break
+            index = start
+        if expanded == index:
+            if ended:
+                return expanded
+        elif ended or not _SUDO_SETTING.match(word):
             return index

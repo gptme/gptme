@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from ._command_start import env_command_index, sudo_command_index
+from ._credential_captured_stdin import _REDIRECT_TYPES, hoisted_operands
 from ._credential_output import _wrapper_command_index
 from ._credential_words import _decode_ansi_c, _UnsplittableWord
 
@@ -165,13 +166,22 @@ def _settings(name: str, words: list[str]) -> list[str]:
     return words
 
 
+def _without_redirects(node: Any) -> Iterator[Any]:
+    """The words of a command, with those that the parser put into a redirect."""
+    for child in node.children:
+        if child.type in _REDIRECT_TYPES:
+            yield from hoisted_operands([child])
+        else:
+            yield child
+
+
 def _exports_a_computed_name(root: Any) -> bool:
     """Whether a command may export something whose name the shell has yet to fill in."""
     exports_all = False
     for node in _commands(root):
         words = [
             re.sub(r"[\"'\\]", "", os.fsdecode(child.text or b""))
-            for child in node.children
+            for child in _without_redirects(node)
         ]
         for index, word in enumerate(words):
             name, following = Path(word).name, words[index + 1 :]
