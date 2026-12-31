@@ -3889,6 +3889,7 @@ def start_tool_execution(
                         if stopped:
                             tool_exec.status = ToolStatus.FAILED
                         duration_ms = (time.monotonic() - tool_exec.started_at) * 1000
+                        timing_stamped = False
                         for i in range(len(tool_outputs) - 1, -1, -1):
                             output = tool_outputs[i]
                             if (
@@ -3898,9 +3899,11 @@ def start_tool_execution(
                                 and (output.metadata or {}).get("tool_call")
                                 == call_index
                             ):
-                                tool_outputs[i] = stamp_tool_result_timing(
-                                    output, duration_ms
-                                )
+                                if not timing_stamped:
+                                    tool_outputs[i] = stamp_tool_result_timing(
+                                        output, duration_ms
+                                    )
+                                    timing_stamped = True
                                 if (
                                     approval_metadata
                                     and (output.metadata or {}).get("tool_status")
@@ -3914,7 +3917,6 @@ def start_tool_execution(
                                             **approval_metadata,
                                         },
                                     )
-                                break
                         if tool_exec.status not in (
                             ToolStatus.DENIED,
                             ToolStatus.FAILED,

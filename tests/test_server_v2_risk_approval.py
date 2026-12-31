@@ -625,7 +625,7 @@ def test_waiting_call_gets_its_warning_after_a_cd(
 @pytest.mark.timeout(20)
 @pytest.mark.slow
 @pytest.mark.parametrize("mode", ["read-only", "off"])
-@pytest.mark.parametrize("outcome", ["success", "exception", "denied"])
+@pytest.mark.parametrize("outcome", ["success", "exception", "denied", "multiple"])
 def test_rerun_of_auto_approved_call_does_not_deadlock(
     client, monkeypatch, mode, outcome
 ):
@@ -659,6 +659,20 @@ def test_rerun_of_auto_approved_call_does_not_deadlock(
             yield message
 
         monkeypatch.setattr(ToolUse, "execute", deny_execute)
+    elif outcome == "multiple":
+
+        def multiple_results(self, **kwargs):
+            for n in range(2):
+                message = Message(
+                    "system",
+                    f"Multiple result {n}",
+                    call_id=self.call_id,
+                    metadata={"tool": self.tool, "tool_call": kwargs["call_index"]},
+                )
+                kwargs["on_result_message"](message)
+                yield message
+
+        monkeypatch.setattr(ToolUse, "execute", multiple_results)
     workers = []
 
     def dispatch(*args, **kwargs):
@@ -697,6 +711,7 @@ def test_rerun_of_auto_approved_call_does_not_deadlock(
         "exception": "Error: test execution failed",
         "denied": "Blocked test call",
         "success": "Ran allowlisted command",
+        "multiple": "Multiple result",
     }[outcome]
     results = [
         m
@@ -708,6 +723,14 @@ def test_rerun_of_auto_approved_call_does_not_deadlock(
     ]
     result = results[-1]
     metadata = result.metadata or {}
+    if outcome == "multiple":
+        assert len(results) == 2
+        for item in results:
+            if mode == "read-only":
+                assert (item.metadata or {}).get("approval_source") == "risk_class"
+                assert (item.metadata or {}).get("approval_reason")
+            else:
+                assert "approval_source" not in (item.metadata or {})
     if mode == "read-only" and outcome != "denied":
         assert metadata["approval_source"] == "risk_class"
         assert metadata["risk_class"] == "read-only"
