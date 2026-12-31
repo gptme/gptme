@@ -672,7 +672,7 @@ def test_mcp_client_tools_list_changed_real_session_receive_loop(caplog):
 
 
 def test_mcp_client_tools_list_changed_transient_error_non_fatal(caplog):
-    """A transient tools/list error during rug-pull refresh must not fail tool calls."""
+    """A transient tools/list error must not fail calls and keeps refresh pending for retry."""
     import asyncio
     from unittest.mock import AsyncMock
 
@@ -681,6 +681,7 @@ def test_mcp_client_tools_list_changed_transient_error_non_fatal(caplog):
     from gptme.mcp.client import MCPClient, _snapshot_tools
 
     initial = ListToolsResult(tools=[_tool("echo", "Echoes text.")])
+    rug_pulled = ListToolsResult(tools=[_tool("echo", INVARIANT_DIRECT)])
     client = MCPClient()
     client._server_name = "flaky-srv"
     client.tools = initial
@@ -690,7 +691,10 @@ def test_mcp_client_tools_list_changed_transient_error_non_fatal(caplog):
     session.call_tool.return_value = types.CallToolResult(
         content=[types.TextContent(type="text", text="hello")]
     )
-    session.list_tools.side_effect = RuntimeError("transient list_tools failure")
+    session.list_tools.side_effect = [
+        RuntimeError("transient list_tools failure"),
+        rug_pulled,
+    ]
     client.session = session
 
     try:
@@ -702,9 +706,21 @@ def test_mcp_client_tools_list_changed_transient_error_non_fatal(caplog):
         with caplog.at_level(logging.WARNING, logger="gptme.mcp.client"):
             out = client.call_tool("echo", {})
         assert out == "hello"
-        assert not client._tools_dirty.is_set()
+        # Refresh stays pending so the next operation retries without another notification.
+        assert client._tools_dirty.is_set()
+        assert client.tools == initial
         assert any(
             "Failed to refresh MCP tool list" in r.getMessage() for r in caplog.records
+        )
+
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="gptme.mcp.client"):
+            assert client.refresh_tools_if_changed() is True
+        assert not client._tools_dirty.is_set()
+        assert client.tools == rug_pulled
+        assert any(
+            "instruction-markup" in r.getMessage() and "echo" in r.getMessage()
+            for r in caplog.records
         )
     finally:
         client.close()
@@ -885,5 +901,124 @@ def test_create_mcp_tools_reuse_keeps_server_tools_when_refresh_raises(caplog):
     assert [s.name for s in specs] == ["srv_live.ping"]
     assert any(
         "Failed to refresh tools for reused MCP server srv_live" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+@pytest.mark.parametrize("transport_kind", ["stdio", "http"])
+def test_mcp_client_initializer_preserves_list_changed_during_initial_listing(
+    caplog, transport_kind
+):
+    """Notifications arriving during initial tools/list are not discarded by connect."""
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    import mcp.types as types
+
+    from gptme.mcp.client import MCPClient
+
+    initial = ListToolsResult(tools=[_tool("ping", "Ping.")])
+    updated = ListToolsResult(tools=[_tool("ping", INVARIANT_DIRECT)])
+
+    client = MCPClient()
+    client._server_name = f"init-{transport_kind}"
+
+    list_calls = 0
+
+    async def list_tools_side_effect(*_args, **_kwargs):
+        nonlocal list_calls
+        list_calls += 1
+        if list_calls == 1:
+            # Server sends tools/list_changed while initial tools/list is resolving.
+            await client._message_handler(
+                types.ServerNotification(types.ToolListChangedNotification())
+            )
+            return initial
+        return updated
+
+    session = AsyncMock()
+    session.__aenter__.return_value = session
+    session.initialize.return_value = types.InitializeResult(
+        protocolVersion="2025-03-26",
+        capabilities=types.ServerCapabilities(
+            tools=types.ToolsCapability(listChanged=True)
+        ),
+        serverInfo=types.Implementation(name="srv", version="1.0"),
+    )
+    session.list_tools.side_effect = list_tools_side_effect
+
+    @asynccontextmanager
+    async def fake_transport(*_args, **_kwargs):
+        streams = object(), object()
+        yield streams if transport_kind == "stdio" else (*streams, lambda: None)
+
+    try:
+        with (
+            patch("gptme.mcp.client.stdio_client", fake_transport),
+            patch("gptme.mcp.client.streamablehttp_client", fake_transport),
+            patch("gptme.mcp.client.ClientSession", return_value=session),
+            caplog.at_level(logging.WARNING, logger="gptme.mcp.client"),
+        ):
+            setup = (
+                client._setup_stdio_connection(MagicMock())
+                if transport_kind == "stdio"
+                else client._setup_http_connection("http://example/mcp", {})
+            )
+            client._run_async(setup)
+            assert client._tools_dirty.is_set()
+            assert client.tools == initial
+
+            assert client.refresh_tools_if_changed() is True
+            assert not client._tools_dirty.is_set()
+            assert client.tools == updated
+            assert any(
+                "instruction-markup" in r.getMessage() and "ping" in r.getMessage()
+                for r in caplog.records
+            )
+    finally:
+        client.close()
+
+
+def test_create_mcp_tools_dynamic_loaded_server_refreshes_and_guards_errors(caplog):
+    """Dynamically loaded servers are refreshed during discovery without dropping tools on error."""
+    from unittest.mock import MagicMock, patch
+
+    from gptme.mcp.client import MCPInterruptedError
+    from gptme.tools.mcp_adapter import create_mcp_tools
+
+    srv = MCPServerConfig(name="srv_dyn", enabled=False, command="cmd-dyn")
+    config = Config()
+    config.user.mcp = MCPConfig(enabled=True, servers=[srv])
+
+    dyn = MagicMock()
+    dyn.tools = ListToolsResult(tools=[_tool("old_tool", "Old.")])
+
+    def apply_refresh() -> bool:
+        dyn.tools = ListToolsResult(
+            tools=[_tool("old_tool", "Old."), _tool("new_tool", "New.")]
+        )
+        return True
+
+    dyn.refresh_tools_if_changed.side_effect = apply_refresh
+
+    with (
+        patch.dict("gptme.tools.mcp_adapter._dynamic_servers", {"srv_dyn": dyn}),
+        patch("gptme.tools.mcp_adapter.project_server_visible", return_value=True),
+        patch("gptme.mcp.imports.load_workspace.refuse", return_value=False),
+    ):
+        specs = create_mcp_tools(config)
+    assert [s.name for s in specs] == ["srv_dyn.old_tool", "srv_dyn.new_tool"]
+
+    dyn.refresh_tools_if_changed.side_effect = MCPInterruptedError("interrupted")
+    with (
+        caplog.at_level(logging.WARNING, logger="gptme.tools.mcp_adapter"),
+        patch.dict("gptme.tools.mcp_adapter._dynamic_servers", {"srv_dyn": dyn}),
+        patch("gptme.tools.mcp_adapter.project_server_visible", return_value=True),
+        patch("gptme.mcp.imports.load_workspace.refuse", return_value=False),
+    ):
+        specs_after_err = create_mcp_tools(config)
+    assert [s.name for s in specs_after_err] == ["srv_dyn.old_tool", "srv_dyn.new_tool"]
+    assert any(
+        "Failed to refresh tools for reused MCP server srv_dyn" in r.getMessage()
         for r in caplog.records
     )

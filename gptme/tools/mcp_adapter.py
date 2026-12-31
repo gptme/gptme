@@ -507,6 +507,20 @@ def _close_quietly(client: MCPClient, message: str) -> None:
         logger.debug(message, exc_info=True)
 
 
+def _refresh_reused_client(client: Any, server_name: str) -> None:
+    """Refresh a reused or dynamically loaded MCP client without dropping its tools."""
+    if not hasattr(client, "refresh_tools_if_changed"):
+        return
+    try:
+        client.refresh_tools_if_changed()
+    except (Exception, asyncio.CancelledError) as refresh_err:
+        logger.warning(
+            "Failed to refresh tools for reused MCP server %s: %s",
+            server_name,
+            _scrub_error(refresh_err, server_name),
+        )
+
+
 # Function to create MCP tools
 def create_mcp_tools(
     config: Config,
@@ -579,6 +593,7 @@ def create_mcp_tools(
                 # previously published by load_mcp_server() on setup failure.
                 dynamic_client = _dynamic_servers[server_config.name]
                 connected = True
+                _refresh_reused_client(dynamic_client, server_config.name)
                 if dynamic_client.tools is not None:
                     tool_specs.extend(
                         _build_tool_specs_for_server(
@@ -603,15 +618,7 @@ def create_mcp_tools(
                 live = client_registry.get(server_config.name)
                 if live_client_reusable(live, server_config):
                     assert live is not None and live.tools is not None
-                    if hasattr(live, "refresh_tools_if_changed"):
-                        try:
-                            live.refresh_tools_if_changed()
-                        except (Exception, asyncio.CancelledError) as refresh_err:
-                            logger.warning(
-                                "Failed to refresh tools for reused MCP server %s: %s",
-                                server_config.name,
-                                _scrub_error(refresh_err, server_config.name),
-                            )
+                    _refresh_reused_client(live, server_config.name)
                     if live.tools is None:
                         continue
                     live_specs = _build_tool_specs_for_server(

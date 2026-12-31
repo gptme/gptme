@@ -54,6 +54,7 @@ from .oauth import (
 from .tool_changes import (
     _snapshot_tools,
     audit_changed_tools,
+    collect_known_tools,
     drain_pending_notifications,
     stream_closed,
 )
@@ -1142,33 +1143,30 @@ class MCPClient:
         session = self.session
         if session is None:
             return False
-        prev_snapshot = self._audited_tools
-        if prev_snapshot is None:
-            prev_snapshot = (
-                _snapshot_tools(self.tools.tools) if self.tools is not None else {}
-            )
+        prev_snapshot = self._audited_tools or (
+            _snapshot_tools(self.tools.tools) if self.tools is not None else {}
+        )
 
         self._tools_dirty.clear()
         try:
             new_tools = await _list_all_tools(session)
         except Exception as exc:
+            self._tools_dirty.set()
             logger.warning(
                 "Failed to refresh MCP tool list for %s after tools/list_changed: %s",
                 _display(self._server_name or "MCP server"),
                 scrub_error(exc, self._server_name),
             )
             return False
+        except BaseException:
+            self._tools_dirty.set()
+            raise
 
         self.tools = new_tools
-        new_snapshot = _snapshot_tools(new_tools.tools)
-        self._audited_tools = new_snapshot
-
-        merged_known: set[str] = set(known_tools)
-        if self._known_tools_provider is not None:
-            try:
-                merged_known.update(self._known_tools_provider())
-            except Exception:
-                logger.debug("Failed to collect known MCP tool names", exc_info=True)
+        self._audited_tools = _snapshot_tools(new_tools.tools)
+        merged_known = collect_known_tools(
+            known_tools, self._known_tools_provider, logger
+        )
         audit_changed_tools(
             self._server_name, prev_snapshot, new_tools.tools, merged_known, logger
         )
@@ -1238,6 +1236,7 @@ class MCPClient:
                 raise TimeoutError(
                     f"no answer within {MCP_INITIALIZE_STDIO_TIMEOUT_S:.0f} seconds"
                 ) from None
+            self._tools_dirty.clear()
             tools = await _list_all_tools(self.session)
             self.tools = tools  # Assign after await
 
@@ -1245,7 +1244,6 @@ class MCPClient:
                 raise RuntimeError("Failed to get tools list")
 
             self._audited_tools = _snapshot_tools(self.tools.tools)
-            self._tools_dirty.clear()
             self._tool_transport_failed = False
             return (self.tools, self.session)
         except BaseException:
@@ -1347,6 +1345,7 @@ class MCPClient:
                 self.session.initialize(), timeout=_initialize_timeout(auth)
             )
             self._http_protocol_version = str(initialized.protocolVersion)
+            self._tools_dirty.clear()
             tools = await _list_all_tools(self.session)
             self.tools = tools
 
@@ -1354,7 +1353,6 @@ class MCPClient:
                 raise RuntimeError("Failed to get tools list")
 
             self._audited_tools = _snapshot_tools(self.tools.tools)
-            self._tools_dirty.clear()
             self._tool_transport_failed = False
             return (self.tools, self.session)
         except asyncio.CancelledError:
@@ -1733,6 +1731,7 @@ class MCPClient:
             if self._tool_transport_failed:
                 raise ConnectionError("MCP transport closed after the previous call")
             await self._drain_and_refresh_tools()
+            skip_post_refresh = self._tools_dirty.is_set()
             try:
                 request = session.call_tool(tool_name, arguments)
                 if self._streamable_http_client is not None:
@@ -1744,7 +1743,8 @@ class MCPClient:
             except MCPUnknownOutcomeError:
                 self._tool_transport_failed = True
                 raise
-            await self._drain_and_refresh_tools()
+            if not skip_post_refresh:
+                await self._drain_and_refresh_tools()
             # Safely access content for logging
             if (
                 result.content

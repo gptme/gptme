@@ -11,9 +11,24 @@ from .description_lint import _display, warn_suspicious_tool_metadata
 if TYPE_CHECKING:
     import logging
     import threading
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable
 
     from mcp import types
+
+
+def collect_known_tools(
+    known_tools: Iterable[str],
+    provider: Callable[[], Iterable[str]] | None,
+    logger: logging.Logger,
+) -> set[str]:
+    """Merge explicit known tool names with any configured dynamic provider."""
+    merged = set(known_tools)
+    if provider is not None:
+        try:
+            merged.update(provider())
+        except Exception:
+            logger.debug("Failed to collect known MCP tool names", exc_info=True)
+    return merged
 
 
 def stream_closed(stream: Any) -> bool:
