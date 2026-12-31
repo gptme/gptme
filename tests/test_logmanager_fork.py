@@ -137,6 +137,18 @@ def test_fork_keeps_attached_files_when_the_original_is_deleted(
     assert set(message.file_hashes) == {str(f) for f in own}
 
 
+def test_fork_finds_attached_files_named_through_a_link(logs: Path, tmp_path: Path):
+    attached = logs / "orig" / "attachments" / "a.png"
+    attached.parent.mkdir(parents=True)
+    attached.write_bytes(b"a")
+    (tmp_path / "alias").symlink_to(logs, target_is_directory=True)
+    manager = _chat(logs)
+    named = tmp_path / "alias" / "orig" / "attachments" / "a.png"
+    manager.append(Message("user", "look", files=[named], quiet=True))
+    manager.fork("copy")
+    assert manager.log[-1].files == [logs / "copy" / "attachments" / "a.png"]
+
+
 def test_fork_moves_the_lock_to_the_new_conversation(logs: Path, monkeypatch):
     monkeypatch.delenv("PYTEST_CURRENT_TEST")  # gptme takes no locks under pytest
     with _chat(logs) as manager:

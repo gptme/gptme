@@ -300,10 +300,18 @@ def point_messages_at_workspace_copy(
     def move(file_ref: FilePath) -> FilePath:
         if isinstance(file_ref, URI):
             return file_ref
-        for root in roots:
-            if file_ref.is_relative_to(root):
-                copy = dest / file_ref.relative_to(root)
-                return copy if copy.exists() else file_ref
+        paths = [file_ref]
+        try:
+            # The log folder may have been reached through a link.
+            if file_ref.is_absolute():
+                paths.append(resolve_path(file_ref))
+        except OSError:  # a link loop
+            pass
+        for path in paths:
+            for root in roots:
+                if path.is_relative_to(root):
+                    copy = dest / path.relative_to(root)
+                    return copy if copy.exists() else file_ref
         return file_ref
 
     result = []
