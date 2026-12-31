@@ -226,6 +226,8 @@ export function CommandPalette() {
       const storeConv = conversations$.get(convId);
       const loadedLog = storeConv?.data?.log?.peek() ?? [];
       const hasMoreBefore = storeConv?.hasMoreBefore?.peek() ?? false;
+      // Remove the action before awaiting the full-history fetch to prevent repeat selections.
+      setOpen(false);
       const loaded = await loadExportLog({
         conversationId: convId,
         loadedLog,
@@ -255,7 +257,6 @@ export function CommandPalette() {
           'Exported as JSON'
         );
       }
-      setOpen(false);
     },
     [api, getClient, location.search, setOpen]
   );

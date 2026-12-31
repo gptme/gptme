@@ -691,6 +691,49 @@ describe('CommandPalette', () => {
   });
 
   describe('Export full history', () => {
+    it.each(['Export as Markdown', 'Export as JSON'])(
+      '%s closes the palette before a slow history fetch completes',
+      async (label) => {
+        selectedConversation$.set('slow-chat');
+        let resolveHistory!: (value: {
+          name: string;
+          log: { role: 'user'; content: string }[];
+        }) => void;
+        mockApi.getConversation.mockReturnValue(
+          new Promise((resolve) => {
+            resolveHistory = resolve;
+          })
+        );
+        const createObjectURL = URL.createObjectURL;
+        const revokeObjectURL = URL.revokeObjectURL;
+        URL.createObjectURL = jest.fn(() => 'blob:slow-export');
+        URL.revokeObjectURL = jest.fn();
+        const clickDownload = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation();
+        try {
+          renderCommandPalette();
+          fireEvent.keyDown(document, { key: 'k', metaKey: true });
+          const item = await screen.findByText(label);
+          fireEvent.click(item);
+          // A second click must not start another fetch while the first is pending.
+          fireEvent.click(item);
+          const dialogIsClosed = screen.queryByTestId('command-dialog') === null;
+          const fetchCount = mockApi.getConversation.mock.calls.length;
+          expect(clickDownload).not.toHaveBeenCalled();
+          await act(async () => {
+            resolveHistory({ name: 'Slow chat', log: [{ role: 'user', content: 'Full history' }] });
+          });
+          expect(dialogIsClosed).toBe(true);
+          expect(fetchCount).toBe(1);
+          expect(clickDownload).toHaveBeenCalledTimes(1);
+          expect(toast.success).toHaveBeenCalledTimes(1);
+        } finally {
+          clickDownload.mockRestore();
+          URL.createObjectURL = createObjectURL;
+          URL.revokeObjectURL = revokeObjectURL;
+        }
+      }
+    );
+
     it.each([
       { label: 'Export as Markdown', check: (blob: string) => expect(blob).toContain('MSG-0;') },
       {
