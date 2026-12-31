@@ -289,6 +289,45 @@ def _quiet_sigint_during_shutdown() -> Iterator[None]:
         signal.signal(signal.SIGINT, _handing_back_sigint(previous, start))
 
 
+# How long a running turn may take to stop once the terminal is closed.
+TERMINATION_GRACE_S = 2.0
+
+
+@contextmanager
+def _ending_on_termination(app: "GptmeApp") -> Iterator[None]:
+    """End gptme-tui on SIGTERM and SIGHUP (a closed window), also mid-turn.
+
+    ``app.run()`` waits for the turn's thread before it lets the exception from
+    the signal handler through, and a model request or a tool can keep that
+    thread for minutes. So stop the turn, and if it doesn't end in time, run the
+    atexit cleanup (background jobs, watches, shells) from here and exit.
+    """
+    unwound = threading.Event()
+    started = False
+
+    def end(code: int) -> None:
+        app.stop_turn()
+        if not unwound.wait(TERMINATION_GRACE_S):
+            try:
+                atexit._run_exitfuncs()
+            finally:
+                os._exit(code)
+
+    def on_signal(code: int) -> None:
+        nonlocal started
+        if not started:  # closing a window can send more than one
+            started = True
+            # A thread: the signal may have interrupted a holder of the locks.
+            threading.Thread(target=end, args=(code,), daemon=True).start()
+
+    restore = handle_termination_signals(on_signal)
+    try:
+        yield
+    finally:
+        unwound.set()
+        restore()
+
+
 def _finish_session(app: "GptmeApp", conversation_name: str) -> None:
     """Run SESSION_END hooks, then act on a requested /restart.
 
@@ -655,8 +694,7 @@ def main(
         experimental_jelly_errors=experimental_jelly_errors,
         initial_prompts=group_prompt_args(prompts),
     )
-    restore_termination_signals = handle_termination_signals()
-    try:
+    with _ending_on_termination(app):
         if inline:
             _print_history(manager)
             # mouse=False leaves wheel scrolling to the terminal (native scrollback)
@@ -668,8 +706,6 @@ def main(
             _finish_session(app, logdir.name)
             print(f"Conversation saved: {logdir.name}")
             print(f"Resume with: gptme-tui -n {logdir.name}  (or gptme -r in the CLI)")
-    finally:
-        restore_termination_signals()
     sys.exit(0)
 
 

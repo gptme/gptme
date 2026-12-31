@@ -19,15 +19,20 @@ class CliTermination(SystemExit):
     """External CLI termination that must escape tool error capture."""
 
 
-def handle_termination_signals() -> Callable[[], None]:
+def handle_termination_signals(
+    on_signal: Callable[[int], None] | None = None,
+) -> Callable[[], None]:
     """Let Python cleanup run on SIGTERM, and on SIGHUP (a closed terminal window).
 
     By default both end the process at once and leave detached background jobs
     alive, with their ports taken. Only the default action is replaced: under
-    nohup SIGHUP is ignored and stays so. Returns a function that undoes it.
+    nohup SIGHUP is ignored and stays so. ``on_signal`` gets the exit code before
+    the main thread unwinds. Returns a function that undoes it.
     """
 
     def terminate(signum: int, frame: FrameType | None) -> None:
+        if on_signal is not None:
+            on_signal(128 + signum)
         raise CliTermination(128 + signum)
 
     handled = [
