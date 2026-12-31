@@ -209,3 +209,36 @@ $(echo "debug output")
         content = 'Some text EOF")'
         result = extract_content_summary(content)
         assert "EOF" not in result
+
+    def test_unclosed_xml_tag_does_not_swallow_following_text(self):
+        content = "See <note> details <thinking>secret</thinking> after"
+        result = extract_content_summary(content)
+        assert "details" in result
+        assert "secret" not in result
+        assert "See" in result
+        assert "after" in result
+
+    def test_mismatched_xml_tags_do_not_swallow_prose(self):
+        content = "Start <foo> keep this </bar> <think>hidden</think> End"
+        result = extract_content_summary(content)
+        assert "keep this" in result
+        assert "hidden" not in result
+        assert "Start" in result
+        assert "End" in result
+
+    def test_removes_xml_tags_with_attributes(self):
+        content = 'Before <thinking type="internal">secret</thinking> After'
+        result = extract_content_summary(content)
+        assert result == "Before After"
+
+    def test_removes_xml_tags_with_namespace(self) -> None:
+        content = "Before <catalog:item>Book</catalog:item> After"
+        assert extract_content_summary(content) == "Before After"
+
+    def test_self_closing_tag_preserves_following_text(self) -> None:
+        content = "Use <note /> marker. Then <note>Book</note> after"
+        assert extract_content_summary(content) == "Use marker. Then after"
+
+    def test_removes_xml_tags_with_mixed_case(self) -> None:
+        content = "Before <Note>Book</note> After"
+        assert extract_content_summary(content) == "Before After"

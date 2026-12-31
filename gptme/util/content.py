@@ -35,8 +35,13 @@ def extract_content_summary(content: str, max_words: int = 100) -> str:
     # Remove inline code and single backticks that might be artifacts
     content = re.sub(r"`[^`\n]*`", "", content)
 
-    # Remove all XML-like tags (thinking, think, and any others)
-    content = re.sub(r"<[^>]*>[\s\S]*?</[^>]*>", "", content)
+    # Remove matched XML-like tags (thinking, think, and any others)
+    content = re.sub(
+        r"<([A-Za-z][\w.:-]*)(?:\s[^>]*)?(?<!/)>[\s\S]*?</\1\s*>",
+        "",
+        content,
+        flags=re.IGNORECASE,
+    )
 
     # Remove standalone XML tags
     content = re.sub(r"<[^>]*>", "", content)

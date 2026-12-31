@@ -1340,7 +1340,13 @@ def _handle_openai_transient_error(
                 restore_provider_reason(e)  # str(e) can be just the code
                 if any(
                     hint in combined_error
-                    for hint in ("affordable", "more credits", "fewer max_tokens")
+                    for hint in (
+                        "affordable",
+                        # not just "more credits": gptme.ai says "Please add
+                        # more credits" when the account has none left
+                        "requires more credits",
+                        "fewer max_tokens",
+                    )
                 ):
                     # OpenRouter reserves model.max_output + reasoning_budget
                     # worth of credits when max_tokens is omitted. A partially-
@@ -4056,6 +4062,12 @@ def _openai_compatible_model_to_modelmeta(
 
     max_output = _positive_int(model_data.get("max_completion_tokens"))
 
+    from .models.resolution import _get_custom_provider_config  # fmt: skip
+
+    custom_provider = _get_custom_provider_config(provider_name)
+    default_tool_format: Any = "tool"  # pre-existing listing default
+    if custom_provider is not None and custom_provider.tool_format:
+        default_tool_format = custom_provider.tool_format
     return ModelMeta(
         provider=provider,
         model=model_id,
@@ -4067,12 +4079,17 @@ def _openai_compatible_model_to_modelmeta(
         supports_mid_system=infer_supports_mid_system(model_id),
         price_input=0,  # pricing unknown for dynamically discovered models
         price_output=0,
-        default_tool_format="tool",  # custom providers are openai-compat
+        default_tool_format=default_tool_format,  # custom providers are openai-compat
     )
 
 
 def _per_million(price_per_token: object) -> float:
     """Convert an OpenRouter per-token price to a price per million tokens.
+
+    A negative price is OpenRouter's marker for a variable-priced router model
+    (``openrouter/auto`` has ``-1``). Report it as 0 (pricing unknown, like an
+    unpriced model) instead of a negative rate that would reach cost
+    accounting and the model listing.
 
     Raises ``ValueError`` for a price that is not a finite number (``NaN``,
     ``1e999``, or one that only overflows after scaling), so the caller skips
@@ -4082,6 +4099,8 @@ def _per_million(price_per_token: object) -> float:
     price = float(price_per_token) * 1_000_000  # type: ignore[arg-type]
     if not math.isfinite(price):
         raise ValueError(f"non-finite OpenRouter price: {price_per_token!r}")
+    if price < 0:
+        return 0.0
     return price
 
 

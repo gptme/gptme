@@ -274,9 +274,15 @@ def recover_from_master_context(logfile: Path, byte_range: MessageByteRange) -> 
             f"Invalid JSON at byte range {byte_range.byte_start}-{byte_range.byte_end}: {e}"
         ) from e
 
-    if "content" not in json_data:
+    if not isinstance(json_data, dict) or "content" not in json_data:
         raise ValueError(
             f"Message at byte range {byte_range.byte_start}-{byte_range.byte_end} "
             f"has no 'content' field"
         )
-    return json_data["content"]
+    content = json_data["content"]
+    if not isinstance(content, str):
+        raise ValueError(
+            f"Message at byte range {byte_range.byte_start}-{byte_range.byte_end} "
+            f"has non-string 'content' field"
+        )
+    return content

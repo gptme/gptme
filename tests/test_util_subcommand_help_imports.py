@@ -105,15 +105,14 @@ with (
     requests_mock.RequestException = RequestException
     requests_mock.get.return_value.json.side_effect = [
         {"servers": []},
-        {"servers": []},
-        {"name": "test-server", "description": "patched details"},
+        {"servers": [{"server": {"name": "io.example/test-server"}}]},
     ]
     client = registry.MCPRegistry()
     assert client.search_official_registry("test") == []
-    server = client.get_server_details("12345678-1234-1234-1234-123456789012")
+    server = client.get_server_details("io.example/test-server")
     assert server is not None
-    assert server.name == "test-server"
-    assert requests_mock.get.call_count == 3
+    assert server.name == "io.example/test-server"
+    assert requests_mock.get.call_count == 2
 try:
     registry.missing_attribute
 except AttributeError as exc:

@@ -4,6 +4,8 @@ import { CommandPalette } from '../CommandPalette';
 import { conversations$, selectedConversation$, updateConversation } from '@/stores/conversations';
 import { copyConversationToClipboard } from '@/utils/exportConversation';
 import { toast } from 'sonner';
+import { serverRegistry$ } from '@/stores/servers';
+import { getClientGeneration } from '@/utils/api';
 
 const mockApi = {
   searchConversations: jest.fn().mockResolvedValue([]),
@@ -114,7 +116,8 @@ describe('CommandPalette', () => {
     mockGetClient.mockReset();
     mockGetClientForServer.mockReset();
     mockIsDemoMode.mockReset().mockReturnValue(false);
-    (copyConversationToClipboard as jest.Mock).mockClear();
+    (copyConversationToClipboard as jest.Mock).mockReset().mockResolvedValue(undefined);
+    serverRegistry$.activeServerId.set('primary');
   });
 
   afterEach(() => {
@@ -554,6 +557,205 @@ describe('CommandPalette', () => {
       });
     });
 
+    it.each(['Copy trajectory as Markdown', 'Copy trajectory as Markdown (full)'])(
+      '%s copies the complete selected branch to the clipboard',
+      async (label) => {
+        const writeText = jest.fn().mockResolvedValue(undefined);
+        Object.assign(navigator, { clipboard: { writeText } });
+        (copyConversationToClipboard as jest.Mock).mockImplementation(
+          jest.requireActual('@/utils/exportConversation').copyConversationToClipboard
+        );
+        const main = [{ role: 'user' as const, content: 'EDITED-QUESTION' }];
+        const old = [
+          { role: 'user' as const, content: 'ORIGINAL-QUESTION' },
+          { role: 'assistant' as const, content: 'ORIGINAL-ANSWER' },
+        ];
+        mockApi.getConversation.mockResolvedValue({
+          name: 'Chat',
+          log: main,
+          branches: { main, old },
+        });
+        updateConversation('chat', {
+          serverId: 'primary',
+          data: {
+            id: 'chat',
+            name: 'Chat',
+            log: old.slice(-1),
+            logfile: 'chat',
+            branches: { main, old },
+            workspace: '.',
+          },
+          hasMoreBefore: true,
+        });
+        conversations$.get('chat').currentBranch.set('old');
+        selectedConversation$.set('chat');
+
+        renderCommandPalette();
+        await selectCopyCommand(label);
+
+        await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+        expect(writeText.mock.calls[0][0]).toContain('ORIGINAL-QUESTION');
+        expect(writeText.mock.calls[0][0]).toContain('ORIGINAL-ANSWER');
+        expect(writeText.mock.calls[0][0]).not.toContain('EDITED-QUESTION');
+      }
+    );
+
+    it('snapshots the route owner branch before fetching, even after client replacement', async () => {
+      const main = [{ role: 'user' as const, content: 'Main' }];
+      const old = [{ role: 'user' as const, content: 'Old branch' }];
+      const secondaryClient = {
+        getConversation: jest.fn().mockImplementation(async () => {
+          conversations$.get('chat').currentBranch.set('main');
+          return { name: 'Secondary chat', log: main, branches: { main, old } };
+        }),
+      };
+      updateConversation('chat', {
+        serverId: 'secondary',
+        streamClientGeneration: getClientGeneration({}),
+      });
+      conversations$.get('chat').currentBranch.set('old');
+      selectedConversation$.set('chat');
+      mockGetClientForServer.mockReturnValue(secondaryClient);
+      mockGetClient.mockReturnValue(secondaryClient);
+
+      render(
+        <MemoryRouter initialEntries={['/chat/chat?server=secondary']}>
+          <CommandPalette />
+        </MemoryRouter>
+      );
+      await selectCopyCommand('Copy trajectory as Markdown (full)');
+
+      await waitFor(() =>
+        expect(copyConversationToClipboard).toHaveBeenCalledWith('Secondary chat', old, {
+          includeThinking: true,
+          includeTools: true,
+        })
+      );
+    });
+
+    it('recognizes the selected branch in a legacy cache by client generation', async () => {
+      const old = [{ role: 'user' as const, content: 'Old branch' }];
+      updateConversation('chat', {
+        streamClientGeneration: getClientGeneration(mockApi),
+        hasMoreBefore: true,
+      });
+      conversations$.get('chat').currentBranch.set('old');
+      selectedConversation$.set('chat');
+      mockApi.getConversation.mockResolvedValue({ name: 'Chat', log: [], branches: { old } });
+
+      renderCommandPalette();
+      await selectCopyCommand('Copy trajectory as Markdown (full)');
+
+      await waitFor(() =>
+        expect(copyConversationToClipboard).toHaveBeenCalledWith('Chat', old, {
+          includeThinking: true,
+          includeTools: true,
+        })
+      );
+    });
+
+    it.each([undefined, []])(
+      'never substitutes main for a missing or empty selected branch (%s)',
+      async (old) => {
+        updateConversation('chat', { serverId: 'primary' });
+        conversations$.get('chat').currentBranch.set('old');
+        selectedConversation$.set('chat');
+        mockApi.getConversation.mockResolvedValue({
+          name: 'Chat',
+          log: [{ role: 'user', content: 'Main' }],
+          branches: old === undefined ? {} : { old },
+        });
+
+        renderCommandPalette();
+        await selectCopyCommand('Copy trajectory as Markdown');
+
+        await waitFor(() =>
+          expect(toast.error).toHaveBeenCalledWith(
+            old === undefined ? 'Cannot export: branch "old" is unavailable' : 'No messages to copy'
+          )
+        );
+        expect(copyConversationToClipboard).not.toHaveBeenCalled();
+      }
+    );
+
+    it('ignores a foreign server branch even when its client generation matches', async () => {
+      const main = [{ role: 'user' as const, content: 'Primary main' }];
+      updateConversation('chat', {
+        serverId: 'secondary',
+        streamClientGeneration: getClientGeneration(mockApi),
+      });
+      conversations$.get('chat').currentBranch.set('old');
+      selectedConversation$.set('chat');
+      mockApi.getConversation.mockResolvedValue({
+        name: 'Primary',
+        log: main,
+        branches: { old: [] },
+      });
+
+      renderCommandPalette();
+      await selectCopyCommand('Copy trajectory as Markdown');
+
+      await waitFor(() =>
+        expect(copyConversationToClipboard).toHaveBeenCalledWith('Primary', main, {
+          includeThinking: false,
+          includeTools: false,
+        })
+      );
+    });
+
+    it.each(['Copy trajectory as Markdown', 'Copy trajectory as Markdown (full)'])(
+      '%s closes the palette while history and clipboard writes are pending',
+      async (label) => {
+        selectedConversation$.set('slow-chat');
+        let resolveHistory!: (value: {
+          name: string;
+          log: { role: 'user'; content: string }[];
+        }) => void;
+        mockApi.getConversation.mockReturnValue(
+          new Promise((resolve) => {
+            resolveHistory = resolve;
+          })
+        );
+        let resolveClipboard!: () => void;
+        const writeText = jest.fn().mockReturnValue(
+          new Promise<void>((resolve) => {
+            resolveClipboard = resolve;
+          })
+        );
+        Object.assign(navigator, { clipboard: { writeText } });
+        (copyConversationToClipboard as jest.Mock).mockImplementation(
+          jest.requireActual('@/utils/exportConversation').copyConversationToClipboard
+        );
+
+        renderCommandPalette();
+        await selectCopyCommand(label);
+        // Repeat a selection only if the action is still visible during the fetch.
+        const repeatItem = screen.queryByText(label);
+        if (repeatItem) fireEvent.click(repeatItem);
+        const dialogIsClosed = screen.queryByTestId('command-dialog') === null;
+        const fetchCount = mockApi.getConversation.mock.calls.length;
+        expect(writeText).not.toHaveBeenCalled();
+        expect(toast.success).not.toHaveBeenCalled();
+
+        await act(async () => {
+          resolveHistory({ name: 'Slow chat', log: [{ role: 'user', content: 'Full history' }] });
+        });
+        const dialogIsClosedDuringWrite = screen.queryByTestId('command-dialog') === null;
+        const writeCount = writeText.mock.calls.length;
+        expect(toast.success).not.toHaveBeenCalled();
+        await act(async () => resolveClipboard());
+
+        expect(dialogIsClosed).toBe(true);
+        expect(dialogIsClosedDuringWrite).toBe(true);
+        expect(fetchCount).toBe(1);
+        expect(mockApi.getConversation).toHaveBeenCalledWith('slow-chat');
+        expect(writeCount).toBe(1);
+        expect(writeText.mock.calls[0][0]).toContain('Full history');
+        expect(toast.success).toHaveBeenCalledTimes(1);
+        expect(toast.error).not.toHaveBeenCalled();
+      }
+    );
+
     it('reports a server fetch failure', async () => {
       selectedConversation$.set('primary-chat');
       mockApi.getConversation.mockRejectedValue(new Error('network error'));
@@ -562,7 +764,7 @@ describe('CommandPalette', () => {
       await selectCopyCommand('Copy trajectory as Markdown');
 
       await waitFor(() => {
-        expect(toast.error).toHaveBeenCalledWith('Failed to copy to clipboard');
+        expect(toast.error).toHaveBeenCalledWith('Failed to load full conversation history');
         expect(copyConversationToClipboard).not.toHaveBeenCalled();
       });
     });
@@ -687,6 +889,102 @@ describe('CommandPalette', () => {
         expect(screen.getByText('Start a new chat')).toBeInTheDocument();
         expect(screen.getByText('Configure application')).toBeInTheDocument();
       });
+    });
+  });
+
+  describe('Export full history', () => {
+    it.each(['Export as Markdown', 'Export as JSON'])(
+      '%s closes the palette before a slow history fetch completes',
+      async (label) => {
+        selectedConversation$.set('slow-chat');
+        let resolveHistory!: (value: {
+          name: string;
+          log: { role: 'user'; content: string }[];
+        }) => void;
+        mockApi.getConversation.mockReturnValue(
+          new Promise((resolve) => {
+            resolveHistory = resolve;
+          })
+        );
+        const createObjectURL = URL.createObjectURL;
+        const revokeObjectURL = URL.revokeObjectURL;
+        URL.createObjectURL = jest.fn(() => 'blob:slow-export');
+        URL.revokeObjectURL = jest.fn();
+        const clickDownload = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation();
+        try {
+          renderCommandPalette();
+          fireEvent.keyDown(document, { key: 'k', metaKey: true });
+          const item = await screen.findByText(label);
+          fireEvent.click(item);
+          // A second click must not start another fetch while the first is pending.
+          fireEvent.click(item);
+          const dialogIsClosed = screen.queryByTestId('command-dialog') === null;
+          const fetchCount = mockApi.getConversation.mock.calls.length;
+          expect(clickDownload).not.toHaveBeenCalled();
+          await act(async () => {
+            resolveHistory({ name: 'Slow chat', log: [{ role: 'user', content: 'Full history' }] });
+          });
+          expect(dialogIsClosed).toBe(true);
+          expect(fetchCount).toBe(1);
+          expect(clickDownload).toHaveBeenCalledTimes(1);
+          expect(toast.success).toHaveBeenCalledTimes(1);
+        } finally {
+          clickDownload.mockRestore();
+          URL.createObjectURL = createObjectURL;
+          URL.revokeObjectURL = revokeObjectURL;
+        }
+      }
+    );
+
+    it.each([
+      { label: 'Export as Markdown', check: (blob: string) => expect(blob).toContain('MSG-0;') },
+      {
+        label: 'Export as JSON',
+        check: (blob: string) => {
+          const parsed = JSON.parse(blob);
+          expect(parsed.messages).toHaveLength(120);
+          expect(parsed.messages[0].content).toBe('MSG-0;');
+        },
+      },
+    ])('$label of a long conversation includes its first message', async ({ label, check }) => {
+      const all = Array.from({ length: 120 }, (_, i) => ({
+        role: i % 2 ? ('assistant' as const) : ('user' as const),
+        content: `MSG-${i};`,
+      }));
+      mockApi.getConversation.mockResolvedValue({ name: 'c', log: all, branches: {} });
+      updateConversation('c1', {
+        data: { id: 'c1', name: 'c', log: all.slice(70), branches: {} } as never,
+      });
+      conversations$.get('c1').hasMoreBefore.set(true);
+      conversations$.get('c1').logOffset.set(70);
+      selectedConversation$.set('c1');
+
+      const blobs: string[] = [];
+      const RealBlob = global.Blob;
+      const origCreateObjectURL = URL.createObjectURL;
+      const origRevokeObjectURL = URL.revokeObjectURL;
+      global.Blob = class {
+        constructor(parts: string[]) {
+          blobs.push(parts.join(''));
+        }
+      } as never;
+      URL.createObjectURL = jest.fn(() => 'blob:x');
+      URL.revokeObjectURL = jest.fn();
+
+      try {
+        renderCommandPalette();
+        act(() => {
+          fireEvent.keyDown(document, { key: 'k', metaKey: true });
+        });
+        const item = await screen.findByText(label);
+        fireEvent.click(item);
+        await waitFor(() => expect(blobs).toHaveLength(1));
+        check(blobs[0]);
+      } finally {
+        global.Blob = RealBlob;
+        URL.createObjectURL = origCreateObjectURL;
+        URL.revokeObjectURL = origRevokeObjectURL;
+      }
     });
   });
 });

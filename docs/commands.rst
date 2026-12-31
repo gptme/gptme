@@ -110,6 +110,10 @@ Create a copy of the current conversation with a new name.
 
    /fork my-experiment
 
+You continue in the copy, and the original can be opened in another terminal. If the
+conversation keeps its files in its own folder (``-w @log``), the copy gets its own
+copy of them.
+
 /delete
 ^^^^^^^
 

@@ -71,6 +71,36 @@ describe('processConnectionFromHash #code= confirmation', () => {
     expect(getActiveServer()?.baseUrl).toBe(INSTANCE);
   });
 
+  it('stores the account the server names, bound to the pass it came with', async () => {
+    addCurrent({ isPreset: true, baseUrl: 'http://127.0.0.1:5700' });
+    global.fetch = jest.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        userToken: 'gptme_pat_one',
+        instanceUrl: INSTANCE,
+        instanceId: 'inst-1',
+        userId: 'account-1',
+      }),
+    })) as unknown as typeof fetch;
+
+    await processConnectionFromHash('code=abc');
+    expect(getActiveServer()?.passAccount).toEqual({ token: 'gptme_pat_one', id: 'account-1' });
+
+    // Signing in again, as a server that does not name the account, drops it.
+    global.fetch = jest.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        userToken: 'gptme_pat_two',
+        instanceUrl: INSTANCE,
+        instanceId: 'inst-1',
+      }),
+    })) as unknown as typeof fetch;
+    setLocation('https://chat.example/chat#code=def');
+    await processConnectionFromHash('code=def');
+    expect(getActiveServer()?.authToken).toBe('gptme_pat_two');
+    expect(getActiveServer()?.passAccount ?? null).toBeNull();
+  });
+
   it('does not ask on a first visit to the hosted app', async () => {
     addCurrent({ isPreset: true, baseUrl: 'http://127.0.0.1:5700' });
 

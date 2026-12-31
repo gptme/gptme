@@ -754,14 +754,15 @@ def _spawn_review_session(
     untrusted PR content, so widening this is an explicit opt-in — see the trust
     boundary note above :data:`REVIEW_TOOL_PRESETS`.
 
-    ``cwd`` is the verified checkout. ``None`` (the default) inherits the
-    caller's, unchanged from before. For a file-reading preset, tracked files at
-    its verified HEAD are exported into a temporary tree and exposed only via
-    ``GPTME_READ_ROOT``. The child itself runs from a separate empty directory,
-    so attacker-controlled project configuration cannot execute context commands,
-    script hooks, or plugins. This also excludes untracked secrets and Git
-    metadata while ensuring reads see the verified commit rather than local
-    modifications (see :func:`_verify_review_checkout`).
+    The child always runs from an empty directory. The caller's may be a checkout
+    of the PR, whose project configuration, context commands, script hooks,
+    plugins and Python modules must not reach the reviewer.
+
+    ``cwd`` is the verified checkout, used by a file-reading preset only: tracked
+    files at its verified HEAD are exported into a temporary tree and exposed via
+    ``GPTME_READ_ROOT``. This excludes untracked secrets and Git metadata and
+    ensures reads see the verified commit rather than local modifications (see
+    :func:`_verify_review_checkout`).
 
     Returns ``("", {"exit_reason": "error", ...})`` on failure.
     """
@@ -772,19 +773,17 @@ def _spawn_review_session(
     for k in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CC_SESSION_ID", "CC_MODEL"):
         env.pop(k, None)
     review_tree: tempfile.TemporaryDirectory[str] | None = None
-    runtime_dir: tempfile.TemporaryDirectory[str] | None = None
     if _preset_grants_file_reads(tool_preset):
         if cwd is None:  # Runtime tripwire: every file-reading spawn is confined.
             raise click.ClickException(
                 "A file-reading reviewer requires a verified checkout directory."
             )
         review_tree = _materialize_review_tree(cwd)
-        runtime_dir = tempfile.TemporaryDirectory(prefix="gptme-review-runtime-")
-        cwd = runtime_dir.name
         env[_READ_ROOT_ENV] = review_tree.name
 
     cmd = [
         sys.executable,
+        "-P",  # Never import from the directory it starts in.
         "-m",
         "gptme",
         "--non-interactive",
@@ -793,11 +792,10 @@ def _spawn_review_session(
         "json",
         "--tools",
         tools_arg,
-    ]
-    if review_tree is not None:
         # Defense in depth: suppress workspace prompt context explicitly, even
         # though the child starts in a separate config-free directory.
-        cmd.append("--no-workspace")
+        "--no-workspace",
+    ]
     if model is not None:
         cmd.extend(["--model", model])
     output_marker = f"{_REVIEW_OUTPUT_MARKER}_{os.urandom(16).hex()}"
@@ -805,6 +803,7 @@ def _spawn_review_session(
     cmd.extend(["--", "-"])
 
     start = time.monotonic()
+    runtime_dir = tempfile.TemporaryDirectory(prefix="gptme-review-runtime-")
     try:
         completed = subprocess.run(
             cmd,
@@ -813,7 +812,7 @@ def _spawn_review_session(
             text=True,
             timeout=timeout,
             env=env,
-            cwd=cwd,
+            cwd=runtime_dir.name,
             check=False,
         )
     except subprocess.TimeoutExpired as exc:
@@ -836,8 +835,7 @@ def _spawn_review_session(
     except OSError as exc:
         raise click.ClickException(f"Failed to spawn review session: {exc}") from exc
     finally:
-        if runtime_dir is not None:
-            runtime_dir.cleanup()
+        runtime_dir.cleanup()
         if review_tree is not None:
             review_tree.cleanup()
 

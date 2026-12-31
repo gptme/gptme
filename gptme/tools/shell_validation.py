@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..guards._secret_reach import AG_NUMBER
+from ..guards._shell_heredoc import _BASH_BLANKS
 from ..guards.denylist import (
     _HINT_EXPANDED_PATH as _HINT_EXPANDED_PATH,
 )
@@ -883,6 +884,9 @@ _PARAMETER_RE = re.compile(
     r"|[0-9@*#?$!-]"
 )
 
+# Each ``cd`` can double the folders that a command may run in.
+_MAX_FOLDERS = 16
+
 # Allowlisted commands that never open a file their arguments name.
 _ARGUMENTS_ARE_TEXT = frozenset({"echo", "pwd", "type", "which"})
 
@@ -1110,13 +1114,19 @@ def _has_sensitive_args(cmd: str, cwd: Path | None = None) -> bool:
                     return True
             else:
                 cwds.extend(d for d in destinations if d not in cwds)
+                if len(cwds) > _MAX_FOLDERS:
+                    return True
         elif _is_recursive_reader(name, args):
             roots = _recursive_roots(name, args)
             for root in roots:
                 if any(_contains_sensitive_location(root, base) for base in cwds):
                     return True
 
-    return False
+    # After a ``cd``, globs and searches read another folder. is_allowlisted() looks
+    # at the first one.
+    from ..guards.secret_path import reads_secret  # local: avoids a cycle
+
+    return any(reads_secret(cmd, base) for base in cwds[1:] if base is not None)
 
 
 def _resolve_symlinks(normalized: str, home: str) -> str:
@@ -1291,6 +1301,11 @@ def is_allowlisted(cmd: str, cwd: Path | None = None) -> bool:
     the command — it falls through to the normal confirmation prompt. See
     ``gptme/tools/shell_flags.py`` for the tables and the rationale.
     """
+    # Bash keeps ``\r``, ``\v``, ``\f`` and the Unicode spaces inside a word, while
+    # ``isspace()``, ``\s`` and ``split()`` below would end the word there.
+    if any(char.isspace() and char not in _BASH_BLANKS for char in cmd):
+        return False
+
     # A command line with more than one heredoc is not modelled by the region
     # finder: a later body can stay unmasked and hide a substitution behind a
     # leading ``#``. Refuse auto-approval rather than risk a bypass.

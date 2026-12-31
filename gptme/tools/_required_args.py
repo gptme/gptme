@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 
 _OPTIONAL = re.compile(r"(typing\.)?Optional\[")
 _UNION = re.compile(r"(typing\.)?Union\[")
+_LITERAL = re.compile(r"(typing\.)?Literal\[")
 
 
 def _top_level_union_members(text: str, separators: str = "|") -> list[str]:
@@ -41,13 +42,23 @@ def _type_text_accepts_null(text: str) -> bool:
     ``from __future__ import annotations``.
     """
     text = text.strip().strip("'\"")
-    if text.lower() in {"any", "none", "null", "typing.any"}:
+    if text.lower() in {
+        "any",
+        "none",
+        "nonetype",
+        "null",
+        "types.nonetype",
+        "typing.any",
+    }:
         return True
     members = _top_level_union_members(text)
     if len(members) > 1:  # ``Union[str, None] | int``: look inside each member
         return any(_type_text_accepts_null(m) for m in members)
     if _OPTIONAL.match(text):
         return True
+    if (match := _LITERAL.match(text)) and text.endswith("]"):
+        inner = _top_level_union_members(text[match.end() : -1], separators=",")
+        return any(m.strip() == "None" for m in inner)
     if (match := _UNION.match(text)) and text.endswith("]"):
         # ``Union[list[None], str]`` is not nullable: look at the top-level members only.
         inner = _top_level_union_members(text[match.end() : -1], separators=",|")

@@ -533,13 +533,15 @@ class TestBuildRestartArgv:
         monkeypatch.setattr(mod, "check_interface_available", lambda t: None)
         assert build_restart_argv("tui", "cli", "c", ["gptme"]) == [
             str(tmp_path / "python"),
+            "-P",
             "-m",
             "gptme.tui.main",
             "--name",
             "c",
         ]
-        assert build_restart_argv("cli", "tui", "c", ["gptme-tui"])[:3] == [
+        assert build_restart_argv("cli", "tui", "c", ["gptme-tui"])[:4] == [
             str(tmp_path / "python"),
+            "-P",
             "-m",
             "gptme",
         ]

@@ -12,6 +12,7 @@ import pytest
 if TYPE_CHECKING:
     from pathlib import Path
 
+from gptme.tools._hashline_blocks import resolve_block_end
 from gptme.tools._hashline_snapshot import (
     clear as clear_snapshots,
 )
@@ -28,7 +29,6 @@ from gptme.tools.hashline_edit import (
     ParseError,
     _apply_operations,
     _parse_operations,
-    _resolve_block_end,
     execute_hashline_edit,
     tool,
 )
@@ -1120,7 +1120,7 @@ class TestReadIntegrationWithoutHashline:
 
 
 # ---------------------------------------------------------------------------
-# Block resolution (_resolve_block_end)
+# Block resolution (resolve_block_end)
 # ---------------------------------------------------------------------------
 
 
@@ -1129,19 +1129,19 @@ class TestResolveBlockEnd:
         content = "def foo():\n    x = 1\n    return x\n\ndef bar():\n    pass\n"
         lines = content.splitlines()
         # Block at line 1 (def foo) should end at line 3 (return x)
-        assert _resolve_block_end(lines, 1) == 3
+        assert resolve_block_end(lines, 1) == 3
 
     def test_single_line_block(self):
         content = "x = 1\ny = 2\n"
         lines = content.splitlines()
         # Line 1 has no indented body — block is just line 1
-        assert _resolve_block_end(lines, 1) == 1
+        assert resolve_block_end(lines, 1) == 1
 
     def test_nested_blocks(self):
         content = "class Foo:\n    def method(self):\n        return 1\n\n    def other(self):\n        return 2\n"
         lines = content.splitlines()
         # Block at line 1 (class Foo) ends at line 6 (last method body)
-        assert _resolve_block_end(lines, 1) == 6
+        assert resolve_block_end(lines, 1) == 6
 
     def test_blank_lines_inside_body_absorbed(self):
         content = (
@@ -1149,28 +1149,28 @@ class TestResolveBlockEnd:
         )
         lines = content.splitlines()
         # Blank line (line 3) is inside the body; block ends at line 5
-        assert _resolve_block_end(lines, 1) == 5
+        assert resolve_block_end(lines, 1) == 5
 
     def test_if_block(self):
         content = "if x:\n    do_a()\n    do_b()\ndo_c()\n"
         lines = content.splitlines()
-        assert _resolve_block_end(lines, 1) == 3
+        assert resolve_block_end(lines, 1) == 3
 
     def test_last_function_in_file(self):
         content = "def foo():\n    return 1\n"
         lines = content.splitlines()
-        assert _resolve_block_end(lines, 1) == 2
+        assert resolve_block_end(lines, 1) == 2
 
     def test_out_of_range_raises(self):
         lines = ["a", "b"]
         with pytest.raises(ValueError, match="out of range"):
-            _resolve_block_end(lines, 5)
+            resolve_block_end(lines, 5)
 
     def test_if_elif_else_absorbed(self):
         content = "if x:\n    do_a()\nelif y:\n    do_b()\nelse:\n    do_c()\ndo_d()\n"
         lines = content.splitlines()
         # Block at line 1 (if x) must absorb elif/else through line 6
-        assert _resolve_block_end(lines, 1) == 6
+        assert resolve_block_end(lines, 1) == 6
 
     def test_try_except_finally_absorbed(self):
         content = (
@@ -1183,14 +1183,14 @@ class TestResolveBlockEnd:
             "after()\n"
         )
         lines = content.splitlines()
-        assert _resolve_block_end(lines, 1) == 6
+        assert resolve_block_end(lines, 1) == 6
 
     def test_same_indent_non_continuation_not_absorbed(self):
         # A same-indentation line that is not elif/else/except/finally still
         # terminates the block (e.g. an unrelated statement after an if).
         content = "if x:\n    do_a()\nelifish_var = 1\n"
         lines = content.splitlines()
-        assert _resolve_block_end(lines, 1) == 2
+        assert resolve_block_end(lines, 1) == 2
 
     def test_multiline_function_header(self):
         content = (
@@ -1201,26 +1201,26 @@ class TestResolveBlockEnd:
             "    return first\n"
             "after()\n"
         )
-        assert _resolve_block_end(content.splitlines(), 1) == 5
+        assert resolve_block_end(content.splitlines(), 1) == 5
 
     def test_multiline_if_header(self):
         content = "if (\n    first\n    and second\n):\n    act()\nafter()\n"
-        assert _resolve_block_end(content.splitlines(), 1) == 5
+        assert resolve_block_end(content.splitlines(), 1) == 5
 
     def test_comment_bracket_does_not_hold_header_open(self):
         content = "def foo(  # unmatched ]\n    value,\n):\n    return value\nafter()\n"
-        assert _resolve_block_end(content.splitlines(), 1) == 4
+        assert resolve_block_end(content.splitlines(), 1) == 4
 
     def test_non_python_else_section_not_absorbed(self):
         content = "commands:\n  - run\nelse:\n  - cleanup\n"
-        assert _resolve_block_end(content.splitlines(), 1) == 2
+        assert resolve_block_end(content.splitlines(), 1) == 2
 
     def test_comment_between_clauses_does_not_strand_else(self):
         # A same-indentation comment before else/except/etc. must not end the
         # block early — the else clause is still part of the same statement.
         content = "if x:\n    do_a()\n# comment\nelse:\n    do_b()\ndo_c()\n"
         lines = content.splitlines()
-        assert _resolve_block_end(lines, 1) == 5
+        assert resolve_block_end(lines, 1) == 5
 
     def test_multiple_comments_between_clauses_absorbed(self):
         content = (
@@ -1233,39 +1233,39 @@ class TestResolveBlockEnd:
             "after()\n"
         )
         lines = content.splitlines()
-        assert _resolve_block_end(lines, 1) == 6
+        assert resolve_block_end(lines, 1) == 6
 
     def test_comment_with_no_following_continuation_not_absorbed(self):
         # A trailing same-indentation comment with no continuation clause after
         # it must not be pulled into the block, nor extend past it.
         content = "if x:\n    do_a()\n# trailing comment\nprint('done')\n"
         lines = content.splitlines()
-        assert _resolve_block_end(lines, 1) == 2
+        assert resolve_block_end(lines, 1) == 2
 
     def test_unclosed_bracket_header_raises_instead_of_eating_file(self):
         # A header whose bracket never closes must NOT absorb to EOF — that
         # would make PUT N*: silently truncate the rest of the file.
         content = "def foo(\n    x,\nunrelated = 1\nmore = 2\n"
         with pytest.raises(ValueError, match="unterminated bracket"):
-            _resolve_block_end(content.splitlines(), 1)
+            resolve_block_end(content.splitlines(), 1)
 
     def test_unmatched_paren_in_prose_raises(self):
         # hashline_edit edits any file, not just Python: an unmatched paren in
         # plain text must not swallow the remainder of the document.
         content = "- item (see note\n- item two\n- item three\n"
         with pytest.raises(ValueError, match="unterminated bracket"):
-            _resolve_block_end(content.splitlines(), 1)
+            resolve_block_end(content.splitlines(), 1)
 
     def test_unterminated_triple_quote_raises(self):
         content = 'x = """\nline a\nline b\n'
         with pytest.raises(ValueError, match="unterminated string"):
-            _resolve_block_end(content.splitlines(), 1)
+            resolve_block_end(content.splitlines(), 1)
 
     def test_multiline_string_header_absorbs_string_body(self):
         # The header opens a triple-quoted string: the block runs to its close,
         # not just the opening line.
         content = 'x = """\nline a\nline b\n"""\ny = 2\n'
-        assert _resolve_block_end(content.splitlines(), 1) == 4
+        assert resolve_block_end(content.splitlines(), 1) == 4
 
     def test_dedented_string_body_does_not_end_block(self):
         # A left-aligned line inside a triple-quoted string in the body has
@@ -1273,16 +1273,16 @@ class TestResolveBlockEnd:
         content = (
             'def foo():\n    x = """\ntext at column 0\n"""\n    return 1\nafter()\n'
         )
-        assert _resolve_block_end(content.splitlines(), 1) == 5
+        assert resolve_block_end(content.splitlines(), 1) == 5
 
     def test_indented_docstring_still_resolves(self):
         content = 'def foo():\n    """Doc\n    more\n    """\n    return 1\nafter()\n'
-        assert _resolve_block_end(content.splitlines(), 1) == 5
+        assert resolve_block_end(content.splitlines(), 1) == 5
 
     def test_brace_delimited_block_resolves(self):
         # C-style braces close the header scan at the matching brace.
         content = "if (x) {\n    foo();\n}\nafter();\n"
-        assert _resolve_block_end(content.splitlines(), 1) == 3
+        assert resolve_block_end(content.splitlines(), 1) == 3
 
 
 # ---------------------------------------------------------------------------
@@ -1310,7 +1310,7 @@ class TestContinuationHeaders:
         original += "after()\n"
         compile(original, "before.py", "exec")
         assert (
-            _resolve_block_end(original.splitlines(), 1)
+            resolve_block_end(original.splitlines(), 1)
             == len(original.splitlines()) - 1
         )
         f = tmp_path / "continuation.py"
@@ -1941,3 +1941,22 @@ def test_hashline_edit_preserves_trailing_content_cr(
     assert "applied" in messages[0].lower()
     last = b"LAST" if mode == "edit" else b"last"
     assert target.read_bytes() == b"first\r\r\nnew\r\n" + last + b"\r\n"
+
+
+@pytest.mark.parametrize(
+    ("ops", "expected"),
+    [
+        ("PUT 1.=1:\n+uno", "uno\r\ntwo\r\n"),
+        ("PUT <1:\n+zero", "zero\r\none\r\ntwo\r\n"),
+        ("CUT 1.=1 @r\nPUT >2 @r", "two\r\none\r\n"),
+    ],
+)
+def test_edit_of_the_first_line_keeps_the_byte_order_mark(tmp_path, ops, expected):
+    path = tmp_path / "a.csv"
+    path.write_bytes("\ufeffone\r\ntwo\r\n".encode())
+    tag = store_snapshot(str(path), read_text_lf(path))
+
+    msgs = _msgs(execute_hashline_edit(f"[{path}#{tag}]\n{ops}\n", [str(path)], None))
+
+    assert "applied" in msgs[-1], msgs
+    assert path.read_bytes() == ("\ufeff" + expected).encode()

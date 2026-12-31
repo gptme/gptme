@@ -14,6 +14,12 @@ if typing.TYPE_CHECKING:
 
 # Global cache mapping hashes to token counts
 _token_cache: dict[tuple[str, str], int] = {}
+_token_cache_lock = threading.Lock()
+
+# A conversation is counted from its first message to its last. With more messages
+# than entries here, each lookup finds that its entry was just dropped, and every
+# count starts from nothing. An entry takes about 300 bytes.
+_TOKEN_CACHE_MAX = 20_000
 
 # Cache for successfully loaded tokenizers (keyed by model name).
 # Unlike @lru_cache, failed loads (timeout / offline) are NOT stored here,
@@ -333,8 +339,10 @@ def len_tokens(content: "str | Message | list[Message]", model: str) -> int:
     # Check cache using hash
     content_hash = _hash_content(content)
     cache_key = (content_hash, model)
-    if cache_key in _token_cache:
-        return _token_cache[cache_key]
+    with _token_cache_lock:
+        cached = _token_cache.get(cache_key)
+    if cached is not None:
+        return cached
 
     # Calculate and cache
     tokenizer = get_tokenizer(model)
@@ -343,11 +351,12 @@ def len_tokens(content: "str | Message | list[Message]", model: str) -> int:
         # Only cache real token counts — approximations are not cached so that
         # accurate counts are used if the tokenizer later becomes available
         # (e.g. after network recovery in an offline environment).
-        _token_cache[cache_key] = count
-        # Limit cache size by removing oldest entries if needed
-        if len(_token_cache) > 1000:
-            # Remove first item (oldest in insertion order)
-            _token_cache.pop(next(iter(_token_cache)))
+        with _token_cache_lock:
+            _token_cache[cache_key] = count
+            # Limit cache size by removing oldest entries if needed
+            while len(_token_cache) > _TOKEN_CACHE_MAX and _token_cache:
+                # Remove first item (oldest in insertion order)
+                _token_cache.pop(next(iter(_token_cache)), None)
     else:
         # Approximate: ~4 characters per token for English text
         count = len(content) // 4

@@ -223,6 +223,7 @@ from .pending_approvals import (
     clear_pending_approvals,
     save_pending_approvals,
 )
+from .session_cwd import run_command_at_cwd
 from .workspace_api import _open_beneath, _send_raw
 
 if TYPE_CHECKING:
@@ -3587,12 +3588,12 @@ def api_conversation_post(conversation_id: str):
     running = False
     try:
         CostTracker.ensure_session(session_id_for_logdir(log.logdir))
+        chat_config = _load_execution_config(logdir)
+        if isinstance(chat_config, tuple):
+            return chat_config
         if tool_allowlist is None:
             # A plain message needs no tools, a command its conversation's own, as
             # a step does: this thread can still have those of another conversation.
-            chat_config = _load_execution_config(logdir)
-            if isinstance(chat_config, tuple):
-                return chat_config
             if error := _init_request_tools(chat_config):
                 return error
         shown = list(log.log.messages)  # what an open page shows
@@ -3628,12 +3629,17 @@ def api_conversation_post(conversation_id: str):
                 message_added(msg, log),
             )
 
+        def _run_command() -> None:
+            for resp in handle_cmd(msg.content, log, from_user=True):
+                _emit(resp)
+
         note: Message | None = None
         failed = False
         try:
             with capture_printed() as printed:
-                for resp in handle_cmd(msg.content, log, from_user=True):
-                    _emit(resp)
+                run_command_at_cwd(
+                    conversation_id, branch, chat_config.workspace, _run_command
+                )
             # For skill commands: emit only when the handler did not undo the
             # message (log length stayed at or above the pre-responses baseline).
             if _is_skill and len(log.log.messages) >= _len_after_cmd_append:
@@ -3724,9 +3730,20 @@ def api_conversation_post(conversation_id: str):
                     "message": msg2dict(note, log.workspace, log.logdir),
                 },
             )
+        # Other open pages keep the old name until they hear of the new one.
+        config_after = ChatConfig.from_logdir(logdir, create_workspace=False)
+        if config_after.name != chat_config.name:
+            changed_event: ConfigChangedEvent = {
+                "type": "config_changed",
+                "config": _conversation_config_response(config_after, conversation_id),
+                "changed_fields": ["name"],
+            }
+            SessionManager.add_event(conversation_id, changed_event)
         return flask.jsonify(answer)
     finally:
         if running:
+            # A command can also add (`/fork`) or remove conversations.
+            _invalidate_conversations_cache()
             _remember_client_id(conversation_id, client_id, branch, answer)
         command_log_lock.close()
         SessionManager.finish_command(conversation_id)
@@ -5489,7 +5506,7 @@ def api_agents():
         path = conv.agent_path
         if path not in agent_map:
             agent_map[path] = {
-                "name": conv.agent_name or path.split("/")[-1],
+                "name": conv.agent_name or Path(path).name,
                 "path": path,
                 "has_avatar": conv.agent_avatar is not None,
                 "urls": conv.agent_urls,

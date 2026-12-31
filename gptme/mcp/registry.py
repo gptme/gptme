@@ -11,7 +11,7 @@ import re
 import shlex
 from dataclasses import dataclass, field, replace
 from typing import Any
-from urllib.parse import SplitResult, quote, urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 import tomlkit
 
@@ -548,6 +548,12 @@ class MCPRegistry:
             response.raise_for_status()
 
             data = response.json()
+            if not isinstance(data, dict):
+                logger.warning(
+                    "Failed to parse registry response: expected JSON object, "
+                    f"got {type(data).__name__}"
+                )
+                return []
             results = []
 
             # The API returns servers in a 'servers' array
@@ -749,16 +755,14 @@ class MCPRegistry:
         Get detailed information about a specific server.
 
         Args:
-            name: Server name or ID
+            name: Server name
 
         Returns:
             MCPServerInfo object or None if not found. Without an exact match
             it is the first server whose name contains ``name``, with
             ``partial_match`` set.
         """
-        # First try to get by exact name from official registry
-        requests = _get_requests()
-
+        # The registry has no route for one server by its name alone, so search.
         # Without `latest` the registry lists every version, the oldest first.
         results = self.search_official_registry(name, limit=100, latest=True)
 
@@ -767,114 +771,18 @@ class MCPRegistry:
             if server.name.lower() == name.lower():
                 return server
 
-        # Query explicit namespaced IDs as well as likely UUIDs directly.
-        if "/" in name or (len(name) > 20 and "-" in name):
-            try:
-                encoded_name = quote(name, safe="")
-                url = f"{self.OFFICIAL_REGISTRY_URL}/{self.OFFICIAL_REGISTRY_API_VERSION}/servers/{encoded_name}"
-                response = requests.get(url, timeout=10)
-                response.raise_for_status()
-
-                item = response.json()
-                if not isinstance(item, dict):
-                    raise ValueError("Registry detail response must be an object")
-                config = item.get("config")
-                metadata = item.get("metadata")
-                if config is None:
-                    config = {}
-                if metadata is None:
-                    metadata = {}
-                if not isinstance(config, dict) or not isinstance(metadata, dict):
-                    raise ValueError("Registry config and metadata must be objects")
-                args = config.get("args")
-                tags = metadata.get("tags")
-                if args is None:
-                    args = []
-                if tags is None:
-                    tags = []
-                if not all(
-                    isinstance(values, list)
-                    and all(isinstance(value, str) for value in values)
-                    for values in (args, tags)
-                ):
-                    raise ValueError("Registry args and tags must be lists of strings")
-
-                raw_name = item.get("name")
-                if raw_name is not None and not isinstance(raw_name, str):
-                    raise ValueError("Registry detail name must be a string")
-                raw_id = item.get("id")
-                if raw_id is not None and not isinstance(raw_id, str):
-                    raise ValueError("Registry detail id must be a string")
-                resolved_name = (
-                    raw_name
-                    if isinstance(raw_name, str) and raw_name.strip()
-                    else (raw_id if isinstance(raw_id, str) and raw_id.strip() else "")
-                )
-                if not resolved_name:
-                    raise ValueError(
-                        "Registry detail response must include a non-empty string name or id"
-                    )
-                # A UUID resolves to its canonical name, but a namespaced ID asked
-                # for by name has one possible answer: a name or a namespaced id
-                # that says a different server must not be presented as the one
-                # that was requested. A UUID id is not a second identity, so it is
-                # left alone.
-                if "/" in name:
-                    requested = name.strip().lower()
-                    if resolved_name.strip().lower() != requested:
-                        raise ValueError(
-                            "Registry detail response named a different server"
-                        )
-                    if (
-                        isinstance(raw_id, str)
-                        and "/" in raw_id
-                        and raw_id.strip().lower() != requested
-                    ):
-                        raise ValueError(
-                            "Registry detail response id named a different server"
-                        )
-
-                text_fields = [
-                    item.get("description"),
-                    config.get("command"),
-                    metadata.get("author"),
-                    item.get("repository", metadata.get("repository")),
-                    metadata.get("version"),
-                ]
-                if any(
-                    value is not None and not isinstance(value, str)
-                    for value in text_fields
-                ):
-                    raise ValueError("Registry detail text fields must be strings")
-                description, command, author, repository, version = (
-                    "" if value is None else value for value in text_fields
-                )
-
-                return MCPServerInfo(
-                    name=resolved_name,
-                    description=description,
-                    command=command,
-                    args=args,
-                    url=(
-                        config["url"]
-                        if is_acceptable_remote_url(config.get("url"))
-                        else ""
-                    ),
-                    registry="official",
-                    tags=tags,
-                    author=author,
-                    repository=repository,
-                    version=version,
-                    install_command="",
-                )
-            except (requests.RequestException, ValueError):
-                pass
-
         # Return first partial match if no exact match found
         if results:
             return replace(results[0], partial_match=True)
 
         return None
+
+
+def _printable(text: str) -> str:
+    """Anyone can publish a registry entry, so escape terminal control characters."""
+    from ..config.trust import sanitize_for_prompt
+
+    return sanitize_for_prompt(text, allow_newlines=True)
 
 
 def format_server_list(servers: list[MCPServerInfo]) -> str:
@@ -902,7 +810,7 @@ def format_server_list(servers: list[MCPServerInfo]) -> str:
             output.append(f"   Install: `{server.install_command}`")
         output.append("")
 
-    return "\n".join(output)
+    return _printable("\n".join(output))
 
 
 def format_server_details(server: MCPServerInfo) -> str:
@@ -1007,4 +915,4 @@ def format_server_details(server: MCPServerInfo) -> str:
             + ". Load this server with an explicit `url`/`headers` override."
         )
 
-    return "\n".join(output)
+    return _printable("\n".join(output))

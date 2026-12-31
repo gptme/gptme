@@ -53,6 +53,18 @@ def _only_cut_short(data: bytes, *, complete: bool) -> bool:
     return True
 
 
+def keep_bom(original: str, content: str) -> str:
+    """Return ``content`` with the byte order mark that ``original`` starts with.
+
+    A model sees the mark as an invisible character at best, so it leaves it out
+    when it writes the first line again. Windows PowerShell 5.1 and Excel need it
+    to read a file as UTF-8.
+    """
+    if content and original.startswith("\ufeff") and not content.startswith("\ufeff"):
+        return "\ufeff" + content
+    return content
+
+
 def guess_text(data: bytes, *, complete: bool = True) -> tuple[str, str] | None:
     """Decode bytes that are not valid UTF-8, or return None if they aren't text.
 

@@ -171,7 +171,7 @@ class TestChatsListJson:
 def _make_log_manager_with_messages(messages: list[Message]):
     """Create a mock LogManager with given messages."""
     mock = MagicMock()
-    mock.log = messages
+    mock.full_log = messages
     return mock
 
 
