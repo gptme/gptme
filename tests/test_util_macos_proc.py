@@ -50,18 +50,24 @@ def test_a_child_that_inherited_the_pipe_shows_the_same_ends():
         os.close(write_end)
 
 
-def test_pipe_descriptors_finds_them_all(monkeypatch: pytest.MonkeyPatch):
-    pipes = [os.pipe() for _ in range(60)]
+def test_pipe_descriptors_finds_a_high_one_among_few():
+    """The kernel cuts the list at a descriptor number, not at a full buffer."""
+    resource = pytest.importorskip("resource")
+    read_end, write_end = os.pipe()
+    limits = resource.getrlimit(resource.RLIMIT_NOFILE)
     try:
-        ends = {fd for pipe in pipes for fd in pipe}
-        assert ends <= set(macos_proc.pipe_descriptors(os.getpid()))
-        # More descriptors than the first request has room for.
-        monkeypatch.setattr(macos_proc, "_FIRST_ROOM", 16)
-        assert ends <= set(macos_proc.pipe_descriptors(os.getpid()))
+        resource.setrlimit(resource.RLIMIT_NOFILE, (4096, limits[1]))
+        for high in (300, 3000):
+            os.dup2(write_end, high)
+            try:
+                found = macos_proc.pipe_descriptors(os.getpid())
+            finally:
+                os.close(high)
+            assert {read_end, write_end, high} <= set(found)
     finally:
-        for pipe in pipes:
-            for fd in pipe:
-                os.close(fd)
+        resource.setrlimit(resource.RLIMIT_NOFILE, limits)
+        os.close(read_end)
+        os.close(write_end)
 
 
 def test_failures_are_the_same_errors_as_from_proc():

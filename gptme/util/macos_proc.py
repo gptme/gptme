@@ -25,8 +25,6 @@ _PROC_FDINFO = struct.Struct("=iI")
 # struct pipe_fdinfo: the handles of this end of the pipe and of the other one.
 _PIPE_FDINFO = struct.Struct("=160xQQ8x")
 
-_FIRST_ROOM = 256  # descriptors
-
 
 @functools.lru_cache(maxsize=1)
 def _libc() -> ctypes.CDLL:
@@ -85,22 +83,27 @@ def pipe_ends(pid: int, fd: int) -> tuple[int, int]:
     return this, other
 
 
+def _list_descriptors(pid: int, buffer: ctypes.Array | None) -> int:
+    ctypes.set_errno(0)
+    size = _libc().proc_pidinfo(
+        pid, _PROC_PIDLISTFDS, 0, buffer, len(buffer) if buffer else 0
+    )
+    if size <= 0 and ctypes.get_errno():
+        _raise_errno()
+    return size
+
+
 def pipe_descriptors(pid: int) -> list[int]:
     """The descriptors of ``pid`` that are pipes.
 
     Raises PermissionError for another user's process.
     """
-    room = _FIRST_ROOM
-    while True:
-        buffer = ctypes.create_string_buffer(room * _PROC_FDINFO.size)
-        ctypes.set_errno(0)
-        size = _libc().proc_pidinfo(pid, _PROC_PIDLISTFDS, 0, buffer, len(buffer))
-        if size <= 0 and ctypes.get_errno():
-            _raise_errno()
-        if size < len(buffer):
-            return [
-                fd
-                for fd, kind in _PROC_FDINFO.iter_unpack(buffer.raw[:size])
-                if kind == _PROX_FDTYPE_PIPE
-            ]
-        room *= 4  # A full buffer may have cut the list short.
+    # Without a buffer, the answer is the size of the whole descriptor table. A
+    # smaller buffer can lose high descriptors without being full.
+    buffer = ctypes.create_string_buffer(max(_list_descriptors(pid, None), 1))
+    size = _list_descriptors(pid, buffer)
+    return [
+        fd
+        for fd, kind in _PROC_FDINFO.iter_unpack(buffer.raw[:size])
+        if kind == _PROX_FDTYPE_PIPE
+    ]
