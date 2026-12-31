@@ -564,6 +564,20 @@ class TestSkillsReadFunction:
         result = _skills_read("python")
         assert "python-repl" in result
 
+    def test_lesson_show_finds_a_lesson_with_a_name_by_its_file(self):
+        """Only SKILL.md is skipped by file name, not any file with a `name:`."""
+        lesson = Lesson(
+            title="Avoid Placeholders",
+            category="tools",
+            description="",
+            body="Body of placeholders",
+            metadata=LessonMetadata(name="placeholders"),
+            path=Path("/lessons/tools/patch-placeholders.md"),
+        )
+        with patch("gptme.lessons.commands.LessonIndex") as index:
+            index.return_value.lessons = [lesson]
+            assert "Body of placeholders" in _lesson_show("patch-placeholders")
+
     def test_skills_read_prefers_the_whole_name(self):
         """The name "git" opens "git", not the first one with "git" in its name."""
 

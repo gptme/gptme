@@ -176,7 +176,7 @@ def _lesson_show(lesson_name: str) -> str:
             lesson_name,
             lambda x: x.title,
             # A skill's file is always called SKILL.md.
-            lambda x: None if x.metadata.name else x.path.stem,
+            lambda x: None if x.path.name == "SKILL.md" else x.path.stem,
         )
         if lesson is None:
             return f"Lesson not found: {lesson_name}"
@@ -306,7 +306,7 @@ def _skills_read(name: str) -> str:
             lambda x: x.metadata.name,
             lambda x: x.title,
             # A skill's file is always called SKILL.md.
-            lambda x: None if x.metadata.name else x.path.stem,
+            lambda x: None if x.path.name == "SKILL.md" else x.path.stem,
         )
         if item is None:
             return f"Skill or lesson not found: {name}"
