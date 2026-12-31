@@ -124,6 +124,12 @@ _NATIVE_PARTS = [
     "@save(c8): {",
     "@shell(c9):",
     "@app.route(x): }",
+    "@shell(a)(b): {",
+    "@(a): {",
+    "@((a): {",
+    "@shell(ä_²): {",
+    "@shell(c1): \n\t{",
+    "@shell(c1): \n@shell(c2): {",
     '{"command": "ls"}',
     "function f() { return {}; }",
     "}",
@@ -134,6 +140,12 @@ _NATIVE_PARTS = [
 _XML_PARTS = [
     "<tool-use>",
     "</tool-use>",
+    "</tool-use >",
+    "</tool-use\t>",
+    "</tool-use\n>",
+    "</function_calls >",
+    "</function_calls\t>",
+    "</function_calls\n>",
     "<shell>ls",
     "</shell>",
     "<shell>ls</shell>",
@@ -187,6 +199,152 @@ def test_large_call_is_parsed_once(tool_format):
         if _tooluse_break_check_char(char) and gate.may_complete(text[: i + 1], char)
     ]
     assert checks == [len(text) - 1]
+
+
+@pytest.mark.parametrize("wrapper", ["tool-use", "function_calls"])
+@pytest.mark.parametrize("space", ["", " ", "\t", "\r", "\n", " \n\t"])
+@pytest.mark.parametrize("chunk_size", [1, 7, 1000])
+@pytest.mark.parametrize("break_on_tooluse", [False, True])
+def test_reply_stream_xml_closing_tag_matches_parser(
+    monkeypatch, wrapper, space, chunk_size, break_on_tooluse
+):
+    """Use the real reply loop and parser, including the review's spaced end tags."""
+    from gptme.llm import _reply_stream, _StreamWithMetadata
+    from gptme.message import Message
+
+    init_tools(["shell"], include_mcp=False)
+    before = get_tool_format()
+    set_tool_format("xml")
+    body = (
+        "<shell>ls</shell>"
+        if wrapper == "tool-use"
+        else '<invoke name="shell">ls</invoke>'
+    )
+    call = f"<{wrapper}>{body}</{wrapper}{space}>"
+    raw = call + "\nThis must not follow a runnable call."
+    # The outer block extractor, unlike lxml alone, requires an exact end tag.
+    assert _runnable(call) is (not space)
+    expected = call if break_on_tooluse and not space else raw
+
+    def chunks():
+        for i in range(0, len(raw), chunk_size):
+            yield raw[i : i + chunk_size]
+
+    monkeypatch.setattr(
+        "gptme.llm._stream",
+        lambda *args, **kwargs: _StreamWithMetadata(chunks(), "mock/echo"),
+    )
+    monkeypatch.setattr("gptme.llm.rprint", lambda *args, **kwargs: None)
+    try:
+        result = _reply_stream(
+            [Message("user", "hi")],
+            "mock/echo",
+            None,
+            break_on_tooluse=break_on_tooluse,
+        )
+        assert result.content == expected
+    finally:
+        set_tool_format(before)
+
+
+@pytest.mark.parametrize("tool_format", ["tool"], indirect=True)
+@pytest.mark.parametrize("chunk_size", [1, 17, 100000])
+@pytest.mark.parametrize("break_on_tooluse", [False, True])
+def test_reply_stream_native_call(
+    monkeypatch, tool_format, chunk_size, break_on_tooluse
+):
+    from gptme.llm import _reply_stream, _StreamWithMetadata
+    from gptme.message import Message
+
+    init_tools(["save"], include_mcp=False)
+    call = "@save(c1): " + json.dumps({"path": "a", "content": "a } b > c " * 100})
+    raw = call + "\nThis must not follow a runnable call."
+    monkeypatch.setattr(
+        "gptme.llm._stream",
+        lambda *args, **kwargs: _StreamWithMetadata(
+            (raw[i : i + chunk_size] for i in range(0, len(raw), chunk_size)),
+            "mock/echo",
+        ),
+    )
+    monkeypatch.setattr("gptme.llm.rprint", lambda *args, **kwargs: None)
+    result = _reply_stream(
+        [Message("user", "hi")],
+        "mock/echo",
+        None,
+        break_on_tooluse=break_on_tooluse,
+    )
+    assert result.content == (call if break_on_tooluse else raw)
+
+
+@pytest.mark.parametrize("tool_format", ["tool"], indirect=True)
+def test_native_header_matches_parser(tool_format):
+    from gptme.tools.base import toolcall_re
+
+    rng = random.Random(8044)
+    parts = [
+        "@",
+        "a",
+        "(",
+        ")",
+        ":",
+        "{",
+        " ",
+        "\n",
+        "\r",
+        "\t",
+        "_",
+        ".",
+        "-",
+        "ä",
+        "²",
+        "中",
+        "a(b):",
+        "@shell(c1):",
+        "@(a):",
+        "@((a):",
+    ]
+    for _ in range(4000):
+        text = "".join(rng.choices(parts, k=rng.randint(0, 20))) + "{"
+        gate = ToolBreakGate()
+        for i, char in enumerate(text):
+            if char in "\n}":
+                gate._find_call(text[: i + 1])
+        assert gate._find_call(text) == bool(toolcall_re.search(text)), repr(text)
+
+
+@pytest.mark.parametrize("tool_format", ["tool"], indirect=True)
+@pytest.mark.parametrize("prefix", ["", "@malformed ", "@name(" + "x" * 1000])
+@pytest.mark.parametrize("native", [False, True])
+def test_gate_does_not_rescan_long_lines(tool_format, native, prefix):
+    """Count characters offered to searches, rather than asserting wall-clock timing."""
+
+    class CountedText(str):
+        scanned = 0
+
+        def __getitem__(self, key):
+            result = super().__getitem__(key)
+            type(self).scanned += 1 if isinstance(key, int) else len(result)
+            return result
+
+        def find(self, sub, start=0, end=None):
+            type(self).scanned += (len(self) if end is None else end) - start
+            return super().find(sub, start, len(self) if end is None else end)
+
+        def rfind(self, sub, start=0, end=None):
+            type(self).scanned += (len(self) if end is None else end) - start
+            return super().rfind(sub, start, len(self) if end is None else end)
+
+    source = prefix + "a } b > c " * 1000
+    text = (
+        "@save(c1): " + json.dumps({"path": "a", "content": source})
+        if native
+        else source
+    )
+    gate = ToolBreakGate()
+    for i, char in enumerate(text):
+        if _tooluse_break_check_char(char):
+            gate.may_complete(CountedText(text[: i + 1]), char)
+    assert CountedText.scanned < 10 * len(text)
 
 
 @pytest.mark.parametrize(

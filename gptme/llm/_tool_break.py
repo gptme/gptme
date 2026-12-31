@@ -9,8 +9,6 @@ import re
 
 from ..tools.base import get_tool_format
 
-# The start of a native call, as in ``tools.base.toolcall_re``, up to its JSON.
-_call_start_re = re.compile(r"^@[^\r\n]+?\([\w\-:\.]+\):\s*(?={)", re.MULTILINE)
 _json_event_re = re.compile(r'\\.|["{}]', re.DOTALL)
 _fence_re = re.compile(r"[^\S\n]*```")
 _xml_block_ends = ("</tool-use>", "</function_calls>")
@@ -41,6 +39,14 @@ class ToolBreakGate:
         self._depth = 0
         self._in_string = False
         self._give_up = False
+        self._line_pos = 0
+        self._line_start = 0
+        self._line_cr = False
+        self._line_fence: bool | None = None
+        self._header_state = "line_start"
+        self._header_has_name = False
+        self._header_id_chars = 0
+        self._header_same_line = True
 
     def may_complete(self, output: str, char: str) -> bool:
         """Whether to parse ``output``, which ends with ``char``, for a call."""
@@ -58,21 +64,70 @@ class ToolBreakGate:
             return True
         # Text on a fence line, or after a lone "\r" (a line end to the parser),
         # can confirm a markdown block before the newline does.
-        line = output.rfind("\n") + 1
-        in_markdown = _fence_re.match(output, line) or output.find("\r", line) >= 0
-        return self._closes_call(output) or bool(in_markdown)
+        # Search only newly appended text; even C-level scans of a whole long
+        # line on every brace would retain a quadratic term.
+        if (nl := output.rfind("\n", self._line_pos)) >= 0:
+            self._line_start = nl + 1
+            self._line_cr = False
+            self._line_fence = None
+        self._line_cr |= output.find("\r", max(self._line_pos, self._line_start)) >= 0
+        if self._line_fence is None:
+            # This path ends in `}`, so the line already has a non-space
+            # character and its fence status cannot change as it grows.
+            self._line_fence = bool(_fence_re.match(output, self._line_start))
+        self._line_pos = len(output)
+        return self._closes_call(output) or self._line_fence or self._line_cr
 
     def _find_call(self, output: str) -> bool:
         """Whether a native call is open, looking for its start if none is known."""
         if self._in_call:
             return True
-        if start := _call_start_re.search(output, self._pos):
-            self._in_call = True
-            self._pos = start.end()
-            return True
-        # Only white space may stand between a call's first line and its JSON, so
-        # a later match can't begin before the line that was just read.
-        self._pos = max(self._pos, output.rfind("\n", 0, len(output) - 1) + 1)
+        # Recognize ^@[^\r\n]+?\([\w\-:.]+\):\s*{ incrementally. A regex
+        # search would repeatedly scan a growing unfinished line, even in prose.
+        for i in range(self._pos, len(output)):
+            char = output[i]
+            state = self._header_state
+            if state == "space":
+                if char.isspace():
+                    if char in "\r\n":
+                        self._header_same_line = False
+                    continue
+                if char == "{":
+                    self._in_call = True
+                    self._pos = i  # the JSON scanner must count this brace
+                    self._header_state = "discard"
+                    return True
+                state = (
+                    "name"
+                    if self._header_same_line
+                    else "line_start"
+                    if i and output[i - 1] == "\n"
+                    else "discard"
+                )
+            if char == "\n":
+                state = "line_start"
+            elif char == "\r":
+                state = "discard"
+            elif state == "line_start":
+                state = "name" if char == "@" else "discard"
+                self._header_has_name = False
+            elif state != "discard":
+                if char == "(" and self._header_has_name:
+                    state = "id"
+                    self._header_id_chars = 0
+                elif state == "id":
+                    if char.isalnum() or char in "_-:.":
+                        self._header_id_chars += 1
+                    else:
+                        state = (
+                            "colon" if char == ")" and self._header_id_chars else "name"
+                        )
+                elif state == "colon":
+                    state = "space" if char == ":" else "name"
+                    self._header_same_line = True
+                self._header_has_name = True
+            self._header_state = state
+        self._pos = len(output)
         return False
 
     def _closes_call(self, output: str) -> bool:
