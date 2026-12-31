@@ -2041,7 +2041,9 @@ def subagent_release(agent_id: str, *, force: bool = False) -> dict:
     # a concurrent subagent_continue() in this process that could start a new
     # writer between the is_running() check and the directory removal.
     with _subagents_lock:
-        current = next((s for s in _subagents if s.agent_id == agent_id), None)
+        current = next(
+            (s for s in reversed(_subagents) if s.agent_id == agent_id), None
+        )
         if current is not sa:
             raise ValueError(
                 f"Subagent '{agent_id}' changed while release was starting "

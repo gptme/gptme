@@ -228,17 +228,25 @@ def test_planner_inherits_isolation(
         )
 
 
+@pytest.mark.parametrize("release_previous", [False, True])
+@pytest.mark.parametrize("retain_worktree", [False, True])
 @pytest.mark.parametrize("string_mode", [False, True], ids=["isolated", "isolation"])
 def test_planner_repeated_ids_execute_new_attempt(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     git_repo: Path,
     string_mode: bool,
+    retain_worktree: bool,
+    release_previous: bool,
 ) -> None:
-    """A second public planner call executes and reports its own isolated output."""
+    """A second public planner call executes and can release its own isolated output."""
     from gptme.logmanager import Log
     from gptme.message import Message
-    from gptme.tools.subagent.api import subagent_status, subagent_wait
+    from gptme.tools.subagent.api import (
+        subagent_release,
+        subagent_status,
+        subagent_wait,
+    )
 
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
     _patch_subagent_env(monkeypatch, tmp_path)
@@ -267,6 +275,7 @@ def test_planner_repeated_ids_execute_new_attempt(
             execution_mode="sequential",
             isolated=None if string_mode else True,
             isolation="worktree" if string_mode else None,
+            retain_worktree=retain_worktree,
             workdir=git_repo,
             subtasks=[{"id": "t", "description": "write output"}],
         )
@@ -277,8 +286,23 @@ def test_planner_repeated_ids_execute_new_attempt(
         ):
             assert result["status"] == "success"
             assert f"attempt {attempt}" in result["result"]
-            assert "git merge subagent-repeat-planner-t-" in result["result"]
+            if not retain_worktree:
+                assert "git merge subagent-repeat-planner-t-" in result["result"]
         results.append(result["result"])
+        if retain_worktree and (release_previous or attempt == 2):
+            assert subagent_release("repeat-planner-t")["status"] == "cleanup_required"
+            released = subagent_release("repeat-planner-t", force=True)
+            assert released["status"] == "released"
+            assert released["preserved"].startswith("subagent-repeat-planner-t-")
+            assert not workspaces[-1].exists()
+        elif not retain_worktree:
+            assert not workspaces[-1].exists()
+    if retain_worktree and not release_previous:
+        # Releasing the current child must not remove the earlier attempt's output.
+        assert workspaces[0].exists()
+        subprocess.run(
+            ["git", "worktree", "remove", str(workspaces[0])], cwd=git_repo, check=True
+        )
     assert results[0] != results[1]
     assert workspaces[0] != workspaces[1]
     assert not (git_repo / "output.txt").exists()
