@@ -23825,7 +23825,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 411,511 source lines · 647,833 test lines · generated 2026-12-31T11:27:06+00:00
+Profile: **monorepo** · 411,511 source lines · 647,833 test lines · generated 2026-12-31T11:54:50+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23836,7 +23836,7 @@ Counts exclude prose and configuration files.
 | 7,079 | `gptme/server/api_v2.py` | Server | 95 |
 | 6,732 | `gptme/tui/app.py` | Core | 85 |
 | 5,074 | `gptme/tools/shell.py` | Tools | 53 |
-| 4,717 | `gptme/server/session_step.py` | Server | 100 |
+| 4,717 | `gptme/server/session_step.py` | Server | 99 |
 | 4,253 | `gptme/llm/llm_openai.py` | LLM | 74 |
 | 4,044 | `webui/src/utils/api.ts` | Web UI | 41 |
 | 3,859 | `gptme/logmanager/manager.py` | Core | 71 |
@@ -23860,7 +23860,7 @@ Counts exclude prose and configuration files.
 |---:|---:|---:|---|
 | 69360 | 7,079 | 95 | `gptme/server/api_v2.py` |
 | 62430 | 6,732 | 85 | `gptme/tui/app.py` |
-| 47405 | 4,717 | 100 | `gptme/server/session_step.py` |
+| 47170 | 4,717 | 99 | `gptme/server/session_step.py` |
 | 37286 | 5,074 | 53 | `gptme/tools/shell.py` |
 | 36832 | 4,253 | 74 | `gptme/llm/llm_openai.py` |
 | 32745 | 3,859 | 71 | `gptme/logmanager/manager.py` |
@@ -23872,7 +23872,7 @@ Counts exclude prose and configuration files.
 | 14923 | 2,872 | 26 | `gptme/cli/doctor.py` |
 | 14892 | 2,482 | 35 | `gptme/cli/util.py` |
 | 14859 | 2,808 | 27 | `gptme/acp/agent.py` |
-| 14176 | 1,985 | 50 | `gptme/chat.py` |
+| 14036 | 1,985 | 49 | `gptme/chat.py` |
 
 # By group
 
