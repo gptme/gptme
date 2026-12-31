@@ -43,9 +43,13 @@ def page(browser: Browser) -> Generator[Page, None, None]:
 
 
 @pytest.mark.parametrize("wrapper", ["", "main", "div class='content-body'"])
-def test_multiple_articles_are_all_returned(page: Page, wrapper: str) -> None:
+@pytest.mark.parametrize("nested", [False, True])
+def test_multiple_articles_are_all_returned(
+    page: Page, wrapper: str, nested: bool
+) -> None:
+    comment = "<article>A nested comment</article>" if nested else ""
     posts = "".join(
-        f"<article class='article-content'><h2>Post {i}</h2><p>Body {i}</p></article>"
+        f"<article class='article-content'><h2>Post {i}</h2><p>Body {i}</p>{comment}</article>"
         for i in (1, 2, 3)
     )
     if wrapper:
@@ -67,6 +71,31 @@ def test_single_article_remains_preferred_over_body(page: Page) -> None:
     )
     content = _extract_main_content(page)
     assert "The article" in content
+    assert "Outside noise" not in content
+
+
+@pytest.mark.parametrize("delayed", [False, True])
+@pytest.mark.parametrize("tag", ["article", "div class='content-body'"])
+def test_nested_content_keeps_outer_container(
+    page: Page, tag: str, delayed: bool
+) -> None:
+    closing_tag = tag.split()[0]
+    post = (
+        f"<{tag}><h1>The post</h1><p>Post body</p>"
+        f"<section><{tag}>Nested comment</{closing_tag}></section></{closing_tag}>"
+    )
+    if delayed:
+        page.set_content(
+            "<body><p>Outside noise</p><script>setTimeout(() => {"
+            f"document.body.insertAdjacentHTML('beforeend', `{post}`)"
+            "}, 100)</script></body>"
+        )
+    else:
+        page.set_content(f"<body><p>Outside noise</p>{post}</body>")
+    content = _extract_main_content(page)
+    assert "The post" in content
+    assert "Post body" in content
+    assert "Nested comment" in content
     assert "Outside noise" not in content
 
 

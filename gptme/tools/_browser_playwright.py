@@ -469,13 +469,13 @@ def _extract_main_content(page: Page) -> str:
         "[data-hide-on-error]",
     ]
 
-    # Only a unique container can stand for the page; a repeated article or
-    # content class would silently discard its siblings.
+    # Only a unique outermost container can stand for the page. Nested matches
+    # belong to it; sibling articles or content classes must not be discarded.
     main_content = None
     found_content_selector = False
     for selector in content_selectors:
         try:
-            matches = page.query_selector_all(selector)
+            matches = page.query_selector_all(f"{selector}:not({selector} {selector})")
             elem = matches[0] if len(matches) == 1 else None
             if elem and elem.inner_text().strip():
                 main_content = elem
@@ -493,7 +493,9 @@ def _extract_main_content(page: Page) -> str:
             pass
         for selector in content_selectors:
             try:
-                matches = page.query_selector_all(selector)
+                matches = page.query_selector_all(
+                    f"{selector}:not({selector} {selector})"
+                )
                 elem = matches[0] if len(matches) == 1 else None
                 if elem and elem.inner_text().strip():
                     main_content = elem
