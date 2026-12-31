@@ -115,6 +115,7 @@ def test_parse_content_numbered_options():
         (None, ["MIT", "1. GPL", "Other"]),
         (None, ["C:", "D:"]),
         (None, ["API:", "REST:"]),
+        (None, ["C:", "D:", "Network share"]),
         (None, ["Only option"]),
     ],
 )

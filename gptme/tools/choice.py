@@ -88,7 +88,7 @@ def _split_question(lines: list[str]) -> tuple[str | None, list[str]]:
             or (
                 ends[0] in (":", "：")
                 and (
-                    any(end != ends[0] for end in ends[1:])
+                    all(end not in (":", "：") for end in ends[1:])
                     or (" " in core or "\t" in core)
                 )
             )
