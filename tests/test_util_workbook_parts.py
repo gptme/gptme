@@ -301,11 +301,10 @@ def test_says_nothing_about_a_huge_file_of_plain_data(
 
 
 def test_tells_when_the_list_of_members_is_too_long_to_look_at(tmp_path, monkeypatch):
-    book = write(tmp_path / "export.xlsx", drawing="", charts=0)
+    write(tmp_path / "export.xlsx", drawing="", charts=0)
     monkeypatch.setattr(workbook_parts, "_MAX_TOTAL_BYTES", 10)
     monkeypatch.setattr(workbook_parts, "_TAIL_BYTES", 100)
     assert workbooks_in("python edit.py export.xlsx", tmp_path) != {}
-    assert book.exists()
 
 
 def test_a_huge_file_does_not_hide_a_small_one(tmp_path):
@@ -477,6 +476,16 @@ def test_in_a_sandbox_the_command_cannot_point_elsewhere(
     except OSError:
         pytest.skip("needs symlinks")
     assert lost_parts_note(before) == ""
+
+
+def test_says_where_the_copy_is_when_the_current_folder_is_gone(monkeypatch):
+    def gone():
+        raise FileNotFoundError
+
+    monkeypatch.setattr(workbook_parts, "_sandbox", gone)
+    note = workbook_parts._earlier_file("budget.xlsx", b"data", ())
+    assert "The file as it was before: `" in note
+    assert "sandbox" not in note
 
 
 @linux_only

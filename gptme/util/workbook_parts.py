@@ -344,7 +344,11 @@ def _earlier_file(name: str, data: bytes, in_use: Collection[Path]) -> str:
     except (OSError, RuntimeError):  # RuntimeError: there is no home folder
         return ""
     where = f" The file as it was before: `{copy}`."
-    if _sandbox():
+    try:
+        confined = _sandbox()
+    except OSError:  # the current folder is gone
+        confined = None
+    if confined:
         where += " Commands in the sandbox can't open it, the user can."
     return where
 
