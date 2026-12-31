@@ -451,6 +451,58 @@ def test_heartbeat_liveness_is_separate_from_measurement_samples(
     assert "measurement_error" not in result
 
 
+@pytest.mark.parametrize("scenario", ["idle", "scroll-idle"])
+@pytest.mark.parametrize(
+    ("at", "gap_ms", "expected"),
+    [(10.01, 960, 10), (10.01, 5, 5), (10.0, 960, 0)],
+)
+def test_heartbeat_gap_excludes_time_before_measurement(
+    tmp_path, monkeypatch, scenario, at, gap_ms, expected
+):
+    import argparse
+
+    clock = [9.9]
+    monkeypatch.setattr(bench.time, "monotonic", lambda: clock[0])
+    trace = tmp_path / "timings.jsonl"
+    records = [
+        {"event": "loop", "at": 9.0, "gap_ms": 9999},
+        {"event": "loop", "at": at, "gap_ms": gap_ms},
+        {"event": "loop", "at": 10.03, "gap_ms": 9999},
+    ]
+    trace.write_text("\n".join(map(json.dumps, records)) + "\n", encoding="utf-8")
+
+    class ShortTUI:
+        def __init__(self, *args, **kwargs):
+            self.master, self.frames, self.trace = 42, [], trace
+
+        def wait_until_quiet(self, *args):
+            clock[0] = 10.0
+
+        def wait_for_message(self, role, text, timeout):
+            return text
+
+        def close(self):
+            return 0, 0
+
+    def measure(*args):
+        clock[0] = 10.02
+        return {} if scenario == "scroll-idle" else [0.001]
+
+    monkeypatch.setattr(bench, "TerminalTUI", ShortTUI)
+    monkeypatch.setattr(bench, "seed_history", lambda *args, **kwargs: None)
+    monkeypatch.setattr(bench, "measure_typing", measure)
+    monkeypatch.setattr(bench, "measure_scroll", measure)
+    monkeypatch.setattr(bench.os, "write", lambda fd, data: len(data))
+    args = argparse.Namespace(typed=1, messages=4, chars=400, stall=0)
+    result = bench.run(bench.SCENARIOS[scenario], args)
+    assert result["loop_gap_ms_max"] == expected
+    assert result["timeline_scope"] == "measurement"
+    assert len(result["timeline"]) == 1
+    assert result["timeline"][0]["gap_ms"] == pytest.approx(expected)
+    # The source trace remains raw; only the measurement view is bounded.
+    assert bench.trace_events(ShortTUI()) == records
+
+
 @pytest.mark.parametrize("error_type", [AssertionError, OSError, KeyError, None])
 def test_invalid_scroll_workload_reports_the_error_and_keeps_its_trace(
     monkeypatch, error_type

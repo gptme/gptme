@@ -537,6 +537,16 @@ def run(scenario: Scenario, args: argparse.Namespace) -> dict:
         events = [
             e for e in process_events if unavailable or started <= e["at"] <= finished
         ]
+        if not unavailable:
+            # gap_ms ends at the heartbeat timestamp but may start in setup.
+            # Bound both the summary and timeline to the measured part; keep
+            # unavailable process traces untouched for diagnosing setup errors.
+            events = [
+                e | {"gap_ms": min(e["gap_ms"], (e["at"] - started) * 1000)}
+                if e["event"] == "loop"
+                else e
+                for e in events
+            ]
         loops = [e["gap_ms"] for e in events if e["event"] == "loop"]
         # A short typing sample can finish between two 50 ms callbacks. Check
         # hook liveness over the process trace, but never report startup gaps as
