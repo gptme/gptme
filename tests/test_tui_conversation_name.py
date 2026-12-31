@@ -338,7 +338,8 @@ async def test_name_is_shown_after_an_unreadable_config_is_readable_again(
         except PermissionError:
             pass
         try:
-            app._poll_conversation_name()  # unreadable: falls back to the ID
+            app._poll_conversation_name()  # unreadable: shows what it showed
+            assert app._conversation_name == "old name"
             time.sleep(0.05)  # file times have the kernel's tick as resolution
         finally:
             config.chmod(0o644)
@@ -366,3 +367,35 @@ async def test_fork_reports_the_new_id_even_if_following_the_workspace_fails(
     with pytest.raises(BrokenPipeError):
         session.cmd_fork(ctx)  # type: ignore[arg-type]
     assert seen == ["forked"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_is_tried_again_without_the_file_changing(
+    tmp_path, monkeypatch
+):
+    """A transient failure (a sharing violation on Windows) leaves the file's
+    stat as it was: the poll must not take that as 'already read'."""
+    logdir = _named_logdir(tmp_path, "old name")
+    app = GptmeApp(LogManager([], logdir=logdir, lock=False), workspace=tmp_path)
+    app._statusline_cmd = None
+    _spy_driver(monkeypatch)
+    real = ChatConfig.from_logdir
+    fail = [True]
+
+    def flaky(path, **kwargs):
+        if fail[0]:
+            raise PermissionError("sharing violation")
+        return real(path, **kwargs)
+
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        _save_name(logdir, "new name")
+        monkeypatch.setattr(ChatConfig, "from_logdir", staticmethod(flaky))
+        app._poll_conversation_name()
+        assert app._conversation_name == "old name"
+        fail[0] = False
+        app._poll_conversation_name()  # the retry is rate limited ...
+        assert app._conversation_name == "old name"
+        app._name_failed = (app._name_failed[0], 0.0)  # ... for a few seconds
+        app._poll_conversation_name()
+        assert app._conversation_name == "new name"

@@ -395,3 +395,27 @@ def test_auto_naming_without_a_snapshot_keeps_a_newer_choice(logs, monkeypatch):
     config = ChatConfig(_logdir=logdir)
     assert auto_naming.try_auto_name(config, MESSAGES, "test/model") is None
     assert _title(logdir).name is None
+
+
+@pytest.mark.parametrize("named", [False, True])
+def test_copy_with_another_logdir_keeps_the_pin_and_origin(logs, named):
+    source = _chat(logs)
+    if named:
+        rename_conversation(source.name, "Source")
+        config = ChatConfig.from_logdir(source)
+        config.set_title("Source", origin="auto", pinned=False)
+        config.save()
+    else:
+        update_conversation_title(source.name, pinned=True)
+    before = _title(source)
+    copy = logs / "copy"
+    copy.mkdir()
+    replace(
+        ChatConfig.from_logdir(source), _logdir=copy, workspace=copy / "workspace"
+    ).save()
+    after = _title(copy)
+    assert (after.name, after.origin, after.pinned) == (
+        before.name,
+        before.origin,
+        before.pinned,
+    )

@@ -1153,6 +1153,19 @@ class ChatConfig:
                 title = write_title(
                     doc, ChatTitle(), self.name or None, *self._title_change
                 )
+            elif (
+                self._title is not None
+                and self._title != ChatTitle()
+                and self._title.name == (self.name or None)
+            ):
+                # A copy into a new logdir keeps who chose the name and the pin.
+                title = write_title(
+                    doc,
+                    ChatTitle(),
+                    self.name or None,
+                    self._title.origin,
+                    self._title.pinned,
+                )
             else:
                 title = read_title(doc)
 
