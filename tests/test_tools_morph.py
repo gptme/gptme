@@ -640,6 +640,27 @@ def test_execute_morph_preserves_trailing_content_cr(
     assert target.read_bytes() == b"first\r\r\nnew\r\n"
 
 
+@pytest.mark.parametrize("mark", ["", "\ufeff"], ids=["left-out", "sent-back"])
+def test_execute_morph_keeps_the_byte_order_mark(tmp_path: Path, mark: str) -> None:
+    target = tmp_path / "a.ps1"
+    target.write_bytes("\ufefffirst\r\nold\r\n".encode())
+    with (
+        patch(
+            "gptme.tools.morph._chat_complete",
+            return_value=(f"{mark}first\nnew\n", {}),
+        ),
+        patch(
+            "gptme.hooks.get_confirmation", return_value=ConfirmationResult.confirm()
+        ) as confirm,
+    ):
+        list(execute_morph(None, None, {"path": str(target), "edit": "Update"}))
+
+    assert target.read_bytes() == "\ufefffirst\r\nnew\r\n".encode()
+    # The preview shows the first line as unchanged.
+    assert "-\ufefffirst" not in str(confirm.call_args)
+    assert "+new" in str(confirm.call_args)
+
+
 @pytest.mark.parametrize(
     ("source", "response", "expected"),
     [

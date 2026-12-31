@@ -16,6 +16,7 @@ from ..llm import _chat_complete, list_available_providers
 from ..message import Message
 from ..util.ask_execute import execute_with_confirmation
 from ..util.file_write import write_text_preserving_original
+from ..util.text_encoding import keep_bom
 from ..util.workspace import (
     check_not_conversation_config,
     current_workspace,
@@ -181,6 +182,9 @@ def execute_morph(
     if not response.strip():
         yield Message("system", "Error: Morph returned empty content")
         return
+
+    # Before the preview, so that it doesn't show line 1 as changed for the mark.
+    response = keep_bom(original_content, response)
 
     # Create a closure that captures the original content for verification
     def execute_morph_with_verification(
