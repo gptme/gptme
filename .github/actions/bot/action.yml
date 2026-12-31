@@ -27,7 +27,9 @@ runs:
   using: "composite"
   steps:
     - name: Checkout
-      uses: actions/checkout@v4
+      # Comment mode commits and pushes to the PR branch with this checkout's
+      # credentials (scripts/github_bot.py commit_and_push), so they must stay.
+      uses: actions/checkout@v4 # zizmor: ignore[artipacked]
 
     - name: Set up Python
       uses: actions/setup-python@v5
