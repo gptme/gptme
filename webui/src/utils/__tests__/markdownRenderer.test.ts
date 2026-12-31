@@ -1104,3 +1104,51 @@ describe('withTextDirection', () => {
     expect(directions(markdown)).toEqual(expected);
   });
 });
+
+describe.each([false, true])('text around links and code (streaming: %s)', (streaming) => {
+  const show = (markdown: string) => parse(markdown, streaming);
+
+  it.each([
+    ['It runs at http://localhost:8000.', 'http://localhost:8000'],
+    ['(see https://gptme.org/docs) too', 'https://gptme.org/docs'],
+    ['Did you open https://gptme.org/?', 'https://gptme.org/'],
+    ['See https://en.wikipedia.org/wiki/A_(b).', 'https://en.wikipedia.org/wiki/A_(b)'],
+    ['It is https://a.example/x?q=1,2&r=(3)), ok', 'https://a.example/x?q=1,2&r=(3)'],
+    ['_It runs at http://localhost:8000._', 'http://localhost:8000'],
+  ])('leaves the punctuation after a raw URL out of the link: %j', (markdown, href) => {
+    const el = show(markdown);
+    const link = el.querySelector('a');
+    expect(link?.getAttribute('href')).toBe(href);
+    expect(link?.textContent).toBe(href);
+    expect(el.textContent?.trim()).toBe(markdown.replace(/^_|_$/g, ''));
+  });
+
+  const code = (el: HTMLElement) =>
+    Array.from(el.querySelectorAll('pre code'), (block) => block.textContent);
+
+  it('ends a fence inside a quote and continues outside it', () => {
+    const el = show('> Run:\n> ```sh\n> make\n>\n>   install\n> ```\n> then\n\nThat is **all**.');
+    expect(code(el)).toEqual(['make\n\n  install']);
+    expect(el.querySelector('blockquote')?.textContent).toContain('then');
+    expect(el.querySelector('blockquote')?.textContent).not.toContain('That is');
+    expect(el.querySelector('strong')?.textContent).toBe('all');
+  });
+
+  it('ends a fence with its quote when a line has no marker', () => {
+    const el = show('> > ```\n> > a\n> > > b\n> > e\n> c\n\n**d**');
+    expect(code(el)).toEqual(['a\n> b\ne']);
+    expect(el.querySelector('blockquote blockquote')?.textContent).toContain('c');
+    expect(el.querySelector('blockquote strong')).toBeNull();
+    expect(el.querySelector('strong')?.textContent).toBe('d');
+  });
+
+  it('removes the indentation of the opening fence, and no more', () => {
+    const el = show('- Add this:\n  ```yaml\n  a:\n    b: 1\n c: 2\n  ```\n- Done');
+    expect(code(el)).toEqual(['a:\n  b: 1\nc: 2']);
+    expect(el.querySelectorAll('li')).toHaveLength(2);
+  });
+
+  it('keeps backticks in a line of code', () => {
+    expect(code(show('```sh\n> a ```` b\nc\nd\n```'))).toEqual(['> a ```` b\nc\nd']);
+  });
+});

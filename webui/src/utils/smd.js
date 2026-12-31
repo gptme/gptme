@@ -210,7 +210,7 @@ export function attr_to_html_attr(type) {
  * @property {string      } previous_char   - Character before pending, retained across writes
  * @property {string      } underscore_left - Character before the current underscore run
  * @property {string      } high_surrogate  - Incomplete Unicode code point at a write boundary
- * @property {number      } url_underscores - Trailing underscores of a raw URL not yet rendered
+ * @property {string      } url_held        - End of a raw URL that may not belong to it, not yet rendered
  * @property {string      } url             - Raw URL or link destination read so far. Kept out of
  *                                            pending: per-character reads of a growing string
  *                                            copy it each time, so long URLs became quadratic.
@@ -222,7 +222,8 @@ export function attr_to_html_attr(type) {
  * @property {Uint8Array  } spaces
  * @property {string      } indent
  * @property {number      } indent_len
- * @property {0 | 1       } code_fence_body - For {@link Token.Code_Fence} parsing
+ * @property {0 | 1       } code_fence_body - In a {@link Token.Code_Fence}: 0 at the start of a line, 1 in its text
+ * @property {number      } fence_indent    - Indentation of the opening fence, removed from each line of code
  * @property {number      } backticks_count
  * @property {number      } blockquote_idx  - For Blockquote parsing
  * @property {string      } hr_char         - For horizontal rule parsing
@@ -241,6 +242,8 @@ const TOKEN_ARRAY_CAP = 24;
 // Unmatched underscore openers stack up until their block ends. Stop nesting
 // them well before the token array is full.
 const UNDERSCORE_NEST_LIMIT = 16;
+// At the end of a raw URL, these belong to the sentence around it.
+const URL_PUNCTUATION = '.,;:!?\'"';
 
 /**
  * Makes a new Parser object.
@@ -256,7 +259,7 @@ export function parser(renderer) {
     previous_char: '',
     underscore_left: '',
     high_surrogate: '',
-    url_underscores: 0,
+    url_held: '',
     url: '',
     tokens: tokens,
     len: 0,
@@ -264,6 +267,7 @@ export function parser(renderer) {
     dollar_len: 0,
     token: DOCUMENT,
     code_fence_body: 0,
+    fence_indent: 0,
     blockquote_idx: 0,
     hr_char: '',
     hr_chars: 0,
@@ -494,6 +498,44 @@ function clear_root_pending(p) {
   p.indent = '';
   p.indent_len = 0;
   p.pending = '';
+}
+
+/**
+ * The code in a line of a fenced block, without the `>` of the quotes around the
+ * block and without the indentation of its opening fence.
+ * @param   {Parser} p
+ * @param   {string} line The line, or its start
+ * @returns {string | null | undefined} null: the line is outside the quote, undefined: too short to tell */
+function fence_line_code(p, line) {
+  let i = 0;
+  for (let idx = 1; idx <= p.blockquote_idx; idx += 1) {
+    if (p.tokens[idx] !== BLOCKQUOTE) continue;
+    while (' ' === line[i] || '\t' === line[i]) i += 1;
+    if (i === line.length) return undefined;
+    if ('>' !== line[i]) return null;
+    i += 1;
+  }
+  for (let indent = p.fence_indent; indent > 0; i += 1) {
+    if (' ' === line[i]) indent -= 1;
+    else if ('\t' === line[i] && indent >= 4) indent -= 4;
+    else break;
+  }
+  return i === line.length ? undefined : line.slice(i);
+}
+
+/**
+ * How much of a raw URL is the link: the punctuation after it belongs to the
+ * sentence, and so does a `)` that no `(` in the URL opens.
+ * @param   {string} url
+ * @returns {number} */
+function url_length(url) {
+  let unopened = url.split(')').length - url.split('(').length;
+  let end = url.length;
+  while (URL_PUNCTUATION.includes(url[end - 1]) || (')' === url[end - 1] && unopened > 0)) {
+    if (')' === url[end - 1]) unopened -= 1;
+    end -= 1;
+  }
+  return end;
 }
 
 /**
@@ -755,6 +797,8 @@ export function parser_write(p, chunk) {
 					            ^
 					*/
                 add_token(p, CODE_FENCE);
+                p.fence_indent = p.indent_len;
+                p.code_fence_body = 0;
                 if (p.pending.length > p.backticks_count) {
                   p.renderer.set_attr(p.renderer.data, LANG, p.pending.slice(p.backticks_count));
                 }
@@ -953,38 +997,45 @@ export function parser_write(p, chunk) {
             continue;
         }
       case CODE_FENCE:
-        switch (char) {
-          case '`':
-            if (
-              pending_with_char.length ===
-              p.backticks_count + p.code_fence_body // 0 or 1 for \n
-            ) {
-              add_text(p);
-              end_token(p);
-              p.pending = '';
-              p.backticks_count = 0;
-              p.code_fence_body = 0;
-            } else {
-              p.pending = pending_with_char;
-            }
-            continue;
-          case '\n':
-            p.text += p.pending;
+        if (p.code_fence_body) {
+          if ('\n' === char) {
             p.pending = char;
-            p.code_fence_body = 1;
-            continue;
-          // @ts-expect-error intentional fallthrough
-          case ' ':
-            if (p.pending.startsWith('\n')) {
-              p.pending = pending_with_char;
-              p.code_fence_body += 1;
-              continue;
-            }
-          default:
-            p.text += pending_with_char;
+            p.code_fence_body = 0;
+          } else {
+            p.text += char;
+          }
+          continue;
+        }
+        {
+          // pending is the line break before this line, if any, and the line so far
+          const line_break = p.pending[0] === '\n' ? '\n' : '';
+          const line = pending_with_char.slice(line_break.length);
+          const code = fence_line_code(p, line);
+          if (code === null) {
+            // A line outside the quote ends the code block with it
+            add_text(p);
+            end_token(p);
+            p.pending = '';
+            p.backticks_count = 0;
+            parser_write(p, line_break + line);
+          } else if (code === undefined) {
+            p.pending = pending_with_char;
+          } else if ('\n' === char) {
+            p.text += line_break + code.slice(0, -1);
+            p.pending = char;
+          } else if (code.trimStart() === '`'.repeat(p.backticks_count)) {
+            add_text(p);
+            end_token(p);
+            p.pending = '';
+            p.backticks_count = 0;
+          } else if (/^[ \t]*`*$/.test(code)) {
+            p.pending = pending_with_char;
+          } else {
+            p.text += line_break + code;
             p.pending = '';
             p.code_fence_body = 1;
-            continue;
+          }
+          continue;
         }
       case CODE_INLINE:
         switch (char) {
@@ -1323,39 +1374,40 @@ export function parser_write(p, chunk) {
 			                     ^
 			*/
         {
-          // Inside underscore emphasis, hold back trailing underscores until
-          // the URL ends: enough of them to close it are not part of the link.
+          // Hold back what may follow the URL until it ends: punctuation and,
+          // inside underscore emphasis, enough underscores to close it.
           const delimiter = underscore_literal(p.tokens[p.len - 1]);
           if (' ' === char || '\n' === char || '\\' === char) {
-            const held = '_'.repeat(p.url_underscores);
-            p.url_underscores = 0;
+            let end = url_length(p.url);
+            const underscores = /_*$/.exec(p.url.slice(0, end))[0].length;
             // A lone italic token cannot consume a triple closer; that path
             // only closes italic nested inside strong underscore emphasis.
-            const closes =
+            if (
               delimiter !== '' &&
-              held.length >= delimiter.length &&
-              held.length <= 3 &&
-              (held.length !== 3 || delimiter === '__' || p.tokens[p.len - 2] === STRONG_UND) &&
-              underscore_flanking(p.url.slice(-held.length - 1, -held.length), char).close;
-            const url = closes ? p.url.slice(0, -held.length) : p.url;
+              underscores >= delimiter.length &&
+              underscores <= 3 &&
+              (underscores !== 3 || delimiter === '__' || p.tokens[p.len - 2] === STRONG_UND) &&
+              underscore_flanking(p.url[end - underscores - 1], p.url[end] || char).close
+            ) {
+              end = url_length(p.url.slice(0, end - underscores));
+            }
+            const url = p.url.slice(0, end);
+            const after = p.url.slice(end);
+            p.text += p.url_held.slice(0, p.url_held.length - after.length);
             p.url = '';
-            if (!closes) p.text += held;
+            p.url_held = '';
             p.renderer.set_attr(p.renderer.data, HREF, url);
             add_text(p);
             end_token(p);
-            if (closes) {
-              p.pending = held;
-              p.underscore_left = url.slice(-1);
-              parser_write(p, char);
-            } else {
-              p.pending = char;
-            }
+            p.pending = '';
+            p.previous_char = url.slice(-1);
+            parser_write(p, after + char);
           } else {
-            if (delimiter && '_' === char) {
-              p.url_underscores += 1;
+            if (URL_PUNCTUATION.includes(char) || ')' === char || (delimiter && '_' === char)) {
+              p.url_held += char;
             } else {
-              p.text += '_'.repeat(p.url_underscores) + char;
-              p.url_underscores = 0;
+              p.text += p.url_held + char;
+              p.url_held = '';
             }
             p.url += char;
             p.pending = char;
