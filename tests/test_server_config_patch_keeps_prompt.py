@@ -146,17 +146,21 @@ def test_setting_an_effort_leaves_the_log_alone(
     assert _messages(cid) == before
 
 
-def test_failed_rebuild_does_not_save_the_change(
-    client: FlaskClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("step", ["rebuild", "write"])
+def test_failed_patch_does_not_save_the_change(
+    client: FlaskClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str
 ) -> None:
     """Otherwise the retry sees no change and leaves the old prompt in place."""
     cid = _create(client, tmp_path)
 
     def fail(*args, **kwargs):
-        raise RuntimeError("prompt failed")
+        raise RuntimeError(f"{step} failed")
 
     with monkeypatch.context() as patched:
-        patched.setattr(api_v2, "get_prompt", fail)
+        if step == "rebuild":
+            patched.setattr(api_v2, "get_prompt", fail)
+        else:
+            patched.setattr(LogManager, "write", fail)
         response = client.patch(
             f"/api/v2/conversations/{cid}/config",
             json={"chat": {"system_prompt": PIRATE}},

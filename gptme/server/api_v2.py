@@ -5326,12 +5326,16 @@ def api_conversation_config_patch(conversation_id: str):
             manager.log = Log(
                 manager.snapshot_message_files(new_system_msgs) + remaining_msgs
             )
-        # After the rebuild: if that fails, a retry must still see the change.
+        # If the rebuild or the log write fails, a retry must still see the change.
         try:
             chat_config.save()
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
-        manager.write()
+        try:
+            manager.write()
+        except Exception:
+            existing_config.save()
+            raise
 
         _invalidate_conversations_cache()
         config_response = _conversation_config_response(chat_config, conversation_id)
