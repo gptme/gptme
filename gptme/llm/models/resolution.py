@@ -488,16 +488,15 @@ def _resolve_model(model: str) -> ModelMeta:
         if custom_provider:
             # Custom provider - store full model path, use "unknown" as provider type
             # The routing logic in __init__.py handles custom providers via is_custom_provider()
-            # Custom providers are OpenAI-compatible and default to the native
-            # tools API, matching how model listings already stamp them. Set
-            # tool_format on the provider to opt out (e.g. for servers without
-            # tool-call support).
+            # Preserve the existing default (markdown) for providers without an
+            # explicit override: arbitrary OpenAI-compatible servers may reject
+            # a tools array. Set tool_format on the provider to opt in.
             return ModelMeta(
                 provider="unknown",
                 model=model,
                 context=128_000,
                 default_tool_format=cast(
-                    "ToolFormat | None", custom_provider.tool_format or "tool"
+                    "ToolFormat | None", custom_provider.tool_format
                 ),
             )
 

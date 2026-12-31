@@ -4059,7 +4059,7 @@ def _openai_compatible_model_to_modelmeta(
     from .models.resolution import _get_custom_provider_config  # fmt: skip
 
     custom_provider = _get_custom_provider_config(provider_name)
-    default_tool_format: Any = "tool"
+    default_tool_format: Any = "tool"  # pre-existing listing default
     if custom_provider is not None and custom_provider.tool_format:
         default_tool_format = custom_provider.tool_format
     return ModelMeta(

@@ -463,7 +463,7 @@ def test_custom_provider_without_default_model_says_how_to_name_one(monkeypatch)
         get_model("mycustom")
 
 
-def test_custom_provider_models_default_to_tool_format(monkeypatch):
+def test_custom_provider_models_keep_markdown_default(monkeypatch):
     from gptme.config import ProviderConfig, get_config
 
     custom = ProviderConfig(
@@ -474,7 +474,7 @@ def test_custom_provider_models_default_to_tool_format(monkeypatch):
     for name in ("mycustom", "mycustom/m1"):
         meta = get_model(name)
         assert meta.model == "mycustom/m1"
-        assert meta.default_tool_format == "tool"
+        assert meta.default_tool_format is None
 
 
 def test_custom_provider_tool_format_override(monkeypatch):
@@ -1446,7 +1446,7 @@ def test_custom_provider_invalid_tool_format_keeps_provider():
     assert provider.tool_format is None
 
 
-def test_custom_provider_listing_defaults_to_tool_when_unset():
+def test_custom_provider_listing_keeps_existing_tool_when_unset():
     from gptme.config import ProviderConfig, get_config
     from gptme.llm.llm_openai import _openai_compatible_model_to_modelmeta
 
