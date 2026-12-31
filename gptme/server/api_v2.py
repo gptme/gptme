@@ -5181,8 +5181,17 @@ def api_conversation_config_patch(conversation_id: str):
             if env_in_patch:
                 chat_config = replace(chat_config, env=request_config.env)
             old_title = existing_config.title
-            if (chat_config.name or None) != old_title.name:
-                chat_config.set_title(chat_config.name, origin="manual", pinned=True)
+            name = (
+                chat_patch.get("name", chat_config.name)
+                if isinstance(chat_patch, dict)
+                else chat_config.name
+            ) or None
+            if name != old_title.name:
+                chat_config.set_title(
+                    name,
+                    origin="manual",
+                    pinned=bool(name) if pin_patch is None else pin_patch,
+                )
             elif pin_patch is not None and pin_patch != old_title.pinned:
                 chat_config.set_title(
                     chat_config.name, origin=old_title.origin, pinned=pin_patch

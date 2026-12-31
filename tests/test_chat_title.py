@@ -307,3 +307,37 @@ def test_settings_save_keeps_the_title_when_tomlkit_cannot_parse(logs, monkeypat
     assert (saved.name, saved.model) == ("Mine", "a/b")
     if chat_module.tomllib is not None:  # else nothing could read the table
         assert saved.title == before
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+@pytest.mark.parametrize("named", [False, True])
+def test_cli_repeated_pin_choice_keeps_revision(logs, pinned, named):
+    logdir = _chat(logs, config="[chat]\n")
+    if named:
+        rename_conversation(logdir.name, "Mine")
+    update_conversation_title(logdir.name, pinned=pinned)
+    before = _title(logdir)
+    config_bytes = (logdir / "config.toml").read_bytes()
+    run = CliRunner().invoke
+    result = run(
+        chats_rename,
+        [logdir.name, "--pin" if pinned else "--unpin", "--json"],
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["revision"] == before.revision
+    assert (logdir / "config.toml").read_bytes() == config_bytes
+    renamed = run(
+        chats_rename,
+        [logdir.name, "From the sidebar", "--if-revision", before.revision],
+    )
+    assert renamed.exit_code == 0, renamed.output
+
+
+def test_generation_survives_redundant_cli_unpin(logs, monkeypatch):
+    logdir = _chat(logs)
+
+    def meanwhile():
+        result = CliRunner().invoke(chats_rename, [logdir.name, "--unpin"])
+        assert result.exit_code == 0, result.output
+
+    assert _auto_name(logdir, monkeypatch, meanwhile) == "Generated"

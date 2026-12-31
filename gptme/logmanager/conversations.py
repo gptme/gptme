@@ -1001,6 +1001,8 @@ def update_conversation_title(
         assert isinstance(config_data["chat"], dict)
         current = read_title(config_data)
         current.require(if_revision)
+        if name is None and (pinned is None or pinned == current.pinned):
+            return current
         title = write_title(
             config_data,
             current,

@@ -38,7 +38,7 @@ def test_rename_is_manual_and_a_settings_echo_is_not_a_rename(client, conv):
     config["chat"]["name"] = "Mine"
     renamed = _patch(client, conv, config)
     assert renamed["title"]["origin"] == "manual"
-    assert renamed["title"]["pinned"] is True
+    assert renamed["title"]["pinned"] is False  # explicit pin choice in the form
 
     renamed["chat"]["temperature"] = 0.5
     assert _patch(client, conv, renamed)["title"] == renamed["title"]
@@ -98,4 +98,21 @@ def test_external_rename_during_a_patch_is_kept(client, conv, monkeypatch):
     monkeypatch.setattr(api_v2, "init_tools", slow_init_tools)
     saved = _patch(client, conv, form)
     assert saved["chat"]["name"] == "From the sidebar"
+    assert _config(client, conv)["title"] == saved["title"]
+
+
+@pytest.mark.parametrize("name", ["", None, "New name"])
+@pytest.mark.parametrize("pinned", [None, False, True])
+def test_rename_respects_pin_choice_and_clearing_defaults_to_unpinned(
+    client, conv, name, pinned
+):
+    rename_conversation(conv, "Old name")
+    title = {"revision": _config(client, conv)["title"]["revision"]}
+    if pinned is not None:
+        title["pinned"] = pinned
+    saved = _patch(client, conv, {"chat": {"name": name}, "title": title})
+    expected_pin = bool(name) if pinned is None else pinned
+    assert saved["chat"].get("name") == (name or None)
+    assert saved["title"]["origin"] == "manual"
+    assert saved["title"]["pinned"] is expected_pin
     assert _config(client, conv)["title"] == saved["title"]
