@@ -107,6 +107,15 @@ def test_transient_poll_error_is_retried(exc):
     save.assert_called_once()
 
 
+def test_rate_limit_without_json_does_not_end_the_login():
+    result, post, _, save = _login(
+        [_resp(200, AUTHORIZE), _resp(429), _resp(200, {"access_token": "tok"})]
+    )
+    assert result.exit_code == 0, result.output
+    assert post.call_count == 3
+    save.assert_called_once()
+
+
 @pytest.mark.parametrize("status", [500, 502, 503])
 def test_server_error_does_not_end_the_login(status):
     result, post, _, save = _login(

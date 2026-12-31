@@ -99,9 +99,13 @@ def _make_callback_handler(state_holder: dict) -> type:
             if state_holder["expected_state"] is not None:
                 received_state = params.get("state", [None])[0]
                 if received_state != state_holder["expected_state"]:
-                    state_holder["error"] = (
-                        "Invalid state parameter (possible CSRF attack)"
-                    )
+                    # Another attempt's tab or a stray request doesn't end the
+                    # flow. A code without any state does: OpenRouter would not
+                    # be sending ours back, so waiting on is pointless.
+                    if received_state is None and "code" in params:
+                        state_holder["error"] = (
+                            "Invalid state parameter (possible CSRF attack)"
+                        )
                     self._respond_html(400, "Security error: invalid state parameter")
                     return
 

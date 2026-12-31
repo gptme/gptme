@@ -311,6 +311,10 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
                 raise _DeviceAuthError(f"Unexpected token response: {e}") from e
             return token_data
 
+        if poll_resp.status_code == 429:
+            # Some servers send slow_down as 429; a proxy sends no JSON at all.
+            interval = min(interval + 5, 30)
+            return _SlowDown(interval)
         if poll_resp.status_code >= 500:
             raise requests.exceptions.HTTPError(
                 f"HTTP {poll_resp.status_code}", response=poll_resp
@@ -606,6 +610,7 @@ def auth_grok_subscription(no_browser: bool):
         _get_grok_cli_auth_path,
         _load_grok_cli_tokens,
         _save_tokens,
+        callback_handler,
     )
 
     # If grok CLI tokens already exist and are valid, skip the OAuth flow
@@ -626,12 +631,11 @@ def auth_grok_subscription(no_browser: bool):
     # Full OAuth PKCE flow (for users without grok CLI)
     import base64
     import hashlib
-    import http.server
     import secrets
     import threading
     import time
     import webbrowser
-    from urllib.parse import parse_qs, urlencode, urlparse
+    from urllib.parse import urlencode
 
     import requests  # lazy: only needed for the PKCE flow
 
@@ -664,34 +668,7 @@ def auth_grok_subscription(no_browser: bool):
     # Local callback server
     result: dict = {}
 
-    class _Handler(http.server.BaseHTTPRequestHandler):
-        def log_message(self, *args):
-            pass
-
-        def do_GET(self):
-            parsed = urlparse(self.path)
-            params = parse_qs(parsed.query)
-            received_state = params.get("state", [None])[0]
-            if received_state != state:
-                result["error"] = "Invalid state (possible CSRF)"
-                self._respond(400, "Security error: invalid state.")
-                return
-            if "code" in params:
-                result["code"] = params["code"][0]
-                self._respond(
-                    200,
-                    "Authentication successful. You can close this window.",
-                )
-            elif "error" in params:
-                result["error"] = params.get("error_description", params["error"])[0]
-                self._respond(400, f"Error: {result['error']}")
-
-        def _respond(self, status, msg):
-            body = f"<html><body><p>{msg}</p></body></html>".encode()
-            self.send_response(status)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(body)
+    _Handler = callback_handler(state, result)
 
     try:
         server = LoopbackHTTPServer(("127.0.0.1", OAUTH_CALLBACK_PORT), _Handler)

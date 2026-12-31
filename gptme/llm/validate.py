@@ -108,6 +108,13 @@ def validate_api_key_status(
     block on ``INVALID`` but only warn on ``UNREACHABLE`` so a transient network
     blip never locks the user out of saving a key they know is good.
     """
+    if bad := next((c for c in api_key if not (c.isascii() and c.isprintable())), None):
+        # Often a zero-width space from a web page. No HTTP header can carry it.
+        return (
+            ApiKeyValidationStatus.INVALID,
+            f"The key contains a character that no API key has (U+{ord(bad):04X}). "
+            "Please copy it again.",
+        )
     try:
         if provider == "openai":
             is_valid, message = _validate_openai(api_key, timeout)

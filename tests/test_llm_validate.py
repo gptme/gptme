@@ -663,3 +663,19 @@ class TestValidateApiKeyStatus:
         assert status is ApiKeyValidationStatus.UNREACHABLE
         assert message.startswith(VALIDATION_PROVIDER_ERROR_PREFIX)
         assert "503" in message
+
+
+@pytest.mark.parametrize(
+    "key", ["sk-abc\u200b", "sk-abc\u2026", "sk-\u00e9", "sk-a\nb"]
+)
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "google", "groq"])
+def test_key_with_a_character_no_key_has_is_invalid(key, provider):
+    """A key copied from a web page can carry an invisible character."""
+    with (
+        patch("requests.get", side_effect=AssertionError("sent")),
+        patch("requests.post", side_effect=AssertionError("sent")),
+    ):
+        status, message = validate_api_key_status(key, provider)
+    assert status is ApiKeyValidationStatus.INVALID
+    assert "U+" in message
+    assert key not in message

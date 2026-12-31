@@ -554,6 +554,12 @@ def device_flow_authenticate(
         if poll_resp.status_code == 428:
             # authorization_pending — keep polling
             continue
+        if poll_resp.status_code == 429:
+            interval = min(interval + 5, 30)
+            continue
+        if poll_resp.status_code >= 500:
+            # The device code stays valid, so a server hiccup is no reason to stop.
+            continue
 
         # Other errors
         try:
