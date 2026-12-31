@@ -24,8 +24,9 @@ from typing import Any, BinaryIO
 
 import tomlkit
 
-from ..config import ChatConfig, get_project_config
+from ..config import ChatConfig
 from ..config.chat import chat_config_lock
+from ..config.project import get_agent_config
 from ..config.title import ChatTitle, read_title, write_title
 from ..config.user import _back_up_before_reencoding, _read_config_text
 from ..dirs import get_logs_dir
@@ -718,24 +719,10 @@ def _meta_from_file(conv_fn: Path, *, detail: bool = True) -> ConversationMeta:
         tags = user_meta.tags
         pinned_order = user_meta.pinned_order
 
-    agent_project_config = (
-        get_project_config(agent_path, quiet=True) if agent_path else None
-    )
-    agent_name = (
-        agent_project_config.agent.name
-        if agent_project_config and agent_project_config.agent
-        else None
-    )
-    agent_avatar = (
-        agent_project_config.agent.avatar
-        if agent_project_config and agent_project_config.agent
-        else None
-    )
-    agent_urls = (
-        agent_project_config.agent.urls
-        if agent_project_config and agent_project_config.agent
-        else None
-    )
+    agent_config = get_agent_config(agent_path)
+    agent_name = agent_config.name if agent_config else None
+    agent_avatar = agent_config.avatar if agent_config else None
+    agent_urls = agent_config.urls if agent_config else None
 
     return ConversationMeta(
         id=conv_id,

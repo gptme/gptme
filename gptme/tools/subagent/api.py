@@ -910,6 +910,8 @@ def _spawn_subagent(
                     f"Auto-detected profile '{profile}' from agent_id alias '{agent_id}'"
                 )
 
+    # Planner children resolve their own roles, not the planner's role defaults.
+    planner_isolated = isolated
     # Role-based defaults: explicit caller args > role defaults > agent_id auto-detection
     if role is not None:
         use_sub, use_iso, role_profile = resolve_role_defaults(
@@ -1031,6 +1033,10 @@ def _spawn_subagent(
                 parent_logdir=parent_logdir,
                 parent_branch=parent_branch,
                 reasoning_effort=reasoning_effort,
+                isolated=planner_isolated,
+                isolation=isolation,
+                retain_worktree=retain_worktree,
+                retention_deadline=retention_deadline,
             )
             return None
         finally:
@@ -2035,7 +2041,9 @@ def subagent_release(agent_id: str, *, force: bool = False) -> dict:
     # a concurrent subagent_continue() in this process that could start a new
     # writer between the is_running() check and the directory removal.
     with _subagents_lock:
-        current = next((s for s in _subagents if s.agent_id == agent_id), None)
+        current = next(
+            (s for s in reversed(_subagents) if s.agent_id == agent_id), None
+        )
         if current is not sa:
             raise ValueError(
                 f"Subagent '{agent_id}' changed while release was starting "

@@ -94,6 +94,10 @@ class ContextSelectorConfig:
     @classmethod
     def from_dict(cls, config_dict: dict[str, Any]) -> "ContextSelectorConfig":
         """Create config from dictionary (typically from gptme.toml)."""
+        if not isinstance(config_dict, dict):
+            raise ValueError(
+                'context.selector must be a table, e.g. [context.selector] with strategy = "hybrid"'
+            )
         known = {k: v for k, v in config_dict.items() if k in cls.__dataclass_fields__}
         # Only a value of the user's own is worth a warning, not one gptme wrote itself.
         if unknown := sorted(

@@ -63,7 +63,8 @@ def turn_id(manager: LogManager) -> str | None:
     """Id of the turn the newest user message started; None if there is none."""
     from .content import is_message_command
 
-    for msg in reversed(manager.log.messages):
+    # Not ``log``: compaction can drop the message that started a long turn.
+    for msg in reversed(manager.history_log.messages):
         if msg.role == "user" and not is_message_command(msg.content):
             return msg.timestamp.strftime("%Y%m%dT%H%M%S%f")
     return None

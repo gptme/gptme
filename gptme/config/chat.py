@@ -57,7 +57,7 @@ from .models import (
     mcp_servers_by_name,
     strip_inherited_mcp_secrets_dict,
 )
-from .project import get_project_config
+from .project import get_agent_config, get_project_config
 from .title import ChatTitle, TitleOrigin, read_title, write_title
 from .user import (
     _back_up_before_reencoding,
@@ -349,6 +349,12 @@ class ChatConfig:
     # What that spec expanded to. Once ``tools`` differs, a caller replaced it
     # and save() writes the replacement instead of the spec.
     _relative_tools: tuple[str, ...] = field(default=(), repr=False, compare=False)
+    # The live selection before CLI setup adds run-mode tools such as complete.
+    # Paired with _relative_tools so an intentional replacement wins. None
+    # means this object did not pass through CLI setup. Never persisted.
+    _tools_before_mode_adjustment: tuple[str, ...] | None = field(
+        default=None, repr=False, compare=False
+    )
     # A resumed conversation whose tools this run's environment limited keeps
     # its own saved value here, so a later save() writes that back instead of
     # this run's expansion. The baseline records the live tools it was captured
@@ -395,12 +401,7 @@ class ChatConfig:
     @property
     def agent_config(self) -> AgentConfig | None:
         """Get the agent configuration if available."""
-        if not self.agent:
-            return None
-        agent_project_config = get_project_config(self.agent)
-        if agent_project_config and agent_project_config.agent:
-            return agent_project_config.agent
-        return None
+        return get_agent_config(self.agent) if self.agent else None
 
     @classmethod
     def from_dict(
@@ -632,6 +633,7 @@ class ChatConfig:
             "_degraded",
             "_relative_tool_spec",
             "_relative_tools",
+            "_tools_before_mode_adjustment",
             "_saved_tools_to_persist",
             "_saved_tools_baseline",
             "_tools_for_this_run",

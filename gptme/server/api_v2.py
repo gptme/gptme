@@ -72,9 +72,15 @@ from gptme.llm.validate import (
     validate_api_key_status,
 )
 from gptme.prompts import _loaded_agent_files_var, get_prompt
+from gptme.prompts.workspace import mark_no_workspace
 
 from ..commands import handle_cmd
 from ..commands.base import as_command_output
+from ..commands.resume_prompt import (
+    ResumePromptArgs,
+    saved_prompt_args,
+    stamp_prompt_args,
+)
 from ..config import get_project_config
 from ..config.chat import chat_config_lock
 from ..config.models import (
@@ -86,6 +92,7 @@ from ..config.models import (
     mcp_servers_by_name,
 )
 from ..config.user import (
+    InvalidConfigError,
     _back_up_before_reencoding,
     _parse_mcp_config,
     _read_config_text,
@@ -118,6 +125,7 @@ from ..logmanager.metadata import (
     validate_metadata_patch,
 )
 from ..message import Message
+from ..profiles import get_profile
 from ..prompt_queue import (
     PromptQueueError,
     append_steer_prompts,
@@ -585,6 +593,31 @@ def _append_webui_html_hint(
     messages.append(Message("system", _WEBUI_HTML_HINT))
 
 
+# Settings the startup prompt does not depend on. A field missing here costs a
+# rebuild, never a stale prompt.
+_PROMPT_NEUTRAL_CHAT_FIELDS = (
+    "name",
+    "reasoning_effort",
+    "stream",
+    "no_confirm",
+    "watch_autowake",
+    "approval_policy",
+    "max_tokens",
+    "context_budget",
+    "temperature",
+    "top_p",
+)
+
+
+def _startup_prompt_affected(before: ChatConfig, after: ChatConfig) -> bool:
+    """Whether a config change can alter the startup prompt.
+
+    Compares values: the web UI sends the whole config back on every save.
+    """
+    neutral = {name: getattr(before, name) for name in _PROMPT_NEUTRAL_CHAT_FIELDS}
+    return replace(after, **neutral) != before
+
+
 def _resolve_conversation_system_prompt(chat_config: ChatConfig) -> str | None:
     """Return the conversation prompt, falling back to the server default profile."""
     if chat_config.system_prompt:
@@ -593,8 +626,6 @@ def _resolve_conversation_system_prompt(chat_config: ChatConfig) -> str | None:
     server_default_profile = flask.current_app.config.get("SERVER_DEFAULT_PROFILE")
     if not server_default_profile:
         return None
-
-    from ..profiles import get_profile
 
     profile = get_profile(server_default_profile)
     if profile and profile.system_prompt:
@@ -1496,20 +1527,19 @@ def _etag_conversations(conversations: "list[ConversationMeta]") -> str:
 
 
 def _latest_session_state(conversation_id: str) -> dict | None:
-    """State of the conversation's most recently active session, if any.
+    """State of the conversation's running or latest step, if any.
 
     Lets REST polling clients see generation status and the last step error
     without subscribing to SSE. Errors during /step propagate via SSE error
     events, but clients that only poll the conversation would otherwise see
     {"status": "ok"} from /step and never learn the LLM call failed.
     """
-    sessions = SessionManager.get_sessions_for_conversation(conversation_id)
-    if not sessions:
+    latest = SessionManager.latest_step_session(conversation_id)
+    if latest is None:
         return None
-    latest = max(sessions, key=lambda s: s.last_activity)
     return {
         "id": latest.id,
-        "generating": latest.generating,
+        "generating": SessionManager.conversation_generating(conversation_id),
         "last_error": latest.last_error,
     }
 
@@ -3221,6 +3251,11 @@ def _create_conversation(
                 tool_format=_prompt_tool_format,
                 model=_effective_model(chat_config),
                 prompt=prompt,
+                profile=(
+                    get_profile(chat_config.agent_profile)
+                    if chat_config.agent_profile
+                    else None
+                ),
                 workspace=chat_config.workspace,
                 agent_path=chat_config.agent,
                 initial_prompt=next(
@@ -3247,6 +3282,10 @@ def _create_conversation(
         if resolved_prompt and not chat_config.system_prompt:
             chat_config.system_prompt = resolved_prompt
         _append_conversation_system_prompt(msgs, resolved_prompt)
+        # Not part of the chat config, so a later rebuild reads it from here.
+        msgs = stamp_prompt_args(
+            msgs, ResumePromptArgs(system_prompt=prompt if prompt != "full" else None)
+        )
 
         for role, content, timestamp, files_raw in validated_msgs:
             file_paths: list[FilePath] = []
@@ -5244,14 +5283,17 @@ def api_conversation_config_patch(conversation_id: str):
             return flask.jsonify({"error": str(exc)}), 400
         except Exception as exc:
             return flask.jsonify({"error": f"Failed to load tool: {exc}"}), 400
-        try:
-            chat_config.save()
-        except ValueError as exc:
-            return flask.jsonify({"error": str(exc)}), 400
 
         tools = get_tools()
 
-        if len(manager.log.messages) >= 1 and manager.log.messages[0].role == "system":
+        if (
+            manager.log.messages
+            and manager.log.messages[0].role == "system"
+            and (
+                not changed_fields  # an empty patch asks for a fresh prompt
+                or _startup_prompt_affected(existing_config, chat_config)
+            )
+        ):
             # Remove leading system messages and replace with new ones
             # Use immutable Log interface instead of mutating the frozen dataclass's list
             first_non_system = 0
@@ -5299,9 +5341,22 @@ def api_conversation_config_patch(conversation_id: str):
             # get_prompt reuses a bound one. Start from None so it allocates
             # this conversation's own.
             _loaded_agent_files_var.set(None)
+            # --system, --no-workspace and --context-include are not in the chat
+            # config; without them the rebuild falls back to the default prompt.
+            prompt_args = saved_prompt_args(
+                manager.log.messages, chat_system_prompt=existing_config.system_prompt
+            )
             new_system_msgs = list(
                 get_prompt(
                     tools=tools,
+                    prompt=prompt_args.system_prompt or "full",
+                    context_mode=prompt_args.context_mode,
+                    context_include=prompt_args.context_include,
+                    profile=(
+                        get_profile(chat_config.agent_profile)
+                        if chat_config.agent_profile
+                        else None
+                    ),
                     tool_format=_resolve_prompt_tool_format(chat_config),
                     interactive=chat_config.interactive,
                     model=_effective_model(chat_config),
@@ -5316,10 +5371,25 @@ def api_conversation_config_patch(conversation_id: str):
             _append_conversation_system_prompt(
                 new_system_msgs, _resolve_conversation_system_prompt(chat_config)
             )
+            if (
+                prompt_args.context_mode == "selective"
+                and prompt_args.context_include == []
+            ):
+                new_system_msgs = mark_no_workspace(new_system_msgs)
+            new_system_msgs = stamp_prompt_args(new_system_msgs, prompt_args)
             manager.log = Log(
                 manager.snapshot_message_files(new_system_msgs) + remaining_msgs
             )
-        manager.write()
+        # If the rebuild or the log write fails, a retry must still see the change.
+        try:
+            chat_config.save()
+        except ValueError as exc:
+            return flask.jsonify({"error": str(exc)}), 400
+        try:
+            manager.write()
+        except Exception:
+            existing_config.save()
+            raise
 
         _invalidate_conversations_cache()
         config_response = _conversation_config_response(chat_config, conversation_id)
@@ -5453,7 +5523,11 @@ def _serve_agent_avatar(agent_path_str: str):
     from pathlib import Path
 
     agent_path = Path(agent_path_str)
-    project_config = get_project_config(agent_path, quiet=True)
+    try:
+        project_config = get_project_config(agent_path, quiet=True)
+    except InvalidConfigError as exc:
+        logger.warning("No avatar for %s: %s", agent_path, exc)
+        project_config = None
     if not project_config or not project_config.agent:
         return flask.jsonify({"error": "Agent not found"}), 404
 

@@ -84,7 +84,7 @@ from ..constants import (
 )
 from ..dirs import get_pt_history_file
 from ..hooks import HookType, register_hook, trigger_hook, unregister_hook
-from ..hooks.cli_confirm import _get_lang_for_tool
+from ..hooks.cli_confirm import _get_lang_for_tool, confirmation_question
 from ..hooks.confirm import ConfirmationResult, set_confirmation_waived
 from ..hooks.elicitation import (
     ElicitationRequest,
@@ -2808,8 +2808,8 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
         self.confirmation_header = tool_use.confirmation_header if tool_use else None
         self.confirmation_default = tool_use.confirmation_default if tool_use else True
         self.confirmation_question = (
-            tool_use.confirmation_question if tool_use else None
-        ) or f"Execute {self.tool_name}?"
+            confirmation_question(tool_use) if tool_use else "Execute tool?"
+        )
         content = preview or (tool_use.preview_content if tool_use else "") or ""
         self.preview_content = content
         self.lang = _get_lang_for_tool(self.tool_name, content)

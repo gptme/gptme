@@ -95,6 +95,9 @@ Three ways to restrict tools:
 
 - ``isolated=True`` — runs the subagent in a git worktree so filesystem writes don't
   affect the parent repo. The worktree is auto-cleaned after completion.
+  In planner mode, explicit ``isolated=True`` / ``False`` or
+  ``isolation="worktree"`` override per-subtask role defaults. When omitted,
+  ``verify`` enables isolation; other roles and unroled subtasks do not.
 
 - ``redact_secrets=True`` (default) — scrubs common secret patterns (API keys, tokens,
   passwords) from workspace context messages before they reach the subagent.
