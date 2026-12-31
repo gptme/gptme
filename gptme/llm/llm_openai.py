@@ -191,13 +191,15 @@ __all__ = [
 
 def _get_provider_api_key(config: Config, provider: Provider, env_var: str) -> str:
     """Resolve a provider key from env/config first, then credentials.toml."""
-    from ..credentials import get_stored_api_key
+    from ..credentials import get_stored_api_key, missing_key_error
 
     api_key = config.get_env(env_var) or get_stored_api_key(str(provider))
     if api_key:
         return api_key
-    raise KeyError(
-        f"Environment variable {env_var} not set in env/config or credentials.toml"
+    raise missing_key_error(
+        env_var,
+        f"Environment variable {env_var} not set in env/config or credentials.toml",
+        str(provider),
     )
 
 
@@ -1054,9 +1056,12 @@ def init(provider: Provider, config: Config):
                 if plugin.api_key_env:
                     api_key = config.get_env(plugin.api_key_env) or ""
                     if not api_key:
-                        raise KeyError(
+                        from ..credentials import missing_key_error
+
+                        raise missing_key_error(
+                            plugin.api_key_env,
                             f"Missing environment variable {plugin.api_key_env} "
-                            f"required by provider plugin {plugin.name!r}"
+                            f"required by provider plugin {plugin.name!r}",
                         )
                 else:
                     # Provider uses no API key (e.g. per-request payment)

@@ -894,7 +894,7 @@ def retry_generator_on_overloaded(
 
 def init(config):
     global _anthropic, _is_proxy
-    from ..credentials import get_stored_api_key
+    from ..credentials import get_stored_api_key, missing_key_error
 
     proxy_url = config.get_env("LLM_PROXY_URL", None)
     proxy_key = config.get_env("LLM_PROXY_API_KEY")
@@ -904,8 +904,10 @@ def init(config):
         or get_stored_api_key("anthropic")
     )
     if not api_key:
-        raise KeyError(
-            "Environment variable ANTHROPIC_API_KEY not set in env/config or credentials.toml"
+        raise missing_key_error(
+            "ANTHROPIC_API_KEY",
+            "Environment variable ANTHROPIC_API_KEY not set in env/config or credentials.toml",
+            "anthropic",
         )
     _init_anthropic(api_key, proxy_url, proxy_key)
 

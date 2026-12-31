@@ -289,8 +289,10 @@ class Config:
         """
         if val := self.get_env(key):
             return val
-        raise KeyError(  # pragma: no cover
-            f"Environment variable {key} not set in env or config, see README."
+        from ..credentials import missing_key_error
+
+        raise missing_key_error(
+            key, f"Environment variable {key} not set in env or config"
         )
 
 

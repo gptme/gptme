@@ -13,12 +13,13 @@ from click.testing import CliRunner
 
 import gptme.chat  # noqa: F401  # loaded so tests can patch it
 from gptme.cli.main import main
+from gptme.util.terminal import set_env_hint
 
 
 def run_without_provider(tmp_path: Path, *args: str) -> subprocess.CompletedProcess:
     # A bare environment: the developer's own keys and config must not leak in.
     home = tmp_path / "home"
-    home.mkdir()
+    home.mkdir(exist_ok=True)
     env = {
         key: os.environ[key]
         for key in ("PATH", "SYSTEMROOT", "PYTHONPATH", "TEMP", "TMP")
@@ -75,6 +76,55 @@ def test_missing_provider_keeps_the_traceback_with_verbose(tmp_path: Path):
     assert result.returncode == 1, output
     assert "Fatal error occurred" in output
     assert "Traceback" in output
+
+
+@pytest.mark.parametrize(
+    ("model", "env_var", "key_page"),
+    [
+        ("anthropic/claude-haiku-5-5", "ANTHROPIC_API_KEY", "console.anthropic.com"),
+        ("openai/gpt-4o-mini", "OPENAI_API_KEY", "platform.openai.com"),
+        ("mine/some-model", "MY_KEY", None),
+    ],
+)
+def test_missing_key_says_what_to_set_not_a_crash(
+    tmp_path: Path, model: str, env_var: str, key_page: str | None
+):
+    """``gptme -m anthropic/...`` without the key, as typed from a tutorial."""
+    config = tmp_path / "home" / ".config" / "gptme" / "config.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text(
+        "[[providers]]\n"
+        'name = "mine"\nbase_url = "http://127.0.0.1:9/v1"\napi_key_env = "MY_KEY"\n'
+    )
+    result = run_without_provider(tmp_path, "--non-interactive", "-m", model)
+    output = result.stdout + result.stderr
+
+    assert result.returncode == 1, output
+    assert f"{env_var} not set" in output
+    assert set_env_hint(env_var, "...") in output
+    assert "gptme-onboard" in output
+    if key_page:
+        assert key_page in output
+    assert "Fatal error occurred" not in output
+    assert ".py:" not in output
+    assert "resume with" not in output
+    assert conversations(tmp_path) == []
+
+
+def test_missing_key_in_a_saved_chat_keeps_it_and_says_how_to_resume(tmp_path: Path):
+    chat = tmp_path / "home" / "logs" / "old"
+    chat.mkdir(parents=True)
+    log = chat / "conversation.jsonl"
+    log.write_text(
+        '{"role": "user", "content": "hi", "timestamp": "2026-01-01T00:00:00"}\n'
+    )
+    result = run_without_provider(
+        tmp_path, "--non-interactive", "--name", "old", "-m", "openai/gpt-4o-mini"
+    )
+
+    assert "Fatal error occurred" not in result.stdout + result.stderr
+    assert "resume with: gptme --name old" in result.stdout
+    assert log.read_text().startswith('{"role": "user", "content": "hi"')
 
 
 def test_log_fatal_error_prints_only_the_setup_steps_for_no_provider(caplog):
