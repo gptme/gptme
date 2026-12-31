@@ -66,6 +66,7 @@ from gptme.llm.models import (
 )
 from gptme.llm.models.types import is_custom_provider
 from gptme.llm.oauth_signin import raise_if_cancelled
+from gptme.llm.recovery import restore_provider_reason
 from gptme.llm.validate import (
     ApiKeyValidationStatus,
     validate_api_key_status,
@@ -4546,6 +4547,27 @@ def _probe_provider(provider_name: str) -> dict:
             models = get_available_models(provider)
             if not models:
                 raise RuntimeError(f"No models returned from {provider_name}")
+            # OpenRouter lists its models without a key. A proxy has its own key.
+            if provider_name == "openrouter" and not get_config().get_env(
+                "LLM_PROXY_URL"
+            ):
+                from ..llm.llm_openai import _get_provider_api_key  # fmt: skip
+
+                key = _get_provider_api_key(
+                    get_config(), provider, PROVIDER_API_KEYS[provider_name]
+                )
+                time_left = _PROVIDER_HEALTH_TIMEOUT - (time.monotonic() - start)
+                key_status, message = validate_api_key_status(
+                    key, provider_name, timeout=max(1, int(time_left))
+                )
+                if key_status is ApiKeyValidationStatus.INVALID:
+                    raise RuntimeError(message)
+                if key_status is not ApiKeyValidationStatus.VALID:  # not checked
+                    return {
+                        "status": "configured",
+                        "latency_ms": elapsed_ms(),
+                        "error": message,
+                    }
 
         elif provider_name == "anthropic":
             from ..llm.llm_anthropic import (
@@ -4576,8 +4598,9 @@ def _probe_provider(provider_name: str) -> dict:
             "xai",
             "groq",
             "deepseek",
-            "nvidia",
             "moonshot",
+            "opencode-go",
+            "requesty",
         ):
             from ..llm.llm_openai import get_client as get_openai_client  # fmt: skip
             from ..llm.llm_openai import has_client  # fmt: skip
@@ -4604,12 +4627,14 @@ def _probe_provider(provider_name: str) -> dict:
             get_grok_auth(timeout=_PROVIDER_HEALTH_TIMEOUT)
 
         else:
-            # Plugin or unknown provider — key is configured but no live check
+            # Plugin or unknown provider — key is configured but no live check.
+            # NVIDIA too: it lists its models without looking at the key.
             return {"status": "configured", "latency_ms": elapsed_ms(), "error": None}
 
         return {"status": "ok", "latency_ms": elapsed_ms(), "error": None}
 
     except Exception as e:
+        restore_provider_reason(e)  # xAI's would be a bare "Error code: 400"
         return {"status": "error", "latency_ms": elapsed_ms(), "error": str(e)}
 
 
@@ -5436,7 +5461,7 @@ def api_agents():
         path = conv.agent_path
         if path not in agent_map:
             agent_map[path] = {
-                "name": conv.agent_name or path.split("/")[-1],
+                "name": conv.agent_name or Path(path).name,
                 "path": path,
                 "has_avatar": conv.agent_avatar is not None,
                 "urls": conv.agent_urls,

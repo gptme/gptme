@@ -402,6 +402,38 @@ describe('an instance that gptme.ai has put to sleep', () => {
     expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
   });
 
+  it('connects to an instance that boots after it was given up on', async () => {
+    const client = newClient();
+    await show(client);
+    fireEvent.click(screen.getByRole('button', { name: 'Wake it up' }));
+    await pass(180_000);
+    expect(screen.getByRole('status')).toHaveTextContent('did not wake up');
+    await pass(60_000);
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+
+    status = 'ready';
+    await pass(30_000);
+    expect(client.isConnected$.get()).toBe(true);
+    expect(screen.getByText('nothing to say')).toBeInTheDocument();
+    expect(wakes).toBe(1);
+  });
+
+  it('connects to an instance that was woken from another tab', async () => {
+    const client = newClient();
+    const { rerender } = render(<View client={client} trouble="reconnecting" />, { wrapper });
+    await pass(0);
+    expect(screen.getByRole('status')).toHaveTextContent('asleep');
+
+    status = 'ready';
+    rerender(<View client={client} trouble="disconnected" />);
+    await pass(0);
+    expect(screen.getByRole('status')).toHaveTextContent('waking up');
+    await pass(3_000);
+    expect(client.isConnected$.get()).toBe(true);
+    expect(screen.getByText('nothing to say')).toBeInTheDocument();
+    expect(wakes).toBe(0);
+  });
+
   it('leaves the entry of the server alone while it only looks', async () => {
     const client = newClient();
     await show(client);

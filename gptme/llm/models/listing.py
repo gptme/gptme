@@ -7,7 +7,7 @@ from typing import Any, cast
 
 from ..provider_plugins import discover_provider_plugins, get_provider_plugin
 from .data import MODELS
-from .resolution import get_model
+from .resolution import get_model, log_warn_once
 from .types import (
     CustomProvider,
     ModelMeta,
@@ -80,14 +80,16 @@ def _get_models_for_provider(
             dynamic_models = get_available_models(provider)
             models_to_show = dynamic_models
         except Exception as e:
-            from ..llm_gptme import GptmeAuthError  # fmt: skip
+            from ..llm_gptme import GptmeAuthError, sign_in_expired  # fmt: skip
 
             if isinstance(e, GptmeAuthError):
-                # Auth error: one actionable line, not the full multi-line hint
-                logger.warning(
-                    "gptme provider: not logged in "
-                    "(run `gptme-auth login` or set GPTME_CLOUD_API_KEY)"
-                )
+                # Auth error: one actionable line, not the full multi-line hint.
+                # An expired sign-in was already reported when it was loaded.
+                if not sign_in_expired():
+                    log_warn_once(
+                        "gptme provider: not logged in "
+                        "(run `gptme-auth login` or set GPTME_CLOUD_API_KEY)"
+                    )
             else:
                 # Fall back to static models (only for built-in providers)
                 logger.debug(

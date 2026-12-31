@@ -184,6 +184,8 @@ export interface AuthCodeExchangeResult {
   userToken: string;
   instanceUrl: string;
   instanceId: string;
+  /** The account the token belongs to. Absent on servers that don't say. */
+  userId?: string;
   /** Short-lived instance-scoped SSE token (gptme-cloud#1076). Present when INSTANCE_TOKEN_SECRET is configured server-side. */
   sseToken?: string;
 }
@@ -449,6 +451,7 @@ export async function processConnectionFromHash(hash?: string): Promise<Connecti
         authToken: result.userToken,
         useAuthToken: true,
         sseToken: result.sseToken ?? null,
+        ...(result.userId && { passAccount: { token: result.userToken, id: result.userId } }),
       });
       connectServer(server.id);
       setActiveServer(server.id);

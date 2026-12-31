@@ -1470,7 +1470,7 @@ class TestFileToolSecretPaths:
         credential_calls = [
             c
             for c in calls
-            if c.endswith(("claude/.credentials.json", "codex/auth.json"))
+            if c.endswith(("/claude/.credentials.json", "/codex/auth.json"))
         ]
         assert len(credential_calls) == 2  # one per variable, not one per word
 

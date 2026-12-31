@@ -1064,3 +1064,34 @@ class TestEdgeCases:
         assert len(messages) == 2
         assert messages[0].content == "valid message"
         assert messages[1].content == "another valid"
+
+
+def test_async_hook_does_not_swallow_typeerror(caplog):
+    """TypeError raised inside an async generator hook body must be logged, not swallowed (#7739)."""
+    import logging
+    import time
+
+    reg = HookRegistry()
+
+    def buggy_async_hook(*args, **kwargs):
+        if False:
+            yield None
+        _ = None + 1  # type: ignore[operator]
+
+    reg.register(
+        name="buggy-async",
+        hook_type=HookType.SESSION_START,
+        func=buggy_async_hook,
+        async_mode=True,
+    )
+    with caplog.at_level(logging.ERROR, logger="gptme.hooks.registry"):
+        list(reg.trigger(HookType.SESSION_START))
+        # The hook runs in a background thread: wait for its log, not a fixed time
+        deadline = time.monotonic() + 5
+        while not caplog.records and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+    assert any(
+        "buggy-async" in r.message and "Error in async hook" in r.message
+        for r in caplog.records
+    ), f"Expected error log for buggy-async, got: {[r.message for r in caplog.records]}"

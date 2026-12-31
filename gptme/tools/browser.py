@@ -199,7 +199,6 @@ def _request_allowlisted(
                 from ._browser_plain import refuse_redirect_into_local_network
 
                 refuse_redirect_into_local_network(response.url, next_url)
-            response.close()
             response = session.request(
                 method,
                 next_url,

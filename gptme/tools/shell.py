@@ -90,6 +90,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, TYPE_CHECKING
 
+from ..guards._grep_options import GREP_VARIABLES
 from ..hooks._policy_block import policy_block_message
 from ..message import Message
 from ..sandbox import (
@@ -115,6 +116,7 @@ from ..util.win_pipe import (
     set_nonblocking,
     track_process_tree,
 )
+from ..util.workbook_parts import lost_parts_note, workbooks_in
 from ..util.workspace import (
     _promoted_next_cwd as _promoted_next_cwd,
 )
@@ -1355,6 +1357,8 @@ class ShellSession:
             # Inherit session env overrides so sudo commands behave consistently
             # (e.g. no pager, consistent EDITOR) with commands run via _run_pipe
             session_env = os.environ.copy()
+            for name in GREP_VARIABLES:
+                session_env.pop(name, None)
             session_env.update(
                 {
                     "PAGER": "",
@@ -1688,6 +1692,13 @@ class ShellSession:
         # process dies and is restarted, so we only need to clear it on the
         # success path.
         full_command = f"echo {start_marker_pattern}\n"  # Start marker first
+        # The guards judge one command at a time, so none may leave these variables set
+        # for a later grep. A reset could be undone (a DEBUG trap, a function named
+        # `builtin`), readonly can't. The first command of the shell is gptme's own;
+        # `unset` is for what a startup file set. This is not for a command that replaces
+        # the shell or defines a function named grep: no reset holds against those.
+        variables = " ".join(GREP_VARIABLES)
+        full_command += f"unset {variables} 2>/dev/null || :; readonly {variables}\n"
         # Capture the status before querying the physical cwd. Hex gives
         # arbitrary valid path bytes a portable, single-line encoding.
         # Snapshot cwd + exported env before reporting completion. This
@@ -4000,6 +4011,7 @@ def execute_shell_impl(
     shell = get_shell()
     shell.restart_after_interrupt()  # a second Ctrl+C may have cut the first one's short
     allowlisted = is_allowlisted(cmd, cwd=shell.get_cwd())
+    workbooks = workbooks_in(cmd, shell.get_cwd())
 
     start_time = time.monotonic()
     # Classify interactive commands before choosing how to run them. Without a
@@ -4295,6 +4307,11 @@ def execute_shell_impl(
     skipped_notice = shell.consume_skipped_notice()
     if isinstance(skipped_notice, str) and skipped_notice:
         workspace_hint_content += "\n\n" + skipped_notice
+
+    # Also when the command failed: it may have saved the file before that.
+    workbook_note = lost_parts_note(workbooks)
+    if workbook_note:
+        workspace_hint_content += "\n\n" + workbook_note
 
     # stdout/stderr were already streamed live by ShellSession (both the
     # persistent-pipe and the TTY path stream as bytes arrive), so the

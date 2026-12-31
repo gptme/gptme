@@ -614,7 +614,7 @@ export function getApiErrorPresentation(
       status === '401' ||
       /^(?:error:\s*)?unauthori[sz]ed\b/i.test(message.trim()) ||
       // The server's own text (credential_errors.py), which names the key to replace.
-      /^(?:error:\s*)?\S+ rejected the (?:api key|sign-in) \(401\b/i.test(message.trim())
+      /^(?:error:\s*)?\S+ rejected the (?:api key|sign-in) \(\d{3}:/i.test(message.trim())
     ) {
       title = 'Authentication failed';
     }

@@ -66,6 +66,16 @@ describe('ChatMessage workspace path links', () => {
     expect(rightSidebarActiveTab$.get()).toBe('workspace');
   });
 
+  it('opens a markdown link to a file in the side panel', async () => {
+    renderMessage({ role: 'assistant', content: 'Saved. [Download the table](report.md).' });
+    await settle();
+    const link = screen.getByRole('link', { name: 'Download the table' });
+    expect(link).not.toHaveAttribute('href');
+    fireEvent.click(link);
+    expect(workspaceNavigateTo$.get()).toMatchObject({ path: '', selectName: 'report.md' });
+    expect(rightSidebarVisible$.get()).toBe(true);
+  });
+
   it('waits for a streaming message to finish', async () => {
     const message$ = renderMessage({
       role: 'assistant',

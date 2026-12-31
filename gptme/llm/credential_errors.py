@@ -37,6 +37,15 @@ _SIGN_IN_COMMANDS = {
     "gptme": "gptme-auth login",
 }
 
+# What these answer to a wrong key, instead of a 401. The words are needed too:
+# Google and xAI send 400 for any bad request, Requesty 403 for a missing permission.
+_REFUSED_KEY_WITHOUT_401 = {
+    # The second is for keys that start with "AQ."
+    "gemini": (400, ("valid API key", "Invalid Auth key")),
+    "xai": (400, ("Incorrect API key",)),
+    "requesty": (403, ("Invalid authorization token",)),
+}
+
 _FIX_THERE = "Set a working key there and restart gptme."
 
 
@@ -274,14 +283,29 @@ def without_sent_key(text: str, provider: str, error: BaseException) -> str:
     )
 
 
+def is_rejected_credentials(error: BaseException) -> bool:
+    """Whether a provider refused the key or sign-in (see ``tag_provider``)."""
+    provider = getattr(error, PROVIDER_ATTR, None)
+    if not provider:
+        return False
+    status = _status_code(error)
+    if status == 401:
+        return True
+    refused_status, words = _REFUSED_KEY_WITHOUT_401.get(provider, (None, ()))
+    if status is None or status != refused_status:
+        return False
+    reason = _reason_in_body(getattr(error, "body", None)) or str(error)
+    return any(text in reason for text in words)
+
+
 def describe_rejected_credentials(error: BaseException) -> str | None:
-    """Explain a provider 401 (see ``tag_provider``), or None for other errors.
+    """Explain a refused key or sign-in, or None for other errors.
 
     The key itself is never printed.
     """
-    provider = getattr(error, PROVIDER_ATTR, None)
-    if not provider or _status_code(error) != 401:
+    if not is_rejected_credentials(error):
         return None
+    provider = getattr(error, PROVIDER_ATTR)
 
     # Some servers repeat the key they refused
     reason = without_sent_key(
@@ -290,7 +314,7 @@ def describe_rejected_credentials(error: BaseException) -> str | None:
     sign_in = _SIGN_IN_COMMANDS[provider] if _is_sign_in(provider, error) else None
     credential = "sign-in" if sign_in else "API key"
     # The web UI recognizes this wording: getApiErrorPresentation in utils/api.ts.
-    text = f"{provider} rejected the {credential} (401: {reason.rstrip('.')})."
+    text = f"{provider} rejected the {credential} ({_status_code(error)}: {reason.rstrip('.')})."
     advice = (
         f"Sign in again with: {sign_in}"
         if sign_in
@@ -424,11 +448,12 @@ def describe_out_of_memory(error: BaseException) -> str | None:
     """Say what helps when a local model doesn't fit into memory."""
     if not is_out_of_memory_error(error):
         return None
+    # The advice first: the web UI shows only the first line at the prompt.
     return (
-        f"{_describe_serialized_body(error) or error}\n"
         "Most likely there is not enough memory for this model. Use a smaller one or "
         "close other programs. A smaller context window saves memory too, but gptme's "
-        "own instructions need about 11000 tokens of it."
+        "own instructions need about 11000 tokens of it.\n"
+        f"{_describe_serialized_body(error) or error}"
     )
 
 

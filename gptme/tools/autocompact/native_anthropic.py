@@ -21,12 +21,14 @@ if TYPE_CHECKING:
     from anthropic.types.beta import (
         BetaCompactionConfigParam,
         BetaMessageParam,
+        BetaToolUnionParam,
     )
 
 if TYPE_CHECKING:
     from anthropic._client import Anthropic
 
     from ...llm.llm_anthropic import _UsageMetrics
+    from ..base import ToolSpec
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +36,7 @@ COMPACT_BETA = "compact-2026-09-04"
 # ``max_tokens`` caps the whole call, including thinking before the summary.
 COMPACT_MAX_TOKENS = 4096
 # One retry with more room if the provider reports a ``max_tokens`` cut-off.
-COMPACT_RETRY_MAX_TOKENS = 8192
+COMPACT_RETRY_MAX_TOKENS = 16000
 _TRUNCATED_STOP_REASONS = frozenset({"max_tokens", "model_context_window_exceeded"})
 _USAGE_FIELDS = (
     "input_tokens",
@@ -162,12 +164,39 @@ def _merge_usage_metadata(
         target["cost"] = target.get("cost", 0.0) + cost
 
 
+def _request_settings(model: str, tools: "list[ToolSpec] | None") -> dict[str, Any]:
+    """The thinking, effort and speed settings a normal turn sends.
+
+    They are part of what the prompt cache is keyed on. A legacy thinking
+    budget is left out: it doesn't fit in the summary's ``max_tokens``.
+    """
+    from ...llm import llm_anthropic
+    from ...llm.models import get_model
+
+    use_thinking = llm_anthropic._should_use_thinking(
+        get_model(f"anthropic/{model}"), tools
+    )
+    thinking = llm_anthropic._build_thinking_param(model, use_thinking, 0)
+    settings: dict[str, Any] = dict(llm_anthropic._fast_mode_kwargs())
+    if thinking is not None and thinking["type"] == "enabled":
+        return settings
+    settings.update(llm_anthropic._output_config_kwargs(use_thinking=use_thinking))
+    if thinking is not None:
+        settings["thinking"] = thinking
+    return settings
+
+
 def anthropic_native_compact(
     prefix_msgs: list[Message],
     model: str,
     instructions: str | None = None,
+    tools: "list[ToolSpec] | None" = None,
 ) -> Message | None:
     """Compact ``prefix_msgs`` via the provider and return the block message.
+
+    ``tools`` are the native tools of the conversation's normal turns. They come
+    first in the provider's prompt, so a request without them can't reuse the
+    prompt cache, and models with preserved thinking may refuse it.
 
     Returns the synthetic assistant message carrying the signed compaction
     block, or None when the provider is unavailable, the request fails, or the
@@ -189,25 +218,35 @@ def anthropic_native_compact(
     # Conversion happens inside the try so any conversion failure falls back
     # to the generic checkpoint path instead of raising out of the caller.
     try:
-        messages_dicts, system_messages, _ = llm_anthropic._prepare_messages_for_api(
-            prefix_msgs, None, model
+        messages_dicts, system_messages, tools_dict = (
+            llm_anthropic._prepare_messages_for_api(prefix_msgs, tools, model)
         )
+        settings = _request_settings(model, tools)
     except Exception as e:
         logger.warning("Anthropic native compaction conversion failed: %s", e)
         return None
 
     compaction_param: BetaCompactionConfigParam = {"type": "summarize"}
     if instructions and instructions.strip():
-        compaction_param["instructions"] = instructions
+        # The provider uses these instead of its own summary prompt, not in
+        # addition to it, so send a complete prompt.
+        from .resume import build_checkpoint_prompt
+
+        compaction_param["instructions"] = (
+            build_checkpoint_prompt(instructions)
+            + "\n\nDo not call tools; respond with the checkpoint text only."
+        )
 
     def create(max_tokens: int) -> Any:
         return client.beta.messages.create(
             model=model,
             messages=cast("list[BetaMessageParam]", messages_dicts),
             system=system_messages or omit,
+            tools=cast("list[BetaToolUnionParam]", tools_dict) if tools_dict else omit,
             max_tokens=max_tokens,
             betas=[COMPACT_BETA],
             compaction=compaction_param,
+            **settings,
         )
 
     usage_parts: list[MessageMetadata] = []

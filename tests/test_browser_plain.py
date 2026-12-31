@@ -49,6 +49,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(b"%PDF-1.4", "application/pdf")
         elif path == "/binary":
             self._send(b"\x00\x01", "application/zip")
+        elif path == "/untyped-pdf":
+            self._send(b"%PDF-1.4 text only", "")
         elif path == "/missing":
             self._send(b"no such page", "text/plain", 404)
         elif path == "/large":
@@ -117,6 +119,11 @@ def test_json_is_left_as_it_is(site):
 def test_binary_is_refused_with_a_way_on(site):
     with pytest.raises(RuntimeError, match="application/zip.*shell tool"):
         browser.read_url(site + "/binary")
+
+
+def test_a_pdf_without_a_content_type_is_not_read_as_text(site):
+    with pytest.raises(RuntimeError, match="is a binary file"):
+        browser.read_url(site + "/untyped-pdf")
 
 
 def test_error_status_is_named(site):

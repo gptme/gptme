@@ -96,13 +96,13 @@ def stop_system_audio():
     """Stop any running subprocess audio players."""
     try:
         subprocess.run(
-            ["pkill", "-f", "paplay"], check=False, capture_output=True, timeout=2
+            ["pkill", "-x", "paplay"], check=False, capture_output=True, timeout=2
         )
         subprocess.run(
-            ["pkill", "-f", "ffplay"], check=False, capture_output=True, timeout=2
+            ["pkill", "-x", "ffplay"], check=False, capture_output=True, timeout=2
         )
         subprocess.run(
-            ["pkill", "-f", "afplay"], check=False, capture_output=True, timeout=2
+            ["pkill", "-x", "afplay"], check=False, capture_output=True, timeout=2
         )
     except Exception:
         pass

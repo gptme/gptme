@@ -85,6 +85,21 @@ class TestLoadExistingPredictions:
         result = load_existing_predictions(predictions_path)
         assert result == {"good", "also_good"}
 
+    def test_skips_non_object_json_lines(self, predictions_path):
+        predictions_path.write_text(
+            json.dumps(_make_prediction("good"))
+            + "\n"
+            + "[]\n"
+            + '"hello"\n'
+            + "123\n"
+            + "null\n"
+            + json.dumps(_make_prediction("also_good"))
+            + "\n"
+        )
+
+        result = load_existing_predictions(predictions_path)
+        assert result == {"good", "also_good"}
+
     def test_skips_lines_missing_instance_id(self, predictions_path):
         predictions_path.write_text(
             json.dumps(_make_prediction("valid"))
