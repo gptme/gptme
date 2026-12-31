@@ -50,6 +50,10 @@ BLOCK = '````shell\necho "}{" @x\n````\n'
             '@my server/tool(call-1):\n{"n": 1}',
             '````my server/tool\n{\n  "n": 1\n}\n````\n',
         ),
+        (
+            '@calc(c1): {"x": 1E5}',
+            '````calc\n{\n  "x": 100000.0\n}\n````\n',
+        ),
         # Other arguments are shown too: whom a message goes to, or where it runs.
         (
             '@mail.send(c1): {"to": "a@example.com", "content": "Hello"}',

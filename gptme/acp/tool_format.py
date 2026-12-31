@@ -66,7 +66,7 @@ _BODY_ARGS = ("command", "code", "patch", "content")
 # "@name(id): " is short; a longer line that starts with "@" is prose.
 _MAX_CALL_HEAD = 300
 # What JSON has outside its strings, with the words true, false, null, NaN, Infinity.
-_JSON_CHARS = frozenset(' \t\r\n{}[]:,"+-.0123456789' + "truefalsenullNaNInfinity")
+_JSON_CHARS = frozenset(' \t\r\n{}[]:,"+-.0123456789eE' + "truefalsenullNaNInfinity")
 
 
 def call_body(arguments: dict[str, Any]) -> str:
