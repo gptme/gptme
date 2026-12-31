@@ -17,8 +17,8 @@ Run it before and after a change to ``gptme/guards/_secret_reach.py``::
     uv run python scripts/check_guard_against_bash.py --base origin/master
 
 With ``--base`` it exits with 1 if the change lets a command through, or overlooks
-one, that the base did not. Needs a POSIX system, bash and grep; rg and ag are used
-if they are installed.
+one, that the base did not, and with 2 if the comparison itself failed. Needs a
+POSIX system, bash and grep; rg and ag are used if they are installed.
 """
 
 import argparse
@@ -29,6 +29,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import traceback
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -307,4 +308,10 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        status = main()
+    except Exception:
+        # Python's own status for a crash is 1, which here means a worse guard.
+        traceback.print_exc()
+        status = 2
+    sys.exit(status)

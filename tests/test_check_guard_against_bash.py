@@ -70,3 +70,15 @@ def test_another_gptme_than_the_one_asked_for_is_an_error(tmp_path):
     )
     assert result.returncode != 0
     assert "asked for the gptme in" in result.stderr
+
+
+@pytest.mark.parametrize("wrong", [["--jobs", "0"], ["--bash", "false"]])
+def test_a_failed_comparison_is_not_reported_as_a_worse_guard(wrong):
+    result = subprocess.run(
+        [sys.executable, str(_SCRIPT), "-n", "1", *wrong],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert "Traceback" in result.stderr
