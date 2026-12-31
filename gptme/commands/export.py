@@ -195,7 +195,8 @@ def cmd_export(ctx: CommandContext) -> None:
             if path_arg
             else Path(f"{ctx.manager.logfile.parent.name}.html")
         )
-        export_chat_to_html(ctx.manager.name, ctx.manager.log, output_path)
+        # Not .log: after a compaction, that is a summary and what came after it.
+        export_chat_to_html(ctx.manager.name, ctx.manager.full_log, output_path)
     except (OSError, RuntimeError) as exc:
         print(f"❌ Export failed: {exc}")
         return
