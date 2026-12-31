@@ -554,6 +554,35 @@ def _can_prompt_for_browser() -> bool:
         return False
 
 
+class _KeepRefreshToken(TokenStorage):
+    """Storage that puts the sent refresh token into a renewal that left it out.
+
+    The SDK saves a refresh response as soon as it has parsed it. Filling the
+    old refresh token in afterwards would take a second save, and a process
+    ending between the two would lose a refresh token that is still valid.
+    """
+
+    def __init__(self, storage: TokenStorage, refresh_token: str | None) -> None:
+        self._storage = storage
+        self._refresh_token = refresh_token
+
+    async def get_tokens(self) -> OAuthToken | None:
+        return await self._storage.get_tokens()
+
+    async def set_tokens(self, tokens: OAuthToken) -> None:
+        if not tokens.refresh_token and self._refresh_token:
+            # A server may leave it out when the old one stays valid. The SDK
+            # passes the object it keeps in memory, so both stay the same.
+            tokens.refresh_token = self._refresh_token
+        await self._storage.set_tokens(tokens)
+
+    async def get_client_info(self) -> OAuthClientInformationFull | None:
+        return await self._storage.get_client_info()
+
+    async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
+        await self._storage.set_client_info(client_info)
+
+
 class _RecordingOAuthClientProvider(OAuthClientProvider):
     """``OAuthClientProvider`` that records SDK OAuth failures before re-raising.
 
@@ -625,13 +654,13 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         return request
 
     async def _handle_refresh_response(self, response: httpx.Response) -> bool:
-        refreshed = await super()._handle_refresh_response(response)
-        tokens = self.context.current_tokens
-        if refreshed and tokens and not tokens.refresh_token:
-            # A server may leave it out when the old one stays valid.
-            tokens.refresh_token = self._sent_refresh_token
-            await self.context.storage.set_tokens(tokens)
-        elif 400 <= response.status_code < 500 and response.status_code != 429:
+        storage = self.context.storage
+        self.context.storage = _KeepRefreshToken(storage, self._sent_refresh_token)
+        try:
+            refreshed = await super()._handle_refresh_response(response)
+        finally:
+            self.context.storage = storage
+        if 400 <= response.status_code < 500 and response.status_code != 429:
             self._refused_refresh_token = self._sent_refresh_token
             await self._take_over_renewed_sign_in()
         return refreshed

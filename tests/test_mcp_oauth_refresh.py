@@ -578,3 +578,37 @@ def test_refresh_token_is_kept_when_the_server_does_not_repeat_it(
         assert server.browser == 1
 
     asyncio.run(run())
+
+
+def test_omitted_refresh_token_is_never_published_without_the_old_one(
+    server, session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The kept refresh token goes into the first save, not a second one.
+
+    A process that dies between two saves would otherwise lose it.
+    """
+    path = token_storage_path("srv", URL, config_dir=tmp_path)
+    real_save = FileTokenStorage._save
+    published: list[dict] = []
+
+    def save_once(self: FileTokenStorage, data: dict) -> None:
+        if published:
+            raise OSError("process ended before the next save")
+        published.append(json.loads(json.dumps(data["tokens"])))
+        real_save(self, data)
+
+    async def run() -> None:
+        s = session()
+        assert await s.call() == 200
+        server.return_refresh_token = False
+        s.expire()
+        monkeypatch.setattr(FileTokenStorage, "_save", save_once)
+        assert await s.call() == 200
+        assert [(t["access_token"], t.get("refresh_token")) for t in published] == [
+            ("a2", "r1")
+        ]
+        stored = await FileTokenStorage(path).get_tokens()
+        assert stored is not None
+        assert (stored.access_token, stored.refresh_token) == ("a2", "r1")
+
+    asyncio.run(run())
