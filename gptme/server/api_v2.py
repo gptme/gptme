@@ -5346,8 +5346,12 @@ def api_conversation_config_patch(conversation_id: str):
                     selected_checkout_paths=selected_checkout_paths,
                 )
             )
-            if had_webui_html_hint:
-                _append_webui_html_hint(new_system_msgs, prompt=prompt, preserve=True)
+            if had_webui_html_hint or (
+                isinstance(chat_patch, dict) and "prompt" in chat_patch
+            ):
+                _append_webui_html_hint(
+                    new_system_msgs, prompt=prompt, preserve=had_webui_html_hint
+                )
             _append_conversation_system_prompt(
                 new_system_msgs, _resolve_conversation_system_prompt(chat_config)
             )

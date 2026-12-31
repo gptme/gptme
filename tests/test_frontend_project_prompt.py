@@ -232,8 +232,12 @@ def test_server_settings_can_set_prompt_without_system_messages(
     )
 
 
+@pytest.mark.parametrize("restore_hint", [False, True])
 def test_server_settings_none_removes_webui_hint(
-    client: FlaskClient, project: Path, monkeypatch: pytest.MonkeyPatch
+    client: FlaskClient,
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    restore_hint: bool,
 ) -> None:
     monkeypatch.setenv("GPTME_SERVE_HTML_HINT", "true")
     cid = f"disable-prompt-{uuid4().hex}"
@@ -257,6 +261,53 @@ def test_server_settings_none_removes_webui_hint(
         "You are designed to help users with programming tasks" in m["content"]
         for m in after
     )
+
+    monkeypatch.setenv("GPTME_SERVE_HTML_HINT", str(restore_hint).lower())
+    restored = client.patch(
+        f"/api/v2/conversations/{cid}/config", json={"chat": {"prompt": "full"}}
+    )
+    assert restored.status_code == 200, restored.get_json()
+    final = client.get(f"/api/v2/conversations/{cid}").get_json()["log"]
+    assert any("Output format:" in m["content"] for m in final) == restore_hint
+    assert (
+        "You are designed to help users with programming tasks" in final[0]["content"]
+    )
+
+
+@pytest.mark.parametrize("prompt", [None, "full", "short", "Custom prompt", "none", ""])
+def test_server_create_request_model_preserves_prompt_omission(
+    client: FlaskClient, project: Path, prompt: str | None
+) -> None:
+    from gptme.prompts import get_prompt
+    from gptme.server.openapi_docs import ConversationCreateRequest
+
+    config = {"chat": {"workspace": str(project), "tools": []}}
+    request = (
+        ConversationCreateRequest(config=config)
+        if prompt is None
+        else ConversationCreateRequest(config=config, prompt=prompt)
+    )
+    payload = request.model_dump(mode="json")
+    if prompt is None:
+        assert "prompt" not in payload
+    else:
+        assert payload["prompt"] == prompt
+    with patch("gptme.server.api_v2.get_prompt", wraps=get_prompt) as build_prompt:
+        cid = f"request-model-{uuid4().hex}"
+        created = client.put(f"/api/v2/conversations/{cid}", json=payload)
+    assert created.status_code == 200, created.get_json()
+    assert build_prompt.call_args.kwargs["prompt"] == (
+        "short" if prompt is None else prompt
+    )
+
+
+def test_server_create_request_schema_has_no_fixed_prompt_default() -> None:
+    from gptme.server.openapi_docs import ConversationCreateRequest
+
+    schema = ConversationCreateRequest.model_json_schema()
+    assert schema["properties"]["prompt"]["type"] == "string"
+    assert "default" not in schema["properties"]["prompt"]
+    assert "prompt" not in schema.get("required", [])
 
 
 @pytest.mark.parametrize("prompt", [None, 42, True, {}])
