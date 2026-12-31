@@ -1,5 +1,6 @@
 """``watch run|until|stream`` runs the command as the shell would read it."""
 
+import re
 import shlex
 import subprocess
 import time
@@ -67,13 +68,14 @@ def test_watch_until_finds_the_file(home, path, monkeypatch):
             "watch", [], f"until test -f {path} --every 0.1s --timeout 5s"
         ).execute()
     )
-    assert "Armed" in msgs[0].content
-    end = time.monotonic() + 5
-    events: list = []
+    armed = re.search(r"Armed watch (\w+)", msgs[0].content)
+    assert armed
+    end = time.monotonic() + 7
+    events: list[tuple[str, str, str]] = []
     while not events and time.monotonic() < end:
         time.sleep(0.05)
-        events = take_queued_watch_events(None)
-    assert "condition met" in str(events)
+        events = [e for e in take_queued_watch_events(None) if e[0] == armed[1]]
+    assert [status for _, _, status in events] == ["fired"], events
 
 
 @pytest.mark.parametrize(
