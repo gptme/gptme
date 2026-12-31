@@ -988,7 +988,9 @@ def _spawn_subagent(
             target=lambda: monitor_planner(sa, dispatched, children, _timer),
             daemon=True,
         )
-        logdir = get_logdir(f"subagent-{agent_id}")
+        # Agent IDs are only unique within a conversation, so the ID alone would
+        # let two conversations overwrite each other's saved planner.
+        logdir = get_logdir(f"subagent-{agent_id}-{uuid.uuid4().hex[:4]}")
         sa = Subagent(
             agent_id=agent_id,
             prompt=prompt,
@@ -2244,12 +2246,10 @@ def subagent_steer(
         set by the parent launcher after the process exits — a second-level
         catch here too.
 
-        Stale-sentinel guard: planner-mode subagents reuse the same logdir
-        across runs (same ``agent_id`` → same ``subagent-{agent_id}``
-        directory).  A sentinel written by a *previous* run persists on
-        disk.  We ignore it by requiring the file's mtime to be no earlier
-        than ``sa.started_at`` (seconds since epoch, set when the Subagent
-        object is created at spawn time).
+        Stale-sentinel guard: a resumed run reuses its logdir.  A sentinel
+        written by a *previous* run persists on disk.  We ignore it by requiring
+        the file's mtime to be no earlier than ``sa.started_at`` (seconds since
+        epoch, set when the Subagent object is created at spawn time).
         """
         sentinel = sa.logdir / "prompt-queue-closed"
         sentinel_is_current = (

@@ -318,8 +318,8 @@ def load_subagent_by_id(
 ) -> Subagent | None:
     """Load one persisted subagent by id from the logs directory.
 
-    Planner logdirs are ``subagent-{id}``. Executor/thread/subprocess/ACP logdirs
-    are ``subagent-{id}-{4 random chars}``. When several matches exist, return
+    Logdirs are ``subagent-{id}-{4 random chars}``, or ``subagent-{id}`` for
+    planners saved by older versions. When several matches exist, return
     the newest by ``started_at``.
 
     Agent IDs are only unique within a conversation. With ``owner`` set, only

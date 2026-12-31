@@ -129,7 +129,7 @@ def test_planner_tracks_executor_runs(
         )
 
         assert planner.queued_notice is None
-        restored = load_subagent_meta(tmp_path / f"subagent-{agent_id}")
+        restored = load_subagent_meta(planner.logdir)
         assert restored is not None
         outcome = load_subagent_outcome(restored)
         assert outcome is not None
@@ -618,6 +618,67 @@ def test_planner_interrupt_at_child_start_keeps_cancellation_ownership(
         for run in runs:
             if run.thread:
                 run.thread.join(5)
+        with _subagents_lock:
+            _subagents[:] = [sa for sa in _subagents if sa not in runs]
+        with _subagent_results_lock:
+            for run in runs:
+                _subagent_results.pop(run.agent_id, None)
+
+
+def test_same_planner_id_in_two_conversations_keeps_both_outcomes(
+    monkeypatch, tmp_path: Path
+):
+    """After a restart each conversation finds its own planner, not the other's."""
+    from gptme.logmanager import LogManager
+    from gptme.tools.subagent.persistence import (
+        load_subagent_by_id,
+        load_subagent_outcome,
+    )
+
+    execution = importlib.import_module("gptme.tools.subagent.execution")
+    for module, name, value in [
+        ("gptme.cli.main", "get_logdir", lambda name: tmp_path / name),
+        ("gptme.llm.models", "get_default_model", lambda: None),
+        ("gptme.profiles", "get_profile", lambda _: None),
+    ]:
+        monkeypatch.setattr(importlib.import_module(module), name, value)
+    parents = {"first": tmp_path / "first", "second": tmp_path / "second"}
+    current = "first"
+
+    def executor(**kwargs):
+        set_subagent_result_if_absent(
+            kwargs["agent_id"], ReturnType("success", f"report for {current}")
+        )
+
+    monkeypatch.setattr(execution, "_create_subagent_thread", executor)
+    try:
+        for current, parent in parents.items():
+            monkeypatch.setattr(
+                LogManager,
+                "get_current_log",
+                lambda parent=parent: MagicMock(logdir=parent, current_branch="main"),
+            )
+            subagent(
+                "shared",
+                "context",
+                mode="planner",
+                subtasks=[{"id": current, "description": "work"}],
+            )
+            assert subagent_wait("shared", timeout=5)["status"] == "success"
+
+        for name, parent in parents.items():
+            restored = load_subagent_by_id("shared", tmp_path, owner=parent)
+            assert restored is not None
+            outcome = load_subagent_outcome(restored)
+            assert outcome is not None
+            assert outcome.result is not None
+            assert f"report for {name}" in outcome.result
+    finally:
+        with _subagents_lock:
+            runs = [sa for sa in _subagents if sa.agent_id.startswith("shared")]
+        for run in runs:
+            if run.thread:
+                run.thread.join(6)
         with _subagents_lock:
             _subagents[:] = [sa for sa in _subagents if sa not in runs]
         with _subagent_results_lock:
