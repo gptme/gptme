@@ -737,6 +737,8 @@ def test_max_time_ends_a_process_that_was_still_launching(tmp_path, monkeypatch)
         assert not child.thread.is_alive()
         assert processes[0].poll() is not None, "the late process kept running"
         assert child.status().status == "timeout"
+        # The watchdog reports after it set the event, maybe after the launcher ended.
+        assert _wait_for(lambda: "timeout" in notices, 5)
         assert notices == ["timeout"]
     finally:
         for process in processes:
