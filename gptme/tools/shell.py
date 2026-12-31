@@ -1759,9 +1759,19 @@ class ShellSession:
                 b'builtin test -z "$__gptme_jobs" || '
                 b"builtin echo '[gptme] Earlier background jobs still run, but this shell "
                 b"cannot list or wait for them.' >&2; "
-                # For _finish_worker_shell, which hands the jobs over.
-                b'__gptme_prior_jobs="${__gptme_prior_jobs:-} $__gptme_jobs" '
-                b'exec env -u CDPATH "$BASH"; }\n'
+                # For _finish_worker_shell: each job with its start time, field 22 of
+                # its stat file, since a finished job's number can be given out again.
+                b"while IFS= builtin read -r __gptme_pid; do "
+                b'{ IFS= builtin read -r __gptme_stat <"/proc/$__gptme_pid/stat"; } '
+                b"2>/dev/null || builtin continue; "
+                b"IFS=' ' builtin read -ra __gptme_stat <<<\"${__gptme_stat##*) }\"; "
+                b'__gptme_prior_jobs+=" $__gptme_pid/${__gptme_stat[19]}"; '
+                b'done <<<"$__gptme_jobs"; '
+                # Not through `env`, which the command's PATH may not have.
+                b'builtin export __gptme_prior_jobs; exec "$BASH"; }\n'
+                # The new bash got an exported CDPATH along, but can unset it.
+                b"builtin unset -v CDPATH 2>/dev/null; "
+                b"builtin export -n __gptme_prior_jobs\n"
             ) + payload
         sent = 0
         fd = self.process.stdin.fileno()
@@ -3059,18 +3069,14 @@ class ShellSession:
         except Exception as e:
             logger.warning(f"Error terminating process: {e}")
 
-    def adopt_prior_jobs(self, pids: Iterable[int]) -> None:
-        """Track jobs of a bash that another one replaced in the same process."""
+    def adopt_prior_jobs(self, jobs: Iterable[str]) -> None:
+        """Track jobs, as PID/START_TICKS, of a bash that another one replaced."""
         with self._lifecycle_lock:
-            for pid in pids:
-                try:
-                    # A finished job's number may belong to another process by now.
-                    ours = os.getpgid(pid) == self.process.pid
-                except OSError:
-                    continue
-                ticks = _proc_start_ticks(pid)
-                if ours and ticks is not None:
-                    self._prior_jobs[pid] = ticks
+            for job in jobs:
+                pid, _, ticks = job.partition("/")
+                # A finished job's number may belong to another process by now.
+                if ticks and _proc_start_ticks(int(pid)) == int(ticks):
+                    self._prior_jobs[int(pid)] = int(ticks)
 
     def _live_prior_jobs(self) -> list[int]:
         """Check identity and ignore zombies reparented to a slow reaper."""
@@ -3245,11 +3251,11 @@ def _finish_worker_shell(shell: ShellSession) -> None:
                 "\"${__gptme_jobs//$'\\n'/ }\"",
                 output=False,
             )
-            match = re.search(rf"{marker}:([0-9 ]*):([0-9 ]*):{marker}", prefix_stdout)
+            match = re.search(rf"{marker}:([0-9 ]*):([0-9/ ]*):{marker}", prefix_stdout)
             if status != 0 or match is None:
                 raise RuntimeError("Could not enumerate Bash background jobs")
             running = match.group(1).strip()
-            shell.adopt_prior_jobs(int(pid) for pid in match.group(2).split())
+            shell.adopt_prior_jobs(match.group(2).split())
             prefix_stdout = (
                 prefix_stdout[: match.start()] + prefix_stdout[match.end() :]
             )

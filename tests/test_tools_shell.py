@@ -4011,6 +4011,7 @@ def two_folders(tmp_path: Path, monkeypatch) -> Generator[ShellSession, None, No
         "declare -rx CDPATH=$ELSEWHERE",
         "set -e; readonly CDPATH=$ELSEWHERE",
         "declare -n CDPATH=place; readonly place=$ELSEWHERE",
+        "declare -rx CDPATH=$ELSEWHERE; export PATH=/nowhere",
     ],
 )
 def test_no_command_changes_where_a_later_cd_goes(
@@ -4020,7 +4021,7 @@ def test_no_command_changes_where_a_later_cd_goes(
     two_folders.run(f"export KEPT=yes; {setup}", output=False)
     for attempt in range(2):
         code, out, err = two_folders.run(
-            "cd src && pwd -P && echo $KEPT && cd ..", output=False
+            "cd src && builtin pwd -P && echo $KEPT && cd ..", output=False
         )
         assert code == 0
         # The model is told once that a new bash took over.

@@ -112,6 +112,46 @@ def test_job_from_before_a_readonly_cdpath_is_handed_over(
     assert not shell._live_prior_jobs()
 
 
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="needs /proc")
+def test_another_process_with_the_number_of_an_old_job_is_left_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CDPATH", raising=False)
+    shell = shell_tool.ShellSession(cwd=str(tmp_path))
+    try:
+        # Same process group, as every child of this bash.
+        _, out, _ = shell.run("sleep 60 >/dev/null 2>&1 & echo $!", output=False)
+        pid = int(out.split()[-1])
+        ticks = shell_tool._proc_start_ticks(pid)
+        assert ticks is not None
+        shell.adopt_prior_jobs([f"{pid}/{ticks - 1}", f"{pid}/"])
+        assert not shell._live_prior_jobs()
+        shell.adopt_prior_jobs([f"{pid}/{ticks}"])
+        assert shell._live_prior_jobs() == [pid]
+    finally:
+        shell.close()
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="needs /proc")
+def test_numbers_of_old_jobs_are_not_exported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CDPATH", raising=False)
+    shell = shell_tool.ShellSession(cwd=str(tmp_path))
+    try:
+        shell.run("IFS=,; set -eu; sleep 60 >/dev/null 2>&1 &", output=False)
+        shell.run("sleep 61 >/dev/null 2>&1 &", output=False)
+        shell.run("readonly CDPATH=/", output=False)
+        _, out, _ = shell.run("echo $__gptme_prior_jobs; env", output=False)
+        numbers, _, environment = out.partition("\n")
+        assert len(numbers.split()) == 2
+        assert "__gptme_prior_jobs" not in environment
+        shell.adopt_prior_jobs(numbers.split())
+        assert len(shell._live_prior_jobs()) == 2
+    finally:
+        shell.close()
+
+
 def test_shell_only_termination_escalates_without_killing_descendants(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
