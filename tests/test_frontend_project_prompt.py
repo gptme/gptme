@@ -133,8 +133,8 @@ def test_server_settings_preserve_explicit_prompt(
             )
             assert response.status_code == 200, response.get_json()
             assert build_prompt.call_args.kwargs["prompt"] == prompt
+        # Renaming is prompt-neutral; only creation and the tool change rebuild.
         assert [call.kwargs["prompt"] for call in build_prompt.call_args_list] == [
-            prompt,
             prompt,
             prompt,
         ]
@@ -144,6 +144,24 @@ def test_server_settings_preserve_explicit_prompt(
         )
         assert reset.status_code == 200, reset.get_json()
         assert build_prompt.call_args.kwargs["prompt"] == "short"
+
+
+def test_server_settings_refresh_workspace_prompt(
+    client: FlaskClient, project: Path
+) -> None:
+    cid = f"inherit-prompt-{uuid4().hex}"
+    created = client.put(
+        f"/api/v2/conversations/{cid}",
+        json={"config": {"chat": {"workspace": str(project), "tools": []}}},
+    )
+    assert created.status_code == 200, created.get_json()
+    (project / "gptme.toml").write_text('[prompt]\nsystem = "full"\n', encoding="utf-8")
+    response = client.patch(
+        f"/api/v2/conversations/{cid}/config", json={"chat": {"tools": ["shell"]}}
+    )
+    assert response.status_code == 200, response.get_json()
+    log = client.get(f"/api/v2/conversations/{cid}").get_json()["log"]
+    assert "You are designed to help users with programming tasks" in log[0]["content"]
 
 
 @pytest.mark.parametrize("context_tree", [False, True])

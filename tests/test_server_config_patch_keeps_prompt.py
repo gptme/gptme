@@ -126,6 +126,29 @@ def test_rebuild_keeps_cli_choices(client: FlaskClient, tmp_path: Path) -> None:
     assert has_no_workspace(messages)
 
 
+@pytest.mark.parametrize("prompt", [None, "short"])
+def test_explicit_prompt_patch_supersedes_cli_system(
+    client: FlaskClient, tmp_path: Path, prompt: str | None
+) -> None:
+    (tmp_path / "AGENTS.md").write_text(RULES, encoding="utf-8")
+    cid = _create(client, tmp_path)
+    _restart_like_cli(cid, ResumePromptArgs(PIRATE, "selective", []))
+
+    _patch(client, cid, {"prompt": prompt})
+    for change in ({"interactive": False}, {"interactive": True}):
+        messages = _messages(cid)
+        assert PIRATE not in messages[0].content
+        expected = (
+            "You help users with programming tasks"
+            if prompt == "short"
+            else "You are designed to help users with programming tasks"
+        )
+        assert expected in messages[0].content
+        assert RULES not in _system_text(cid)
+        assert has_no_workspace(messages)
+        _patch(client, cid, change)
+
+
 def test_rebuild_keeps_agent_profile(client: FlaskClient, tmp_path: Path) -> None:
     profile = get_profile("explorer")
     assert profile and profile.system_prompt

@@ -76,11 +76,7 @@ from gptme.prompts.workspace import mark_no_workspace
 
 from ..commands import handle_cmd
 from ..commands.base import as_command_output
-from ..commands.resume_prompt import (
-    ResumePromptArgs,
-    saved_prompt_args,
-    stamp_prompt_args,
-)
+from ..commands.resume_prompt import saved_prompt_args, stamp_prompt_args
 from ..config import get_project_config
 from ..config.chat import chat_config_lock
 from ..config.models import (
@@ -3296,10 +3292,6 @@ def _create_conversation(
         if resolved_prompt and not chat_config.system_prompt:
             chat_config.system_prompt = resolved_prompt
         _append_conversation_system_prompt(msgs, resolved_prompt)
-        # Not part of the chat config, so a later rebuild reads it from here.
-        msgs = stamp_prompt_args(
-            msgs, ResumePromptArgs(system_prompt=prompt if prompt != "full" else None)
-        )
 
         for role, content, timestamp, files_raw in validated_msgs:
             file_paths: list[FilePath] = []
@@ -5326,6 +5318,10 @@ def api_conversation_config_patch(conversation_id: str):
             prompt_args = saved_prompt_args(
                 manager.log.messages, chat_system_prompt=existing_config.system_prompt
             )
+            if isinstance(chat_patch, dict) and "prompt" in chat_patch:
+                # Explicit selection/reset supersedes a saved CLI --system, but
+                # retains its workspace context selection.
+                prompt_args = replace(prompt_args, system_prompt=None)
             prompt = (
                 chat_config.prompt
                 if chat_config.prompt is not None
