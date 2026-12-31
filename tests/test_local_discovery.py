@@ -6,19 +6,27 @@ Probes hit a real HTTP server on loopback so we assert the actual
 
 from __future__ import annotations
 
+import contextlib
 import json
+import socket
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import TYPE_CHECKING
 
 import pytest
 
 from gptme.config.models import ProviderConfig
 from gptme.llm.local_discovery import (
     LOCAL_PROVIDER_CANDIDATES,
+    DiscoveryResult,
     LocalProviderCandidate,
     _endpoint_key,
     discover_local_providers,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Iterator
 
 
 class _ModelsHandler(BaseHTTPRequestHandler):
@@ -321,3 +329,71 @@ def test_malformed_candidate_port_does_not_crash() -> None:
     assert len(results) == 1
     assert results[0].status == "error"
     assert "invalid port" in results[0].reason.lower()
+
+
+def _probe_raw_server(chunks: Iterable[bytes], timeout: float = 5.0) -> DiscoveryResult:
+    """Probe a real loopback socket that answers one request with raw ``chunks``."""
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+
+        def answer() -> None:
+            conn, _ = listener.accept()
+            with conn, contextlib.suppress(OSError):
+                conn.recv(65536)
+                for chunk in chunks:
+                    conn.sendall(chunk)
+
+        thread = threading.Thread(target=answer, daemon=True)
+        thread.start()
+        port = listener.getsockname()[1]
+        candidate = LocalProviderCandidate(
+            "fake", "Fake", f"http://127.0.0.1:{port}/v1", "hint"
+        )
+        (result,) = discover_local_providers(candidates=[candidate], timeout=timeout)
+        thread.join(timeout=10)
+    return result
+
+
+def _drip(first: bytes, piece: bytes) -> Iterator[bytes]:
+    """Send ``piece`` often enough that no single socket read ever times out."""
+    yield first
+    for _ in range(60):
+        time.sleep(0.05)
+        yield piece
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(b"[" * 60_000, id="nested-arrays"),
+        pytest.param(b'{"data": ' + b"9" * 5_000 + b"}", id="huge-integer"),
+        pytest.param(
+            b'{"data": [{"x": ' + b"[" * 900 + b"]" * 900 + b"}]}", id="nested-item"
+        ),
+    ],
+)
+def test_odd_json_is_incompatible_not_a_crash(body: bytes):
+    head = b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body)
+    result = _probe_raw_server([head + body])
+    assert result.status == "incompatible", result
+    assert len(result.reason) < 500
+
+
+@pytest.mark.parametrize(
+    ("first", "piece"),
+    [
+        pytest.param(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n", b" ", id="body"
+        ),
+        # Without a length, a cut connection looks like the normal end of the body.
+        pytest.param(
+            b'HTTP/1.1 200 OK\r\n\r\n{"data": []}', b" ", id="body-until-close"
+        ),
+        pytest.param(b"HTTP/1.1 200 OK\r\n", b"X-A: b\r\n", id="headers"),
+        pytest.param(b"HTTP/1.1 200 ", b"O", id="status-line"),
+    ],
+)
+def test_timeout_covers_the_whole_exchange(first: bytes, piece: bytes):
+    result = _probe_raw_server(_drip(first, piece), timeout=0.3)
+    assert result.status == "down", result
+    assert "timeout after 0.3s" in result.reason
+    assert result.elapsed_s < 1.5
