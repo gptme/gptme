@@ -818,7 +818,7 @@ def _call_written_as_tag(reply: Message) -> str | None:
 
 
 def _correction(
-    kind: Literal["invented", "tag", "claim", "picture"], text: str
+    kind: Literal["invented", "tag", "thinking", "claim", "picture"], text: str
 ) -> Message:
     from ..message import Message
 
@@ -891,6 +891,19 @@ def correction_after_step(
         return None
 
     calls = tool_uses(reply)
+    # Some models think "Let me write the file." and stop, or think the whole answer.
+    if (
+        not calls
+        and sent.count("thinking") < 2
+        and reply.content.strip()
+        and not remove_reasoning(reply.content, drop_unclosed=True).strip()
+    ):
+        return _correction(
+            "thinking",
+            "Your last reply held only your private thinking: no tool call and no "
+            "answer. The user saw nothing and nothing ran. Continue now, outside the "
+            "thinking: make the call you had in mind, or write your answer.",
+        )
     if (
         not any(c.is_runnable or c.call_id for c in calls)
         and sent.count("tag") < 2

@@ -342,6 +342,39 @@ def test_a_tag_in_a_compaction_checkpoint_is_left_alone():
     assert correction_after_step([ask, reply]) is None
 
 
+@pytest.mark.parametrize("tool_format", ["markdown", "xml", "tool"])
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "<think>\nLet me write the script.\n</think>\n",
+        "<think>\nBoth files are saved:\n```\n1. Harbor\n```\n</think>",
+        "<think>\nLet me run it.",
+    ],
+)
+def test_a_reply_that_is_only_thinking_is_asked_for_more(reply, tool_format):
+    log = chat(reply, tool_format=tool_format)
+    for _ in range(2):
+        note = correction_after_step(log)
+        assert note is not None
+        assert (note.metadata or {}).get("unrun_correction") == "thinking"
+        log += [note, log[-1]]
+    assert correction_after_step(log) is None
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "",
+        "<think>\nEasy.\n</think>\n\n4",
+        "<think>\nI look.\n</think>\n\n" + CALL,
+        '<think>\nI look.\n</think>\n@shell(call-1): {"command": "ls"}',
+    ],
+)
+def test_a_reply_with_an_answer_or_a_call_is_not_only_thinking(reply):
+    note = correction_after_step(chat(reply))
+    assert note is None or (note.metadata or {})["unrun_correction"] != "thinking"
+
+
 def test_a_model_that_keeps_writing_tags_ends_its_turn():
     log = chat("<shell>ls</shell>", tool_format="markdown")
     for _ in range(2):
