@@ -126,6 +126,20 @@ def _fork_script_argv(
     return [str(resolved), str(dest_path), agent_name]
 
 
+def _is_missing_or_empty(path: Path) -> bool:
+    """Whether an agent can be created at *path* without touching user files."""
+    return not path.exists() or (path.is_dir() and not any(path.iterdir()))
+
+
+def _remove_contents(directory: Path) -> None:
+    """Empty *directory* as far as possible, but keep the directory itself."""
+    for entry in directory.iterdir():
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry, ignore_errors=True)
+        else:
+            entry.unlink(missing_ok=True)
+
+
 def create_workspace_from_template(
     path: Path,
     agent_name: str,
@@ -143,7 +157,9 @@ def create_workspace_from_template(
     to customize it for the new agent.
 
     Args:
-        path: Destination path for the workspace
+        path: Destination path for the workspace. It may be an existing empty
+            directory, which is then filled in place: the fork script gets it as
+            it is, and a failed create empties it again but doesn't remove it.
         agent_name: Name of the agent
         template_repo: Git URL of the template repository
         template_branch: Branch to clone
@@ -164,7 +180,7 @@ def create_workspace_from_template(
     """
     path = Path(path).expanduser().resolve()
 
-    if path.exists():
+    if not _is_missing_or_empty(path):
         raise WorkspaceError(f"Destination path already exists: {path}")
 
     # Validate before cloning so a rejected payload never reaches subprocess.
@@ -183,6 +199,7 @@ def create_workspace_from_template(
     claim = path.with_name(f".{path.name}.creating")
     claimed = False
     owns_path = False
+    keep_dir = False  # the user made the directory, so it isn't ours to remove
     try:
         # Clone template repository
         clone_cmd = [GIT_CMD, "clone"]
@@ -215,7 +232,7 @@ def create_workspace_from_template(
         # destination meanwhile. Theirs is not ours to write to or clean up, so
         # claim it first: mkdir succeeds for only one of several creates. The
         # claim is a directory beside the destination, because a fork script may
-        # refuse a destination that exists.
+        # refuse a destination that exists (the template's accepts an empty one).
         path.parent.mkdir(parents=True, exist_ok=True)
         try:
             claim.mkdir()
@@ -224,8 +241,9 @@ def create_workspace_from_template(
                 f"Another create for {path} is running. If not, remove {claim}"
             ) from None
         claimed = True
-        if path.exists():
+        if not _is_missing_or_empty(path):
             raise WorkspaceError(f"Destination path already exists: {path}")
+        keep_dir = path.exists()
         owns_path = True
 
         # Run the allowlisted template fork script if provided
@@ -255,7 +273,11 @@ def create_workspace_from_template(
         else:
             # No fork command - move the clone and create clean git history
             # (without this, the full template repo history would be included)
-            shutil.move(str(temp_dir), str(path))
+            if keep_dir:
+                for entry in list(temp_dir.iterdir()):
+                    shutil.move(str(entry), str(path / entry.name))
+            else:
+                shutil.move(str(temp_dir), str(path))
             _replace_template_strings(path, agent_name)
             _reset_git_history(path, agent_name)
 
@@ -275,7 +297,10 @@ def create_workspace_from_template(
             # If a step failed after something was written to the destination,
             # clean up the partially-created workspace so callers can retry
             # without hitting "Destination path already exists".
-            shutil.rmtree(path, ignore_errors=True)
+            if keep_dir:
+                _remove_contents(path)
+            else:
+                shutil.rmtree(path, ignore_errors=True)
         if claimed:  # last, so that nobody else starts before the cleanup is done
             shutil.rmtree(claim, ignore_errors=True)
 
