@@ -788,3 +788,30 @@ def test_unreadable_sign_in_server_description_does_not_misdirect_refresh(
         assert server.browser == 1
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("expiry_known", [True, False])
+@pytest.mark.parametrize("damage", ["deleted", "damaged", "no endpoint"])
+def test_running_session_signs_in_again_when_its_saved_sign_in_is_lost(
+    server, session, tmp_path: Path, damage, expiry_known
+):
+    """A refresh token with nowhere safe to go is dropped from memory too."""
+
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        path = token_storage_path("srv", URL, config_dir=tmp_path)
+        if damage == "deleted":
+            path.unlink()
+        elif damage == "damaged":
+            path.write_text("{", encoding="utf-8")
+        else:
+            _edit_stored_sign_in(tmp_path, lambda d: d.pop("token_endpoint", None))
+        server.access.clear()
+        first.handler.provider.context.token_expiry_time = 1.0 if expiry_known else None
+
+        assert await asyncio.wait_for(first.call(), 5) == 200
+        assert server.misdelivered == []
+        assert server.browser == 2
+
+    asyncio.run(run())

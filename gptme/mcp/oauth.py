@@ -626,9 +626,6 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         """
         stored = await self.context.storage.get_tokens()
         info = await self.context.storage.get_client_info()
-        if stored and stored.refresh_token and self._refresh_endpoint() is None:
-            # The SDK would refresh on its own, without asking where to.
-            stored = stored.model_copy(update={"refresh_token": None})
         if info:
             current = self.context.current_tokens
             if (
@@ -640,6 +637,12 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
                 self.context.token_expiry_time = None
             self.context.current_tokens = stored
             self.context.client_info = info
+        current = self.context.current_tokens
+        if current and current.refresh_token and self._refresh_endpoint() is None:
+            # Also when the file is gone: sign in again instead of failing.
+            self.context.current_tokens = current.model_copy(
+                update={"refresh_token": None}
+            )
 
     def _refresh_endpoint(self) -> str | None:
         """Where the stored refresh token may be sent, or None if nowhere.
