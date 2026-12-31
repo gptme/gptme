@@ -6,7 +6,12 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
-from ._command_start import env_command_index, sudo_command_index
+from ._command_start import (
+    _ENV_FLAGS,
+    _ENV_VALUE_OPTIONS,
+    env_command_index,
+    sudo_command_index,
+)
 from ._credential_captured_stdin import _REDIRECT_TYPES, hoisted_operands
 from ._credential_output import _wrapper_command_index
 from ._credential_words import _decode_ansi_c, _UnsplittableWord
@@ -166,6 +171,39 @@ def _settings(name: str, words: list[str]) -> list[str]:
     return words
 
 
+def _stays_one_word(node: Any) -> bool:
+    """Whether the shell makes exactly one word of it. `"$@"` and `"${!x}"` can be more."""
+    parts = node.children if node.type == "concatenation" else [node]
+    return all(
+        part.type == "raw_string"
+        or not set(b"@!" if part.type == "string" else b"$`{*?[")
+        & set(part.text or b"")
+        for part in parts
+    )
+
+
+def _option_words(name: str, words: list[str]) -> set[int]:
+    """Indexes of the options that env or sudo surely reads as such, and their values.
+
+    Behind the first word that isn't one, only the settings are of interest.
+    """
+    index = 0
+    while index < len(words) and words[index].startswith("-") and words[index] != "--":
+        if name == "sudo":
+            end = _wrapper_command_index(name, words[index : index + 1])
+            if end is None or end < 1:  # unknown, or `-`, which is no option
+                break
+        elif name == "env" and (
+            words[index] in _ENV_VALUE_OPTIONS | _ENV_FLAGS
+            or words[index].startswith(("-u", "-C", "--unset=", "--chdir="))
+        ):
+            end = 2 if words[index] in _ENV_VALUE_OPTIONS else 1
+        else:
+            break
+        index += end
+    return set(range(min(index, len(words))))
+
+
 def _without_redirects(node: Any) -> Iterator[Any]:
     """The words of a command, with those that the parser put into a redirect."""
     for child in node.children:
@@ -179,10 +217,8 @@ def _exports_a_computed_name(root: Any) -> bool:
     """Whether a command may export something whose name the shell has yet to fill in."""
     exports_all = False
     for node in _commands(root):
-        words = [
-            re.sub(r"[\"'\\]", "", os.fsdecode(child.text or b""))
-            for child in _without_redirects(node)
-        ]
+        nodes = list(_without_redirects(node))
+        words = [re.sub(r"[\"'\\]", "", os.fsdecode(n.text or b"")) for n in nodes]
         for index, word in enumerate(words):
             name, following = Path(word).name, words[index + 1 :]
             if name in {"set", "shopt"} or name in _SHELLS:
@@ -193,8 +229,14 @@ def _exports_a_computed_name(root: Any) -> bool:
                 continue
             if word == "set" and following[:1] == ["--"]:
                 break  # `set -- $words` sets the positional parameters only
+            # The user in `sudo -u "$USER"` is no name of a variable.
+            values = _option_words(name, following)
             following = _settings(name, following)
-            names = [w.partition("=")[0].replace("{}", "") for w in following]
+            names = [
+                w.partition("=")[0].replace("{}", "")
+                for i, w in enumerate(following)
+                if i not in values or not _stays_one_word(nodes[index + 1 + i])
+            ]
             if any(set("$`{*?[") & set(w) for w in names):
                 return True
             if name in {"declare", "local", "typeset"} and any(

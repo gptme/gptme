@@ -150,6 +150,22 @@ HARMLESS = [
     "env ${PYTHON:-uv run python} a.py",
     "sudo ${PYTHON:-uv run python} a.py",
     "sudo ${x:=my tool}",
+    # The value of an option names no variable.
+    *(
+        f"{start} grep -rn KEY . --include=*.py"
+        for start in (
+            'sudo -u "$USER"',
+            'sudo -u"$USER"',
+            'sudo --user "$USER"',
+            'sudo -g "$(id -gn)"',
+            'sudo -Eu "$USER" A=1',
+            'sudo -D "$PWD"',
+            "sudo -",
+            'env -C "$PWD"',
+            'env -i -u "$NAME" A=1',
+            'sudo -u "$USER" env -C "$PWD"',
+        )
+    ),
     "zgrep KEY nd/*.txt",
     "zgrep -l KEY nd/.e*",
     "zcat nd/*.txt",
@@ -171,6 +187,26 @@ def test_is_refused(folder: Path, command: str) -> None:
     assert reads_secret(command, folder)
     assert detect(command, folder)
     assert not is_allowlisted(command, cwd=folder)
+
+
+@pytest.mark.parametrize(
+    "start",
+    [
+        # Each may put `POSIXLY_CORRECT=1` before grep, which then reads every file.
+        "sudo -u $x",
+        'sudo -u "$@"',
+        'sudo -u "${a[@]}"',
+        'sudo -u "${!x}"',
+        'sudo -u root "$x"',
+        'sudo -u "$USER" "$x"',
+        'sudo -u "$USER" "$x=1"',
+        'sudo -E "$x"',
+        'env -C "$PWD" "$x"',
+        "env -C $x",
+    ],
+)
+def test_a_computed_setting_is_still_noticed(folder: Path, start: str) -> None:
+    assert reads_secret(f"{start} grep -rn KEY . --include=*.py", folder)
 
 
 @pytest.mark.parametrize("command", HARMLESS)
