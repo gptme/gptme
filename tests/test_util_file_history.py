@@ -589,6 +589,7 @@ def test_undo_differences_keep_tabs_readable_and_can_be_stopped(
     from gptme.commands import session
     from gptme.util import interrupt
 
+    interrupt.clear_interruptible()  # an earlier test in this worker may leave it on
     file, empty = tmp_path / "Makefile", tmp_path / "empty.txt"
     file.write_text("all:\n")
     write_text_preserving_original(file, "all:\n\tmake x\n", newline="\n")
