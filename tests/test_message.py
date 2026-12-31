@@ -1694,3 +1694,36 @@ def test_echo_clipping_falls_back_for_multiline_tool_args_over_budget() -> None:
 
     assert len(body) <= _ECHO_MAX_CHARS
     assert _ECHO_TRUNCATED.strip() in body
+
+
+@pytest.mark.parametrize("highlight", [False, True])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Run ```ls -la``` to list files.",
+        "Wrap code in ``` fences, then press enter.",
+        "```ls -la``` to list files.",
+        "Use ```inline``` then:\n```python\nprint('```nested```')\n```",
+        "````markdown\n```python\nprint(1)\n```\n````",
+    ],
+)
+def test_inline_triple_backticks_are_shown_as_written(
+    highlight: bool, text: str
+) -> None:
+    """Inline triple backticks are rendered verbatim without duplication or extra fences."""
+    from rich.text import Text
+
+    from gptme.message import format_msgs
+
+    shown = format_msgs([Message("assistant", text)], highlight=highlight)[0]
+    shown = Text.from_markup(shown).plain if highlight else shown
+    assert shown.endswith(text)
+
+
+def test_real_code_block_after_inline_triple_backticks_keeps_highlighting() -> None:
+    """Inline triple backticks do not disable highlighting on a later fenced block."""
+    from gptme.message import format_msgs
+
+    text = "Run ```ls -la``` first.\n```python\nreturn 1\n```"
+    highlighted = format_msgs([Message("assistant", text)], highlight=True)[0]
+    assert "[underline blue]python\n[/underline blue]" in highlighted
