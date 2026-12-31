@@ -219,6 +219,32 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "preferred_edit_format": "diff",
             "knowledge_cutoff": datetime(2026, 6, 1, tzinfo=timezone.utc),
         },
+        # https://platform.claude.com/docs/en/models/opus-5/overview
+        "claude-opus-5": {
+            "context": 1_000_000,
+            "max_output": 128_000,
+            "price_input": 5,
+            "price_output": 25,
+            "price_cache_read": 0.5,
+            "supports_vision": True,
+            "supports_reasoning": True,
+            "supports_parallel_tool_calls": True,
+            "preferred_edit_format": "diff",
+            "knowledge_cutoff": datetime(2026, 5, 1, tzinfo=timezone.utc),
+        },
+        # https://platform.claude.com/docs/en/models/sonnet-5/overview
+        "claude-sonnet-5": {
+            "context": 1_000_000,
+            "max_output": 128_000,
+            "price_input": 2,
+            "price_output": 10,
+            "price_cache_read": 0.2,
+            "supports_vision": True,
+            "supports_reasoning": True,
+            "supports_parallel_tool_calls": True,
+            "preferred_edit_format": "diff",
+            "knowledge_cutoff": datetime(2026, 1, 1, tzinfo=timezone.utc),
+        },
         "claude-fable-5-2": {
             "context": 1_000_000,
             "max_output": 128_000,

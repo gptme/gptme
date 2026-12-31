@@ -35,6 +35,8 @@ def test_get_static_model():
     ("name", "input_price", "output_price"),
     [
         ("claude-sonnet-5-5", 2, 10),
+        ("claude-opus-5", 5, 25),
+        ("claude-sonnet-5", 2, 10),
         ("claude-opus-5-5", 4, 20),
         ("claude-opus-5-6", 4, 20),
         ("claude-sonnet-5-6", 2, 10),
@@ -648,13 +650,13 @@ class TestClosestModelMatch:
         assert model.price_output > 0
 
     def test_unknown_anthropic_opus_uses_closest_opus(self):
-        """An unknown claude-opus variant should inherit from the latest known opus."""
+        """An unknown claude-opus variant should inherit from the nearest known opus."""
         model = get_model("anthropic/claude-opus-5-0")
         assert model.provider == "anthropic"
         assert model.context == 1_000_000
         assert model.supports_reasoning is True
-        # Opus is more expensive than sonnet
-        assert model.price_input == get_model("anthropic/claude-opus-5-5").price_input
+        # Not Opus 5.5, which is cheaper.
+        assert model.price_input == get_model("anthropic/claude-opus-5").price_input
 
     def test_unknown_openai_gpt_uses_closest_gpt(self):
         """An unknown GPT model should inherit the closest version, not the newest cutoff."""
