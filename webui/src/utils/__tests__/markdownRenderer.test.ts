@@ -1137,10 +1137,21 @@ describe.each([false, true])('text around links and code (streaming: %s)', (stre
   it('ends a fence with its quote when a line has no marker', () => {
     const el = show('> > ```\n> > a\n> > > b\n> > e\n> c\n\n**d**');
     expect(code(el)).toEqual(['a\n> b\ne']);
-    expect(el.querySelector('blockquote blockquote')?.textContent).toContain('c');
+    expect(el.querySelector('blockquote blockquote')?.textContent).not.toContain('c');
+    expect(el.querySelector('blockquote > p')?.textContent).toBe('c');
+    expect(el.querySelectorAll('blockquote')).toHaveLength(2);
     expect(el.querySelector('blockquote strong')).toBeNull();
     expect(el.querySelector('strong')?.textContent).toBe('d');
   });
+
+  it.each(['> ```\n> a\nfoo', '> ```\nfoo', '> > ```\n> > a\nfoo'])(
+    'leaves text without a marker after a fence out of the quote: %j',
+    (markdown) => {
+      const el = show(markdown);
+      expect(el.querySelector('blockquote')?.textContent).not.toContain('foo');
+      expect(el.textContent).toContain('foo');
+    }
+  );
 
   it('removes the indentation of the opening fence, and no more', () => {
     const el = show('- Add this:\n  ```yaml\n  a:\n    b: 1\n c: 2\n  ```\n- Done');

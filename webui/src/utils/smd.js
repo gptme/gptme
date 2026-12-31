@@ -953,7 +953,12 @@ export function parser_write(p, chunk) {
             end_token(p);
             p.pending = '';
             p.backticks_count = 0;
-            parser_write(p, line_break + line);
+            // Stay in the quotes whose marker the line has
+            p.blockquote_idx = 0;
+            for (let n = line.split('>').length; n > 1; n -= 1) {
+              p.blockquote_idx = idx_of_token(p, BLOCKQUOTE, p.blockquote_idx + 1);
+            }
+            parser_write(p, '\n' + line);
           } else if (code === undefined) {
             p.pending = pending_with_char;
           } else if ('\n' === char) {
