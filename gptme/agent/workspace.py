@@ -233,6 +233,7 @@ def create_workspace_from_template(
             raise WorkspaceError(f"Destination path already exists: {path}")
         owns_path = not into_existing
         build_path = temp_root / "workspace" / path.name if into_existing else path
+        build_path.parent.mkdir(parents=True, exist_ok=True)
 
         # Run the allowlisted template fork script if provided
         if fork_script:
@@ -306,8 +307,9 @@ def _move_contents_into(src: Path, dest: Path) -> None:
     try:
         for entry in sorted(src.iterdir()):
             target = dest / entry.name
-            shutil.move(str(entry), str(target))
+            # Cross-filesystem moves copy first and can leave a partial target.
             moved.append(target)
+            shutil.move(str(entry), str(target))
     except OSError as e:
         for target in moved:
             if target.is_dir() and not target.is_symlink():

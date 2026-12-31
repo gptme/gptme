@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import errno
 import os
+import shutil
 import subprocess
 from typing import TYPE_CHECKING
 
 import pytest
+from click.testing import CliRunner
 
+from gptme.agent.cli import main
 from gptme.agent.workspace import WorkspaceError, create_workspace_from_template
 
 if TYPE_CHECKING:
@@ -62,13 +66,38 @@ def test_the_empty_directory_is_kept_not_replaced(tmp_path: Path):
     assert dest.stat().st_ino == inode
 
 
-def test_create_workspace_from_empty_directory_with_fork_script(tmp_path: Path):
-    tpl = _template(tmp_path, '#!/bin/sh\nmkdir -p "$1"\ncp gptme.toml "$1/"\n')
+@pytest.mark.slow
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize(
+    "setup",
+    [
+        'mkdir "$1" && cp gptme.toml "$1/"',
+        'cp -r . "$1"',
+        'git clone . "$1"',
+    ],
+)
+def test_create_workspace_with_fork_script(tmp_path: Path, existing: bool, setup: str):
+    tpl = _template(tmp_path, f'#!/bin/sh\nset -e\n[ ! -e "$1" ]\n{setup}\n')
     dest = tmp_path / "agent"
-    dest.mkdir()
-    # A fork script that refuses an existing destination must still work.
+    if existing:
+        dest.mkdir()
+    # The script gets an absent destination with an existing parent in both modes.
     _create(tpl, dest, fork_command="./scripts/fork.sh {path} {name}")
     assert (dest / "gptme.toml").exists()
+
+
+@pytest.mark.slow
+def test_cli_create_dot_with_fork_script(tmp_path: Path, monkeypatch):
+    tpl = _template(tmp_path, '#!/bin/sh\nset -e\nmkdir "$1"\ncp gptme.toml "$1/"\n')
+    dest = tmp_path / "agent"
+    dest.mkdir()
+    inode = dest.stat().st_ino
+    monkeypatch.chdir(dest)
+    result = CliRunner().invoke(main, ["create", ".", "--template-repo", str(tpl)])
+    assert result.exit_code == 0, result.output
+    assert "Workspace created!" in result.output
+    assert (dest / "gptme.toml").is_file()
+    assert dest.stat().st_ino == inode
 
 
 def test_a_failed_create_leaves_the_empty_directory_as_it_was(tmp_path: Path):
@@ -126,3 +155,57 @@ def test_files_put_there_while_cloning_are_kept(tmp_path: Path, monkeypatch):
         _create(tpl, dest, fork_command="./scripts/fork.sh {path} {name}")
     assert sorted(p.name for p in dest.iterdir()) == ["theirs"]
     assert os.path.isdir(dest)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("directory", [False, True])
+@pytest.mark.parametrize("fork_command", [None, "./scripts/fork.sh {path} {name}"])
+def test_failed_cross_device_copy_is_removed_and_create_can_retry(
+    tmp_path: Path, monkeypatch, directory: bool, fork_command: str | None
+):
+    payload = "z-payload" if directory else "z-payload.txt"
+    tpl = _template(
+        tmp_path,
+        f'#!/bin/sh\nset -e\nmkdir -p "$1"\ncp gptme.toml "$1/"\ncp -r {payload} "$1/"\n',
+    )
+    data = tpl / payload
+    if directory:
+        data.mkdir()
+        data = data / "data"
+    data.write_text("payload")
+    git = ["git", "-C", str(tpl), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run([*git, "add", payload], check=True)
+    subprocess.run([*git, "commit", "-qm", "add payload"], check=True)
+    dest = tmp_path / "agent"
+    dest.mkdir()
+    inode = dest.stat().st_ino
+    real_rename, real_copyfile = os.rename, shutil.copyfile
+    copied: list[str] = []
+
+    def cross_device_rename(src, dst):
+        if str(dst).startswith(str(dest) + os.sep):
+            raise OSError(errno.EXDEV, "different filesystem")
+        return real_rename(src, dst)
+
+    def failing_copyfile(src, dst, *, follow_symlinks=True):
+        if str(dst).startswith(str(dest) + os.sep):
+            copied.append(str(dst))
+            if payload in str(dst):
+                # A real failed copy can leave a file, or a copytree-created dir.
+                with open(dst, "wb") as f:
+                    f.write(b"partial")
+                raise OSError(errno.ENOSPC, "disk full")
+        return real_copyfile(src, dst, follow_symlinks=follow_symlinks)
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "rename", cross_device_rename)
+        m.setattr(shutil, "copyfile", failing_copyfile)
+        with pytest.raises(WorkspaceError, match="Failed to move the workspace"):
+            _create(tpl, dest, fork_command=fork_command)
+    assert any(p.endswith("gptme.toml") for p in copied)
+    assert any(payload in p for p in copied)
+    assert dest.stat().st_ino == inode
+    assert list(dest.iterdir()) == []
+    assert not list(tmp_path.glob(".agent.*"))
+    _create(tpl, dest, fork_command=fork_command)
+    assert (dest / payload).exists()
