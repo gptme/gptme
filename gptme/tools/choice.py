@@ -14,7 +14,7 @@ from .base import (
 )
 
 instructions = """
-The options can be provided as a question on the first line (ending in ``?`` or ``:``) and each option on a separate line.
+The options can be provided as a question on the first line (with ``?``, or ending in ``:``) and each option on a separate line.
 When using the ``options`` keyword argument, options may also be comma-separated.
 
 The tool will present an interactive menu allowing the user to select an option using arrow keys and Enter, or by typing the number of the option.
@@ -64,22 +64,35 @@ Run tests''',
 
 
 _LIST_MARKER = re.compile(r"(?:\d+[.)]|[-*•])\s+")
+_QUESTION_MARK = re.compile(r"[?？]")
 
 
 def _split_question(lines: list[str]) -> tuple[str | None, list[str]]:
     """Split off the first line if it is the question, not an option.
 
-    It is if it ends like one ("Which database?", "Pick a database:", also in
-    bold or with full-width punctuation), or if only the lines after it are
-    list items.
+    It is if it reads like one ("Which database?", "Which one? (pick one)",
+    "Pick a database:", also in bold or with full-width punctuation), or if
+    only the lines after it are list items. Short colon labels such as ``C:``
+    stay options; a phrase that ends in ``:`` is still the question even when
+    the options are labels like ``C:``.
     """
     if not lines:
         return None, []
     first, rest = lines[0], lines[1:]
+    core = first.rstrip("*_ ")
     ends = [line.rstrip("*_ ")[-1:] for line in lines]
-    is_question = ends[0] in ("?", "？") or (
-        # Drives such as "C:" and "D:" are options.
-        ends[0] in (":", "：") and any(end != ends[0] for end in ends[1:])
+    is_question = core.endswith(("?", "？")) or (
+        bool(rest)
+        and (
+            bool(_QUESTION_MARK.search(core))
+            or (
+                ends[0] in (":", "：")
+                and (
+                    any(end != ends[0] for end in ends[1:])
+                    or (" " in core or "\t" in core)
+                )
+            )
+        )
     )
     is_list_heading = (
         bool(rest)

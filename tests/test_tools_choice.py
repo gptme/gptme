@@ -105,12 +105,16 @@ def test_parse_content_numbered_options():
         ("请选择数据库：", ["Postgres", "SQLite"]),
         ("Pick a license", ["1. MIT", "2. GPL"]),
         ("Which one? (pick one)", ["- MIT", "- GPL"]),
+        ("Which one? (pick one)", ["MIT", "GPL"]),
+        ("Pick a drive:", ["C:", "D:"]),
+        ("Choose:", ["Postgres", "SQLite"]),
         # Nothing marks the first line as a question.
         (None, ["Postgres", "SQLite"]),
         (None, ["1. MIT", "2. GPL"]),
         (None, ["MIT", "GPL", "3.12 stable"]),
         (None, ["MIT", "1. GPL", "Other"]),
         (None, ["C:", "D:"]),
+        (None, ["API:", "REST:"]),
         (None, ["Only option"]),
     ],
 )
