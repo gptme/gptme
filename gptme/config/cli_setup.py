@@ -554,6 +554,7 @@ def setup_config_from_cli(
     # Underscore field is excluded from toml; disk ``tools`` remains the store.
     config.chat._relative_tool_spec = persist_relative_spec
     config.chat._relative_tools = tuple(config.chat.tools or ())
+    config.chat._tools_before_mode_adjustment = tuple(config.chat.tools or ())
 
     if tool_format is None and ("chat", "tool_format") in config.chat._preserved:
         # The saved format is unknown to this version. The resolved runtime

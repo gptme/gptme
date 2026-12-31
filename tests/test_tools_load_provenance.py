@@ -109,24 +109,41 @@ def test_load_keeps_live_watch_provenance_after_saved_selection_changes(
 @pytest.mark.parametrize("direct", [False, True], ids=["cli-setup", "direct-init"])
 @pytest.mark.parametrize(
     ("selection", "disk_selection", "explicit_complete"),
-    [("+comp*", "-watch", True), ("-watch", "+complete", False)],
+    [
+        ("+comp*", "-watch", True),
+        ("-watch", "+complete", False),
+        ("shell,complete", "+complete", True),
+        ("shell", "+complete", False),
+        ("shell,complete", "shell", True),
+        (None, "+complete", False),
+    ],
 )
 def test_load_keeps_live_complete_choice_after_saved_selection_changes(
     tmp_path: Path,
     direct: bool,
-    selection: str,
+    selection: str | None,
     disk_selection: str,
     explicit_complete: bool,
 ) -> None:
     logdir = tmp_path / "logs"
     if direct:
-        chat = ChatConfig(_logdir=logdir, tools=[selection], interactive=False)
+        chat = ChatConfig(
+            _logdir=logdir,
+            tools=selection.split(",") if selection else None,
+            interactive=False,
+        )
         chat.save()
         get_config().chat = chat
         init_tools(chat.tools)
     else:
         chat = start(tmp_path, selection, interactive=False)
-    assert "complete" in {tool.name for tool in get_tools()}
+    if (
+        not direct
+        or selection is None
+        or selection.startswith(("+", "-"))
+        or explicit_complete
+    ):
+        assert "complete" in {tool.name for tool in get_tools()}
     saved = ChatConfig.from_logdir(logdir)
     saved.tools = [disk_selection]
     saved.save()
@@ -139,6 +156,17 @@ def test_load_keeps_live_complete_choice_after_saved_selection_changes(
     chat.save()
     start(tmp_path, None, interactive=True)
     assert ("complete" in {tool.name for tool in get_tools()}) is explicit_complete
+
+
+def test_second_load_keeps_explicit_completion_choice(tmp_path: Path) -> None:
+    chat = start(tmp_path, "shell", interactive=True)
+    logdir = tmp_path / "logs"
+    load(logdir, "complete")
+    load(logdir, "clarify")
+    assert "complete" in (chat.tools or [])
+    chat.save()
+    start(tmp_path, None, interactive=True)
+    assert "complete" in {tool.name for tool in get_tools()}
 
 
 def test_run_only_load_does_not_replace_a_saved_exclusion(tmp_path: Path) -> None:

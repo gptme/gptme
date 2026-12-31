@@ -356,20 +356,19 @@ def cmd_tools(ctx: CommandContext):
         resolved_names = [tool.name for tool in get_tools()]
         # Names the user picked, before this load replaces them.
         chosen = [tool.name for tool in new_tools]
-        spec = relative_tool_selector(chat_config.tools)
+        selection = chat_config.tools
         if live_here and live_chat is not None:
-            # CLI setup expands the selector but retains it while tools match
-            # its baseline; direct init_tools callers leave it in tools.
-            spec = relative_tool_selector(live_chat.tools)
+            selection = live_chat.tools
             if (
-                spec is None
+                live_chat._tools_before_mode_adjustment is not None
                 and tuple(live_chat.tools or ()) == live_chat._relative_tools
             ):
-                spec = live_chat._relative_tool_spec
+                selection = list(live_chat._tools_before_mode_adjustment)
+        spec = relative_tool_selector(selection)
         if spec:
             chosen.extend(relative_spec_additions(spec))
         else:
-            chosen.extend(chat_config.tools or [])
+            chosen.extend(selection or [])
         provenance_spec = (
             relative_tool_selector(live_chat.tools)
             if live_here and live_chat is not None
@@ -456,6 +455,7 @@ def cmd_tools(ctx: CommandContext):
             if live_here and live_chat is not None:
                 live_chat.tools = persisted_tools.copy()
                 live_chat._relative_tool_spec = None
+                live_chat._tools_before_mode_adjustment = None
                 live_chat._saved_tools_to_persist = None
                 live_chat.implicit_watch = chat_config.implicit_watch
         model = get_default_model()
