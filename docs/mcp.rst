@@ -395,6 +395,10 @@ A session that cannot open a browser (server mode, CI) fails with an actionable
 error instead of waiting for a redirect: authorize once interactively to fill the
 cache, or keep using static headers.
 
+Limit: a token is renewed only at the endpoint recorded when it was issued. If a
+sign-in server answers its token endpoint with a redirect, that recorded address never
+matches, so you sign in again each session (nothing is sent elsewhere).
+
 Some servers do not support dynamic client registration and expect an OAuth app
 you create in their developer settings. Register it with the redirect URI
 ``http://127.0.0.1:<port>/callback``, then configure it on the server:
