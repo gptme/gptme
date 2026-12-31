@@ -357,6 +357,7 @@ def test_a_reply_that_is_only_thinking_is_asked_for_more(reply, tool_format):
         note = correction_after_step(log)
         assert note is not None
         assert (note.metadata or {}).get("unrun_correction") == "thinking"
+        assert ("```save hello.py" in note.content) == (tool_format == "markdown")
         log += [note, log[-1]]
     assert correction_after_step(log) is None
 

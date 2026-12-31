@@ -785,6 +785,27 @@ def _unseen_picture_problem(
     )
 
 
+_MARKDOWN_CALLS = """
+
+Native function calls do not arrive here. A call is plain text: a code block with the \
+tool's name, and a path if it needs one, after the opening fence. Two examples:
+
+```shell
+ls
+```
+
+```save hello.py
+print("hello")
+```"""
+
+
+def _written_in(reply: Message) -> str:
+    """The tool format in use when the reply was written."""
+    from ..tools.base import get_tool_format
+
+    return (reply.metadata or {}).get("tool_format") or get_tool_format()
+
+
 def _call_written_as_tag(reply: Message) -> str | None:
     """The tool of a call written as a tag at the end of a markdown reply, or None.
 
@@ -793,10 +814,8 @@ def _call_written_as_tag(reply: Message) -> str | None:
     """
     from ..context.compress import remove_reasoning
     from ..tools import get_tool_for_langtag
-    from ..tools.base import get_tool_format
 
-    written_in = (reply.metadata or {}).get("tool_format") or get_tool_format()
-    if written_in != "markdown":
+    if _written_in(reply) != "markdown":
         return None
     text = remove_reasoning(reply.content, drop_unclosed=True).rstrip()
     # `<read>a.py</read>`, or `<read a.py>` alone on the last line.
@@ -891,7 +910,9 @@ def correction_after_step(
         return None
 
     calls = tool_uses(reply)
-    # Some models think "Let me write the file." and stop, or think the whole answer.
+    # Some models think the whole answer. Others think "Let me write the file." and
+    # call a tool in their own native format, which the provider then drops: they need
+    # to see the format that works here.
     if (
         not calls
         and sent.count("thinking") < 2
@@ -900,9 +921,10 @@ def correction_after_step(
     ):
         return _correction(
             "thinking",
-            "Your last reply held only your private thinking: no tool call and no "
-            "answer. The user saw nothing and nothing ran. Continue now, outside the "
-            "thinking: make the call you had in mind, or write your answer.",
+            "Only your private thinking arrived: no tool call and no answer. The user "
+            "saw nothing and nothing ran. Continue now, outside the thinking: make the "
+            "call you had in mind, or write your answer."
+            + (_MARKDOWN_CALLS if _written_in(reply) == "markdown" else ""),
         )
     if (
         not any(c.is_runnable or c.call_id for c in calls)
