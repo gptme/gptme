@@ -71,8 +71,14 @@ def test_systemd_exec_path_escapes_what_systemd_reads(word: str, expected: str):
 @pytest.mark.skipif(not shutil.which("systemd-analyze"), reason="needs systemd")
 @pytest.mark.parametrize("folder", ["My Projects", "100%", "100%u", "a$b"])
 def test_systemd_accepts_the_generated_unit(
-    manager: SystemdManager, tmp_path: Path, folder: str
+    manager: SystemdManager,
+    tmp_path: Path,
+    folder: str,
+    monkeypatch: pytest.MonkeyPatch,
 ):
+    runtime = tmp_path / "runtime"
+    runtime.mkdir(mode=0o700)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
     workspace = tmp_path / folder / "bob"
     content = _install(manager, workspace)
     script = workspace / "scripts/runs/autonomous/autonomous-run.sh"
