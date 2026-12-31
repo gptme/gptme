@@ -4,7 +4,9 @@ import hashlib
 import os
 import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -303,6 +305,30 @@ def test_install_does_not_download_twice(root, web, unpack, monkeypatch):
     monkeypatch.setattr("requests.get", lambda *a, **k: pytest.fail("downloaded twice"))
     win_bash.install_bash(DOWNLOAD)
     assert win_bash.installed_bash() is not None
+
+
+def test_a_second_conversation_waits_for_a_running_download(
+    root, web, unpack, monkeypatch
+):
+    asked = _answer(monkeypatch, YES)
+    unpacking, finish = threading.Event(), threading.Event()
+    fake_unpack = win_bash._unpack
+
+    def slow_unpack(archive, target):
+        unpacking.set()
+        assert finish.wait(10)
+        fake_unpack(archive, target)
+
+    monkeypatch.setattr(win_bash, "_unpack", slow_unpack)
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(win_bash.offer_bash)
+        assert unpacking.wait(10)
+        second = pool.submit(win_bash.offer_bash)
+        with pytest.raises(TimeoutError):
+            second.result(timeout=0.3)
+        finish.set()
+        assert (first.result(10), second.result(10)) == (None, None)
+    assert len(asked) == 1
 
 
 def test_unavailable_question_does_not_download_or_count_as_no(root, monkeypatch):

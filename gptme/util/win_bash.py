@@ -177,6 +177,10 @@ def offer_bash() -> str | None:
     from ..hooks.elicitation import ElicitationRequest, elicit  # fmt: skip
 
     global _declined
+    # Another conversation may be downloading it: wait for that, don't ask again.
+    with _install_lock:
+        if installed_bash():
+            return None
     manual = (
         "The shell tool needs bash, which this computer does not have. The user can"
         " install Git for Windows (https://git-scm.com/download/win), which includes it"
