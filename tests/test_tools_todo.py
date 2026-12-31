@@ -207,6 +207,92 @@ def test_todowrite_clear_all():
     assert len(_get_todos()) == 0
 
 
+@pytest.mark.parametrize("word", ["done", "Completed", "complete"])
+def test_todowrite_clear_reads_the_word_like_update(word):
+    for name in ("alpha", "beta"):
+        _todowrite("add", name)
+    _todowrite("update", "1", word)
+
+    assert _todowrite("clear", word) == "Cleared 1 completed todos"
+    assert [t["text"] for t in _get_todos().values()] == ["beta"]
+
+
+@pytest.mark.parametrize("words", [("finished",), ("all", "done"), ("2",)])
+def test_todowrite_clear_refuses_an_unknown_word(words):
+    _todowrite("add", "alpha")
+
+    assert "nothing was cleared" in _todowrite("clear", *words)
+    assert len(_get_todos()) == 1
+    assert _todowrite("clear", "all") == "Cleared 1 todos"
+
+
+@pytest.mark.parametrize(
+    ("output", "left"),
+    [
+        # Older versions cleared everything for a word they did not know
+        ("Cleared 2 todos", ["gamma"]),
+        ("Cleared 1 completed todos", ["beta", "gamma"]),
+    ],
+)
+def test_replay_clear_done_follows_what_it_did(output, left):
+    from gptme.message import Message
+
+    def call(body: str) -> Message:
+        return Message("assistant", f"```todo write\n{body}\n```")
+
+    log = [
+        Message("user", "hi"),
+        call('add "alpha"\nadd "beta"\nupdate 1 done'),
+        Message("system", "Added todo 1: alpha\nAdded todo 2: beta"),
+        call("clear done"),
+        Message("system", output),
+        call('add "gamma"'),
+    ]
+    list(replay_todos(log))
+    assert [t["text"] for t in _get_todos().values()] == left
+
+
+@pytest.mark.parametrize(
+    "refused", [['write add "gamma"'], ["write clear", 'write add "gamma"']]
+)
+def test_replay_old_clear_done_before_a_refused_write(refused):
+    from gptme.message import Message
+
+    def call(body: str) -> Message:
+        return Message("assistant", f"```todo write\n{body}\n```")
+
+    error = "Error: Unknown operation 'write'. Use: add, update, remove, clear"
+    log = [
+        Message("user", "hi"),
+        call('add "alpha"\nadd "beta"\nupdate 1 done'),
+        Message("system", "Added todo 1: alpha\nAdded todo 2: beta"),
+        call("\n".join(["clear done", *refused])),
+        Message("system", "\n".join(["Cleared 2 todos", *[error] * len(refused)])),
+        call('add "delta"'),
+    ]
+    list(replay_todos(log))
+    assert {k: t["text"] for k, t in _get_todos().items()} == {"1": "delta"}
+
+
+def test_replay_old_clear_done_before_a_line_it_could_not_read():
+    from gptme.message import Message
+
+    def call(body: str) -> Message:
+        return Message("assistant", f"```todo write\n{body}\n```")
+
+    log = [
+        Message("user", "hi"),
+        call('add "alpha"\nadd "beta"\nupdate 1 done'),
+        Message("system", "Added todo 1: alpha\nAdded todo 2: beta"),
+        call("clear done\nadd Fix the user's login"),
+        # Older versions gave only the error, not what the lines before it did
+        Message("system", "Error executing tool 'todo': No closing quotation"),
+        call('add "delta"'),
+    ]
+    list(replay_todos(log))
+    assert {k: t["text"] for k, t in _get_todos().items()} == {"1": "delta"}
+
+
 def test_todowrite_clear_completed():
     """Test clearing only completed todos."""
     # Add todos

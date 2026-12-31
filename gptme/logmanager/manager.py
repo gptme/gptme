@@ -62,6 +62,7 @@ from ..message import (
     print_msg,
 )
 from ..tools import ToolUse
+from ..util import resolve_path
 from ..util.clock import isoformat_with_offset
 from ..util.content import is_message_command
 from ..util.context import enrich_messages_with_context
@@ -130,6 +131,8 @@ if hasattr(os, "register_at_fork"):
 
 # Managers to unlock at exit. Weak on purpose: an exit callback per manager
 # would keep each one, its whole log and its lock alive until the process ends.
+# A manager's lock file, its open descriptor and its key in the owner registry
+_LockState = tuple[Path | None, FileIO | None, Path | None]
 _lock_holders: "weakref.WeakSet[LogManager]" = weakref.WeakSet()
 
 
@@ -3196,24 +3199,114 @@ class LogManager:
 
     def fork(self, name: str) -> None:
         """
-        Copy the conversation folder to a new name.
+        Copy the conversation folder to a new name and continue there.
+
+        A workspace inside the folder is copied with it. The lock moves along:
+        the original can be opened elsewhere, the fork can't. If any step fails,
+        the original stays open and locked, and the partial copy is removed.
         """
+        from contextlib import nullcontext
+
+        from .locking import conversation_lifecycle_lock
+
         validate_conversation_id(name)
         self.write()
-        logsdir = get_logs_dir()
-        sync_root = existing_parent(logsdir / name)
-        shutil.copytree(
-            self.logdir,
-            logsdir / name,
-            symlinks=True,
-            ignore=lambda d, _: (
-                [".lock", "file-history"] if Path(d) == self.logdir else []
-            ),
+        source, chat_id, old_sync_root = self.logdir, self.chat_id, self._sync_root
+        dest = resolve_path(get_logs_dir() / name)
+        sync_root = existing_parent(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        locked = self._lock_fd is not None or self._windows_lock_key is not None
+        old_lock = self._lock_state()
+        transcripts = [(logs, logs.entries()) for logs in self._transcripts()]
+        # Another process opening the fork waits here until it is complete.
+        with conversation_lifecycle_lock(dest) if locked else nullcontext():
+            dest.mkdir()
+            try:
+                self._copy_logdir(source, dest)
+                self.logdir, self.chat_id, self._sync_root = dest, name, sync_root
+                if locked:
+                    self._set_lock_state((None, None, None))
+                    self._open_lock()
+                self._point_files_at_copy(source, dest)
+                self.write()
+            except BaseException:
+                if locked:
+                    if self._lock_state() != old_lock:
+                        self._release_lock()
+                    self._set_lock_state(old_lock)
+                self.logdir, self.chat_id = source, chat_id
+                self._sync_root = old_sync_root
+                for logs, entries in transcripts:
+                    logs.restore(entries)
+                shutil.rmtree(dest, ignore_errors=True)
+                raise
+            if locked:
+                new_lock = self._lock_state()
+                self._set_lock_state(old_lock)
+                self._release_lock()
+                self._set_lock_state(new_lock)
+
+    def _lock_state(self) -> "_LockState":
+        return getattr(self, "_lockfile", None), self._lock_fd, self._windows_lock_key
+
+    def _set_lock_state(self, state: "_LockState") -> None:
+        lockfile, self._lock_fd, self._windows_lock_key = state
+        if lockfile is not None:
+            self._lockfile = lockfile
+
+    def _transcripts(self) -> tuple[LazyLogs, ...]:
+        return (
+            self._branches,
+            self._views,
+            self._main_lossless,
+            self._branch_lossless_logs,
         )
-        self.logdir = logsdir / name
-        self._sync_root = sync_root
-        self.chat_id = name
-        self.write()
+
+    def _point_files_at_copy(self, source: Path, dest: Path) -> None:
+        """Name the fork's own copies of attached files, not the original's."""
+        from .fork import point_messages_at_workspace_copy
+
+        for logs in self._transcripts():
+            for name, log in list(logs.items()):
+                messages = point_messages_at_workspace_copy(log.messages, source, dest)
+                if any(new is not old for new, old in zip(messages, log.messages)):
+                    logs[name] = log.replace(messages=messages)
+
+    @staticmethod
+    def _copy_logdir(source: Path, dest: Path) -> None:
+        """Copy a conversation folder, giving the copy its own workspace."""
+        from .fork import _retarget_links, copy_workspace_for_fork
+
+        workspace: Path | None = None
+        try:
+            config = ChatConfig.from_logdir(source, create_workspace=False)
+            if config._logdir is not None and not config._degraded:
+                workspace = resolve_path(config.workspace)
+        except ValueError:
+            pass  # unreadable config: copy the folder as it is
+        root = resolve_path(source)
+        own = (
+            workspace
+            if workspace and workspace != root and workspace.is_relative_to(root)
+            else None
+        )
+
+        def ignore(directory: str, names: list[str]) -> list[str]:
+            if Path(directory) == source:
+                skipped = [".lock", "file-history"]
+            else:
+                skipped = []
+            if own and resolve_path(Path(directory)) == own.parent:
+                skipped.append(own.name)  # copied below
+            return skipped
+
+        shutil.copytree(source, dest, symlinks=True, ignore=ignore, dirs_exist_ok=True)
+        copy = dest if workspace == root else None
+        if own:
+            copy = copy_workspace_for_fork(own, source, dest)
+        if copy is not None and (dest / "config.toml").exists():
+            replace(config, _logdir=dest, workspace=copy).save()
+        _retarget_links(dest, [source])
 
     def to_dict(self, branches=False) -> dict:
         """Returns a dict representation of the log, for clients of the server."""

@@ -26,8 +26,10 @@ import pytest
 import gptme.cli.main as cli_main
 import gptme.tools.subagent.execution as execution
 import gptme.util.git_worktree as git_worktree
+from gptme.llm.request_cancel import RequestAborted
 from gptme.logmanager import LogManager
 from gptme.message import Message
+from gptme.tools.subagent.api import subagent
 from gptme.tools.subagent.concurrency import _reset_slot_sem
 from gptme.tools.subagent.types import (
     ReturnType,
@@ -279,3 +281,87 @@ def test_cancelled_thread_subtask_is_not_announced_again(
     saved = _subagent_results["p-a"]
     assert saved.status == "cancelled"
     assert str(saved.result).count("Changes preserved") == 1
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_interrupted_thread_subtask_keeps_its_branch(
+    planner_env, notices, monkeypatch, cancelled
+):
+    def interrupted(**kwargs):
+        (sa,) = _registered()
+        if cancelled:
+            set_subagent_result_if_absent(
+                "p-a", ReturnType("cancelled", "Stopped"), attempt=sa
+            )
+            raise RequestAborted
+        raise RuntimeError("executor failed")
+
+    planner_env["create_thread"].side_effect = interrupted
+    monkeypatch.setattr(execution, "_cleanup_isolation", lambda sa: "kept-branch")
+    _run_thread_subtask()
+
+    saved = _subagent_results["p-a"]
+    assert saved.status == ("cancelled" if cancelled else "failure")
+    assert "kept-branch" in str(saved.result)
+    assert notices.call_count == (0 if cancelled else 1)
+
+
+@pytest.mark.parametrize("planner_role", [None, "explore", "verify"])
+@pytest.mark.parametrize("parent_isolated", [None, False, True, "worktree"])
+@pytest.mark.parametrize("role", [None, "general", "explore", "implement", "verify"])
+def test_explicit_planner_isolation_overrides_subtask_role(
+    planner_env, tmp_path, role, parent_isolated, planner_role
+) -> None:
+    """Explicit isolation wins; omitted isolation retains per-role defaults."""
+    subagent(
+        "planner-role-isolation",
+        "ctx",
+        mode="planner",
+        subtasks=[_subtask("t1", role=role)],
+        execution_mode="sequential",
+        isolated=None if parent_isolated == "worktree" else parent_isolated,
+        isolation="worktree" if parent_isolated == "worktree" else None,
+        role=planner_role,
+        retain_worktree=parent_isolated in (True, "worktree"),
+        retention_deadline=1.0,
+        workdir=tmp_path,
+    )
+
+    sa = next(s for s in _registered() if s.agent_id == "planner-role-isolation-t1")
+    expected_isolated = (
+        role == "verify" if parent_isolated is None else bool(parent_isolated)
+    )
+    assert sa.isolated is expected_isolated
+    assert sa.retain_worktree is (parent_isolated in (True, "worktree"))
+    assert sa.retention_deadline == 1.0
+    assert sa.workdir != tmp_path if expected_isolated else sa.workdir == tmp_path
+    assert sa.execution_mode == ("subprocess" if role == "verify" else "thread")
+
+
+@pytest.mark.parametrize("role", [None, "verify"])
+@pytest.mark.parametrize("status", ["success", "failure", "timeout", "cancelled"])
+def test_new_planner_child_drops_prior_attempt_result(
+    planner_env, role, status
+) -> None:
+    """Both backends discard a previous terminal outcome before launching."""
+    child_id = "repeat-planner-t"
+    with _subagent_results_lock:
+        _subagent_results[child_id] = ReturnType(status, "previous attempt")
+
+    def assert_no_stale_result(*args, **kwargs):
+        with _subagent_results_lock:
+            assert child_id not in _subagent_results
+
+    planner_env["subprocess_spawn"].side_effect = assert_no_stale_result
+    planner_env["create_thread"].side_effect = assert_no_stale_result
+    subagent(
+        "repeat-planner",
+        "ctx",
+        mode="planner",
+        subtasks=[_subtask("t", role=role)],
+        execution_mode="sequential",
+        isolated=True,
+    )
+
+    backend = "subprocess_spawn" if role == "verify" else "create_thread"
+    planner_env[backend].assert_called_once()
