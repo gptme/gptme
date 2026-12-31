@@ -15,7 +15,7 @@ export function useOlderMessages(
   const isLoadingOlderMessages$ = useObservable(false);
   const isLoadingOlderMessages = use$(isLoadingOlderMessages$);
 
-  const loadOlderMessages = async () => {
+  const loadOlderMessages = async (downTo?: number) => {
     const conv$ = conversations$.get(conversationId);
     if (!conv$) return;
     const logOffset = conv$.logOffset.peek();
@@ -26,7 +26,7 @@ export function useOlderMessages(
     const revision = conv$.logRevision.peek();
     try {
       const data = await api.getConversation(conversationId, {
-        limit: 50,
+        limit: Math.max(50, logOffset - (downTo ?? logOffset)),
         before: logOffset,
       });
       // A reconnect resync or edit replaced the window while this page was in

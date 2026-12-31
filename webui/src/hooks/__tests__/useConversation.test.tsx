@@ -691,6 +691,24 @@ describe('useConversation', () => {
     expect(resync).toHaveBeenCalledWith('chat-placeholder');
   });
 
+  it('loads enough older messages to reach a search hit', async () => {
+    const conv$ = conversations$.get('chat-placeholder')!;
+    conv$.logOffset.set(242);
+    conv$.hasMoreBefore.set(true);
+    (primaryClient.getConversation as jest.Mock).mockResolvedValueOnce({
+      log: [],
+      has_more: false,
+    });
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await act(async () => {
+      await result.current.loadOlderMessages(0);
+    });
+    expect(primaryClient.getConversation).toHaveBeenCalledWith('chat-placeholder', {
+      limit: 242,
+      before: 242,
+    });
+  });
+
   it('discards an older page fetched before a reconnect resync replaced the window', async () => {
     const conv$ = conversations$.get('chat-placeholder')!;
     conv$.logOffset.set(10);
