@@ -3,6 +3,8 @@
 import re
 from collections.abc import Callable
 
+from ._credential_words import SplitWord
+
 _ENV_VALUE_OPTIONS = {"-u", "--unset", "-C", "--chdir"}
 _ENV_FLAGS = {"-i", "--ignore-environment", "-0", "--null"}
 # sudo takes any word with a `=` that doesn't start with a slash. `$X=a/tool` and
@@ -20,20 +22,11 @@ _ENV_MORE_FLAGS = re.compile(
 )
 _ENV_MORE_VALUES = re.compile(r"-[i0v]*[uCaP]|--(?:un|ch|ar)[^=]*")
 
-_LONGEST_SUBSTITUTION = 256  # words
-
 
 def _word_end(args: list[str], index: int) -> int:
     """Index behind a word, whose unquoted ``$(cat a.txt)`` was split at its spaces."""
-    if not re.search(r"\$\(|`", args[index]):
-        return index + 1
-    depth = ticks = 0
-    for end, part in enumerate(args[index : index + _LONGEST_SUBSTITUTION], index + 1):
-        depth += part.count("(") - part.count(")")
-        ticks += part.count("`")
-        if depth <= 0 and not ticks % 2:
-            return end
-    return index + 1  # a quoted parenthesis, such as in `$(grep '(' a.txt)`
+    word = args[index]
+    return min(index + (word.span if isinstance(word, SplitWord) else 1), len(args))
 
 
 def _is_only_expanded(word: str) -> bool:
