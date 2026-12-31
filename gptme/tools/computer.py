@@ -100,6 +100,7 @@ import functools
 import logging
 import os
 import platform
+import re
 import shlex
 import shutil
 import subprocess
@@ -360,6 +361,7 @@ def _get_display_resolution(display: str | None = None) -> tuple[int, int]:
 
     On Linux, ``xrandr`` is asked about ``display`` (default: ``$DISPLAY`` or
     ``:1``), the same display xdotool and scrot use, even when ``DISPLAY`` is unset.
+    Use its root screen size, which covers every monitor in the screenshot.
     """
     disp = display or os.environ.get("DISPLAY") or ":1"
     try:
@@ -381,6 +383,11 @@ def _get_display_resolution(display: str | None = None) -> tuple[int, int]:
                 timeout=10,
                 env={**os.environ, "DISPLAY": disp},
             )
+            screen = re.search(
+                r"^Screen \d+:.*\bcurrent (\d+) x (\d+),", output, re.MULTILINE
+            )
+            if screen:
+                return int(screen[1]), int(screen[2])
             for line in output.splitlines():
                 if "*" in line:  # Current resolution has an asterisk
                     # Parse "2560x1440" from the line
