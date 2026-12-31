@@ -18,6 +18,33 @@ STORED_CREDENTIALS_SOURCE = "credentials.toml"
 logger = logging.getLogger(__name__)
 
 
+class MissingKeyError(KeyError):
+    """A provider was chosen, but its API key (or another setting) isn't there."""
+
+    def __str__(self) -> str:
+        # KeyError shows the repr, with each line break as \n.
+        return str(self.args[0]) if self.args else ""
+
+
+class NotSignedInError(ValueError):
+    """A subscription was chosen, but nobody has signed in to it yet."""
+
+
+def missing_key_error(
+    env_var: str, reason: str, provider: str | None = None
+) -> MissingKeyError:
+    """The error for a missing key: ``reason`` first, then how to set it."""
+    from .llm.validate import PROVIDER_DOCS
+    from .util.terminal import set_env_hint
+
+    steps = (
+        f"{reason}\n\nSet it and restart gptme:\n  {set_env_hint(env_var, '...')}\n\n"
+    )
+    if docs := PROVIDER_DOCS.get(provider or ""):
+        steps += f"Get one at {docs}\n"
+    return MissingKeyError(steps + "Or run the setup wizard: gptme-onboard")
+
+
 def get_credentials_dir() -> Path:
     """Directory holding the credential store. Pure lookup: creates nothing."""
     # An empty, padded or relative XDG_CONFIG_HOME is invalid per the XDG spec;

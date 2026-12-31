@@ -601,7 +601,9 @@ def get_auth(timeout: float | tuple[float, float] = 30) -> SubscriptionAuth:
             "  or: gptme auth grok-subscription"
         ) from last_error
 
-    raise ValueError(
+    from ..credentials import NotSignedInError
+
+    raise NotSignedInError(
         "Grok subscription not authenticated.\n"
         "Install and authenticate the grok CLI:\n"
         "  grok login\n"
