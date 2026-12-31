@@ -38,6 +38,8 @@ interface InlineToolConfirmationProps {
   onAuto: (count: number) => Promise<void>;
   /** Save session-wide approval for this conversation, then run this tool. */
   onAcceptSession?: () => Promise<void>;
+  /** Keep "don't ask again" for the project, then run this tool. */
+  onRemember?: (toolId: string, label: string) => Promise<void>;
   /** In split view, only the active pane may react to the window-wide Enter key. */
   isActivePane?: () => boolean;
 }
@@ -50,6 +52,7 @@ export function InlineToolConfirmation({
   onSkip,
   onAuto,
   onAcceptSession,
+  onRemember,
   isActivePane,
 }: InlineToolConfirmationProps) {
   const [editedContent, setEditedContent] = useState('');
@@ -60,6 +63,8 @@ export function InlineToolConfirmation({
   const [isConfirmed, setIsConfirmed] = useState(false);
   const [customCount, setCustomCount] = useState(10);
   const [showCustomInput, setShowCustomInput] = useState(false);
+  // Why "Don't ask again" did not work, for the call with this id.
+  const [rememberError, setRememberError] = useState({ toolId: '', text: '' });
   const pendingTool = use$(pendingTool$);
   const executingToolId = use$(() => executingTool$?.get()?.id ?? null);
 
@@ -319,6 +324,29 @@ export function InlineToolConfirmation({
     }
   };
 
+  const handleRemember = async () => {
+    const label = pendingTool?.tooluse.remember;
+    if (!onRemember || !label) return;
+    if (isConfirmingRef.current || confirmedToolId.current === pendingTool.id) return;
+    isConfirmingRef.current = true;
+    confirmedToolId.current = pendingTool.id;
+    const token = ++lockTokenRef.current;
+    lockCard();
+    setRememberError({ toolId: '', text: '' });
+    try {
+      await onRemember(pendingTool.id, label);
+      armLockTimeout(token);
+    } catch (error) {
+      console.error('Error keeping the answer:', error);
+      if (lockTokenRef.current !== token) return;
+      releaseLock();
+      setRememberError({
+        toolId: pendingTool.id,
+        text: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
   const handleAuto = React.useCallback(
     async (count: number) => {
       // Check synchronously before any async work (prevents render-time race)
@@ -500,6 +528,20 @@ export function InlineToolConfirmation({
                           </Button>
                         )}
 
+                        {/* Don't ask again — kept for the project until removed in Settings */}
+                        {!isEditing && onRemember && pendingTool.tooluse.remember && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={handleRemember}
+                            disabled={confirmLoading}
+                            className="h-auto min-h-7 whitespace-normal px-2 py-1 text-left text-xs text-amber-700 hover:bg-amber-100 coarse:min-h-11 dark:text-amber-300 dark:hover:bg-amber-900/30"
+                            title="Run it, and don't ask again for this in the project. Settings lists what you allowed."
+                          >
+                            Don&apos;t ask again for {pendingTool.tooluse.remember} here
+                          </Button>
+                        )}
+
                         {/* Execute (primary) + dropdown for 5x/10x/custom */}
                         <div className="flex items-center">
                           <Button
@@ -587,6 +629,11 @@ export function InlineToolConfirmation({
                           )}
                         </div>
                       </div>
+                      {rememberError.toolId === pendingTool.id && (
+                        <p role="alert" className="w-full break-words text-xs text-destructive">
+                          {rememberError.text}
+                        </p>
+                      )}
                       {!isEditing && !confirmLoading && (
                         <p className="w-full text-xs text-muted-foreground">
                           Waiting for your answer. Each tool waits here, also with the tab closed.

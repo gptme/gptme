@@ -22,7 +22,12 @@ from .terminal import show_terminal_controls
 console = Console(log_path=False)
 
 
-def print_confirmation_help(copiable: bool, editable: bool, default: bool = True):
+def print_confirmation_help(
+    copiable: bool,
+    editable: bool,
+    default: bool = True,
+    remember: str | None = None,
+):
     """Print help text for confirmation options.
 
     This is shared with cli_confirm_hook.
@@ -41,6 +46,8 @@ def print_confirmation_help(copiable: bool, editable: bool, default: bool = True
         lines.append(" c - copy the code to the clipboard")
     if editable:
         lines.append(" e - edit the code before executing")
+    if remember:
+        lines.append(f" p - execute, and don't ask again for {remember} here")
     if default:
         lines.extend(
             [

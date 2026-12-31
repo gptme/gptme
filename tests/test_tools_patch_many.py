@@ -1418,6 +1418,25 @@ def test_get_patch_many_targets_preserves_requested_symlink(tmp_path, form):
     assert get_patch_many_targets(use, resolve_symlinks=False) == [(alias, patch)]
 
 
+def test_requested_names_are_in_the_session_workspace(tmp_path, monkeypatch):
+    """On a server the process runs in another folder than the session."""
+    from gptme.tools.base import ToolUse
+    from gptme.tools.patch_many import get_patch_many_targets
+    from gptme.util.workspace import workspace_scope
+
+    workspace, elsewhere = tmp_path / "ws", tmp_path / "elsewhere"
+    workspace.mkdir()
+    elsewhere.mkdir()
+    (workspace / ".env").symlink_to(workspace / "runtime")
+    monkeypatch.chdir(elsewhere)
+    patch = TestGetPatchManyTargets.PATCH
+    use = ToolUse("patch_many", [".env"], patch)
+    with workspace_scope(workspace):
+        assert get_patch_many_targets(use, resolve_symlinks=False) == [
+            (workspace / ".env", patch)
+        ]
+
+
 def test_requested_targets_still_reject_traversal():
     from gptme.tools.base import ToolUse
     from gptme.tools.patch_many import get_patch_many_targets

@@ -1,5 +1,7 @@
 """Tests for CLI confirmation preview language detection."""
 
+import pytest
+
 from gptme.hooks.cli_confirm import _get_lang_for_tool, _looks_like_diff
 
 
@@ -78,7 +80,8 @@ def test_get_lang_for_append_plus_only_diff() -> None:
     assert _get_lang_for_tool("append", content) == "diff"
 
 
-def test_ctrl_d_at_the_question_declines(monkeypatch) -> None:
+@pytest.mark.parametrize("command", ["echo hi", "rm old.txt", "make build"])
+def test_ctrl_d_at_the_question_declines(monkeypatch, tmp_path, command) -> None:
     """gptme/gptme#7675: Ctrl-D was logged as a tool error without a reason."""
     from gptme.hooks import cli_confirm
     from gptme.hooks.confirm import ConfirmAction
@@ -87,11 +90,12 @@ def test_ctrl_d_at_the_question_declines(monkeypatch) -> None:
     def ctrl_d(_prompt: str) -> str:
         raise EOFError
 
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))  # no kept answers
     monkeypatch.setattr(cli_confirm, "prompt_alert", ctrl_d)
     monkeypatch.setattr(cli_confirm, "flush_stdin", lambda: None)
     cli_confirm.reset_auto_confirm()
 
-    result = cli_confirm.cli_confirm_hook(ToolUse("shell", [], "echo hi"))
+    result = cli_confirm.cli_confirm_hook(ToolUse("shell", [], command))
 
     assert result.action == ConfirmAction.SKIP
     assert result.message == "Declined by user"

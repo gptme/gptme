@@ -106,6 +106,8 @@ export interface ToolUse {
   guardrail_warning?: string | null;
   // What a save changes in the file that is there now; absent for a new file
   diff?: string;
+  // What "Don't ask again" would cover, e.g. `pytest`; absent if it isn't offered
+  remember?: string;
 }
 
 export interface ConversationSummary {

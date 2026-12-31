@@ -76,6 +76,7 @@ def test_read_only_shell_in_workspace(workspace, command):
         "cd .. && cat outside.txt",
         "grep -f../outside.txt a.py",
         "grep -R private .",
+        "ls -R .",
         "cat $HOME/notes",
         "cat ~/notes",
         "ls /",
@@ -213,6 +214,7 @@ def test_workspace_write_opt_in(workspace, monkeypatch, tool_use):
         "gptme.toml",
         "AGENTS.md",
         "COPILOT.md",
+        "MEMORY.md",
         "memory/MEMORY.md",
         "skills/style/SKILL.md",
         "lessons/style.md",
@@ -929,9 +931,11 @@ def test_rerun_checks_the_requested_branch_up_front(client, branch):
         assert error == "Branch not found: missing"
 
 
-@pytest.mark.parametrize("initially_auto", [False, True])
+@pytest.mark.parametrize(
+    ("initially_auto", "moves_to"), [(False, None), (True, "outside"), (True, "tests")]
+)
 def test_queued_risk_approval_change_is_published(
-    client, monkeypatch, tmp_path, initially_auto
+    client, monkeypatch, tmp_path, initially_auto, moves_to
 ):
     """The fast suite covers both granting and withdrawing a queued approval."""
     from gptme.logmanager import LogManager
@@ -948,7 +952,22 @@ def test_queued_risk_approval_change_is_published(
     session = SessionManager.get_session(created.get_json()["session_id"])
     assert session is not None
     chat = ChatConfig.from_logdir(get_logs_dir() / conversation_id)
-    calls = [shell("touch marker"), shell("ls")]
+    second = "ls"
+    target = tmp_path
+    if moves_to == "tests":
+        # ``cd tests && pytest`` and then a script: the rule names the one in
+        # the project's folder, not the one of that name in ``tests``.
+        from gptme.hooks import project_permissions as pp
+
+        monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+        second = "python3 test_a.py"
+        target = chat.workspace / "tests"
+        target.mkdir(parents=True)
+        for folder in (chat.workspace, target):
+            (folder / "test_a.py").write_text("")
+        pp.remember(chat.workspace, pp.Offer("", rules=(("python3", "test_a.py"),)))
+        assert assess_tool_risk(shell(second), chat.workspace) is not None
+    calls = [shell("touch marker"), shell(second)]
     assistant = Message(
         "assistant", "\n\n".join(c.to_output("markdown") for c in calls)
     )
@@ -969,9 +988,9 @@ def test_queued_risk_approval_change_is_published(
     def execute(tooluse, *args, **kwargs):
         executed.append(tooluse.content)
         if initially_auto:
-            # Equivalent to an approved cd outside the workspace: the queued
-            # call must be demoted, and the client must see the new prompt.
-            shells.append(ShellSession(cwd=str(tmp_path)))
+            # Equivalent to an approved cd: the queued call must be demoted,
+            # and the client must see the new prompt.
+            shells.append(ShellSession(cwd=str(target)))
             set_shell(shells[-1])
         return [Message("system", "done")]
 

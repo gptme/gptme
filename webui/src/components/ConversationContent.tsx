@@ -1176,6 +1176,11 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     await confirmTool('confirm', { decision: 'accept_session' });
   };
 
+  const handleRemember = async (toolId: string, label: string) => {
+    await serverClient.rememberPermission(conversationId, toolId, label);
+    await confirmTool('confirm');
+  };
+
   const handleRevokeSession = async () => {
     setPolicyUpdating(true);
     try {
@@ -1791,6 +1796,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
           onSkip={handleSkipTool}
           onAuto={handleAutoConfirmTool}
           onAcceptSession={isReadOnly ? undefined : handleAcceptSession}
+          onRemember={isReadOnly ? undefined : handleRemember}
           isActivePane={isActivePane}
         />
 

@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..hooks import HookType, trigger_hook
+from ..hooks.project_permissions import Offer, assess
 from ..lessons.skill_events import SkillPhase, record_skill_phase
 from ..message import Message
 from ..session import BaseSession
@@ -132,6 +133,10 @@ class ToolExecution:
     # Left waiting by an earlier server run (see pending_approvals). It never
     # started, and only an explicit approval of this very call may start it.
     restored: bool = False
+    # Where the call will run, if no earlier call of the reply can change that.
+    cwd: Path | None = None
+    # What the user can choose not to be asked about again.
+    remember: Offer | None = None
 
     def __post_init__(self) -> None:
         if self.tooluse.tool == "memory":
@@ -144,6 +149,8 @@ class ToolExecution:
             from ..tools.mcp import prepare_pending_mcp
 
             self.tooluse = prepare_pending_mcp(self.tooluse)
+        if self.workspace and self.cwd and not self.auto_confirm:
+            self.remember = assess(self.tooluse, self.workspace, self.cwd).offer
 
     def to_pending_dict(self) -> dict:
         """One approval payload for initial detection, rerun and reconnect."""
@@ -164,6 +171,8 @@ class ToolExecution:
             tooluse["guardrail_warning"] = self.guardrail_warning
         if self.save_diff is not None:
             tooluse["diff"] = self.save_diff
+        if self.remember and not self.auto_confirm:
+            tooluse["remember"] = self.remember.label
         return {
             "tool_id": self.tool_id,
             "tooluse": tooluse,

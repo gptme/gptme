@@ -100,7 +100,9 @@ _GIT_READ = re.compile(
 )
 _CD = re.compile(r"cd [\w./~-]+")
 # Output that goes to no file: `2>/dev/null`, `2>&1`.
-_NO_FILE_REDIRECT = re.compile(r"\s2>(?:\s?/dev/null|&1)(?=\s|$)")
+# Literal blanks: ``\\s`` also takes a line break, which ends the command, and
+# blanks that bash reads as part of a file name.
+_NO_FILE_REDIRECT = re.compile(r"[ \t]2>(?:[ \t]?/dev/null|&1)(?=[ \t\n]|\Z)")
 
 
 def _only_reads(command: str) -> bool:
