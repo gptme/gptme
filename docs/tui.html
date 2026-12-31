@@ -935,6 +935,13 @@ ends the session, so what ending it says (such as which background shell jobs
 it stopped) is printed in the terminal, as with Ctrl+D. <code class="docutils literal notranslate"><span class="pre">/quit</span></code> is a
 TUI-local alias for <code class="docutils literal notranslate"><span class="pre">/exit</span></code>, and <code class="docutils literal notranslate"><span class="pre">/display</span></code> (see <a class="reference internal" href="#display-settings">Display settings</a>) is
 TUI-only.</p>
+<p>While the agent is working, commands that only read the conversation still run,
+beside its turn: <code class="docutils literal notranslate"><span class="pre">/btw</span></code>, <code class="docutils literal notranslate"><span class="pre">/context</span></code>, <code class="docutils literal notranslate"><span class="pre">/tokens</span></code> (<code class="docutils literal notranslate"><span class="pre">/cost</span></code>), <code class="docutils literal notranslate"><span class="pre">/help</span></code> and
+<code class="docutils literal notranslate"><span class="pre">/feedback</span></code>. <code class="docutils literal notranslate"><span class="pre">/btw</span></code> sees the conversation up to the last finished message.
+Their output is shown but not saved. <code class="docutils literal notranslate"><span class="pre">/feedback</span></code> can’t ask for your approval
+then, so it sends nothing and gives a link to file the report on GitHub.
+<code class="docutils literal notranslate"><span class="pre">/display</span></code>, <code class="docutils literal notranslate"><span class="pre">/log</span></code> and <code class="docutils literal notranslate"><span class="pre">/quit</span></code> work too; other commands have to wait until
+the agent is done.</p>
 <p>Outside commands, Tab completes the last word as a file path, adding a
 trailing <code class="docutils literal notranslate"><span class="pre">/</span></code> to directories. Prefix a path with <code class="docutils literal notranslate"><span class="pre">&#64;</span></code> to attach it:
 <code class="docutils literal notranslate"><span class="pre">&#64;journal/</span></code>, <code class="docutils literal notranslate"><span class="pre">&#64;./notes.md</span></code>, or <code class="docutils literal notranslate"><span class="pre">&#64;README.md</span></code>. Completion preserves that
