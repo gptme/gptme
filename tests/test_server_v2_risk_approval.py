@@ -625,7 +625,10 @@ def test_waiting_call_gets_its_warning_after_a_cd(
 @pytest.mark.timeout(20)
 @pytest.mark.slow
 @pytest.mark.parametrize("mode", ["read-only", "off"])
-def test_rerun_of_auto_approved_call_does_not_deadlock(client, monkeypatch, mode):
+@pytest.mark.parametrize("fails", [False, True])
+def test_rerun_of_auto_approved_call_does_not_deadlock(
+    client, monkeypatch, mode, fails
+):
     """Dispatch takes step_lock, so rerun must not hold it while dispatching."""
     from gptme.logmanager import LogManager
     from gptme.server import api_v2_sessions, session_step
@@ -633,6 +636,12 @@ def test_rerun_of_auto_approved_call_does_not_deadlock(client, monkeypatch, mode
 
     monkeypatch.setenv("GPTME_TOOL_AUTO_APPROVE", mode)
     monkeypatch.setattr(session_step, "_start_step_thread", lambda *a, **kw: None)
+    if fails:
+
+        def fail_execute(*args, **kwargs):
+            raise RuntimeError("test execution failed")
+
+        monkeypatch.setattr(ToolUse, "execute", fail_execute)
     workers = []
 
     def dispatch(*args, **kwargs):
@@ -670,7 +679,12 @@ def test_rerun_of_auto_approved_call_does_not_deadlock(client, monkeypatch, mode
     results = [
         m
         for m in persisted.log.messages
-        if m.role == "system" and m.content.startswith("Ran allowlisted command")
+        if m.role == "system"
+        and (
+            m.content == "Error: test execution failed"
+            if fails
+            else m.content.startswith("Ran allowlisted command")
+        )
     ]
     assert results, [
         (m.role, m.metadata, m.content[:100]) for m in persisted.log.messages

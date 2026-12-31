@@ -3820,6 +3820,15 @@ def start_tool_execution(
                     raise
 
                 claimed_tool_id = current_tool_id
+                approval_metadata: MessageMetadata = (
+                    {
+                        "approval_source": SOURCE_RISK_CLASS,
+                        "risk_class": tool_exec.risk_class or "",
+                        "approval_reason": tool_exec.approval_reason or "",
+                    }
+                    if tool_exec.approval_source == SOURCE_RISK_CLASS
+                    else {}
+                )
                 try:
                     # Execute the tool
                     try:
@@ -3892,16 +3901,13 @@ def start_tool_execution(
                                 tool_outputs[i] = stamp_tool_result_timing(
                                     output, duration_ms
                                 )
-                                if tool_exec.approval_source == SOURCE_RISK_CLASS:
+                                if approval_metadata:
                                     tool_outputs[i] = replace(
                                         tool_outputs[i],
                                         metadata={
                                             **(tool_outputs[i].metadata or {}),
                                             "tool": tooluse.tool,
-                                            "approval_source": SOURCE_RISK_CLASS,
-                                            "risk_class": tool_exec.risk_class or "",
-                                            "approval_reason": tool_exec.approval_reason
-                                            or "",
+                                            **approval_metadata,
                                         },
                                     )
                                 break
@@ -3962,6 +3968,7 @@ def start_tool_execution(
                                         metadata={
                                             "tool": tooluse.tool,
                                             "tool_status": "failed",
+                                            **approval_metadata,
                                             **(
                                                 {"tool_call": call_index}
                                                 if call_index is not None
