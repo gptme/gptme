@@ -30,6 +30,8 @@ from flask.testing import FlaskClient  # fmt: skip
 # Mark tests that require the server and add timeouts
 pytestmark = [pytest.mark.timeout(10)]  # 10 second timeout for all tests
 
+_TEST_SYSTEM_PROMPT = "You are an AI assistant for testing."
+
 
 @pytest.fixture(autouse=True)
 def _isolated_logs_home(tmp_path, monkeypatch):
@@ -63,7 +65,7 @@ def create_conversation(client: FlaskClient, config: ChatConfig | None = None):
 
     # Create conversation with a custom system prompt
     json: dict[str, Any] = {
-        "prompt": "You are an AI assistant for testing.",
+        "prompt": _TEST_SYSTEM_PROMPT,
     }
 
     if config:
@@ -3993,6 +3995,8 @@ def test_v2_chat_config_saved_on_conversation_create(client: FlaskClient):
     input_config.tools = [t.name for t in get_toolchain(None) if not t.is_mcp]
     input_config.mcp = MCPConfig()
     conversation_id = create_conversation(client, input_config)["conversation_id"]
+    # The helper's explicit top-level prompt is persisted alongside chat config.
+    input_config.prompt = _TEST_SYSTEM_PROMPT
 
     response = client.get(f"/api/v2/conversations/{conversation_id}")
     data = response.get_json()
@@ -4023,11 +4027,13 @@ def test_v2_chat_config_saved_separately_for_each_conversation(client: FlaskClie
     input_config_1.tools = [t.name for t in get_toolchain(None) if not t.is_mcp]
     input_config_1.mcp = MCPConfig()
     conversation_id_1 = create_conversation(client, input_config_1)["conversation_id"]
+    input_config_1.prompt = _TEST_SYSTEM_PROMPT
 
     input_config_2 = ChatConfig(model="openai/gpt-4o-mini")
     input_config_2.tools = [t.name for t in get_toolchain(None) if not t.is_mcp]
     input_config_2.mcp = MCPConfig()
     conversation_id_2 = create_conversation(client, input_config_2)["conversation_id"]
+    input_config_2.prompt = _TEST_SYSTEM_PROMPT
 
     response_1 = client.get(f"/api/v2/conversations/{conversation_id_1}")
     data_1 = response_1.get_json()
@@ -4050,6 +4056,7 @@ def test_v2_chat_config_get_works(client: FlaskClient):
     input_config.tools = [t.name for t in get_toolchain(None) if not t.is_mcp]
     input_config.mcp = MCPConfig()
     conversation_id = create_conversation(client, input_config)["conversation_id"]
+    input_config.prompt = _TEST_SYSTEM_PROMPT
 
     response = client.get(f"/api/v2/conversations/{conversation_id}/config")
     config = ChatConfig.from_dict(response.get_json())
@@ -4066,6 +4073,7 @@ def test_v2_chat_config_update_works(client: FlaskClient):
     input_config.tools = [t.name for t in get_toolchain(None) if not t.is_mcp]
     input_config.mcp = MCPConfig()
     conversation_id = create_conversation(client, input_config)["conversation_id"]
+    input_config.prompt = _TEST_SYSTEM_PROMPT
 
     response = client.get(f"/api/v2/conversations/{conversation_id}/config")
     config = ChatConfig.from_dict(response.get_json())
