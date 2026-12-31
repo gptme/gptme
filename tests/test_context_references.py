@@ -3,6 +3,7 @@
 import random
 import re
 import time
+from pathlib import Path
 
 import pytest
 
@@ -71,10 +72,13 @@ def test_missing_file_is_named(ws, ref, caplog):
     assert "no such file: @gone.py" in caplog.text
 
 
-def test_wildcard_does_not_attach_the_folder(ws):
+@pytest.mark.parametrize(
+    "template", ["{}", "*{}*", "**{}**", "_{}_", "__{}__", "(**{}**)"]
+)
+def test_wildcard_does_not_attach_the_folder(ws, template):
     (ws / "src").mkdir()
     (ws / "src" / "a.py").write_text("A\n")
-    assert _added("fix @src/* please") == ""
+    assert _added("fix " + template.format("@src/*") + " please") == ""
 
 
 @pytest.mark.parametrize(
@@ -198,6 +202,30 @@ def test_skipped_note_deduplicates_resources_in_command_phrases(
         "Read them with a tool if you can. Otherwise say that they were "
         "left out instead of answering as if you had read them."
     )
+
+
+@pytest.mark.parametrize("auto_include", [False, True])
+@pytest.mark.parametrize("remaining", [0, 1])
+@pytest.mark.parametrize("relative_attachment", [False, True])
+def test_skipped_note_excludes_incoming_attachments(
+    ws, monkeypatch, auto_include, remaining, relative_attachment
+):
+    from gptme.util.context import _resource_to_codeblock, embed_attached_file_content
+
+    monkeypatch.setenv("GPTME_AUTO_INCLUDE_PATHS", "1" if auto_include else "0")
+    (ws / "notes.txt").write_text("INCOMING-NOTES\n" * 20)
+    first = _resource_to_codeblock("main.py", literal_path=True)
+    assert first is not None
+    monkeypatch.setattr(
+        "gptme.util.context.INCLUDE_PATHS_MAX_CONTENT", len(first) + remaining
+    )
+    attachment = Path("notes.txt") if relative_attachment else ws / "notes.txt"
+    msg = Message("user", "read @main.py, then @notes.txt", files=[attachment])
+    attached = _include_paths(msg, workspace=ws)
+    embedded = embed_attached_file_content(attached, workspace=ws)
+    assert "MAIN-TEXT" in embedded.content
+    assert "INCOMING-NOTES" in embedded.content
+    assert "Not included" not in embedded.content
 
 
 def test_strip_xml_elements_matches_the_plain_regex():

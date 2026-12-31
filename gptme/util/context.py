@@ -959,7 +959,11 @@ def _include_paths(
     files = []
     total_content_size = 0
     skipped_paths: list[str] = []
-    included_paths: set[Path] = set()
+    included_paths = {
+        ((workspace or current_workspace()) / file.expanduser()).resolve()
+        for file in msg.files
+        if not isinstance(file, URI)
+    }
 
     def skip_local(word: str) -> None:
         # Discovery also returns missing names and legacy command phrases.
@@ -1291,13 +1295,16 @@ def _unwrap_reference(word: str) -> str | None:
     if not ref.startswith("@") or "://" in ref or len(ref) > 1024:
         return None
     # "*" and "_" close only what they opened: "@src/*" is not "@src/"
-    closers = _REF_CLOSERS + word[: len(word) - len(ref)]
+    emphasis = word[: len(word) - len(ref)]
     while True:
         if ref.endswith(("'s", "’s")):
             shorter = ref[:-2]
         elif lines := _REF_LINES.search(ref):
             shorter = ref[: lines.start()]
-        elif ref[-1] in closers:
+        elif ref[-1] in _REF_CLOSERS:
+            shorter = ref[:-1]
+        elif ref[-1] in "*_" and ref[-1] in emphasis:
+            emphasis = emphasis.replace(ref[-1], "", 1)
             shorter = ref[:-1]
         else:
             break
