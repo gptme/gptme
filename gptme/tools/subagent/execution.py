@@ -1351,6 +1351,7 @@ def _run_subagent_subprocess(
         server_read_checks = session_uses_server_read_checks()
     cmd = [
         sys.executable,
+        "-P",  # Never import from the directory it starts in.
         "-m",
         "gptme",
         "-n",  # Non-interactive
