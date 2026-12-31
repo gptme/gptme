@@ -2431,6 +2431,11 @@ class TestOpenAIRetryLogic:
         ("reason", "advice"),
         [
             ("Insufficient credits. Add more at https://example.com/C", "Top up"),
+            # what gptme.ai sends: no reservation to lower
+            (
+                "Insufficient credits. Please add more credits to your account.",
+                "Top up",
+            ),
             (
                 "This request requires more credits, or fewer max_tokens. You "
                 "requested up to 65536 tokens, but can only afford 200.",
