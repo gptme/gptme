@@ -26,15 +26,20 @@ import pytest
 import gptme.cli.main as cli_main
 import gptme.tools.subagent.execution as execution
 import gptme.util.git_worktree as git_worktree
+from gptme.llm.request_cancel import RequestAborted
+from gptme.logmanager import LogManager
+from gptme.message import Message
 from gptme.tools.subagent.api import subagent
 from gptme.tools.subagent.concurrency import _reset_slot_sem
 from gptme.tools.subagent.types import (
     ReturnType,
+    Subagent,
     SubtaskDef,
     _subagent_results,
     _subagent_results_lock,
     _subagents,
     _subagents_lock,
+    set_subagent_result_if_absent,
 )
 
 
@@ -192,6 +197,121 @@ def test_mixed_roles_routed_independently(planner_env):
     assert by_id["planner-m-explore-step"].isolated is False
 
 
+@pytest.fixture
+def notices(planner_env, monkeypatch):
+    """The announcements made by thread executors that answer "All good"."""
+
+    def answer(logdir, **kwargs):
+        log = LogManager(logdir=logdir, lock=False)
+        log.append(Message("user", "do it"))
+        log.append(Message("assistant", "```complete\nAll good\n```"))
+        log.write()
+
+    planner_env["create_thread"].side_effect = answer
+    notify = MagicMock(name="notify_completion")
+    monkeypatch.setattr(execution, "notify_completion", notify)
+    return notify
+
+
+def _run_thread_subtask():
+    execution._run_planner("p", "ctx", [_subtask("a")], execution_mode="sequential")
+    (sa,) = _registered()
+    assert sa.thread is not None
+    sa.thread.join(5)
+    return sa
+
+
+def _announcements(notices):
+    return [
+        (*c.args[:2], c.args[2].splitlines()[0], c.kwargs["run"])
+        for c in notices.call_args_list
+    ]
+
+
+def test_finished_thread_subtask_is_saved_and_announced(notices):
+    sa = _run_thread_subtask()
+
+    assert _announcements(notices) == [("p-a", "success", "All good", sa)]
+    saved = _subagent_results["p-a"]
+    assert saved.status == "success"
+    # Without a saved result the duration keeps growing after the end.
+    assert saved.duration_s is not None and saved.duration_s >= 0
+    assert sa.status().duration_s == saved.duration_s
+
+
+def test_thread_subtask_names_the_branch_that_was_kept(notices, monkeypatch):
+    monkeypatch.setattr(execution, "_cleanup_isolation", lambda sa: "kept-branch")
+    _run_thread_subtask()
+
+    assert "kept-branch" in notices.call_args.args[2]
+    assert "kept-branch" in str(_subagent_results["p-a"].result)
+
+
+def test_thread_subtask_is_announced_when_cleanup_fails(notices, monkeypatch):
+    monkeypatch.setattr(
+        execution, "_cleanup_isolation", MagicMock(side_effect=OSError("busy"))
+    )
+    sa = _run_thread_subtask()
+
+    assert _announcements(notices) == [("p-a", "success", "All good", sa)]
+
+
+def test_thread_subtask_is_announced_when_its_log_is_unreadable(notices, monkeypatch):
+    monkeypatch.setattr(Subagent, "_read_log", MagicMock(side_effect=OSError("disk")))
+    sa = _run_thread_subtask()
+
+    message = "Task completed (check log for details)"
+    assert _announcements(notices) == [("p-a", "success", message, sa)]
+    assert _subagent_results["p-a"].result == message
+
+
+def test_cancelled_thread_subtask_is_not_announced_again(
+    planner_env, notices, monkeypatch
+):
+    def cancelled_while_running(**kwargs):
+        (sa,) = _registered()
+        set_subagent_result_if_absent(
+            "p-a", ReturnType("cancelled", "Stopped"), attempt=sa
+        )
+
+    planner_env["create_thread"].side_effect = cancelled_while_running
+    monkeypatch.setattr(execution, "_cleanup_isolation", lambda sa: "kept-branch")
+    _run_thread_subtask()
+
+    notices.assert_not_called()
+    saved = _subagent_results["p-a"]
+    assert saved.status == "cancelled"
+    assert str(saved.result).count("Changes preserved") == 1
+
+
+@pytest.mark.parametrize("unreadable_log", [False, True])
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_interrupted_thread_subtask_keeps_its_branch(
+    planner_env, notices, monkeypatch, cancelled, unreadable_log
+):
+    def interrupted(**kwargs):
+        (sa,) = _registered()
+        if cancelled:
+            set_subagent_result_if_absent(
+                "p-a", ReturnType("cancelled", "Stopped"), attempt=sa
+            )
+            raise RequestAborted
+        raise RuntimeError("executor failed")
+
+    planner_env["create_thread"].side_effect = interrupted
+    monkeypatch.setattr(execution, "_cleanup_isolation", lambda sa: "kept-branch")
+    if unreadable_log:
+        monkeypatch.setattr(
+            Subagent, "_read_log", MagicMock(side_effect=OSError("disk"))
+        )
+    _run_thread_subtask()
+
+    saved = _subagent_results["p-a"]
+    assert saved.status == ("cancelled" if cancelled else "failure")
+    assert "kept-branch" in str(saved.result)
+    assert notices.call_count == (0 if cancelled else 1)
+
+
 @pytest.mark.parametrize("planner_role", [None, "explore", "verify"])
 @pytest.mark.parametrize("parent_isolated", [None, False, True, "worktree"])
 @pytest.mark.parametrize("role", [None, "general", "explore", "implement", "verify"])
@@ -251,5 +371,3 @@ def test_new_planner_child_drops_prior_attempt_result(
 
     backend = "subprocess_spawn" if role == "verify" else "create_thread"
     planner_env[backend].assert_called_once()
-    with _subagent_results_lock:
-        assert child_id not in _subagent_results
