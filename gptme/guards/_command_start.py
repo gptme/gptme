@@ -31,6 +31,34 @@ _ENV_MORE_VALUES = re.compile(r"-[i0v]*[uCaP]|--(?:un|ch|ar)[^=]*")
 _MAX_DEFAULT_WORDS = 20
 _DEFAULT_WORDS = re.compile(r"([^$`]*)\$\{[^-+=:}]+:?[-+=]\s*(.*)\}([^}]*)", re.DOTALL)
 
+# `A=$(echo x tool)`: echo and printf print the words that stand there. What any other
+# command prints, or what comes out of a pipe, isn't known.
+_PRINTED_WORDS = re.compile(
+    r"(.*?)(?:\$\(|`)\s*(?:\S*/)?(echo|printf)\s+((?:(?!\$\()[^`|])*)[)`]([^)`]*)",
+    re.DOTALL,
+)
+
+
+def _printed(program: str, text: str) -> str:
+    """The words that `echo` or `printf` prints, given the text of its arguments."""
+    text = re.split(r"\s\d*[<>]|[;&]", text)[0]
+    if program == "echo":
+        return re.sub(r"\A(?:-[neE]+\s+)+", "", text)
+    text = re.sub(r"\A--\s+", "", text)
+    return re.sub(r"%[-+ #0-9.*]*\w|\\[nt]", " ", text)
+
+
+def _expansion_parts(word: str) -> tuple[str, str, str] | None:
+    """What stands before, inside and behind an expansion whose words are known."""
+    if match := _DEFAULT_WORDS.fullmatch(word):
+        before, inner, after = match.groups()
+    elif match := _PRINTED_WORDS.fullmatch(word):
+        before, program, text, after = match.groups()
+        inner = _printed(program, text).strip()
+    else:
+        return None
+    return before, inner, after
+
 
 def _word_end(args: list[str], index: int) -> int:
     """Index behind a word, whose unquoted ``$(cat a.txt)`` was split at its spaces."""
@@ -166,17 +194,18 @@ def starts_in_expansion(
     """Whether a word before the program at `index` can name another program itself.
 
     In `env ${x:-A=1 tool} file` the expansion holds a setting and the program, and
-    `file` is only its operand. `command_index` finds the program among given words.
+    `file` is only its operand, as in `env A=$(echo x tool) file`. `command_index` finds
+    the program among given words.
     """
     at = seen = 0
     while at < min(index, len(args)):
         end = _word_end(args, at)
-        match = _DEFAULT_WORDS.fullmatch(" ".join(args[at:end]))
-        if end > at + 1 and match:
+        parts = _expansion_parts(" ".join(args[at:end])) if end > at + 1 else None
+        if parts:
             seen += 1
             if seen > _MAX_DEFAULT_WORDS:
                 return True  # nobody writes that many: refuse it instead of reading on
-            before, inner, after = match.groups()
+            before, inner, after = parts
             words = [*args[:at], *(before + inner + after).split()]
             found = command_index(words)
             # `${PYTHON:-uv run python}` starts with the program: that is no setting.
