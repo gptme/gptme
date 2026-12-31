@@ -11,7 +11,11 @@ _ENV_FLAGS = {"-i", "--ignore-environment", "-0", "--null"}
 # `{/x,y}=a/tool` may expand to a path, which sudo runs. A glob can match a file called
 # `NAME=value`.
 _SUDO_SETTING = re.compile(
-    r"[^-/=$`~{][^=$`{]*=|[^-/=~][^/=]*=[^/]*\Z|(?!-)[^/~]*[*?][^/]*\Z", re.DOTALL
+    r"[^-/=$`~{][^=$`{]*=|[^-/=~][^/=]*=[^/]*\Z|(?!-)[^/~]*[*?][^/]*\Z"
+    # `A${x}=a/tool` starts with a letter, so it can't be such a path. A `=` inside of
+    # the expansion doesn't count: `a${x:=b}/tool`.
+    r"|[^-/=$`~{](?:[^=$`{]|\$[\w@*#?!$-]|\$\{[^{}]*\}|\$\([^()]*\)|`[^`]*`)*=",
+    re.DOTALL,
 )
 
 # Further options of env, which count behind an expansion: `env $x -v tool`. Any other
@@ -119,3 +123,11 @@ def sudo_command_index(
                 return expanded
         elif ended or not _SUDO_SETTING.match(word):
             return index
+
+
+def is_only_a_setting(word: str) -> bool:
+    """Whether a last word like `A=$x` is a setting, whose value may name a program.
+
+    Without a command sudo has no use for it, but `$x` can be `1 printenv`.
+    """
+    return re.match(r"\w[^/=$`]*=", word) is not None and _is_only_expanded(word)

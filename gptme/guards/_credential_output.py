@@ -13,7 +13,11 @@ from functools import partial
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
-from ._command_start import env_command_index, sudo_command_index
+from ._command_start import (
+    env_command_index,
+    is_only_a_setting,
+    sudo_command_index,
+)
 from ._credential_budget import budgeted_reading
 from ._credential_captured_stdin import (
     _herestring_offsets,
@@ -935,6 +939,8 @@ def _unwrap(
             start = sudo_command_index(args, _wrapper_command_index)
             if start is None:
                 return words
+            if is_only_a_setting(args[start]):
+                return ["env"]  # as for env: what it expands to can be a dump
             words = args[start:]
         elif name in _WRAPPER_VALUE_OPTIONS:
             inner = _unwrap_wrapper(name, args)
