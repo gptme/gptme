@@ -35,8 +35,11 @@ class _Manager:
 @pytest.fixture(autouse=True)
 def _fresh_tracer_probe():
     watch_mod._launch_tracer.cache_clear()
+    _watches.clear()
     yield
-    watch_mod._launch_tracer.cache_clear()
+    clear = getattr(watch_mod._launch_tracer, "cache_clear", None)
+    if clear:  # a test may have replaced it
+        clear()
     for w in list(_watches.values()):
         w.cancelled = True
         w.cancel_event.set()
@@ -99,7 +102,7 @@ def test_stream_is_traced_too(tmp_path: Path, monkeypatch):
 
 
 def test_no_tracer_leaves_the_command_alone(tmp_path: Path, monkeypatch):
-    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    monkeypatch.setattr(watch_mod, "_launch_tracer", lambda: None)
     assert _traced_command("claude -p hi", tmp_path / "chat") == "claude -p hi"
 
 
@@ -117,3 +120,42 @@ def test_prefix_quotes_the_session_id_and_keeps_the_command_verbatim(
     assert rest == "ssh gordon 'claude -p hi'"
     words = shlex.split(prefix)
     assert words[words.index("--caller-session-id") + 1] == "a b;c"
+
+
+def test_wrapper_grace_is_shorter_than_the_cancel_wait(tmp_path: Path, monkeypatch):
+    """_kill_proc SIGKILLs the wrapper 2 s after SIGTERM; its child must go first."""
+    _install_stub(tmp_path, monkeypatch)
+    assert (
+        shlex.split(_traced_command("echo hi", None))[0]
+        == "GPTME_SESSIONS_LAUNCH_GRACE_S=1"
+    )
+    assert float(watch_mod._TRACE_KILL_GRACE_S) < 2
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["FOO=1 echo hi", "! false", "export X=1", "cd /tmp", "echo 'unterminated"],
+)
+def test_commands_the_shell_reads_specially_are_not_wrapped(
+    tmp_path: Path, monkeypatch, command: str
+):
+    """A leading assignment, ``!`` or builtin would be exec'd by the wrapper and fail."""
+    _install_stub(tmp_path, monkeypatch)
+    assert watch_mod._launch_tracer() is not None  # probe now, then hide the builtins
+    real_which = watch_mod.shutil.which
+    monkeypatch.setattr(
+        watch_mod.shutil,
+        "which",
+        lambda word, *a, **k: (
+            real_which(word, *a, **k) if word == "gptme-sessions" else None
+        ),
+    )
+    assert _traced_command(command, None) == command
+
+
+def test_assignment_prefixed_run_still_works(tmp_path: Path, monkeypatch):
+    _install_stub(tmp_path, monkeypatch)
+    watch_mod._watch("run FOO=1 sh -c 'echo $FOO'", None, None)
+    w = next(iter(_watches.values()))
+    _wait_fired(w)
+    assert "rc=0" in w.events[-1]

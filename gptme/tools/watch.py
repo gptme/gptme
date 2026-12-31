@@ -1152,6 +1152,26 @@ def _launch_tracer() -> str | None:
     return exe if out.returncode == 0 and "--only-agents" in out.stdout else None
 
 
+# The wrapper stops its child with SIGTERM, then SIGKILL after this many seconds.
+# ``_kill_proc`` kills the wrapper itself 2 s after SIGTERM; a longer grace would
+# leave a SIGTERM-ignoring agent running without its wrapper.
+_TRACE_KILL_GRACE_S = "1"
+
+
+def _starts_an_external_program(command: str) -> bool:
+    """True if the command's first word is a program the wrapper can exec.
+
+    The wrapper receives the command as arguments, so a leading ``FOO=1``, ``!``
+    or a builtin (``export``, ``source``) would stop meaning what the shell gave
+    it. Those commands run untraced.
+    """
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return False
+    return bool(words) and shutil.which(words[0]) is not None
+
+
 def _traced_command(command: str, logdir: Path | None) -> str:
     """Prefix *command* so a launched agent (``claude``, ``codex``, ``ssh host claude``...)
     is recorded in the gptme-sessions launch ledger under this conversation.
@@ -1161,13 +1181,13 @@ def _traced_command(command: str, logdir: Path | None) -> str:
     description and the safety checks keep the plain command.
     """
     exe = _launch_tracer()
-    if exe is None:
+    if exe is None or not _starts_an_external_program(command):
         return command
     caller = ["--caller-harness", "gptme"]
     if logdir is not None:
         caller += ["--caller-session-id", logdir.name]
     prefix = shlex.join([exe, "launch", "--only-agents", *caller, "--"])
-    return f"{prefix} {command}"
+    return f"GPTME_SESSIONS_LAUNCH_GRACE_S={_TRACE_KILL_GRACE_S} {prefix} {command}"
 
 
 def _require_safe_command(command: str) -> None:
