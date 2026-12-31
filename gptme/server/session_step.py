@@ -4299,6 +4299,24 @@ def start_tool_execution(
                     and tool_id not in session._executing_tools
                 ):
                     session.handled_tools.pop(tool_id, None)
+                # This worker would have run the rest of its batch. Left queued,
+                # those calls refuse every later /step, so ask for them instead.
+                released = [
+                    tool
+                    for queued_id, tool in session.pending_tools.items()
+                    if tool.auto_confirm
+                    and queued_id not in session._executing_tools
+                    and (tool.step_seq is None or tool.step_seq <= my_seq)
+                ]
+                for tool in released:
+                    tool.auto_confirm = False
+                    tool.approval_source = None
+                    tool.risk_class = None
+                    tool.approval_reason = None
+                if released:
+                    from .api_v2_sessions import _publish_tool_state  # fmt: skip
+
+                    _publish_tool_state(conversation_id)
             with session.step_lock:
                 if session.step_seq == my_seq:
                     session.finish_skill_turn("failed", error_type=type(e).__name__)
