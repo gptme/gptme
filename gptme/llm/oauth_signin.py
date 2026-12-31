@@ -49,6 +49,8 @@ def refresh_file_lock(token_path: Path) -> Generator[None, None, None]:
     fd = None
     locked = False
     try:
+        # Missing on a first run that only has the grok CLI's own login.
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
         fcntl.flock(fd, fcntl.LOCK_EX)
         locked = True

@@ -13,6 +13,7 @@ import pytest
 
 import gptme.llm.llm_grok_subscription as g
 import gptme.llm.llm_openai_subscription as o
+from gptme.llm.oauth_signin import refresh_file_lock
 
 
 def _make_jwt(exp: float, sub: str = "acct") -> str:
@@ -265,3 +266,17 @@ def test_grok_waits_for_a_refresh_in_another_process(
 
     assert got == ["theirs"]
     assert grok == []
+
+
+def test_file_lock_holds_when_the_token_folder_does_not_exist_yet(
+    tmp_path: Path,
+) -> None:
+    """First run with only the grok CLI's login: gptme has no folder yet."""
+    fcntl = pytest.importorskip("fcntl")
+    token_path = tmp_path / "gptme" / "oauth" / "grok.json"
+    with (
+        refresh_file_lock(token_path),
+        open(f"{token_path}.lock", "rb") as other,
+        pytest.raises(BlockingIOError),
+    ):
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
