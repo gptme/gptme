@@ -264,7 +264,7 @@ def test_options_replace_the_installed_gptme_and_say_so(updating, args):
 
 
 @pytest.mark.parametrize(
-    "limit", ["==0.39.0", "<0.40", ">=0.30, <0.40", "~=0.39.0", "<=0.39.0"]
+    "limit", ["==0.39.0", "<0.40", ">=0.30, <0.40", "~=0.39.0", "<=0.39.0", "!=0.41.2"]
 )
 def test_update_says_that_a_version_limit_stays(updating, limit):
     installed, home, run = updating
@@ -293,7 +293,7 @@ def test_no_warning_about_a_requirement_that_does_not_hold_it_back(updating, req
     assert "version limit" not in result.stderr
 
 
-@pytest.mark.parametrize("limit", ["<2", ">=0.30, <1", "~=0.39"])
+@pytest.mark.parametrize("limit", ["<2", ">=0.30, <1", "~=0.39", "!=0.38.0"])
 def test_no_warning_about_a_limit_that_allows_the_newest_gptme(updating, limit):
     installed, home, run = updating
     installed(f"gptme v0.39.0 [required: {limit}]", allows=f'gptme|"gptme{limit}"')

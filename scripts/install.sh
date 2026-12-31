@@ -233,7 +233,7 @@ fi
 if [ "$UPDATE" -eq 1 ]; then
   case "$INSTALLED" in
     # Not pipx: its update goes past a limit.
-    *"[required: "*"<"*|*"[required: "*"=="*|*"[required: "*"~="*)
+    *"[required: "*"<"*|*"[required: "*"=="*|*"[required: "*"~="*|*"[required: "*"!="*)
       LIMIT=${INSTALLED#*"[required: "}
       NEWEST=$(newest "" || true)
       # Limits such as "<2" allow the newest one: nothing to say then.
