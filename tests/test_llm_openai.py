@@ -6685,6 +6685,38 @@ def _stream_text(
 _OPENCODE_DEEPSEEK = "opencode-go/deepseek-v4.1-flash"
 
 
+def test_stream_chat_completions_keeps_interleaved_arguments_with_their_call(
+    monkeypatch,
+) -> None:
+    text = _stream_text(
+        monkeypatch,
+        [
+            {
+                "tool_calls": [
+                    {
+                        "index": 0,
+                        "id": "call_a",
+                        "type": "function",
+                        "function": {"name": "shell", "arguments": '{"command":"'},
+                    },
+                    {
+                        "index": 1,
+                        "id": "call_b",
+                        "type": "function",
+                        "function": {"name": "shell", "arguments": '{"command":"'},
+                    },
+                ]
+            },
+            {"tool_calls": [{"index": 1, "function": {"arguments": 'pwd"}'}}]},
+            {"tool_calls": [{"index": 0, "function": {"arguments": 'ls"}'}}]},
+        ],
+        _GEMINI_MODEL,
+    )
+    assert (
+        text == '\n@shell(call_a): {"command":"ls"}\n@shell(call_b): {"command":"pwd"}'
+    )
+
+
 def test_stream_chat_completions_passes_subagent_timeout(monkeypatch) -> None:
     from gptme.llm.subagent_deadline import set_subagent_request_deadline
 
