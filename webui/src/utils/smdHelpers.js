@@ -12,6 +12,10 @@ import {
   STRONG_AST,
 } from './smd';
 
+// The most characters of a line in a code fence held back to see whether the line closes it. Each
+// one goes through the held ones again, so a long run of spaces can't be held whole.
+const FENCE_LINE_HELD = 200;
+
 // At the end of a raw URL, these belong to the sentence around it.
 export const URL_PUNCTUATION = '.,;:!?\'"';
 
@@ -178,16 +182,32 @@ export function fence_line_code(p, line) {
   for (let idx = 1; idx <= p.blockquote_idx; idx += 1) {
     if (p.tokens[idx] !== BLOCKQUOTE) continue;
     while (' ' === line[i] || '\t' === line[i]) i += 1;
-    if (i === line.length) return undefined;
+    if (i === line.length) return i < FENCE_LINE_HELD ? undefined : null;
     if ('>' !== line[i]) return null;
     i += 1;
+    // The marker takes one space after it
+    if (' ' === line[i] || '\t' === line[i]) i += 1;
   }
   for (let indent = p.fence_indent; indent > 0; i += 1) {
     if (' ' === line[i]) indent -= 1;
     else if ('\t' === line[i] && indent >= 4) indent -= 4;
     else break;
   }
-  return i === line.length ? undefined : line.slice(i);
+  return i === line.length && i < FENCE_LINE_HELD ? undefined : line.slice(i);
+}
+
+/**
+ * Whether a line of a code fence closes it: at least as many backticks as
+ * opened it, then a space or the end of the line. "```js" opens an example
+ * inside the block instead.
+ * @param   {string} code Line so far, without quote markers and the fence's indentation
+ * @param   {number} backticks_count Backticks of the opening fence
+ * @returns {boolean | undefined} undefined while more characters can decide it */
+export function closes_fence(code, backticks_count) {
+  const run = /^[ \t]*(`*)([ \t\n]?)$/.exec(code);
+  if (!run) return false;
+  if (run[2]) return run[1].length >= backticks_count;
+  return code.length < FENCE_LINE_HELD ? undefined : false;
 }
 
 /**

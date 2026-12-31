@@ -1123,8 +1123,12 @@ describe.each([false, true])('text around links and code (streaming: %s)', (stre
     expect(el.textContent?.trim()).toBe(markdown.replace(/^_|_$/g, ''));
   });
 
+  // A block of one or two lines is shown inline, without its <pre>
   const code = (el: HTMLElement) =>
-    Array.from(el.querySelectorAll('pre code'), (block) => block.textContent);
+    Array.from(
+      el.querySelectorAll('pre code, .inline-codeblock code'),
+      (block) => block.textContent
+    );
 
   it('ends a fence inside a quote and continues outside it', () => {
     const el = show('> Run:\n> ```sh\n> make\n>\n>   install\n> ```\n> then\n\nThat is **all**.');
@@ -1157,6 +1161,42 @@ describe.each([false, true])('text around links and code (streaming: %s)', (stre
     const el = show('- Add this:\n  ```yaml\n  a:\n    b: 1\n c: 2\n  ```\n- Done');
     expect(code(el)).toEqual(['a:\n  b: 1\nc: 2']);
     expect(el.querySelectorAll('li')).toHaveLength(2);
+  });
+
+  it.each([
+    ['>```sh\n> make\n>  -j2\n> ```', 'make\n -j2'],
+    ['> ```sh\n>make\n>   -j2\n>```', 'make\n  -j2'],
+    ['>   ```\n>   a\n>     b\n>   ```', 'a\n  b'],
+    ['> > ```\n> > a\n>>  b\n> > ```', 'a\n b'],
+  ])('takes one space after a quote marker as part of it: %j', (markdown, expected) => {
+    expect(code(show(markdown))).toEqual([expected]);
+  });
+
+  it.each([
+    ['```md\n```js\nx\n```\n\nafter', '```js\nx'],
+    ['```\n```js not a closer\n```\n\nafter', '```js not a closer'],
+    ['```\na\n``` after', 'a'],
+    ['````\n```\n````\n\nafter', '```'],
+    ['```\na\n`````\n\nafter', 'a'],
+    ['```\na\n```  \n\nafter', 'a'],
+    ['> ```md\n> ```js\n> x\n> ```\n\nafter', '```js\nx'],
+  ])('closes a fence only where its backticks end: %j', (markdown, expected) => {
+    const el = show(markdown);
+    expect(code(el)).toEqual([expected]);
+    expect(el.querySelector('p')?.textContent).toBe('after');
+  });
+
+  it('closes a fence at the end of the text', () => {
+    expect(code(show('```\na\n```'))).toEqual(['a']);
+  });
+
+  it.each(['', '> '])('keeps a long run of spaces or backticks in a line after %j', (marker) => {
+    const long = `${' '.repeat(20_000)}x`;
+    const ticks = '`'.repeat(20_000) + 'x';
+    const text = ['```', long, ticks, '```'].map((line) => marker + line).join('\n');
+    const start = performance.now();
+    expect(code(show(text))).toEqual([`${long}\n${ticks}`]);
+    expect(performance.now() - start).toBeLessThan(1000);
   });
 
   it('keeps backticks in a line of code', () => {

@@ -12,6 +12,7 @@ import {
   equation_line_start,
   equation_continues,
   display_next,
+  closes_fence,
   fence_line_code,
   idx_of_token,
   is_digit,
@@ -733,7 +734,8 @@ export function parser_write(p, chunk) {
 					            ^
 					*/
                 add_token(p, CODE_FENCE);
-                p.fence_indent = p.indent_len;
+                // In a quote, the first space belongs to its marker
+                p.fence_indent = Math.max(0, p.indent_len - (p.blockquote_idx > 0 ? 1 : 0));
                 p.code_fence_body = 0;
                 if (p.pending.length > p.backticks_count) {
                   p.renderer.set_attr(p.renderer.data, LANG, p.pending.slice(p.backticks_count));
@@ -959,18 +961,20 @@ export function parser_write(p, chunk) {
               p.blockquote_idx = idx_of_token(p, BLOCKQUOTE, p.blockquote_idx + 1);
             }
             parser_write(p, '\n' + line);
-          } else if (code === undefined) {
+            continue;
+          }
+          const closes = code === undefined ? undefined : closes_fence(code, p.backticks_count);
+          if (closes === undefined) {
             p.pending = pending_with_char;
-          } else if ('\n' === char) {
-            p.text += line_break + code.slice(0, -1);
-            p.pending = char;
-          } else if (code.trimStart() === '`'.repeat(p.backticks_count)) {
+          } else if (closes) {
             add_text(p);
             end_token(p);
             p.pending = '';
             p.backticks_count = 0;
-          } else if (/^[ \t]*`*$/.test(code)) {
-            p.pending = pending_with_char;
+            parser_write(p, char);
+          } else if ('\n' === char) {
+            p.text += line_break + code.slice(0, -1);
+            p.pending = char;
           } else {
             p.text += line_break + code;
             p.pending = '';
