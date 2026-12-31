@@ -1036,6 +1036,7 @@ def _spawn_subagent(
                 isolated=planner_isolated,
                 isolation=isolation,
                 retain_worktree=retain_worktree,
+                retention_deadline=retention_deadline,
             )
             return None
         finally:
