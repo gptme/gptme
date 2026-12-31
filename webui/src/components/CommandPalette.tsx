@@ -32,6 +32,7 @@ import {
   exportConversationAsJSON,
   copyConversationToClipboard,
   getExportableMessages,
+  loadExportLog,
   reportDownloadOutcome,
 } from '@/utils/exportConversation';
 import { appRoute, chatRoute } from '@/utils/routes';
@@ -208,6 +209,57 @@ export function CommandPalette() {
     [api, getClient, location.search, setOpen]
   );
 
+  const exportConversation = useCallback(
+    async (format: 'markdown' | 'json') => {
+      const convId = selectedConversation$.get();
+      if (!convId) {
+        toast.error('No messages to export');
+        return;
+      }
+      const serverId = new URLSearchParams(location.search).get('server');
+      const isDemo = isDemoMode() && demoConversations.some(({ id }) => id === convId);
+      if (!isDemo && serverId && !getClientForServer(serverId)) {
+        toast.error('Server not found');
+        return;
+      }
+      const client = serverId ? getClient(serverId) : api;
+      const storeConv = conversations$.get(convId);
+      const loadedLog = storeConv?.data?.log?.peek() ?? [];
+      const hasMoreBefore = storeConv?.hasMoreBefore?.peek() ?? false;
+      const loaded = await loadExportLog({
+        conversationId: convId,
+        loadedLog,
+        hasMoreBefore,
+        client,
+        isDemo,
+        serverId,
+      });
+      if (!loaded) return;
+      if (!loaded.messages.length) {
+        toast.error('No messages to export');
+        return;
+      }
+      if (format === 'markdown') {
+        const exportableMessages = getExportableMessages(loaded.messages);
+        if (!exportableMessages.length) {
+          toast.error('No visible messages to export');
+          return;
+        }
+        reportDownloadOutcome(
+          exportConversationAsMarkdown(convId, loaded.name, exportableMessages),
+          'Exported as Markdown'
+        );
+      } else {
+        reportDownloadOutcome(
+          exportConversationAsJSON(convId, loaded.name, loaded.messages),
+          'Exported as JSON'
+        );
+      }
+      setOpen(false);
+    },
+    [api, getClient, location.search, setOpen]
+  );
+
   // Track selected conversation reactively so the actions memo recomputes when it changes.
   // Without this, the copy-trajectory commands won't appear after navigating to a
   // conversation post-mount (memo stays stale because selectedConversation$ is not a dep).
@@ -333,28 +385,7 @@ export function CommandPalette() {
               description: 'Download current conversation as .md',
               icon: <Download className="mr-2 h-4 w-4" />,
               keywords: ['export', 'download', 'markdown', 'save', 'share'],
-              action: () => {
-                const convId = selectedConversation$.get();
-                const conv = convId ? conversations$.get(convId)?.get() : null;
-                if (!conv?.data?.log?.length) {
-                  toast.error('No messages to export');
-                  return;
-                }
-                const exportableMessages = getExportableMessages(conv.data.log);
-                if (!exportableMessages.length) {
-                  toast.error('No visible messages to export');
-                  return;
-                }
-                reportDownloadOutcome(
-                  exportConversationAsMarkdown(
-                    convId!,
-                    conv.data.name || convId!,
-                    exportableMessages
-                  ),
-                  'Exported as Markdown'
-                );
-                setOpen(false);
-              },
+              action: () => exportConversation('markdown'),
               group: 'Conversation',
             },
             {
@@ -363,25 +394,13 @@ export function CommandPalette() {
               description: 'Download current conversation as .json',
               icon: <Download className="mr-2 h-4 w-4" />,
               keywords: ['export', 'download', 'json', 'save', 'data'],
-              action: () => {
-                const convId = selectedConversation$.get();
-                const conv = convId ? conversations$.get(convId)?.get() : null;
-                if (!conv?.data?.log?.length) {
-                  toast.error('No messages to export');
-                  return;
-                }
-                reportDownloadOutcome(
-                  exportConversationAsJSON(convId!, conv.data.name || convId!, conv.data.log),
-                  'Exported as JSON'
-                );
-                setOpen(false);
-              },
+              action: () => exportConversation('json'),
               group: 'Conversation',
             },
           ]
         : []),
     ],
-    [navigate, setOpen, copyTrajectory, selectedConvId]
+    [navigate, setOpen, copyTrajectory, exportConversation, selectedConvId]
   );
 
   // Filter actions based on search query

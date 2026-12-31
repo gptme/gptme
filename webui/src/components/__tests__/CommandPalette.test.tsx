@@ -689,4 +689,57 @@ describe('CommandPalette', () => {
       });
     });
   });
+
+  describe('Export full history', () => {
+    it.each([
+      { label: 'Export as Markdown', check: (blob: string) => expect(blob).toContain('MSG-0;') },
+      {
+        label: 'Export as JSON',
+        check: (blob: string) => {
+          const parsed = JSON.parse(blob);
+          expect(parsed.messages).toHaveLength(120);
+          expect(parsed.messages[0].content).toBe('MSG-0;');
+        },
+      },
+    ])('$label of a long conversation includes its first message', async ({ label, check }) => {
+      const all = Array.from({ length: 120 }, (_, i) => ({
+        role: i % 2 ? ('assistant' as const) : ('user' as const),
+        content: `MSG-${i};`,
+      }));
+      mockApi.getConversation.mockResolvedValue({ name: 'c', log: all, branches: {} });
+      updateConversation('c1', {
+        data: { id: 'c1', name: 'c', log: all.slice(70), branches: {} } as never,
+      });
+      conversations$.get('c1').hasMoreBefore.set(true);
+      conversations$.get('c1').logOffset.set(70);
+      selectedConversation$.set('c1');
+
+      const blobs: string[] = [];
+      const RealBlob = global.Blob;
+      const origCreateObjectURL = URL.createObjectURL;
+      const origRevokeObjectURL = URL.revokeObjectURL;
+      global.Blob = class {
+        constructor(parts: string[]) {
+          blobs.push(parts.join(''));
+        }
+      } as never;
+      URL.createObjectURL = jest.fn(() => 'blob:x');
+      URL.revokeObjectURL = jest.fn();
+
+      try {
+        renderCommandPalette();
+        act(() => {
+          fireEvent.keyDown(document, { key: 'k', metaKey: true });
+        });
+        const item = await screen.findByText(label);
+        fireEvent.click(item);
+        await waitFor(() => expect(blobs).toHaveLength(1));
+        check(blobs[0]);
+      } finally {
+        global.Blob = RealBlob;
+        URL.createObjectURL = origCreateObjectURL;
+        URL.revokeObjectURL = origRevokeObjectURL;
+      }
+    });
+  });
 });
