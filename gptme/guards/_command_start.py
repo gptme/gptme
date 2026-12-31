@@ -1,0 +1,101 @@
+"""Where the command starts after the settings that ``env`` and ``sudo`` take."""
+
+import re
+from collections.abc import Callable
+
+_ENV_VALUE_OPTIONS = {"-u", "--unset", "-C", "--chdir"}
+_ENV_FLAGS = {"-i", "--ignore-environment", "-0", "--null"}
+# sudo takes any word with a `=` that doesn't start with a slash. `$X=a/tool` and
+# `{/x,y}=a/tool` may expand to a path, which sudo runs. A glob can match a file called
+# `NAME=value`.
+_SUDO_SETTING = re.compile(
+    r"[^-/=$`~{][^=$`{]*=|[^-/=~][^/=]*=[^/]*\Z|(?!-)[^/~]*[*?][^/]*\Z", re.DOTALL
+)
+
+
+_LONGEST_SUBSTITUTION = 256  # words
+
+
+def _word_end(args: list[str], index: int) -> int:
+    """Index behind a word, whose unquoted ``$(cat a.txt)`` was split at its spaces."""
+    if not re.search(r"\$\(|`", args[index]):
+        return index + 1
+    depth = ticks = 0
+    for end, part in enumerate(args[index : index + _LONGEST_SUBSTITUTION], index + 1):
+        depth += part.count("(") - part.count(")")
+        ticks += part.count("`")
+        if depth <= 0 and not ticks % 2:
+            return end
+    return index + 1  # a quoted parenthesis, such as in `$(grep '(' a.txt)`
+
+
+def _is_only_expanded(word: str) -> bool:
+    """Whether an expansion gives the whole word, not just a folder in front of a name.
+
+    ``$x`` can be nothing at all or ``NAME=value``. ``$HOME/bin/tool`` is a program.
+    """
+    start = re.search(r"[$`]", word)
+    if start is None:
+        return False
+    before, after = word[: start.start()], re.split(r"[)}`]", word)[-1]
+    return "/" not in before and "/" not in after
+
+
+def env_command_index(args: list[str]) -> int:
+    """Index of the program that ``env`` starts, ``len(args)`` if there is none.
+
+    At an option that isn't known here, the index is that of the option.
+    """
+    index = 0
+    options = True
+    expanded = None
+    while index < len(args):
+        end = _word_end(args, index)
+        if end > index + 1 and "=" in args[index] and args[index + 1].startswith("-"):
+            # What `A=$(echo -n x printenv)` prints can name a program. Its second word
+            # stays an option that isn't known, and that is refused.
+            end = index + 1
+        arg = " ".join(args[index:end])
+        if options and arg == "--":
+            options = False
+        elif options and arg in _ENV_VALUE_OPTIONS:
+            end += 1
+        elif options and arg.startswith("-"):
+            attached = arg.startswith(("--unset=", "--chdir=", "-u", "-C"))
+            if arg not in _ENV_FLAGS and not attached:
+                break
+        elif arg != "[" and set("=*?[") & set(arg):
+            # env takes any word with a `=`, such as `a-b=1`, and a glob can match a
+            # file with such a name.
+            pass
+        elif _is_only_expanded(arg):
+            expanded = index
+        else:
+            return index
+        index = end
+    # `env "$PYTHON" -m pytest`: with nothing else to start, the expansion is the program.
+    return min(index, len(args)) if expanded is None else expanded
+
+
+def sudo_command_index(
+    args: list[str], option_end: Callable[[str, list[str], int], int | None]
+) -> int | None:
+    """Index of the command that ``sudo`` runs, None if there is none or it is unclear.
+
+    ``option_end`` finds the end of the options, which sudo reads again after each
+    setting.
+    """
+    start = 0
+    while True:
+        index = option_end("sudo", args, start)
+        if index is None or not 0 <= index < len(args):
+            return None
+        # After `--` a word with a `=` is the command, unless the `--` is the value of
+        # an option: `sudo -p -- A=1 tool`.
+        options = args[start : index - 1] if index > start else []
+        ended = index > start and args[index - 1] == "--"
+        if ended and option_end("sudo", options, 0) == len(options):
+            return index
+        start = _word_end(args, index)
+        if not _SUDO_SETTING.match(" ".join(args[index:start])):
+            return index

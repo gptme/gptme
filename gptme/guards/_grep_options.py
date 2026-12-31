@@ -6,6 +6,8 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
+from ._command_start import env_command_index, sudo_command_index
+from ._credential_output import _wrapper_command_index
 from ._credential_words import _decode_ansi_c, _UnsplittableWord
 
 # With POSIXLY_CORRECT set, the options end at the first other word. GREP_OPTIONS holds
@@ -37,7 +39,9 @@ GREP_DIRECTORY_ACTIONS = frozenset({"read", "recurse", "skip"})
 GREP_SAME_OPTION = {"--fixed-regexp": "--fixed-strings", "--colour": "--color"}
 
 # Commands that set variables or options of the shell by a name in their arguments.
-_SETTERS = frozenset("declare env eval export local readonly set shopt typeset".split())
+_SETTERS = frozenset(
+    "declare env eval export local readonly set shopt sudo typeset".split()
+)
 _SHELLS = frozenset("bash dash ksh sh zsh".split())
 _ALL_EXPORTED = re.compile(r"-[A-Za-z]*a[A-Za-z]*|allexport")
 # With `declare -n`, the name that is set stands in the value of another variable.
@@ -148,6 +152,19 @@ def _outside_searches(root: Any, readers: Iterable[str]) -> str:
     return re.sub(r"[\"'\\\n]", "", text.replace('$"', '"'))
 
 
+def _settings(name: str, words: list[str]) -> list[str]:
+    """The words that can set a variable: not those for the program env or sudo starts."""
+    if name == "sudo":
+        return words[: sudo_command_index(words, _wrapper_command_index)]
+    if name == "env":
+        index = env_command_index(words)
+        if words[index : index + 1] == ["["] or not words[index:]:
+            return words[:index]
+        # Behind an option that isn't known here, such as -S, any word can be one.
+        return words if words[index].startswith("-") else words[: index + 1]
+    return words
+
+
 def _exports_a_computed_name(root: Any) -> bool:
     """Whether a command may export something whose name the shell has yet to fill in."""
     exports_all = False
@@ -166,6 +183,7 @@ def _exports_a_computed_name(root: Any) -> bool:
                 continue
             if word == "set" and following[:1] == ["--"]:
                 break  # `set -- $words` sets the positional parameters only
+            following = _settings(name, following)
             names = [w.partition("=")[0].replace("{}", "") for w in following]
             if any(set("$`{*?[") & set(w) for w in names):
                 return True

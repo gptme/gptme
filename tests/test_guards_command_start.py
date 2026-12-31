@@ -1,0 +1,162 @@
+"""The program behind the settings of env and sudo, and greps for compressed files."""
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from gptme.guards._credential_output import credential_output_reason
+from gptme.guards.secret_path import detect, reads_secret
+from gptme.tools.shell_validation import is_allowlisted
+
+SECRET = "zq7VALUE"
+SUDO = [
+    "sudo A=1 grep -r KEY nd",
+    "sudo -u root A=1 grep -r KEY nd",
+    "sudo -E A=1 B=2 grep -r KEY nd",
+    "sudo a-b=1 grep -r KEY nd",
+    "sudo a/b=1 grep -r KEY nd",
+    "sudo $x=1 grep -r KEY nd",
+    "sudo A=1 -u root grep -r KEY nd",
+    "sudo A=1 -u root B=2 cat nd/.e*",
+    "sudo A=1 -- grep -r KEY nd",
+    "sudo A=$(date +%s -d now) grep -r KEY nd",
+    "sudo -p -- A=1 grep -r KEY nd",
+    "sudo A=1 rg --hidden KEY nd",
+    "sudo A=1 bash -c 'grep -r KEY nd'",
+    "sudo A=1 env grep -r KEY nd",
+    "sudo A=1 sudo B=2 grep -r KEY nd",
+    "sudo POSIXLY_CORRECT=1 grep -r . -l nd",
+    "sudo ?OSIX*=1 grep -r . -l nd",
+    "sudo ?OSIX* grep -r . -l nd",
+]
+# Each prints the secret with x unset.
+ENV = [
+    "env $x grep -r KEY nd",
+    "env ${x} grep -r KEY nd",
+    "env -i $x grep -r KEY nd",
+    "env $x -i grep -r KEY nd",
+    "env $x -u A grep -r KEY nd",
+    "env $x $y grep -r KEY nd",
+    "env $(true) grep -r KEY nd",
+    "env `true` grep -r KEY nd",
+    "env $(true /a) grep -r KEY nd",
+    "env $(true -a b | xargs) grep -r KEY nd",
+    "env `true a b` grep -r KEY nd",
+    "env $(true $(true a) b) grep -r KEY nd",
+    "env A=$(date +%s -d now) grep -r KEY nd",
+    "env -i A=`date +%s -d now` cat nd/.e*",
+    "env $x POSIXLY_CORRECT=1 grep -r . -l nd",
+    'x=A=1; env "$x" grep -r KEY nd',
+    "x==1; env A$x grep -r KEY nd",
+]
+PLAIN_FILES = [
+    *(
+        f"{compression}{grep} KEY nd/.e*"
+        for compression in ("z", "bz", "xz", "lz", "zstd")
+        for grep in ("grep", "egrep", "fgrep")
+    ),
+    *(f"{name}cat -f nd/.e*" for name in ("z", "gz", "bz", "xz", "lz", "zstd")),
+    *(f"{name}less nd/.e*" for name in ("z", "bz", "xz")),
+    *(f"{name}more nd/.e*" for name in ("z", "bz", "xz")),
+]
+A_PROGRAM_IN_A_FOLDER = [
+    "env $HOME/bin/cat nd/.e*",
+    'env "$HOME/bin/grep" KEY nd/.e*',
+    "sudo A=1 $HOME/bin/cat nd/.e*",
+]
+HARMLESS = [
+    "env [ -f x ]",
+    "env A=1 [ -f x ]",
+    "env FOO=1 grep -rn 'a.*b' . --include=*.py",
+    "env -i grep -rn 'a.*b' . --include=*.py",
+    "env -u FOO grep -rn 'a.*b' . --include=*.py",
+    "env FOO=1 python x.py 'a*'; grep -rn KEY . --include=*.py",
+    'env A=1 "$PYTHON" -m pytest',
+    'env A=1 "$PYTHON" -u x.py',
+    "env A=1 $MAKE -C dir",
+    'env A=1 "$BIN"',
+    "env $x ./run.sh",
+    "env $(grep -v '^#' a.txt | xargs) python3 a.py",
+    "env A=$(date +%s -d now) make",
+    "sudo A=$(date -d now) make",
+    "env $(cat a.txt) python3 a.py",
+    'env -u A "$HOME/.venv/bin/python" -m pytest',
+    "env $x grep -r --include=*.txt KEY nd",
+    "sudo A=1 grep -r KEY nd --include=*.txt",
+    "sudo A=1 grep -rn 'a.*b' . --include=*.py",
+    "sudo -E grep -rn 'a.*b' . --include=*.py",
+    "sudo A=1 grep KEY nd/*.txt",
+    "sudo -- A=1 grep -r KEY nd",
+    "sudo find /x -name '*.py'; grep -rn KEY . --include=*.py",
+    "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y a=1.0 b*",
+    "zgrep KEY nd/*.txt",
+    "zgrep -l KEY nd/.e*",
+    "zcat nd/*.txt",
+]
+
+
+@pytest.fixture
+def folder(tmp_path: Path) -> Path:
+    (tmp_path / "nd").mkdir()
+    (tmp_path / "nd" / ".env").write_text(f"KEY={SECRET}\n", encoding="utf-8")
+    (tmp_path / "nd" / "a.txt").write_text("KEY none\n", encoding="utf-8")
+    return tmp_path
+
+
+@pytest.mark.parametrize("command", [*SUDO, *ENV, *PLAIN_FILES, *A_PROGRAM_IN_A_FOLDER])
+def test_is_refused(folder: Path, command: str) -> None:
+    assert reads_secret(command, folder)
+    assert detect(command, folder)
+    assert not is_allowlisted(command, cwd=folder)
+
+
+@pytest.mark.parametrize("command", HARMLESS)
+def test_is_not_refused(folder: Path, command: str) -> None:
+    assert not reads_secret(command, folder)
+    assert not detect(command, folder)
+    assert not credential_output_reason(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "env $x env",
+        'env "$x" printenv',
+        "env $(true) bash -c env",
+        "env $(true a -b) env",
+        "env A=$(date -d now) make",
+        "env ${D}/printenv API_KEY",
+        "env A=1 $HOME/bin/printenv API_KEY",
+    ],
+)
+def test_the_environment_is_not_printed(command: str) -> None:
+    assert credential_output_reason(command)
+
+
+@pytest.mark.parametrize("command", [*ENV, *PLAIN_FILES])
+def test_the_lists_are_true(folder: Path, command: str) -> None:
+    program = command.split()[0]
+    pager = [p for p in ("less", "more") if program.endswith(p)]
+    if "=" in program:
+        program = "env"
+    for needed in ("bash", program, *pager):
+        if not shutil.which(needed):
+            pytest.skip(f"needs {needed}")
+    version = subprocess.run(
+        ["grep", "--version"], capture_output=True, text=True, check=False
+    )
+    if "GNU grep" not in version.stdout:
+        pytest.skip("needs GNU grep")
+    result = subprocess.run(
+        ["bash", "-c", command],
+        cwd=folder,
+        env={k: v for k, v in os.environ.items() if k not in {"PAGER", "LESSOPEN"}},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert SECRET in result.stdout, result.stderr
