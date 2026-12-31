@@ -9,6 +9,7 @@ import pytest
 
 pytest.importorskip("flask", reason="flask not installed; install -E server")
 
+from gptme.message import Message
 from gptme.server import pending_approvals
 from gptme.server.session_models import SessionManager
 
@@ -90,6 +91,7 @@ def test_continuation_keeps_the_stream_setting(client, tmp_path, action, stream)
     ("change", "expected"),
     [
         ("setting", ["stream", "complete"]),
+        ("setting after a wake", ["stream", "complete"]),
         ("old record", ["complete", "complete"]),
         ("request", ["stream", "stream"]),
     ],
@@ -103,7 +105,8 @@ def test_waiting_call_follows_the_current_setting(client, tmp_path, change, expe
         "model": "local/test",
         "tool_format": "markdown",
         "tools": ["shell"],
-        "stream": change == "setting",
+        "stream": change.startswith("setting"),
+        "watch_autowake": True,
     }
     r = client.put(
         url,
@@ -133,11 +136,15 @@ def test_waiting_call_follows_the_current_setting(client, tmp_path, change, expe
         ),
         patch("gptme.server.session_step._try_auto_name_and_notify"),
     ):
-        body = {"stream": True} if change == "request" else {}
-        r = client.post(f"{url}/step", json={"session_id": session_id, **body})
-        assert r.status_code == 200, r.json
+        if change == "setting after a wake":
+            wake = Message("user", "A watched file changed")
+            assert SessionManager.request_watch_wake(cid, wake)
+        else:
+            body = {"stream": True} if change == "request" else {}
+            r = client.post(f"{url}/step", json={"session_id": session_id, **body})
+            assert r.status_code == 200, r.json
         assert _wait(lambda: not session.generating)
-        if change == "setting":
+        if change.startswith("setting"):
             r = client.patch(f"{url}/config", json={"chat": {**chat, "stream": False}})
             assert r.status_code == 200, r.json
         elif change == "old record":

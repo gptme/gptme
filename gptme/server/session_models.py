@@ -924,7 +924,6 @@ class SessionManager:
                 model,
                 config.workspace,
                 branch=branch,
-                stream=config.stream,
                 reserved=True,
                 step_seq=step_seq,
                 inherit_context=False,
