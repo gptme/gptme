@@ -279,10 +279,12 @@ def _walk_reaches(root: str, search: _Grep, budget: _Budget) -> bool:
 def _read_override(words: tuple[Word, ...]) -> bool:
     assignments = {}
     for word in words:
-        if not _ASSIGNMENT_RE.match(word.value):
+        match = _ASSIGNMENT_RE.match(word.value)
+        if not match:
             break
-        name, _, value = word.value.partition("=")
-        assignments[name] = value
+        # Only a plain NAME=1 approves; any later form of it takes that back.
+        plain = match[0] == f"{match[1]}="
+        assignments[match[1]] = word.value[match.end() :] if plain else ""
     return any(assignments.get(name) == "1" for name in _OVERRIDE_NAMES)
 
 
@@ -497,6 +499,14 @@ def _reads_new_alias(commands: list[tuple[Word, ...]]) -> bool:
     return any(map(_links_credential, links)) and any(map(_may_read, readers))
 
 
+def _glob_may_add_options(args: list[Word], folders: list[str]) -> bool:
+    """Whether a glob can match a file whose name the reader takes as an option."""
+    end = next((i for i, word in enumerate(args) if word.value == "--"), len(args))
+    return any(
+        word.globs and _raw_word(word)[0] in "*?[" for word in args[:end]
+    ) and any(name.startswith("-") for folder in folders for name in os.listdir(folder))
+
+
 def _segment_reason(
     words: tuple[Word, ...],
     cwd: str | None,
@@ -613,6 +623,8 @@ def _segment_reason(
             if raw in search.raw_patterns
             or not (raw in search.raw_files or w.value.startswith("-"))
         ):
+            raise _Unresolved
+        if _glob_may_add_options(args, folders):
             raise _Unresolved
         if search.strict_value_free:
             return None

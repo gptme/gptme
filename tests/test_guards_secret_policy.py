@@ -1049,3 +1049,36 @@ def test_a_subscript_with_a_space_fails_closed_only_near_a_reader(
 def test_only_a_plain_assignment_is_an_override(form: str, workspace: Path) -> None:
     command = f"AGENT_ALLOW_CREDENTIAL_READ{form} cat .env"
     assert judge(command, workspace) == "deny"
+
+
+@pytest.mark.parametrize(
+    ("later", "expected"),
+    [("[0]=0", "deny"), ("+=0", "deny"), ("=0", "deny"), ("=1", "allow")],
+)
+def test_a_later_assignment_takes_the_override_back(
+    later: str, expected: str, workspace: Path
+) -> None:
+    name = "AGENT_ALLOW_CREDENTIAL_READ"
+    assert judge(f"{name}=1 {name}{later} cat .env", workspace) == expected
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("grep FIRST *", "deny"),
+        ("grep FIRST * -c", "deny"),
+        ("cd clean; grep -l FIRST ?*", "deny"),
+        ("grep FIRST ./*", "allow"),
+        ("grep FIRST -- *", "allow"),
+        ("grep FIRST *.txt", "deny"),
+        ("grep FIRST file*", "allow"),
+    ],
+)
+def test_a_glob_can_match_a_file_named_like_an_option(
+    command: str, expected: str, workspace: Path
+) -> None:
+    clean = workspace / "clean"
+    cwd = workspace if command.startswith("cd") else clean
+    assert judge(command, cwd) == "allow"
+    (clean / "-r").write_text("ordinary\n")
+    assert judge(command, cwd) == expected
