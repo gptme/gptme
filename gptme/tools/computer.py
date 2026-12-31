@@ -702,8 +702,16 @@ XDOTOOL_KEY_MAP = {
     **{f"f{n}": f"F{n}" for n in range(1, 25)},
 }
 
-# These X11 modifiers have no portable cliclick equivalent.
+# Preserve X11 keysyms, including the requested side, on the Linux path.
 XDOTOOL_MODIFIER_KEYS = (
+    "Control_L",
+    "Control_R",
+    "Alt_L",
+    "Alt_R",
+    "Super_L",
+    "Super_R",
+    "Shift_L",
+    "Shift_R",
     "Meta_L",
     "Meta_R",
     "Hyper_L",
@@ -2064,11 +2072,12 @@ def _parse_key_sequence(
     - "modifier+key" for key combinations
     - "key" for single key presses
 
-    extra_modifiers accepts platform-specific modifier names without aliases.
+    extra_modifiers accepts platform-specific modifier names, preserved verbatim.
 
     Returns a list of operations, each a dict with 'type' and relevant data.
     """
     operations: list[KeySequenceOperation] = []
+    key_map = COMMON_KEY_MAP | {key.lower(): key for key in extra_modifiers}
 
     # Split by semicolons for sequences of operations
     if ";" in key_sequence:
@@ -2089,7 +2098,7 @@ def _parse_key_sequence(
         # Handle explicit key press: kp:key (for backwards compatibility)
         elif step.startswith("kp:"):
             key = step[3:]
-            mapped_key = COMMON_KEY_MAP.get(key.lower(), key)
+            mapped_key = key_map.get(key.lower(), key)
             key_op: KeySequenceOperation = {"type": "key", "key": mapped_key}
             operations.append(key_op)
 
@@ -2103,11 +2112,11 @@ def _parse_key_sequence(
             main_key: str = ""  # Empty string instead of None for type safety
 
             for part in parts:
-                mapped = COMMON_KEY_MAP.get(part.lower(), part)
-                if mapped.lower() in MODIFIER_KEYS:
-                    modifiers.append(mapped.lower())
-                elif mapped in extra_modifiers:
+                mapped = key_map.get(part.lower(), part)
+                if mapped in extra_modifiers:
                     modifiers.append(mapped)
+                elif mapped.lower() in MODIFIER_KEYS:
+                    modifiers.append(mapped.lower())
                 elif main_key or not mapped:
                     raise ValueError(
                         f"Invalid key combination {step!r}: "
@@ -2126,7 +2135,7 @@ def _parse_key_sequence(
 
         # Handle single key press
         else:
-            mapped_key = COMMON_KEY_MAP.get(step.lower(), step)
+            mapped_key = key_map.get(step.lower(), step)
             single_key_op: KeySequenceOperation = {"type": "key", "key": mapped_key}
             operations.append(single_key_op)
 

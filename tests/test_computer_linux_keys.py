@@ -84,8 +84,13 @@ def test_linux_key_sequence_chained_chords(mock_xdotool: mock.Mock) -> None:
         ("f5", "F5"),
         ("alt+f4", "alt+F4"),
         ("Page_Up", "Page_Up"),
-        ("Control_L+c", "ctrl+c"),
-        ("ctrl+Shift_R+t", "ctrl+shift+t"),
+        ("Control_L+c", "Control_L+c"),
+        ("ctrl+Shift_R+t", "ctrl+Shift_R+t"),
+        ("Shift_R", "Shift_R"),
+        ("shift_r", "Shift_R"),
+        ("Alt_R", "Alt_R"),
+        ("Super_R", "Super_R"),
+        ("kp:Control_R", "Control_R"),
         ("Hyper_L+c", "Hyper_L+c"),
         ("Meta_L+x", "Meta_L+x"),
         ("ISO_Level3_Shift+e", "ISO_Level3_Shift+e"),
@@ -107,7 +112,7 @@ def test_linux_key_names_reach_xdotool_as_keysyms(
     mock_xdotool.assert_called_once_with(f"key {expected}", ":1")
 
 
-@pytest.mark.parametrize("sequence", ["hyper+c", "a+b", "ctrl+", "++"])
+@pytest.mark.parametrize("sequence", ["hyper+c", "Hyper_L+c", "a+b", "ctrl+", "++"])
 def test_combination_that_would_lose_a_key_is_refused(sequence: str) -> None:
     from gptme.tools.computer import _parse_key_sequence
 
