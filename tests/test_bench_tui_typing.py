@@ -63,6 +63,36 @@ def test_a_freeze_is_measured_and_fails_the_limit(tmp_path, monkeypatch):
     assert report["failures"][0] in summary.read_text(encoding="utf-8")
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(60)
+def test_one_character_typing_run_reports_without_a_heartbeat_in_its_window(tmp_path):
+    output = tmp_path / "short.json"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(_BENCH_PATH),
+            "--scenario",
+            "idle",
+            "--messages",
+            "4",
+            "--typed",
+            "1",
+            "--output",
+            str(output),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=50,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    scenario = json.loads(output.read_text(encoding="utf-8"))["scenarios"]["idle"]
+    assert "measurement_error" not in scenario
+    assert scenario["delay_ms_max"] >= 0
+    assert len([e for e in scenario["timeline"] if e["event"] == "visible"]) == 1
+    assert scenario["timeline_scope"] == "measurement"
+
+
 @pytest.mark.parametrize(
     "text", ["", "[]", '{"scenarios": [1]}', '{"scenarios": {"a": 1}}']
 )
@@ -371,6 +401,54 @@ def test_retry_preserves_the_first_stalled_trace(
     assert result["first_try"]["timeline"][0]["gap_ms"] == 2990
     assert result["first_try_delay_ms_max"] == 3000
     assert result["timeline"][0]["gap_ms"] == 10
+
+
+@pytest.mark.parametrize("heartbeat", [False, True])
+def test_heartbeat_liveness_is_separate_from_measurement_samples(
+    monkeypatch, heartbeat
+):
+    import argparse
+
+    class ShortTUI:
+        def __init__(self, root, *args, **kwargs):
+            self.master, self.frames = 42, []
+            self.trace = root / "timings.jsonl"
+            self.trace.write_text(
+                json.dumps(
+                    {
+                        "event": "loop" if heartbeat else "redraw",
+                        "gap_ms": 9999,
+                        "at": bench.time.monotonic() - 1,
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+        def wait_until_quiet(self, *args):
+            pass
+
+        def wait_for_message(self, role, text, timeout):
+            return text
+
+        def close(self):
+            return 0, 0
+
+    monkeypatch.setattr(bench, "TerminalTUI", ShortTUI)
+    monkeypatch.setattr(bench, "seed_history", lambda *args, **kwargs: None)
+    monkeypatch.setattr(bench, "measure_typing", lambda *args: [0.001])
+    monkeypatch.setattr(bench.os, "write", lambda fd, data: len(data))
+    args = argparse.Namespace(typed=1, messages=4, chars=400, stall=0)
+    if not heartbeat:
+        with pytest.raises(AssertionError, match="timing hook did not run"):
+            bench.run(bench.SCENARIOS["idle"], args)
+        return
+    result = bench.run(bench.SCENARIOS["idle"], args)
+    assert result["delay_ms_max"] == 1
+    assert result["loop_gap_ms_max"] is None
+    assert result["timeline_scope"] == "measurement"
+    assert result["timeline"] == []
+    assert "measurement_error" not in result
 
 
 @pytest.mark.parametrize("error_type", [AssertionError, OSError, KeyError, None])

@@ -533,20 +533,22 @@ def run(scenario: Scenario, args: argparse.Namespace) -> dict:
                 stub.shutdown()
                 stub.server_close()
         unavailable = "measurement_error" in metrics
+        process_events = trace_events(tui)
         events = [
-            e
-            for e in trace_events(tui)
-            if unavailable or started <= e["at"] <= finished
+            e for e in process_events if unavailable or started <= e["at"] <= finished
         ]
         loops = [e["gap_ms"] for e in events if e["event"] == "loop"]
-        if not loops:
+        # A short typing sample can finish between two 50 ms callbacks. Check
+        # hook liveness over the process trace, but never report startup gaps as
+        # measurement samples. An empty in-window aggregate stays null.
+        if not any(e["event"] == "loop" for e in process_events):
             if not scenario.scroll:
                 raise AssertionError("the event-loop timing hook did not run")
             metrics.setdefault(
                 "measurement_error", "the event-loop timing hook did not run"
             )
             unavailable = True
-            events = trace_events(tui)
+            events = process_events
         if unavailable:
             for key in (
                 "delay_ms_median",
