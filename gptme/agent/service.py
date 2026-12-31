@@ -214,7 +214,7 @@ After=network.target
 
 [Service]
 Type=oneshot
-WorkingDirectory={workspace}
+WorkingDirectory={str(workspace).replace("%", "%%")}
 ExecStart={systemd_exec_path(str(workspace / "scripts/runs/autonomous/autonomous-run.sh"))}
 {env_lines}
 TimeoutStartSec=3600

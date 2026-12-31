@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from typing import TYPE_CHECKING
@@ -39,6 +40,16 @@ def test_execstart_quotes_a_workspace_path_with_a_space(
     assert f'ExecStart="{script}"\n' in content
 
 
+@pytest.mark.parametrize("folder", ["100%", "100%u"])
+def test_working_directory_escapes_specifiers(
+    manager: SystemdManager, tmp_path: Path, folder: str
+):
+    workspace = tmp_path / folder / "bob"
+    content = _install(manager, workspace)
+    escaped = str(workspace).replace("%", "%%")
+    assert f"WorkingDirectory={escaped}\n" in content
+
+
 @pytest.mark.parametrize(
     ("word", "expected"),
     [
@@ -53,8 +64,9 @@ def test_systemd_exec_path_escapes_what_systemd_reads(word: str, expected: str):
     assert systemd_exec_path(word) == expected
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(not shutil.which("systemd-analyze"), reason="needs systemd")
-@pytest.mark.parametrize("folder", ["My Projects", "100%", "a$b"])
+@pytest.mark.parametrize("folder", ["My Projects", "100%", "100%u", "a$b"])
 def test_systemd_accepts_the_generated_unit(
     manager: SystemdManager, tmp_path: Path, folder: str
 ):
@@ -71,5 +83,17 @@ def test_systemd_accepts_the_generated_unit(
         text=True,
         check=False,
     )
-    assert "not executable" not in result.stderr, (result.stderr, content)
-    assert "No such file" not in result.stderr, (result.stderr, content)
+    assert result.returncode == 0, (result.stderr, content)
+    # Invalid settings can be ignored with only a warning and exit status zero.
+    assert not result.stderr, (result.stderr, content)
+
+    # Valid specifiers (e.g. %u) expand silently: syntax checks alone miss them.
+    parsed = subprocess.run(
+        ["systemd-analyze", "--user", "verify", str(unit)],
+        env={**os.environ, "SYSTEMD_LOG_LEVEL": "debug"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert parsed.returncode == 0, parsed.stderr
+    assert f"WorkingDirectory: {workspace}\n" in parsed.stdout, parsed.stdout
