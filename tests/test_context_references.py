@@ -42,6 +42,7 @@ def ws(tmp_path, monkeypatch):
         "@main.py’s",
         "“@main.py”",
         "@main.py。",
+        "@main.py?",
         "@main.py…",
         "@main.py:10",
         "@main.py:10-20.",
@@ -59,9 +60,11 @@ def test_reference_next_to_other_characters(ws, ref, auto_include, monkeypatch):
 def test_a_file_with_such_a_character_in_its_name_wins(ws):
     (ws / "main.py's").write_text("OWN-NAME\n")
     (ws / "notes(1)").write_text("PARENTHESES\n")
+    (ws / "?").write_text("QUESTION-NAME\n")
     assert "OWN-NAME" in _added("read @main.py's")
     assert "MAIN-TEXT" not in _added("read @main.py's")
     assert "PARENTHESES" in _added("read (@notes(1))")
+    assert "QUESTION-NAME" in _added('read "@./?"')
 
 
 @pytest.mark.parametrize(
@@ -72,13 +75,19 @@ def test_missing_file_is_named(ws, ref, caplog):
     assert "no such file: @gone.py" in caplog.text
 
 
+@pytest.mark.parametrize("auto_include", [False, True])
+@pytest.mark.parametrize("wildcard", ["*", "?", "??"])
 @pytest.mark.parametrize(
-    "template", ["{}", "*{}*", "**{}**", "_{}_", "__{}__", "(**{}**)"]
+    "template",
+    ["{}", '"{}"', "({})", "*{}*", "**{}**", "_{}_", "__{}__", "(**{}**)"],
 )
-def test_wildcard_does_not_attach_the_folder(ws, template):
+def test_wildcard_does_not_attach_the_folder(
+    ws, monkeypatch, template, wildcard, auto_include
+):
+    monkeypatch.setenv("GPTME_AUTO_INCLUDE_PATHS", "1" if auto_include else "0")
     (ws / "src").mkdir()
     (ws / "src" / "a.py").write_text("A\n")
-    assert _added("fix " + template.format("@src/*") + " please") == ""
+    assert _added("read " + template.format("@src/" + wildcard)) == ""
 
 
 @pytest.mark.parametrize(
@@ -226,6 +235,25 @@ def test_skipped_note_excludes_incoming_attachments(
     assert "MAIN-TEXT" in embedded.content
     assert "INCOMING-NOTES" in embedded.content
     assert "Not included" not in embedded.content
+
+
+@pytest.mark.parametrize("auto_include", [False, True])
+@pytest.mark.parametrize("fresh", [False, True])
+@pytest.mark.parametrize("relative_attachment", [False, True])
+def test_looping_attachment_does_not_drop_unrelated_reference(
+    ws, monkeypatch, auto_include, fresh, relative_attachment
+):
+    monkeypatch.setenv("GPTME_AUTO_INCLUDE_PATHS", "1" if auto_include else "0")
+    monkeypatch.setattr("gptme.util.context.use_fresh_context", lambda: fresh)
+    (ws / "loop").symlink_to("loop")
+    attachment = Path("loop") if relative_attachment else ws / "loop"
+    msg = Message("user", "read @main.py", files=[attachment])
+    attached = _include_paths(msg, workspace=ws)
+    assert attachment in attached.files
+    if fresh:
+        assert ws / "main.py" in attached.files
+    else:
+        assert "MAIN-TEXT" in attached.content
 
 
 def test_strip_xml_elements_matches_the_plain_regex():

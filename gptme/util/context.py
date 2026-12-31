@@ -959,11 +959,17 @@ def _include_paths(
     files = []
     total_content_size = 0
     skipped_paths: list[str] = []
-    included_paths = {
-        ((workspace or current_workspace()) / file.expanduser()).resolve()
-        for file in msg.files
-        if not isinstance(file, URI)
-    }
+    included_paths: set[Path] = set()
+    for attachment in msg.files:
+        if isinstance(attachment, URI):
+            continue
+        try:
+            included_paths.add(
+                ((workspace or current_workspace()) / attachment.expanduser()).resolve()
+            )
+        except (OSError, ValueError, RuntimeError):
+            # An unresolvable attachment must not block unrelated references.
+            continue
 
     def skip_local(word: str) -> None:
         # Discovery also returns missing names and legacy command phrases.
@@ -1302,6 +1308,10 @@ def _unwrap_reference(word: str) -> str | None:
         elif lines := _REF_LINES.search(ref):
             shorter = ref[: lines.start()]
         elif ref[-1] in _REF_CLOSERS:
+            # A basename made only of question marks is a wildcard, not prose.
+            # Never strip it down to a different resource (the parent directory).
+            if ref.endswith("?") and ref.rstrip("?").endswith("/"):
+                break
             shorter = ref[:-1]
         elif ref[-1] in "*_" and ref[-1] in emphasis:
             emphasis = emphasis.replace(ref[-1], "", 1)
