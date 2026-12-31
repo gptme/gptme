@@ -912,9 +912,11 @@ def correction_after_step(
     calls = tool_uses(reply)
     # Some models think the whole answer. Others think "Let me write the file." and
     # call a tool in their own native format, which the provider then drops: they need
-    # to see the format that works here.
+    # to see the format that works here. Thinking cut off by a length limit would only
+    # be cut off again.
     if (
         not calls
+        and not (reply.metadata or {}).get("incomplete")
         and sent.count("thinking") < 2
         and reply.content.strip()
         and not remove_reasoning(reply.content, drop_unclosed=True).strip()

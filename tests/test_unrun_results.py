@@ -363,17 +363,22 @@ def test_a_reply_that_is_only_thinking_is_asked_for_more(reply, tool_format):
 
 
 @pytest.mark.parametrize(
-    "reply",
+    ("reply", "metadata"),
     [
-        "",
-        "<think>\nEasy.\n</think>\n\n4",
-        "<think>\nI look.\n</think>\n\n" + CALL,
-        '<think>\nI look.\n</think>\n@shell(call-1): {"command": "ls"}',
+        ("", {}),
+        ("<think>\nEasy.\n</think>\n\n4", {}),
+        ("<think>\nI look.\n</think>\n\n" + CALL, {}),
+        (
+            '<think>\nI look.\n</think>\n@shell(call-1): {"command": "ls"}',
+            {"tool_format": "tool"},
+        ),
+        # Cut off by the length limit: another try would be cut off again.
+        ("<think>\nLet me", {"incomplete": True}),
     ],
 )
-def test_a_reply_with_an_answer_or_a_call_is_not_only_thinking(reply):
-    note = correction_after_step(chat(reply))
-    assert note is None or (note.metadata or {})["unrun_correction"] != "thinking"
+def test_other_replies_are_not_taken_for_only_thinking(reply, metadata):
+    log = chat(reply, **{"tool_format": "markdown", **metadata})
+    assert correction_after_step(log) is None
 
 
 def test_a_model_that_keeps_writing_tags_ends_its_turn():
