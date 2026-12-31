@@ -891,6 +891,9 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     if (!autoScrollAborted$.get()) {
       if (scrollRAFRef.current !== null) {
         cancelAnimationFrame(scrollRAFRef.current);
+      } else {
+        // A minimap jump may have cancelled the frame that would have cleared this.
+        followsReplacedLogRef.current = false;
       }
       if (replaced) followsReplacedLogRef.current = true;
       scrollRAFRef.current = requestAnimationFrame(() => {
