@@ -702,6 +702,17 @@ XDOTOOL_KEY_MAP = {
     **{f"f{n}": f"F{n}" for n in range(1, 25)},
 }
 
+# These X11 modifiers have no portable cliclick equivalent.
+XDOTOOL_MODIFIER_KEYS = (
+    "Meta_L",
+    "Meta_R",
+    "Hyper_L",
+    "Hyper_R",
+    "ISO_Level3_Shift",
+    "ISO_Level5_Shift",
+    "Mode_switch",
+)
+
 
 def _xdotool_key(key: str) -> str:
     """Return the name xdotool knows a key by."""
@@ -730,7 +741,9 @@ def _linux_handle_key_sequence(key_sequence: str, display: str) -> None:
         key_sequence: The key sequence to send
         display: The X11 display to use
     """
-    operations = _parse_key_sequence(key_sequence)
+    operations = _parse_key_sequence(
+        key_sequence, extra_modifiers=XDOTOOL_MODIFIER_KEYS
+    )
 
     for op in operations:
         if op["type"] == "text":
@@ -740,7 +753,11 @@ def _linux_handle_key_sequence(key_sequence: str, display: str) -> None:
             _run_xdotool(f"key {shlex.quote(_xdotool_key(op['key']))}", display)
 
         elif op["type"] == "combo":
-            keys = [*op["modifiers"], *([op["key"]] if op["key"] else [])]
+            key = op["key"]
+            if len(key) == 1 and key.isascii():
+                # Shortcut spelling must not add Shift; request it explicitly.
+                key = key.lower()
+            keys = [*op["modifiers"], *([key] if key else [])]
             # xdotool joins held modifiers with +; spaces send separate key presses.
             chord = "+".join(shlex.quote(_xdotool_key(key)) for key in keys)
             _run_xdotool(f"key {chord}", display)
@@ -2035,7 +2052,9 @@ KeySequenceOperation = (
 )  # Using | syntax instead of Union
 
 
-def _parse_key_sequence(key_sequence: str) -> list[KeySequenceOperation]:
+def _parse_key_sequence(
+    key_sequence: str, *, extra_modifiers: tuple[str, ...] = ()
+) -> list[KeySequenceOperation]:
     """
     Parse a key sequence into a list of operations.
 
@@ -2044,6 +2063,8 @@ def _parse_key_sequence(key_sequence: str) -> list[KeySequenceOperation]:
     - "kp:key" for key press (for backwards compatibility)
     - "modifier+key" for key combinations
     - "key" for single key presses
+
+    extra_modifiers accepts platform-specific modifier names without aliases.
 
     Returns a list of operations, each a dict with 'type' and relevant data.
     """
@@ -2085,10 +2106,13 @@ def _parse_key_sequence(key_sequence: str) -> list[KeySequenceOperation]:
                 mapped = COMMON_KEY_MAP.get(part.lower(), part)
                 if mapped.lower() in MODIFIER_KEYS:
                     modifiers.append(mapped.lower())
+                elif mapped in extra_modifiers:
+                    modifiers.append(mapped)
                 elif main_key or not mapped:
                     raise ValueError(
                         f"Invalid key combination {step!r}: "
-                        "expected modifiers (ctrl, alt, shift, cmd) and one key"
+                        "expected supported modifiers and one key; "
+                        "separate key presses with ';'"
                     )
                 else:
                     main_key = mapped

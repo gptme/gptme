@@ -37,6 +37,10 @@ def test_linux_key_sequence_single_key(mock_xdotool: mock.Mock) -> None:
     ("sequence", "expected"),
     [
         ("ctrl+c", "ctrl+c"),
+        ("ctrl+C", "ctrl+c"),
+        ("ctrl+L", "ctrl+l"),
+        ("ctrl+T", "ctrl+t"),
+        ("ctrl+shift+T", "ctrl+shift+t"),
         ("ctrl+shift+t", "ctrl+shift+t"),
         ("alt+tab", "alt+Tab"),
         ("command+space", "super+space"),
@@ -82,6 +86,11 @@ def test_linux_key_sequence_chained_chords(mock_xdotool: mock.Mock) -> None:
         ("Page_Up", "Page_Up"),
         ("Control_L+c", "ctrl+c"),
         ("ctrl+Shift_R+t", "ctrl+shift+t"),
+        ("Hyper_L+c", "Hyper_L+c"),
+        ("Meta_L+x", "Meta_L+x"),
+        ("ISO_Level3_Shift+e", "ISO_Level3_Shift+e"),
+        ("ctrl+Hyper_L+t", "ctrl+Hyper_L+t"),
+        ("C", "C"),
         ("ctrl++", "ctrl+U002B"),
         ("+", "U002B"),
         ("ctrl+/", "ctrl+U002F"),
@@ -98,12 +107,24 @@ def test_linux_key_names_reach_xdotool_as_keysyms(
     mock_xdotool.assert_called_once_with(f"key {expected}", ":1")
 
 
-@pytest.mark.parametrize("sequence", ["hyper+c", "a+b", "ctrl+"])
+@pytest.mark.parametrize("sequence", ["hyper+c", "a+b", "ctrl+", "++"])
 def test_combination_that_would_lose_a_key_is_refused(sequence: str) -> None:
     from gptme.tools.computer import _parse_key_sequence
 
     with pytest.raises(ValueError, match="Invalid key combination"):
         _parse_key_sequence(sequence)
+
+
+@mock.patch("gptme.tools.computer.IS_MACOS", False)
+@mock.patch("gptme.tools.computer._run_xdotool")
+def test_repeated_plus_keys_use_semicolons(mock_xdotool: mock.Mock) -> None:
+    from gptme.tools.computer import _linux_handle_key_sequence
+
+    _linux_handle_key_sequence("+;+", ":1")
+    assert mock_xdotool.call_args_list == [
+        mock.call("key U002B", ":1"),
+        mock.call("key U002B", ":1"),
+    ]
 
 
 @mock.patch("gptme.tools.computer.IS_MACOS", False)
