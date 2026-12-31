@@ -3105,7 +3105,8 @@ def subagent_wait(
         timeout: Maximum seconds to wait (default 60)
         max_result_chars: Truncate result text to this many characters (default 2000).
             Long subagent outputs are truncated to keep the parent's context clean.
-            Call subagent_read_log(agent_id) to read the full output.
+            Call subagent_read_log(agent_id) to read the full logged messages,
+            or set max_result_chars=0 to return the full result here.
 
     Returns:
         Status dict with 'status' and 'result' keys
@@ -3267,7 +3268,8 @@ def subagent_read_log(
         message_filter: Filter messages by role (user/assistant/system) or None for all
 
     Returns:
-        Formatted log output showing the conversation
+        Formatted log output with full content for each selected message.
+        Use max_messages and message_filter to limit the returned transcript.
     """
     # Use the most recently spawned entry — _subagents is append-only, so
     # reversed() finds the newest match when the same agent_id is reused.
@@ -3297,10 +3299,7 @@ def subagent_read_log(
 
         for msg in messages:
             timestamp = msg.timestamp.strftime("%H:%M:%S") if msg.timestamp else "N/A"
-            content_preview = (
-                msg.content[:500] + "..." if len(msg.content) > 500 else msg.content
-            )
-            output += f"[{timestamp}] {msg.role}:\n{content_preview}\n\n"
+            output += f"[{timestamp}] {msg.role}:\n{msg.content}\n\n"
 
         return output
     except Exception as e:
