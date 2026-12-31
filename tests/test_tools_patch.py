@@ -500,6 +500,13 @@ def test_patch_original_ending_in_a_seven_character_underline(
     assert f.read_text() == before
 
 
+@pytest.mark.parametrize("updated", ["======= status", "heading\n======= status"])
+def test_apply_seven_equals_followed_by_text(updated: str) -> None:
+    """Seven equals signs followed by text are not a divider line."""
+    codeblock = f"<<<<<<< ORIGINAL\nold\n=======\n{updated}\n>>>>>>> UPDATED"
+    assert apply(codeblock, "old\n") == updated + "\n"
+
+
 def test_apply_rst_heading_in_updated_content():
     """Test that adding RST headings in updated content works.
 

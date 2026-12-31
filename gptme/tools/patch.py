@@ -410,13 +410,13 @@ class Patch:
                 modified, rest = re.split(re.escape(UPDATED), after_divider, maxsplit=1)
 
                 # Check for extra ======= markers in the updated content
-                # Use regex with negative lookahead to match exactly 7 equals signs
+                # Match a whole line of exactly 7 equals signs, not a text prefix.
                 # This avoids matching longer sequences like RST heading underlines
                 # (e.g., ===================) while still catching actual extra dividers.
                 # Also match at the very start: an ORIGINAL ending in a 7-character
                 # underline (e.g. "Install\n=======") makes the real divider the
                 # first line of the updated text.
-                if re.search(r"(?:^|\n)=======(?!=)", modified):
+                if re.search(r"(?:^|\n)=======(?=\r?\n|\r?$)", modified):
                     raise ValueError(
                         "invalid patch format: extra ======= marker found in updated content. "
                         "Use only one ======= between original and updated content. "
