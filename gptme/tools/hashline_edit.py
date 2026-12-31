@@ -623,6 +623,10 @@ def _apply_operations(content: str, ops: list[HashlineOp]) -> str:
     Raises :class:`ValueError` on out-of-range line references, incompatible
     overlapping mutations, or a missing register.
     """
+    if content.startswith("\ufeff"):
+        # The byte order mark belongs to the file, not to its first line, which an
+        # operation can replace, move or put another line before.
+        return keep_bom(content, _apply_operations(content[1:], ops))
     # Line boundaries match str.splitlines() (and therefore the read tool's line
     # numbers), but every original line keeps its own terminator. Rejoining with
     # "\n" would turn untouched "\f", "\v", "\x85", lone "\r", ... into newlines.
@@ -1290,8 +1294,6 @@ def execute_hashline_edit(
             "Call `read` to get a fresh snapshot and retry.",
         )
         return
-
-    updated = keep_bom(live_content, updated)
 
     # Write via the shared atomic writer (stage beside the target, then
     # os.replace), keeping the file's line endings. Like patch/save, it refuses

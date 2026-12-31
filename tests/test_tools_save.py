@@ -20,6 +20,7 @@ from gptme.tools.save import (
     _AppendTarget,
     _get_preview_lang,
     _read_text_safe,
+    _SaveBaseline,
     execute_append,
     execute_append_impl,
     execute_save,
@@ -1033,18 +1034,23 @@ def test_execute_with_confirmation_marks_swallowed_error_failed(
 def test_save_keeps_the_byte_order_mark(tmp_path: Path):
     """Windows PowerShell 5.1 and Excel need the mark to read a file as UTF-8."""
     path = tmp_path / "a.ps1"
-    path.write_bytes("\ufeffWrite-Host 'Grüße'\r\n".encode())
-    content = "Write-Host 'Grüße!'\n"
+    path.write_bytes("\ufeffWrite-Host 'Grüße'\r\nexit 0\r\n".encode())
+    content = "Write-Host 'Grüße'\nexit 1\n"
 
-    preview = preview_save(content, path)
+    # The first line hasn't changed, so neither preview shows it as removed
+    for preview in (
+        preview_save(content, path),
+        _SaveBaseline.capture(path).preview(content, path),
+    ):
+        assert preview and "+exit 1" in preview
+        assert "-\ufeffWrite-Host" not in preview
+
     list(execute_save(content, [str(path)], None))
-
-    assert preview and "\ufeff" not in preview.replace("\ufeffWrite", "Write")
-    assert path.read_bytes() == "\ufeffWrite-Host 'Grüße!'\r\n".encode()
+    assert path.read_bytes() == "\ufeffWrite-Host 'Grüße'\r\nexit 1\r\n".encode()
 
     # The mark itself is not doubled, and a new file gets none
     list(execute_save("\ufeff" + content, [str(path)], None))
-    assert path.read_bytes() == "\ufeffWrite-Host 'Grüße!'\r\n".encode()
+    assert path.read_bytes() == "\ufeffWrite-Host 'Grüße'\r\nexit 1\r\n".encode()
     new = tmp_path / "b.ps1"
     list(execute_save(content, [str(new)], None))
     assert new.read_bytes() == content.encode()

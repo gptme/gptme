@@ -1943,14 +1943,20 @@ def test_hashline_edit_preserves_trailing_content_cr(
     assert target.read_bytes() == b"first\r\r\nnew\r\n" + last + b"\r\n"
 
 
-def test_edit_of_the_first_line_keeps_the_byte_order_mark(tmp_path):
+@pytest.mark.parametrize(
+    ("ops", "expected"),
+    [
+        ("PUT 1.=1:\n+uno", "uno\r\ntwo\r\n"),
+        ("PUT <1:\n+zero", "zero\r\none\r\ntwo\r\n"),
+        ("CUT 1.=1 @r\nPUT >2 @r", "two\r\none\r\n"),
+    ],
+)
+def test_edit_of_the_first_line_keeps_the_byte_order_mark(tmp_path, ops, expected):
     path = tmp_path / "a.csv"
     path.write_bytes("\ufeffone\r\ntwo\r\n".encode())
     tag = store_snapshot(str(path), read_text_lf(path))
 
-    msgs = _msgs(
-        execute_hashline_edit(f"[{path}#{tag}]\nPUT 1.=1:\n+uno\n", [str(path)], None)
-    )
+    msgs = _msgs(execute_hashline_edit(f"[{path}#{tag}]\n{ops}\n", [str(path)], None))
 
     assert "applied" in msgs[-1], msgs
-    assert path.read_bytes() == "\ufeffuno\r\ntwo\r\n".encode()
+    assert path.read_bytes() == ("\ufeff" + expected).encode()
