@@ -469,12 +469,14 @@ def _extract_main_content(page: Page) -> str:
         "[data-hide-on-error]",
     ]
 
-    # Find the first matching content selector
+    # Only a unique container can stand for the page; a repeated article or
+    # content class would silently discard its siblings.
     main_content = None
     found_content_selector = False
     for selector in content_selectors:
         try:
-            elem = page.query_selector(selector)
+            matches = page.query_selector_all(selector)
+            elem = matches[0] if len(matches) == 1 else None
             if elem and elem.inner_text().strip():
                 main_content = elem
                 found_content_selector = True
@@ -491,7 +493,8 @@ def _extract_main_content(page: Page) -> str:
             pass
         for selector in content_selectors:
             try:
-                elem = page.query_selector(selector)
+                matches = page.query_selector_all(selector)
+                elem = matches[0] if len(matches) == 1 else None
                 if elem and elem.inner_text().strip():
                     main_content = elem
                     found_content_selector = True
