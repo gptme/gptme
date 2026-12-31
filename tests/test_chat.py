@@ -2242,6 +2242,7 @@ def test_step_does_not_retry_context_overflow_twice(tmp_path, monkeypatch):
 
 def test_show_worked_after_the_first_message_of_a_web_chat(monkeypatch, capsys):
     """That message has a UTC offset, the reply has none."""
+    import sys
     from datetime import datetime, timedelta
 
     from gptme.chat import _get_user_input
@@ -2249,7 +2250,7 @@ def test_show_worked_after_the_first_message_of_a_web_chat(monkeypatch, capsys):
     from gptme.message import Message
 
     monkeypatch.setenv("GPTME_SHOW_WORKED", "1")
-    monkeypatch.setattr("gptme.chat.prompt_user", lambda: "")
+    monkeypatch.setattr(sys.modules["gptme.chat"], "prompt_user", lambda: "")
     now = datetime(2026, 7, 1, 12)  # noqa: DTZ001
     log = Log(
         [
