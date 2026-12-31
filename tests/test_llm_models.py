@@ -658,6 +658,24 @@ class TestClosestModelMatch:
         # Not Opus 5.5, which is cheaper.
         assert model.price_input == get_model("anthropic/claude-opus-5").price_input
 
+    @pytest.mark.parametrize(
+        ("unlisted", "borrowed"),
+        [
+            ("gemini/gemini-3.6-flash", "gemini/gemini-3.8-flash"),  # not flash-lite
+            ("gemini/gemini-3.6-flash-lite", "gemini/gemini-3.5-flash-lite"),
+            ("openai/gpt-5.4-codex", "openai/gpt-5.5"),  # not gpt-5.4-pro
+            ("openai/gpt-5.5-pro", "openai/gpt-5.4-pro"),
+            # Here -pro is the main model, not a dearer variant.
+            ("deepseek/deepseek-v5", "deepseek/deepseek-v4-pro"),
+        ],
+    )
+    def test_unlisted_model_gets_the_price_of_its_own_tier(self, unlisted, borrowed):
+        got, want = get_model(unlisted), get_model(borrowed)
+        assert (got.price_input, got.price_output) == (
+            want.price_input,
+            want.price_output,
+        )
+
     def test_unknown_openai_gpt_uses_closest_gpt(self):
         """An unknown GPT model should inherit the closest version, not the newest cutoff."""
         model = get_model("openai/gpt-6")
