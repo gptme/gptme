@@ -672,6 +672,12 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // a burst of log updates queues at most one scroll per animation frame.
   const scrollRAFRef = useRef<number | null>(null);
 
+  // A replaced log (e.g. the whole history after a reconnect) mounts new rows, and
+  // measuring them moves the view before the queued frame follows it to the end.
+  // onScroll must not take that for the reader leaving the end.
+  const followedRevisionRef = useRef(0);
+  const followsReplacedLogRef = useRef(false);
+
   // Monotonically-increasing counter: each scrollToBottom call increments it.
   // The inner rAF checks that its captured gen still matches before clearing
   // isAutoScrolling$, so an older cycle cannot kill a newer one mid-flight.
@@ -879,12 +885,17 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // (one per streaming token) collapse to at most one scroll per animation frame
   // instead of queuing hundreds of layout-forcing scrollHeight reads.
   useObserveEffect(conversation$?.data.log, () => {
+    const revision = conversation$?.logRevision.peek() ?? 0;
+    const replaced = revision !== followedRevisionRef.current;
+    followedRevisionRef.current = revision;
     if (!autoScrollAborted$.get()) {
       if (scrollRAFRef.current !== null) {
         cancelAnimationFrame(scrollRAFRef.current);
       }
+      if (replaced) followsReplacedLogRef.current = true;
       scrollRAFRef.current = requestAnimationFrame(() => {
         scrollRAFRef.current = null;
+        followsReplacedLogRef.current = false;
         // Re-check inside the frame: a manual scroll or a minimap jump can land
         // between scheduling and this callback, and without the recheck the
         // queued scrollToBottom would override it.
@@ -1418,6 +1429,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         ref={scrollContainerRef}
         onScroll={() => {
           if (!scrollContainerRef.current || isAutoScrolling$.get()) return;
+          if (scrollRAFRef.current !== null && followsReplacedLogRef.current) return;
           const isBottom =
             Math.abs(
               scrollContainerRef.current.scrollHeight -
