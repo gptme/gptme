@@ -30,7 +30,7 @@ import tempfile
 import threading
 import time
 import webbrowser
-from contextlib import asynccontextmanager, contextmanager, nullcontext
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -580,6 +580,9 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         super().__init__(*args, **kwargs)
         self._errors = errors
         self._can_reauthorize = can_reauthorize
+        # Keep the same-provider lock ahead of the cross-process lock, including
+        # when the latter is released for a resource request and reacquired.
+        self._flow_lock = asyncio.Lock()
         # Only touched while the SDK holds its lock around the whole flow.
         self._refresh_on_401 = False
         self._refreshing = False
@@ -677,12 +680,9 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         self, request: httpx.Request
     ) -> AsyncGenerator[httpx.Request, httpx.Response]:
         storage = self.context.storage
-        lock = (
-            _sign_in_lock(storage.path)
-            if isinstance(storage, FileTokenStorage)
-            else nullcontext()
-        )
-        async with lock:
+        async with self._flow_lock, AsyncExitStack() as locks:
+            if isinstance(storage, FileTokenStorage):
+                await locks.enter_async_context(_sign_in_lock(storage.path))
             # Refresh the snapshot before the SDK decides whether to refresh
             # preemptively: a newer sign-in may have no refresh token at all.
             await self._load_stored_sign_in()
@@ -690,7 +690,21 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
             try:
                 next_request = await flow.__anext__()
                 while True:
+                    if next_request is request:
+                        # Token writes are complete. Never hold the credential
+                        # lock while a tool call waits for response headers.
+                        await locks.aclose()
                     response = yield next_request
+                    if next_request is request and (
+                        response.status_code == 401
+                        or (
+                            response.status_code == 403
+                            and extract_field_from_www_auth(response, "error")
+                            == "insufficient_scope"
+                        )
+                    ):
+                        if isinstance(storage, FileTokenStorage):
+                            await locks.enter_async_context(_sign_in_lock(storage.path))
                     next_request = await flow.asend(response)
             except StopAsyncIteration:
                 return

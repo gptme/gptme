@@ -358,6 +358,35 @@ def test_refused_refresh_in_a_running_session_is_not_repeated(server, session):
 
 
 @pytest.mark.slow
+def test_a_waiting_tool_request_does_not_block_another_session(
+    server, session, monkeypatch
+):
+    async def run() -> None:
+        a, b = session(), session(can_prompt=False)
+        assert await a.call() == 200
+        assert await b.call() == 200
+        entered, release = asyncio.Event(), asyncio.Event()
+        original_send = a._send
+
+        async def slow(request: httpx.Request) -> httpx.Response:
+            if str(request.url) == URL:
+                entered.set()
+                await release.wait()
+            return await original_send(request)
+
+        monkeypatch.setattr(a, "_send", slow)
+        waiting = asyncio.create_task(a.call())
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=2)
+            assert await asyncio.wait_for(b.call(), timeout=1) == 200
+        finally:
+            release.set()
+            assert await waiting == 200
+
+    asyncio.run(run())
+
+
+@pytest.mark.slow
 def test_another_process_holds_the_sign_in_lock_until_it_finishes(
     server, session, tmp_path: Path
 ):
