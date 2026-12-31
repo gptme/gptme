@@ -16,7 +16,9 @@ from gptme.cli.main import main
 from gptme.util.terminal import set_env_hint
 
 
-def run_without_provider(tmp_path: Path, *args: str) -> subprocess.CompletedProcess:
+def run_without_provider(
+    tmp_path: Path, *args: str, module: str = "gptme"
+) -> subprocess.CompletedProcess:
     # A bare environment: the developer's own keys and config must not leak in.
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
@@ -28,7 +30,7 @@ def run_without_provider(tmp_path: Path, *args: str) -> subprocess.CompletedProc
     env |= {"HOME": str(home), "USERPROFILE": str(home), "PYTHONUTF8": "1"}
     env["GPTME_LOGS_HOME"] = str(home / "logs")
     return subprocess.run(
-        [sys.executable, "-m", "gptme", *args, "hello"],
+        [sys.executable, "-m", module, *args, "hello"],
         cwd=tmp_path,
         env=env,
         check=False,
@@ -131,6 +133,26 @@ def test_missing_sign_in_says_how_to_sign_in_not_a_crash(
     assert ".py:" not in output
     # ChatGPT finds out at the first request, when the prompt is saved already.
     assert ("resume with" in output) == bool(conversations(tmp_path))
+
+
+@pytest.mark.parametrize(
+    ("model", "advice"),
+    [
+        ("openai/gpt-4o-mini", "OPENAI_API_KEY not set"),
+        ("gptme/claude-sonnet-4-6", "gptme-auth login"),
+    ],
+)
+def test_llm_generate_without_a_key_prints_advice_not_a_traceback(
+    tmp_path: Path, model: str, advice: str
+):
+    result = run_without_provider(
+        tmp_path, "llm", "generate", "-m", model, module="gptme.cli.util"
+    )
+
+    assert result.returncode == 2, result.stderr
+    assert advice in result.stderr
+    assert "Traceback" not in result.stderr
+    assert result.stdout == ""
 
 
 def test_missing_key_in_a_saved_chat_keeps_it_and_says_how_to_resume(tmp_path: Path):
