@@ -12,9 +12,12 @@ _PREFIX = "GPTME_"
 
 
 def env_table_get(env: dict, key: str) -> Any | None:
-    """The non-empty value of ``key`` in a parsed ``[env]`` table, or None."""
+    """The value of ``key`` in a parsed ``[env]`` table, or None.
+
+    An empty bare value wins too: it says that this table does not set ``key``.
+    """
     bare = key.removeprefix(_PREFIX)
-    return env.get(bare) or env.get(f"{_PREFIX}{bare}")
+    return env[bare] if bare in env else env.get(f"{_PREFIX}{bare}")
 
 
 def is_effective_env_value(value: Any | None) -> bool:

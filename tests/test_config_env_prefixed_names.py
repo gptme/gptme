@@ -63,6 +63,11 @@ def test_bare_name_wins_in_one_table(user_files):
     assert Config(user=load_user_config(path)).get_env("GPTME_CHECK") == "bare"
 
 
+def test_empty_bare_name_still_wins_in_one_table(user_files):
+    path = user_files('CHECK = ""\nGPTME_CHECK = "1"')
+    assert Config(user=load_user_config(path)).get_env("GPTME_CHECK") is None
+
+
 @pytest.mark.parametrize(
     ("main", "local"), [("CHECK", "GPTME_CHECK"), ("GPTME_CHECK", "CHECK")]
 )
