@@ -373,7 +373,7 @@ describe('ConversationList', () => {
     const search = jest.spyOn(textSearch, 'useTextSearch');
     renderWithProviders(<ConversationList {...defaultProps} />, { initialSearch: 'boiler' });
     expect(search).toHaveBeenLastCalledWith('boiler');
-    fireEvent.click(screen.getByLabelText('Show starred only'));
+    fireEvent.click(screen.getByLabelText('All: show starred only'));
     expect(search).toHaveBeenLastCalledWith('');
     search.mockRestore();
   });

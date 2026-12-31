@@ -709,6 +709,41 @@ describe('useConversation', () => {
     });
   });
 
+  it('lets a second caller wait for the older page already on its way', async () => {
+    const conv$ = conversations$.get('chat-placeholder')!;
+    conv$.logOffset.set(10);
+    conv$.hasMoreBefore.set(true);
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    let resolvePage!: (data: unknown) => void;
+    (primaryClient.getConversation as jest.Mock).mockImplementationOnce(
+      () => new Promise((resolve) => (resolvePage = resolve))
+    );
+    let first!: Promise<void>;
+    let second!: Promise<void>;
+    act(() => {
+      first = result.current.loadOlderMessages();
+      second = result.current.loadOlderMessages(0);
+    });
+    let secondDone = false;
+    void second.then(() => (secondDone = true));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // Not "done" while the page is still loading: a caller that counts it as an
+    // attempt would otherwise run out of retries.
+    expect(secondDone).toBe(false);
+    expect(primaryClient.getConversation).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      resolvePage({
+        log: [{ role: 'user', content: 'older', timestamp: '2026-06-06T00:00:00.000Z' }],
+        has_more: false,
+      });
+      await Promise.all([first, second]);
+    });
+    expect(secondDone).toBe(true);
+    expect(conv$.logOffset.get()).toBe(0);
+  });
+
   it('discards an older page fetched before a reconnect resync replaced the window', async () => {
     const conv$ = conversations$.get('chat-placeholder')!;
     conv$.logOffset.set(10);

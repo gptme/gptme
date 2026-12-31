@@ -49,8 +49,8 @@ export function useOpenAtMessage({
   const pendingRef = useRef<OpenAt | null>(null);
   const toldRef = useRef<string | null>(null);
   // A page this hook asked for that has not settled. A rerun while it is on its
-  // way (a message streaming in) must not spend another retry: `loadOlder`
-  // returns at once when a page is already loading, and that is not an attempt.
+  // way (a message streaming in) must not spend another retry. A page the user
+  // asked for is waited on by `loadOlder` itself, so it settles when that one does.
   const inFlightRef = useRef(false);
   // The browser keeps the state through a reload and Back: once used, it goes.
   const forget = () => {
