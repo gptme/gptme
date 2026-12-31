@@ -337,6 +337,24 @@ def test_a_failed_create_leaves_an_empty_directory_empty(
     assert list(dest.iterdir()) == [], "a retry would be refused"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="runs a #!/bin/sh script")
+def test_a_failed_cleanup_keeps_the_error_and_frees_the_claim(
+    tmp_path: Path, template: Path
+):
+    dest = tmp_path / "new-agent"
+    dest.mkdir()
+    (template / "fail").touch()
+
+    with (
+        patch.object(Path, "unlink", side_effect=PermissionError("read-only")),
+        pytest.raises(WorkspaceError, match="Fork command failed"),
+    ):
+        _create_in(dest, template, DEFAULT_FORK_SCRIPT)
+
+    assert (dest / "NAME").exists(), "the cleanup didn't fail"
+    assert not list(tmp_path.glob(".*")), "the claim would block every retry"
+
+
 def test_create_workspace_refuses_a_file_or_a_filled_directory(tmp_path: Path):
     filled = tmp_path / "filled"
     filled.mkdir()

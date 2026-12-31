@@ -12,6 +12,7 @@ Key functions:
 - init_conversation: Initialize first conversation for agent
 """
 
+import contextlib
 import logging
 import os
 import re
@@ -132,12 +133,17 @@ def _is_missing_or_empty(path: Path) -> bool:
 
 
 def _remove_contents(directory: Path) -> None:
-    """Empty *directory* as far as possible, but keep the directory itself."""
-    for entry in directory.iterdir():
-        if entry.is_dir() and not entry.is_symlink():
-            shutil.rmtree(entry, ignore_errors=True)
-        else:
-            entry.unlink(missing_ok=True)
+    """Empty *directory* as far as possible, but keep the directory itself.
+
+    Never raises an ``OSError``: that would hide the error being cleaned up after.
+    """
+    with contextlib.suppress(OSError):
+        for entry in list(directory.iterdir()):
+            with contextlib.suppress(OSError):
+                if entry.is_dir() and not entry.is_symlink():
+                    shutil.rmtree(entry, ignore_errors=True)
+                else:
+                    entry.unlink(missing_ok=True)
 
 
 def create_workspace_from_template(
