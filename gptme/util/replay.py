@@ -64,9 +64,11 @@ def score_messages_bm25(
             conn.executemany(
                 "INSERT INTO msgs VALUES (?, ?)",
                 [
-                    (str(msg.get("content", "")), i)
+                    (msg["content"], i)
                     for i, msg in enumerate(messages)
-                    if msg.get("content")
+                    if isinstance(msg, dict)
+                    and isinstance(msg.get("content"), str)
+                    and msg["content"]
                 ],
             )
 
@@ -94,9 +96,11 @@ def _read_master_messages(logfile: Path) -> list[dict]:
                 line = line.strip()
                 if line:
                     try:
-                        messages.append(json.loads(line))
+                        entry = json.loads(line)
                     except json.JSONDecodeError:
-                        pass
+                        continue
+                    if isinstance(entry, dict):
+                        messages.append(entry)
     except FileNotFoundError:
         logger.debug(f"Master log not found: {logfile}")
     return messages
@@ -183,10 +187,12 @@ def inject_relevant_evidence(
             break
 
         raw = master_messages[msg_idx]
+        if not isinstance(raw, dict):
+            continue
         content = raw.get("content", "")
         role = raw.get("role", "")
 
-        if not content or content in existing_content:
+        if not isinstance(content, str) or not content or content in existing_content:
             continue
 
         est_tokens = max(1, len(content) // 4)

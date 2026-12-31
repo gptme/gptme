@@ -5,6 +5,7 @@ import json
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 from gptme.llm.models.resolution import _default_model_var
@@ -612,3 +613,62 @@ def test_inject_skips_oversized_candidate_for_smaller_match(tmp_path: Path):
     injected = [m for m in result if "[Evidence from earlier" in m.content]
     assert len(injected) == 1
     assert small in injected[0].content
+
+
+def test_read_master_messages_skips_non_object_json_lines(tmp_path: Path):
+    """Non-object JSON lines (null, list, scalar) should be skipped, not crash replay."""
+    logfile = tmp_path / "conversation.jsonl"
+    logfile.write_text(
+        'null\n[]\n"hello"\n123\n{"role": "user", "content": "valid entry"}\n',
+        encoding="utf-8",
+    )
+
+    messages = _read_master_messages(logfile)
+
+    assert messages == [{"role": "user", "content": "valid entry"}]
+
+
+def test_score_messages_bm25_skips_non_dict_and_non_string_content():
+    """Malformed message entries and non-string content should be ignored safely."""
+    messages: list[Any] = [
+        None,
+        [],
+        "stray line",
+        {"role": "user", "content": ["foobarbaz", "list-content"]},
+        {"role": "user", "content": {"text": "foobarbaz"}},
+        {"role": "assistant", "content": "foobarbaz valid match"},
+    ]
+
+    results = score_messages_bm25(messages, "foobarbaz")
+
+    assert len(results) == 1
+    assert results[0][0] == 5
+
+
+def test_inject_skips_non_object_lines_and_non_string_content(tmp_path: Path):
+    """Evidence replay should ignore non-dict rows and non-string content without raising."""
+    logfile = tmp_path / "conversation.jsonl"
+    logfile.write_text(
+        "\n".join(
+            [
+                "null",
+                "[]",
+                json.dumps({"role": "user", "content": ["foobarbaz", "detail"]}),
+                json.dumps(
+                    {"role": "assistant", "content": "foobarbaz recovered answer"}
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    working = [
+        Message("system", "sys", pinned=True),
+        Message("user", "tell me about foobarbaz"),
+    ]
+
+    result = inject_relevant_evidence(working, logfile, top_k=3)
+
+    injected = [m for m in result if "[Evidence from earlier" in m.content]
+    assert len(injected) == 1
+    assert "foobarbaz recovered answer" in injected[0].content
