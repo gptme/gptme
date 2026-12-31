@@ -44,6 +44,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .guards._grep_options import GREP_VARIABLES
 from .util.install import get_extras_install_command
 from .util.workspace import get_sandbox_root
 
@@ -250,7 +251,7 @@ def sandbox_shell_cmd(
     Every shell entry point (the persistent shell and background jobs) must
     go through this so none of them escapes the configured sandbox.
     Raises RuntimeError when the requested backend is unavailable.
-    ``env`` is None when the sandbox is off (inherit os.environ).
+    ``env`` is None when it is os.environ unchanged (the sandbox is off).
 
     ``workspace`` defaults to :func:`gptme.util.workspace.get_sandbox_root` —
     the session's initial workspace, *not* the caller's live cwd. Binding the
@@ -279,7 +280,12 @@ def sandbox_shell_cmd(
         else:
             cmd = wrap_shell_cmd(sandbox, cmd)
             logger.info("Sandboxed shell: %s", " ".join(cmd))
-    return cmd, build_env(sandbox)
+    env = build_env(sandbox)
+    inherited = os.environ if env is None else env
+    if any(name in inherited for name in GREP_VARIABLES):
+        # The guards judge grep's options as if these were not set.
+        env = {k: v for k, v in inherited.items() if k not in GREP_VARIABLES}
+    return cmd, env
 
 
 def _parse_size(value: str) -> int:

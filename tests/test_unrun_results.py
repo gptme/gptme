@@ -291,6 +291,106 @@ def ran(command, output="", code=0):
 
 
 @pytest.mark.parametrize(
+    "reply",
+    [
+        "<shell>cat queue.py</shell>",
+        "I look.\n\n<shell>\nls\ncat queue.py\n</shell>\n",
+        '<save path="a.py">\nprint(1)\n</save>',
+        "<think>\nI read it.\n</think>\n\n<shell>\nls\n</shell>",
+        "```text\na\n```\n\n<shell>ls</shell>",
+        '<save path="a.py">\n```python\nprint(1)\n```\n</save>',
+        "<shell cat queue.py>\n<shell cat cues.txt>",
+    ],
+)
+def test_a_call_written_as_a_tag_is_asked_for_again(reply):
+    note = correction_after_step(chat(reply, tool_format="markdown"))
+    assert note is not None
+    assert (note.metadata or {}).get("unrun_correction") == "tag"
+    assert "nothing ran" in note.content
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Use the `<shell>` tag, and close it with </shell>",
+        "```html\n<shell>ls</shell>\n```",
+        "Write it so:\n\n```html\n<shell>\nls\n```\n\nand end with </shell>",
+        "```html\n<shell ls>",
+        "<section>\nHello\n</section>",
+        "Usage:\n<shell>",
+        "It is written <shell ls>",
+        "a.sh <shell script>",
+        "<shell>ls</shell> is how the page marks a command.",
+        "Done.\n<think>\n<shell>ls</shell>",
+        f"{CALL}\n\n<shell>ls</shell>",
+    ],
+)
+def test_a_tag_that_is_no_attempted_call_is_left_alone(reply):
+    assert correction_after_step(chat(reply, tool_format="markdown")) is None
+
+
+def test_a_tag_is_not_judged_in_another_tool_format():
+    assert correction_after_step(chat("<shell>ls</shell>", tool_format="tool")) is None
+
+
+def test_a_tag_in_a_compaction_checkpoint_is_left_alone():
+    ask = Message(
+        "user", "Summarize.", metadata={"compaction_checkpoint_view": "compacted-001"}
+    )
+    reply = chat("<shell>ls</shell>", tool_format="markdown")[-1]
+    assert correction_after_step([Message("user", "hi"), reply]) is not None
+    assert correction_after_step([ask, reply]) is None
+
+
+@pytest.mark.parametrize("tool_format", ["markdown", "xml", "tool"])
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "<think>\nLet me write the script.\n</think>\n",
+        "<think>\nBoth files are saved:\n```\n1. Harbor\n```\n</think>",
+        "<think>\nLet me run it.",
+    ],
+)
+def test_a_reply_that_is_only_thinking_is_asked_for_more(reply, tool_format):
+    log = chat(reply, tool_format=tool_format)
+    for _ in range(2):
+        note = correction_after_step(log)
+        assert note is not None
+        assert (note.metadata or {}).get("unrun_correction") == "thinking"
+        assert ("```save hello.py" in note.content) == (tool_format == "markdown")
+        log += [note, log[-1]]
+    assert correction_after_step(log) is None
+
+
+@pytest.mark.parametrize(
+    ("reply", "metadata"),
+    [
+        ("", {}),
+        ("<think>\nEasy.\n</think>\n\n4", {}),
+        ("<think>\nI look.\n</think>\n\n" + CALL, {}),
+        (
+            '<think>\nI look.\n</think>\n@shell(call-1): {"command": "ls"}',
+            {"tool_format": "tool"},
+        ),
+        # Cut off by the length limit: another try would be cut off again.
+        ("<think>\nLet me", {"incomplete": True}),
+    ],
+)
+def test_other_replies_are_not_taken_for_only_thinking(reply, metadata):
+    log = chat(reply, **{"tool_format": "markdown", **metadata})
+    assert correction_after_step(log) is None
+
+
+def test_a_model_that_keeps_writing_tags_ends_its_turn():
+    log = chat("<shell>ls</shell>", tool_format="markdown")
+    for _ in range(2):
+        note = correction_after_step(log)
+        assert note is not None
+        log += [note, log[-1]]
+    assert correction_after_step(log) is None
+
+
+@pytest.mark.parametrize(
     "history",
     [
         [],

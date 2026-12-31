@@ -36,8 +36,8 @@ OPTIONS:
   --yes, -y     Non-interactive (skip confirmation prompts)
   --help, -h    Show this help
 
-Run it again without --dev, --extras or --no-extras to update gptme. If uv installed it,
-the extras and packages you added stay.
+Run it again without --dev, --extras or --no-extras to update gptme. The extras and
+packages you added stay. If they can't, it says so before it asks to proceed.
 
 EXAMPLES:
   # Default install (gptme with browser support)
@@ -69,8 +69,24 @@ resolve() (
       *)  file=$(dirname "$file")/$link ;;
     esac
   done
-  printf '%s/%s\n' "$(CDPATH='' cd -P -- "$(dirname "$file")" && pwd)" "${file##*/}"
+  # The folder is gone when a link was left behind, as by a pipx environment deleted by hand.
+  printf '%s/%s\n' "$(CDPATH='' cd -P -- "$(dirname "$file")" 2>/dev/null && pwd)" "${file##*/}"
 )
+
+# The newest gptme that a version limit such as "<0.40" allows, or without one if it is
+# empty. Prints nothing if uv can't tell. For the Pythons that the update may choose, not
+# the one gptme has now: that can be too old for the newest gptme. Not from the current
+# directory: a project there can have uv settings of its own.
+newest() (
+  cd / && printf 'gptme%s\n' "$1" | uv pip compile --quiet --no-deps --no-header --no-annotate \
+    --python "$UV_PYTHON_RANGE" - 2>/dev/null
+)
+
+# Same range as UV_PYTHON_RANGE. An older Python makes pipx install an old gptme release
+# without saying so; 3.15 has no tree-sitter wheel.
+python_ok() {
+  "$1" -c 'import sys; sys.exit(not ((3, 11, 5) <= sys.version_info[:3] < (3, 15)))' 2>/dev/null
+}
 
 confirm() {
   [ "$YES" -eq 1 ] && return 0
@@ -139,12 +155,24 @@ export PATH
 
 say "Detecting package manager..."
 
-if has uv; then
+# The environment of a gptme that pipx installed. Found by its link, so also when its Python is gone.
+PIPX_ENV=
+PIPX_LINK="${PIPX_BIN_DIR:-$HOME/.local/bin}/gptme"
+if [ -L "$PIPX_LINK" ]; then
+  PIPX_ENV=$(dirname "$(dirname "$(resolve "$PIPX_LINK")")")
+  # Under another name, gptme was injected into some other tool: pipx can't update it there.
+  [ "${PIPX_ENV##*/}" = gptme ] && [ -f "$PIPX_ENV/pipx_metadata.json" ] || PIPX_ENV=
+fi
+
+if [ -n "$PIPX_ENV" ] && has pipx &&
+  { python_ok "$PIPX_ENV/bin/python" || python_ok python3; }; then
+  # Also when there is uv: it would install a second gptme, without what the user added.
+  INSTALLER="pipx"
+  ok "Found pipx, which installed your gptme"
+elif has uv; then
   INSTALLER="uv"
   ok "Found uv"
-elif has pipx && python3 -c 'import sys; sys.exit(not ((3, 11, 5) <= sys.version_info[:3] < (3, 15)))' 2>/dev/null; then
-  # Same range as UV_PYTHON_RANGE. An older Python makes pipx install an old gptme
-  # release without saying so; 3.15 has no tree-sitter wheel.
+elif has pipx && python_ok python3; then
   INSTALLER="pipx"
   ok "Found pipx"
 else
@@ -155,11 +183,11 @@ else
   ok "No uv, and no pipx with Python 3.11.5+; uv will be installed first"
 fi
 
-# --- look for a gptme that uv installed ---
+# --- look for an installed gptme ---
 UPDATE=0
 INSTALLED=
 if [ "$INSTALLER" = "uv" ] && [ "$BOOTSTRAP_UV" -eq 0 ]; then
-  # Before 0.4.20 uv can't update within a range of Pythons, and installing anew would
+  # Before 0.4.17 uv can't update within a range of Pythons, and installing anew would
   # remove what the user added.
   if [ "$CHOSEN" -eq 0 ] && [ -d "$(uv tool dir 2>/dev/null)/gptme" ] &&
     ! uv tool upgrade --python "$UV_PYTHON_RANGE" --help >/dev/null 2>&1; then
@@ -175,12 +203,15 @@ if [ "$INSTALLER" = "uv" ] && [ "$BOOTSTRAP_UV" -eq 0 ]; then
     warn "uv can't update your installed gptme (its reason is above, if it gave one). This installs"
     warn "gptme anew. Other extras and packages you added will be gone; add them again after it."
   fi
+elif [ "$INSTALLER" = "pipx" ] && [ -n "$PIPX_ENV" ] && [ "$CHOSEN" -eq 0 ]; then
+  UPDATE=1
 fi
 
 # --- show plan ---
 if [ "$UPDATE" -eq 1 ]; then
   say "Updating: gptme"
-  printf '  from:     %s\n' "${INSTALLED#gptme }"
+  # pipx says it itself.
+  [ -z "$INSTALLED" ] || printf '  from:     %s\n' "${INSTALLED#gptme }"
   printf '  keeping:  the extras and packages you added\n'
 else
   say "Installing: gptme"
@@ -201,13 +232,28 @@ fi
 
 if [ "$UPDATE" -eq 1 ]; then
   case "$INSTALLED" in
-    *"[required: =="*)
-      warn "gptme is pinned to this version, so it stays there. To get the newest one, name every"
-      warn "extra you want: curl -sSf $SCRIPT_URL | sh -s -- --extras browser"
-      warn "Other extras and packages you added will be gone; add them again after it." ;;
+    # Not pipx: its update goes past a limit.
+    *"[required: "*"<"*|*"[required: "*"=="*|*"[required: "*"~="*|*"[required: "*"!="*)
+      LIMIT=${INSTALLED#*"[required: "}
+      NEWEST=$(newest "" || true)
+      # Limits such as "<2" allow the newest one: nothing to say then.
+      if [ -z "$NEWEST" ] || [ "$(newest "${LIMIT%%]*}" || true)" != "$NEWEST" ]; then
+        warn "gptme was installed with a version limit (after \"required\" above) and stays within it."
+        warn "To get the newest one, name every extra you want:"
+        warn "  curl -sSf $SCRIPT_URL | sh -s -- --extras browser"
+        warn "Other extras and packages you added will be gone; add them again after it."
+      fi ;;
   esac
 elif [ -n "$INSTALLED" ]; then
   warn "This replaces your installed gptme. Other extras and packages you added will be gone."
+elif [ -n "$PIPX_ENV" ] && [ "$INSTALLER" = "uv" ]; then
+  if has pipx; then
+    warn "pipx installed your gptme, but neither its Python nor python3 is version 3.11.5 to 3.14."
+  else
+    warn "pipx installed your gptme, but the pipx command was not found."
+  fi
+  warn "The gptme from uv takes its place."
+  warn "Other extras and packages you added will be gone; add them again after it."
 fi
 
 if ! confirm "Proceed with installation?"; then
@@ -236,9 +282,26 @@ case "$INSTALLER" in
     BIN_DIR=$(uv tool dir --bin)
     ;;
   pipx)
-    # --force handles re-installs cleanly (plain install exits 1 if already installed).
-    # --python is the interpreter checked above; pipx would otherwise use its own.
-    pipx install --force --python python3 "$PKG"
+    if [ -n "$PIPX_ENV" ] && ! python_ok "$PIPX_ENV/bin/python"; then
+      # Gone since a system upgrade, or too old for a new gptme. The commands below keep
+      # that Python, `install --force --python` too; this one moves gptme and what was
+      # added to it. It removes the old environment first. So if it fails after that, an
+      # install with options can still start anew.
+      if ! pipx reinstall --python python3 gptme; then
+        [ ! -d "$PIPX_ENV" ] ||
+          die "pipx could not move gptme to a newer Python (its reason is above)."
+        [ "$UPDATE" -eq 0 ] ||
+          die "pipx removed gptme, but could not install it again (its reason is above). Your chats and settings are still there. Run this installer again to install gptme; extras and packages you added have to be added again."
+      fi
+    fi
+    if [ "$UPDATE" -eq 1 ]; then
+      pipx upgrade gptme
+    else
+      # --force handles re-installs cleanly (plain install exits 1 if already installed).
+      # --python is the interpreter checked above; pipx would otherwise use its own. An
+      # environment that is there keeps its Python, which was checked too.
+      pipx install --force --python python3 "$PKG"
+    fi
     BIN_DIR="${PIPX_BIN_DIR:-$HOME/.local/bin}"
     ;;
 esac

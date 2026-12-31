@@ -765,7 +765,7 @@ jobs:
         TERM: xterm
         MODEL: local/test
       run: |
-        uv run pytest -v tests/test_prompt_agent_file_walk.py tests/test_guards_grep_filter_reading.py tests/test_guards_grep_on_a_mac.py
+        uv run pytest -v tests/test_prompt_agent_file_walk.py tests/test_guards_grep_filter_reading.py tests/test_guards_grep_on_a_mac.py tests/test_guards_grep_options.py
 
   # Quick lockfile health check: verifies that [dependency-groups] resolves
   # and the installed env satisfies the two most basic CLI smoke tests.
