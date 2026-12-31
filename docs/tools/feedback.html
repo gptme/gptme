@@ -645,7 +645,9 @@ the tool-confirmation hook. Auto-confirm, <code class="docutils literal notransl
 “Accept this turn” and a saved “Accept for this session” policy all act on tool
 confirmations only, so none of them can answer it. Where no person can be
 asked (a non-interactive run without a terminal), nothing is sent.</p>
-<p><strong>What is sent.</strong> Only what the agent wrote in the report fields, after secret
+<p>Users can also report a problem themselves: type <code class="docutils literal notranslate"><span class="pre">/feedback</span></code> and what went
+wrong. The first line becomes the title.</p>
+<p><strong>What is sent.</strong> Only what the report fields contain, after secret
 redaction and length limits, plus environment metadata. The PostHog payload
 includes the gptme version, OS, model, instance id and conversation id when
 available. The GitHub draft includes the gptme and Python versions, OS and
