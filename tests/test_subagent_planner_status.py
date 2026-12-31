@@ -430,6 +430,84 @@ def test_planner_keyboard_interrupt_cancels_launched_child(monkeypatch, tmp_path
                 _subagent_results.pop(run.agent_id, None)
 
 
+@pytest.mark.parametrize("execution_mode", ["sequential", "parallel"])
+def test_planner_interrupt_at_monitor_start_completes_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    execution_mode: Literal["sequential", "parallel"],
+) -> None:
+    """Ctrl+C after monitor startup must cancel and release its dispatch wait."""
+    from gptme.tools.subagent.stop import STOPPED_BY_USER
+
+    cli = importlib.import_module("gptme.cli.main")
+    planner_module = importlib.import_module("gptme.tools.subagent.planner")
+    models = importlib.import_module("gptme.llm.models")
+    profiles = importlib.import_module("gptme.profiles")
+    monkeypatch.setattr(cli, "get_logdir", lambda name: tmp_path / name)
+    monkeypatch.setattr(models, "get_default_model", lambda: None)
+    monkeypatch.setattr(profiles, "get_profile", lambda _: None)
+    agent_id = f"planner-monitor-start-{execution_mode}"
+    entered = threading.Event()
+    dispatch_events: list[threading.Event] = []
+    original_monitor = planner_module.monitor_planner
+    original_start = threading.Thread.start
+
+    def monitor(
+        planner: Subagent,
+        dispatched: threading.Event,
+        children: list[Subagent],
+        timer: threading.Timer | None,
+    ) -> None:
+        dispatch_events.append(dispatched)
+        entered.set()
+        original_monitor(planner, dispatched, children, timer)
+
+    def interrupt_after_start(thread: threading.Thread) -> None:
+        original_start(thread)
+        # The caller already holds the registry lock during monitor startup.
+        is_monitor = any(
+            sa.agent_id == agent_id and sa.thread is thread for sa in _subagents
+        )
+        if is_monitor:
+            assert entered.wait(2)
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(planner_module, "monitor_planner", monitor)
+    monkeypatch.setattr(threading.Thread, "start", interrupt_after_start)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            subagent(
+                agent_id,
+                "context",
+                mode="planner",
+                execution_mode=execution_mode,
+                subtasks=[{"id": "a", "description": "must not launch"}],
+            )
+        with _subagents_lock:
+            planner = next(sa for sa in _subagents if sa.agent_id == agent_id)
+            assert not any(sa.agent_id == f"{agent_id}-a" for sa in _subagents)
+        assert planner.thread is not None
+        planner.thread.join(2)
+        assert not planner.thread.is_alive()
+        assert subagent_status(agent_id)["status"] == "cancelled"
+        assert subagent_status(agent_id)["result"] == STOPPED_BY_USER
+        assert planner.queued_notice is None
+        assert dispatch_events[0].is_set()
+    finally:
+        # Release the old implementation's stranded monitor even on RED.
+        for dispatched in dispatch_events:
+            dispatched.set()
+        with _subagents_lock:
+            runs = [sa for sa in _subagents if sa.agent_id == agent_id]
+        for run in runs:
+            if run.thread:
+                run.thread.join(3)
+        with _subagents_lock:
+            _subagents[:] = [sa for sa in _subagents if sa not in runs]
+        with _subagent_results_lock:
+            _subagent_results.pop(agent_id, None)
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("use_subprocess", [False, True])
 @pytest.mark.parametrize("execution_mode", ["sequential", "parallel"])

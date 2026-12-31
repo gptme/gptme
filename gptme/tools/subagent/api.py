@@ -1017,13 +1017,13 @@ def _spawn_subagent(
             )
             _timer.daemon = True
 
-        with _subagents_lock:
-            _subagents.append(sa)
-            with _subagent_results_lock:
-                _subagent_results.pop(agent_id, None)
-            # Readers cannot observe a registered planner without a live monitor.
-            monitor.start()
         try:
+            with _subagents_lock:
+                _subagents.append(sa)
+                with _subagent_results_lock:
+                    _subagent_results.pop(agent_id, None)
+                # Readers cannot observe a registered planner without a live monitor.
+                monitor.start()
             persist_subagent_meta(sa)
             if _timer is not None:
                 _timer.start()
