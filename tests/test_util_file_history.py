@@ -583,6 +583,40 @@ def test_undo_shows_the_differences_before_it_asks_again(
     assert file.read_text().startswith("keep\nafter")  # "n": nothing taken back
 
 
+def test_undo_differences_keep_tabs_readable_and_can_be_stopped(
+    manager, tmp_path, monkeypatch, capsys
+):
+    from gptme.commands import session
+    from gptme.util import interrupt
+
+    file, empty = tmp_path / "Makefile", tmp_path / "empty.txt"
+    file.write_text("all:\n")
+    write_text_preserving_original(file, "all:\n\tmake x\n", newline="\n")
+    write_text_preserving_original(empty, "", newline="\n")
+    answers = iter(["d", "d", "n"])
+    monkeypatch.setattr("gptme.util.prompt.prompt_alert", lambda q: next(answers))
+    monkeypatch.setattr("gptme.config.trust.can_prompt", lambda: True)
+    real, calls = file_history.diff_lines, []
+
+    def diff_lines(*args):
+        calls.append(interrupt._interruptible_var.get())
+        if len(calls) == 3:  # Ctrl-C while the second "d" compares the files
+            raise KeyboardInterrupt
+        return real(*args)
+
+    monkeypatch.setattr(file_history, "diff_lines", diff_lines)
+    session._offer_take_back(manager.logdir, current_turn(manager))
+
+    out = capsys.readouterr().out
+    assert "+    make x" in out and "x09" not in out
+    assert "an empty file" in out
+    assert "Stopped showing" in out
+    assert calls == [True] * 3  # Ctrl-C is only heard while this is set
+    assert not interrupt._interruptible_var.get()
+    assert next(answers, None) is None  # asked again after the stop
+    assert file.read_text() == "all:\n\tmake x\n"
+
+
 def test_undoing_several_turns_offers_each_despite_the_age_limit(
     manager, tmp_path, monkeypatch
 ):

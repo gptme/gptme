@@ -327,10 +327,11 @@ def _print_differences(logdir: Path, turn: str, paths: list[Path]) -> None:
         if lines is None:
             print("  cannot be shown (not text, too large, or not readable)")
         elif not lines:
-            print("  no difference in its lines")
+            print("  the same lines (an empty file, or only line endings differ)")
         else:
             for line in lines[:_MAX_SHOWN_DIFF_LINES]:
-                shown = sanitize_for_prompt(line)
+                # A tab would be shown as \x09; the first character is the diff's own.
+                shown = sanitize_for_prompt(line[:1] + line[1:].expandtabs(4))
                 cut = " ..." if len(shown) > _MAX_SHOWN_DIFF_WIDTH else ""
                 print(f"  {shown[:_MAX_SHOWN_DIFF_WIDTH]}{cut}")
             if len(lines) > _MAX_SHOWN_DIFF_LINES:
@@ -345,6 +346,7 @@ def _offer_take_back(logdir: Path, turn: str, keep: tuple[str, ...] = ()) -> Non
     """
     from ..config.trust import can_prompt, sanitize_for_prompt
     from ..util import file_history
+    from ..util.interrupt import interruptible
 
     def shown(path: Path) -> str:
         # The model chose the name: no escape sequence or line break of its own.
@@ -369,7 +371,11 @@ def _offer_take_back(logdir: Path, turn: str, keep: tuple[str, ...] = ()) -> Non
         return
     question = "Take the files back too? [y/N/d = show differences]"
     while (answer := _answer(question)) in ("d", "diff"):
-        _print_differences(logdir, turn, found.changed + found.created)
+        try:
+            with interruptible():  # comparing two large files can take long
+                _print_differences(logdir, turn, found.changed + found.created)
+        except KeyboardInterrupt:
+            print("\nStopped showing the differences.")
     if answer not in ("y", "yes"):
         return
     done = file_history.take_back(logdir, turn, keep=keep)
