@@ -5,7 +5,6 @@ Complex grep patterns are conservative rather than evaluated with unbounded
 backtracking. File contents never enter refusal messages.
 """
 
-import fnmatch
 import glob
 import itertools
 import os
@@ -24,6 +23,8 @@ from ._credential_captured_stdin import hoisted_operands
 from ._credential_output import _SHELLS, _command_string, _last_command, _unwrap
 from ._credential_words import _hoisted_words, _split_words, argument_word
 from ._glob_reading import (
+    _dot_folders,
+    _via_dot_folder,
     bash_glob_pattern,
     filter_matches,
     glob_matches,
@@ -989,26 +990,6 @@ def _touching(arguments: Iterable["Node"]) -> list[list["Node"]]:
         else:
             words.append([argument])
     return words
-
-
-def _dot_folders(component: str) -> list[str]:
-    """The folders a glob such as `.*` or `.?` stands for in bash before 5.2.
-
-    `..` holds the current folder, but is only looked at a few levels down. So
-    `.` is given with it.
-    """
-    if not component.startswith(".") or not glob.has_magic(component):
-        return []
-    component = bash_glob_pattern(component)
-    return [".", ".."] if fnmatch.fnmatchcase("..", component) else []
-
-
-def _via_dot_folder(path: str) -> bool:
-    """Whether a match is, or is below, the `.` or `..` that `.*` stands for.
-
-    The first part is the folder that `_expand` starts in, which can be `.` too.
-    """
-    return not {".", ".."}.isdisjoint(path.split(os.sep)[1:])
 
 
 def _expand(

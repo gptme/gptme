@@ -2,6 +2,7 @@
 
 import fnmatch
 import glob
+import os
 import re
 from collections.abc import Sequence
 
@@ -193,3 +194,23 @@ def operand_spellings(path: str, operand: str) -> list[str]:
             if parts[i] not in ("", ".") and names:
                 parts[i] = names.pop()
     return ["/".join(parts), *([operand, path] if unclear else [])]
+
+
+def _dot_folders(component: str) -> list[str]:
+    """The folders a glob such as `.*` or `.?` stands for in bash before 5.2.
+
+    `..` holds the current folder, but is only looked at a few levels down. So
+    `.` is given with it.
+    """
+    if not component.startswith(".") or not glob.has_magic(component):
+        return []
+    component = bash_glob_pattern(component)
+    return [".", ".."] if fnmatch.fnmatchcase("..", component) else []
+
+
+def _via_dot_folder(path: str) -> bool:
+    """Whether a match is, or is below, the `.` or `..` that `.*` stands for.
+
+    The first part is the folder that `_expand` starts in, which can be `.` too.
+    """
+    return not {".", ".."}.isdisjoint(path.split(os.sep)[1:])
