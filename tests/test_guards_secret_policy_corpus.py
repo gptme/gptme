@@ -289,6 +289,8 @@ def test_following_recursive_search_refuses_symlink_directories(
 def test_review_repros_with_real_readers(
     tree: Path, command: str, expected: str
 ) -> None:
+    if command.startswith("diff ") and sys.platform == "darwin":
+        pytest.skip("--from-file is an option of GNU diff")
     # Only synthetic fixtures reach these readers. Capture stdout: never replay
     # credential reads against the developer's workspace.
     (tree / "links").mkdir()
