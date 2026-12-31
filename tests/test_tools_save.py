@@ -1028,3 +1028,23 @@ def test_execute_with_confirmation_marks_swallowed_error_failed(
     )
     assert messages[-1].content.startswith("Error during execution:")
     assert (messages[-1].metadata or {}).get("tool_status") == "failed"
+
+
+def test_save_keeps_the_byte_order_mark(tmp_path: Path):
+    """Windows PowerShell 5.1 and Excel need the mark to read a file as UTF-8."""
+    path = tmp_path / "a.ps1"
+    path.write_bytes("\ufeffWrite-Host 'Grüße'\r\n".encode())
+    content = "Write-Host 'Grüße!'\n"
+
+    preview = preview_save(content, path)
+    list(execute_save(content, [str(path)], None))
+
+    assert preview and "\ufeff" not in preview.replace("\ufeffWrite", "Write")
+    assert path.read_bytes() == "\ufeffWrite-Host 'Grüße!'\r\n".encode()
+
+    # The mark itself is not doubled, and a new file gets none
+    list(execute_save("\ufeff" + content, [str(path)], None))
+    assert path.read_bytes() == "\ufeffWrite-Host 'Grüße!'\r\n".encode()
+    new = tmp_path / "b.ps1"
+    list(execute_save(content, [str(new)], None))
+    assert new.read_bytes() == content.encode()

@@ -60,6 +60,7 @@ from .base import (
     ToolSpec,
     ToolUse,
     file_newline,
+    keep_bom,
     read_text_lf,
 )
 
@@ -1289,6 +1290,8 @@ def execute_hashline_edit(
             "Call `read` to get a fresh snapshot and retry.",
         )
         return
+
+    updated = keep_bom(live_content, updated)
 
     # Write via the shared atomic writer (stage beside the target, then
     # os.replace), keeping the file's line endings. Like patch/save, it refuses

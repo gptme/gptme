@@ -1907,6 +1907,18 @@ def read_text_lf(path: Path) -> str:
     return path.read_bytes().decode("utf-8").replace("\r\n", "\n")
 
 
+def keep_bom(original: str, content: str) -> str:
+    """Return ``content`` with the byte order mark that ``original`` starts with.
+
+    A model sees the mark as an invisible character at best, so it leaves it out
+    when it writes the first line again. Windows PowerShell 5.1 and Excel need it
+    to read a file as UTF-8.
+    """
+    if content and original.startswith("\ufeff") and not content.startswith("\ufeff"):
+        return "\ufeff" + content
+    return content
+
+
 def file_newline(path: Path) -> str:
     """Return the dominant line ending of an existing file: ``"\\r\\n"`` or ``"\\n"``.
 

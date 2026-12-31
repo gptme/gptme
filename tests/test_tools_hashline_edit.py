@@ -1941,3 +1941,16 @@ def test_hashline_edit_preserves_trailing_content_cr(
     assert "applied" in messages[0].lower()
     last = b"LAST" if mode == "edit" else b"last"
     assert target.read_bytes() == b"first\r\r\nnew\r\n" + last + b"\r\n"
+
+
+def test_edit_of_the_first_line_keeps_the_byte_order_mark(tmp_path):
+    path = tmp_path / "a.csv"
+    path.write_bytes("\ufeffone\r\ntwo\r\n".encode())
+    tag = store_snapshot(str(path), read_text_lf(path))
+
+    msgs = _msgs(
+        execute_hashline_edit(f"[{path}#{tag}]\nPUT 1.=1:\n+uno\n", [str(path)], None)
+    )
+
+    assert "applied" in msgs[-1], msgs
+    assert path.read_bytes() == "\ufeffuno\r\ntwo\r\n".encode()
