@@ -1165,7 +1165,12 @@ class TestTasksCreateWorkspace:
 
     @pytest.mark.parametrize(
         ("target_repo", "cloned"),
-        [("acme/widgets", True), ("acme/widgets", False), ("widgets", False)],
+        [
+            ("acme/widgets", True),
+            ("acme/widgets", False),
+            ("widgets", False),
+            ("acme/..", False),
+        ],
     )
     def test_first_message_says_when_the_clone_failed(
         self, client, logs_dir: Path, target_repo: str, cloned: bool
@@ -1191,7 +1196,8 @@ class TestTasksCreateWorkspace:
                 },
             )
         assert resp.status_code == 201, resp.json
-        assert resp.json["workspace"].endswith("/widgets") is cloned
+        folder = "workspace/widgets" if cloned else "workspace"
+        assert resp.json["workspace"].endswith(f"/{resp.json['id']}/{folder}")
         (conversation_id,) = resp.json["conversation_ids"]
         log = (logs_dir / conversation_id / "conversation.jsonl").read_text()
         first = json.loads(log.splitlines()[-1])

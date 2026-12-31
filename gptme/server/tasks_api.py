@@ -861,7 +861,10 @@ def setup_task_workspace(task_id: str, target_repo: str | None = None) -> Path:
 
     if target_repo and "/" in target_repo:
         # Validate target_repo format (owner/repo)
-        if not re.match(r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$", target_repo):
+        # "owner/.." would be the folder above the workspace.
+        if not re.match(
+            r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$", target_repo
+        ) or target_repo.endswith("/.."):
             logger.error(f"Invalid target_repo format: {target_repo}")
             return workspace
 
