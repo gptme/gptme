@@ -681,11 +681,17 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
     ) -> AsyncGenerator[httpx.Request, httpx.Response]:
         storage = self.context.storage
         async with self._flow_lock, AsyncExitStack() as locks:
-            if isinstance(storage, FileTokenStorage):
-                await locks.enter_async_context(_sign_in_lock(storage.path))
-            # Refresh the snapshot before the SDK decides whether to refresh
-            # preemptively: a newer sign-in may have no refresh token at all.
-            await self._load_stored_sign_in()
+            if not self._initialized:
+                await self._initialize()
+            # A working access token needs neither a cache reload nor the
+            # cross-process lock: another session may be waiting for consent
+            # with a replacement registration that has no tokens yet.
+            if not self.context.is_token_valid():
+                if isinstance(storage, FileTokenStorage):
+                    await locks.enter_async_context(_sign_in_lock(storage.path))
+                # Reload before the SDK decides to refresh preemptively: a
+                # newer sign-in may have no refresh token at all.
+                await self._load_stored_sign_in()
             flow = self._locked_auth_flow(request)
             try:
                 next_request = await flow.__anext__()

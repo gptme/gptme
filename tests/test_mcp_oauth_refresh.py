@@ -333,12 +333,40 @@ def test_cancelled_replacement_registration_does_not_mix_client_tokens(
 
         monkeypatch.setattr("gptme.mcp.oauth.webbrowser.open", server.open_browser)
         server.scope_required = False
+        # Cancelling another session's consent must not discard this session's
+        # still-working access token or start another browser sign-in.
+        assert await first.call() == 200
+        assert server.browser == 1
+        assert json.loads(path.read_text(encoding="utf-8")) == cancelled
         first.expire()
         assert await first.call() == 200
         assert server.sent_refresh == []  # never spend client-1's refresh token
         saved = json.loads(path.read_text(encoding="utf-8"))
         assert saved["client_info"]["client_id"] == "client-3"
         assert saved["tokens"]["access_token"] == "a2"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("can_prompt", [True, False])
+@pytest.mark.parametrize("cache_tokens", [None, {"access_token": 42}])
+def test_running_session_keeps_valid_tokens_when_the_cache_loses_them(
+    server, session, tmp_path: Path, can_prompt, cache_tokens
+):
+    async def run() -> None:
+        assert await session().call() == 200
+        running = session(can_prompt=can_prompt)
+        assert await running.call() == 200
+        path = token_storage_path("srv", URL, config_dir=tmp_path)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["tokens"] = cache_tokens
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+        assert await running.call() == 200
+        assert await running.call() == 200
+        assert server.browser == 1
+        assert server.sent_refresh == []
+        assert json.loads(path.read_text(encoding="utf-8")) == data
 
     asyncio.run(run())
 
@@ -353,6 +381,50 @@ def test_refused_refresh_in_a_running_session_is_not_repeated(server, session):
         assert await s.call() == 200
         assert server.sent_refresh == ["r1"]
         assert server.browser == 2
+
+    asyncio.run(run())
+
+
+@pytest.mark.slow
+def test_browser_consent_does_not_block_a_working_session(server, session, monkeypatch):
+    async def run() -> None:
+        a, b = session(), session(can_prompt=False)
+        assert await a.call() == 200
+        assert await b.call() == 200
+        replacement = session()
+        original_send = replacement._send
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def need_scope(request: httpx.Request) -> httpx.Response:
+            if str(request.url) == URL and "Authorization" in request.headers:
+                return httpx.Response(
+                    403,
+                    headers={
+                        "WWW-Authenticate": 'Bearer error="insufficient_scope", scope="write"'
+                    },
+                )
+            return await original_send(request)
+
+        async def consent() -> tuple[str, str | None]:
+            entered.set()
+            await release.wait()
+            raise OAuthLoginUnavailable("cancelled consent")
+
+        monkeypatch.setattr(replacement, "_send", need_scope)
+        monkeypatch.setattr("gptme.mcp.oauth.webbrowser.open", lambda url: True)
+        monkeypatch.setattr(
+            replacement.handler.provider.context, "callback_handler", consent
+        )
+        waiting = asyncio.create_task(replacement.call())
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=2)
+            assert await asyncio.wait_for(b.call(), timeout=1) == 200
+            assert await asyncio.wait_for(a.call(), timeout=1) == 200
+            assert server.sent_refresh == []
+        finally:
+            release.set()
+            with pytest.raises(OAuthLoginUnavailable, match="cancelled consent"):
+                await waiting
 
     asyncio.run(run())
 
