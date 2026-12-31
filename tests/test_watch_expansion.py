@@ -75,7 +75,9 @@ def test_watch_until_finds_the_file(home, path, monkeypatch):
     while not events and time.monotonic() < end:
         time.sleep(0.05)
         events = [e for e in take_queued_watch_events(None) if e[0] == armed[1]]
-    assert [status for _, _, status in events] == ["fired"], events
+    assert [
+        (status, text.startswith("condition met:")) for _, text, status in events
+    ] == [("fired", True)], events
 
 
 @pytest.mark.parametrize(
