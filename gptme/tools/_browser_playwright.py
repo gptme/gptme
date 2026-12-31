@@ -473,7 +473,7 @@ def _extract_main_content(page: Page) -> str:
     # belong to it; sibling articles or content classes must not be discarded.
     main_content = None
     found_content_selector = False
-    # For SPAs: if nothing found yet, wait briefly and retry
+    # For SPAs, retry once if no non-empty content candidates have appeared.
     for attempt in range(2):
         if attempt:
             try:
@@ -504,7 +504,7 @@ def _extract_main_content(page: Page) -> str:
                 break
             except Exception:
                 continue
-        if found_content_selector:
+        if found_content_selector or required_content:
             break
 
     if main_content is None:

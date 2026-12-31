@@ -138,6 +138,20 @@ def test_empty_sibling_does_not_disqualify_content(page: Page, tag: str) -> None
     assert "Outside noise" not in content
 
 
+def test_present_articles_do_not_wait_for_spa_content(
+    page: Page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page.set_content(
+        "<body><article>First post</article><article>Last post</article></body>"
+    )
+    waits: list[float] = []
+    monkeypatch.setattr(page, "wait_for_timeout", waits.append)
+    content = _extract_main_content(page)
+    assert "First post" in content
+    assert "Last post" in content
+    assert not waits
+
+
 def test_multiple_articles_after_spa_wait_are_all_returned(page: Page) -> None:
     page.set_content(
         "<body><script>setTimeout(() => {document.body.innerHTML = "
