@@ -3250,6 +3250,11 @@ def _create_conversation(
                 tool_format=_prompt_tool_format,
                 model=_effective_model(chat_config),
                 prompt=prompt,
+                profile=(
+                    get_profile(chat_config.agent_profile)
+                    if chat_config.agent_profile
+                    else None
+                ),
                 workspace=chat_config.workspace,
                 agent_path=chat_config.agent,
                 initial_prompt=next(
@@ -5232,7 +5237,6 @@ def api_conversation_config_patch(conversation_id: str):
             and manager.log.messages[0].role == "system"
             and (
                 not changed_fields  # an empty patch asks for a fresh prompt
-                or effective_model != saved_effective
                 or _startup_prompt_affected(existing_config, chat_config)
             )
         ):

@@ -57,7 +57,7 @@ def _system_text(cid: str) -> str:
     return "\n".join(m.content for m in _messages(cid) if m.role == "system")
 
 
-def _restart_like_cli(cid: str, args: ResumePromptArgs, profile=None) -> None:
+def _restart_like_cli(cid: str, args: ResumePromptArgs) -> None:
     """Give the conversation the startup prompt the CLI writes for ``args``."""
     with LogManager.load(cid, lock=True) as manager:
         prompt = get_prompt(
@@ -66,7 +66,6 @@ def _restart_like_cli(cid: str, args: ResumePromptArgs, profile=None) -> None:
             workspace=manager.workspace,
             context_mode=args.context_mode,
             context_include=args.context_include,
-            profile=profile,
         )
         if args.context_include == []:
             prompt = mark_no_workspace(prompt)
@@ -131,11 +130,20 @@ def test_rebuild_keeps_agent_profile(client: FlaskClient, tmp_path: Path) -> Non
     profile = get_profile("explorer")
     assert profile and profile.system_prompt
     cid = _create(client, tmp_path, {"agent_profile": "explorer"})
-    _restart_like_cli(cid, ResumePromptArgs(), profile)
-    assert profile.system_prompt in _system_text(cid)
+    assert _system_text(cid).count(profile.system_prompt) == 1
 
     _patch(client, cid, {"interactive": False})
     assert _system_text(cid).count(profile.system_prompt) == 1
+
+
+def test_setting_an_effort_leaves_the_log_alone(
+    client: FlaskClient, tmp_path: Path
+) -> None:
+    cid = _create(client, tmp_path, {"model": "anthropic/claude-sonnet-5-5"})
+    before = _messages(cid)
+    (tmp_path / "AGENTS.md").write_text(RULES, encoding="utf-8")
+    _patch(client, cid, {"reasoning_effort": "high"})
+    assert _messages(cid) == before
 
 
 def test_failed_rebuild_does_not_save_the_change(
