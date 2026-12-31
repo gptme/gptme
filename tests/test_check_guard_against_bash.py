@@ -1,6 +1,8 @@
 import importlib.util
 import random
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -20,6 +22,8 @@ _SPEC.loader.exec_module(script)
         ("cat a.py", "default", False),
         ("cat P*", "default", False),
         ("cat P*", "nocaseglob", True),
+        ("cat @(prod|x).env", "default", False),
+        ("cat @(prod|x).env", "extglob", True),
     ],
 )
 def test_runs_the_command_with_the_setting(tmp_path, command, setting, expected):
@@ -30,7 +34,29 @@ def test_runs_the_command_with_the_setting(tmp_path, command, setting, expected)
 def test_same_seed_gives_the_same_commands():
     def commands():
         rng = random.Random(5)
-        return [script.random_command(rng, ["grep", "rg", "cat"]) for _ in range(50)]
+        tools = ["grep", "rg", "cat"]
+        return [script.random_command(rng, tools, "default") for _ in range(50)]
 
     assert commands() == commands()
     assert len(set(commands())) > 40
+
+
+def test_extended_globs_come_only_with_their_setting():
+    def commands(setting):
+        rng = random.Random(5)
+        return [script.random_command(rng, ["cat"], setting) for _ in range(50)]
+
+    assert any("(" in command for command in commands("extglob"))
+    assert not any("(" in command for command in commands("default"))
+
+
+def test_another_gptme_than_the_one_asked_for_is_an_error(tmp_path):
+    result = subprocess.run(
+        [sys.executable, str(_SCRIPT), "--judge", str(tmp_path), str(tmp_path)],
+        input="[]",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "asked for the gptme in" in result.stderr

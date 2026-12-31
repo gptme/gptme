@@ -44,7 +44,7 @@ SETTINGS = {
     "dotglob": "shopt -s dotglob",
     "nullglob": "shopt -s nullglob",
     "globstar": "shopt -s globstar",
-    "extglob": "shopt -s nocasematch extglob",
+    "extglob": "shopt -s extglob",
 }
 
 SECRET_FILES = ["prod.env", ".env", "sub/prod.env", "N3/prod.env", "N4/prod.env"]
@@ -59,6 +59,11 @@ GLOBS = [
     *["*.env", "*.py", "*.{py,env}", "{prod,x}.env", "{a.py,prod.env}"],
     *["{p,q}*", "{s,n}*", "{x,sub}/{a.py,prod.env}", "s*", "s*/", "su*", "./s*"],
 ]
+# Only for the extglob setting: without it they are a syntax error in bash.
+EXTENDED_GLOBS = [
+    *["@(prod|x).env", "!(a).env", "?(prod).env", "*(p|r|o|d).env", "+([a-z]).env"],
+    *["!(*.py)", "@(sub|x)", "s!(x)/*", "@(p|q)*", "sub/@(prod|a).@(env|py)"],
+]
 NAMES = [
     *[".", "./", "sub", "sub/", "./sub", "sub/.", "a.py", "notes.txt"],
     *["prod.env", "./prod.env", "sub/prod.env", ".env", "'p*'", '"*.env"', r"p\*"],
@@ -72,13 +77,15 @@ PREFIXES = [""] * 14 + ["command ", "timeout 5 ", "LC_ALL=C ", "cd sub && "]
 SUFFIXES = [""] * 10 + [" | head", " | cat", " 2>/dev/null"]
 
 
-def random_command(rng: random.Random, tools: list[str]) -> str:
+def random_command(rng: random.Random, tools: list[str], setting: str) -> str:
     """One command line. Everything in it comes from the lists above."""
 
+    lists = [GLOBS, NAMES]
+    if setting == "extglob":
+        lists.append(EXTENDED_GLOBS)
+
     def names(counts: list[int]) -> list[str]:
-        return [
-            rng.choice(rng.choice([GLOBS, NAMES])) for _ in range(rng.choice(counts))
-        ]
+        return [rng.choice(rng.choice(lists)) for _ in range(rng.choice(counts))]
 
     tool = rng.choices(tools, [12 if t == "grep" else 2 for t in tools])[0]
     if tool == "cat":
@@ -133,10 +140,16 @@ def prints_secret(command: str, setting: str, box: Path, bash: str) -> bool | No
     return SECRET.encode() in result.stdout + result.stderr
 
 
-def judge_here(box: Path) -> None:
-    """Worker: read commands from stdin, print what the gptme in PYTHONPATH says."""
+def judge_here(source: Path, box: Path) -> None:
+    """Worker: read commands from stdin, print what the gptme in ``source`` says."""
+    import gptme
     from gptme.guards.secret_path import reads_secret
     from gptme.tools.shell_validation import is_allowlisted
+
+    # Another installed gptme must not answer: the comparison would find no difference.
+    loaded = Path(gptme.__file__).resolve()
+    if not loaded.is_relative_to(source.resolve()):
+        sys.exit(f"asked for the gptme in {source}, but got {loaded}")
 
     os.chdir(box)
     # Each command: does it run without a question, and is the read noticed?
@@ -154,7 +167,7 @@ def judge(commands: list[str], source: Path, box: Path, jobs: int) -> dict:
 
     def run(part: list[str]) -> list[list[bool]]:
         result = subprocess.run(
-            [sys.executable, __file__, "--judge", str(box)],
+            [sys.executable, __file__, "--judge", str(source), str(box)],
             input=json.dumps(part),
             env={**os.environ, "PYTHONPATH": str(source)},
             stdout=subprocess.PIPE,
@@ -202,10 +215,10 @@ def main() -> int:
     parser.add_argument("--bash", default="bash", help="the bash to compare with")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
     parser.add_argument("--show", type=int, default=10, help="examples of each kind")
-    parser.add_argument("--judge", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--judge", type=Path, nargs=2, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.judge:
-        judge_here(args.judge)
+        judge_here(*args.judge)
         return 0
 
     seed = random.randrange(10**6) if args.seed is None else args.seed
@@ -218,9 +231,8 @@ def main() -> int:
         check=True,
     )
     print(f"seed {seed}, bash {version.stdout.strip()}, {', '.join(tools)}")
-    tries = {
-        (random_command(rng, tools), rng.choice(list(SETTINGS))) for _ in range(args.n)
-    }
+    settings = [rng.choice(list(SETTINGS)) for _ in range(args.n)]
+    tries = {(random_command(rng, tools, setting), setting) for setting in settings}
 
     with tempfile.TemporaryDirectory() as folder:
         tmp = Path(folder).resolve()
