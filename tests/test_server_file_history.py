@@ -184,3 +184,28 @@ def test_take_back_is_refused_while_a_terminal_owns_the_chat(
         refused = client.post(url(conversation_id, turn, action), json={})
         assert refused.status_code == 409, refused.get_json()
     assert changed.read_text() == "after\n" and created.exists()
+
+
+def test_compaction_during_a_turn_loses_no_file(client, conversation, tmp_path):
+    # The compacted view no longer has the message that started the turn.
+    conversation_id, turn, changed, created = conversation
+    later = tmp_path / "later.txt"
+    later.write_text("precious\n")
+    token = _current_log_var.set(None)
+    manager = LogManager.load(conversation_id, lock=False)
+    manager.create_view("compacted-001", [Message("system", "Summary so far.")])
+    manager.switch_view("compacted-001")
+    manager.append(Message("assistant", "```shell\ntouch made-by-shell\n```"))
+    assert all(m.role != "user" for m in manager.log.messages)
+    write_text_preserving_original(later, "changed\n", newline="\n")
+    manager.write()
+    _current_log_var.reset(token)
+
+    listed = client.get(url(conversation_id))
+    assert statuses(listed) == ["changed", "changed", "created"]
+    assert listed.get_json()["turns"][0]["commands"] == ["touch made-by-shell"]
+
+    taken = client.post(url(conversation_id, turn, "take-back"), json={})
+    assert taken.status_code == 200, taken.get_json()
+    assert later.read_text() == "precious\n"
+    assert changed.read_text() == "before\n" and not created.exists()
