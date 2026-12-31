@@ -1,5 +1,6 @@
 """`$_` in the shell tool is the last argument of the user's previous command."""
 
+import os
 import shutil
 from pathlib import Path
 
@@ -59,6 +60,40 @@ def test_status_is_unchanged():
     assert "rc=3" in _run('(exit 3) || echo "rc=$?"')
     assert "Return code: 3" in _run("(exit 3)")
     assert "Return code: 1" in _run("mkdir -p d && ls -d $_ && false")
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(os.name != "posix", reason="uses a POSIX sudo shim")
+@pytest.mark.parametrize("tty_command", ["sudo mkdir -p docs", "sudo false"])
+@pytest.mark.parametrize("same_call", [False, True])
+def test_tty_statement_cannot_reuse_a_stale_move_destination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tty_command: str, same_call: bool
+) -> None:
+    # Exercise the real routing and subprocess without requiring root or a password.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    sudo = bin_dir / "sudo"
+    sudo.write_text('#!/bin/sh\nexec "$@"\n')
+    sudo.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    monkeypatch.setattr(ShellSession, "_can_use_tty", lambda self: True)
+    (tmp_path / "notes.txt").write_text("precious")
+    (tmp_path / "build.tar").write_text("build")
+    shell = ShellSession()
+    try:
+        assert shell.run("touch notes.txt", output=False)[0] == 0
+        if same_call:
+            result = shell.run(f"{tty_command}\nmv build.tar $_", output=False)
+        else:
+            assert shell.run(tty_command, output=False)[0] == (
+                1 if tty_command == "sudo false" else 0
+            )
+            result = shell.run("mv build.tar $_", output=False)
+        assert (tmp_path / "notes.txt").read_text() == "precious"
+        assert (tmp_path / "build.tar").read_text() == "build"
+        assert result[0] != 0
+    finally:
+        shell.close()
 
 
 def test_tracing_does_not_show_the_restore():

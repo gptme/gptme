@@ -1587,6 +1587,10 @@ class ShellSession:
         tty = self._command_needs_tty(command)
         outer, self._statement_in_shell = self._statement_in_shell, not tty
         if tty:
+            # This statement runs in a separate bash, whose last argument cannot
+            # be recovered here. Clear the persistent value before running it,
+            # even if it fails or is interrupted, rather than reuse a stale path.
+            self._run_pipe("builtin : ''", output=False)
             return self._run_with_tty(
                 command, output=output, timeout=timeout, trim_output=False
             )
