@@ -1246,8 +1246,6 @@ def test_finished_process_can_disappear_while_reading_stat(monkeypatch):
     assert not _is_running(123)
 
 
-@pytest.mark.slow
-@pytest.mark.skipif(sys.platform == "win32", reason="uses a POSIX shell script")
 def test_hook_output_in_another_encoding_keeps_its_result(tmp_path: Path) -> None:
     """A hook prints the offending line of a Latin-1 file as it is."""
     code = r"import sys; sys.stdout.buffer.write(b'a.py:2:print(\xfc)\n'); sys.exit(1)"
@@ -1256,6 +1254,8 @@ def test_hook_output_in_another_encoding_keeps_its_result(tmp_path: Path) -> Non
     assert "a.py:2:print(" in result.stdout
 
 
+@pytest.mark.slow
+@pytest.mark.skipif(sys.platform == "win32", reason="uses a POSIX shell script")
 class TestRunRunner:
     """A check that ends early must not leave its hooks running."""
 
