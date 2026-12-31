@@ -2,6 +2,8 @@
 
 import re
 import subprocess
+import threading
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -33,7 +35,7 @@ def test_worker_cleanup_reports_jobs_and_errors(
             marker = re.search(r"GPTME_JOBS_[0-9a-f]+", command)
             assert marker is not None
             pids = "" if mode in {"empty", "prior"} else "123 456"
-            frame = f"{marker[0]}:{pids}:{marker[0]}"
+            frame = f"{marker[0]}:{pids}::{marker[0]}"
             return (
                 1 if mode == "bad-status" else 0,
                 "noise" if mode == "bad-frame" else f"prefix\n{frame}\nsuffix",
@@ -80,6 +82,34 @@ def test_worker_cleanup_reports_jobs_and_errors(
     else:
         assert "prefix" in complete.call_args.args[1]
         assert "finished" in complete.call_args.args[1]
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="needs /proc")
+def test_job_from_before_a_readonly_cdpath_is_handed_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CDPATH", raising=False)
+    registered = MagicMock()
+    completed = threading.Event()
+    monkeypatch.setattr(shell_tool, "register_background_job", registered)
+    monkeypatch.setattr(
+        shell_tool, "complete_background_job", lambda *args: completed.set()
+    )
+    shell = shell_tool.ShellSession(cwd=str(tmp_path))
+    try:
+        shell.run("sleep 60 >/dev/null 2>&1 & echo $! > pid", output=False)
+        shell.run("readonly CDPATH=/", output=False)
+        _, _, err = shell.run("echo next", output=False)
+        assert "cannot list or wait" in err
+        pid = int((tmp_path / "pid").read_text(encoding="utf-8"))
+        shell_tool._finish_worker_shell(shell)
+        registered.assert_called_once()
+        assert shell._live_prior_jobs() == [pid]
+        assert not completed.is_set()
+    finally:
+        shell.close()
+    assert completed.wait(10)
+    assert not shell._live_prior_jobs()
 
 
 def test_shell_only_termination_escalates_without_killing_descendants(

@@ -4018,11 +4018,14 @@ def test_no_command_changes_where_a_later_cd_goes(
 ):
     """The allowlist reads `cd src` as `cd ./src`."""
     two_folders.run(f"export KEPT=yes; {setup}", output=False)
-    for _ in range(2):
+    for attempt in range(2):
         code, out, err = two_folders.run(
             "cd src && pwd -P && echo $KEPT && cd ..", output=False
         )
-        assert (code, err) == (0, "")
+        assert code == 0
+        # The model is told once that a new bash took over.
+        replaced = "readonly" in setup or "-rx" in setup
+        assert ("a new bash took over" in err) == (replaced and attempt == 0)
         assert out.split() == [str((tmp_path / "work" / "src").resolve()), "yes"]
 
 

@@ -484,7 +484,7 @@ def test_broken_pipe_partial_write_is_not_retried(shell, tmp_path, monkeypatch, 
         if fd == stdin_fd and not state["partial"]:
             state["partial"] = True
             # The line before the block resets CDPATH.
-            start = data.index(b"\nbuiltin eval -- ") + 1
+            start = data.index(b"builtin eval -- ")
             assert data.endswith(b" </dev/null\n")
             end = start + cut if cut > 0 else len(data) + cut
             return orig_write(fd, data[:end])

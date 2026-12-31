@@ -1752,8 +1752,14 @@ class ShellSession:
         # Someone who starts gptme with a CDPATH keeps it: `cd src` is not trusted then.
         if "CDPATH" not in os.environ:
             payload = (
-                b"builtin shopt -u cdable_vars; builtin unset -v CDPATH 2>/dev/null"
-                b' || exec env -u CDPATH "$BASH"\n'
+                b"builtin shopt -u cdable_vars; builtin unset -v CDPATH 2>/dev/null || "
+                b"{ builtin echo '[gptme] CDPATH was readonly, so a new bash took over. "
+                b"Functions, aliases, unexported variables, shell options and traps are "
+                b"gone. Earlier background jobs still run, but this shell cannot list or "
+                b"wait for them.' >&2; "
+                # For _finish_worker_shell, which hands the jobs over.
+                b'__gptme_prior_jobs="${__gptme_prior_jobs:-} $(builtin jobs -pr)" '
+                b'exec env -u CDPATH "$BASH"; }\n'
             ) + payload
         sent = 0
         fd = self.process.stdin.fileno()
@@ -3051,6 +3057,19 @@ class ShellSession:
         except Exception as e:
             logger.warning(f"Error terminating process: {e}")
 
+    def adopt_prior_jobs(self, pids: Iterable[int]) -> None:
+        """Track jobs of a bash that another one replaced in the same process."""
+        with self._lifecycle_lock:
+            for pid in pids:
+                try:
+                    # A finished job's number may belong to another process by now.
+                    ours = os.getpgid(pid) == self.process.pid
+                except OSError:
+                    continue
+                ticks = _proc_start_ticks(pid)
+                if ours and ticks is not None:
+                    self._prior_jobs[pid] = ticks
+
     def _live_prior_jobs(self) -> list[int]:
         """Check identity and ignore zombies reparented to a slow reaper."""
         with self._lifecycle_lock:
@@ -3219,14 +3238,16 @@ def _finish_worker_shell(shell: ShellSession) -> None:
             marker = "GPTME_JOBS_" + uuid4().hex
             status, prefix_stdout, prefix_stderr = shell.run(
                 "__gptme_jobs=$(builtin jobs -pr); "
+                "__gptme_jobs+=:${__gptme_prior_jobs:-}; "
                 f"builtin printf '\\n{marker}:%s:{marker}\\n' "
                 "\"${__gptme_jobs//$'\\n'/ }\"",
                 output=False,
             )
-            match = re.search(rf"{marker}:([0-9 ]*):{marker}", prefix_stdout)
+            match = re.search(rf"{marker}:([0-9 ]*):([0-9 ]*):{marker}", prefix_stdout)
             if status != 0 or match is None:
                 raise RuntimeError("Could not enumerate Bash background jobs")
             running = match.group(1).strip()
+            shell.adopt_prior_jobs(int(pid) for pid in match.group(2).split())
             prefix_stdout = (
                 prefix_stdout[: match.start()] + prefix_stdout[match.end() :]
             )

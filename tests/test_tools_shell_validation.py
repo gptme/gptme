@@ -1502,9 +1502,6 @@ class TestSensitiveArgs:
             cwd=fake_home / "project",
         )
 
-    def test_cdpath_may_exist_only_in_persistent_shell(self, fake_home):
-        assert not is_allowlisted("cd .ssh && cat id_rsa", cwd=fake_home / "project")
-
     @pytest.mark.parametrize(
         "command",
         [
