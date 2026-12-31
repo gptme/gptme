@@ -251,3 +251,29 @@ def test_non_finite_price_is_rejected(value: str) -> None:
     """A price that is not finite must raise instead of becoming inf/nan."""
     with pytest.raises(ValueError, match="non-finite"):
         openrouter_model_to_modelmeta({"id": "a/b", "pricing": {"prompt": value}})
+
+
+@pytest.mark.parametrize("price", ["-1", "-0.5", -1])
+def test_variable_price_is_reported_as_unknown(price) -> None:
+    """Router models such as ``openrouter/auto`` carry price ``-1`` (variable)."""
+    meta = openrouter_model_to_modelmeta(
+        {"id": "openrouter/auto", "pricing": {"prompt": price, "completion": price}}
+    )
+    assert meta.price_input == 0.0
+    assert meta.price_output == 0.0
+
+
+def test_router_model_is_listed_without_a_negative_price() -> None:
+    """The ``openrouter/auto`` catalog entry must not show -$1000000/1M."""
+    from gptme.llm.models.listing import _format_model_details
+
+    meta = openrouter_model_to_modelmeta(
+        {
+            "id": "openrouter/auto",
+            "context_length": 2_000_000,
+            "pricing": {"prompt": "-1", "completion": "-1"},
+        }
+    )
+    line = _format_model_details(meta, show_pricing=True)
+    assert "openrouter/auto" in line
+    assert "$" not in line

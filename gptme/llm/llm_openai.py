@@ -4086,6 +4086,11 @@ def _openai_compatible_model_to_modelmeta(
 def _per_million(price_per_token: object) -> float:
     """Convert an OpenRouter per-token price to a price per million tokens.
 
+    A negative price is OpenRouter's marker for a variable-priced router model
+    (``openrouter/auto`` has ``-1``). Report it as 0 (pricing unknown, like an
+    unpriced model) instead of a negative rate that would reach cost
+    accounting and the model listing.
+
     Raises ``ValueError`` for a price that is not a finite number (``NaN``,
     ``1e999``, or one that only overflows after scaling), so the caller skips
     the entry instead of storing ``inf``/``nan`` that would reach cost
@@ -4094,6 +4099,8 @@ def _per_million(price_per_token: object) -> float:
     price = float(price_per_token) * 1_000_000  # type: ignore[arg-type]
     if not math.isfinite(price):
         raise ValueError(f"non-finite OpenRouter price: {price_per_token!r}")
+    if price < 0:
+        return 0.0
     return price
 
 
