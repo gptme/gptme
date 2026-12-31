@@ -305,9 +305,12 @@ def _http_get(url: str, timeout: float) -> tuple[int, bytes]:
     conn = HTTPConnection(host, port, timeout=timeout)
     expired = threading.Event()
     watchdog: threading.Timer | None = None
+    sock: socket.socket | None = None
     try:
         conn.connect()
-        sock = conn.sock
+        # http.client may close its socket inside getresponse(). Give the
+        # watchdog its own descriptor so that close cannot race with shutdown.
+        sock = conn.sock.dup()
 
         def cut_off() -> None:
             expired.set()
@@ -340,6 +343,9 @@ def _http_get(url: str, timeout: float) -> tuple[int, bytes]:
     finally:
         if watchdog is not None:
             watchdog.cancel()
+            watchdog.join()
+        if sock is not None:
+            sock.close()
         conn.close()
 
 

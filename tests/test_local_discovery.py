@@ -397,3 +397,61 @@ def test_timeout_covers_the_whole_exchange(first: bytes, piece: bytes):
     assert result.status == "down", result
     assert "timeout after 0.3s" in result.reason
     assert result.elapsed_s < 1.5
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("version", [b"HTTP/1.0", b"HTTP/1.1"])
+@pytest.mark.parametrize("complete_body", [True, False], ids=["complete", "incomplete"])
+def test_probe_waits_for_active_watchdog_before_closing(
+    monkeypatch: pytest.MonkeyPatch, complete_body: bool, version: bytes
+) -> None:
+    """Keep the real deadline callback running while HTTP cleanup starts."""
+    callback_started = threading.Event()
+    callback_finished = threading.Event()
+    release_callback = threading.Event()
+    closed_during_callback: list[bool] = []
+    original_shutdown = socket.socket.shutdown
+    original_close = socket.socket.close
+    shutdown_socket: socket.socket | None = None
+    releases: list[threading.Timer] = []
+
+    def delayed_shutdown(sock: socket.socket, how: int) -> None:
+        nonlocal shutdown_socket
+        shutdown_socket = sock
+        callback_started.set()
+        try:
+            assert release_callback.wait(5)
+            original_shutdown(sock, how)
+        finally:
+            callback_finished.set()
+
+    def tracked_close(sock: socket.socket) -> None:
+        if sock is shutdown_socket:
+            closed_during_callback.append(not callback_finished.is_set())
+        original_close(sock)
+
+    monkeypatch.setattr(socket.socket, "shutdown", delayed_shutdown)
+    monkeypatch.setattr(socket.socket, "close", tracked_close)
+
+    def answer() -> Iterator[bytes]:
+        assert callback_started.wait(5)
+        # Allow cleanup to run while shutdown is still executing. The delayed
+        # release also lets a correct implementation join without deadlocking.
+        release = threading.Timer(0.2, release_callback.set)
+        releases.append(release)
+        release.start()
+        body = _openai_models_body()
+        yield version + b" 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body)
+        yield body if complete_body else b"{"
+
+    try:
+        result = _probe_raw_server(answer(), timeout=0.3)
+    finally:
+        release_callback.set()
+        for release in releases:
+            release.join()
+    assert result.status == "down"
+    assert "timeout after 0.3s" in result.reason
+    assert callback_finished.wait(5)
+    assert closed_during_callback
+    assert not any(closed_during_callback)
