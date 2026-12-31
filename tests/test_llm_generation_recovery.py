@@ -14,6 +14,7 @@ import pytest
 import requests
 
 from gptme import llm
+from gptme.config import get_config
 from gptme.hooks import HookType, clear_hooks, register_hook
 from gptme.llm import recovery
 from gptme.message import Message
@@ -32,6 +33,8 @@ def offline(monkeypatch):
     monkeypatch.delenv("GPTME_TEST_MAX_RETRIES", raising=False)
     monkeypatch.setattr(recovery, "get_max_retries", lambda: 3)
     monkeypatch.setattr(recovery, "backoff_wait", lambda *a: False)
+    # Neither the environment nor a developer's config.toml may set a timeout.
+    monkeypatch.setattr(get_config(), "env_overrides", {"LLM_API_TIMEOUT": "600"})
     yield
     clear_hooks()
 
@@ -662,7 +665,7 @@ def test_expired_subagent_deadline_reraises_original_error(monkeypatch):
 
 @pytest.mark.parametrize(
     ("configured", "allowance"),
-    [(None, 1.0), ("300", 1.0), ("bad", 1.0), ("1800", 1800.0), ("inf", 2_000_000.0)],
+    [("600", 1.0), ("300", 1.0), ("bad", 1.0), ("1800", 1800.0), ("inf", 2_000_000.0)],
 )
 def test_long_api_timeout_is_not_capped_by_the_recovery_deadline(
     monkeypatch, configured, allowance
@@ -670,10 +673,7 @@ def test_long_api_timeout_is_not_capped_by_the_recovery_deadline(
     """A request that starts in time may run for the whole LLM_API_TIMEOUT."""
     now = [100.0]
     monkeypatch.setattr(recovery.time, "monotonic", lambda: now[0])
-    if configured is None:
-        monkeypatch.delenv("LLM_API_TIMEOUT", raising=False)
-    else:
-        monkeypatch.setenv("LLM_API_TIMEOUT", configured)
+    monkeypatch.setitem(get_config().env_overrides, "LLM_API_TIMEOUT", configured)
     with recovery.recovery_scope():
         now[0] += 599
         recovery.reserve_recovery_request()
@@ -733,3 +733,18 @@ def test_huge_api_timeout_is_accepted_by_a_socket(raw):
         ours.settimeout(parse_api_timeout(raw, None))
         theirs.send(b"x")
         assert ours.recv(1) == b"x"
+
+
+def test_subagent_cancel_during_the_request_is_not_reported_as_a_retry(monkeypatch):
+    """The cancel cuts the connection; that error is not the provider's."""
+    from gptme.llm import request_cancel
+
+    monkeypatch.setattr(request_cancel, "request_aborted", lambda: True)
+    calls, _ = install_stream(monkeypatch, [[requests.ConnectionError("cut")]] * 2)
+    notices: list[recovery.RetryNotice] = []
+    with (
+        recovery.recovery_notifications(notices.append),
+        pytest.raises(request_cancel.RequestAborted),
+    ):
+        llm.reply([Message("user", "hi")], MODEL, stream=True)
+    assert len(calls) == 1 and notices == []

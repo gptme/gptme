@@ -830,6 +830,11 @@ def _recover_with_budget(generate: Callable[[], T], budget: RecoveryBudget) -> T
                     or request_budget_exhausted()
                 ):
                     raise
+                if request_aborted():
+                    # The cancel itself may have cut the connection.
+                    raise RequestAborted(
+                        "Subagent cancelled during provider request"
+                    ) from error
                 # The shared policy may cap Retry-After for legacy adapter callers.
                 # Never replay sooner than a provider's raw Retry-After here.
                 delay = max(
