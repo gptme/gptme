@@ -176,27 +176,27 @@ export function CommandPalette() {
       }
 
       try {
-        const demoConversation = demoConversations.find(({ id }) => id === convId);
-        let fullData;
-        if (isDemoMode() && demoConversation) {
-          fullData = conversations$.get(convId)?.data.peek();
-        } else {
-          const serverId = new URLSearchParams(location.search).get('server');
-          if (serverId && !getClientForServer(serverId)) {
-            toast.error('Server not found');
-            return;
-          }
-          fullData = await (serverId ? getClient(serverId) : api).getConversation(convId);
+        const serverId = new URLSearchParams(location.search).get('server');
+        const isDemo = isDemoMode() && demoConversations.some(({ id }) => id === convId);
+        if (!isDemo && serverId && !getClientForServer(serverId)) {
+          toast.error('Server not found');
+          return;
         }
-        if (!fullData) {
+        const storeConv = conversations$.get(convId);
+        const loaded = await loadExportLog({
+          conversationId: convId,
+          loadedLog: storeConv?.data?.log?.peek() ?? [],
+          hasMoreBefore: storeConv?.hasMoreBefore?.peek() ?? false,
+          client: serverId ? getClient(serverId) : api,
+          isDemo,
+          serverId,
+        });
+        if (!loaded) return;
+        if (!loaded.messages.length) {
           toast.error('No messages to copy');
           return;
         }
-        if (!fullData.log.length) {
-          toast.error('No messages to copy');
-          return;
-        }
-        await copyConversationToClipboard(fullData.name || convId, fullData.log, {
+        await copyConversationToClipboard(loaded.name, loaded.messages, {
           includeThinking,
           includeTools,
         });

@@ -4,6 +4,8 @@ import { CommandPalette } from '../CommandPalette';
 import { conversations$, selectedConversation$, updateConversation } from '@/stores/conversations';
 import { copyConversationToClipboard } from '@/utils/exportConversation';
 import { toast } from 'sonner';
+import { serverRegistry$ } from '@/stores/servers';
+import { getClientGeneration } from '@/utils/api';
 
 const mockApi = {
   searchConversations: jest.fn().mockResolvedValue([]),
@@ -114,7 +116,8 @@ describe('CommandPalette', () => {
     mockGetClient.mockReset();
     mockGetClientForServer.mockReset();
     mockIsDemoMode.mockReset().mockReturnValue(false);
-    (copyConversationToClipboard as jest.Mock).mockClear();
+    (copyConversationToClipboard as jest.Mock).mockReset().mockResolvedValue(undefined);
+    serverRegistry$.activeServerId.set('primary');
   });
 
   afterEach(() => {
@@ -554,6 +557,152 @@ describe('CommandPalette', () => {
       });
     });
 
+    it.each(['Copy trajectory as Markdown', 'Copy trajectory as Markdown (full)'])(
+      '%s copies the complete selected branch to the clipboard',
+      async (label) => {
+        const writeText = jest.fn().mockResolvedValue(undefined);
+        Object.assign(navigator, { clipboard: { writeText } });
+        (copyConversationToClipboard as jest.Mock).mockImplementation(
+          jest.requireActual('@/utils/exportConversation').copyConversationToClipboard
+        );
+        const main = [{ role: 'user' as const, content: 'EDITED-QUESTION' }];
+        const old = [
+          { role: 'user' as const, content: 'ORIGINAL-QUESTION' },
+          { role: 'assistant' as const, content: 'ORIGINAL-ANSWER' },
+        ];
+        mockApi.getConversation.mockResolvedValue({
+          name: 'Chat',
+          log: main,
+          branches: { main, old },
+        });
+        updateConversation('chat', {
+          serverId: 'primary',
+          data: {
+            id: 'chat',
+            name: 'Chat',
+            log: old.slice(-1),
+            logfile: 'chat',
+            branches: { main, old },
+            workspace: '.',
+          },
+          hasMoreBefore: true,
+        });
+        conversations$.get('chat').currentBranch.set('old');
+        selectedConversation$.set('chat');
+
+        renderCommandPalette();
+        await selectCopyCommand(label);
+
+        await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+        expect(writeText.mock.calls[0][0]).toContain('ORIGINAL-QUESTION');
+        expect(writeText.mock.calls[0][0]).toContain('ORIGINAL-ANSWER');
+        expect(writeText.mock.calls[0][0]).not.toContain('EDITED-QUESTION');
+      }
+    );
+
+    it('snapshots the route owner branch before fetching, even after client replacement', async () => {
+      const main = [{ role: 'user' as const, content: 'Main' }];
+      const old = [{ role: 'user' as const, content: 'Old branch' }];
+      const secondaryClient = {
+        getConversation: jest.fn().mockImplementation(async () => {
+          conversations$.get('chat').currentBranch.set('main');
+          return { name: 'Secondary chat', log: main, branches: { main, old } };
+        }),
+      };
+      updateConversation('chat', {
+        serverId: 'secondary',
+        streamClientGeneration: getClientGeneration({}),
+      });
+      conversations$.get('chat').currentBranch.set('old');
+      selectedConversation$.set('chat');
+      mockGetClientForServer.mockReturnValue(secondaryClient);
+      mockGetClient.mockReturnValue(secondaryClient);
+
+      render(
+        <MemoryRouter initialEntries={['/chat/chat?server=secondary']}>
+          <CommandPalette />
+        </MemoryRouter>
+      );
+      await selectCopyCommand('Copy trajectory as Markdown (full)');
+
+      await waitFor(() =>
+        expect(copyConversationToClipboard).toHaveBeenCalledWith('Secondary chat', old, {
+          includeThinking: true,
+          includeTools: true,
+        })
+      );
+    });
+
+    it('recognizes the selected branch in a legacy cache by client generation', async () => {
+      const old = [{ role: 'user' as const, content: 'Old branch' }];
+      updateConversation('chat', {
+        streamClientGeneration: getClientGeneration(mockApi),
+        hasMoreBefore: true,
+      });
+      conversations$.get('chat').currentBranch.set('old');
+      selectedConversation$.set('chat');
+      mockApi.getConversation.mockResolvedValue({ name: 'Chat', log: [], branches: { old } });
+
+      renderCommandPalette();
+      await selectCopyCommand('Copy trajectory as Markdown (full)');
+
+      await waitFor(() =>
+        expect(copyConversationToClipboard).toHaveBeenCalledWith('Chat', old, {
+          includeThinking: true,
+          includeTools: true,
+        })
+      );
+    });
+
+    it.each([undefined, []])(
+      'never substitutes main for a missing or empty selected branch (%s)',
+      async (old) => {
+        updateConversation('chat', { serverId: 'primary' });
+        conversations$.get('chat').currentBranch.set('old');
+        selectedConversation$.set('chat');
+        mockApi.getConversation.mockResolvedValue({
+          name: 'Chat',
+          log: [{ role: 'user', content: 'Main' }],
+          branches: old === undefined ? {} : { old },
+        });
+
+        renderCommandPalette();
+        await selectCopyCommand('Copy trajectory as Markdown');
+
+        await waitFor(() =>
+          expect(toast.error).toHaveBeenCalledWith(
+            old === undefined ? 'Cannot export: branch "old" is unavailable' : 'No messages to copy'
+          )
+        );
+        expect(copyConversationToClipboard).not.toHaveBeenCalled();
+      }
+    );
+
+    it('ignores a foreign server branch even when its client generation matches', async () => {
+      const main = [{ role: 'user' as const, content: 'Primary main' }];
+      updateConversation('chat', {
+        serverId: 'secondary',
+        streamClientGeneration: getClientGeneration(mockApi),
+      });
+      conversations$.get('chat').currentBranch.set('old');
+      selectedConversation$.set('chat');
+      mockApi.getConversation.mockResolvedValue({
+        name: 'Primary',
+        log: main,
+        branches: { old: [] },
+      });
+
+      renderCommandPalette();
+      await selectCopyCommand('Copy trajectory as Markdown');
+
+      await waitFor(() =>
+        expect(copyConversationToClipboard).toHaveBeenCalledWith('Primary', main, {
+          includeThinking: false,
+          includeTools: false,
+        })
+      );
+    });
+
     it('reports a server fetch failure', async () => {
       selectedConversation$.set('primary-chat');
       mockApi.getConversation.mockRejectedValue(new Error('network error'));
@@ -562,7 +711,7 @@ describe('CommandPalette', () => {
       await selectCopyCommand('Copy trajectory as Markdown');
 
       await waitFor(() => {
-        expect(toast.error).toHaveBeenCalledWith('Failed to copy to clipboard');
+        expect(toast.error).toHaveBeenCalledWith('Failed to load full conversation history');
         expect(copyConversationToClipboard).not.toHaveBeenCalled();
       });
     });
