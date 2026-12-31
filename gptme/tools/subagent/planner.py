@@ -3,7 +3,22 @@
 import threading
 import time
 
+from .hooks import notify_completion
 from .types import Status, Subagent, ended_now, set_subagent_result_if_absent
+
+
+def finish_planner(planner: Subagent, status: Status, report: str) -> None:
+    """Publish the aggregate result and wake its owning conversation once."""
+    outcome = ended_now(status, report, planner.started_at)
+    if set_subagent_result_if_absent(planner.agent_id, outcome, attempt=planner):
+        notify_completion(
+            planner.agent_id,
+            status,
+            report[:2000],
+            parent_logdir=planner.parent_logdir,
+            parent_branch=planner.parent_branch,
+            run=planner,
+        )
 
 
 def monitor_planner(
@@ -13,30 +28,35 @@ def monitor_planner(
     timer: threading.Timer | None,
 ) -> None:
     """Publish the aggregate outcome of the exact runs launched by this planner."""
+    from .stop import _cancel_all
+
     try:
-        dispatched.wait()
         while True:
             if planner.status(_exact=True).status != "running":
-                return  # A timeout or explicit cancellation already owns the outcome.
-            results = [child.status(_exact=True) for child in children]
-            if all(result.status != "running" for result in results):
-                break
+                # Dispatch may still be launching or awaiting a sequential child.
+                # Keep stopping captured runs until dispatch has really finished.
+                while not dispatched.is_set():
+                    _cancel_all(list(children), "Its planner stopped", wait=True)
+                    dispatched.wait(0.05)
+                _cancel_all(list(children), "Its planner stopped", wait=True)
+                return
+            if dispatched.is_set():
+                results = [child.status(_exact=True) for child in children]
+                if all(result.status != "running" for result in results):
+                    break
             time.sleep(0.05)
-        status: Status = next(
-            (r.status for r in results if r.status != "success"), "success"
+        # Clarification and external waits belong to the named executor. Exposing
+        # those statuses on the aggregate would let reply() respawn it as an executor.
+        status: Status = (
+            "success" if all(r.status == "success" for r in results) else "failure"
         )
         report = "\n\n".join(
             f"{child.agent_id}: {result.status}\n{result.result}"
             for child, result in zip(children, results, strict=True)
         )
-        outcome = ended_now(status, report, planner.started_at)
-        set_subagent_result_if_absent(planner.agent_id, outcome, attempt=planner)
+        finish_planner(planner, status, report)
     except Exception as error:
-        set_subagent_result_if_absent(
-            planner.agent_id,
-            ended_now("failure", str(error), planner.started_at),
-            attempt=planner,
-        )
+        finish_planner(planner, "failure", str(error))
     finally:
         if timer is not None:
             timer.cancel()

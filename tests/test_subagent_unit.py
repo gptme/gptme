@@ -3945,7 +3945,6 @@ class TestPlannerForwardsContextWindow:
 
         def fake_run_planner(*args, **kwargs):
             captured.update(kwargs)
-            return []
 
         monkeypatch.setattr(exec_mod, "_run_planner", fake_run_planner)
 
@@ -4344,7 +4343,7 @@ class TestWorkdir:
         exec_mod = importlib.import_module("gptme.tools.subagent.execution")
         llm_models = importlib.import_module("gptme.llm.models")
 
-        monkeypatch.setattr(exec_mod, "_run_planner", lambda *args, **kw: [])
+        monkeypatch.setattr(exec_mod, "_run_planner", lambda *args, **kw: None)
         monkeypatch.setattr(llm_models, "get_default_model", lambda: None)
 
         from gptme.tools.subagent.api import subagent
@@ -4367,7 +4366,7 @@ class TestWorkdir:
 
         captured: dict = {}
         monkeypatch.setattr(
-            exec_mod, "_run_planner", lambda *args, **kw: (captured.update(kw), [])[1]
+            exec_mod, "_run_planner", lambda *args, **kw: captured.update(kw)
         )
         monkeypatch.setattr(llm_models, "get_default_model", lambda: None)
 

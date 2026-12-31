@@ -3,6 +3,7 @@
 import importlib
 import threading
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -11,6 +12,7 @@ from gptme.tools.subagent import (
     subagent_cancel,
     subagent_list,
     subagent_status,
+    subagent_steer,
     subagent_wait,
 )
 from gptme.tools.subagent.types import (
@@ -20,11 +22,17 @@ from gptme.tools.subagent.types import (
     _subagent_results_lock,
     _subagents,
     _subagents_lock,
+    set_subagent_result_if_absent,
 )
 
 
-@pytest.mark.parametrize("terminal", ["success", "failure", "cancelled"])
-@pytest.mark.parametrize("parent_stop", [None, "cancelled", "timeout"])
+@pytest.mark.parametrize(
+    "terminal",
+    ["success", "failure", "cancelled", "clarification_needed", "blocked_external"],
+)
+@pytest.mark.parametrize(
+    "parent_stop", [None, "cancelled", pytest.param("timeout", marks=pytest.mark.slow)]
+)
 def test_planner_tracks_executor_runs(
     monkeypatch, tmp_path: Path, terminal: Status, parent_stop: Status | None
 ):
@@ -37,17 +45,29 @@ def test_planner_tracks_executor_runs(
     monkeypatch.setattr(profiles, "get_profile", lambda _: None)
     release = threading.Event()
     started = threading.Event()
+    stopped = threading.Event()
     agent_id = f"planner-{terminal}"
 
     def executor(**kwargs):
         if kwargs["agent_id"].endswith("-b"):
+            from gptme.tools.complete import SessionCompleteException
+            from gptme.tools.subagent.hooks import _subagent_control_hook
+
+            manager = MagicMock(logdir=kwargs["logdir"])
             started.set()
-            assert release.wait(5)
-        with _subagent_results_lock:
-            _subagent_results[kwargs["agent_id"]] = ReturnType(
+            while not release.wait(0.01):
+                try:
+                    list(_subagent_control_hook(manager))
+                except SessionCompleteException:
+                    stopped.set()
+                    return
+        set_subagent_result_if_absent(
+            kwargs["agent_id"],
+            ReturnType(
                 terminal if kwargs["agent_id"].endswith("-b") else "success",
                 "executor report",
-            )
+            ),
+        )
 
     monkeypatch.setattr(execution, "_create_subagent_thread", executor)
     try:
@@ -63,6 +83,8 @@ def test_planner_tracks_executor_runs(
         )
         assert started.wait(2)
         assert subagent_status(agent_id)["status"] == "running"
+        with pytest.raises(ValueError, match="closed its prompt queue"):
+            subagent_steer(agent_id, "change direction")
         if parent_stop != "timeout":
             assert subagent_wait(agent_id, timeout=0)["status"] == "running"
             assert (
@@ -75,9 +97,23 @@ def test_planner_tracks_executor_runs(
             subagent_cancel(agent_id)
         if parent_stop is not None:
             assert subagent_wait(agent_id, timeout=3)["status"] == parent_stop
+            assert stopped.wait(2)
+            assert subagent_status(f"{agent_id}-b")["status"] == "cancelled"
         release.set()
+        with _subagents_lock:
+            planner = next(sa for sa in _subagents if sa.agent_id == agent_id)
+        assert planner.thread is not None
+        planner.thread.join(2)
+        assert not planner.thread.is_alive()
+        if parent_stop is None:
+            assert planner.queued_notice is not None
+            assert planner.queued_notice[1:3] == (
+                agent_id,
+                "success" if terminal == "success" else "failure",
+            )
         result = subagent_wait(agent_id, timeout=5)
-        assert result["status"] == (parent_stop or terminal)
+        expected = parent_stop or ("success" if terminal == "success" else "failure")
+        assert result["status"] == expected
         if parent_stop is None:
             assert "executor report" in result["result"]
             assert f"{agent_id}-a: success" in result["result"]
@@ -87,16 +123,12 @@ def test_planner_tracks_executor_runs(
             load_subagent_outcome,
         )
 
-        with _subagents_lock:
-            planner = next(sa for sa in _subagents if sa.agent_id == agent_id)
-        assert planner.thread is not None
-        planner.thread.join(2)
-        assert not planner.thread.is_alive()
+        assert planner.queued_notice is None
         restored = load_subagent_meta(tmp_path / f"subagent-{agent_id}")
         assert restored is not None
         outcome = load_subagent_outcome(restored)
         assert outcome is not None
-        assert outcome.status == (parent_stop or terminal)
+        assert outcome.status == expected
     finally:
         release.set()
         with _subagents_lock:
@@ -104,6 +136,109 @@ def test_planner_tracks_executor_runs(
         for run in runs:
             if run.thread:
                 run.thread.join(6)
+        with _subagents_lock:
+            _subagents[:] = [sa for sa in _subagents if sa not in runs]
+        with _subagent_results_lock:
+            for run in runs:
+                _subagent_results.pop(run.agent_id, None)
+
+
+@pytest.mark.parametrize(
+    "scenario", ["sequential_cancel", "sequential_timeout", "dispatch_error"]
+)
+def test_planner_stops_children_during_dispatch(
+    monkeypatch, tmp_path: Path, scenario: str
+):
+    execution = importlib.import_module("gptme.tools.subagent.execution")
+    monkeypatch.setattr(
+        importlib.import_module("gptme.cli.main"),
+        "get_logdir",
+        lambda name: tmp_path / name,
+    )
+    monkeypatch.setattr(
+        importlib.import_module("gptme.llm.models"), "get_default_model", lambda: None
+    )
+    monkeypatch.setattr(
+        importlib.import_module("gptme.profiles"), "get_profile", lambda _: None
+    )
+    started = threading.Event()
+    stopped = threading.Event()
+    release = threading.Event()
+    launched: list[str] = []
+    errors: list[BaseException] = []
+    agent_id = "dispatch"
+
+    def executor(**kwargs):
+        from gptme.tools.complete import SessionCompleteException
+        from gptme.tools.subagent.hooks import _subagent_control_hook
+
+        launched.append(kwargs["agent_id"])
+        manager = MagicMock(logdir=kwargs["logdir"])
+        started.set()
+        while not release.wait(0.01):
+            try:
+                list(_subagent_control_hook(manager))
+            except SessionCompleteException:
+                stopped.set()
+                return
+
+    persist = execution.persist_subagent_meta
+
+    def persist_child(sa):
+        if scenario == "dispatch_error" and sa.agent_id.endswith("-b"):
+            assert started.wait(2)
+            raise RuntimeError("second dispatch failed")
+        persist(sa)
+
+    monkeypatch.setattr(execution, "_create_subagent_thread", executor)
+    monkeypatch.setattr(execution, "persist_subagent_meta", persist_child)
+
+    def dispatch():
+        try:
+            subagent(
+                agent_id,
+                "context",
+                mode="planner",
+                execution_mode="parallel"
+                if scenario == "dispatch_error"
+                else "sequential",
+                max_time=0.25 if scenario == "sequential_timeout" else None,
+                subtasks=[
+                    {"id": "a", "description": "A"},
+                    {"id": "b", "description": "B"},
+                ],
+            )
+        except BaseException as error:
+            errors.append(error)
+
+    caller = threading.Thread(target=dispatch)
+    caller.start()
+    try:
+        assert started.wait(2)
+        if scenario == "sequential_cancel":
+            subagent_cancel(agent_id)
+        assert stopped.wait(2)
+        caller.join(2)
+        assert not caller.is_alive()
+        assert launched == ["dispatch-a"]
+        assert subagent_status("dispatch-a")["status"] == "cancelled"
+        expected = {
+            "sequential_cancel": "cancelled",
+            "sequential_timeout": "timeout",
+            "dispatch_error": "failure",
+        }[scenario]
+        assert subagent_wait(agent_id, timeout=2)["status"] == expected
+        assert [str(error) for error in errors] == (
+            ["second dispatch failed"] if scenario == "dispatch_error" else []
+        )
+    finally:
+        release.set()
+        caller.join(3)
+        with _subagents_lock:
+            runs = [sa for sa in _subagents if sa.agent_id.startswith(agent_id)]
+        for run in runs:
+            if run.thread and run.thread.ident is not None:
+                run.thread.join(3)
         with _subagents_lock:
             _subagents[:] = [sa for sa in _subagents if sa not in runs]
         with _subagent_results_lock:

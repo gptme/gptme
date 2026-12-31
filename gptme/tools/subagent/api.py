@@ -1002,6 +1002,8 @@ def _spawn_subagent(
             _subagents.append(sa)
             with _subagent_results_lock:
                 _subagent_results.pop(agent_id, None)
+        # A planner has no chat loop to consume steering messages.
+        sa.prompt_queue_closed.set()
         persist_subagent_meta(sa)
 
         _timer = None
@@ -1011,7 +1013,7 @@ def _spawn_subagent(
             )
             _timer.daemon = True
 
-        from .planner import monitor_planner
+        from .planner import finish_planner, monitor_planner
 
         dispatched = threading.Event()
         children: list[Subagent] = []
@@ -1024,7 +1026,7 @@ def _spawn_subagent(
             _timer.start()
         try:
             play_tool_sound("dispatch")
-            launched = _exec._run_planner(
+            _exec._run_planner(
                 agent_id,
                 prompt,
                 subtasks,
@@ -1039,18 +1041,17 @@ def _spawn_subagent(
                 parent_logdir=parent_logdir,
                 parent_branch=parent_branch,
                 reasoning_effort=reasoning_effort,
+                children=children,
+                planner=sa,
             )
-            children.extend(launched)
             return None
         except BaseException as error:
-            set_subagent_result_if_absent(
-                agent_id, ended_now("failure", str(error), sa.started_at), attempt=sa
-            )
+            finish_planner(sa, "failure", str(error))
             raise
         finally:
             dispatched.set()
             if execution_mode == "sequential":
-                monitor.join()
+                _exec._wait_while_alive(monitor)
 
     # Validate context_mode parameters
     if context_mode == "selective" and not context_include:

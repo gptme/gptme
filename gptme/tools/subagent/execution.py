@@ -2206,8 +2206,10 @@ def _run_planner(
     parent_logdir: Path | None = None,
     parent_branch: str | None = None,
     reasoning_effort: str | None = None,
-) -> "list[Subagent]":
-    """Run a planner and return the exact executor runs it launched.
+    children: "list[Subagent] | None" = None,
+    planner: "Subagent | None" = None,
+) -> None:
+    """Run a planner, recording its exact executor runs as they launch.
 
     Args:
         agent_id: Identifier for the planner
@@ -2225,6 +2227,9 @@ def _run_planner(
             None = no limit; 0 = minimal context (no workspace files); N > 0 = at most N.
         workdir: Pre-resolved working directory for all executor subagents. When
             None, each executor falls back to current_workspace() at spawn time.
+        children: Optional shared list that retains launched runs even if a later
+            dispatch fails.
+        planner: Owning aggregate run; stop dispatching if its outcome is terminal.
     """
     # Executors run in threads that start with an empty tool context; capture
     # the operator allowlist here so they cannot widen it (#3974, #5192).
@@ -2261,8 +2266,11 @@ def _run_planner(
         s = string.ascii_lowercase + string.digits
         return "".join(random.choice(s) for _ in range(n))
 
-    children: list[Subagent] = []
+    if children is None:
+        children = []
     for subtask in subtasks:
+        if planner is not None and planner.status(_exact=True).status != "running":
+            break
         executor_id = f"{agent_id}-{subtask['id']}"
         executor_prompt = f"Context: {prompt}\n\nSubtask: {subtask['description']}"
         name = f"subagent-{executor_id}"
@@ -2626,4 +2634,3 @@ def _run_planner(
         logger.info(
             f"Planner {agent_id} completed {len(subtasks)} subtasks sequentially"
         )
-    return children
