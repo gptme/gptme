@@ -4062,6 +4062,12 @@ def _openai_compatible_model_to_modelmeta(
 
     max_output = _positive_int(model_data.get("max_completion_tokens"))
 
+    from .models.resolution import _get_custom_provider_config  # fmt: skip
+
+    custom_provider = _get_custom_provider_config(provider_name)
+    default_tool_format: Any = "tool"  # pre-existing listing default
+    if custom_provider is not None and custom_provider.tool_format:
+        default_tool_format = custom_provider.tool_format
     return ModelMeta(
         provider=provider,
         model=model_id,
@@ -4073,7 +4079,7 @@ def _openai_compatible_model_to_modelmeta(
         supports_mid_system=infer_supports_mid_system(model_id),
         price_input=0,  # pricing unknown for dynamically discovered models
         price_output=0,
-        default_tool_format="tool",  # custom providers are openai-compat
+        default_tool_format=default_tool_format,  # custom providers are openai-compat
     )
 
 
