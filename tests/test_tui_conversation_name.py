@@ -365,7 +365,7 @@ async def test_fork_reports_the_new_id_even_if_following_the_workspace_fails(
     monkeypatch.setattr(session, "_follow_fork", broken)
     ctx = SimpleNamespace(args=["forked"], manager=manager)
     with pytest.raises(BrokenPipeError):
-        session.cmd_fork(ctx)  # type: ignore[arg-type]
+        session.cmd_fork(ctx)
     assert seen == ["forked"]
 
 
