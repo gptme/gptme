@@ -3121,7 +3121,7 @@ def subagent_wait(
         timeout: Maximum seconds to wait (default 60)
         max_result_chars: Truncate result text to this many characters (default 2000).
             Long subagent outputs are truncated to keep the parent's context clean.
-            Call subagent_read_log(agent_id) to read the full output.
+            Set to 0 to return the full result without truncation.
 
     Returns:
         Status dict with 'status' and 'result' keys
@@ -3205,7 +3205,8 @@ def _wait_subagent(
 
     # Compact result: truncate long outputs so they don't flood the parent's context.
     # The complete block is meant to be a brief summary; if it's longer than
-    # max_result_chars the parent agent can call subagent_read_log() to get details.
+    # max_result_chars the parent can repeat the wait with no truncation. This
+    # also works for planners, which have a saved result but no conversation log.
     result_text = result_dict.get("result")
     if (
         isinstance(result_text, str)
@@ -3214,7 +3215,7 @@ def _wait_subagent(
     ):
         result_dict["result"] = (
             result_text[:max_result_chars]
-            + f"\n... [truncated — call subagent_read_log('{agent_id}') for full output]"
+            + f"\n... [truncated — call subagent_wait('{agent_id}', max_result_chars=0) for full output]"
         )
 
     return result_dict

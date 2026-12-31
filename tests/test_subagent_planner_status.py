@@ -18,6 +18,7 @@ from gptme.tools.subagent import (
 from gptme.tools.subagent.types import (
     ReturnType,
     Status,
+    Subagent,
     _subagent_results,
     _subagent_results_lock,
     _subagents,
@@ -65,7 +66,7 @@ def test_planner_tracks_executor_runs(
             kwargs["agent_id"],
             ReturnType(
                 terminal if kwargs["agent_id"].endswith("-b") else "success",
-                "executor report",
+                "executor report" * 250,
             ),
         )
 
@@ -111,7 +112,10 @@ def test_planner_tracks_executor_runs(
                 agent_id,
                 "success" if terminal == "success" else "failure",
             )
-        result = subagent_wait(agent_id, timeout=5)
+        compact = subagent_wait(agent_id, timeout=5)
+        if parent_stop is None:
+            assert "max_result_chars=0" in compact["result"]
+        result = subagent_wait(agent_id, timeout=5, max_result_chars=0)
         expected = parent_stop or ("success" if terminal == "success" else "failure")
         assert result["status"] == expected
         if parent_stop is None:
@@ -144,7 +148,8 @@ def test_planner_tracks_executor_runs(
 
 
 @pytest.mark.parametrize(
-    "scenario", ["sequential_cancel", "sequential_timeout", "dispatch_error"]
+    "scenario",
+    ["sequential_cancel", "sequential_timeout", "dispatch_error", "poll_error"],
 )
 def test_planner_stops_children_during_dispatch(
     monkeypatch, tmp_path: Path, scenario: str
@@ -192,6 +197,20 @@ def test_planner_stops_children_during_dispatch(
 
     monkeypatch.setattr(execution, "_create_subagent_thread", executor)
     monkeypatch.setattr(execution, "persist_subagent_meta", persist_child)
+    original_status = Subagent.status
+    poll_failed = threading.Event()
+
+    def status(sa, **kwargs):
+        if (
+            scenario == "poll_error"
+            and sa.agent_id == "dispatch-a"
+            and not poll_failed.is_set()
+        ):
+            poll_failed.set()
+            raise OSError("child status unavailable")
+        return original_status(sa, **kwargs)
+
+    monkeypatch.setattr(Subagent, "status", status)
 
     def dispatch():
         try:
@@ -200,7 +219,7 @@ def test_planner_stops_children_during_dispatch(
                 "context",
                 mode="planner",
                 execution_mode="parallel"
-                if scenario == "dispatch_error"
+                if scenario in ("dispatch_error", "poll_error")
                 else "sequential",
                 max_time=0.25 if scenario == "sequential_timeout" else None,
                 subtasks=[
@@ -220,12 +239,22 @@ def test_planner_stops_children_during_dispatch(
         assert stopped.wait(2)
         caller.join(2)
         assert not caller.is_alive()
-        assert launched == ["dispatch-a"]
+        with _subagents_lock:
+            planner = next(sa for sa in _subagents if sa.agent_id == agent_id)
+        assert planner.thread is not None
+        planner.thread.join(2)
+        assert not planner.thread.is_alive()
+        assert launched == (
+            ["dispatch-a", "dispatch-b"] if scenario == "poll_error" else ["dispatch-a"]
+        )
         assert subagent_status("dispatch-a")["status"] == "cancelled"
+        if scenario == "poll_error":
+            assert subagent_status("dispatch-b")["status"] == "cancelled"
         expected = {
             "sequential_cancel": "cancelled",
             "sequential_timeout": "timeout",
             "dispatch_error": "failure",
+            "poll_error": "failure",
         }[scenario]
         assert subagent_wait(agent_id, timeout=2)["status"] == expected
         assert [str(error) for error in errors] == (

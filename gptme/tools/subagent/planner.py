@@ -30,15 +30,18 @@ def monitor_planner(
     """Publish the aggregate outcome of the exact runs launched by this planner."""
     from .stop import _cancel_all
 
+    def stop_children() -> None:
+        # Dispatch may still be launching or awaiting a sequential child.
+        # Keep stopping captured runs until dispatch has really finished.
+        while not dispatched.is_set():
+            _cancel_all(list(children), "Its planner stopped", wait=True)
+            dispatched.wait(0.05)
+        _cancel_all(list(children), "Its planner stopped", wait=True)
+
     try:
         while True:
             if planner.status(_exact=True).status != "running":
-                # Dispatch may still be launching or awaiting a sequential child.
-                # Keep stopping captured runs until dispatch has really finished.
-                while not dispatched.is_set():
-                    _cancel_all(list(children), "Its planner stopped", wait=True)
-                    dispatched.wait(0.05)
-                _cancel_all(list(children), "Its planner stopped", wait=True)
+                stop_children()
                 return
             if dispatched.is_set():
                 results = [child.status(_exact=True) for child in children]
@@ -56,7 +59,10 @@ def monitor_planner(
         )
         finish_planner(planner, status, report)
     except Exception as error:
-        finish_planner(planner, "failure", str(error))
+        try:
+            finish_planner(planner, "failure", str(error))
+        finally:
+            stop_children()
     finally:
         if timer is not None:
             timer.cancel()
