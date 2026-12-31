@@ -146,7 +146,10 @@ def test_fork_finds_attached_files_named_through_a_link(logs: Path, tmp_path: Pa
     named = tmp_path / "alias" / "orig" / "attachments" / "a.png"
     manager.append(Message("user", "look", files=[named], quiet=True))
     manager.fork("copy")
-    assert manager.log[-1].files == [logs / "copy" / "attachments" / "a.png"]
+    own = logs / "copy" / "attachments" / "a.png"
+    message = manager.log[-1]
+    assert message.files == [own]
+    assert list(message.file_hashes) == [str(own)]
 
 
 def test_fork_moves_the_lock_to_the_new_conversation(logs: Path, monkeypatch):
@@ -159,22 +162,39 @@ def test_fork_moves_the_lock_to_the_new_conversation(logs: Path, monkeypatch):
     assert _opens(logs / "copy")
 
 
-def test_failed_fork_leaves_the_original_open_and_locked(logs: Path, monkeypatch):
+@pytest.mark.parametrize("step", ["_open_lock", "write"])
+def test_failed_fork_leaves_the_original_open_and_locked(
+    logs: Path, monkeypatch, step: str
+):
     monkeypatch.delenv("PYTEST_CURRENT_TEST")
+    attached = logs / "orig" / "attachments" / "a.png"
+    attached.parent.mkdir(parents=True)
+    attached.write_bytes(b"a")
     with _chat(logs) as manager:
-        open_lock = manager._open_lock
+        manager.append(Message("user", "look", files=[attached], quiet=True))
+        run = getattr(manager, step)
 
-        def fail() -> None:
-            open_lock()
-            manager._release_lock()
-            raise OSError("disk full")
+        def fail(*args, **kwargs) -> None:
+            run(*args, **kwargs)
+            if manager.logdir.name == "copy":
+                raise OSError("disk full")
 
-        monkeypatch.setattr(manager, "_open_lock", fail)
+        monkeypatch.setattr(manager, step, fail)
         with pytest.raises(OSError, match="disk full"):
             manager.fork("copy")
         assert manager.logdir == (logs / "orig").resolve()
+        assert manager.chat_id == "orig"
         assert not (logs / "copy").exists()
         assert not _opens(logs / "orig")
+
+        manager.append(Message("user", "still here", quiet=True))
+        saved = LogManager.load(logs / "orig", lock=False).log
+        assert [m.content for m in saved] == ["hi", "look", "still here"]
+        assert saved[1].files == [attached]
+        monkeypatch.setattr(manager, step, run)
+        manager.fork("copy")
+        assert _opens(logs / "orig")
+        assert not _opens(logs / "copy")
 
 
 def test_fork_does_not_touch_an_existing_conversation(logs: Path, capsys):

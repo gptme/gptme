@@ -317,6 +317,10 @@ def point_messages_at_workspace_copy(
     result = []
     for msg in messages:
         moved = {str(f): str(move(f)) for f in msg.files}
+        # Hashes are kept by resolved path, which can differ from the file's name.
+        for path in msg.file_hashes:
+            if Path(path).is_absolute():
+                moved.setdefault(path, str(move(Path(path))))
         if all(old == new for old, new in moved.items()):
             result.append(msg)
             continue
