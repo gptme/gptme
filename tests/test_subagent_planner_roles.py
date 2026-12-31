@@ -372,6 +372,24 @@ def test_explicit_planner_use_subprocess_overrides_subtask_role(
     assert sa.isolated is (role == "verify")
 
 
+@pytest.mark.parametrize("role", [None, "verify"])
+def test_planner_subprocess_executor_gets_caller_timeout(planner_env, role) -> None:
+    """A subprocess executor is killed after the caller's timeout, not the default."""
+    subagent(
+        "planner-timeout",
+        "ctx",
+        mode="planner",
+        subtasks=[_subtask("t1", role=role)],
+        execution_mode="sequential",
+        use_subprocess=True,
+        timeout=60,
+    )
+
+    sa = next(s for s in _registered() if s.agent_id == "planner-timeout-t1")
+    assert sa.execution_mode == "subprocess"
+    assert sa.timeout == 60
+
+
 @pytest.mark.parametrize("output_schema", [None, {"answer": str}])
 def test_planner_warns_that_output_schema_is_ignored(
     planner_env, caplog, output_schema

@@ -2240,6 +2240,7 @@ def _run_planner(
     retain_worktree: bool = False,
     retention_deadline: float | None = None,
     use_subprocess: bool | None = None,
+    timeout: int = 1800,
 ) -> None:
     """Run a planner, recording its exact executor runs as they launch.
 
@@ -2268,6 +2269,7 @@ def _run_planner(
         retention_deadline: Unix timestamp after which retained executors cannot resume.
         use_subprocess: Explicit executor backend, overriding per-subtask role
             defaults. None keeps each role's default (subprocess for verify only).
+        timeout: Seconds before the monitor kills a subprocess executor.
     """
     # Executors run in threads that start with an empty tool context; capture
     # the operator allowlist here so they cannot widen it (#3974, #5192).
@@ -2417,6 +2419,7 @@ def _run_planner(
                 profile=resolved_profile,
                 process=None,
                 execution_mode="subprocess",
+                timeout=timeout,
                 workdir=workspace,
                 base_workdir=base_workdir,
                 isolated=resolved_isolated,

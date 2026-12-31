@@ -679,7 +679,8 @@ def _spawn_subagent(
             Falls back to a temporary directory when not in a git repository.
             Equivalent to ``isolated=True`` but adds smart cleanup behaviour.
         timeout: Maximum seconds before the subprocess monitor kills the
-            subagent (default 1800 = 30 min). Only applies to subprocess mode.
+            subagent (default 1800 = 30 min). Only applies to subprocess mode;
+            in planner mode, to each subprocess executor.
         redact_secrets: If True (default), scrub common secret patterns from
             workspace context messages before they are passed to the subagent.
             Redacts values from lines where the variable name matches patterns
@@ -1059,6 +1060,7 @@ def _spawn_subagent(
                 planner=sa,
                 isolated=planner_isolated,
                 use_subprocess=planner_use_subprocess,
+                timeout=timeout,
                 isolation=isolation,
                 retain_worktree=retain_worktree,
                 retention_deadline=retention_deadline,
