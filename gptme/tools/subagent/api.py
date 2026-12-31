@@ -1795,8 +1795,16 @@ def _timeout_subagent(
     if not set_subagent_result_if_absent(agent_id, timeout_result, attempt=sa):
         return  # Another result was set concurrently (subagent finished at the same time)
 
-    if sa.execution_mode == "subprocess" and sa.process:
-        _exec._terminate_subprocess(sa.process, sa.logdir / _exec._SHELL_PGIDS_FILENAME)
+    process = None
+    if sa.execution_mode == "subprocess":
+        # Same handshake as a cancel: without a process yet, the launcher sees the
+        # event and doesn't start one, or ends the one it is starting.
+        with sa._cancel_lock:
+            process = sa.process
+            if process is None:
+                sa.cancel_event.set()
+    if process is not None:
+        _exec._terminate_subprocess(process, sa.logdir / _exec._SHELL_PGIDS_FILENAME)
         logger.info(
             f"Subagent '{agent_id}' subprocess killed after {max_time}s (max_time)."
         )

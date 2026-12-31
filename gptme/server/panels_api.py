@@ -158,7 +158,7 @@ def panels_from_messages(manager: LogManager) -> list[IframePanelOut | LiveAppPa
     seen_ids: set[str] = set()
     out: list[IframePanelOut | LiveAppPanelOut] = []
 
-    for idx, msg in enumerate(manager.log):
+    for idx, msg in enumerate(manager.history_log):
         meta: Any = msg.metadata or {}
         hints = meta.get("panel_hints")
         if not isinstance(hints, list):

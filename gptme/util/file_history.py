@@ -95,6 +95,29 @@ def turns_of_tail(messages, n: int) -> tuple[list[str], tuple[str, int] | None]:
     return whole, partial
 
 
+def turn_compacted_away(history, removed) -> tuple[str, int] | None:
+    """The turn that ``removed`` belongs to when the view no longer has its start.
+
+    ``removed`` are messages of a compacted view. Returns the turn's id and where
+    the first of them is in ``history``; None if ``history`` has none of them.
+    """
+    from .content import is_message_command
+
+    # Matched from the end: messages from before gptme stored timestamps share one.
+    start = len(history)
+    for m in reversed(removed):
+        for i in range(start - 1, -1, -1):
+            if (history[i].role, history[i].timestamp) == (m.role, m.timestamp):
+                start = i
+                break
+    if start == len(history):
+        return None
+    for m in reversed(history[: start + 1]):
+        if m.role == "user" and not is_message_command(m.content):
+            return m.timestamp.strftime("%Y%m%dT%H%M%S%f"), start
+    return None
+
+
 # One plain git command that only reads; anything chained or redirected is not.
 _GIT_READ = re.compile(
     r"git (?:status|log|show|diff|blame|ls-files|rev-parse)\b(?!.*--output)[^;&|<>$`\n]*"

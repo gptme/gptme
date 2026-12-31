@@ -100,7 +100,7 @@ from ..sandbox import (
     sandbox_shell_cmd,
     verify_memory_limit,
 )
-from ..util import get_installed_programs
+from ..util import get_installed_programs, macos_proc
 from ..util.ask_execute import execute_with_confirmation
 from ..util.bash_cmd import bash_cmd
 from ..util.context import md_codeblock
@@ -585,11 +585,13 @@ def _strip_shell_return_marker(raw: bytes, delimiter: str) -> bytes:
 
 
 def _running_processes() -> set[tuple[int, int]]:
-    """Every process as (pid, inode of its /proc entry).
+    """Every process as (pid, inode of its /proc entry), on macOS (pid, start time).
 
-    A reused pid gets a new inode. Unlike the start time, it comes with the
-    listing, without a read per process.
+    A reused pid gets a new inode. Unlike the start time on Linux, it comes with
+    the listing, without a read per process.
     """
+    if is_macos:
+        return macos_proc.running_processes()
     if not _is_linux:
         return set()
     with os.scandir("/proc") as entries:
@@ -628,6 +630,27 @@ def _proc_hides_other_users() -> bool:
     return True
 
 
+def _pipe_id(pid: int, fd: int | str) -> str | frozenset[int]:
+    """The pipe at ``fd`` of ``pid``, the same for both of its ends."""
+    if is_macos:
+        return frozenset(macos_proc.pipe_ends(pid, int(fd)))
+    return os.readlink(f"/proc/{pid}/fd/{fd}")
+
+
+def _descriptors(pid: int) -> list[str] | list[int]:
+    """The descriptors of ``pid`` that can be a pipe."""
+    if is_macos:
+        return macos_proc.pipe_descriptors(pid)
+    return os.listdir(f"/proc/{pid}/fd")
+
+
+def _cgroup(pid: int) -> bytes | int:
+    """The cgroup of ``pid``, on macOS its coalition."""
+    if is_macos:
+        return macos_proc.coalition(pid)
+    return Path(f"/proc/{pid}/cgroup").read_bytes()
+
+
 def _pipe_has_other_holder(
     fd: int,
     shell_pid: int,
@@ -638,21 +661,21 @@ def _pipe_has_other_holder(
 
     Only such a process (a background job, a daemon, a ``2> >(filter)``) can still
     write to it once the shell has reported completion. True when in doubt, and
-    always on platforms without a Linux ``/proc``.
+    always on platforms other than macOS and Linux with ``/proc``.
 
     ``cleared`` holds the processes known not to have it. A pipe is inherited at
     birth, so they stay cleared until they exit, and each call looks only at
     processes that are new since the last one. ``shell_chain`` is a sandbox's
     wrappers and the Bash under them, which have it as the shell does.
     """
-    if not _is_linux or _proc_hides_other_users():
+    if not is_macos and _proc_hides_other_users():
         return True
     own = {os.getpid(), shell_pid, *shell_chain}
     try:
         cleared &= _running_processes()
-        pipe = os.readlink(f"/proc/self/fd/{fd}")
+        pipe = _pipe_id(os.getpid(), fd)
         session = os.getsid(shell_pid)
-        cgroup = Path(f"/proc/{shell_pid}/cgroup").read_bytes()
+        cgroup = _cgroup(shell_pid)
         unsure = False
         # A process that exits during the scan may have handed the pipe to a
         # child the listing missed, so look again for new ones.
@@ -663,7 +686,7 @@ def _pipe_has_other_holder(
                 if pid in own:
                     continue
                 try:
-                    fds = os.listdir(f"/proc/{pid}/fd")
+                    fds = _descriptors(pid)
                 except PermissionError:
                     # Another user's process, started since the last call. One that
                     # left the shell's session may be a daemon that still has the
@@ -673,7 +696,7 @@ def _pipe_has_other_holder(
                     try:
                         if os.getsid(pid) == session:
                             return True
-                        if Path(f"/proc/{pid}/cgroup").read_bytes() == cgroup:
+                        if _cgroup(pid) == cgroup:
                             unsure = True
                         cleared.add(process)
                     except (FileNotFoundError, ProcessLookupError):
@@ -685,7 +708,7 @@ def _pipe_has_other_holder(
                 readable = True
                 for other in fds:
                     try:
-                        if os.readlink(f"/proc/{pid}/fd/{other}") == pipe:
+                        if _pipe_id(pid, other) == pipe:
                             return True
                     except OSError:
                         readable = False
@@ -935,7 +958,7 @@ class ShellSession:
                 raise RuntimeError("Shell session is closed")
             # Whatever runs before the shell does cannot have inherited its pipes.
             self._cleared_processes = set()
-            with suppress(OSError):  # no /proc: every command keeps the timed wait
+            with suppress(OSError):  # no list: every command keeps the timed wait
                 self._cleared_processes = _running_processes()
             try:
                 self.process = subprocess.Popen(
