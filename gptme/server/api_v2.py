@@ -3210,7 +3210,11 @@ def _create_conversation(
         # Unknown tool names were rejected before the lock, in _parse_conversation_create.
         try:
             chat_config = ChatConfig.load_or_create(logdir, request_config)
-            if prompt is None:
+            if prompt is not None:
+                chat_config.prompt = prompt
+            elif chat_config.prompt is not None:
+                prompt = chat_config.prompt
+            else:
                 project = get_project_config(chat_config.workspace)
                 prompt = (project.system if project else None) or "full"
             # Default tools before building the prompt so it only advertises tools the
@@ -4943,6 +4947,7 @@ _PATCH_RESETTABLE_CHAT_FIELDS = frozenset(
         "stream",
         "interactive",
         "watch_autowake",
+        "prompt",
     }
 )
 
@@ -5314,8 +5319,12 @@ def api_conversation_config_patch(conversation_id: str):
             )
             new_system_msgs = list(
                 get_prompt(
-                    prompt=(config.project.system if config.project else None)
-                    or "full",
+                    prompt=(
+                        chat_config.prompt
+                        if chat_config.prompt is not None
+                        else (config.project.system if config.project else None)
+                        or "full"
+                    ),
                     tools=tools,
                     prompt=prompt_args.system_prompt or "full",
                     context_mode=prompt_args.context_mode,

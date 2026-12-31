@@ -109,6 +109,43 @@ def test_server_settings_preserve_project_prompt(
     assert expected in after
 
 
+@pytest.mark.parametrize(
+    "prompt", ["full", "short", "Custom system instructions", "none", ""]
+)
+def test_server_settings_preserve_explicit_prompt(
+    client: FlaskClient, project: Path, prompt: str
+) -> None:
+    from gptme.prompts import get_prompt
+
+    cid = f"explicit-prompt-patch-{uuid4().hex}"
+    with patch("gptme.server.api_v2.get_prompt", wraps=get_prompt) as build_prompt:
+        created = client.put(
+            f"/api/v2/conversations/{cid}",
+            json={
+                "prompt": prompt,
+                "config": {"chat": {"workspace": str(project), "tools": []}},
+            },
+        )
+        assert created.status_code == 200, created.get_json()
+        for settings in ({"name": "Renamed"}, {"tools": ["shell"]}):
+            response = client.patch(
+                f"/api/v2/conversations/{cid}/config", json={"chat": settings}
+            )
+            assert response.status_code == 200, response.get_json()
+            assert build_prompt.call_args.kwargs["prompt"] == prompt
+        assert [call.kwargs["prompt"] for call in build_prompt.call_args_list] == [
+            prompt,
+            prompt,
+            prompt,
+        ]
+        # Clearing an explicit choice restores workspace inheritance.
+        reset = client.patch(
+            f"/api/v2/conversations/{cid}/config", json={"chat": {"prompt": None}}
+        )
+        assert reset.status_code == 200, reset.get_json()
+        assert build_prompt.call_args.kwargs["prompt"] == "short"
+
+
 @pytest.mark.parametrize("prompt", [None, 42, True, {}])
 def test_server_rejects_explicit_non_string_prompt(
     client: FlaskClient, prompt: object

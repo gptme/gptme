@@ -893,6 +893,13 @@ class ChatConfig(BaseModel):
     interactive: bool | None = Field(None, description="Interactive mode")
     agent: str | None = Field(None, description="Agent path")
     system_prompt: str | None = Field(None, description="System prompt override")
+    prompt: str | None = Field(
+        None,
+        description=(
+            "Base prompt selection (full, short, none, or custom text). "
+            "Null restores the workspace's [prompt] system default."
+        ),
+    )
     approval_policy: str | None = Field(
         None,
         description=(
