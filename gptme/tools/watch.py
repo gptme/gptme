@@ -211,16 +211,17 @@ def _close_stdout(proc: subprocess.Popen | None) -> None:
         pass
 
 
-def _record_event(watch: Watch, text: str) -> bool:
+def _record_event(watch: Watch, text: str, final: bool = False) -> str | None:
     """Record an event and apply storm guards.
 
-    Returns True if the event should be delivered, False if it was
-    coalesced away or the watch was auto-cancelled.
+    Returns the text to deliver, or None if the watch is or gets cancelled. In a
+    burst that text is a summary which quotes the event. The watch's ``final``
+    event always passes unchanged: nothing follows it that a guard could stop.
     """
     now = time.time()
     with watch.lock:
         if watch.cancelled:
-            return False
+            return None
         watch.event_times.append(now)
         watch.cancel_times.append(now)
         watch.events.append(text)
@@ -231,6 +232,8 @@ def _record_event(watch: Watch, text: str) -> bool:
         # Trim cancel window bookkeeping
         while watch.cancel_times and now - watch.cancel_times[0] > _CANCEL_WINDOW:
             watch.cancel_times.popleft()
+        if final:
+            return text
         # Auto-cancel: runaway source. `seen` is lifetime total (design
         # ">1000 total"); `delivered` only counts events that actually fire.
         recent_cancel = len(watch.cancel_times)
@@ -238,7 +241,7 @@ def _record_event(watch: Watch, text: str) -> bool:
             watch.cancelled = True
             watch.cancel_event.set()
             logger.warning("watch %s auto-cancelled by storm guard", watch.id)
-            return False
+            return None
         # Coalesce: too many events inside the window collapse to one
         recent_window = sum(1 for t in watch.event_times if now - t <= _COALESCE_WINDOW)
         if recent_window > _COALESCE_COUNT:
@@ -255,12 +258,13 @@ def _record_event(watch: Watch, text: str) -> bool:
             # coalescing (and `event_times` never trims, since `events` stays
             # small). Clearing keeps both deques in sync.
             watch.event_times.clear()
-            watch.events.append(
+            summary = (
                 f"[{_COALESCE_COUNT}+ events in {_COALESCE_WINDOW:.0f}s "
-                f"coalesced; first was: {first}]"
+                f"coalesced; first was: {first}]\n{text}"
             )
-            return False
-        return True
+            watch.events.append(summary)
+            return summary
+        return text
 
 
 def watch_snapshots(logdir: Path, *, branch: str | None = None) -> list[WatchSnapshot]:
@@ -456,10 +460,11 @@ def _fire(watch: Watch, text: str, once: bool = True) -> None:
         if watch.cancelled or (once and watch.fired):
             return
         watch.fired = watch.fired or once
-    if not _record_event(watch, text):
+    event = _record_event(watch, text, final=once)
+    if event is None:
         return
     watch.delivered += 1
-    _deliver(watch, text)
+    _deliver(watch, event)
 
 
 def _expire(watch: Watch, text: str) -> None:
@@ -469,10 +474,11 @@ def _expire(watch: Watch, text: str) -> None:
             return
         watch.fired = True
         watch.expired = True
-    if not _record_event(watch, text):
+    event = _record_event(watch, text, final=True)
+    if event is None:
         return
     watch.delivered += 1
-    _deliver(watch, text, status="expired")
+    _deliver(watch, event, status="expired")
 
 
 # --- sources ---------------------------------------------------------------

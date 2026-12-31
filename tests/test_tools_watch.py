@@ -95,7 +95,7 @@ def test_parse_opts():
 def test_record_event_storm_coalesce():
     w = Watch(id="w1", kind="stream", description="test", created=time.time())
     for i in range(30):
-        _record_event(w, f"line {i}")  # may return False once coalescing kicks in
+        _record_event(w, f"line {i}")
     # Coalescing keeps the log bounded and inserts a summary marker
     assert len(w.events) <= 30
     assert any("coalesced" in e for e in w.events)
@@ -109,10 +109,37 @@ def test_coalesce_resets_window_so_trickle_resumes():
     for i in range(25):
         _record_event(w, f"burst {i}")
     assert any("coalesced" in e for e in w.events)
-    assert _record_event(w, "after burst") is True
+    assert _record_event(w, "after burst") == "after burst"
     assert w.events[-1] == "after burst"
     # event_times was reset, not left to grow unbounded behind the marker.
     assert len(w.event_times) < 20
+
+
+@pytest.mark.parametrize("end", ["stream ended (rc=3)", "expired"])
+def test_burst_delivers_every_line_and_the_end(end):
+    w = Watch(id="w4", kind="stream", description="test", created=time.time())
+    lines = [f"line {i}" for i in range(20)] + ["ERROR: disk full"]
+    lines += [f"line {i}" for i in range(20, 40)]
+    for line in lines:
+        _watch_mod._fire(w, line, once=False)
+    # 20 lines since the last summary: the end would be the next one to coalesce.
+    if end == "expired":
+        _watch_mod._expire(w, end)
+    else:
+        _watch_mod._fire(w, end)
+    texts = [event[1] for event in take_queued_watch_events(None)]
+    assert [text.splitlines()[-1] for text in texts] == [*lines, end]
+    assert [i for i, text in enumerate(texts) if "coalesced" in text] == [20]
+    assert w.delivered == len(texts)
+
+
+def test_the_end_passes_the_storm_guard():
+    w = Watch(id="w5", kind="stream", description="test", created=time.time())
+    for i in range(_watch_mod._CANCEL_COUNT):
+        _watch_mod._fire(w, f"line {i}", once=False)
+    _watch_mod._fire(w, "stream ended (rc=3)")
+    assert take_queued_watch_events(None)[-1][1] == "stream ended (rc=3)"
+    assert not w.cancelled
 
 
 def test_record_event_storm_auto_cancel():
