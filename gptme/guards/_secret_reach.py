@@ -60,6 +60,10 @@ _READERS = {
     "grep",
     "egrep",
     "fgrep",
+    "rgrep",
+    "ggrep",
+    "gegrep",
+    "gfgrep",
     "rg",
     "ag",
     # Programs that print a file's bytes or lines in another form.
@@ -1617,12 +1621,16 @@ def _find_reach(
                 # settings: any of them can be a link to a secret file, and
                 # core.excludesfile can name one.
                 return (node.text or b"").decode(errors="replace")
-        elif name in {"grep", "egrep", "fgrep", "rg"}:
+        elif name.endswith("grep") or name == "rg":
             # ``--no-config`` is believed only as the first argument: further on it can
             # also be a pattern (``-e --no-config``) or a path (``-- --no-config``).
             configured = name == "rg" and words[1:2] != ["--no-config"]
             grep = _parse_grep(
-                [*(rg_config if configured else []), *words[1:]],
+                [
+                    *(rg_config if configured else []),
+                    *(["-r"] if name == "rgrep" else []),
+                    *words[1:],
+                ],
                 ripgrep=name == "rg",
                 node=node,
                 extra_args=extra_arg_nodes,  # type: ignore[arg-type]
@@ -1631,7 +1639,7 @@ def _find_reach(
             )
             if grep.unclear or (sets_options and name != "rg"):
                 return (node.text or b"").decode(errors="replace")
-        if grep and name == "fgrep":
+        if grep and name in {"fgrep", "gfgrep"}:
             grep.flags += "F"
         extra_files = _expand_grep_patterns(grep) if grep else []
         files = list(grep.files) if grep else _reader_operands(words[1:])
