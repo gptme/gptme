@@ -39,6 +39,7 @@ from ..util.conversation_ids import (
     conversation_id_lookup_error,
 )
 from ..util.install import get_extras_install_command
+from ..util.interrupt import handle_termination_signals
 from ..util.multiprompt import group_prompt_args, parse_args_keeping_dash_text
 from ..util.useredit import split_command
 
@@ -654,6 +655,7 @@ def main(
         experimental_jelly_errors=experimental_jelly_errors,
         initial_prompts=group_prompt_args(prompts),
     )
+    restore_termination_signals = handle_termination_signals()
     if inline:
         _print_history(manager)
         # mouse=False leaves wheel scrolling to the terminal (native scrollback)
@@ -665,6 +667,7 @@ def main(
         _finish_session(app, logdir.name)
         print(f"Conversation saved: {logdir.name}")
         print(f"Resume with: gptme-tui -n {logdir.name}  (or gptme -r in the CLI)")
+    restore_termination_signals()
     sys.exit(0)
 
 

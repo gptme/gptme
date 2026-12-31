@@ -3,11 +3,13 @@ Sets up a KeyboardInterrupt handler to handle Ctrl-C during the chat loop.
 """
 
 import os
+import signal
 import threading
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from types import FrameType
 from typing import SupportsIndex
 
 from . import console
@@ -15,6 +17,36 @@ from . import console
 
 class CliTermination(SystemExit):
     """External CLI termination that must escape tool error capture."""
+
+
+def handle_termination_signals() -> Callable[[], None]:
+    """Let Python cleanup run on SIGTERM, and on SIGHUP (a closed terminal window).
+
+    By default both end the process at once and leave detached background jobs
+    alive, with their ports taken. Only the default action is replaced: under
+    nohup SIGHUP is ignored and stays so. Returns a function that undoes it.
+    """
+
+    def terminate(signum: int, frame: FrameType | None) -> None:
+        raise CliTermination(128 + signum)
+
+    handled = [
+        getattr(signal, name)
+        for name in ("SIGTERM", "SIGHUP")  # Windows has no SIGHUP
+        if hasattr(signal, name)
+        # Python sets signal handlers in the main thread only
+        and threading.current_thread() is threading.main_thread()
+        and signal.getsignal(getattr(signal, name)) == signal.SIG_DFL
+    ]
+    for signum in handled:
+        signal.signal(signum, terminate)
+
+    def restore() -> None:
+        for signum in handled:
+            if signal.getsignal(signum) is terminate:
+                signal.signal(signum, signal.SIG_DFL)
+
+    return restore
 
 
 class UserInterrupt(KeyboardInterrupt):

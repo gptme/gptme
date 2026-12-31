@@ -58,7 +58,6 @@ from .piped_input import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from types import FrameType
 
     from click.shell_completion import CompletionItem
 
@@ -1271,8 +1270,8 @@ def main(
     from ..tools.mcp_adapter import close_mcp_clients
     from ..util.context import md_codeblock
     from ..util.interrupt import (
-        CliTermination,
         handle_keyboard_interrupt,
+        handle_termination_signals,
         set_interruptible,
     )
     from ..util.tokens import len_tokens
@@ -1768,21 +1767,8 @@ def main(
     set_interruptible()  # prepare, user should be able to Ctrl+C until user prompt ready
     signal.signal(signal.SIGINT, handle_keyboard_interrupt)
 
-    # By default SIGTERM, and SIGHUP when the terminal window is closed, skip
-    # Python cleanup, leaving detached shell jobs alive (and their ports taken).
     # Scope graceful termination to CLI chat; library/server hosts own signals.
-    # A signal that is ignored, as SIGHUP is under nohup, stays ignored.
-    def handle_termination(signum: int, frame: FrameType | None) -> None:
-        raise CliTermination(128 + signum)
-
-    termination_signals = [
-        getattr(signal, name)
-        for name in ("SIGTERM", "SIGHUP")  # Windows has no SIGHUP
-        if hasattr(signal, name)
-        and signal.getsignal(getattr(signal, name)) == signal.SIG_DFL
-    ]
-    for termination_signal in termination_signals:
-        signal.signal(termination_signal, handle_termination)
+    restore_termination_signals = handle_termination_signals()
 
     _freeze_startup_heap(interactive=config.chat.interactive)
 
@@ -1847,9 +1833,7 @@ def main(
             show_resume_hint_on_exit = True
         sys.exit(exit_code)
     finally:
-        for termination_signal in termination_signals:
-            if signal.getsignal(termination_signal) is handle_termination:
-                signal.signal(termination_signal, signal.SIG_DFL)
+        restore_termination_signals()
         shutdown_telemetry()
         if get_config().get_env_bool("GPTME_EXIT_STATS"):
             try:
