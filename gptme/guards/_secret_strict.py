@@ -42,7 +42,10 @@ _CRED_MENTION_RE = re.compile(
     r"\.env(?:\.[\w.\-]*)?(?![\w\-])|config\.local\.toml", re.IGNORECASE
 )
 _OVERRIDE_NAMES = {"AGENT_ALLOW_CREDENTIAL_READ", "BOB_ALLOW_CREDENTIAL_READ"}
-_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+# NAME=, NAME+=, NAME[0]= and NAME[0]+=, as bash reads them before a command.
+_ASSIGNMENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(?:\[.*\])?\+?=", re.DOTALL)
+# A subscript with a space: one assignment for bash, several words here.
+_OPEN_SUBSCRIPT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\[")
 
 _READERS = {
     "cat", "tac", "head", "tail", "less", "more", "most", "sed", "awk", "gawk",
@@ -316,9 +319,9 @@ def _changed_directories(commands: list[tuple[Word, ...]]) -> list[Word]:
     return targets
 
 
-_CDPATH_RE = re.compile(r"CDPATH\+?=(.*)", re.DOTALL)
+_CDPATH_RE = re.compile(r"CDPATH(?:\[.*?\])?\+?=(.*)", re.DOTALL)
 _TEXT_CDPATH_RE = re.compile(
-    r"\bCDPATH\+?=((?:\\.|\"[^\"]*\"|'[^']*'|[^\s;&|()`<>\"'])*)"
+    r"\bCDPATH(?:\[[^\]]*\])?\+?=((?:\\.|\"[^\"]*\"|'[^']*'|[^\s;&|()`<>\"'])*)"
 )
 
 
@@ -393,14 +396,14 @@ def _reader_settings(commands: list[tuple[Word, ...]]) -> set[str]:
         # Assignments precede the command or belong to a shell declaration;
         # an ordinary reader's argument is data even if it names a setting.
         for index, word in enumerate(words):
-            if _ASSIGNMENT_RE.match(word.value):
-                names.add(word.value.partition("=")[0])
+            if match := _ASSIGNMENT_RE.match(word.value):
+                names.add(match[1])
                 continue
             if word.value in {"export", "readonly", "declare", "typeset", "local"}:
                 names.update(
-                    arg.value.partition("=")[0]
+                    match[1]
                     for arg in words[index + 1 :]
-                    if _ASSIGNMENT_RE.match(arg.value)
+                    if (match := _ASSIGNMENT_RE.match(arg.value))
                 )
             break
     return names & _READER_SETTINGS
@@ -436,6 +439,14 @@ def _simple_command(
     while words and _ASSIGNMENT_RE.match(words[0].value):
         words = words[1:]
     return words or None
+
+
+def _hides_reader(commands: list[tuple[Word, ...]]) -> bool:
+    """Whether a subscript with a space hides which command runs, near a reader."""
+    heads = [words[0] for c in commands if (words := _simple_command(c))]
+    return any(_OPEN_SUBSCRIPT_RE.match(head.value) for head in heads) and any(
+        _basename(word) in _READERS for words in commands for word in words
+    )
 
 
 def _links_credential(words: tuple[Word, ...]) -> bool:
@@ -701,6 +712,8 @@ def detect(command: str, cwd: Path | None, env: Mapping[str, str]) -> str | None
     commands = [words for words, _ in stages]
     if _reads_new_alias(commands):
         return READ_REASON  # deliberately extend the old snapshot-only boundary
+    if _hides_reader(commands):
+        return UNRESOLVED_REASON
     reader_env = _reader_settings(commands) | _inherited_settings(env)
     widest = _changes_globs(commands, env)
     moves = any(map(_changes_directory, commands))

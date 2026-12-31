@@ -1001,3 +1001,51 @@ def test_an_empty_pattern_file_is_not_an_internal_error(
     )
     assert "failed internally" not in str(decision)
     assert judge(command + " .env", workspace) == "deny"
+
+
+@pytest.mark.parametrize("prefix", ["A+=1", "A+=", "A[0]=1", "A['x y']+=1", "A=1 B+=2"])
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("{} cat .env", "deny"),
+        ("{} cat settings", "deny"),
+        ("{} grep -r ordinary .", "deny"),
+        ("{} cd sub; ln -s ../.env up; cat up", "deny"),
+        ("ln -s ../.env sub/up; {} cd sub; cat up", "deny"),
+        ("{} AGENT_ALLOW_CREDENTIAL_READ=1 cat .env", "allow"),
+        ("{} cat clean/file.txt", "allow"),
+        ("{} grep -c FIRST .env", "allow"),
+    ],
+)
+def test_every_assignment_form_before_a_command_is_skipped(
+    prefix: str, command: str, expected: str, workspace: Path
+) -> None:
+    assert judge(command.format(prefix), workspace) == expected
+
+
+def test_an_appended_assignment_before_cd_does_not_hide_it(workspace: Path) -> None:
+    (workspace / "sub" / "up").symlink_to("../.env")
+    assert judge("A+=1 cd sub; cat up", workspace) == "deny"
+    assert judge("CDPATH[0]=sub; cd nested; cat ../up", workspace) == "deny"
+
+
+@pytest.mark.parametrize("setting", ["GREP_OPTIONS+=-r", "GREP_OPTIONS[0]=-r"])
+def test_every_assignment_form_counts_as_a_reader_setting(
+    setting: str, workspace: Path
+) -> None:
+    assert judge(f"{setting} grep ordinary clean", workspace) == "deny"
+    assert judge(f"export {setting}; grep ordinary clean", workspace) == "deny"
+
+
+def test_a_subscript_with_a_space_fails_closed_only_near_a_reader(
+    workspace: Path,
+) -> None:
+    assert judge("A[1 + 2]=1 cat settings", workspace) == "deny"
+    assert judge("A[1 + 2]=1 cd clean; cat file.txt", workspace) == "deny"
+    assert judge("A[1 + 2]=1; echo done", workspace) == "allow"
+
+
+@pytest.mark.parametrize("form", ["+=1", "[0]=1"])
+def test_only_a_plain_assignment_is_an_override(form: str, workspace: Path) -> None:
+    command = f"AGENT_ALLOW_CREDENTIAL_READ{form} cat .env"
+    assert judge(command, workspace) == "deny"
