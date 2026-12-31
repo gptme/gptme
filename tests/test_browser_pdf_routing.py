@@ -59,27 +59,48 @@ def test_read_github_pdf_fetches_raw_file(monkeypatch):
     ]
 
 
-@pytest.mark.parametrize("content_type", ["text/html", "text/plain; charset=utf-8"])
+@pytest.mark.parametrize(
+    "content_type", ["text/html", "text/plain; charset=utf-8", "application/xhtml+xml"]
+)
 def test_content_type_overrides_pdf_suffix(monkeypatch, content_type):
-    response = Mock(headers={"Content-Type": content_type})
+    response = requests.Response()
+    response.status_code = 200
+    response.headers["Content-Type"] = content_type
     monkeypatch.setattr(browser, "_request_allowlisted", Mock(return_value=response))
     assert not browser._is_pdf_url("https://example.com/wiki/File:Report.pdf")
 
 
 @pytest.mark.parametrize(
     ("status", "content_type"),
-    [(200, ""), (200, "application/octet-stream"), (405, "text/html")],
+    [
+        (200, ""),
+        (200, "application/octet-stream"),
+        (200, "binary/octet-stream"),
+        (200, "application/x-download"),
+        (200, "application/force-download"),
+        (200, "application/x-pdf"),
+        (405, "text/html"),
+    ],
 )
 def test_pdf_suffix_when_head_is_inconclusive(monkeypatch, status, content_type):
-    response = Mock(ok=status == 200, headers={"Content-Type": content_type})
+    response = requests.Response()
+    response.status_code = status
+    response.headers["Content-Type"] = content_type
     monkeypatch.setattr(browser, "_request_allowlisted", Mock(return_value=response))
     assert browser._is_pdf_url("https://example.com/paper.pdf")
 
 
-def test_pdf_suffix_when_head_fails(monkeypatch):
+@pytest.mark.parametrize(
+    "error",
+    [requests.RequestException("HEAD unavailable"), RuntimeError("Too many redirects")],
+)
+@pytest.mark.parametrize("suffix", [".pdf", ".html"])
+def test_pdf_suffix_when_head_fails(monkeypatch, error, suffix):
     monkeypatch.setattr(
         browser,
         "_request_allowlisted",
-        Mock(side_effect=requests.RequestException("HEAD unavailable")),
+        Mock(side_effect=error),
     )
-    assert browser._is_pdf_url("https://example.com/paper.pdf")
+    assert browser._is_pdf_url(f"https://example.com/paper{suffix}") is (
+        suffix == ".pdf"
+    )

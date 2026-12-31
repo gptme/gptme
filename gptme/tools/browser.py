@@ -877,7 +877,7 @@ def _is_pdf_url(url: str) -> bool:
     _validate_url_scheme(url)
 
     # A .pdf suffix can name an HTML wrapper (for example a wiki file page).
-    # Prefer the server's content type and use the suffix only as a fallback.
+    # Prefer a web-page content type; generic download types keep the suffix fallback.
     try:
         # Manual redirect following: every hop is allowlist-checked
         # before the request is made.
@@ -889,9 +889,11 @@ def _is_pdf_url(url: str) -> bool:
         )
         if content_type == "application/pdf":
             return True
-        if response.ok and content_type not in ("", "application/octet-stream"):
+        if response.ok and (
+            content_type.startswith("text/") or content_type == "application/xhtml+xml"
+        ):
             return False
-    except requests.RequestException:
+    except (requests.RequestException, RuntimeError):
         pass
     return url.lower().endswith(".pdf")
 
