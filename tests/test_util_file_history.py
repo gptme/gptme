@@ -452,6 +452,26 @@ def test_taking_back_a_turn_keeps_the_files_of_a_compacted_one(
     assert a.read_text() == "a0\n"
 
 
+def test_a_compacted_turn_that_shares_its_id_is_reported_once(tmp_path, capsys):
+    from gptme.commands.base import CommandContext
+    from gptme.commands.session import cmd_undo
+
+    stamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    token = _current_log_var.set(None)
+    manager = LogManager(
+        [Message("user", "first", timestamp=stamp)], logdir=tmp_path / "log"
+    )
+    manager.create_view("compacted-001", [Message("system", "Summary so far.")])
+    manager.switch_view("compacted-001")
+    call = "```shell\ntouch removed.txt\n```"
+    manager.append(Message("assistant", "one", timestamp=stamp))
+    manager.append(Message("user", "second", timestamp=stamp))
+    manager.append(Message("assistant", call, timestamp=stamp))
+    cmd_undo(CommandContext(args=["3"], full_args="3", manager=manager))
+    _current_log_var.reset(token)
+    assert capsys.readouterr().out.count("may have changed files") == 1
+
+
 def test_a_compacted_turn_with_equal_timestamps_starts_at_the_removed_part():
     stamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
     history = [

@@ -290,7 +290,9 @@ def cmd_undo(ctx: CommandContext) -> None:
     ):
         # Compaction dropped the start of that turn; only the full history has it.
         history = ctx.manager.history_log.messages
-        if away := file_history.turn_compacted_away(history, messages[cut:]):
+        away = file_history.turn_compacted_away(history, messages[cut:])
+        # Turns without stored timestamps share an id; that one is offered already.
+        if away and away[0] not in turns:
             part = (history, *away)
     ctx.manager.undo(n)
     # The chat loop waits for the user instead of answering what is last now.
