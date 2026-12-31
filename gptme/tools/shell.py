@@ -1788,9 +1788,12 @@ class ShellSession:
                 # Not through `env`, which the command's PATH may not have.
                 b"builtin export __gptme_prior_jobs; "
                 # If no bash can take over, this shell must not go on.
-                b"builtin exec " + bash + b"; builtin exit 1; }\n"
+                # `-p`: it reads no $BASH_ENV, BASHOPTS or function, which could set CDPATH
+                # again. Later bashes still do, since `set +p` ends that mode here.
+                b"builtin exec " + bash + b" -p; builtin exit 1; }\n"
                 # The new bash got an exported CDPATH along, but can unset it.
-                b"builtin unset -v CDPATH 2>/dev/null; "
+                b"builtin set +p; builtin shopt -u cdable_vars && "
+                b"builtin unset -v CDPATH || builtin exit 1; "
                 b"builtin export -n __gptme_prior_jobs\n"
             ) + payload
         sent = 0

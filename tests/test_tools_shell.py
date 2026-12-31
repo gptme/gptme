@@ -4039,6 +4039,30 @@ def test_no_command_changes_where_a_later_cd_goes(
         assert out.split() == [str((tmp_path / "work" / "src").resolve()), "yes"]
 
 
+@pytest.mark.parametrize(
+    "startup",
+    [
+        "echo 'readonly CDPATH=$ELSEWHERE' >rc; export BASH_ENV=$PWD/rc",
+        "echo 'shopt -s cdable_vars; src=$ELSEWHERE' >rc; export BASH_ENV=$PWD/rc",
+        "echo 'readonly CDPATH=$ELSEWHERE' >rc; declare -rx BASH_ENV=$PWD/rc",
+        "shopt -s cdable_vars; export BASHOPTS",
+    ],
+)
+def test_the_new_bash_starts_without_the_commands_settings(
+    two_folders: ShellSession, tmp_path: Path, startup: str
+):
+    two_folders.run(f"{startup}; readonly CDPATH=$ELSEWHERE", output=False)
+    for attempt in range(2):
+        code, out, err = two_folders.run(
+            "cd src && builtin pwd -P && cd .. && shopt cdable_vars; echo $-",
+            output=False,
+        )
+        assert ("a new bash took over" in err) == (attempt == 0)
+        place, _, state, flags = out.split()
+        assert place == str((tmp_path / "work" / "src").resolve())
+        assert state == "off" and "p" not in flags
+
+
 def test_no_command_runs_if_no_bash_can_take_over(
     two_folders: ShellSession, tmp_path: Path
 ):
