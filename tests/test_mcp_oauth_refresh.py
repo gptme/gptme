@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -45,6 +46,7 @@ class FakeServer:
         self.accept_new_tokens = True
         self.scope_required = False
         self.revoke_on_reuse = False
+        self.anonymous = False
         self.on_refresh = lambda: None
 
     def _tokens(self) -> httpx.Response:
@@ -61,7 +63,7 @@ class FakeServer:
         url = str(request.url)
         if url == URL:
             token = request.headers.get("Authorization", "").removeprefix("Bearer ")
-            if token not in self.access:
+            if token not in self.access and not (self.anonymous and not token):
                 return httpx.Response(
                     401, headers={"WWW-Authenticate": 'Bearer scope="read"'}
                 )
@@ -576,5 +578,110 @@ def test_refresh_token_is_kept_when_the_server_does_not_repeat_it(
         assert await session().call() == 200
         assert server.sent_refresh == ["r1", "r1"]
         assert server.browser == 1
+
+    asyncio.run(run())
+
+
+@pytest.fixture
+def read_only_cache(tmp_path: Path):
+    """Make the token folder readable but not writable, as on a read-only mount.
+
+    ``locked`` keeps the sign-in lock file of an earlier session (itself not
+    writable); otherwise the folder holds only the token file.
+    """
+    folder = token_storage_path("srv", URL, config_dir=tmp_path).parent
+
+    def seal(locked: bool) -> None:
+        for lock in folder.glob(".*.lock"):
+            if locked and lock.name.endswith(".sign-in.lock"):
+                lock.chmod(0o400)
+            else:
+                lock.unlink()
+        folder.chmod(0o500)
+        if os.access(folder, os.W_OK):
+            pytest.skip("cannot drop write permission (running as root?)")
+
+    yield seal
+    folder.chmod(0o700)
+
+
+@pytest.mark.parametrize("locked", [True, False])
+def test_valid_token_works_from_a_read_only_cache(
+    server, session, read_only_cache, locked
+):
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        close_oauth_provider(first.handler)
+        read_only_cache(locked)
+
+        reader = session(can_prompt=False)
+        assert await reader.call() == 200
+        assert await reader.call() == 200
+        assert reader.handler.last_error is None
+        assert server.sent_refresh == []
+        assert (server.browser, server.registered) == (1, 1)
+
+    asyncio.run(run())
+
+
+def test_anonymous_request_works_without_a_writable_config_folder(
+    server, tmp_path: Path
+):
+    server.anonymous = True
+    tmp_path.chmod(0o500)
+    try:
+        if os.access(tmp_path, os.W_OK):
+            pytest.skip("cannot drop write permission (running as root?)")
+        reader = Session(server, tmp_path / "missing", can_prompt=False)
+        try:
+            assert asyncio.run(reader.call()) == 200
+            assert reader.handler.last_error is None
+        finally:
+            close_oauth_provider(reader.handler)
+    finally:
+        tmp_path.chmod(0o700)
+    assert (server.registered, server.sent_refresh) == (0, [])
+
+
+@pytest.mark.parametrize("known_expiry", [True, False])
+def test_read_only_cache_refuses_to_renew_before_spending_the_refresh_token(
+    server, session, read_only_cache, known_expiry, tmp_path: Path
+):
+    """Sessions started together on an expired read-only sign-in spend nothing.
+
+    The renewed tokens could not be saved, so the stored refresh token must
+    stay valid for a session that can save them.
+    """
+
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        read_only_cache(False)
+        readers = [session(can_prompt=False) for _ in range(4)]
+        if known_expiry:
+            # Signed in while the folder was writable: the SDK knows when its
+            # token runs out and refreshes before sending the request.
+            readers.append(first)
+            first.expire()
+            assert first.handler.provider.context.token_expiry_time == 1.0
+        else:
+            close_oauth_provider(first.handler)
+        server.access.clear()
+
+        results = await asyncio.gather(
+            *(r.call() for r in readers), return_exceptions=True
+        )
+        for r, result in zip(readers, results):
+            assert isinstance(result, PermissionError), result
+            assert r.handler.errors == [result]
+            assert "not writable" in str(result)
+        assert server.sent_refresh == []
+        assert (server.browser, server.registered) == (1, 1)
+
+        # Once the folder is writable again, the untouched sign-in renews.
+        token_storage_path("srv", URL, config_dir=tmp_path).parent.chmod(0o700)
+        assert await session(can_prompt=False).call() == 200
+        assert server.sent_refresh == ["r1"]
 
     asyncio.run(run())

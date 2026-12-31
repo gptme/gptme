@@ -144,11 +144,29 @@ def _token_write_lock(path: Path) -> Iterator[None]:
                 _msvcrt.locking(lock.fileno(), _msvcrt.LK_UNLCK, 1)
 
 
+# A cache this process may read but never write: a read-only mount, or a folder
+# without write permission for this user.
+_READ_ONLY_ERRNOS = frozenset({errno.EACCES, errno.EPERM, errno.EROFS})
+
+
 @asynccontextmanager
-async def _sign_in_lock(path: Path) -> AsyncGenerator[None, None]:
-    """Serialize complete sign-in/refresh flows without blocking the event loop."""
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with path.with_name(f".{path.name}.sign-in.lock").open("a+b") as lock:
+async def _sign_in_lock(path: Path) -> AsyncGenerator[OSError | None, None]:
+    """Serialize complete sign-in/refresh flows without blocking the event loop.
+
+    Yields ``None`` while holding the lock. If the lock file cannot be created
+    or opened because the folder is read-only, yields that error without a
+    lock: the caller may still send the stored access token, but must not
+    renew it, since the new tokens could not be saved either.
+    """
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        lock_file = path.with_name(f".{path.name}.sign-in.lock").open("a+b")
+    except OSError as e:
+        if e.errno not in _READ_ONLY_ERRNOS:
+            raise
+        yield e
+        return
+    with lock_file as lock:
         if _msvcrt is not None and _fcntl is None:  # pragma: no cover - Windows
             if lock.seek(0, os.SEEK_END) == 0:
                 lock.write(b"\0")
@@ -166,7 +184,7 @@ async def _sign_in_lock(path: Path) -> AsyncGenerator[None, None]:
                     raise
                 await asyncio.sleep(0.05)
         try:
-            yield
+            yield None
         finally:
             if _fcntl is not None:
                 _fcntl.flock(lock, _fcntl.LOCK_UN)
@@ -583,6 +601,9 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         # Keep the same-provider lock ahead of the cross-process lock, including
         # when the latter is released for a resource request and reacquired.
         self._flow_lock = asyncio.Lock()
+        # Why the cross-process lock could not be taken: the cache is read-only.
+        # Set under ``_flow_lock`` each time the flow takes that lock.
+        self._read_only: OSError | None = None
         # Only touched while the SDK holds its lock around the whole flow.
         self._refresh_on_401 = False
         self._refreshing = False
@@ -682,7 +703,9 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         storage = self.context.storage
         async with self._flow_lock, AsyncExitStack() as locks:
             if isinstance(storage, FileTokenStorage):
-                await locks.enter_async_context(_sign_in_lock(storage.path))
+                self._read_only = await locks.enter_async_context(
+                    _sign_in_lock(storage.path)
+                )
             # Refresh the snapshot before the SDK decides whether to refresh
             # preemptively: a newer sign-in may have no refresh token at all.
             await self._load_stored_sign_in()
@@ -704,16 +727,45 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
                         )
                     ):
                         if isinstance(storage, FileTokenStorage):
-                            await locks.enter_async_context(_sign_in_lock(storage.path))
+                            self._read_only = await locks.enter_async_context(
+                                _sign_in_lock(storage.path)
+                            )
                     next_request = await flow.asend(response)
             except StopAsyncIteration:
                 return
             finally:
                 await flow.aclose()
 
+    def _renewal_refused(self, read_only: OSError) -> OSError:
+        """The error for a sign-in that must be renewed in a read-only cache.
+
+        Renewing it anyway would spend the refresh token on tokens that cannot
+        be saved, losing the sign-in for every session sharing the cache, and
+        without the lock it could race another process for that token.
+        """
+        storage = self.context.storage
+        assert isinstance(storage, FileTokenStorage)
+        error = OSError(
+            read_only.errno,
+            "the MCP sign-in must be renewed, but "
+            f"{storage.path.parent} is not writable ({read_only.strerror}); "
+            "run gptme once where it can save the renewed sign-in",
+        )
+        error.__cause__ = read_only
+        return error
+
     async def _locked_auth_flow(
         self, request: httpx.Request
     ) -> AsyncGenerator[httpx.Request, httpx.Response]:
+        if (
+            (read_only := self._read_only)
+            and not self.context.is_token_valid()
+            and self.context.can_refresh_token()
+        ):
+            # The SDK would refresh before sending the request.
+            error = self._renewal_refused(read_only)
+            self._errors.append(error)
+            raise error
         scope_challenge: str | None = None
         for may_refresh in (True, False):
             holds_lock = refreshed = refused = False
@@ -765,6 +817,9 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
                         == "insufficient_scope"
                     )
                     refused = response.status_code == 401 or missing_scope
+                    if refused and (read_only := self._read_only):
+                        # Registration, refresh and sign-in all save something.
+                        raise self._renewal_refused(read_only)
                     if missing_scope:
                         # Refresh cannot add scopes, even after a 401 refresh.
                         self._refresh_on_401 = self._refreshing = False
