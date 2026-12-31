@@ -100,6 +100,7 @@ import functools
 import logging
 import os
 import platform
+import re
 import shlex
 import shutil
 import subprocess
@@ -540,6 +541,9 @@ def _run_xdotool(cmd: str, display: str | None = None) -> str:
             text=True,
             timeout=10,
         )
+        # xdotool skips a key name it doesn't know and still exits with 0
+        if unknown := re.search(r"No such key name '(.*?)'", result.stderr or ""):
+            raise RuntimeError(f"Unknown key name: {unknown.group(1)!r}")
         return result.stdout
     except subprocess.TimeoutExpired as e:
         raise RuntimeError(f"xdotool command timed out: {cmd}") from e
@@ -669,6 +673,44 @@ def _macos_mouse_move(x: int, y: int) -> None:
         ) from None
 
 
+# xdotool key names are case-sensitive X keysyms.
+XDOTOOL_KEY_MAP = {
+    "return": "Return",
+    "cmd": "super",
+    "esc": "Escape",
+    "tab": "Tab",
+    "backspace": "BackSpace",
+    "delete": "Delete",
+    "del": "Delete",
+    "insert": "Insert",
+    "ins": "Insert",
+    "home": "Home",
+    "end": "End",
+    "pageup": "Page_Up",
+    "page_up": "Page_Up",
+    "pagedown": "Page_Down",
+    "page_down": "Page_Down",
+    "left": "Left",
+    "right": "Right",
+    "up": "Up",
+    "down": "Down",
+    "capslock": "Caps_Lock",
+    "caps_lock": "Caps_Lock",
+    "print": "Print",
+    "printscreen": "Print",
+    "menu": "Menu",
+    **{f"f{n}": f"F{n}" for n in range(1, 25)},
+}
+
+
+def _xdotool_key(key: str) -> str:
+    """Return the name xdotool knows a key by."""
+    if len(key) == 1 and not (key.isascii() and key.isalnum()):
+        # "+", "/" or "é" is not a keysym name, but its code point is
+        return f"U{ord(key):04X}"
+    return XDOTOOL_KEY_MAP.get(key.lower(), key)
+
+
 def _linux_handle_key_sequence(key_sequence: str, display: str) -> None:
     """
     Handle complex key sequences for Linux using xdotool.
@@ -688,18 +730,6 @@ def _linux_handle_key_sequence(key_sequence: str, display: str) -> None:
         key_sequence: The key sequence to send
         display: The X11 display to use
     """
-    # Map common keys to xdotool-specific keys
-    xdotool_key_map = {
-        "return": "Return",
-        "ctrl": "ctrl",
-        "alt": "alt",
-        "cmd": "super",
-        "shift": "shift",
-        "esc": "Escape",
-        "space": "space",
-        "tab": "Tab",
-    }
-
     operations = _parse_key_sequence(key_sequence)
 
     for op in operations:
@@ -707,25 +737,13 @@ def _linux_handle_key_sequence(key_sequence: str, display: str) -> None:
             _linux_type(op["text"], display)
 
         elif op["type"] == "key":
-            key = xdotool_key_map.get(op["key"].lower(), op["key"])
-            _run_xdotool(f"key {shlex.quote(key)}", display)
+            _run_xdotool(f"key {shlex.quote(_xdotool_key(op['key']))}", display)
 
         elif op["type"] == "combo":
-            xdotool_keys = []
-
-            # Add modifiers
-            for mod in op["modifiers"]:
-                mapped_mod = xdotool_key_map.get(mod.lower(), mod)
-                xdotool_keys.append(shlex.quote(mapped_mod))
-
-            # Add main key
-            if op["key"]:
-                mapped_key = xdotool_key_map.get(op["key"].lower(), op["key"])
-                xdotool_keys.append(shlex.quote(mapped_key))
-
+            keys = [*op["modifiers"], *([op["key"]] if op["key"] else [])]
             # xdotool joins held modifiers with +; spaces send separate key presses.
-            xdotool_key_seq = "+".join(xdotool_keys)
-            _run_xdotool(f"key {xdotool_key_seq}", display)
+            chord = "+".join(shlex.quote(_xdotool_key(key)) for key in keys)
+            _run_xdotool(f"key {chord}", display)
 
 
 def _linux_type(text: str, display: str) -> None:
@@ -1978,6 +1996,17 @@ COMMON_KEY_MAP = {
     "escape": "esc",
     "space": "space",
     "tab": "tab",
+    # X11 names of the left and right modifier keys
+    **{
+        f"{x11}_{side}": name
+        for x11, name in [
+            ("control", "ctrl"),
+            ("alt", "alt"),
+            ("super", "cmd"),
+            ("shift", "shift"),
+        ]
+        for side in "lr"
+    },
     # Add more mappings as needed
 }
 
@@ -2028,6 +2057,8 @@ def _parse_key_sequence(key_sequence: str) -> list[KeySequenceOperation]:
 
     for step in steps:
         step = step.strip()
+        if not step:
+            continue
 
         # Handle text input: t:text
         if step.startswith("t:"):
@@ -2042,8 +2073,11 @@ def _parse_key_sequence(key_sequence: str) -> list[KeySequenceOperation]:
             operations.append(key_op)
 
         # Handle modifier+key combinations: mod+key
-        elif "+" in step:
-            parts = step.split("+")
+        elif "+" in step and step != "+":
+            # In "ctrl++" the last plus is the key itself
+            parts = (
+                [*step[:-2].split("+"), "+"] if step[-2:] == "++" else step.split("+")
+            )
             modifiers: list[str] = []
             main_key: str = ""  # Empty string instead of None for type safety
 
@@ -2051,6 +2085,11 @@ def _parse_key_sequence(key_sequence: str) -> list[KeySequenceOperation]:
                 mapped = COMMON_KEY_MAP.get(part.lower(), part)
                 if mapped.lower() in MODIFIER_KEYS:
                     modifiers.append(mapped.lower())
+                elif main_key or not mapped:
+                    raise ValueError(
+                        f"Invalid key combination {step!r}: "
+                        "expected modifiers (ctrl, alt, shift, cmd) and one key"
+                    )
                 else:
                     main_key = mapped
 

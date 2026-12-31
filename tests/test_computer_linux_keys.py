@@ -64,3 +64,56 @@ def test_linux_key_sequence_chained_chords(mock_xdotool: mock.Mock) -> None:
         mock.call("key ctrl+c", ":1"),
         mock.call("key Return", ":1"),
     ]
+
+
+@mock.patch("gptme.tools.computer.IS_MACOS", False)
+@mock.patch("gptme.tools.computer._run_xdotool")
+@pytest.mark.parametrize(
+    ("sequence", "expected"),
+    [
+        ("backspace", "BackSpace"),
+        ("delete", "Delete"),
+        ("left", "Left"),
+        ("down", "Down"),
+        ("pagedown", "Page_Down"),
+        ("page_down", "Page_Down"),
+        ("f5", "F5"),
+        ("alt+f4", "alt+F4"),
+        ("Page_Up", "Page_Up"),
+        ("Control_L+c", "ctrl+c"),
+        ("ctrl+Shift_R+t", "ctrl+shift+t"),
+        ("ctrl++", "ctrl+U002B"),
+        ("+", "U002B"),
+        ("ctrl+/", "ctrl+U002F"),
+        ("return;", "Return"),
+    ],
+)
+def test_linux_key_names_reach_xdotool_as_keysyms(
+    mock_xdotool: mock.Mock, sequence: str, expected: str
+) -> None:
+    """xdotool's names are case-sensitive, and it skips the ones it doesn't know."""
+    from gptme.tools.computer import _linux_handle_key_sequence
+
+    _linux_handle_key_sequence(sequence, ":1")
+    mock_xdotool.assert_called_once_with(f"key {expected}", ":1")
+
+
+@pytest.mark.parametrize("sequence", ["hyper+c", "a+b", "ctrl+"])
+def test_combination_that_would_lose_a_key_is_refused(sequence: str) -> None:
+    from gptme.tools.computer import _parse_key_sequence
+
+    with pytest.raises(ValueError, match="Invalid key combination"):
+        _parse_key_sequence(sequence)
+
+
+@mock.patch("gptme.tools.computer.IS_MACOS", False)
+@mock.patch("gptme.tools.computer.subprocess.run")
+def test_key_name_unknown_to_xdotool_is_an_error(mock_run: mock.Mock) -> None:
+    """xdotool only prints a note about it and exits with 0."""
+    from gptme.tools.computer import _linux_handle_key_sequence
+
+    mock_run.return_value = mock.Mock(
+        stdout="", stderr="(symbol) No such key name 'nokey'. Ignoring it.\n"
+    )
+    with pytest.raises(RuntimeError, match="Unknown key name: 'nokey'"):
+        _linux_handle_key_sequence("nokey", ":1")
