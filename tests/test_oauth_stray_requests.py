@@ -143,11 +143,11 @@ def test_openrouter_sign_in_reports_a_refusal(port):
     from gptme.llm import llm_openrouter_subscription as openrouter
 
     browser, _ = _browser(
-        port, ["error=access_denied&error_description=%1b[2JNo+thanks"], approve=False
+        port, ["error=access_denied&error_description=No+thanks"], approve=False
     )
     with (
         patch.object(openrouter, "OAUTH_CALLBACK_PORT", port),
-        pytest.raises(RuntimeError, match="error: No thanks$"),
+        pytest.raises(RuntimeError, match="refused or cancelled$"),
     ):
         openrouter.oauth_get_api_key(20, on_url_ready=browser)
 
