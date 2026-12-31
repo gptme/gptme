@@ -921,7 +921,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     const revision = conversation$?.logRevision.peek() ?? 0;
     const replaced = revision !== followedRevisionRef.current;
     followedRevisionRef.current = revision;
-    if (replaced && autoScrollAborted$.peek()) readingAnchor.beforeReplace();
+    if (replaced) readingAnchor.beforeReplace(autoScrollAborted$.peek());
     if (!autoScrollAborted$.get()) {
       if (scrollRAFRef.current !== null) {
         cancelAnimationFrame(scrollRAFRef.current);

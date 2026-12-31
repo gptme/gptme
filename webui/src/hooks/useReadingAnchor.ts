@@ -20,8 +20,11 @@ type RowOfMessage = (message: number) => number;
 export interface ReadingAnchor {
   /** Ref for the virtual list element, a direct child of the scroll container. */
   listRef: (list: HTMLElement | null) => void;
-  /** Call before a replaced log is rendered, while the old rows are still there. */
-  beforeReplace: () => void;
+  /**
+   * Call before every replaced log is rendered, while the old rows are still
+   * there. Only a reader who scrolled up has a place to keep.
+   */
+  beforeReplace: (scrolledUp: boolean) => void;
   /** Call once the replaced log is in the document. */
   afterReplace: (rowOf: RowOfMessage) => void;
   /** The app moves the view itself: stop holding the reader's place. */
@@ -267,9 +270,9 @@ export function useReadingAnchor<TScroll extends Element, TItem extends Element>
         !atBottom && !heldMessage() && (!anchor || anchorTop(anchor.node, anchor.offset) === null);
 
       const release = () => {
+        messages = [];
         if (rowOf) {
           // From here on a character of the new rows can be held again.
-          messages = [];
           rowOf = null;
           anchor = null;
         }
@@ -284,9 +287,10 @@ export function useReadingAnchor<TScroll extends Element, TItem extends Element>
       };
 
       controlsRef.current = {
-        beforeReplace: () => {
+        beforeReplace: (scrolledUp) => {
+          if (!scrolledUp) release();
           // A second replacement before the first has settled: the place is known.
-          if (!rowOf) messages = visibleMessages();
+          else if (!rowOf) messages = visibleMessages();
         },
         afterReplace: (find) => {
           if (messages.length === 0) return;
@@ -418,7 +422,7 @@ export function useReadingAnchor<TScroll extends Element, TItem extends Element>
   return useMemo(
     () => ({
       listRef,
-      beforeReplace: () => controlsRef.current?.beforeReplace(),
+      beforeReplace: (scrolledUp) => controlsRef.current?.beforeReplace(scrolledUp),
       afterReplace: (rowOf) => controlsRef.current?.afterReplace(rowOf),
       release: () => controlsRef.current?.release(),
     }),

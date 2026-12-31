@@ -21,7 +21,7 @@ async function replaceWhileReading(page: Page, scenario: Scenario) {
   await expect(page.locator('[data-message-index]').first()).toBeVisible();
 
   return page.evaluate(async ({ size, logOffset, up, meanwhile }) => {
-    const { replaceLogWindow, addMessage, conversations$ } =
+    const { replaceLogWindow, addMessage, setGenerating, conversations$ } =
       await import('/src/stores/conversations.ts');
     const viewport = document.querySelector('[data-testid="message-scroll-viewport"]')!;
     const frames = async (count: number) => {
@@ -41,7 +41,7 @@ async function replaceWhileReading(page: Page, scenario: Scenario) {
       return null;
     };
     const timestamp = '2026-01-01T00:00:00Z';
-    const log = Array.from({ length: 85 }, (_, i) => {
+    const log = Array.from({ length: meanwhile === 'streaming' ? 86 : 85 }, (_, i) => {
       const sentences = typeof size === 'number' ? size : (i * 7) % 40;
       const text = `Message ${i}. ${'We talked about the budget. '.repeat(sentences)}`;
       if (size === 'steps' && i % 5 !== 0) {
@@ -60,6 +60,7 @@ async function replaceWhileReading(page: Page, scenario: Scenario) {
       viewport.scrollTop -= Math.min(left, 400);
       await frames(5);
     }
+    if (meanwhile === 'streaming') setGenerating('introduction', true);
     await frames(20);
     const before = place();
     replaceLogWindow('introduction', log.slice(logOffset), logOffset, logOffset > 0);
@@ -69,13 +70,14 @@ async function replaceWhileReading(page: Page, scenario: Scenario) {
       viewport.scrollTop -= 300;
     } else if (meanwhile === 'streaming') {
       // The reply goes on while the rows of the new log are being measured.
-      const reply = conversations$.get('introduction')!.data.log[84 - logOffset].content;
+      const reply = conversations$.get('introduction')!.data.log[85 - logOffset].content;
       for (let i = 0; i < 20; i++) {
         reply.set((text) => `${text} And on.`);
         await Promise.resolve();
         reply.set((text) => `${text} And on.`);
         await frames(1);
       }
+      setGenerating('introduction', false);
     }
     await frames(40);
     const after = place();
