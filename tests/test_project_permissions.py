@@ -20,7 +20,7 @@ PATCH = "<<<<<<< ORIGINAL\nx\n=======\ny\n>>>>>>> UPDATED\n"
 @pytest.fixture
 def ws(tmp_path, monkeypatch) -> Path:
     init_tools(["shell", "read", "save", "append", "patch", "patch_many"])
-    for name in ("GPTME_TOOL_AUTO_APPROVE", "TOOL_AUTO_APPROVE", "GIT_DIR"):
+    for name in ("GPTME_TOOL_AUTO_APPROVE", "TOOL_AUTO_APPROVE", "GIT_DIR", "CDPATH"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
