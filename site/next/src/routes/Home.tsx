@@ -701,7 +701,7 @@ function TwoWays() {
           Your machine, your keys, your data.
         </h3>
         <p className={panelText}>
-          One <code className="font-mono text-[15px]">curl -sSf https://gptme.ai/install.sh | sh</code> and it is yours: MIT-licensed, no
+          One install command and it is yours: MIT-licensed, no
           account needed, and a local model if you want nothing leaving the machine at all.
         </p>
         <a

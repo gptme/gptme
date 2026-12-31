@@ -37,12 +37,13 @@ If ``uv`` is not installed, you can install it using pip, pipx, or your system p
    Check ``python3 --version`` first. If it is older, install with ``uv tool install --force --python 3.12 gptme``
    (without ``--python``, uv uses the system Python and picks the same 0.35.1).
    When switching from pipx, run ``pipx uninstall gptme`` first: ``--force`` replaces conflicting
-   executable links but does not remove pipx's environment. Or, if a newer Python is installed, point pipx at it:
+   executable links but does not remove pipx's environment. Choose one of these alternatives:
 
    .. code-block:: bash
 
+       # With uv (downloads Python 3.12 if needed)
        uv tool install --force --python 3.12 gptme
-       # or
+       # Or with pipx and a newer Python already installed
        pipx install --force --python python3.12 gptme
 
 If pipx is not installed, you can install it using pip:
