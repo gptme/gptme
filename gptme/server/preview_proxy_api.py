@@ -770,7 +770,8 @@ class _PreviewAdapter(HTTPAdapter):
 
 def _iter_body(upstream: req_lib.Response) -> Iterator[bytes]:
     """The body, passed on as it arrives."""
-    if upstream.raw.chunked:
+    # urllib3 has read1() from 2.3 on.
+    if upstream.raw.chunked or not hasattr(upstream.raw, "read1"):
         yield from upstream.iter_content(chunk_size=65536)
         return
     # iter_content() would wait for 64 KB or the end, so an event stream that

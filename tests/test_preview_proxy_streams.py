@@ -12,6 +12,7 @@ from http.server import (
 from urllib.parse import quote
 
 import pytest
+from urllib3.response import HTTPResponse
 
 pytest.importorskip("flask", reason="flask not installed, install server extras")
 
@@ -139,6 +140,8 @@ def test_a_body_that_stays_silent_ends(client, serve, monkeypatch):
 
 @pytest.mark.parametrize("chunked", [True, False])
 def test_an_event_is_passed_on_when_it_arrives(client, serve, chunked):
+    if not chunked and not hasattr(HTTPResponse, "read1"):
+        pytest.skip("needs urllib3 2.3")
     seen = threading.Event()
     waited = []
     port = serve(_events(lambda: waited.append(seen.wait(5)), chunked))
@@ -181,3 +184,10 @@ def test_an_empty_answer_that_closes_the_connection(client, serve, status, metho
 
     response = client.open(f"/preview/{serve(Empty)}/", method=method)
     assert (response.status_code, response.data) == (status, b"")
+
+
+def test_a_plain_answer_with_an_older_urllib3(client, serve, monkeypatch):
+    for cls in HTTPResponse.__mro__:
+        if "read1" in vars(cls):
+            monkeypatch.delattr(cls, "read1")
+    assert client.get(f"/preview/{serve(_Echo)}/x").data == b"/x"
