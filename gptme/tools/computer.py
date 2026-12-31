@@ -723,8 +723,8 @@ def _linux_handle_key_sequence(key_sequence: str, display: str) -> None:
                 mapped_key = xdotool_key_map.get(op["key"].lower(), op["key"])
                 xdotool_keys.append(shlex.quote(mapped_key))
 
-            # Execute as a key sequence
-            xdotool_key_seq = " ".join(xdotool_keys)
+            # xdotool joins held modifiers with +; spaces send separate key presses.
+            xdotool_key_seq = "+".join(xdotool_keys)
             _run_xdotool(f"key {xdotool_key_seq}", display)
 
 
