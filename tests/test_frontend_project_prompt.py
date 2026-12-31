@@ -193,6 +193,45 @@ def test_server_settings_can_enable_prompt_from_none(
     )
 
 
+@pytest.mark.parametrize("initial_message", [False, True])
+@pytest.mark.parametrize("prompt", ["short", None])
+def test_server_settings_can_set_prompt_without_system_messages(
+    client: FlaskClient, project: Path, initial_message: bool, prompt: str | None
+) -> None:
+    from gptme.logmanager import Log, LogManager
+    from gptme.message import Message
+
+    cid = f"missing-system-prompt-{uuid4().hex}"
+    created = client.put(
+        f"/api/v2/conversations/{cid}",
+        json={"config": {"chat": {"workspace": str(project), "tools": []}}},
+    )
+    assert created.status_code == 200, created.get_json()
+    # Existing/imported transcripts need not contain a startup system prompt.
+    messages = [Message("user", "Keep this question")] if initial_message else []
+    with LogManager.load(cid, lock=True) as manager:
+        manager.log = Log(messages)
+        manager.write()
+
+    renamed = client.patch(
+        f"/api/v2/conversations/{cid}/config", json={"chat": {"name": "Renamed"}}
+    )
+    assert renamed.status_code == 200, renamed.get_json()
+    before = client.get(f"/api/v2/conversations/{cid}").get_json()["log"]
+    assert [m["role"] for m in before] == (["user"] if initial_message else [])
+
+    patched = client.patch(
+        f"/api/v2/conversations/{cid}/config", json={"chat": {"prompt": prompt}}
+    )
+    assert patched.status_code == 200, patched.get_json()
+    after = client.get(f"/api/v2/conversations/{cid}").get_json()["log"]
+    assert after[0]["role"] == "system"
+    assert "You help users with programming tasks" in after[0]["content"]
+    assert [m["content"] for m in after if m["role"] == "user"] == (
+        ["Keep this question"] if initial_message else []
+    )
+
+
 def test_server_settings_none_removes_webui_hint(
     client: FlaskClient, project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

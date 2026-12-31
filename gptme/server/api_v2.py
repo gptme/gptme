@@ -5264,7 +5264,9 @@ def api_conversation_config_patch(conversation_id: str):
                 not changed_fields  # an empty patch asks for a fresh prompt
                 or _startup_prompt_affected(existing_config, chat_config)
             )
-        ):
+        ) or (isinstance(chat_patch, dict) and "prompt" in chat_patch):
+            # An explicit prompt change also initializes empty/user-only logs;
+            # unrelated settings retain their existing no-system-message behavior.
             # Remove leading system messages and replace with new ones
             # Use immutable Log interface instead of mutating the frozen dataclass's list
             first_non_system = 0
