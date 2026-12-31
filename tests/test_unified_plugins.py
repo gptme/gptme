@@ -1133,7 +1133,8 @@ class TestUnifiedRegistry:
                 t = threading.Thread(target=worker)
                 t.start()
                 t.join(5)
-                assert not t.is_alive()
+                if t.is_alive():
+                    worker_failures.append(AssertionError("worker thread deadlocked"))
                 if fail_first:
                     raise RuntimeError("boom after worker discovery")
 
@@ -1188,7 +1189,8 @@ class TestUnifiedRegistry:
                 t = threading.Thread(target=worker)
                 t.start()
                 t.join(5)
-                assert not t.is_alive()
+                if t.is_alive():
+                    worker_failures.append(AssertionError("worker thread deadlocked"))
 
         plugin = GptmePlugin(name="reset-worker-plugin", init=init_with_clear_worker)
 
@@ -1212,6 +1214,130 @@ class TestUnifiedRegistry:
             assert discover_all_plugins() == [plugin]
             assert init_calls == 2
             assert "reset-worker-plugin" in registry._initialized_plugins
+
+    def test_concurrent_discovery_omits_still_initializing_plugin(self):
+        """A second thread calling discovery during init() does not receive the uninitialized plugin."""
+        import threading
+
+        p1_entered = threading.Event()
+        release_p1 = threading.Event()
+        result_a: list[list[GptmePlugin]] = []
+        errors_a: list[BaseException] = []
+
+        def init_p1(config):
+            p1_entered.set()
+            assert release_p1.wait(5), "timed out waiting to release p1.init()"
+
+        p1 = GptmePlugin(name="slow-init-plugin", init=init_p1)
+
+        with (
+            patch(
+                "gptme.plugins.registry.discover_entrypoint_plugins",
+                return_value=(p1,),
+            ),
+            patch(
+                "gptme.plugins.registry._discover_legacy_provider_plugins",
+                return_value=[],
+            ),
+            patch("gptme.config.get_config", return_value=MagicMock()),
+        ):
+
+            def run_a():
+                try:
+                    result_a.append(discover_all_plugins())
+                except BaseException as exc:  # pragma: no cover
+                    errors_a.append(exc)
+
+            thread_a = threading.Thread(target=run_a)
+            thread_a.start()
+            assert p1_entered.wait(5)
+
+            try:
+                # Thread B runs while p1.init() is still in flight: p1 is omitted.
+                assert discover_all_plugins() == []
+                assert get_all_plugins() == []
+            finally:
+                release_p1.set()
+                thread_a.join(5)
+
+            assert not thread_a.is_alive()
+            assert not errors_a
+            # Once thread A finishes p1.init(), thread A publishes and returns p1.
+            assert result_a == [[p1]]
+            assert get_all_plugins() == [p1]
+
+    def test_concurrent_two_plugin_discovery_publishes_both_when_second_finishes_last(
+        self,
+    ):
+        """Publishing filters _initializing_plugins at the end so neither plugin is dropped."""
+        import threading
+
+        p1_entered = threading.Event()
+        release_p1 = threading.Event()
+        p2_entered = threading.Event()
+        release_p2 = threading.Event()
+        init_counts = {"p1": 0, "p2": 0}
+        result_a: list[list[GptmePlugin]] = []
+        result_b: list[list[GptmePlugin]] = []
+        thread_errors: list[BaseException] = []
+
+        def init_p1(config):
+            init_counts["p1"] += 1
+            p1_entered.set()
+            assert release_p1.wait(5), "timed out waiting to release p1.init()"
+
+        def init_p2(config):
+            init_counts["p2"] += 1
+            p2_entered.set()
+            assert release_p2.wait(5), "timed out waiting to release p2.init()"
+
+        p1 = GptmePlugin(name="p1", init=init_p1)
+        p2 = GptmePlugin(name="p2", init=init_p2)
+
+        with (
+            patch(
+                "gptme.plugins.registry.discover_entrypoint_plugins",
+                return_value=(p1, p2),
+            ),
+            patch(
+                "gptme.plugins.registry._discover_legacy_provider_plugins",
+                return_value=[],
+            ),
+            patch("gptme.config.get_config", return_value=MagicMock()),
+        ):
+
+            def run(out: list[list[GptmePlugin]]):
+                try:
+                    out.append(discover_all_plugins())
+                except BaseException as exc:  # pragma: no cover
+                    thread_errors.append(exc)
+
+            thread_a = threading.Thread(target=run, args=(result_a,))
+            thread_b = threading.Thread(target=run, args=(result_b,))
+            thread_a.start()
+            assert p1_entered.wait(5)
+
+            # Thread B skips in-flight p1 and claims p2.
+            thread_b.start()
+            try:
+                assert p2_entered.wait(5)
+                # Let thread A finish and publish first while p2 is still initializing.
+                release_p1.set()
+                thread_a.join(5)
+                assert not thread_a.is_alive()
+                assert result_a == [[p1]]
+                assert get_all_plugins() == [p1]
+            finally:
+                # Let thread B finish and publish last: both p1 and p2 must be present.
+                release_p2.set()
+                thread_a.join(5)
+                thread_b.join(5)
+
+            assert not thread_b.is_alive()
+            assert not thread_errors
+            assert result_b == [[p1, p2]]
+            assert get_all_plugins() == [p1, p2]
+            assert init_counts == {"p1": 1, "p2": 1}
 
     def test_clear_registry_keeps_lock_through_entrypoint_cache_reset(self):
         """Discovery must not acquire the lock before cache invalidation finishes."""

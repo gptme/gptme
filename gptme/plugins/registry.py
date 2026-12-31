@@ -110,9 +110,13 @@ def discover_all_plugins(
     Both same-thread reentry and cross-thread concurrent discovery are
     wait-free with respect to in-flight ``init()`` callbacks: any plugin
     already initializing is skipped without blocking or running a second
-    ``init()``, and is not marked initialized until its callback returns.
-    Calling ``clear_registry()`` advances the registry generation without
-    waiting on in-flight callbacks and invalidates their stale results.
+    ``init()``, is not marked initialized until its callback returns, and
+    is omitted from the returned list while its ``init()`` is still
+    running. The caller running that ``init()`` publishes the plugin once
+    it finishes (or the next :func:`discover_all_plugins` call does after
+    a ``clear_registry()`` reset). Calling ``clear_registry()`` advances
+    the registry generation without waiting on in-flight callbacks and
+    invalidates their stale results.
 
     Args:
         folder_paths: Paths to search for folder-based plugins.
@@ -179,9 +183,10 @@ def discover_all_plugins(
     with _discovery_lock:
         if generation != _registry_generation:
             return list(_all_plugins)
-        _all_plugins[:] = plugins
+        ready = [p for p in plugins if p.name not in _initializing_plugins]
+        _all_plugins[:] = ready
         _initialized = True
-        return list(plugins)
+        return list(ready)
 
 
 def _collect_plugins_locked(
