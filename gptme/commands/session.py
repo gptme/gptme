@@ -79,13 +79,13 @@ def _follow_fork(source: Path, dest: Path) -> None:
         target = dest.resolve() / cwd.relative_to(root)
         return target if target.is_dir() else None
 
-    shell = _shell_var.get()
     process_cwd = in_fork(Path.cwd())
+    if process_cwd:
+        os.chdir(process_cwd)
+    shell = _shell_var.get()
     # The shell can be somewhere else than the process.
     if shell and (shell_cwd := in_fork(shell.get_cwd())):
         shell.run(f"cd -- {shlex.quote(str(shell_cwd))}", output=False)
-    if process_cwd:
-        os.chdir(process_cwd)
 
 
 @command("fork", completer=_complete_fork)

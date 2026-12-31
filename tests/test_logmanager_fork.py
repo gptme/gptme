@@ -152,6 +152,58 @@ def test_fork_finds_attached_files_named_through_a_link(logs: Path, tmp_path: Pa
     assert list(message.file_hashes) == [str(own)]
 
 
+@pytest.mark.parametrize("directory", [False, True])
+@pytest.mark.parametrize("workspace", [False, True])
+def test_fork_retargets_attachment_links(logs: Path, directory: bool, workspace: bool):
+    if workspace:
+        _own_workspace(logs)
+    manager = _chat(logs)
+    attachments = logs / "orig" / "attachments"
+    attachments.mkdir()
+    (attachments / "real").mkdir()
+    (attachments / "real" / "a.png").write_bytes(b"picture")
+    outside = logs.parent / "outside.png"
+    outside.write_bytes(b"shared")
+    (attachments / "outside").symlink_to(outside)
+    target = attachments / "real" if directory else attachments / "real" / "a.png"
+    link = attachments / "linked"
+    link.symlink_to(target, target_is_directory=directory)
+    attached = link / "a.png" if directory else link
+    manager.append(Message("user", "look", files=[attached], quiet=True))
+    manager.fork("copy")
+    shutil.rmtree(logs / "orig")
+
+    copied = logs / "copy" / "attachments"
+    assert (copied / "linked").is_symlink()
+    expected = copied / attached.relative_to(attachments)
+    assert manager.log[-1].files == [expected]
+    assert expected.read_bytes() == b"picture"
+    assert (copied / "outside").readlink() == outside
+    assert (copied / "outside").read_bytes() == b"shared"
+    reopened = LogManager.load(logs / "copy", lock=False)
+    assert reopened.log[-1].files == [expected.resolve()]
+    assert Path(reopened.log[-1].files[0]).read_bytes() == b"picture"
+
+
+def test_fork_moves_process_before_shell_failure(logs: Path, monkeypatch):
+    workspace = _own_workspace(logs)
+    manager = _chat(logs)
+    monkeypatch.chdir(workspace)
+
+    class BrokenShell:
+        def get_cwd(self) -> Path:
+            raise BrokenPipeError("shell exited")
+
+    token = _shell_var.set(BrokenShell())
+    try:
+        with pytest.raises(BrokenPipeError, match="shell exited"):
+            execute_cmd(Message("user", "/fork copy"), manager)
+        assert manager.logdir == logs / "copy"
+        assert Path.cwd() == logs / "copy" / "workspace"
+    finally:
+        _shell_var.reset(token)
+
+
 def test_fork_moves_the_lock_to_the_new_conversation(logs: Path, monkeypatch):
     monkeypatch.delenv("PYTEST_CURRENT_TEST")  # gptme takes no locks under pytest
     with _chat(logs) as manager:

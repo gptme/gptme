@@ -3275,7 +3275,7 @@ class LogManager:
     @staticmethod
     def _copy_logdir(source: Path, dest: Path) -> None:
         """Copy a conversation folder, giving the copy its own workspace."""
-        from .fork import copy_workspace_for_fork
+        from .fork import _retarget_links, copy_workspace_for_fork
 
         workspace: Path | None = None
         try:
@@ -3305,6 +3305,7 @@ class LogManager:
             copy = copy_workspace_for_fork(own, source, dest)
             if (dest / "config.toml").exists():
                 replace(config, _logdir=dest, workspace=copy).save()
+        _retarget_links(dest, [source])
 
     def to_dict(self, branches=False) -> dict:
         """Returns a dict representation of the log, for clients of the server."""
