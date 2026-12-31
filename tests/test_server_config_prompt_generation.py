@@ -27,7 +27,11 @@ def test_patch_replaces_all_prompt_generations(
     cid = f"test-patch-generation-{uuid4().hex}"
     created = client.put(
         f"/api/v2/conversations/{cid}",
-        json={"prompt": "Original startup prompt", "config": {"chat": {"tools": []}}},
+        json={
+            "config": {
+                "chat": {"tools": [], "system_prompt": "Original startup prompt"}
+            }
+        },
     )
     assert created.status_code == 200
 
