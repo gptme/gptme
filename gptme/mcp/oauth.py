@@ -679,6 +679,9 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
             else nullcontext()
         )
         async with lock:
+            # Refresh the snapshot before the SDK decides whether to refresh
+            # preemptively: a newer sign-in may have no refresh token at all.
+            await self._load_stored_sign_in()
             flow = self._locked_auth_flow(request)
             try:
                 next_request = await flow.__anext__()
@@ -713,8 +716,8 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
                             filter(
                                 None,
                                 [
-                                    response.headers.get("WWW-Authenticate"),
                                     scope_challenge,
+                                    response.headers.get("WWW-Authenticate"),
                                 ],
                             )
                         )

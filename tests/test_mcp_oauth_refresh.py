@@ -62,7 +62,9 @@ class FakeServer:
         if url == URL:
             token = request.headers.get("Authorization", "").removeprefix("Bearer ")
             if token not in self.access:
-                return httpx.Response(401)
+                return httpx.Response(
+                    401, headers={"WWW-Authenticate": 'Bearer scope="read"'}
+                )
             if self.scope_required:
                 challenge = 'Bearer error="insufficient_scope", scope="write"'
                 return httpx.Response(403, headers={"WWW-Authenticate": challenge})
@@ -248,8 +250,9 @@ def test_running_sessions_never_reuse_a_spent_refresh_token(server, session):
 
 
 @pytest.mark.parametrize("access_only", [True, False])
+@pytest.mark.parametrize("known_expiry", [True, False])
 def test_running_session_tries_the_access_token_saved_elsewhere(
-    server, session, access_only
+    server, session, access_only, known_expiry
 ):
     async def run() -> None:
         a, b = session(), session(can_prompt=False)
@@ -262,6 +265,8 @@ def test_running_session_tries_the_access_token_saved_elsewhere(
         assert await a.call() == 200
         assert server.sent_refresh == ["r1"]
 
+        if known_expiry:
+            b.handler.provider.context.token_expiry_time = 1.0
         assert await b.call() == 200
         assert await b.call() == 200
         assert server.sent_refresh == ["r1"]
