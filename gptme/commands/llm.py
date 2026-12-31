@@ -357,6 +357,15 @@ def cmd_tools(ctx: CommandContext):
         # Names the user picked, before this load replaces them.
         chosen = [tool.name for tool in new_tools]
         spec = relative_tool_selector(chat_config.tools)
+        if live_here and live_chat is not None:
+            # CLI setup expands the selector but retains it while tools match
+            # its baseline; direct init_tools callers leave it in tools.
+            spec = relative_tool_selector(live_chat.tools)
+            if (
+                spec is None
+                and tuple(live_chat.tools or ()) == live_chat._relative_tools
+            ):
+                spec = live_chat._relative_tool_spec
         if spec:
             chosen.extend(relative_spec_additions(spec))
         else:
