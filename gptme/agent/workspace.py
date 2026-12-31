@@ -31,6 +31,7 @@ from gptme.config import (
     get_project_config,
 )
 
+from ..config.project import get_agent_config
 from ..config.trust import trust_source
 from ..config.user import _back_up_before_reencoding, _read_config_text
 from ..dirs import get_logs_dir
@@ -716,9 +717,9 @@ def detect_workspaces(
 
         try:
             # Check if base_path itself is a workspace
-            config = get_project_config(base_path, quiet=True)
-            if config and config.agent and config.agent.name:
-                name = config.agent.name
+            agent = get_agent_config(base_path)
+            if agent and agent.name:
+                name = agent.name
                 if name not in workspaces:
                     workspaces[name] = DetectedWorkspace(
                         path=base_path.resolve(),
@@ -732,9 +733,9 @@ def detect_workspaces(
                     if not subdir.is_dir():
                         continue
                     try:
-                        config = get_project_config(subdir, quiet=True)
-                        if config and config.agent and config.agent.name:
-                            name = config.agent.name
+                        agent = get_agent_config(subdir)
+                        if agent and agent.name:
+                            name = agent.name
                             if name not in workspaces:
                                 workspaces[name] = DetectedWorkspace(
                                     path=subdir.resolve(),
