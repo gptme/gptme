@@ -345,7 +345,8 @@ def _is_text_stream(fobj: BinaryIO, mime_type: str | None) -> bool:
     try:
         sample = fobj.read(1024)
         # A longer file can go on in the middle of a character.
-        codecs.getincrementaldecoder("utf-8")().decode(sample, len(sample) < 1024)
+        ends_here = not fobj.read(1)
+        codecs.getincrementaldecoder("utf-8")().decode(sample, final=ends_here)
         return True
     except (UnicodeDecodeError, OSError):
         return False

@@ -32,7 +32,12 @@ def test_a_character_across_the_sampled_bytes_is_text(client, workspace, name, p
 
 @pytest.mark.parametrize(
     "data",
-    [b"abc\xe6\x97", b"x" * 1000 + b"\xff" + b"x" * 1000, b"x" * 1022 + b"\xe6a"],
+    [
+        b"abc\xe6\x97",
+        b"x" * 1000 + b"\xff" + b"x" * 1000,
+        b"x" * 1022 + b"\xe6a",
+        b"x" * 1022 + b"\xe6\x97",
+    ],
 )
 def test_broken_utf8_is_still_binary(client, workspace, data):
     (workspace / "app.log").write_bytes(data)
