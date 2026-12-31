@@ -92,6 +92,7 @@ from ..config.models import (
     mcp_servers_by_name,
 )
 from ..config.user import (
+    InvalidConfigError,
     _back_up_before_reencoding,
     _parse_mcp_config,
     _read_config_text,
@@ -1526,20 +1527,19 @@ def _etag_conversations(conversations: "list[ConversationMeta]") -> str:
 
 
 def _latest_session_state(conversation_id: str) -> dict | None:
-    """State of the conversation's most recently active session, if any.
+    """State of the conversation's running or latest step, if any.
 
     Lets REST polling clients see generation status and the last step error
     without subscribing to SSE. Errors during /step propagate via SSE error
     events, but clients that only poll the conversation would otherwise see
     {"status": "ok"} from /step and never learn the LLM call failed.
     """
-    sessions = SessionManager.get_sessions_for_conversation(conversation_id)
-    if not sessions:
+    latest = SessionManager.latest_step_session(conversation_id)
+    if latest is None:
         return None
-    latest = max(sessions, key=lambda s: s.last_activity)
     return {
         "id": latest.id,
-        "generating": latest.generating,
+        "generating": SessionManager.conversation_generating(conversation_id),
         "last_error": latest.last_error,
     }
 
@@ -5486,7 +5486,11 @@ def _serve_agent_avatar(agent_path_str: str):
     from pathlib import Path
 
     agent_path = Path(agent_path_str)
-    project_config = get_project_config(agent_path, quiet=True)
+    try:
+        project_config = get_project_config(agent_path, quiet=True)
+    except InvalidConfigError as exc:
+        logger.warning("No avatar for %s: %s", agent_path, exc)
+        project_config = None
     if not project_config or not project_config.agent:
         return flask.jsonify({"error": "Agent not found"}), 404
 

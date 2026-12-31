@@ -346,6 +346,7 @@ def chat(
     resume_msgs: list[Message] | None = None,
     stop_on_answer: bool = False,
     piped_input: str | None = None,
+    on_open: Callable[[LogManager], None] | None = None,
 ) -> bool:
     """
     Run the chat loop. Returns True if a non-interactive run was interrupted.
@@ -357,6 +358,8 @@ def chat(
         e.g. a runtime-config-derived prompt that would otherwise be discarded
         because ``initial_msgs`` only seeds a new log. Applied idempotently by
         ``resume_key`` metadata (see ``_apply_resume_msgs``).
+    on_open: called with the open conversation. Its ``logdir`` changes when
+        the user forks, so read it when it is needed.
 
     Callable from other modules.
     """
@@ -437,6 +440,8 @@ def chat(
         if not is_output_json() and not is_output_quiet():
             console.log(f"Using logdir: {path_with_tilde(logdir)}")
         manager = LogManager.load(logdir, initial_msgs=initial_msgs, create=True)
+        if on_open is not None:
+            on_open(manager)
         # Repair before resume injections: a user-role injection would hide
         # the trailing unanswered assistant call from recovery. History replay
         # below displays the repair, so do not also print it while appending.

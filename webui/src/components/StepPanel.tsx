@@ -15,6 +15,7 @@ import { MessageMetaLabel } from './MessageMetaLabel';
 import { CodeDisplay } from './CodeDisplay';
 import { PreviewTabs, previewKindFor } from './PreviewTabs';
 import { ToolPreview } from './ToolPreview';
+import { ToolApprovalBadge } from './ToolApprovalBadge';
 import { followingToolCallIdsKey } from '@/utils/nativeToolCalls';
 import { describeToolResult, segmentToolRuns, type ToolUnit } from '@/utils/toolResultRows';
 import type { Message, ToolUse } from '@/types/conversation';
@@ -225,7 +226,7 @@ export const StepPanel: FC<Props> = () => {
   };
 
   const rowClass =
-    'my-1 flex w-full min-w-0 cursor-pointer select-none items-center gap-1 rounded border border-border/40 px-2 py-1 text-left text-xs text-muted-foreground';
+    'my-1 flex w-full min-w-0 cursor-pointer select-none flex-wrap items-center gap-1 rounded border border-border/40 px-2 py-1 text-left text-xs text-muted-foreground';
   const toggle = (choiceKey: string, open: boolean) =>
     setRunChoice((prev) => new Map(prev).set(choiceKey, !open));
   const unitKey = (unit: ToolUnit) =>
@@ -293,6 +294,7 @@ export const StepPanel: FC<Props> = () => {
             denied: entry.denied ?? false,
             summary: entry.summary,
             lines: entry.lines,
+            approval: entry.approval,
           },
           hiddenByRun,
           entry.call,
@@ -319,6 +321,7 @@ export const StepPanel: FC<Props> = () => {
           {unit.failed ? 'failed · ' : unit.denied ? 'not run · ' : '→ '}
           {unit.lines} line{unit.lines === 1 ? '' : 's'}
         </span>
+        <ToolApprovalBadge approval={unit.approval} />
       </button>,
       ...(call
         ? [

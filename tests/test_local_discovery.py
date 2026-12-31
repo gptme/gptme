@@ -6,19 +6,27 @@ Probes hit a real HTTP server on loopback so we assert the actual
 
 from __future__ import annotations
 
+import contextlib
 import json
+import socket
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import TYPE_CHECKING
 
 import pytest
 
 from gptme.config.models import ProviderConfig
 from gptme.llm.local_discovery import (
     LOCAL_PROVIDER_CANDIDATES,
+    DiscoveryResult,
     LocalProviderCandidate,
     _endpoint_key,
     discover_local_providers,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Iterator
 
 
 class _ModelsHandler(BaseHTTPRequestHandler):
@@ -321,3 +329,140 @@ def test_malformed_candidate_port_does_not_crash() -> None:
     assert len(results) == 1
     assert results[0].status == "error"
     assert "invalid port" in results[0].reason.lower()
+
+
+def _probe_raw_server(chunks: Iterable[bytes], timeout: float = 5.0) -> DiscoveryResult:
+    """Probe a real loopback socket that answers one request with raw ``chunks``."""
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+
+        def answer() -> None:
+            conn, _ = listener.accept()
+            with conn, contextlib.suppress(OSError):
+                conn.recv(65536)
+                for chunk in chunks:
+                    conn.sendall(chunk)
+
+        thread = threading.Thread(target=answer, daemon=True)
+        thread.start()
+        port = listener.getsockname()[1]
+        candidate = LocalProviderCandidate(
+            "fake", "Fake", f"http://127.0.0.1:{port}/v1", "hint"
+        )
+        (result,) = discover_local_providers(candidates=[candidate], timeout=timeout)
+        thread.join(timeout=10)
+    return result
+
+
+def _drip(first: bytes, piece: bytes) -> Iterator[bytes]:
+    """Send ``piece`` often enough that no single socket read ever times out."""
+    yield first
+    for _ in range(60):
+        time.sleep(0.05)
+        yield piece
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(b"[" * 60_000, id="nested-arrays"),
+        pytest.param(b'{"data": ' + b"9" * 5_000 + b"}", id="huge-integer"),
+        pytest.param(
+            b'{"data": [{"x": ' + b"[" * 900 + b"]" * 900 + b"}]}", id="nested-item"
+        ),
+    ],
+)
+def test_odd_json_is_incompatible_not_a_crash(body: bytes):
+    head = b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body)
+    result = _probe_raw_server([head + body])
+    assert result.status == "incompatible", result
+    assert len(result.reason) < 500
+
+
+@pytest.mark.parametrize(
+    ("first", "piece"),
+    [
+        pytest.param(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n", b" ", id="body"
+        ),
+        # Without a length, a cut connection looks like the normal end of the body.
+        pytest.param(
+            b'HTTP/1.1 200 OK\r\n\r\n{"data": []}', b" ", id="body-until-close"
+        ),
+        pytest.param(b"HTTP/1.1 200 OK\r\n", b"X-A: b\r\n", id="headers"),
+        pytest.param(b"HTTP/1.1 200 ", b"O", id="status-line"),
+    ],
+)
+def test_timeout_covers_the_whole_exchange(first: bytes, piece: bytes):
+    result = _probe_raw_server(_drip(first, piece), timeout=0.3)
+    assert result.status == "down", result
+    assert "timeout after 0.3s" in result.reason
+    assert result.elapsed_s < 1.5
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("version", [b"HTTP/1.0", b"HTTP/1.1"])
+@pytest.mark.parametrize("complete_body", [True, False], ids=["complete", "incomplete"])
+def test_probe_waits_for_active_watchdog_before_closing(
+    monkeypatch: pytest.MonkeyPatch, complete_body: bool, version: bytes
+) -> None:
+    """Keep the real deadline callback running while HTTP cleanup starts."""
+    callback_started = threading.Event()
+    callback_finished = threading.Event()
+    release_callback = threading.Event()
+    closed_during_callback: list[bool] = []
+    original_shutdown = socket.socket.shutdown
+    original_close = socket.socket.close
+    original_connect = socket.socket.connect
+    shutdown_socket: socket.socket | None = None
+    releases: list[threading.Timer] = []
+
+    def connect_with_long_read_timeout(
+        sock: socket.socket, address: tuple[str, int]
+    ) -> None:
+        original_connect(sock, address)
+        # Exercise the watchdog, not a race with the independent socket timeout.
+        # Keep the production exchange deadline at 0.3s, but let reads wait for
+        # the explicitly synchronized callback even on a contended test runner.
+        sock.settimeout(5)
+
+    def delayed_shutdown(sock: socket.socket, how: int) -> None:
+        nonlocal shutdown_socket
+        shutdown_socket = sock
+        callback_started.set()
+        try:
+            assert release_callback.wait(5)
+            original_shutdown(sock, how)
+        finally:
+            callback_finished.set()
+
+    def tracked_close(sock: socket.socket) -> None:
+        if sock is shutdown_socket:
+            closed_during_callback.append(not callback_finished.is_set())
+        original_close(sock)
+
+    monkeypatch.setattr(socket.socket, "connect", connect_with_long_read_timeout)
+    monkeypatch.setattr(socket.socket, "shutdown", delayed_shutdown)
+    monkeypatch.setattr(socket.socket, "close", tracked_close)
+
+    def answer() -> Iterator[bytes]:
+        assert callback_started.wait(5)
+        # Allow cleanup to run while shutdown is still executing. The delayed
+        # release also lets a correct implementation join without deadlocking.
+        release = threading.Timer(0.2, release_callback.set)
+        releases.append(release)
+        release.start()
+        body = _openai_models_body()
+        yield version + b" 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body)
+        yield body if complete_body else b"{"
+
+    try:
+        result = _probe_raw_server(answer(), timeout=0.3)
+    finally:
+        release_callback.set()
+        for release in releases:
+            release.join()
+    assert result.status == "down"
+    assert "timeout after 0.3s" in result.reason
+    assert callback_finished.wait(5)
+    assert closed_during_callback
+    assert not any(closed_during_callback)

@@ -71,7 +71,10 @@ def _tooluse_break_check_char(char: str) -> bool:
 
 
 def _drain_toolbreak_stream(stream: "_StreamWithMetadata") -> None:
-    """Drain the generator after a break_on_tooluse to capture message_delta.
+    """Drain the generator after the reply was ended early, to capture message_delta.
+
+    The reply ends early at a tool call (break_on_tooluse) or before a tool
+    result that the model wrote itself.
 
     When break_on_tooluse fires before message_delta, the output tokens and
     cost ($0.0000) are lost from the per-step breakdown.  Draining the
@@ -80,7 +83,11 @@ def _drain_toolbreak_stream(stream: "_StreamWithMetadata") -> None:
 
     This is safe because after the tool-use break, we discard the drained
     content — it's only the side-effects (metadata capture) we care about.
+    For the same reason a connection lost here doesn't cost the reply: nothing
+    in the lost part could have changed it (gptme/gptme#8018).
     """
+    from .recovery import stream_tail_lost
+
     discarded = 0
     try:
         while True:
@@ -94,6 +101,14 @@ def _drain_toolbreak_stream(stream: "_StreamWithMetadata") -> None:
         # breakdown shows accurate output tokens and cost.
         if e.value:
             stream.metadata = e.value
+    except Exception as e:
+        if not stream_tail_lost(e):
+            raise
+        logger.warning(
+            "Connection lost after the end of the reply (%s); keeping the reply."
+            " Its token count may be incomplete.",
+            type(e).__name__,
+        )
     if discarded:
         logger.debug("Drained %d chunks after tool-use break", discarded)
 
