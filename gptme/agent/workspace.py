@@ -164,7 +164,7 @@ def create_workspace_from_template(
     """
     path = Path(path).expanduser().resolve()
 
-    if path.exists():
+    if path.exists() and not _is_empty_dir(path):
         raise WorkspaceError(f"Destination path already exists: {path}")
 
     # Validate before cloning so a rejected payload never reaches subprocess.
@@ -224,13 +224,19 @@ def create_workspace_from_template(
                 f"Another create for {path} is running. If not, remove {claim}"
             ) from None
         claimed = True
-        if path.exists():
+        # An empty directory is what ``mkdir agent && cd agent`` leaves. It is
+        # the user's, and a shell may be standing in it, so it is neither
+        # removed nor replaced: the workspace is built beside it and its
+        # contents are moved in at the end.
+        into_existing = path.exists()
+        if into_existing and not _is_empty_dir(path):
             raise WorkspaceError(f"Destination path already exists: {path}")
-        owns_path = True
+        owns_path = not into_existing
+        build_path = temp_root / "workspace" / path.name if into_existing else path
 
         # Run the allowlisted template fork script if provided
         if fork_script:
-            argv = _fork_script_argv(fork_script, path, agent_name, temp_dir)
+            argv = _fork_script_argv(fork_script, build_path, agent_name, temp_dir)
             logger.info(f"Running fork command: {argv}")
 
             # Ensure git identity is configured (fork.sh makes commits;
@@ -255,12 +261,15 @@ def create_workspace_from_template(
         else:
             # No fork command - move the clone and create clean git history
             # (without this, the full template repo history would be included)
-            shutil.move(str(temp_dir), str(path))
-            _replace_template_strings(path, agent_name)
-            _reset_git_history(path, agent_name)
+            shutil.move(str(temp_dir), str(build_path))
+            _replace_template_strings(build_path, agent_name)
+            _reset_git_history(build_path, agent_name)
 
         # Merge project config with template config
-        _merge_project_config(path, agent_name, project_config)
+        _merge_project_config(build_path, agent_name, project_config)
+
+        if into_existing:
+            _move_contents_into(build_path, path)
 
         _success = True
         return path
@@ -278,6 +287,34 @@ def create_workspace_from_template(
             shutil.rmtree(path, ignore_errors=True)
         if claimed:  # last, so that nobody else starts before the cleanup is done
             shutil.rmtree(claim, ignore_errors=True)
+
+
+def _is_empty_dir(path: Path) -> bool:
+    return path.is_dir() and not any(path.iterdir())
+
+
+def _move_contents_into(src: Path, dest: Path) -> None:
+    """Move everything in ``src`` into the empty directory ``dest``.
+
+    ``dest`` itself stays, so a shell whose working directory it is keeps
+    working. If something is put there first, or a move fails, what was moved is
+    taken out again and ``dest`` is left as it was found.
+    """
+    if not _is_empty_dir(dest):
+        raise WorkspaceError(f"Destination path is no longer empty: {dest}")
+    moved: list[Path] = []
+    try:
+        for entry in sorted(src.iterdir()):
+            target = dest / entry.name
+            shutil.move(str(entry), str(target))
+            moved.append(target)
+    except OSError as e:
+        for target in moved:
+            if target.is_dir() and not target.is_symlink():
+                shutil.rmtree(target, ignore_errors=True)
+            else:
+                target.unlink(missing_ok=True)
+        raise WorkspaceError(f"Failed to move the workspace into {dest}: {e}") from e
 
 
 def create_workspace_structure(path: Path, agent_name: str) -> Path:
