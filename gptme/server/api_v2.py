@@ -581,12 +581,19 @@ def _append_webui_html_hint(
 
     ``preserve=True`` skips the env-var check so an already-present hint is
     kept across config PATCHes even when ``GPTME_SERVE_HTML_HINT=false``.
+    Record eligibility on the startup prompt so ``none`` can suppress the text
+    without losing provenance or opting terminal conversations into the hint.
     """
     if (
         not preserve
         and os.environ.get("GPTME_SERVE_HTML_HINT", "true").lower() == "false"
     ):
         return
+    if messages:
+        messages[0] = replace(
+            messages[0],
+            metadata={**(messages[0].metadata or {}), "webui_html_hint": True},
+        )
     if prompt == "none":
         return
     messages.append(Message("system", _WEBUI_HTML_HINT))
@@ -5346,12 +5353,23 @@ def api_conversation_config_patch(conversation_id: str):
                     selected_checkout_paths=selected_checkout_paths,
                 )
             )
-            if had_webui_html_hint or (
-                isinstance(chat_patch, dict) and "prompt" in chat_patch
+            if had_webui_html_hint or any(
+                (m.metadata or {}).get("webui_html_hint") is True
+                for m in existing_system_msgs
             ):
                 _append_webui_html_hint(
                     new_system_msgs, prompt=prompt, preserve=had_webui_html_hint
                 )
+                # Retain provenance even if the server currently disables hints.
+                # A prompt PATCH alone must not opt terminal conversations in.
+                if new_system_msgs:
+                    new_system_msgs[0] = replace(
+                        new_system_msgs[0],
+                        metadata={
+                            **(new_system_msgs[0].metadata or {}),
+                            "webui_html_hint": True,
+                        },
+                    )
             _append_conversation_system_prompt(
                 new_system_msgs, _resolve_conversation_system_prompt(chat_config)
             )

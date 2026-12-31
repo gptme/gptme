@@ -232,25 +232,102 @@ def test_server_settings_can_set_prompt_without_system_messages(
     )
 
 
+@pytest.mark.parametrize("origin", ["terminal", "server-hint-disabled"])
+@pytest.mark.parametrize("prompt", ["full", "short", "none", None])
+def test_server_prompt_patch_does_not_add_webui_hint(
+    client: FlaskClient,
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    origin: str,
+    prompt: str | None,
+) -> None:
+    from gptme.config import ChatConfig
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+    from gptme.prompts import get_prompt
+
+    cid = f"no-webui-hint-{uuid4().hex}"
+    if origin == "terminal":
+        # The terminal startup path writes get_prompt() without a web UI hint.
+        from gptme.dirs import get_logs_dir
+
+        logdir = get_logs_dir() / cid
+        config = ChatConfig(workspace=project, tools=[], prompt="full")
+        config._logdir = logdir
+        with LogManager.load(
+            logdir=logdir,
+            initial_msgs=list(get_prompt(prompt="full", tools=[], workspace=project))
+            + [Message("user", "Keep this question")],
+            create=True,
+        ) as manager:
+            manager.write()
+        config.save()
+    else:
+        monkeypatch.setenv("GPTME_SERVE_HTML_HINT", "false")
+        created = client.put(
+            f"/api/v2/conversations/{cid}",
+            json={
+                "prompt": "full",
+                "messages": [{"role": "user", "content": "Keep this question"}],
+                "config": {"chat": {"workspace": str(project), "tools": []}},
+            },
+        )
+        assert created.status_code == 200, created.get_json()
+
+    monkeypatch.setenv("GPTME_SERVE_HTML_HINT", "true")
+    for selection in (prompt, "none", "full"):
+        patched = client.patch(
+            f"/api/v2/conversations/{cid}/config",
+            json={"chat": {"prompt": selection}},
+        )
+        assert patched.status_code == 200, patched.get_json()
+        log = client.get(f"/api/v2/conversations/{cid}").get_json()["log"]
+        assert not any("Output format:" in m["content"] for m in log)
+        assert [m["content"] for m in log if m["role"] == "user"] == [
+            "Keep this question"
+        ]
+
+
 @pytest.mark.parametrize("restore_hint", [False, True])
+@pytest.mark.parametrize(
+    ("initial_prompt", "legacy"), [("full", False), ("full", True), ("none", False)]
+)
 def test_server_settings_none_removes_webui_hint(
     client: FlaskClient,
     project: Path,
     monkeypatch: pytest.MonkeyPatch,
     restore_hint: bool,
+    initial_prompt: str,
+    legacy: bool,
 ) -> None:
     monkeypatch.setenv("GPTME_SERVE_HTML_HINT", "true")
     cid = f"disable-prompt-{uuid4().hex}"
     created = client.put(
         f"/api/v2/conversations/{cid}",
         json={
-            "prompt": "full",
+            "prompt": initial_prompt,
             "config": {"chat": {"workspace": str(project), "tools": []}},
         },
     )
     assert created.status_code == 200, created.get_json()
+    if legacy:
+        from dataclasses import replace
+
+        from gptme.logmanager import Log, LogManager
+
+        # Earlier versions persisted the hint text without a provenance marker.
+        with LogManager.load(cid, lock=True) as manager:
+            messages = []
+            for m in manager.log.messages:
+                metadata = (m.metadata or {}).copy()
+                metadata.pop("webui_html_hint", None)
+                messages.append(replace(m, metadata=metadata))
+            manager.log = Log(messages)
+            manager.write()
     before = client.get(f"/api/v2/conversations/{cid}").get_json()["log"]
-    assert any("Output format:" in m["content"] for m in before)
+    assert any("Output format:" in m["content"] for m in before) == (
+        initial_prompt == "full"
+    )
     response = client.patch(
         f"/api/v2/conversations/{cid}/config", json={"chat": {"prompt": "none"}}
     )
@@ -262,6 +339,10 @@ def test_server_settings_none_removes_webui_hint(
         for m in after
     )
 
+    renamed = client.patch(
+        f"/api/v2/conversations/{cid}/config", json={"chat": {"name": "Renamed"}}
+    )
+    assert renamed.status_code == 200, renamed.get_json()
     monkeypatch.setenv("GPTME_SERVE_HTML_HINT", str(restore_hint).lower())
     restored = client.patch(
         f"/api/v2/conversations/{cid}/config", json={"chat": {"prompt": "full"}}
@@ -272,6 +353,14 @@ def test_server_settings_none_removes_webui_hint(
     assert (
         "You are designed to help users with programming tasks" in final[0]["content"]
     )
+    # Temporarily disabling the hint does not lose its conversation provenance.
+    monkeypatch.setenv("GPTME_SERVE_HTML_HINT", "true")
+    reenabled = client.patch(
+        f"/api/v2/conversations/{cid}/config", json={"chat": {"prompt": "full"}}
+    )
+    assert reenabled.status_code == 200, reenabled.get_json()
+    final = client.get(f"/api/v2/conversations/{cid}").get_json()["log"]
+    assert sum("Output format:" in m["content"] for m in final) == 1
 
 
 @pytest.mark.parametrize("prompt", [None, "full", "short", "Custom prompt", "none", ""])

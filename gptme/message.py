@@ -289,6 +289,9 @@ class MessageMetadata(TypedDict, total=False):
     # Set on a startup prompt message when the conversation was started without
     # workspace context (``--no-workspace``, subagent ``context_window=0``).
     no_workspace: bool
+    # This startup prompt belongs to a conversation using the web UI HTML hint,
+    # even when the current base prompt temporarily suppresses the hint.
+    webui_html_hint: bool
     # Marks a persisted --persist pushback so later turns still see the instruction.
     persist_pushback: bool
     # Marks the instruction to a silent ``complete`` to tell the user the result.
