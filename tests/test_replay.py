@@ -5,6 +5,7 @@ import json
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 from gptme.llm.models.resolution import _default_model_var
@@ -629,7 +630,7 @@ def test_read_master_messages_skips_non_object_json_lines(tmp_path: Path):
 
 def test_score_messages_bm25_skips_non_dict_and_non_string_content():
     """Malformed message entries and non-string content should be ignored safely."""
-    messages = [
+    messages: list[Any] = [
         None,
         [],
         "stray line",
@@ -653,7 +654,9 @@ def test_inject_skips_non_object_lines_and_non_string_content(tmp_path: Path):
                 "null",
                 "[]",
                 json.dumps({"role": "user", "content": ["foobarbaz", "detail"]}),
-                json.dumps({"role": "assistant", "content": "foobarbaz recovered answer"}),
+                json.dumps(
+                    {"role": "assistant", "content": "foobarbaz recovered answer"}
+                ),
             ]
         )
         + "\n",
