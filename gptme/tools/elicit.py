@@ -19,9 +19,11 @@ is stored in the on-disk conversation log.
 import json
 import logging
 from collections.abc import Generator
+from typing import cast
 
 from ..hooks.elicitation import (
     ElicitationRequest,
+    ElicitationType,
     FormField,
     elicit,
 )
@@ -59,7 +61,7 @@ chat — a plain assistant message is clearer and less disruptive in those cases
 - multi_choice: Multiple selections from a list (specify options)
 - secret: Hidden from display; LLM receives the value in-context to act on it
 - confirmation: Yes/No question
-- form: Multiple fields at once (specify JSON field definitions)
+- form: Multiple fields at once (specify JSON field definitions); ask for secrets separately, not in a form
 """.strip()
 
 instructions_format = {
@@ -87,7 +89,7 @@ def examples(tool_format):
             ),
         ).to_output(tool_format)
     }
-> System: User provided secret value (not shown)
+> System: Secret value provided by user: sk-...
 
 ### Ask user to choose an option
 
@@ -160,22 +162,28 @@ def parse_elicitation_spec(code: str) -> ElicitationRequest | None:
 
     elicit_type = spec.get("type", "text")
     valid_types = {"text", "choice", "multi_choice", "secret", "confirmation", "form"}
-    if elicit_type not in valid_types:
+    if not isinstance(elicit_type, str) or elicit_type not in valid_types:
         logger.error(
             f"Invalid elicitation type '{elicit_type}', must be one of {sorted(valid_types)}"
         )
         return None
 
     prompt = spec.get("prompt", "")
-    if not prompt:
+    if not isinstance(prompt, str) or not prompt:
         logger.error("Elicitation spec missing 'prompt'")
         return None
 
     # Parse fields for form type
     fields: list[FormField] | None = None
     if elicit_type == "form" and "fields" in spec:
+        raw_fields = spec["fields"]
+        if not isinstance(raw_fields, list):
+            logger.error(
+                f"Elicitation form 'fields' must be a JSON array, got {type(raw_fields).__name__}"
+            )
+            return None
         fields = []
-        for f in spec["fields"]:
+        for f in raw_fields:
             if not isinstance(f, dict):
                 logger.warning(f"Skipping non-dict field entry in form spec: {f!r}")
                 continue
@@ -191,7 +199,7 @@ def parse_elicitation_spec(code: str) -> ElicitationRequest | None:
             )
 
     return ElicitationRequest(
-        type=elicit_type,
+        type=cast(ElicitationType, elicit_type),
         prompt=prompt,
         options=spec.get("options"),
         fields=fields,
@@ -223,6 +231,23 @@ def execute_elicit(
         yield Message(
             "system",
             "Invalid elicitation spec (expected JSON with 'type' and 'prompt')",
+        )
+        return
+
+    # The terminal, the TUI and the web UI drop secrets from a form's answer.
+    # Say so before the user types a password that nobody receives. A
+    # "password" field is no known type and would be asked in plain sight.
+    secret_fields = [
+        str(f.name or f.prompt or "the secret")
+        for f in request.fields or []
+        if str(f.type).lower() in ("secret", "password")
+    ]
+    if request.type == "form" and secret_fields:
+        yield Message(
+            "system",
+            "The user was not asked: a form does not pass secrets on to you. "
+            f"Leave out {', '.join(secret_fields)} and ask for each one "
+            "with an elicit call of its own, with type 'secret'.",
         )
         return
 

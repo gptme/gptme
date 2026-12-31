@@ -225,12 +225,26 @@ if [ ! -s "$PROMPT_FILE" ]; then
   echo "Prompt file is empty: $PROMPT_FILE (add your agent instructions)." >> "$SESSION_LOG"
   exit 66
 fi
+# uv can install gptme with a Python of its own on a machine that has none. That
+# python3 is not on PATH; it sits next to the real gptme file. Use it for the check
+# below only: the agent's own commands must not run in gptme's environment.
+_python=python3
+if ! command -v python3 >/dev/null 2>&1; then
+  _python=$(readlink -f "$(command -v gptme)" 2>/dev/null || true)
+  _python="${{_python%/*}}/python3"
+  if [ ! -x "$_python" ]; then
+    echo "gptme agent $AGENT_NAME: 'python3' not found on PATH" >&2
+    echo "python3 not found on PATH; install it or set PATH in the service unit." \
+      >> "$SESSION_LOG"
+    exit 127
+  fi
+fi
 # Reject prompts whose first content line is a gptme in-chat command.
 # _group_prompt_args strips the leading-newline guard before the chat loop
 # dispatch: /shell, /python, /log, etc. as the first line would be dispatched
 # as a command rather than sent to the model. /path/to/file-style strings are
 # safe because their first word contains more than one slash.
-_prompt_fw=$(grep -m1 '[^[:space:]]' "$PROMPT_FILE" | python3 -c "import sys; w=sys.stdin.read().split(); print(w[0] if w else '')")
+_prompt_fw=$(grep -m1 '[^[:space:]]' "$PROMPT_FILE" | "$_python" -c "import sys; w=sys.stdin.read().split(); print(w[0] if w else '')")
 if [ "${{_prompt_fw#/}}" != "$_prompt_fw" ] \
    && [ "$(printf '%s' "$_prompt_fw" | awk -F'/' '{{print NF-1}}')" -eq 1 ]; then
   echo "gptme agent $AGENT_NAME: prompt.md starts with '$_prompt_fw', a gptme in-chat command; it would be dispatched rather than sent to the model." >&2
@@ -238,7 +252,7 @@ if [ "${{_prompt_fw#/}}" != "$_prompt_fw" ] \
   echo "Prompt starts with in-chat command '$_prompt_fw'." >> "$SESSION_LOG"
   exit 66
 fi
-unset _prompt_fw
+unset _prompt_fw _python
 
 # Run one non-interactive gptme session. --non-interactive is passed as a flag
 # because gptme reads the flag, not GPTME_NON_INTERACTIVE.
@@ -483,7 +497,10 @@ def _read_work_dir_from_unit_file(unit_path: Path) -> str | None:
     """Read WorkingDirectory from an existing systemd service unit file.
 
     systemd uses the last assignment when a directive appears more than once,
-    and doubles literal '%' as '%%'.
+    and doubles literal '%' as '%%'. A leading '-' (the directory may be missing)
+    is dropped and '%h' becomes the home directory. Any other specifier raises
+    click.UsageError: only systemd knows its value, and guessing would move the
+    agent to another directory.
     """
     last: str | None = None
     try:
@@ -495,10 +512,24 @@ def _read_work_dir_from_unit_file(unit_path: Path) -> str | None:
             if not sep or key.strip() != "WorkingDirectory":
                 continue
             val = value.strip()
-            last = val.replace("%%", "%") if val else None
+            last = val.removeprefix("-") or None
     except OSError:
         pass
-    return last
+    if last is None:
+        return None
+
+    def expand(match: re.Match[str]) -> str:
+        specifier = match.group(1)
+        if specifier == "%":
+            return "%"
+        if specifier == "h":
+            return str(Path.home())
+        raise click.UsageError(
+            f"{unit_path} sets WorkingDirectory={last}, and gptme can't tell what "
+            f"%{specifier} stands for. Pass --work-dir with the directory to use."
+        )
+
+    return re.sub(r"%(.?)", expand, last)
 
 
 def _read_on_calendar_from_timer_file(timer_path: Path) -> list[str]:

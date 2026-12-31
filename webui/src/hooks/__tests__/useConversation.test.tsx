@@ -2,8 +2,9 @@ import { observable } from '@legendapp/state';
 import { act, render, renderHook, screen, fireEvent, waitFor } from '@testing-library/react';
 import { InlineElicitation } from '@/components/InlineElicitation';
 import { useApi } from '@/contexts/ApiContext';
+import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
 import { getClientForServer } from '@/stores/serverClients';
-import { serverRegistry$ } from '@/stores/servers';
+import { getActiveServer, serverRegistry$ } from '@/stores/servers';
 import {
   conversations$,
   initConversation,
@@ -113,6 +114,7 @@ describe('useConversation', () => {
   let primaryClient: Record<string, unknown>;
 
   const makeClient = (subscribeImpl: jest.Mock) => ({
+    baseUrl: getActiveServer()!.baseUrl,
     subscribeToEvents: subscribeImpl,
     step,
     sendMessage: sendMessageApi,
@@ -228,6 +230,61 @@ describe('useConversation', () => {
       expect(step).toHaveBeenCalledTimes(2);
     }
   );
+
+  it.each(['event', 'message'])(
+    'keeps a pending steer when a different %s ID arrives with the same text',
+    async (source) => {
+      const chat = conversations$.get('chat-placeholder')!;
+      chat.needsInitialStep.set(false);
+      primaryClient.steerConversation = jest.fn(async (_, content, id) => {
+        const other: Message = { role: 'user', content, timestamp: '2026-12-07T12:00:00Z' };
+        if (source === 'message') other.metadata = { client_id: 'other' };
+        const original = chat.generationPrompt.peek();
+        eventHandlers!.onMessageAdded!(other, source === 'event' ? 'other' : undefined);
+        expect(chat.pendingSteers.peek()).toHaveLength(1);
+        expect(chat.generationPrompt.peek()).toBe(original);
+        expect(other._retry).toBeUndefined();
+        expect(chat.data.log.peek().at(-1)?.metadata?.client_id).toBe('other');
+
+        const own: Message = {
+          role: 'user',
+          content,
+          timestamp: '2026-12-07T12:00:01Z',
+          metadata: { client_id: id },
+        };
+        eventHandlers!.onMessageAdded!(own);
+        expect(chat.pendingSteers.peek()).toEqual([]);
+        expect(chat.generationPrompt.peek()).toBe(own.timestamp);
+        expect(own._retry?.persistence).toBe('saved');
+      });
+      const { result } = renderHook(() => useConversation('chat-placeholder'));
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      await act(async () => {
+        await expect(result.current.steerMessage('use tabs')).resolves.toBe(true);
+      });
+    }
+  );
+
+  it('keeps adjacent steers with distinct IDs but ignores a replay', async () => {
+    const chat = conversations$.get('chat-placeholder')!;
+    chat.needsInitialStep.set(false);
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const post = (id: string) =>
+      eventHandlers!.onMessageAdded!({
+        role: 'user',
+        content: 'use tabs',
+        timestamp: '2026-12-07T12:00:00Z',
+        metadata: { client_id: id },
+      });
+    act(() => {
+      post('first');
+      post('second');
+      post('second');
+    });
+    const ids = chat.data.log.peek().map((row) => row.metadata?.client_id);
+    expect(ids.slice(-2)).toEqual(['first', 'second']);
+  });
 
   it.each([401, 403])('keeps an HTTP %s steer rejection retryable', async (status) => {
     primaryClient.steerConversation = jest
@@ -474,6 +531,20 @@ describe('useConversation', () => {
       await waitFor(() => expect(screen.queryByTestId('inline-elicitation')).toBeNull());
     }
   );
+
+  it('starts the reply over when a cut-off one is asked again', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const reply = () => conversations$.get('chat-placeholder')!.data.log.get().at(-1);
+    act(() => eventHandlers!.onMessageStart!());
+    act(() => eventHandlers!.onToken!('Day 1: Al'));
+    act(() =>
+      eventHandlers!.onGenerationRetry!({ attempt: 1, maxAttempts: 11, delay: 1, reason: 'Lost' })
+    );
+    expect(reply()?.content).toBe('');
+    act(() => eventHandlers!.onToken!('Day 1: Belém'));
+    expect(reply()?.content).toBe('Day 1: Belém');
+  });
 
   it('ignores a retry notice that arrives after Stop', async () => {
     const { result } = renderHook(() => useConversation('chat-placeholder'));
@@ -2830,7 +2901,11 @@ describe('useConversation', () => {
       expect(conversations$.get('shared-id')!.data.name.get()).toBe('Server B chat')
     );
     expect(conversations$.get('shared-id')!.serverId.get()).toBe('server-b');
-    expect(primaryClient.getConversation).toHaveBeenCalledWith('shared-id', { limit: 50 });
+    expect(primaryClient.getConversation).toHaveBeenCalledWith(
+      'shared-id',
+      { limit: 50 },
+      { detached: true }
+    );
     expect(oldOwnerClose).toHaveBeenCalledWith('shared-id');
   });
 
@@ -2993,6 +3068,126 @@ describe('useConversation', () => {
     }
   );
 
+  describe('with a host that explains its own credit refusals', () => {
+    const outOfCredits = 'Error code: 402 - Your free daily allowance is used up.';
+    const renderInHost = () =>
+      renderHook(() => useConversation('chat-placeholder'), {
+        wrapper: ({ children }) => (
+          <EmbeddedContextProvider
+            getCreditPurchaseUrl={(error, serverUrl) =>
+              error === outOfCredits && serverUrl === getActiveServer()!.baseUrl
+                ? '/account/credits'
+                : undefined
+            }
+          >
+            {children}
+          </EmbeddedContextProvider>
+        ),
+      });
+    const prompts = () =>
+      conversations$
+        .get('chat-placeholder')!
+        .data.log.get()
+        .filter((message) => message.role === 'user');
+
+    it('raises no toast for a refusal kept on the message, and one for anything else', async () => {
+      conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+      const { result } = renderInHost();
+      await act(async () => {
+        await result.current.sendMessage({ message: 'Draw a chart' });
+      });
+      mockToast.mockClear();
+
+      act(() => eventHandlers!.onError!(outOfCredits));
+      expect(prompts().at(-1)).toMatchObject({ _status: 'failed', _error: outOfCredits });
+      expect(mockToast).not.toHaveBeenCalled();
+
+      await act(async () => {
+        await result.current.sendMessage({ message: 'Try another model' });
+      });
+      mockToast.mockClear();
+      act(() => eventHandlers!.onError!('Error code: 402 - Key limit exceeded'));
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Payment required' })
+      );
+    });
+
+    it('raises a toast when no message shows the refusal', async () => {
+      conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+      renderInHost();
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      act(() => eventHandlers!.onError!(outOfCredits));
+      expect(prompts().at(-1)?._error).toBeUndefined();
+      expect(mockToast).toHaveBeenCalledTimes(1);
+    });
+
+    it('raises no toast when the step request itself is refused', async () => {
+      conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+      const { result } = renderInHost();
+      step.mockImplementationOnce(async () => {
+        eventHandlers!.onError!(outOfCredits);
+        throw new ApiClientError(outOfCredits, 500);
+      });
+      await act(async () => {
+        await result.current.sendMessage({ message: 'Draw a chart' });
+      });
+      expect(prompts().at(-1)).toMatchObject({ _status: 'failed', _error: outOfCredits });
+      expect(mockToast).not.toHaveBeenCalled();
+    });
+
+    it('raises no toast when a regenerated reply is refused', async () => {
+      const conv$ = conversations$.get('chat-placeholder')!;
+      conv$.needsInitialStep.set(false);
+      const prompt: Message = { role: 'user', content: 'Draw a chart', timestamp: 'prompt' };
+      conv$.data.log.set([prompt, { role: 'assistant', content: 'Done', timestamp: 'reply' }]);
+      editMessageApi.mockResolvedValue({ log: [prompt], branches: {} });
+      step.mockRejectedValueOnce(new ApiClientError(outOfCredits, 500));
+      const { result } = renderInHost();
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      await act(async () => {
+        await result.current.regenerateMessage(1);
+      });
+      expect(prompts().at(-1)).toMatchObject({ _status: 'failed', _error: outOfCredits });
+      expect(mockToast).not.toHaveBeenCalled();
+    });
+
+    it('raises no toast when a step that waited for a busy server is refused', async () => {
+      conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+      const { result } = renderInHost();
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      jest.useFakeTimers();
+      try {
+        step.mockRejectedValue(new ApiClientError('Busy', 409));
+        await act(async () => {
+          const sent = result.current.sendMessage({ message: 'Draw a chart' });
+          await jest.advanceTimersByTimeAsync(10_000);
+          await sent;
+        });
+        step.mockReset();
+        step.mockRejectedValueOnce(new ApiClientError(outOfCredits, 500));
+        await act(async () => {
+          eventHandlers!.onStepComplete!();
+          await jest.advanceTimersByTimeAsync(0);
+        });
+      } finally {
+        jest.useRealTimers();
+      }
+      expect(step).toHaveBeenCalledTimes(1);
+      expect(prompts().at(-1)).toMatchObject({ _status: 'failed', _error: outOfCredits });
+      expect(mockToast).not.toHaveBeenCalled();
+    });
+
+    it('raises no toast when the first step of a new chat is refused', async () => {
+      step.mockRejectedValueOnce(new ApiClientError(outOfCredits, 500));
+      renderInHost();
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      await act(async () => eventHandlers!.onConnected!());
+      expect(prompts().at(-1)).toMatchObject({ _status: 'failed', _error: outOfCredits });
+      act(() => eventHandlers!.onError!(outOfCredits)); // its event can come after the response
+      expect(mockToast).not.toHaveBeenCalled();
+    });
+  });
+
   it('allows successive refusal diagnostics but does not blame a late upload', async () => {
     conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
     const { result } = renderHook(() => useConversation('chat-placeholder'));
@@ -3147,6 +3342,52 @@ describe('useConversation', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it('leaves no thinking bubble when a step ends without a reply', async () => {
+    const conv$ = conversations$.get('chat-placeholder')!;
+    conv$.needsInitialStep.set(false);
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    await act(async () => {
+      await result.current.sendMessage({ message: 'Run ls and nothing else' });
+    });
+    act(() => eventHandlers!.onMessageStart!());
+    expect(conv$.data.log.get().at(-1)).toMatchObject({ role: 'assistant', content: '' });
+
+    act(() => eventHandlers!.onStepComplete!());
+
+    expect(conv$.data.log.get().at(-1)?.content).toBe('Run ls and nothing else');
+    expect(conv$.isGenerating.get()).toBe(false);
+  });
+
+  it('leaves no thinking bubble when a steer follows an empty reply', async () => {
+    const conv$ = conversations$.get('chat-placeholder')!;
+    conv$.needsInitialStep.set(false);
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    await act(async () => {
+      await result.current.sendMessage({ message: 'Run ls and nothing else' });
+    });
+    const at = (second: number) => `2030-01-01T00:00:0${second}.000Z`;
+    act(() => {
+      eventHandlers!.onMessageStart!();
+      eventHandlers!.onMessageAdded!({
+        role: 'system',
+        content: 'Model ended the turn with an empty reply.',
+        timestamp: at(1),
+        hide: true,
+        metadata: { empty_reply: true },
+      });
+      // No step_complete: the queued steer goes on with a step of its own.
+      eventHandlers!.onMessageAdded!({ role: 'user', content: 'And pwd', timestamp: at(2) });
+      eventHandlers!.onMessageStart!();
+      eventHandlers!.onMessageComplete!({ role: 'assistant', content: 'Done', timestamp: at(3) });
+      eventHandlers!.onStepComplete!();
+    });
+
+    const replies = conv$.data.log.get().filter((message) => message.role === 'assistant');
+    expect(replies.map((message) => message.content)).toEqual(['Done']);
   });
 
   it('releases a skipped tool turn before its confirmation HTTP response', async () => {
@@ -3712,6 +3953,95 @@ describe('useConversation', () => {
     }
   );
 
+  it.each([
+    [
+      'input box',
+      "openai-subscription may have retired gpt-5.4, or your account can't use it.\nCodex API error 400: {}",
+    ],
+    ['chat settings', 'Error code: 429 - Rate limit reached'],
+  ])('retries after the provider answered, with the model from the %s', async (from, text) => {
+    const conv$ = conversations$.get('chat-placeholder')!;
+    conv$.needsInitialStep.set(false);
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    step.mockRejectedValueOnce(new ApiClientError(text, 500));
+    await act(async () => {
+      await result.current.sendMessage({ message: 'Hello', options: { model: 'mock/refused' } });
+    });
+    const prompt = () => conv$.data.log.get().find((message) => message.content === 'Hello')!;
+    expect(prompt()._status).toBe('failed');
+    act(() => {
+      eventHandlers!.onMessageAdded!({
+        role: 'system',
+        content: '<budget:token_budget>1000000</budget:token_budget>',
+        hide: true,
+        timestamp: 'budget',
+      });
+      eventHandlers!.onMessageAdded!({
+        role: 'system',
+        content: `Error: ${text}`,
+        timestamp: 'error',
+      });
+      eventHandlers!.onError!(text);
+      if (from === 'chat settings')
+        conv$.chatConfig.set({ chat: { model: 'mock/picked-since' } } as never);
+    });
+    const picked = from === 'input box' ? { model: 'mock/picked-since' } : undefined;
+    await act(async () => {
+      await result.current.retryMessage(prompt(), picked);
+    });
+    expect(step).toHaveBeenCalledTimes(2);
+    expect(step.mock.calls[1][1]).toBe('mock/picked-since');
+    expect(sendMessageApi).toHaveBeenCalledTimes(1);
+
+    // Something newer still withholds it.
+    act(() => {
+      conv$.data.log.push({ role: 'user', content: 'Another window', timestamp: 'newer' });
+    });
+    await act(async () => {
+      await result.current.retryMessage(prompt());
+    });
+    expect(step).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['no model was picked', undefined, undefined, undefined, 'high'],
+    [
+      'only the model was picked since',
+      'mock/refused',
+      { model: 'mock/picked', reasoningEffort: undefined },
+      'mock/picked',
+      'high',
+    ],
+    [
+      'the effort was reset too',
+      'mock/refused',
+      { model: 'mock/picked', reasoningEffort: '' },
+      'mock/picked',
+      '',
+    ],
+  ])('retries with the right effort when %s', async (_case, sent, picked, model, effort) => {
+    const conv$ = conversations$.get('chat-placeholder')!;
+    conv$.needsInitialStep.set(false);
+    conv$.chatConfig.set({ chat: { model: 'mock/refused' } } as never);
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    step.mockRejectedValueOnce(new ApiClientError('Error code: 429 - Rate limit reached', 500));
+    await act(async () => {
+      await result.current.sendMessage({
+        message: 'Hello',
+        options: { model: sent, reasoningEffort: 'high' },
+      });
+    });
+    const prompt = conv$.data.log.get().find((message) => message.content === 'Hello')!;
+    await act(async () => {
+      await result.current.retryMessage(prompt, picked);
+    });
+    expect(step).toHaveBeenCalledTimes(2);
+    expect(step.mock.calls[1][1]).toBe(model);
+    expect(step.mock.calls[1]).toContain(effort);
+  });
+
   it.each(['edit', 'rerun', 'regenerate'])('owns refusals from %s generation', async (action) => {
     const conv$ = conversations$.get('chat-placeholder')!;
     conv$.needsInitialStep.set(false);
@@ -4007,6 +4337,12 @@ describe('useConversation', () => {
         timestamp: 'refusal',
       });
       eventHandlers!.onError!('Error code: 402 - Payment required');
+      eventHandlers!.onMessageAdded!({
+        role: 'system',
+        content: '<budget:token_budget>1000000</budget:token_budget>',
+        hide: true,
+        timestamp: 'budget',
+      });
     });
     const history = log$
       .get()

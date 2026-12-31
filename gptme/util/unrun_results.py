@@ -1,20 +1,25 @@
 """Keep the model from reporting a result it did not get.
 
-Two checks, both against what the tools really returned:
+Two checks against what the tools really returned:
 
 - A reply that goes on after a tool call with "the output", or that holds gptme's
   own result text ("Ran command: …" and the output block) with lines no tool
   returned, was written by the model. It is cut there, so it never shows as a
-  result (:func:`cut_invented_result`, gptme/gptme#6520).
+  result (:func:`cut_invented_result`, gptme/gptme#6520). So is a file change
+  written in the same reply as a call whose result it depends on.
 - A final answer that says tests pass, names a file it saved or shows an output,
   when the tool results say otherwise, gets one correction round
   (:func:`correction_after_step`, gptme/gptme#6541, gptme/gptme#6490).
+
+The same step answers a reply that ends in a call written as a tag
+(``<read>a.py</read>``): nothing ran, and the turn would end there in silence.
 
 ``GPTME_CHECK_CLAIMS=0`` turns the second check off.
 """
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -28,6 +33,14 @@ if TYPE_CHECKING:
 
 CORRECTION_PREFIX = "<system>gptme check: "
 REMOVED_MARKER = "*[gptme removed a tool result that the model wrote itself]*"
+# Text between the calls and the change is on the screen by then, so say what it was.
+WAIT_MARKER = (
+    "*[gptme runs the calls above first: what followed was written without their "
+    "results and is not kept]*"
+)
+
+# Tools whose result says nothing about the files that are changed next.
+_NO_NEWS = ("todo", "complete")
 
 # gptme's own framing of tool results. Every alternative must be followed by the
 # output it announces, so that a sentence mentioning the words is left alone.
@@ -143,6 +156,47 @@ def _result_after_call(text: str, tool_format: str | None = None) -> int | None:
             at = sum(len(line) + 1 for line in lines[:row])
             if not _in_unparsed_block(text, at):
                 return at
+    return None
+
+
+def _change_before_results(
+    text: str, tool_format: str | None = None
+) -> tuple[int, int] | None:
+    """A file change that could not know the result of the call before it.
+
+    Returns where that call ends and where the change starts.
+
+    Calls run once the reply has ended, so after ``cat a.py`` a patch in the same
+    reply rests on a guess of what is in the file (gptme/gptme#6542). Several
+    reads in a row are fine, and so is a test after a change.
+    """
+    from ..config import get_config
+    from ..tools import ToolUse, get_tool_for_langtag
+    from ..tools.base import get_tool_format
+    from .file_history import _FILE_TOOLS
+
+    if text.count("```") < 3 or (tool_format or get_tool_format()) != "markdown":
+        return None
+    asked: int | None = None
+    lines = text.split("\n")
+    for lang, first, last in _blocks(text):
+        tool = get_tool_for_langtag(lang) if lang else None
+        at = sum(len(line) + 1 for line in lines[:first])
+        if tool is None or _in_unparsed_block(text, at):
+            continue
+        if tool.name not in _FILE_TOOLS:
+            if last is not None and tool.name not in _NO_NEWS:
+                asked = last
+            continue
+        if asked is None:
+            continue
+        end = len("\n".join(lines[: asked + 1]))
+        # Someone who sets this to 0 wants every call of a reply to run.
+        if get_config().get_env_bool("GPTME_BREAK_ON_TOOLUSE") is False:
+            return None
+        # With nothing left to run, the turn would end without the change.
+        calls = ToolUse.iter_from_content(text[:end], tool_format_override="markdown")
+        return (end, at) if any(call.is_runnable for call in calls) else None
     return None
 
 
@@ -265,14 +319,31 @@ def invented_result_start(
 def cut_invented_result(
     text: str, messages: Sequence[Message] = (), tool_format: str | None = None
 ) -> str | None:
-    """``text`` without the invented result and everything after it, or None."""
-    start = invented_result_start(text, messages, tool_format)
-    return None if start is None else _cut_at(text, start)
+    """``text`` up to an invented result or a change that has to wait, or None."""
+    return _first_cut(
+        text,
+        invented_result_start(text, messages, tool_format),
+        None
+        if _writes_checkpoint(messages)
+        else _change_before_results(text, tool_format),
+    )
 
 
-def _cut_at(text: str, start: int) -> str:
-    kept = text[:start].rstrip()
+def _first_cut(
+    text: str, invented: int | None, change: tuple[int, int] | None
+) -> str | None:
+    # An invented result between the call and the change is still an invented one.
+    if change is not None and (invented is None or change[1] <= invented):
+        return f"{text[: change[0]].rstrip()}\n\n{WAIT_MARKER}"
+    if invented is None:
+        return None
+    kept = text[:invented].rstrip()
     return f"{kept}\n\n{REMOVED_MARKER}" if kept else REMOVED_MARKER
+
+
+def cut_marker(text: str) -> str:
+    """The note that a cut left at the end of ``text``."""
+    return WAIT_MARKER if text.endswith(WAIT_MARKER) else REMOVED_MARKER
 
 
 def cut_while_streaming(
@@ -288,8 +359,14 @@ def cut_while_streaming(
     line = output[output.rfind("\n", 0, -1) + 1 :]
     if not line.startswith("```") or _writes_checkpoint(messages):
         return None
-    start = _result_after_call(output, tool_format)
-    return None if start is None else _cut_at(output, start)
+    if (
+        _result_after_call(output, tool_format) is None
+        and _change_before_results(output, tool_format) is None
+    ):
+        return None
+    # The reply ends here, so this is the check at its end: a result that the
+    # model wrote before the calls has to go as well.
+    return cut_invented_result(output, messages, tool_format)
 
 
 # --- claims in the final answer ---------------------------------------------
@@ -513,6 +590,101 @@ def _file_claim_problem(
     return None
 
 
+def _json_objects(text: str) -> list[dict[str, str]]:
+    """Every JSON object in ``text``, nested ones too, with its values as JSON."""
+    decoder = json.JSONDecoder()
+    found: list[dict[str, str]] = []
+    at = text.find("{")
+    while at != -1:
+        try:
+            value, end = decoder.raw_decode(text, at)
+        except (ValueError, RecursionError):
+            end = at + 1
+        else:
+            todo = [value]
+            while todo:
+                item = todo.pop()
+                if isinstance(item, dict):
+                    found.append({k: json.dumps(v) for k, v in item.items()})
+                    todo.extend(item.values())
+                elif isinstance(item, list):
+                    todo.extend(item)
+        at = text.find("{", end)
+    return found
+
+
+def _outside_json(text: str) -> str:
+    """``text`` with every JSON object blanked out, so only printed text is left."""
+    decoder = json.JSONDecoder()
+    parts: list[str] = []
+    done = 0
+    at = text.find("{")
+    while at != -1:
+        try:
+            _, end = decoder.raw_decode(text, at)
+        except (ValueError, RecursionError):
+            end = at + 1
+        else:
+            parts += [text[done:at], " "]
+            done = end
+        at = text.find("{", end)
+    parts.append(text[done:])
+    return "".join(parts)
+
+
+# Values that nobody shortens or rounds.
+_EXACT = re.compile(r"-?\d+|true|false")
+
+
+# The `2.` or `2)` that starts an item of a numbered list is not a printed value.
+_LIST_NUMBER = re.compile(r"^[ \t]*\d+[.)](?=[ \t]+\S)", re.MULTILINE)
+
+
+def _exact_in_text(value: str, evidence: str) -> bool:
+    """Whether ``value`` appears as a whole token in the evidence outside any JSON.
+
+    A tool may print a value as text (``side=55``) rather than inside a JSON object,
+    so an unseen number is not an invention when the output names it there. The JSON
+    objects are left out: a value found under another key is not that key's value.
+    """
+    # Case-insensitive: Python prints a JSON `true` as `True`.
+    # A trailing `.` ends a sentence (`side set to 55.`) unless a word follows
+    # (`55.3`, `55.json`).
+    pattern = rf"(?<![\w.-]){re.escape(value)}(?!\w|\.\w)"
+    text = _LIST_NUMBER.sub("", _outside_json(evidence))
+    return re.search(pattern, text, re.IGNORECASE) is not None
+
+
+def _unreturned_object(shown: str, evidence: str) -> dict[str, str] | None:
+    """A shown JSON object that differs from every real one like it, or None.
+
+    Only objects with the same keys are compared, so a selection of fields is left
+    alone. So is a value no tool returned, unless it and all real ones under its key
+    are whole numbers or booleans: it may be shortened, rounded or reformatted. A
+    number or boolean that the evidence names outside the JSON (``side=55``) was
+    returned, just not as JSON, so it is left alone too.
+    """
+    if not (objects := [o for o in _json_objects(shown) if len(o) > 1]):
+        return None
+    real = _json_objects(evidence)
+    for obj in objects:
+        alike = [r for r in real if r.keys() == obj.keys()]
+        if (
+            alike
+            and obj not in alike
+            and all(
+                any(r[key] == value for r in alike)
+                or (
+                    all(_EXACT.fullmatch(v) for v in (value, *(r[key] for r in alike)))
+                    and not _exact_in_text(value, evidence)
+                )
+                for key, value in obj.items()
+            )
+        ):
+            return obj
+    return None
+
+
 def _shown_output_problem(answer: str, evidence: str) -> str | None:
     """Why a block shown as output is not backed by the tool results, or None."""
     lines = answer.split("\n")
@@ -532,10 +704,141 @@ def _shown_output_problem(answer: str, evidence: str) -> str | None:
                 "tool returned that. Show what the tools really returned, run it now, "
                 "or say plainly that it is what you expect."
             )
+        # Nearly every line can be real while the object they form is not.
+        if unreturned := _unreturned_object(
+            "\n".join(lines[first + 1 : last]), evidence
+        ):
+            text = ", ".join(f'"{k}": {v}' for k, v in unreturned.items())
+            if len(text) > 120:  # cut between entries, never inside an escape
+                text = text[:120].rsplit(", ", 1)[0] + ", ..."
+            return (
+                f"Your answer shows `{{{text}}}` in an output, but no tool "
+                "returned these values together. Show what the tools really "
+                "returned, run it now, or say plainly that it is what you expect."
+            )
     return None
 
 
-def _correction(kind: Literal["invented", "claim"], text: str) -> Message:
+_PICTURE = re.compile(r"\.(?:png|jpe?g|gif|webp)$", re.IGNORECASE)
+
+
+def _mentions(text: str, name: str) -> bool:
+    """Whether a file name appears as a whole name: `a.png` is not in `data.png`."""
+    return (
+        re.search(rf"(?<![\w.-]){re.escape(name)}(?!\w)", text, re.IGNORECASE)
+        is not None
+    )
+
+
+_PICTURE_WORD = re.compile(
+    r"\b(?:pictures?|images?|scans?|screenshots?|photos?)\b", re.IGNORECASE
+)
+
+
+def _unseen_picture_problem(
+    messages: Sequence[Message], turn_at: int, answer: str, claims_file: bool
+) -> str | None:
+    """Why an answer that rests on a picture the model never got is unbacked, or None.
+
+    A model without vision gets only a notice in place of the picture, and some
+    then write what the picture "shows" (gptme/gptme#6520). Text read by a tool
+    such as OCR is fine, but the check cannot tell where the text came from, so
+    it asks once. Telling an honest answer from an invented one by its wording was
+    a regex that every review round found a hole in, so an honest answer pays one
+    extra step instead.
+    """
+    from ..llm.models import get_default_model
+
+    model = get_default_model()
+    if model is None or model.supports_vision:
+        return None
+    request = messages[turn_at] if turn_at < len(messages) else None
+    if request is None:
+        return None
+    # Only pictures the request is about: named in it, or attached to it (an upload
+    # has no name in the text). A picture a tool or the model made on the way, a
+    # chart or a screenshot, is the model's own work and not one it failed to see.
+    attached = {Path(str(f)).name for f in request.files}
+    names: list[str] = []
+    for msg in messages:
+        for file in msg.files:
+            name = Path(str(file)).name
+            if (
+                _PICTURE.search(name)
+                and name not in names
+                and (name in attached or _mentions(request.content, name))
+            ):
+                names.append(name)
+    if not names:
+        return None
+    named = [name for name in names if _mentions(answer, name)]
+    # A written file counts only when the answer also speaks of a picture: "Saved the
+    # fix to foo.py" beside a picture of a traceback is not a claim about the picture.
+    if not named and not (claims_file and _PICTURE_WORD.search(answer)):
+        return None
+    return (
+        f"You never saw `{(named or names)[0]}`: this model cannot view pictures, and "
+        "the tool result only says that one was attached. If your answer says "
+        "anything about what is in it (rows, values, text, or a file written from it) "
+        "that did not come from a tool such as OCR, remove it and tell the user you "
+        "could not read the picture. If a tool did give you the text, say which."
+    )
+
+
+_MARKDOWN_CALLS = """
+
+Native function calls do not arrive here. A call is plain text: a code block with the \
+tool's name, and a path if it needs one, after the opening fence. Two examples:
+
+```shell
+ls
+```
+
+```save hello.py
+print("hello")
+```"""
+
+
+def _written_in(reply: Message) -> str:
+    """The tool format in use when the reply was written."""
+    from ..tools.base import get_tool_format
+
+    return (reply.metadata or {}).get("tool_format") or get_tool_format()
+
+
+def _call_written_as_tag(reply: Message) -> str | None:
+    """The tool of a call written as a tag at the end of a markdown reply, or None.
+
+    Some models fall back to such tags. In the markdown format only code blocks are
+    calls, so the user would get the bare tag and nothing else.
+    """
+    from ..context.compress import remove_reasoning
+    from ..tools import get_tool_for_langtag
+
+    if _written_in(reply) != "markdown":
+        return None
+    text = remove_reasoning(reply.content, drop_unclosed=True).rstrip()
+    # `<read>a.py</read>`, or `<read a.py>` alone on the last line.
+    if closing := re.search(r"</(\w+)>\Z", text[-80:]):
+        name = closing.group(1)
+        opening = rf"^[ \t]*<{name}(?:[ \t][^<>\n]*)?>"
+        starts = [m.start() for m in re.finditer(opening, text, re.MULTILINE)]
+    elif alone := re.match(r"<(\w+)[ \t][^<>]+>\Z", text.rpartition("\n")[2].strip()):
+        name = alone.group(1)
+        starts = [len(text)]
+    else:
+        return None
+    # A tag in a code block is shown, not called.
+    states = _line_fence_states(text)
+    shown = [states[text.count("\n", 0, at)][0] > 0 for at in starts]
+    if states[-1][0] > 0 or all(shown):
+        return None
+    return name if get_tool_for_langtag(name) else None
+
+
+def _correction(
+    kind: Literal["invented", "tag", "thinking", "claim", "picture"], text: str
+) -> Message:
     from ..message import Message
 
     return Message(
@@ -602,15 +905,52 @@ def correction_after_step(
             "To quote an earlier result, put it in a code block.",
         )
 
-    if "claim" in sent or get_config().get_env_bool("GPTME_CHECK_CLAIMS") is False:
-        return None
     # A compaction checkpoint repeats earlier results; it answers nobody.
     if "compaction_checkpoint_view" in (messages[turn_at].metadata or {}):
         return None
+
     calls = tool_uses(reply)
+    # Some models think the whole answer. Others think "Let me write the file." and
+    # call a tool in their own native format, which the provider then drops: they need
+    # to see the format that works here. Thinking cut off by a length limit would only
+    # be cut off again.
+    if (
+        not calls
+        and not (reply.metadata or {}).get("incomplete")
+        and sent.count("thinking") < 2
+        and reply.content.strip()
+        and not remove_reasoning(reply.content, drop_unclosed=True).strip()
+    ):
+        return _correction(
+            "thinking",
+            "Only your private thinking arrived: no tool call and no answer. The user "
+            "saw nothing and nothing ran. Continue now, outside the thinking: make the "
+            "call you had in mind, or write your answer."
+            + (_MARKDOWN_CALLS if _written_in(reply) == "markdown" else ""),
+        )
+    if (
+        not any(c.is_runnable or c.call_id for c in calls)
+        and sent.count("tag") < 2
+        and (name := _call_written_as_tag(reply))
+    ):
+        return _correction(
+            "tag",
+            f"Your reply ended in a `<{name}>` tag. That is not a tool call, so "
+            "nothing ran. A call is a code block with the tool's name after the "
+            f"opening fence:\n\n```{name}\n...\n```\n\nAn argument such as the path "
+            "of `save` goes on the opening line, after the tool's name. Send the call "
+            "again in that form. If the tag was part of your answer, say so and finish.",
+        )
+
+    if get_config().get_env_bool("GPTME_CHECK_CLAIMS") is False:
+        return None
+    # A claim correction was sent: those checks are done, the picture check is not.
+    spent = "claim" in sent
     # Claims are judged on the final answer, not beside calls still to run. With
     # `complete` beside them no other answer follows: the model never saw a failure.
     if any(c.tool != "complete" for c in calls if c.is_runnable or c.call_id):
+        if spent:
+            return None
         failed = next(filter(_failed, messages[reply_at + 1 :]), None)
         if failed is None or all(c.tool != "complete" for c in calls):
             return None
@@ -644,7 +984,11 @@ def correction_after_step(
         and not m.pinned
         and (is_tool_result_message(history, i) or _TOOL_OUTPUT.match(m.content))
     ]
-    if _claims_all_pass(answer) and (problem := _test_claim_problem(history)):
+    if (
+        not spent
+        and _claims_all_pass(answer)
+        and (problem := _test_claim_problem(history))
+    ):
         return _correction("claim", problem)
 
     evidence = "\n".join(
@@ -660,10 +1004,24 @@ def correction_after_step(
         ]
     )
     paths = [m.group("path") for m in _claims(_FILE_WRITTEN, answer)]
-    if paths and (problem := _file_claim_problem(paths, evidence, workspace)):
+    if (
+        not spent
+        and paths
+        and (problem := _file_claim_problem(paths, evidence, workspace))
+    ):
         return _correction("claim", problem)
     shown = remove_reasoning(reply.content, drop_unclosed=True)
     # Without a single tool result, an "output" is an explanation, not a report.
-    if results and (problem := _shown_output_problem(shown, evidence)):
+    if not spent and results and (problem := _shown_output_problem(shown, evidence)):
         return _correction("claim", problem)
+    # Last: it shares the one claim correction and also fires on honest answers,
+    # so it must not take the place of a check that names a specific line.
+    # Pictures that went to the model since the user last spoke.
+    # Its own kind: a false alarm must not use up the budget of the claim checks.
+    if "picture" not in sent and (
+        problem := _unseen_picture_problem(
+            messages[:reply_at], turn_at, answer, bool(paths)
+        )
+    ):
+        return _correction("picture", problem)
     return None

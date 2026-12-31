@@ -685,11 +685,44 @@ describe('a command that a restart ended', () => {
     expect(roles.has(4)).toBe(false);
   });
 
+  it('stays visible for a background job, whose call was answered', () => {
+    const started = {
+      ...msg('system', 'Started background job **#1**: `make`'),
+      call_id: 'call_a',
+    };
+    const waiting = msg('assistant', 'I will wait for it.');
+    const lost = msg(
+      'system',
+      'The gptme server restarted before it could report background shell job #1: `make`'
+    );
+    const roles = buildStepRoles([msg('user', 'go'), call, started, waiting, lost], () => false);
+    expect(roles.get(3)?.type).toBe('response');
+    expect(roles.has(4)).toBe(false);
+  });
+
   it('is a step like any other once the work went on', () => {
     const roles = buildStepRoles(
       [msg('user', 'go'), call, ended, msg('assistant', 'Trying again worked.')],
       () => false
     );
     expect(roles.get(2)).toMatchObject({ groupId: 1 });
+  });
+});
+
+describe('the answer to a slash command', () => {
+  it('stays visible after the reply instead of being folded into steps', () => {
+    const note: Message = {
+      role: 'system',
+      content: 'Output of `/tools`:',
+      timestamp: '2026-01-01T00:00:02Z',
+      metadata: { command_output: true },
+    };
+    const messages: Message[] = [
+      { role: 'user', content: 'hello', timestamp: '2026-01-01T00:00:00Z' },
+      { role: 'assistant', content: 'hi', timestamp: '2026-01-01T00:00:01Z' },
+      note,
+      { ...note, content: 'Output of `/tokens`:' },
+    ];
+    expect(buildStepRoles(messages, () => false).size).toBe(0);
   });
 });

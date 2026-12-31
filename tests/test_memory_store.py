@@ -103,6 +103,19 @@ class TestSchema:
             "metadata:\n  type: feedback\n  originSessionId: abc-123" in e.to_markdown()
         )
 
+    def test_frontmatter_fields_with_newlines_round_trip(self):
+        # A newline followed by "---" must not end the frontmatter early
+        # and swallow the fields after it.
+        e = MemoryEntry(
+            name="x",
+            title="first\n---\nsecond",
+            description="before\n---\nstatus: superseded",
+            body="body",
+        )
+        again = entry_from_text(e.to_markdown())
+        assert again.to_dict() == e.to_dict()
+        assert again.body == "body"
+
     def test_optional_fields_round_trip(self):
         e = MemoryEntry(
             name="x",

@@ -309,6 +309,20 @@ def test_stats_json_by_day_includes_zeros(mock_get_convs):
             assert count == 0, f"Expected 0 for {day}, got {count}"
 
 
+def test_stats_includes_start_date_in_daily_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conv = _make_conv("yesterday", days_ago=1)
+    since = datetime.fromtimestamp(conv.modified, tz=timezone.utc).date().isoformat()
+    monkeypatch.setattr("gptme.logmanager.get_user_conversations", lambda: iter([conv]))
+
+    result = CliRunner().invoke(main, ["chats", "stats", "--since", since, "--json"])
+    assert result.exit_code == 0, result.output
+    stats = json.loads(result.output)
+    assert stats["total_conversations"] == 1
+    assert stats["by_day"][since] == 1
+
+
 @patch("gptme.logmanager.get_user_conversations")
 def test_stats_hist_days_capped_at_365(mock_get_convs):
     """hist_days should be capped at 365 even for very old --since dates."""
@@ -517,6 +531,65 @@ def test_cli_stats_real_mixed_model_usage(usage_histories):
     )
     assert "2 convs" in a_line and "143 tok" in a_line and "$1.75" in a_line
     assert "1 convs" in b_line and "22 tok" in b_line and "$0.25" in b_line
+
+
+def test_metadata_without_usage_is_not_an_unknown_model(usage_histories):
+    """Every new conversation starts with a system message that has metadata."""
+    first = {"checkout_trust": "trusted", "prompt_model": "provider/model-a"}
+    usage_histories(
+        "answered", [first, {"model": "provider/model-a", "input_tokens": 10}]
+    )
+    usage_histories("failed", [first])
+
+    result = CliRunner().invoke(main, ["chats", "stats", "--json"])
+
+    assert result.exit_code == 0, result.output
+    by_model = json.loads(result.output)["by_model"]
+    assert {model: row["conversations"] for model, row in by_model.items()} == {
+        "provider/model-a": 1,
+        "unknown": 1,
+    }
+
+
+@pytest.mark.parametrize("cache_field", ["cache_read_tokens", "cache_creation_tokens"])
+@pytest.mark.parametrize("nested", [False, True], ids=["flat", "nested"])
+@pytest.mark.parametrize("model", [None, "provider/model-a"])
+def test_cli_stats_cache_only_usage(usage_histories, cache_field, nested, model):
+    from gptme.logmanager import get_user_conversations
+
+    metadata = [{"model": model}] if model else []
+    usage = {cache_field: 37}
+    metadata.append({"usage": usage} if nested else usage)
+    usage_histories("cache-only", metadata)
+    expected_model = model or "unknown"
+    expected_cache_read = 37 if cache_field == "cache_read_tokens" else 0
+
+    result = CliRunner().invoke(main, ["chats", "stats", "--json"])
+
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)
+    assert data["total_input_tokens"] == 37
+    assert data["total_output_tokens"] == 0
+    assert data["total_cache_read_tokens"] == expected_cache_read
+    assert data["by_model"] == {
+        expected_model: {
+            "conversations": 1,
+            "cost": 0.0,
+            "input_tokens": 37,
+            "output_tokens": 0,
+        },
+    }
+    # The CLI's legacy fallback can hide an empty models_usage dictionary.
+    # Check the real scanner result too, including per-model cache reads.
+    conversation = next(get_user_conversations())
+    assert conversation.models_usage == {
+        expected_model: {
+            "cost": 0.0,
+            "input_tokens": 37,
+            "output_tokens": 0,
+            "cache_read_tokens": expected_cache_read,
+        },
+    }
 
 
 @pytest.mark.parametrize("since", [None, "7d"])

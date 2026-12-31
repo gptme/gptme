@@ -13,9 +13,13 @@ Tests cover:
 """
 
 import os
+import shlex
 import subprocess
+import sys
+import time
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -27,6 +31,7 @@ from gptme.tools.precommit import (
     _get_modified_files,
     _get_repo_root,
     _resolve_check_config,
+    _run_runner,
     check_precommit_available,
     get_precommit_runner,
     handle_precommit_command,
@@ -463,7 +468,7 @@ class TestRunPrecommitChecks:
             assert success is False
             assert output is None
 
-    @patch("subprocess.run")
+    @patch("gptme.tools.precommit._run_runner")
     def test_all_files_mode(self, mock_run: MagicMock, tmp_path: Path, monkeypatch):
         """Runs with --all-files flag in all-files mode."""
         monkeypatch.chdir(tmp_path)
@@ -480,13 +485,11 @@ class TestRunPrecommitChecks:
                 "--all-files",
             ],
             cwd=tmp_path,
-            capture_output=True,
-            text=True,
             check=True,
             timeout=300,
         )
 
-    @patch("subprocess.run")
+    @patch("gptme.tools.precommit._run_runner")
     def test_uses_prek_when_only_prek_installed(
         self, mock_run: MagicMock, tmp_path: Path, monkeypatch
     ):
@@ -508,7 +511,7 @@ class TestRunPrecommitChecks:
         assert mock_run.call_args.kwargs["cwd"] == tmp_path
 
     @patch("gptme.tools.precommit._get_modified_files")
-    @patch("subprocess.run")
+    @patch("gptme.tools.precommit._run_runner")
     def test_modified_files_mode(
         self,
         mock_run: MagicMock,
@@ -535,14 +538,12 @@ class TestRunPrecommitChecks:
                 "b.py",
             ],
             cwd=tmp_path,
-            capture_output=True,
-            text=True,
             check=True,
             timeout=300,
         )
 
     @patch("gptme.tools.precommit._get_modified_files")
-    @patch("subprocess.run")
+    @patch("gptme.tools.precommit._run_runner")
     def test_fallback_to_all_files_when_none_modified(
         self,
         mock_run: MagicMock,
@@ -561,7 +562,7 @@ class TestRunPrecommitChecks:
         assert "--all-files" in args
 
     @pytest.mark.parametrize("all_files", [True, False])
-    @patch("subprocess.run")
+    @patch("gptme.tools.precommit._run_runner")
     def test_no_root_preserves_nonrepo_runner(
         self,
         mock_run: MagicMock,
@@ -579,13 +580,11 @@ class TestRunPrecommitChecks:
         mock_run.assert_called_once_with(
             [os.path.abspath("/usr/bin/pre-commit"), "run", "--all-files"],
             cwd=tmp_path.resolve(),
-            capture_output=True,
-            text=True,
             check=True,
             timeout=300,
         )
 
-    @patch("subprocess.run")
+    @patch("gptme.tools.precommit._run_runner")
     def test_does_not_select_outer_repository_config(
         self,
         mock_run: MagicMock,
@@ -608,7 +607,7 @@ class TestRunPrecommitChecks:
         assert "--config" not in mock_run.call_args.args[0]
         assert mock_run.call_args.kwargs["cwd"] == root
 
-    @patch("subprocess.run")
+    @patch("gptme.tools.precommit._run_runner")
     def test_runner_timeout(
         self, mock_run: MagicMock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -623,13 +622,11 @@ class TestRunPrecommitChecks:
         mock_run.assert_called_once_with(
             [os.path.abspath("/usr/bin/pre-commit"), "run", "--all-files"],
             cwd=tmp_path,
-            capture_output=True,
-            text=True,
             check=True,
             timeout=300,
         )
 
-    @patch("subprocess.run")
+    @patch("gptme.tools.precommit._run_runner")
     def test_success_returns_true_none(
         self, mock_run: MagicMock, tmp_path: Path, monkeypatch
     ):
@@ -642,7 +639,7 @@ class TestRunPrecommitChecks:
         assert success is True
         assert output is None
 
-    @patch("subprocess.run")
+    @patch("gptme.tools.precommit._run_runner")
     def test_failure_returns_output(
         self, mock_run: MagicMock, tmp_path: Path, monkeypatch
     ):
@@ -666,13 +663,11 @@ class TestRunPrecommitChecks:
                 "--all-files",
             ],
             cwd=tmp_path,
-            capture_output=True,
-            text=True,
             check=True,
             timeout=300,
         )
 
-    @patch("subprocess.run")
+    @patch("gptme.tools.precommit._run_runner")
     def test_failure_includes_stdout(
         self, mock_run: MagicMock, tmp_path: Path, monkeypatch
     ):
@@ -687,7 +682,7 @@ class TestRunPrecommitChecks:
         assert output is not None
         assert "Hook failed: ruff" in output
 
-    @patch("subprocess.run")
+    @patch("gptme.tools.precommit._run_runner")
     def test_failure_includes_stderr(
         self, mock_run: MagicMock, tmp_path: Path, monkeypatch
     ):
@@ -702,7 +697,7 @@ class TestRunPrecommitChecks:
         assert output is not None
         assert "mypy failed" in output
 
-    @patch("subprocess.run")
+    @patch("gptme.tools.precommit._run_runner")
     def test_auto_fix_note(self, mock_run: MagicMock, tmp_path: Path, monkeypatch):
         """Shows auto-fix note when hooks modified files."""
         monkeypatch.chdir(tmp_path)
@@ -718,7 +713,7 @@ class TestRunPrecommitChecks:
         assert output is not None
         assert "automatically fixed" in output
 
-    @patch("subprocess.run")
+    @patch("gptme.tools.precommit._run_runner")
     def test_manual_fix_note(self, mock_run: MagicMock, tmp_path: Path, monkeypatch):
         """Shows manual-fix note when hooks didn't auto-fix."""
         monkeypatch.chdir(tmp_path)
@@ -731,7 +726,7 @@ class TestRunPrecommitChecks:
         assert output is not None
         assert "manual fixes" in output
 
-    @patch("subprocess.run")
+    @patch("gptme.tools.precommit._run_runner")
     def test_keyboard_interrupt_propagated(
         self, mock_run: MagicMock, tmp_path: Path, monkeypatch
     ):
@@ -748,7 +743,7 @@ class TestRunPrecommitChecks:
         ):
             run_precommit_checks()
 
-    @patch("subprocess.run")
+    @patch("gptme.tools.precommit._run_runner")
     def test_no_config_in_nested_repo(
         self, mock_run: MagicMock, tmp_path: Path, monkeypatch
     ):
@@ -766,7 +761,7 @@ class TestRunPrecommitChecks:
         assert success is False
         assert output is None
 
-    @patch("subprocess.run")
+    @patch("gptme.tools.precommit._run_runner")
     def test_nested_repo_prek_stderr_returns_false_none(
         self, mock_run: MagicMock, tmp_path: Path, monkeypatch
     ):
@@ -868,7 +863,7 @@ class TestRunPrecommitOnFile:
             )
         assert msgs == []
 
-    @patch("subprocess.run")
+    @patch("gptme.tools.precommit._run_runner")
     def test_check_passes(self, mock_run: MagicMock, tmp_path: Path, monkeypatch):
         """Yields hidden success message when file passes checks."""
         monkeypatch.chdir(tmp_path)
@@ -885,7 +880,7 @@ class TestRunPrecommitOnFile:
         assert "passed" in msgs[0].content.lower()
         assert msgs[0].hide is True
 
-    @patch("subprocess.run")
+    @patch("gptme.tools.precommit._run_runner")
     def test_uses_prek_when_only_prek_installed(
         self, mock_run: MagicMock, tmp_path: Path, monkeypatch
     ):
@@ -909,7 +904,7 @@ class TestRunPrecommitOnFile:
             str(tmp_path / "f.py"),
         ]
 
-    @patch("subprocess.run")
+    @patch("gptme.tools.precommit._run_runner")
     def test_check_fails(self, mock_run: MagicMock, tmp_path: Path, monkeypatch):
         """Yields visible failure message when file fails checks."""
         monkeypatch.chdir(tmp_path)
@@ -929,7 +924,7 @@ class TestRunPrecommitOnFile:
         assert len(msgs) == 1
         assert "failed" in msgs[0].content.lower()
 
-    @patch("subprocess.run")
+    @patch("gptme.tools.precommit._run_runner")
     def test_timeout_handled(self, mock_run: MagicMock, tmp_path: Path, monkeypatch):
         """Yields hidden timeout message when check times out."""
         monkeypatch.chdir(tmp_path)
@@ -948,7 +943,7 @@ class TestRunPrecommitOnFile:
         assert len(msgs) == 1
         assert "timed out" in msgs[0].content.lower()
 
-    @patch("subprocess.run")
+    @patch("gptme.tools.precommit._run_runner")
     def test_precommit_not_available(
         self, mock_run: MagicMock, tmp_path: Path, monkeypatch
     ):
@@ -1086,18 +1081,18 @@ class TestRunFullPrecommitChecks:
         tmp_path: Path,
         monkeypatch,
     ):
-        """Catches unexpected exceptions."""
+        """An unexpected exception is reported and blocks autocommit."""
         monkeypatch.chdir(tmp_path)
         (tmp_path / ".pre-commit-config.yaml").write_text("repos: []")
         mock_mods.return_value = True
         mock_checks.side_effect = RuntimeError("unexpected")
         manager = MagicMock()
         with _mock_config({"GPTME_CHECK": "true"}), _mock_which():
-            msgs = list(run_full_precommit_checks(manager))
-        assert len(msgs) == 1
-        msg = msgs[0]
+            msg, stop = run_full_precommit_checks(manager)
         assert isinstance(msg, Message)
         assert "failed" in msg.content.lower()
+        assert not msg.hide  # or the turn ends without a reason
+        assert isinstance(stop, StopPropagation)
 
 
 # ── TestToolSpec ──────────────────────────────────────────────────────────
@@ -1173,7 +1168,7 @@ def test_approves_and_executes_same_prek_config(
         patch("gptme.tools.precommit._get_repo_root", return_value=tmp_path),
         patch.object(trust, "check_precommit_trust", side_effect=approve),
         patch(
-            "gptme.tools.precommit.subprocess.run", return_value=_mock_subprocess_run()
+            "gptme.tools.precommit._run_runner", return_value=_mock_subprocess_run()
         ) as run,
     ):
         if per_file:
@@ -1213,3 +1208,340 @@ def test_prek_edits_invalidate_approval_not_yaml(tmp_path, monkeypatch):
         assert use_checks() is True
         actual.write_text("repos = []\n# changed hooks")
         assert use_checks() is False
+
+
+# ── TestRunRunner ─────────────────────────────────────────────────────────
+
+
+def _is_running(pid: int) -> bool:
+    try:
+        state = (
+            Path(f"/proc/{pid}/stat")
+            .read_text(encoding="utf-8")
+            .rsplit(")", 1)[1]
+            .split()[0]
+        )
+        return state != "Z"  # an orphan can wait a moment for init to reap it
+    except (FileNotFoundError, ProcessLookupError):
+        if Path("/proc/self/stat").exists():
+            return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs procfs")
+def test_finished_process_can_disappear_while_reading_stat(monkeypatch):
+    """procfs may return ESRCH after the stat file was opened successfully."""
+    stat = Path("/proc/123/stat")
+    read_text = Path.read_text
+
+    def gone(path, *args, **kwargs):
+        if path == stat:
+            raise ProcessLookupError(3, "No such process")
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", gone)
+    assert not _is_running(123)
+
+
+def test_hook_output_in_another_encoding_keeps_its_result(tmp_path: Path) -> None:
+    """A hook prints the offending line of a Latin-1 file as it is."""
+    code = r"import sys; sys.stdout.buffer.write(b'a.py:2:print(\xfc)\n'); sys.exit(1)"
+    result = _run_runner([sys.executable, "-c", code], cwd=tmp_path, timeout=30)
+    assert result.returncode == 1
+    assert "a.py:2:print(" in result.stdout
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(sys.platform == "win32", reason="uses a POSIX shell script")
+class TestRunRunner:
+    """A check that ends early must not leave its hooks running."""
+
+    @pytest.fixture(params=["", "trap '' TERM; "], ids=["hook", "stubborn-hook"])
+    def runner(self, request, tmp_path: Path) -> Iterator[tuple[list[str], Path]]:
+        """A runner that starts one hook as a child process and waits for it."""
+        tmp_path = tmp_path / "hooks with spaces"
+        tmp_path.mkdir()
+        pid_file = tmp_path / "hook.pid"
+        script = tmp_path / "pre-commit"
+        hook = (
+            f"{request.param}echo $$ > {shlex.quote(str(pid_file) + '.tmp')}; "
+            f"mv {shlex.quote(str(pid_file) + '.tmp')} {shlex.quote(str(pid_file))}; "
+            "while :; do sleep 0.1; done"
+        )
+        script.write_text(
+            f"#!/bin/sh\nsh -c {shlex.quote(hook)} &\nwait\n",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+        yield [str(script)], pid_file
+        if pid_file.exists() and _is_running(
+            pid := int(pid_file.read_text(encoding="utf-8"))
+        ):
+            os.kill(pid, 9)  # only when the test failed
+
+    @staticmethod
+    def _wait_for_hook(pid_file: Path) -> int:
+        deadline = time.monotonic() + 10
+        while not pid_file.exists():
+            assert time.monotonic() < deadline, "the hook never started"
+            time.sleep(0.02)
+        return int(pid_file.read_text(encoding="utf-8"))
+
+    @staticmethod
+    def _assert_stops(pid: int) -> None:
+        deadline = time.monotonic() + 5
+        while _is_running(pid):
+            assert time.monotonic() < deadline, "the hook is still running"
+            time.sleep(0.02)
+
+    @pytest.mark.parametrize("error", [subprocess.TimeoutExpired, KeyboardInterrupt])
+    def test_ending_early_stops_the_hooks(self, runner, error, monkeypatch):
+        cmd, pid_file = runner
+        communicate = subprocess.Popen.communicate
+        calls = []
+
+        def end_early(self, *args, **kwargs):
+            calls.append(kwargs)
+            if len(calls) > 1:
+                return communicate(self, *args, **kwargs)
+            TestRunRunner._wait_for_hook(pid_file)
+            raise error(cmd, 1) if error is subprocess.TimeoutExpired else error
+
+        monkeypatch.setattr(subprocess.Popen, "communicate", end_early)
+        with pytest.raises(error):
+            _run_runner(cmd, timeout=30)
+        self._assert_stops(int(pid_file.read_text(encoding="utf-8")))
+
+    @pytest.mark.parametrize(
+        "already_exited",
+        [
+            False,
+            pytest.param(
+                True,
+                marks=pytest.mark.skipif(
+                    sys.platform != "linux", reason="needs procfs"
+                ),
+            ),
+        ],
+    )
+    def test_reaped_runner_pid_is_not_signalled_or_followed(
+        self, runner, monkeypatch, already_exited
+    ):
+        """A PID reused after wait/poll must not become a cleanup target."""
+        from gptme.tools import precommit
+
+        cmd, pid_file = runner
+        communicate = subprocess.Popen.communicate
+        kill = os.kill
+        descendants = precommit.list_descendants
+        runners: list[subprocess.Popen[str]] = []
+        reused_signals: list[int] = []
+        reused_roots: list[set[int]] = []
+
+        def end_early(process, *args, **kwargs):
+            if runners:
+                return communicate(process, *args, **kwargs)
+            runners.append(process)
+            self._wait_for_hook(pid_file)
+            if already_exited:
+                process.terminate()
+                process.wait(timeout=5)
+            raise subprocess.TimeoutExpired(cmd, 1)
+
+        def signal_pid(pid, sig):
+            process = runners[0]
+            if pid == process.pid and process.returncode is not None:
+                # Simulate another process reusing the now-free PID. Do not
+                # actually signal it; successful kill(0) keeps it in the set.
+                reused_signals.append(sig)
+                return
+            return kill(pid, sig)
+
+        def find(roots):
+            process = runners[0]
+            if process.returncode is not None and process.pid in roots:
+                reused_roots.append(roots.copy())
+            return descendants(roots)
+
+        monkeypatch.setattr(subprocess.Popen, "communicate", end_early)
+        monkeypatch.setattr(precommit, "os", SimpleNamespace(kill=signal_pid))
+        monkeypatch.setattr(precommit, "list_descendants", find)
+        with pytest.raises(subprocess.TimeoutExpired):
+            _run_runner(cmd, timeout=30)
+        assert runners[0].returncode is not None
+        self._assert_stops(self._wait_for_hook(pid_file))
+        assert reused_signals == [], "signalled the reaped runner's reused PID"
+        assert reused_roots == [], "followed the reaped runner's reused PID"
+
+    def test_second_interrupt_still_stops_the_hooks(self, runner, monkeypatch):
+        """Ctrl-C pressed again while the hooks get their grace period."""
+        cmd, pid_file = runner
+        original_sleep = time.sleep
+
+        def interrupted(_seconds):
+            raise KeyboardInterrupt
+
+        communicate = subprocess.Popen.communicate
+        runners: list[subprocess.Popen] = []
+
+        def end_early(process, *args, **kwargs):
+            if runners:
+                return communicate(process, *args, **kwargs)
+            runners.append(process)
+            self._wait_for_hook(pid_file)
+            monkeypatch.setattr(
+                "gptme.tools.precommit.time",
+                SimpleNamespace(sleep=interrupted, monotonic=time.monotonic),
+            )
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(subprocess.Popen, "communicate", end_early)
+        with pytest.raises(KeyboardInterrupt):
+            _run_runner(cmd, timeout=30)
+        assert time.sleep is original_sleep, "must not affect other threads"
+        monkeypatch.undo()
+        self._assert_stops(int(pid_file.read_text(encoding="utf-8")))
+        assert runners[0].returncode is not None, "the runner is a zombie"
+
+    def test_real_timeout_stops_the_hooks(self, runner):
+        cmd, pid_file = runner
+        with pytest.raises(subprocess.TimeoutExpired):
+            _run_runner(cmd, timeout=2)
+        self._assert_stops(self._wait_for_hook(pid_file))
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="needs procfs")
+    def test_hook_left_behind_by_an_exited_runner_is_stopped(self, tmp_path: Path):
+        """The runner is gone, a hook holds its output open and ``communicate`` times out."""
+        tmp_path = tmp_path / "hooks with spaces"
+        tmp_path.mkdir()
+        pid_file = tmp_path / "hook.pid"
+        script = tmp_path / "pre-commit"
+        hook = (
+            f"echo $$ > {shlex.quote(str(pid_file) + '.tmp')}; "
+            f"mv {shlex.quote(str(pid_file) + '.tmp')} {shlex.quote(str(pid_file))}; "
+            "while :; do sleep 0.1; done"
+        )
+        script.write_text(
+            f"#!/bin/sh\nsh -c {shlex.quote(hook)} &\nexit 0\n",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+        try:
+            with pytest.raises(subprocess.TimeoutExpired):
+                _run_runner([str(script)], timeout=2)
+            self._assert_stops(self._wait_for_hook(pid_file))
+        finally:
+            if pid_file.exists() and _is_running(
+                pid := int(pid_file.read_text(encoding="utf-8"))
+            ):
+                os.kill(pid, 9)  # only when the test failed
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="needs procfs")
+    def test_exited_runners_hook_with_redirected_child_is_stopped(self, tmp_path: Path):
+        """Find a pipe holder's children before killing and reparenting them."""
+        pid_file = tmp_path / "formatter.pid"
+        formatter = tmp_path / "formatter"
+        formatter.write_text(
+            "#!/bin/sh\ntrap '' TERM\n"
+            f"echo $$ > {shlex.quote(str(pid_file) + '.tmp')}\n"
+            f"mv {shlex.quote(str(pid_file) + '.tmp')} {shlex.quote(str(pid_file))}\n"
+            "while :; do sleep 0.1; done\n",
+            encoding="utf-8",
+        )
+        formatter.chmod(0o755)
+        hook = tmp_path / "hook"
+        hook.write_text(
+            f"#!/bin/sh\n{shlex.quote(str(formatter))} >/dev/null 2>&1 &\nwait\n",
+            encoding="utf-8",
+        )
+        hook.chmod(0o755)
+        script = tmp_path / "pre-commit"
+        script.write_text(
+            f"#!/bin/sh\n{shlex.quote(str(hook))} &\nexit 0\n", encoding="utf-8"
+        )
+        script.chmod(0o755)
+        try:
+            with pytest.raises(subprocess.TimeoutExpired):
+                _run_runner([str(script)], timeout=2)
+            self._assert_stops(self._wait_for_hook(pid_file))
+        finally:
+            if pid_file.exists() and _is_running(
+                pid := int(pid_file.read_text(encoding="utf-8"))
+            ):
+                os.kill(pid, 9)  # only when the test failed
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="needs procfs")
+    @pytest.mark.parametrize("runner_waits", [True, False])
+    def test_process_started_by_a_stopping_hook_is_stopped(
+        self, tmp_path: Path, runner_waits
+    ):
+        """The hook answers SIGTERM by starting a worker, and exits at once."""
+        pid_file = tmp_path / "worker.pid"
+        hook = tmp_path / "hook.py"
+        hook.write_text(
+            f"""
+import os, signal, subprocess, sys, time
+from pathlib import Path
+
+def stop(*_):
+    null = subprocess.DEVNULL
+    worker = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"],
+        stdin=null, stdout=null, stderr=null,
+    )
+    Path({str(pid_file)!r}).write_text(str(worker.pid))
+    os._exit(0)
+
+signal.signal(signal.SIGTERM, stop)
+while True:
+    time.sleep(0.1)
+""",
+            encoding="utf-8",
+        )
+        script = tmp_path / "pre-commit"
+        script.write_text(
+            f"#!/bin/sh\n{shlex.quote(sys.executable)} {shlex.quote(str(hook))} &\n"
+            + ("wait\n" if runner_waits else "exit 0\n"),
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+        try:
+            with pytest.raises(subprocess.TimeoutExpired):
+                _run_runner([str(script)], timeout=2)
+            assert pid_file.exists(), "the hook was not asked to stop"
+            self._assert_stops(int(pid_file.read_text(encoding="utf-8")))
+        finally:
+            if pid_file.exists() and _is_running(
+                pid := int(pid_file.read_text(encoding="utf-8"))
+            ):
+                os.kill(pid, 9)  # only when the test failed
+
+    def test_hooks_stay_in_our_process_group(self, runner, monkeypatch):
+        """Closing the terminal must still reach them."""
+        cmd, pid_file = runner
+        groups: list[int] = []
+
+        def end_early(*_args, **_kwargs):
+            if not groups:
+                groups.append(os.getpgid(self._wait_for_hook(pid_file)))
+            raise subprocess.TimeoutExpired(cmd, 1)
+
+        monkeypatch.setattr(subprocess.Popen, "communicate", end_early)
+        with pytest.raises(subprocess.TimeoutExpired):
+            _run_runner(cmd, timeout=30)
+        assert groups == [os.getpgrp()]
+
+    def test_output_and_exit_code(self, tmp_path: Path):
+        script = tmp_path / "pre-commit"
+        script.write_text("#!/bin/sh\npwd\necho err >&2\nexit 3\n", encoding="utf-8")
+        script.chmod(0o755)
+        result = _run_runner([str(script)], cwd=tmp_path, timeout=30)
+        assert (result.returncode, result.stderr) == (3, "err\n")
+        assert Path(result.stdout.strip()).samefile(tmp_path)
+        with pytest.raises(subprocess.CalledProcessError) as exc:
+            _run_runner([str(script)], cwd=tmp_path, timeout=30, check=True)
+        assert exc.value.stderr == "err\n"

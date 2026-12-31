@@ -463,6 +463,37 @@ def test_custom_provider_without_default_model_says_how_to_name_one(monkeypatch)
         get_model("mycustom")
 
 
+def test_custom_provider_models_keep_markdown_default(monkeypatch):
+    from gptme.config import ProviderConfig, get_config
+
+    custom = ProviderConfig(
+        name="mycustom", base_url="http://127.0.0.1:9/v1", default_model="m1"
+    )
+    monkeypatch.setattr(get_config().user, "providers", [custom])
+
+    for name in ("mycustom", "mycustom/m1"):
+        meta = get_model(name)
+        assert meta.model == "mycustom/m1"
+        assert meta.default_tool_format is None
+
+
+def test_custom_provider_tool_format_override(monkeypatch):
+    from gptme.config import ProviderConfig, get_config
+
+    custom = ProviderConfig(
+        name="mycustom",
+        base_url="http://127.0.0.1:9/v1",
+        default_model="m1",
+        tool_format="tool",
+    )
+    monkeypatch.setattr(get_config().user, "providers", [custom])
+
+    for name in ("mycustom", "mycustom/m1"):
+        meta = get_model(name)
+        assert meta.model == "mycustom/m1"
+        assert meta.default_tool_format == "tool"
+
+
 def test_servers_without_a_key_count_as_configured(monkeypatch):
     """`models list --available` was empty for someone with only a local server."""
     from gptme.config import ProviderConfig, get_config
@@ -1097,10 +1128,25 @@ def test_openai_compatible_constructor_stamps_default_tool_format():
 
 @pytest.mark.parametrize(
     "bad_context",
-    ["32768", 32768.0, 1e5, -1, -8192, 0, None, True, False, [], {}],
+    [
+        "",
+        "32k",
+        "-1",
+        "0",
+        32768.5,
+        float("inf"),
+        -1,
+        -8192,
+        0,
+        None,
+        True,
+        False,
+        [],
+        {},
+    ],
 )
 def test_openai_compatible_constructor_rejects_invalid_context_length(bad_context):
-    """A non-int or non-positive context_length falls back to the 128k default."""
+    """A context_length that is not a positive whole number falls back to the 128k default."""
     from gptme.llm.llm_openai import _openai_compatible_model_to_modelmeta
 
     meta = _openai_compatible_model_to_modelmeta(
@@ -1121,11 +1167,24 @@ def test_openai_compatible_constructor_keeps_valid_context_length():
 
 @pytest.mark.parametrize(
     "bad_value",
-    ["4096", 4096.5, -1, 0, None, True, False, [0], {}],
+    [
+        "4096.5",
+        "4k",
+        "9" * 5000,
+        4096.5,
+        float("nan"),
+        -1.0,
+        -1,
+        0,
+        None,
+        True,
+        [0],
+        {},
+    ],
 )
 def test_listing_converters_reject_invalid_context_and_max_output(bad_value):
-    """Both listing converters drop a non-int or non-positive context_length and
-    max_completion_tokens (top-level and under top_provider) instead of passing it on."""
+    """Both listing converters drop a context_length and max_completion_tokens
+    that is not a positive whole number (top-level and under top_provider) instead of passing it on."""
     from gptme.llm.llm_openai import (
         _openai_compatible_model_to_modelmeta,
         openrouter_model_to_modelmeta,
@@ -1157,14 +1216,20 @@ def test_listing_converters_reject_invalid_context_and_max_output(bad_value):
     assert router.max_output is None
 
 
-def test_listing_converters_keep_valid_max_output():
+@pytest.mark.parametrize("form", [int, float, str])
+def test_listing_converters_keep_valid_limits(form):
+    """Some servers send 32768.0 or "32768"; that is still the model's real limit."""
     from gptme.llm.llm_openai import (
         _openai_compatible_model_to_modelmeta,
         openrouter_model_to_modelmeta,
     )
 
     compat = _openai_compatible_model_to_modelmeta(
-        {"id": "m", "context_length": 32768, "max_completion_tokens": 4096},
+        {
+            "id": "m",
+            "context_length": form(32768),
+            "max_completion_tokens": form(4096),
+        },
         provider_name="custom",
     )
     assert (compat.context, compat.max_output) == (32768, 4096)
@@ -1172,14 +1237,16 @@ def test_listing_converters_keep_valid_max_output():
     router = openrouter_model_to_modelmeta(
         {
             "id": "vendor/m",
-            "context_length": 32768,
-            "top_provider": {"max_completion_tokens": 2048},
+            "context_length": form(32768),
+            "top_provider": {"max_completion_tokens": form(2048)},
             "pricing": {"prompt": "0", "completion": "0"},
             "architecture": {"input_modalities": ["text"]},
             "supported_parameters": [],
         }
     )
     assert (router.context, router.max_output) == (32768, 2048)
+    for limit in (compat.context, compat.max_output, router.context, router.max_output):
+        assert type(limit) is int
 
 
 def test_model_to_dict_serializes_default_tool_format():
@@ -1306,3 +1373,103 @@ def test_dated_gpt4o_snapshots_keep_vision():
         "gpt-4o-mini-2024-07-18",
     ):
         assert get_model(f"openai/{name}").supports_vision is True, name
+
+
+@patch("gptme.llm.models.listing._get_configured_providers", return_value=set())
+def test_list_models_available_says_when_nothing_is_set_up(mock_configured, capsys):
+    """A heading with nothing below it looked like a broken command."""
+    list_models(available_only=True, dynamic_fetch=False)
+    assert "gptme-onboard" in capsys.readouterr().out
+
+
+@patch("gptme.llm.models.listing._get_configured_providers", return_value={"anthropic"})
+def test_list_models_available_names_the_provider_not_set_up(mock_configured, capsys):
+    """Someone with a working provider is not sent through the setup again."""
+    list_models(available_only=True, provider_filter="openai", dynamic_fetch=False)
+    output = capsys.readouterr().out
+    assert "'openai' is not set up" in output
+    assert "gptme-onboard" not in output
+
+
+@pytest.mark.parametrize(
+    "configured", ["local", "broken-plugin"], ids=["server-down", "plugin-not-loaded"]
+)
+@patch("gptme.llm.models.listing._get_models_for_provider", return_value=[])
+@patch("gptme.llm.models.listing._get_configured_providers")
+def test_list_models_available_says_when_a_provider_has_no_models(
+    mock_configured, _mock_models, capsys, configured
+):
+    mock_configured.return_value = {configured}
+    list_models(available_only=True)
+    out = capsys.readouterr().out
+    assert f"None: no matching models from {configured}." in out
+    assert "onboard" not in out
+
+
+def test_custom_provider_tool_format_in_listing(monkeypatch):
+    from gptme.config import ProviderConfig, get_config
+    from gptme.llm.llm_openai import _openai_compatible_model_to_modelmeta
+
+    monkeypatch.setattr(
+        get_config().user,
+        "providers",
+        [
+            ProviderConfig(
+                name="mine",
+                base_url="http://127.0.0.1:9/v1",
+                default_model="m1",
+                tool_format="markdown",
+            ),
+            ProviderConfig(
+                name="plain", base_url="http://127.0.0.1:9/v1", default_model="m2"
+            ),
+        ],
+    )
+
+    def meta(name):
+        return _openai_compatible_model_to_modelmeta({"id": "m"}, name)
+
+    assert meta("mine").default_tool_format == "markdown"
+    assert meta("plain").default_tool_format == "tool"
+
+
+def test_custom_provider_invalid_tool_format_keeps_provider():
+    from gptme.config import ProviderConfig
+
+    provider = ProviderConfig(
+        name="mine",
+        base_url="http://127.0.0.1:9/v1",
+        default_model="m1",
+        tool_format="tools",
+    )
+    assert provider.base_url == "http://127.0.0.1:9/v1"
+    assert provider.tool_format is None
+
+
+def test_custom_provider_listing_keeps_existing_tool_when_unset():
+    from gptme.config import ProviderConfig, get_config
+    from gptme.llm.llm_openai import _openai_compatible_model_to_modelmeta
+
+    old = get_config().user.providers
+    try:
+        get_config().user.providers = [
+            ProviderConfig(
+                name="plain2", base_url="http://127.0.0.1:9/v1", default_model="m2"
+            )
+        ]
+        meta = _openai_compatible_model_to_modelmeta({"id": "m"}, "plain2")
+        assert meta.default_tool_format == "tool"
+    finally:
+        get_config().user.providers = old
+
+
+def test_custom_provider_nonstring_tool_format_keeps_provider():
+    from gptme.config import ProviderConfig
+
+    provider = ProviderConfig(
+        name="mine2",
+        base_url="http://127.0.0.1:9/v1",
+        tool_format=["tool"],  # type: ignore[arg-type]
+    )
+    assert provider.base_url == "http://127.0.0.1:9/v1"
+    assert provider.tool_format is None

@@ -141,6 +141,47 @@ def test_deepseek_tool_history_without_thinking(model_name: str) -> None:
     assert "reasoning_content" not in history[0]
 
 
+@pytest.mark.parametrize(
+    "model_name",
+    [
+        "opencode-go/deepseek-v4.1-flash",
+        "deepseek/deepseek-flash",
+        "deepseek/deepseek-v4-pro",
+    ],
+)
+def test_deepseek_reasoning_kept_on_turns_without_tool_calls(model_name: str) -> None:
+    """DeepSeek thinking mode rejects a tool request (400) when any earlier
+    assistant message lacks reasoning_content, not only tool-call turns."""
+    model = get_model(model_name)
+    history: list[dict[str, Any]] = [
+        {"role": "user", "content": "What is 2+2?"},
+        {"role": "assistant", "content": "<think>\nSimple sum.\n</think>\n\n4"},
+        {"role": "user", "content": "List the files"},
+        {
+            "role": "assistant",
+            "content": "<think>Inspect files</think>",
+            "tool_calls": [
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "shell", "arguments": "{}"},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call-1", "content": "file.py"},
+    ]
+    result = list(llm_openai._transform_msgs_for_special_provider(history, model))
+    assert result[1] == {
+        "role": "assistant",
+        "content": "4",
+        "reasoning_content": "Simple sum.",
+    }
+    assert result[3]["reasoning_content"] == "Inspect files"
+    assert all(
+        "reasoning_content" in msg for msg in result if msg["role"] == "assistant"
+    )
+
+
 @pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize("tool_history", [False, True])
 def test_opencode_go_wire_request(streaming: bool, tool_history: bool) -> None:
@@ -248,7 +289,7 @@ def test_opencode_go_wire_request(streaming: bool, tool_history: bool) -> None:
             assert payload["messages"] == [
                 {"role": "system", "content": "You are helpful"},
                 {"role": "user", "content": "Hello"},
-                {"role": "assistant", "content": "Hello back"},
+                {"role": "assistant", "content": "Hello back", "reasoning_content": ""},
                 *(
                     [
                         {"role": "user", "content": "Inspect files"},

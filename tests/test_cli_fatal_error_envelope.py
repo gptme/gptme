@@ -158,6 +158,16 @@ def _stop_child(proc: subprocess.Popen[str], timeout: float = 5.0) -> None:
             "model_unavailable",
             cli.EXIT_MODEL_UNAVAIL,
         ),
+        # A model that the ChatGPT login doesn't offer: a 400 with OpenAI's code
+        (
+            ValueError(
+                """Codex API error 400: {"detail":"The 'gpt-x' model is not supported"""
+                """ when using Codex with a ChatGPT account.","error":{"type":"""
+                """"invalid_request_error","code":"model_not_found"}}"""
+            ),
+            "model_unavailable",
+            cli.EXIT_MODEL_UNAVAIL,
+        ),
         # Rate limit via bare "429 Too Many Requests" (no keyword suffix)
         (
             ValueError("429 Too Many Requests"),

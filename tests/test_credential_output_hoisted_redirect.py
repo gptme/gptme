@@ -80,3 +80,34 @@ def test_pattern_refused(command: str) -> None:
 @pytest.mark.parametrize("command", PATTERN_ALLOWED)
 def test_pattern_allowed(command: str) -> None:
     assert credential_output_reason(command) is None
+
+
+@pytest.mark.parametrize("close", ["<&-", "2>&-", "0<&-", "{fd}<&-", "2>&1<&-"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "timeout {} -k 1 5 env",
+        "timeout -k {} 1 5 env",
+        "nice {} -n 5 env",
+        "sudo {} -u bob env",
+        "xargs {} -n 1 env",
+        "find . {} -exec env \\;",
+        "bash {} -c env",
+    ],
+)
+def test_closed_descriptor_does_not_hide_later_words(command: str, close: str) -> None:
+    assert credential_output_reason(command.replace("{}", close, 1)) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "exec 3>&- 4<&-",
+        "exec 9>&-; ls -l",
+        "sleep 1 <&- >&- 2>&- &",
+        "timeout <&- -k 1 5 ls",
+        "echo '2>&- env'",
+    ],
+)
+def test_closed_descriptor_alone_is_not_refused(command: str) -> None:
+    assert credential_output_reason(command) is None

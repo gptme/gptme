@@ -37,6 +37,7 @@ import tempfile
 import threading
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from logging import getLogger
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -329,12 +330,20 @@ def _get_timeout() -> float | None:
     return timeout if timeout > 0 else None
 
 
+# How long a timed-out cell gets to clean up before it is interrupted again.
+_TIMEOUT_RETRY_S = 5.0
+
+
 @contextmanager
 def _cell_timeout(timeout: float | None) -> Generator[Callable[[], bool], None, None]:
     """Interrupt the running cell after ``timeout`` seconds.
 
     Raises CellTimeout in this thread and kills the processes the cell
     started (unblocking e.g. ``subprocess.run``). Yields whether it fired.
+
+    Repeats until the cell ends, since one interrupt can get lost: in the cell's
+    own ``except:``, or in a weakref callback or ``__del__``, where Python
+    discards exceptions.
     """
     fired = threading.Event()
     if timeout is None:
@@ -343,15 +352,18 @@ def _cell_timeout(timeout: float | None) -> Generator[Callable[[], bool], None, 
     thread_id = threading.get_ident()
     started = start_tracking()  # only this cell's processes, not other threads'
     lock = threading.Lock()
-    running = True
+    ended = threading.Event()
 
     def fire() -> None:
-        with lock:
-            if not running:
+        while True:
+            with lock:
+                if ended.is_set():
+                    return
+                fired.set()
+                raise_in_thread(thread_id, CellTimeout)
+            kill_processes(set(started))
+            if ended.wait(_TIMEOUT_RETRY_S):
                 return
-            fired.set()
-            raise_in_thread(thread_id, CellTimeout)
-        kill_processes(set(started))
 
     timer = threading.Timer(timeout, fire)
     timer.daemon = True
@@ -361,10 +373,15 @@ def _cell_timeout(timeout: float | None) -> Generator[Callable[[], bool], None, 
     except CellTimeout:
         pass  # landed outside the cell's code (IPython catches it inside)
     finally:
-        with lock:
-            running = False
-            timer.cancel()
-            clear_pending(thread_id)
+        while True:
+            try:  # an interrupt can still land here until ended is set
+                with lock:
+                    ended.set()
+                    timer.cancel()
+                    clear_pending(thread_id)
+                break
+            except CellTimeout:
+                continue
         stop_tracking(started)
 
 
@@ -544,6 +561,35 @@ def _single_registered_function_owner(code: str) -> str | None:
     return registered_function_tools.get(call.func.id)
 
 
+def _starts_workspace_environment() -> bool:
+    """True when the next cell has to start Python with the workspace's own files.
+
+    A kernel starts in the workspace, usually with its ``.venv/bin/python``. The
+    in-process shell adds the workspace's ``.venv``, whose ``.pth`` files can hold
+    code. A harmless helper call says nothing about those, so it needs the same
+    approval as any other cell. Once Python runs, there is nothing left to load.
+    """
+    from ..hooks import current_conversation_id  # avoid an import cycle
+
+    if _should_use_kernel():
+        from .python_kernel import get_backend
+
+        return not get_backend().is_alive()
+
+    conversation_id = current_conversation_id.get()
+    if conversation_id is None:
+        shell = _ipython
+    else:
+        with _conv_ipython_lock:
+            shell = _conversation_ipython.get(conversation_id)
+    if shell is not None or _detect_venv(env_only=True) is not None:
+        # An activated environment (VIRTUAL_ENV) is the user's own choice.
+        return False
+    venv = _detect_venv()
+    # gptme's own environment is loaded already.
+    return venv is not None and venv.resolve() != Path(sys.prefix).resolve()
+
+
 def register_function(func: T, *, tool_name: str | None = None) -> T:
     """Register a function for IPython and optionally record its owning tool."""
     registered_functions[func.__name__] = func
@@ -630,13 +676,16 @@ def _setup_venv_paths(env_only: bool = False) -> None:
         return
 
     sp_resolved = str(sp.resolve())
-    if sp_resolved not in [str(Path(p).resolve()) for p in sys.path]:
-        # Append after gptme's own site-packages so gptme's deps always take
-        # precedence (including lazy-imported modules loaded on-demand)
-        sys.path.append(sp_resolved)
-        # Also process .pth files in the venv (handles editable installs etc.)
-        site.addsitedir(sp_resolved)
-        logger.info("Added user venv site-packages to sys.path: %s", sp_resolved)
+    if sp_resolved in [str(Path(p).resolve()) for p in sys.path]:
+        return
+
+    # A .pth file can prepend to sys.path (virtualenvwrapper's add2virtualenv
+    # writes one). Put gptme's own paths back in front, so its deps always take
+    # precedence (including lazy-imported modules loaded on-demand).
+    original = sys.path.copy()
+    site.addsitedir(sp_resolved)
+    sys.path[:] = original + [p for p in sys.path if p not in original]
+    logger.info("Added user venv site-packages to sys.path: %s", sp_resolved)
 
 
 def _load_ipython() -> None:
@@ -654,6 +703,43 @@ def _load_ipython() -> None:
             if name.partition(".")[0] == "IPython":
                 sys.modules.pop(name, None)
         raise
+
+
+class _ShowMessages(ast.NodeTransformer):
+    """Pass on what a call returns that is a line of its own before the last one.
+
+    IPython only shows the last line of a cell, so of two ``view_image()`` calls
+    the model saw one picture.
+    """
+
+    def visit_Module(self, node: ast.Module) -> ast.Module:
+        for line in node.body[:-1]:
+            if isinstance(line, ast.Expr) and isinstance(line.value, ast.Call):
+                # Reached through the import system, not a name in the user's
+                # namespace: `%reset` or a `del` in the cell would drop that.
+                show = ast.parse(_SHOW_EXPR, mode="eval").body
+                line.value = ast.fix_missing_locations(
+                    ast.copy_location(ast.Call(show, [line.value], []), line)
+                )
+        return node
+
+
+_SHOW_EXPR = '__import__("gptme.tools.python", fromlist=["_"])._show_message'
+# Where the cell being run collects them, see _ShowMessages.
+_shown_messages: ContextVar[list[Message] | None] = ContextVar(
+    "gptme_shown_messages", default=None
+)
+
+
+def _show_message(value: Any) -> None:
+    if (shown := _shown_messages.get()) is not None:
+        shown.extend(_messages_in(value))
+
+
+def _messages_in(value: Any) -> list[Message]:
+    """``value`` as messages, if it is one or a list of nothing else."""
+    values = value if isinstance(value, list) else [value]
+    return values if all(isinstance(m, Message) for m in values) else []
 
 
 def _new_ipython():
@@ -677,6 +763,9 @@ def _new_ipython():
             pass
 
     class Shell(InteractiveShell):
+        # What the lines before a cell's last one returned, see _ShowMessages.
+        gptme_messages: list[Message] = []
+
         def init_virtualenv(self) -> None:
             # IPython inserts $VIRTUAL_ENV's site-packages at sys.path[0], which
             # shadows gptme's own dependencies (gptme/gptme#6702).
@@ -691,6 +780,8 @@ def _new_ipython():
     shell = Shell(displayhook_class=ResultDisplayHook)
     shell.colors = "NoColor"
     shell.push(registered_functions)
+    shell.gptme_messages = []
+    shell.ast_transformers.append(_ShowMessages())
     return shell
 
 
@@ -1223,8 +1314,10 @@ def execute_python(
 
     # Registered helper calls inherit their owning tool's confirmation policy when
     # the cell is exactly one function call. Arbitrary Python remains ``ipython``.
+    # So does one whose first run would load an environment from the workspace.
     confirmation_tool_use = None
-    if owner := _single_registered_function_owner(code):
+    owner = _single_registered_function_owner(code)
+    if owner and not _starts_workspace_environment():
         confirmation_tool_use = ToolUse(tool=owner, args=[], content=code)
     confirm_result = get_confirmation(tool_use=confirmation_tool_use)
     if confirm_result.action != ConfirmAction.CONFIRM:
@@ -1317,11 +1410,14 @@ def execute_python(
         cwd = Path.cwd()
         pre_images = _snapshot_images(cwd)
         with (
-            _cell_timeout(timeout) as timed_out,
             interruptible_sleep(),
             capture_and_display() as (stdout_capture, stderr_capture),
+            # Innermost, so that it can't interrupt the others' cleanup.
+            _cell_timeout(timeout) as timed_out,
         ):
             # Execute the code (output will be displayed in real-time)
+            _ipython.gptme_messages.clear()
+            _shown_messages.set(_ipython.gptme_messages)
             result = _ipython.run_cell(code, silent=False, store_history=False)
         timed_out_fired = timed_out()
         captured_stdout = stdout_capture.get_captured()
@@ -1337,6 +1433,10 @@ def execute_python(
     # It catches the user's stop too. Pass that on, or the turn would go on with
     # the stopped cell as an ordinary error.
     stopped = result is not None and isinstance(result.error_in_exec, UserInterrupt)
+    if stopped or timed_out_fired:
+        # What the lines before it returned is already loaded; losing a picture
+        # would cost the model another step to ask for it again.
+        yield from (_strip_message_controls(m) for m in _ipython.gptme_messages)
     if stopped:
         if partial := strip_terminal_controls(
             _format_cell_output(captured_stdout, captured_stderr)
@@ -1360,18 +1460,21 @@ def execute_python(
     assert result is not None  # A completed cell always returns ExecutionResult.
     output = ""
     terminal_output = ""
-    # TODO: should we include captured stdout with messages like these?
-    # used by vision tool and observe helpers
-    if isinstance(result.result, Message):
-        yield _strip_message_controls(result.result)
+    # Pictures and the like, from the vision tool and the observe helpers. What
+    # the cell printed or raised besides them follows as text.
+    last_messages = _messages_in(result.result)
+    messages = [*_ipython.gptme_messages, *last_messages]
+    yield from (_strip_message_controls(m) for m in messages)
+    if (
+        messages
+        and (last_messages or (result.result is None and post_images == pre_images))
+        and not captured_stdout
+        and not captured_stderr
+        and result.success
+    ):
         return
-    if isinstance(result.result, list):
-        if result.result and all(isinstance(m, Message) for m in result.result):
-            yield from (_strip_message_controls(m) for m in result.result)
-            return
-        # empty list or non-Message list falls through to repr output below
 
-    if result.result is not None:
+    if result.result is not None and not last_messages:
         # show stdout before result if both exist
         if captured_stdout:
             # Cap large stdout

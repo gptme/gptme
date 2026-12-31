@@ -386,7 +386,7 @@ function keepPageServerSelected(incoming: ServerRegistry): void {
 }
 
 /** Normalize URL for duplicate detection: lowercase, strip trailing slash */
-function normalizeUrl(url: string): string {
+export function normalizeUrl(url: string): string {
   return url.toLowerCase().replace(/\/+$/, '');
 }
 
@@ -578,6 +578,9 @@ export function updateServer(
   if (next.sidecarManaged && updates.sidecarManaged === undefined && (urlChanged || tokenChanged)) {
     next.sidecarManaged = false;
   }
+  // The account was named for one pass: another token (or none) leaves nothing to keep,
+  // and the old token is not kept on in the entry.
+  if (tokenChanged && updates.passAccount === undefined) next.passAccount = null;
   // A listed Local that an edit would turn implicit (e.g. clearing its token) was
   // chosen by the user, so keep it listed instead of hiding it again.
   if (!isImplicitLocalServer(current) && isImplicitLocalServer(next)) {
@@ -681,6 +684,7 @@ export function findOrCreateServerByUrl(
         // server removes INSTANCE_TOKEN_SECRET and re-auth returns no sseToken).
         // Only undefined (field absent) is treated as "no change".
         ...(defaults.sseToken !== undefined && { sseToken: defaults.sseToken }),
+        ...(defaults.passAccount !== undefined && { passAccount: defaults.passAccount }),
       });
     }
     return serverRegistry$.get().servers.find((s) => s.id === existing.id)!;
@@ -694,6 +698,7 @@ export function findOrCreateServerByUrl(
     authToken: defaults?.authToken ?? null,
     useAuthToken: defaults?.useAuthToken ?? false,
     ...(defaults?.sseToken != null && { sseToken: defaults.sseToken }),
+    ...(defaults?.passAccount && { passAccount: defaults.passAccount }),
   });
 }
 

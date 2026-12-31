@@ -42,7 +42,11 @@ from .fatal_error import (
 )
 from .named_resume import ensure_new_conversation, warn_named_resume
 from .persist_option import persist_option
-from .piped_input import read_stdin
+from .piped_input import (
+    piped_at_a_terminal,
+    read_stdin,
+    say_nothing_was_piped,
+)
 
 # NOTE: keep module-level imports of the wider gptme package out of this file.
 # Importing gptme.cli.main should stay cheap: `gptme --help`, `--version`, and
@@ -1098,10 +1102,13 @@ def main(
     if ctx.get_parameter_source("context_budget") != ParameterSource.COMMANDLINE:
         context_budget = None
 
-    # Same for GPTME_MODEL: as a CLI override it would replace the model saved
-    # with a resumed conversation. The config layer reads it below that model.
+    # Same for GPTME_MODEL and GPTME_TOOL_FORMAT: as CLI overrides they would
+    # replace what is saved with a resumed conversation. The config layer reads
+    # them below the saved values.
     if ctx.get_parameter_source("model") != ParameterSource.COMMANDLINE:
         model = None
+    if ctx.get_parameter_source("tool_format") != ParameterSource.COMMANDLINE:
+        tool_format = None
 
     # Same rule for --agent-profile: only a profile passed on the command line
     # becomes the conversation's persisted identity. An ambient
@@ -1159,6 +1166,17 @@ def main(
         tool_allowlist_str = None
 
     _validate_custom_tool_paths(tool_allowlist_str)
+
+    # Tools from GPTME_TOOL_ALLOWLIST or a GPTME_AGENT_PROFILE profile limit this
+    # run. Only --tools and --agent-profile change a resumed conversation's own.
+    tools_param = (
+        "agent_profile"
+        if ctx.get_parameter_source("tool_allowlist") == ParameterSource.DEFAULT
+        else "tool_allowlist"
+    )
+    tools_for_this_run = (
+        ctx.get_parameter_source(tools_param) == ParameterSource.ENVIRONMENT
+    )
 
     if not show_version:
         try:
@@ -1230,13 +1248,14 @@ def main(
         ResumePromptArgs,
         context_selection,
         stamp_prompt_args,
+        undo_unfinished_model_switch,
     )
     from ..config import ensure_workspace_dir, get_config, setup_config_from_cli
     from ..init import init_logging
     from ..llm import get_provider_from_model, is_custom_provider
     from ..llm.models import get_model
     from ..logmanager.manager import UnreadableConversationError
-    from ..message import Message
+    from ..message import RUN_SCOPE, Message
     from ..profiles import get_profile
     from ..prompts import (
         PromptSectionStat,
@@ -1275,9 +1294,15 @@ def main(
     was_piped = False
     piped_input = None
     if not sys.stdin.isatty():
+        # Somebody who typed `make test | gptme 'fix it'` gets asked before commands
+        # run, however long the other command takes and whatever it writes.
+        for_a_script = output_format == "json" or stop_on_answer
+        typed = interactive and not for_a_script and piped_at_a_terminal()
         # fetch prompt from stdin
-        piped_input = read_stdin()
-        if piped_input:
+        piped_input = read_stdin(wait=typed)
+        if typed and not piped_input:
+            say_nothing_was_piped()
+        if piped_input or typed:
             was_piped = True
 
             # Attempt to switch to interactive mode
@@ -1385,6 +1410,7 @@ def main(
                     agent_path=Path(agent_path) if agent_path else None,
                     context_budget=context_budget,
                     discover_plugins=True,
+                    stop_on_answer=stop_on_answer,
                 )
             except ValueError as e:
                 raise click.UsageError(str(e)) from e
@@ -1525,6 +1551,7 @@ def main(
         raise click.UsageError(str(e)) from e
 
     # Setup complete configuration from CLI arguments and workspace
+    ctx.call_on_close(undo_unfinished_model_switch)
     try:
         config = setup_config_from_cli(
             workspace=workspace_path,
@@ -1543,6 +1570,8 @@ def main(
             discover_plugins=True,
             workspace_explicit=ctx.get_parameter_source("workspace")
             == ParameterSource.COMMANDLINE,
+            tools_for_this_run=tools_for_this_run,
+            stop_on_answer=stop_on_answer,
         )
     except ValueError as e:
         raise click.UsageError(str(e)) from e
@@ -1662,11 +1691,6 @@ def main(
 
     if is_existing_conversation:
         logger.debug("Existing conversation found, skipping initial prompt generation")
-        if prompt_system == "full-noexamples":
-            logger.warning(
-                "--system full-noexamples has no effect when resuming an existing conversation; "
-                "the persisted system prompt is kept unchanged"
-            )
         initial_msgs = []
         # With -m, chat() appends a replacement prompt for the new model and tool
         # format, from this run's prompt choices or else the recorded ones.
@@ -1680,14 +1704,24 @@ def main(
         # persisted with the conversation, so a resume or interface switch keeps
         # the same identity without passing the flag again. ``resume_key`` makes
         # the application idempotent across resumes without content sniffing.
+        # A profile that only GPTME_AGENT_PROFILE selected is for this run:
+        # ``run_scope`` keeps the saved message from reaching later runs.
         if selected_profile and selected_profile.system_prompt:
+            this_run_only = (
+                bool(agent_profile)
+                and persisted_agent_profile is None
+                and agent_profile != config.chat.agent_profile
+            )
             resume_msgs = [
                 Message(
                     "system",
                     f"# Agent Profile: {selected_profile.name}\n\n{selected_profile.system_prompt}",
                     hide=True,
                     pinned=True,
-                    metadata={"resume_key": "agent_profile"},
+                    metadata={
+                        "resume_key": "agent_profile",
+                        **({"run_scope": RUN_SCOPE} if this_run_only else {}),
+                    },
                 )
             ]
     else:
@@ -1702,7 +1736,7 @@ def main(
             interactive=config.chat.interactive,
             tool_format=config.chat.tool_format,
             model=config.chat.model,
-            workspace=workspace_path,
+            workspace=config.chat.workspace,
             agent_path=config.chat.agent,
             context_mode=effective_context_mode,
             context_include=effective_context_include,
@@ -1752,6 +1786,7 @@ def main(
             output_format,
             resume_msgs=resume_msgs,
             stop_on_answer=stop_on_answer,
+            piped_input=piped_input,
         )
         show_resume_hint_on_exit = True
         if interrupted:

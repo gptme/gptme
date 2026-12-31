@@ -1,5 +1,6 @@
 import contextlib
 import importlib
+import inspect
 import json
 import os
 import random
@@ -402,6 +403,28 @@ def test_read_stdin_open_pipe_without_data_returns_empty(monkeypatch):
         os.close(write_fd)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="select() on a pipe is POSIX-only")
+@pytest.mark.parametrize("writer_ended", [False, True])
+def test_read_stdin_says_when_it_gives_up_on_a_pipe(monkeypatch, capsys, writer_ended):
+    """A pipe that starts too late is not dropped silently; an ended one is just empty."""
+    monkeypatch.setattr(piped_input, "_STDIN_PIPE_GRACE_PERIOD", 0.05)
+    read_fd, write_fd = os.pipe()
+    read_file = os.fdopen(read_fd)
+    monkeypatch.setattr(piped_input.sys, "stdin", read_file)
+    if writer_ended:
+        os.close(write_fd)
+
+    try:
+        assert piped_input.read_stdin() == ""
+        out, err = capsys.readouterr()
+        assert out == ""
+        assert ("not waiting for it" in err) is not writer_ended
+    finally:
+        read_file.close()
+        if not writer_ended:
+            os.close(write_fd)
+
+
 def test_read_stdin_pipe_with_data_reads_all(monkeypatch):
     """Actual piped stdin should still be consumed fully."""
     read_fd, write_fd = os.pipe()
@@ -520,6 +543,97 @@ def test_read_stdin_reads_until_eof_across_long_pause(monkeypatch):
         read_file.close()
 
 
+def test_read_stdin_waits_for_a_command_that_is_quiet_at_first(monkeypatch, capsys):
+    """`make test | gptme 'fix it'`: the first line may take minutes."""
+    monkeypatch.setattr(piped_input, "_STDIN_PIPE_GRACE_PERIOD", 0.05)
+    read_fd, write_fd = os.pipe()
+    read_file = os.fdopen(read_fd)
+    monkeypatch.setattr(piped_input.sys, "stdin", read_file)
+
+    def _writer():
+        time.sleep(0.3)
+        os.write(write_fd, b"1 failed\n")
+        os.close(write_fd)
+
+    writer = threading.Thread(target=_writer)
+    writer.start()
+    try:
+        assert piped_input.read_stdin(wait=True) == "1 failed\n"
+        assert "not waiting" not in capsys.readouterr().err
+    finally:
+        writer.join()
+        read_file.close()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a pseudo-terminal")
+@pytest.mark.parametrize(
+    ("stdin", "stdout", "expected"),
+    [
+        ("pipe", "terminal", True),
+        ("pipe", "pipe", False),  # a script or a CI job
+        ("null", "terminal", False),
+    ],
+)
+def test_piped_at_a_terminal(monkeypatch, stdin, stdout, expected):
+    read_fd, write_fd = os.pipe()
+    controller, terminal = os.openpty()
+    null = os.open(os.devnull, os.O_RDONLY)
+    fds = {"pipe": read_fd, "null": null}
+    outs = {"pipe": write_fd, "terminal": terminal}
+    try:
+        with (
+            os.fdopen(fds[stdin], closefd=False) as in_file,
+            os.fdopen(outs[stdout], "w", closefd=False) as out_file,
+        ):
+            monkeypatch.setattr(piped_input.sys, "stdin", in_file)
+            monkeypatch.setattr(piped_input.sys, "stdout", out_file)
+            assert piped_input.piped_at_a_terminal() is expected
+            monkeypatch.undo()
+    finally:
+        for fd in (read_fd, write_fd, controller, terminal, null):
+            os.close(fd)
+
+
+@pytest.mark.parametrize(
+    ("at_a_terminal", "options", "typed"),
+    [
+        (True, [], True),
+        (True, ["--output-format", "json"], False),
+        (True, ["--stop-on-answer"], False),
+        (False, [], False),
+    ],
+)
+def test_empty_pipe_keeps_asking_somebody_at_a_terminal(
+    monkeypatch, runner, at_a_terminal, options, typed
+):
+    """Only a script loses the questions before commands."""
+    seen: dict[str, Any] = {}
+
+    def fake_chat(*args, **kwargs):
+        seen.update(inspect.signature(real_chat).bind(*args, **kwargs).arguments)
+
+    chat_module = importlib.import_module("gptme.chat")
+    real_chat = chat_module.chat
+    monkeypatch.setattr(chat_module, "chat", fake_chat)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")  # makes gptme non-interactive
+    monkeypatch.setattr("gptme.cli.main.piped_at_a_terminal", lambda: at_a_terminal)
+    monkeypatch.setattr(
+        "gptme.cli.main.read_stdin", lambda wait=False: seen.update(wait=wait) or ""
+    )
+
+    result = runner.invoke(
+        cli.main,
+        ["--no-workspace", "--name", "empty-pipe", "-m", "local/test", *options, "hi"],
+        env={"OPENAI_BASE_URL": "http://127.0.0.1:9/v1"},
+    )
+
+    assert result.exit_code == 0, result.output
+    assert seen["wait"] is typed
+    assert seen["interactive"] is typed
+    assert seen["no_confirm"] is not typed
+    assert ("wrote nothing into the pipe" in result.output) is typed
+
+
 @pytest.mark.skipif(
     not hasattr(os, "set_blocking"), reason="os.set_blocking is POSIX-only"
 )
@@ -549,7 +663,7 @@ def test_read_stdin_nonblocking_pipe_preserves_delayed_chunks(monkeypatch):
         read_file.close()
 
 
-def test_read_stdin_select_fallback_idle_pipe_returns_empty(monkeypatch):
+def test_read_stdin_select_fallback_idle_pipe_returns_empty(monkeypatch, capsys):
     """When select() is unsupported on pipes (e.g. Windows), an idle pipe must still time out."""
     monkeypatch.setattr(piped_input, "_STDIN_PIPE_GRACE_PERIOD", 0.05)
 
@@ -587,6 +701,7 @@ def test_read_stdin_select_fallback_idle_pipe_returns_empty(monkeypatch):
         assert not watchdog_fired, "stdin read blocked past watchdog on idle pipe"
         assert result == ""
         assert elapsed < 0.4
+        assert "not waiting for it" in capsys.readouterr().err
     finally:
         timer.cancel()
         _close_write_end()
@@ -699,7 +814,7 @@ def test_read_stdin_select_fallback_nonblocking_pipe_preserves_chunks(monkeypatc
     not hasattr(os, "set_blocking"), reason="os.set_blocking is POSIX-only"
 )
 def test_read_stdin_nonblocking_spurious_select_readability_respects_grace_period(
-    monkeypatch,
+    monkeypatch, capsys
 ):
     """Spurious select readiness on an idle non-blocking pipe must still time out."""
     monkeypatch.setattr(piped_input, "_STDIN_PIPE_GRACE_PERIOD", 0.05)
@@ -721,6 +836,7 @@ def test_read_stdin_nonblocking_spurious_select_readability_respects_grace_perio
     try:
         assert piped_input.read_stdin() == ""
         assert calls >= 2
+        assert "not waiting for it" in capsys.readouterr().err
 
         # If data arrives during the remaining grace period after a spurious wakeup,
         # _wait_for_fd_readable returns True and the loop retries to read it.
@@ -2675,11 +2791,12 @@ def test_startup_allowlist_with_tool_companions(
     # Non-interactive completion is loaded for this run but not persisted.
     assert "complete" not in saved
     if tool_args and tool_args[-1].startswith("+"):
-        assert saved[-len(expected) :] == expected
+        assert saved == [tool_args[-1]]
         assert "shell" in loaded
+        assert loaded >= {*expected, "complete"}
     else:
         assert saved == expected
-    assert loaded == {*saved, "complete"}
+        assert loaded == {*saved, "complete"}
 
 
 def test_startup_additive_entrypoint_tool(

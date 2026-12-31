@@ -296,6 +296,8 @@ export function createDemoApiClient(baseUrl: string = DEMO_BASE_URL): IApiClient
     sseToken: null,
     isConnected$,
     signInEnded$: observable(false),
+    getCloudInstanceStatus: async () => null,
+    reviveDeadStreams: () => {},
     lastConnectionResult$,
     compatibilityWarning$,
     sessions$,

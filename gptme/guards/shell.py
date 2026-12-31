@@ -254,10 +254,12 @@ class _Scanner:
             self._heredoc(j + 1)
             self.redirected_commands.add(len(self.commands))
             return
-        if nxt == "(" or (op == ">" and nxt == "|") or (op == "<" and nxt == ">"):
-            raise Unsupported("process substitution and >| are not supported")
-        if op == ">" and nxt == ">":
-            j += 1
+        if nxt == "(" or (op == "<" and nxt == ">"):
+            raise Unsupported("process substitution and <> are not supported")
+        if op == ">" and nxt == "|" and fd_prefix:
+            raise Unsupported("unsupported redirection form")  # bash rejects &>|
+        if op == ">" and nxt in ">|":
+            j += 1  # ``>>`` appends; ``>|`` writes even under noclobber
         elif nxt == "&" and not fd_prefix:
             j += 1  # ``N>&M`` / ``N<&M`` duplication; target is the next word
         if j < len(text) and text[j] in "<>&(|":

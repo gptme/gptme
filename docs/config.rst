@@ -184,8 +184,9 @@ A provider-only value for ``default`` follows recommendations when gptme is
 updated; an explicit model ID pins your choice. ``summary`` requires a full
 ``provider/model`` ID.
 
-If the title model returns HTTP 404, naming retries once with the main model
-and logs which model failed and how to set ``[models].summary``. Authentication,
+If the title model returns HTTP 404 (not found) or 402 (not covered by your
+credits), naming retries once with the main model and logs which model failed
+and how to set ``[models].summary``. Authentication,
 rate-limit, and network errors do not trigger this fallback. A failed title does
 not mean the main chat model failed.
 
@@ -228,7 +229,7 @@ If no model is configured, gptme will scan your API keys and pick the first avai
 So if you have both ``ANTHROPIC_API_KEY`` and ``GROQ_API_KEY`` set, gptme will
 use Anthropic (earlier in the list) unless you override with ``MODEL`` or ``--model``.
 A resumed conversation keeps the model it started with, so use ``-m`` or ``/model`` there.
-``requesty``, ``nvidia`` and ``azure`` have no recommended model:
+``nvidia`` and ``azure`` have no recommended model:
 if one of them is picked, startup stops with "Provider 'X' requires specifying a
 model", so set ``MODEL`` or ``--model`` to a full ``provider/model`` ID as well.
 See :doc:`providers` for the full list and :doc:`models` for model recommendations.
@@ -391,7 +392,7 @@ The project configuration file is intended to let the user configure how gptme w
 
     The project configuration file is a very early feature and is likely to change/break in the future.
 
-gptme will look for a ``gptme.toml`` file in the workspace root (this is the working directory if not overridden by the ``--workspace`` option). This file contains project-specific configuration options.
+gptme will look for a ``gptme.toml`` file in the workspace root (this is the working directory if not overridden by the ``--workspace`` option, or the saved workspace of a resumed conversation). This file contains project-specific configuration options.
 
 Start gptme in that directory, not in a subfolder of it. In a subfolder of a git repository, only ``prompt`` and ``base_prompt`` are taken from the ``gptme.toml`` at the repository root. Its other settings and the root's ``lessons/`` and ``skills/`` are not loaded. To load them from anywhere, run ``gptme -w path/to/project``. If the root enables :ref:`rag`, its search functions are available in the subfolder, but context is not added automatically.
 
@@ -637,7 +638,7 @@ Besides the configuration files, gptme supports several environment variables to
 - ``GPTME_DISABLE_PATH_INCLUDE`` - Disable all text-discovered local paths and URLs, including explicit ``@path`` attachments (default: false). Overrides ``GPTME_AUTO_INCLUDE_PATHS``; configured prompt files and existing message attachments remain independent.
 - ``GPTME_FRESH`` - Enable fresh context mode (default: false). Overrides ``[context] enabled`` in the user config, but not in ``gptme.toml``.
 - ``GPTME_CHECK_CLAIMS`` - When a final answer says tests pass, names a file it saved or shows an output, and the tool results do not back it, the model gets one correction step. Set to ``0`` to turn this off. A tool result that the model writes itself is always removed.
-- ``GPTME_BREAK_ON_TOOLUSE`` - Interrupt generation when tool use occurs in stream. Default is model-dependent: ``false`` for capable models that support parallel tool calls (e.g. claude-sonnet-4-6, gpt-4o), ``true`` for others. Set to ``0`` to force parallel tool calls, ``1`` to force single tool call per response.
+- ``GPTME_BREAK_ON_TOOLUSE`` - Interrupt generation when tool use occurs in stream. Default is model-dependent: ``false`` for capable models that support parallel tool calls (e.g. claude-sonnet-4-6, gpt-4o), ``true`` for others. Set to ``0`` to force parallel tool calls, ``1`` to force single tool call per response. In the markdown tool format, a reply that asks to see something and then changes a file ends before that change unless this is ``0``: the calls above it run first, so the change is written with their results known.
 - ``GPTME_PATCH_RECOVERY`` - Return the whole file in the error for a non-matching patch, instead of the closest lines (default: false)
 - ``GPTME_SUGGEST_LLM`` - Enable LLM-powered prompt completion (default: false)
 - ``GPTME_TUI_DISPLAY_THINKING`` - Show model thinking in the :doc:`TUI <tui>` at startup (default: false; toggle at runtime with ``/display thinking``). Display only; does not affect reasoning.
@@ -675,6 +676,7 @@ Besides the configuration files, gptme supports several environment variables to
 .. rubric:: Paths
 
 - ``GPTME_LOGS_HOME`` - Override the default logs folder location
+- ``GPTME_RUN_KIND`` - What new conversations are for: ``eval``, ``test`` or ``work``. Saved as ``run_kind`` in the conversation's ``config.toml``, so that tools reading the logs can leave evals and tests out. ``gptme-eval`` sets it to ``eval``.
 
 All boolean flags accept "1", "true" (case-insensitive) as truthy values.
 
@@ -736,11 +738,16 @@ Common examples:
 
 - ``GPTME_MODEL`` - Set the model. Unlike ``--model``, it doesn't replace the model
   saved with a resumed conversation, see :ref:`how-model-selection-works`
-- ``GPTME_TOOL_FORMAT`` - Set the tool format (equivalent to ``--tool-format``), see :doc:`tool-formats`
+- ``GPTME_TOOL_FORMAT`` - Set the tool format. Unlike ``--tool-format``, it doesn't replace the
+  format saved with a resumed conversation (unless ``--model`` switches the model in
+  the same command), see :doc:`tool-formats`
 - ``GPTME_WORKSPACE`` - Set the workspace (equivalent to ``--workspace``)
-- ``GPTME_TOOL_ALLOWLIST`` - Set allowed tools (equivalent to ``--tools``)
+- ``GPTME_TOOL_ALLOWLIST`` - Set allowed tools. Unlike ``--tools``, it applies to a resumed conversation
+  for that run only, and the saved tools stay as they are
 
-CLI arguments take precedence over environment variables, which take precedence over config file values.
+CLI arguments take precedence over environment variables, which take precedence over config file values,
+except that a resumed conversation keeps its saved model and tool format over ``GPTME_MODEL`` and
+``GPTME_TOOL_FORMAT``, unless ``--model`` switches the model.
 
 Cross-Conversation Context
 ~~~~~~~~~~~~~~~~~~~~~~~~~~

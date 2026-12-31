@@ -110,6 +110,14 @@ describe('parseExtensionStreamLine', () => {
     });
   });
 
+  it('reads a dropped reply being asked again as a retry', () => {
+    expect(
+      parseExtensionStreamLine(
+        'data: {"type":"generation_retry","attempt":2,"max_attempts":11,"delay":1,"reason":"The reply broke off"}'
+      )
+    ).toEqual({ type: 'retry' });
+  });
+
   it('ignores non-data and malformed lines', () => {
     expect(parseExtensionStreamLine('event: ping')).toBeNull();
     expect(parseExtensionStreamLine('data: not-json')).toBeNull();

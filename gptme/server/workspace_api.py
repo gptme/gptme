@@ -2,6 +2,7 @@
 Workspace API endpoints for browsing files in conversation workspaces.
 """
 
+import codecs
 import errno
 import logging
 import mimetypes
@@ -166,23 +167,15 @@ class WorkspaceFile:
         """Get MIME type of file."""
         if self.is_dir:
             return None
-        return mimetypes.guess_type(self.path)[0]
+        return _guess_mime_type(self.path)
 
     @property
     def is_text(self) -> bool:
         """Check if file is a text file."""
-        if self.mime_type and (
-            self.mime_type.startswith("text/") or self.mime_type == "application/json"
-        ):
-            return True
-
-        # Check if file is a text file by reading the first few bytes
         try:
             with open(self.path, "rb") as f:
-                content = f.read(1024)
-                content.decode("utf-8")
-            return True
-        except (UnicodeDecodeError, OSError):
+                return _is_text_stream(f, self.mime_type)
+        except OSError:
             return False
 
     def to_dict(self, stat: os.stat_result | None = None) -> FileType:
@@ -205,7 +198,7 @@ class WorkspaceFile:
             # Guess from the name only: that needs no by-name stat of
             # ``self.path``, so the metadata describes the opened handle even
             # if the path was swapped after containment was checked.
-            "mime_type": None if is_dir else mimetypes.guess_type(self.path.name)[0],
+            "mime_type": None if is_dir else _guess_mime_type(self.path.name),
         }
 
 
@@ -332,6 +325,14 @@ def _open_preview(root: Path, path: Path) -> BinaryIO:
     return open(path, "rb")
 
 
+def _guess_mime_type(path: Path | str) -> str | None:
+    """MIME type by name: that of the archive for ``data.csv.gz``, not of the CSV."""
+    mime_type, encoding = mimetypes.guess_type(path)
+    if encoding:
+        return "application/gzip" if encoding == "gzip" else "application/octet-stream"
+    return mime_type
+
+
 def _is_text_stream(fobj: BinaryIO, mime_type: str | None) -> bool:
     """Whether an already-open file looks like text, without reopening it.
 
@@ -342,7 +343,10 @@ def _is_text_stream(fobj: BinaryIO, mime_type: str | None) -> bool:
     if mime_type and (mime_type.startswith("text/") or mime_type == "application/json"):
         return True
     try:
-        fobj.read(1024).decode("utf-8")
+        sample = fobj.read(1024)
+        # A longer file can go on in the middle of a character.
+        ends_here = not fobj.read(1)
+        codecs.getincrementaldecoder("utf-8")().decode(sample, final=ends_here)
         return True
     except (UnicodeDecodeError, OSError):
         return False
@@ -831,7 +835,7 @@ def browse_workspace(
             # model-viewer resolves glTF sibling assets (textures, geometry
             # buffers) via relative URIs against the model's workspace URL,
             # so they must return bytes here, not JSON metadata.
-            mime = mimetypes.guess_type(path.name)[0]
+            mime = _guess_mime_type(path.name)
             if mime and mime.startswith("image/"):
                 return _send_raw(path, workspace, mimetype=mime)
             if ext == ".bin":
@@ -991,7 +995,7 @@ def upload_files(conversation_id: str):
                         "modified": datetime.fromtimestamp(
                             stat.st_mtime, tz=timezone.utc
                         ).isoformat(),
-                        "mime_type": mimetypes.guess_type(file_path)[0],
+                        "mime_type": _guess_mime_type(file_path),
                     }
                 )
         except ValueError as e:
@@ -1098,16 +1102,21 @@ def serve_conversation_file(conversation_id: str, filepath: str):
         if not path.is_file() and (
             snapshot := re.fullmatch(r"files/([0-9a-f]+)(\.\w+)?", filepath)
         ):
-            path = get_stored_path(logdir, snapshot[1], snapshot[2] or "") or path
+            if stored := get_stored_path(
+                logdir.resolve(), snapshot[1], snapshot[2] or ""
+            ):
+                path = stored
 
         if not path.is_file():
             return flask.jsonify({"error": "File not found"}), 404
 
-        mime_type = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+        mime_type = _guess_mime_type(path) or "application/octet-stream"
         serve_root = next(
             (r for r in (logdir, workspace) if path.is_relative_to(r.resolve())),
             None,
         )
+        if serve_root is None:
+            return flask.jsonify({"error": "File not found"}), 404
         return _send_raw(path, serve_root, mimetype=mime_type)
 
     except FileNotFoundError:
@@ -1170,6 +1179,8 @@ def preview_file(conversation_id: str, filepath: str):
             return flask.jsonify({"error": "Workspace not found"}), 404
 
         path = safe_workspace_path(workspace, filepath)
+        if path.is_dir():  # what is asked for is an entry called "preview" in it
+            return browse_workspace(conversation_id, f"{filepath}/preview")
 
         wfile = WorkspaceFile(path, workspace)
         mime_type = wfile.mime_type
@@ -1210,7 +1221,9 @@ def preview_file(conversation_id: str, filepath: str):
                 if (wanted := request.args.get("max_bytes", type=int)) and wanted > 0:
                     limit = min(wanted, MAX_PREVIEW_BYTES)
                 raw = fb.read(limit)
-                content = raw.decode("utf-8", errors="replace")
+                # The limit can fall inside a character: leave that one out.
+                decoder = codecs.getincrementaldecoder("utf-8")("replace")
+                content = decoder.decode(raw, final=st.st_size <= limit)
                 resp: dict = {"type": "text", "content": content}
                 if st.st_size > limit:
                     resp["truncated"] = True
@@ -1279,6 +1292,8 @@ def download_file(conversation_id: str, filepath: str):
             return flask.jsonify({"error": "Workspace not found"}), 404
 
         path = safe_workspace_path(workspace, filepath)
+        if path.is_dir():  # what is asked for is an entry called "download" in it
+            return browse_workspace(conversation_id, f"{filepath}/download")
         if not path.is_file():
             return flask.jsonify({"error": "File not found"}), 404
 

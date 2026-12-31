@@ -42,7 +42,7 @@ import time
 import webbrowser
 from base64 import urlsafe_b64decode
 from collections.abc import Callable, Generator
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from math import isfinite
 from pathlib import Path
@@ -56,6 +56,7 @@ from ..credentials import get_credentials_dir
 from ..message import Message, MessageMetadata
 from ..telemetry import record_llm_request
 from ..util.file_write import write_private_text
+from ..util.loopback_server import LoopbackHTTPServer
 from .oauth_signin import (
     CANCEL_POLL_S,
     CANCEL_READ_TIMEOUT_S,
@@ -69,9 +70,20 @@ from .openai_responses import (
     _tool_spec_to_responses_tool,
     clamp_responses_instructions,
 )
+from .request_cancel import RequestAborted, request_aborted
 from .responses_phase import ResponsesPhaseCapture
+from .responses_reasoning import (
+    ReasoningCapture,
+    with_reasoning,
+    without_reasoning,
+)
 from .retry_abort import backoff_wait, current_generation
-from .retry_policy import is_quota_exhausted, retry_delay_for_error
+from .retry_policy import (
+    is_quota_exhausted,
+    outlasts_retries,
+    retry_delay_for_error,
+)
+from .subagent_deadline import remaining_subagent_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +120,42 @@ CODEX_ENDPOINT = f"{CHATGPT_BASE_URL}/backend-api/codex/responses"
 # remaining system/context messages against a *token* budget and can still
 # join a few KB over this *character* cap (session 411c: 1,053,460 > 1,048,576).
 CODEX_INSTRUCTIONS_MAX_CHARS = 1_048_576
+
+
+# With a text tool format (markdown, xml) the request carries no API tool list.
+# The ChatGPT models are trained to treat that list as the whole truth about their
+# tools: with it empty, gpt-5.6-sol answered "the shell tool is unavailable" or made
+# up the output in 18 to 22 of 25 first replies, though the prompt described the tool.
+# This note, measured on 12 and 12 first replies, brought the tool call up from
+# 1 of 25 to 12 of 12 (xml) and was checked on markdown the same way.
+TEXT_TOOL_FORMAT_NOTE = (
+    "The API's own tool list is empty in this deployment on purpose, because it does "
+    "not carry your tools. Your tools are described in this prompt and every one of "
+    "them is available. To use a tool, write the call as text in your reply, in the "
+    "format shown in this prompt (never as a function call). If a task needs a tool, "
+    "call it in your first reply. Never say a tool is unavailable, and never guess "
+    "what a tool would have returned."
+)
+
+
+def _text_tool_format_note(tools: list[Any] | None, instructions: str | None) -> str:
+    """The note for a request that carries tools only as text, else ``""``.
+
+    The note says the tools are described in the prompt, so it is only sent when
+    ``instructions`` holds the tools overview: not for a title or summary request
+    built from its own short prompt while the session has tools loaded.
+    """
+    if tools:
+        return ""
+    from ..tools import get_tool_format, get_tools  # fmt: skip
+
+    tool_format = get_tool_format()
+    if tool_format == "tool" or not get_tools():
+        return ""
+    overview = "<tools>" if tool_format == "xml" else "# Tools Overview"
+    if not instructions or overview not in instructions:
+        return ""
+    return TEXT_TOOL_FORMAT_NOTE
 
 
 def _get_token_storage_path() -> Path:
@@ -433,7 +481,7 @@ def oauth_authenticate(
     _OAuthCallbackHandler.error = None
     _OAuthCallbackHandler.expected_state = state  # For CSRF validation
 
-    server = http.server.HTTPServer(
+    server = LoopbackHTTPServer(
         ("127.0.0.1", OAUTH_CALLBACK_PORT),
         _OAuthCallbackHandler,
     )
@@ -832,6 +880,7 @@ def _transform_to_codex_request(
         "input": input_items,
         "stream": stream,
         "store": False,
+        "include": ["reasoning.encrypted_content"],
         "reasoning": {
             "effort": reasoning_level,
         },
@@ -858,8 +907,8 @@ class SubscriptionStreamIncompleteError(requests.exceptions.ChunkedEncodingError
 def _is_retryable_status(error: requests.HTTPError) -> bool:
     """429 and 5xx from the Codex backend are transient; other statuses are not.
 
-    A 429 ``usage_limit_reached`` is the plan cap, which resets in hours, so it
-    is not retried (gptme/gptme#5907).
+    A 429 ``usage_limit_reached`` is the plan cap: retried only when it
+    resets within minutes (gptme/gptme#5907).
     """
     status = getattr(error.response, "status_code", None)
     if status == 429:
@@ -883,6 +932,70 @@ def _parse_sse_response(line: bytes | str) -> dict[str, Any] | None:
         return json.loads(data)
     except json.JSONDecodeError:
         return None
+
+
+def _subagent_time_left() -> float | None:
+    """Seconds until a thread-mode subagent's max_time; None outside of one.
+
+    Raises when the subagent was cancelled or its time is up.
+    """
+    if request_aborted():
+        raise RequestAborted("Subagent cancelled during provider request")
+    return remaining_subagent_timeout()
+
+
+def _response_socket(response: requests.Response) -> Any:
+    raw = getattr(response, "raw", None)
+    sock = getattr(getattr(raw, "connection", None), "sock", None)
+    if sock is None:
+        # Connection: close responses detach the socket from the connection,
+        # but the HTTPResponse's buffered reader still owns it.
+        reader = getattr(getattr(getattr(raw, "_fp", None), "fp", None), "raw", None)
+        sock = getattr(reader, "_sock", None)
+    return sock
+
+
+def _set_read_timeout(response: requests.Response, timeout: float) -> None:
+    """Change how long the next read of an open response may block."""
+    if (sock := _response_socket(response)) is not None:
+        sock.settimeout(timeout)
+
+
+@contextmanager
+def _response_deadline(response: requests.Response) -> Generator[bool, None, None]:
+    """Interrupt even a read buffering an unfinished SSE line or HTTP chunk."""
+    left = _subagent_time_left()
+    sock = _response_socket(response)
+    if left is None or sock is None:
+        yield False
+        return
+
+    def interrupt() -> None:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass  # The worker may already have closed the socket.
+
+    raw = response.raw
+    pool = getattr(raw, "_pool", None)
+    # urllib3 can release a connection at EOF before iter_lines yields. Keep
+    # this response out of the shared pool until the watchdog has stopped,
+    # so it cannot shut down a socket another request has already borrowed.
+    raw._pool = None
+    watchdog = threading.Timer(left, interrupt)
+    watchdog.daemon = True
+    watchdog.start()
+    try:
+        yield True
+    finally:
+        watchdog.cancel()
+        watchdog.join()
+        # Close before restoring the pool, then return its connection slot.
+        # Streaming subagent responses are closed rather than drained for reuse.
+        response.close()
+        raw._pool = pool
+        if pool is not None:
+            raw.release_conn()
 
 
 def _drain_completed_response(response: requests.Response) -> bool:
@@ -982,8 +1095,12 @@ def stream(
         messages, get_model(f"openai-subscription/{base_model}")
     )
 
+    if note := _text_tool_format_note(tools, instructions):
+        instructions = f"{instructions}\n\n{note}" if instructions else note
+
+    reasoning_scope = f"{auth.account_id}:{base_model}"
     request_body = _transform_to_codex_request(
-        input_items=api_messages,
+        input_items=with_reasoning(api_messages, reasoning_scope),
         model=model,
         instructions=instructions,
         stream=True,
@@ -1041,29 +1158,35 @@ def stream(
     # reply() owns the recovery loop when active; nested adapter retries must
     # not multiply its request allowance. Keep the direct-adapter policy intact.
     from .recovery import (
-        generation_gate_aborted,
         notify_retry,
         recovery_active,
         reserve_recovery_request,
+        retry_wait_aborted,
     )
 
     if recovery_active():
         max_stream_retries = 0
 
     def _open_response() -> requests.Response:
+        # A thread-mode subagent must not wait for an answer past its max_time.
+        left = _subagent_time_left()
+        timeout = (30.0, read_timeout)
+        if left is not None:
+            timeout = (min(30.0, left), min(read_timeout, left))
         reserve_recovery_request()
         resp = _http_session.post(
             CODEX_ENDPOINT,
             json=request_body,
             headers=headers,
             stream=True,
-            timeout=(30, read_timeout),
+            timeout=timeout,
             # A 307/308 can resend the POST outside the physical-send budget.
             allow_redirects=not recovery_active(),
         )
         if resp.status_code != 200:
             try:
-                error_text = resp.text[:500]
+                with _response_deadline(resp):
+                    error_text = resp.text[:500]
             except BaseException:
                 # Reading the error body can itself time out or drop; close
                 # the response so each retry doesn't leak a socket.
@@ -1078,8 +1201,21 @@ def stream(
                 response=resp,
             )
             resp.close()
+            items = request_body["input"]
+            if "invalid_encrypted_content" in error_text and any(
+                item.get("type") == "reasoning" for item in items
+            ):
+                # Replaying it is an optimization; don't end the session over it.
+                logger.warning("Backend refused earlier reasoning; retrying without it")
+                request_body["input"] = without_reasoning(items, reasoning_scope)
+                return _open_response()
             raise err
         return resp
+
+    def _hold_deadline(response: requests.Response) -> None:
+        # The read timeout starts anew with every read, so shorten it each time.
+        if (left := _subagent_time_left()) is not None:
+            _set_read_timeout(response, min(read_timeout, left))
 
     def _sse_events():
         # Captured when the request starts, so an interrupt that lands during
@@ -1087,32 +1223,37 @@ def stream(
         generation = current_generation()
         attempts = 0
         yielded_any = False
+        reasoning = ReasoningCapture(reasoning_scope)
         response: requests.Response | None = None
         try:
             while True:
                 try:
                     response = _open_response()
-                    for line in response.iter_lines():
-                        if not line:
-                            continue
-                        data = _parse_sse_response(line)
-                        if data is None:
-                            continue
-                        if data.get("done"):
-                            # Preserve the subscription sentinel contract while
-                            # giving the shared parser an explicit terminal event.
-                            data = {"type": "response.done"}
-                        if data.get("type") in (
-                            "response.completed",
-                            "response.done",
-                            "response.incomplete",
-                        ):
-                            if _drain_completed_response(response):
-                                response = None
+                    with _response_deadline(response) as watched:
+                        _hold_deadline(response)
+                        for line in response.iter_lines():
+                            data = _parse_sse_response(line) if line else None
+                            if data is None:
+                                # Blank or a keep-alive comment: also ends a read.
+                                _hold_deadline(response)
+                                continue
+                            if data.get("done"):
+                                # Preserve the subscription sentinel contract while
+                                # giving the shared parser an explicit terminal event.
+                                data = {"type": "response.done"}
+                            if data.get("type") in (
+                                "response.completed",
+                                "response.done",
+                                "response.incomplete",
+                            ):
+                                if not watched and _drain_completed_response(response):
+                                    response = None
+                                yield data
+                                return
+                            _hold_deadline(response)
+                            yielded_any = True
+                            reasoning.feed(data)
                             yield data
-                            return
-                        yielded_any = True
-                        yield data
                     # The shared parser stops at completed/done/incomplete;
                     # closing this generator there (or on a consumer tool break)
                     # bypasses EOF validation. Only natural, unterminated EOF is
@@ -1137,11 +1278,18 @@ def stream(
                         e
                     ):
                         raise
-                    if yielded_any or attempts >= max_stream_retries:
+                    if (
+                        yielded_any
+                        or attempts >= max_stream_retries
+                        or outlasts_retries(e, max_stream_retries - attempts)
+                    ):
                         raise
                     # Back off (honoring Retry-After) instead of re-sending at
                     # once: the backend is rate-limiting a shared quota.
                     delay = retry_delay_for_error(e, attempts)
+                    left = _subagent_time_left()
+                    if left is not None and delay >= left:
+                        raise
                     attempts += 1
                     logger.warning(
                         "Subscription request failed before first event (%s); "
@@ -1152,7 +1300,7 @@ def stream(
                         max_stream_retries,
                     )
                     notify_retry(attempts, max_stream_retries + 1, e, delay)
-                    if backoff_wait(delay, generation, generation_gate_aborted):
+                    if backoff_wait(delay, generation, retry_wait_aborted):
                         raise
         finally:
             # Runs on every exit path: normal return, exception, or GeneratorExit
@@ -1182,6 +1330,12 @@ def stream(
         nonlocal _incomplete
         _incomplete = True
 
+    _empty_message = False
+
+    def _capture_empty_message() -> None:
+        nonlocal _empty_message
+        _empty_message = True
+
     # The parser can raise while the event generator is suspended at yield.
     # Close it explicitly so retained exception tracebacks do not hold sockets.
     phases = ResponsesPhaseCapture()
@@ -1192,6 +1346,7 @@ def stream(
             usage_callback=_capture_usage,
             model_callback=_capture_model,
             incomplete_callback=_capture_incomplete,
+            empty_message_callback=_capture_empty_message,
         ):
             output.append(chunk)
             yield chunk
@@ -1210,6 +1365,8 @@ def stream(
     if _incomplete:
         # `response.incomplete`: an empty reply is a cut-off, not a finish.
         effort_meta["incomplete"] = True
+    if _empty_message:
+        effort_meta["empty_message"] = True
     effort_meta = phases.metadata(effort_meta, "".join(output)) or effort_meta
     if not _usage_holder:
         return effort_meta

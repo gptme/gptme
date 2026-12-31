@@ -1,8 +1,10 @@
 name: Lint
 
 on:
-  push:
-    branches: [ master ]
+  # No master push trigger: the merge queue runs Lint on the exact commit
+  # master fast-forwards to (and release.yml checks merge_group suites too),
+  # so a push run repeated pre-commit, zizmor and typecheck on the same SHA.
+  workflow_dispatch:
   pull_request:
     # Stacked PRs target feature branches before their base lands on master.
     branches: [ master, 'feat/*' ]
@@ -10,13 +12,10 @@ on:
   merge_group:
 
 # Cancel a PR's older runs when it gets a new push (they're superseded).
-# Master pushes share one group without cancel-in-progress: a running master
-# run finishes, but a queued one is replaced by the newer push, so a burst of
-# merges runs once on the latest commit instead of once per commit. Test keeps
-# one group per master commit (its slow suite attributes regressions); every
-# other run (release, dispatch, schedule) gets its own group.
+# Every other run (merge queue, dispatch) gets its own group, so none of them
+# can cancel or replace another.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -28,6 +27,8 @@ jobs:
     timeout-minutes: 15
     steps:
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
     - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         version: latest-known
@@ -96,6 +97,8 @@ jobs:
       if: steps.py.outputs.python == 'false'
       run: echo "No mypy or OpenAPI inputs changed; skipping typecheck."
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
       if: steps.py.outputs.python != 'false'
     - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       if: steps.py.outputs.python != 'false'
@@ -142,3 +145,35 @@ jobs:
         token: ${{ secrets.CODECOV_TOKEN }}
         flags: type-coverage
         files: .mypy_coverage_report/cobertura.xml
+
+  # When a required Lint job fails in the merge queue, this merge_group commit
+  # cannot merge. Cancel the sibling Test run on the exact same SHA so its 6
+  # shards stop burning runner minutes immediately.
+  cancel-doomed-tests:
+    needs: [pre-commit, zizmor, typecheck]
+    if: failure() && github.event_name == 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      actions: write
+    steps:
+    - name: Cancel doomed merge_group Test run
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        REPO: ${{ github.repository }}
+        HEAD_SHA: ${{ github.sha }}
+      run: |
+        cancelled=0
+        for status in in_progress queued; do
+          payload=$(gh api "repos/${REPO}/actions/workflows/test.yml/runs?event=merge_group&status=${status}&per_page=100") || continue
+          ids=$(jq -r --arg sha "$HEAD_SHA" \
+            '.workflow_runs[] | select(.head_sha == $sha) | .id' <<< "$payload") || continue
+          while IFS= read -r rid; do
+            [ -n "$rid" ] || continue
+            echo "Cancelling doomed merge_group Test run ${rid} for failed Lint SHA ${HEAD_SHA}"
+            gh api -X POST "repos/${REPO}/actions/runs/${rid}/cancel" >/dev/null || true
+            cancelled=$((cancelled + 1))
+          done <<< "$ids"
+        done
+        echo "Cancelled ${cancelled} doomed merge_group Test run(s)."

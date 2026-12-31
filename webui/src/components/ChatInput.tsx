@@ -12,6 +12,7 @@ import {
   useImperativeHandle,
   useLayoutEffect,
   type Ref,
+  type RefObject,
   type FC,
   type Dispatch,
   type FormEvent,
@@ -24,6 +25,7 @@ import { serverRegistry$ } from '@/stores/servers';
 import { getClientForServer } from '@/stores/serverClients';
 import { AgentAvatar, AgentBadge, type AgentAvatarClientResolver } from '@/components/AgentAvatar';
 import { composerDraftKey } from '@/utils/composerDraft';
+import { unconfirmedSteerId } from '@/utils/conversationTurnActions';
 import { isDefaultLocalServerUrl } from '@/utils/localServer';
 import { useComposerDraft } from '@/hooks/useComposerDraft';
 import { useMessageQueue, type QueuedMessage } from '@/hooks/useMessageQueue';
@@ -97,8 +99,13 @@ export interface ChatInputHandle {
   submitSeed: (expectedMessage: string) => void;
 }
 
+/** A model picked in the composer that nothing was sent with yet. */
+export type PickedModel = Pick<ChatOptions, 'model' | 'reasoningEffort'>;
+
 interface Props {
   ref?: Ref<ChatInputHandle>;
+  /** Holds this composer's picked model, so Retry in the same pane can use it. */
+  pickedModelRef?: RefObject<PickedModel | undefined>;
   conversationId?: string;
   /** Server that owns the conversation; defaults to the primary server. */
   serverId?: string;
@@ -110,7 +117,7 @@ interface Props {
    * Add a message to the turn in progress (delivered at its next tool boundary).
    * Resolves false when the server cannot steer it; the caller then queues it.
    */
-  onSteer?: (message: string) => Promise<boolean>;
+  onSteer?: (message: string, queuedId?: string) => Promise<boolean>;
   isReadOnly?: boolean;
   defaultModel?: string;
   autoFocus$: Observable<boolean>;
@@ -474,6 +481,7 @@ export const ChatInput: FC<Props> = ({
   isReadOnly,
   defaultModel = '',
   ref,
+  pickedModelRef,
   autoFocus$,
   value,
   onChange,
@@ -483,7 +491,7 @@ export const ChatInput: FC<Props> = ({
   onEditCancel,
 }) => {
   const { api, isConnected$, connectionConfig } = useApi();
-  const { hideLocalConnectionHelp } = useEmbeddedContext();
+  const { hideLocalConnectionHelp, getSendBlockedReason } = useEmbeddedContext();
   // Avatars are fetched with the owning server's auth: an <img src> can't send
   // the bearer token, so it 401s on authenticated servers (gptme#5738).
   const agentAvatarClient = useCallback<AgentAvatarClientResolver>(
@@ -556,10 +564,9 @@ export const ChatInput: FC<Props> = ({
   const configuredModel = conversationModel || defaultModel || apiDefaultModel;
   // Leave a new chat's server default unknown until it resolves.
   // Without a provider the hardcoded fallback is a model that cannot answer.
-  const effectiveModel = hasExplicitModelSelection
-    ? selectedModel
-    : configuredModel ||
-      (conversationId && providerConfigured !== false ? fallbackModel : undefined);
+  const unpickedModel =
+    configuredModel || (conversationId && providerConfigured !== false ? fallbackModel : undefined);
+  const effectiveModel = hasExplicitModelSelection ? selectedModel : unpickedModel;
 
   const [effortDraft, setEffortDraft] = useComposerDraft(
     storageKey ? `${storageKey}-effort` : null,
@@ -640,6 +647,14 @@ export const ChatInput: FC<Props> = ({
     }
   }, [topP, conversationId]);
 
+  useEffect(() => {
+    if (!pickedModelRef || !hasExplicitModelSelection) return;
+    pickedModelRef.current = { model: selectedModel, reasoningEffort };
+    return () => {
+      pickedModelRef.current = undefined;
+    };
+  }, [pickedModelRef, hasExplicitModelSelection, selectedModel, reasoningEffort, conversationId]);
+
   const [selectedWorkspace, setSelectedWorkspace] = useState<string>(
     // For new conversations, use the selected workspace from sidebar, otherwise default to '.'
     !conversationId && sidebarSelectedWorkspace
@@ -656,6 +671,7 @@ export const ChatInput: FC<Props> = ({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const inputHelpId = useId();
+  const blockedId = useId();
   // Stable string key derived from editFiles — prevents the useEffect below from
   // firing on every render due to new array references from the parent.
   const editFileKey = editFiles?.join('\0') ?? '';
@@ -806,10 +822,20 @@ export const ChatInput: FC<Props> = ({
   // Announced tools cover an auto-confirmed tool the server has yet to start.
   const awaitsTool = !!conversation?.pendingTool || !!conversation?.announcedTools?.length;
   const isBusy = isGenerating || awaitsTool || !!conversation?.pendingElicitation;
+  // The host knows the server would refuse the next message. Typing, files and
+  // the model menu stay usable; only what starts or steers a turn waits.
+  const hostBlockFor = (model: string | undefined) =>
+    getSendBlockedReason?.(draftOwner?.baseUrl ?? '', model);
   // Steering joins the running turn at its next tool boundary. While the turn
   // waits on the user (tool approval, elicitation) there is no boundary coming.
+  // It runs on that turn's model, whatever the menu shows now.
   const canSteer =
-    !!onSteer && !editMode && isGenerating && !awaitsTool && !conversation?.pendingElicitation;
+    !!onSteer &&
+    !editMode &&
+    isGenerating &&
+    !awaitsTool &&
+    !conversation?.pendingElicitation &&
+    !hostBlockFor(unpickedModel);
   const pendingSteers = conversation?.pendingSteers ?? [];
   // A live voice call in this conversation: typed messages go to the call.
   const voiceCall = useOptionalVoiceCall();
@@ -833,6 +859,15 @@ export const ChatInput: FC<Props> = ({
   // A reconnect (every token refresh is one) must not swallow typing: only sending waits for it.
   const isTypingDisabled = isReadOnly || isUploading;
   const isDisabled = isTypingDisabled || !isConnected;
+
+  const hostBlock = hostBlockFor(effectiveModel);
+  // A queued message goes to the model it was written for; one queued without a
+  // pick runs on the conversation's own model, whatever the menu shows now.
+  const queueBlocked = !!hostBlockFor(messageQueue[0]?.options.model ?? unpickedModel);
+  // Text for a live voice call does not go through the refused server request.
+  const shownBlock = voiceCallHere && attachedFiles.length === 0 ? undefined : hostBlock;
+  // Saving an edit sends nothing; only its re-run waits.
+  const sendBlocked = !!shownBlock && !editMode;
 
   // Focus the textarea when autoFocus is true and component is interactive
   useEffect(() => {
@@ -867,18 +902,22 @@ export const ChatInput: FC<Props> = ({
 
   // Track previous busy state to detect when the whole step (generation +
   // tool execution/confirmation) completes.
-  const previousStorageKey = useRef(storageKey);
+  const resume = useRef({ key: null as string | null, pending: false });
 
   // Conversation change disarms wasBusy so A's queue cannot flush through B.
   // Returning to idle A with a surviving sendable queue must re-arm, or the
-  // messages sit forever with no Retry control.
+  // messages sit forever with no Retry control. Until A's event stream is back,
+  // idle may only mean that the running turn isn't known yet. If the stream was
+  // given up, try anyway: a send that fails gets its Retry.
+  const streamReady =
+    conversation?.isConnected !== false || conversation.connectionStatus === 'disconnected';
   useEffect(() => {
-    const switched = previousStorageKey.current !== storageKey;
-    previousStorageKey.current = storageKey;
-    if (!switched || isBusy) return;
-    if (!messageQueue.some((queued: QueuedMessage) => !queued.uploadFailed)) return;
+    if (resume.current.key !== storageKey) resume.current = { key: storageKey, pending: true };
+    if (!resume.current.pending || (!isBusy && !streamReady)) return;
+    resume.current.pending = false;
+    if (isBusy || !messageQueue.some((queued: QueuedMessage) => !queued.uploadFailed)) return;
     wasBusy.current = true;
-  }, [storageKey, isBusy, messageQueue]);
+  }, [storageKey, isBusy, messageQueue, streamReady]);
 
   // After a 409 requeue the busy→idle transition may already have happened (the
   // 100ms fallback timer can beat the server's release), so a transition-driven
@@ -895,6 +934,8 @@ export const ChatInput: FC<Props> = ({
   // Send next queued message once the step is fully done (not just paused for a
   // tool confirmation, which would flush mid-step).
   useEffect(() => {
+    // Held, not dropped: wasBusy stays armed, so the queue goes on after the block.
+    if (queueBlocked && !isBusy) return;
     if (wasBusy.current && !isBusy && !editingQueuedMessage && messageQueue.length > 0) {
       const sendKey = storageKey ?? '';
       if (!onSend || queueSendInFlight.current.has(sendKey)) return;
@@ -946,6 +987,15 @@ export const ChatInput: FC<Props> = ({
       };
       const send = async () => {
         try {
+          if (nextMessage.retrySteerId) {
+            if (!onSteer) throw new Error('Cannot confirm the queued steer');
+            if (await onSteer(nextMessage.text, nextMessage.retrySteerId)) {
+              // Confirmation starts no turn, so nothing else will wake the next item.
+              if (currentDraftKey.current === storageKey) wasBusy.current = true;
+              settle((prev) => prev.filter((item) => item.id !== nextMessage.id));
+              return;
+            }
+          }
           let persisted: PersistenceOutcome | undefined;
           await onSend(nextMessage.text, {
             ...nextMessage.options,
@@ -1000,7 +1050,18 @@ export const ChatInput: FC<Props> = ({
       void send();
     }
     if (!editingQueuedMessage) wasBusy.current = isBusy;
-  }, [isBusy, messageQueue, onSend, toast, setMessageQueue, editingQueuedMessage, storageKey]);
+  }, [
+    isBusy,
+    messageQueue,
+    onSend,
+    onSteer,
+    toast,
+    setMessageQueue,
+    editingQueuedMessage,
+    storageKey,
+    queueBlocked,
+    streamReady,
+  ]);
 
   // Sync workspace from sidebar/agent selection (only for new conversations).
   // Sidebar workspace selections sync both ways. Agent default applies only when
@@ -1085,6 +1146,9 @@ export const ChatInput: FC<Props> = ({
       return;
     }
 
+    // An empty composer may still stop the running turn below.
+    if (sendBlocked && (message.trim() || attachedFiles.length > 0)) return;
+
     // Files are always buffered locally — pass raw File objects for upload on send
     const pendingFiles =
       attachedFiles.length > 0
@@ -1094,31 +1158,28 @@ export const ChatInput: FC<Props> = ({
     const uploadedPaths =
       attachedFiles.length > 0 ? attachedFiles.filter((f) => f.path).map((f) => f.path) : undefined;
 
+    const plainText =
+      attachedFiles.length === 0 && message.trim() && !message.trimStart().startsWith('/');
+    const retrySteerId =
+      onSteer && storageKey && plainText ? unconfirmedSteerId(storageKey, message) : undefined;
+    if (onSteer && plainText && ((delivery === 'steer' && canSteer) || (!isBusy && retrySteerId))) {
+      await submitSteer(
+        message,
+        {
+          model: hasExplicitModelSelection ? effectiveModel : undefined,
+          reasoningEffort,
+          stream: streamingEnabled,
+          workspace: selectedWorkspace || undefined,
+          maxTokens,
+          temperature,
+          topP,
+        },
+        onSteer
+      );
+      return;
+    }
+
     if (isBusy) {
-      // Plain text mid-turn steers the running turn. Attachments, commands and
-      // an explicit Alt+Enter wait in the queue until the turn is done.
-      if (
-        delivery === 'steer' &&
-        canSteer &&
-        message.trim() &&
-        !message.trimStart().startsWith('/') &&
-        attachedFiles.length === 0
-      ) {
-        await submitSteer(
-          message,
-          {
-            model: hasExplicitModelSelection ? effectiveModel : undefined,
-            reasoningEffort,
-            stream: streamingEnabled,
-            workspace: selectedWorkspace || undefined,
-            maxTokens,
-            temperature,
-            topP,
-          },
-          onSteer!
-        );
-        return;
-      }
       // If there's a message, queue it instead of interrupting
       if (message.trim() || attachedFiles.length > 0) {
         console.log('[ChatInput] Queueing message for after generation completes', {
@@ -1130,6 +1191,11 @@ export const ChatInput: FC<Props> = ({
             ...prev,
             {
               text: message,
+              // Only the first queued copy retries the original send.
+              retrySteerId:
+                retrySteerId && !prev.some((item) => item.retrySteerId === retrySteerId)
+                  ? retrySteerId
+                  : undefined,
               options: {
                 model: hasExplicitModelSelection ? effectiveModel : undefined,
                 reasoningEffort,
@@ -1305,13 +1371,25 @@ export const ChatInput: FC<Props> = ({
       (e.key === 'Tab' || e.key === 'Enter') &&
       fileAutocomplete.state.files[fileAutocomplete.state.selectedIndex]
     ) {
-      const newValue = fileAutocomplete.selectFile(
-        fileAutocomplete.state.files[fileAutocomplete.state.selectedIndex]
-      );
-      setMessage(newValue);
+      completeFile(fileAutocomplete.state.files[fileAutocomplete.state.selectedIndex]);
     }
     return true;
   };
+
+  // The browser puts the cursor at the end when the value is set from outside.
+  const cursorAfterCompletion = useRef<number | null>(null);
+  const completeFile = (file: Parameters<typeof fileAutocomplete.selectFile>[0]) => {
+    const { value, cursorPosition } = fileAutocomplete.selectFile(file);
+    if (value === message) return;
+    cursorAfterCompletion.current = cursorPosition;
+    setMessage(value);
+  };
+  useLayoutEffect(() => {
+    const position = cursorAfterCompletion.current;
+    if (position === null) return;
+    cursorAfterCompletion.current = null;
+    textareaRef.current?.setSelectionRange(position, position);
+  }, [message]);
 
   const handleEscape = () => {
     // If autocomplete is open, close it first
@@ -1347,6 +1425,11 @@ export const ChatInput: FC<Props> = ({
     (e: React.ClipboardEvent) => {
       const items = e.clipboardData?.items;
       if (!items) return;
+
+      // Office programs add a picture of the copied text or cells. A copied image
+      // has no plain text, and an image file has no HTML.
+      const types = Array.from(items, (item) => item.type);
+      if (types.includes('text/plain') && types.includes('text/html')) return;
 
       const imageFiles: File[] = [];
       for (const item of items) {
@@ -1419,9 +1502,9 @@ export const ChatInput: FC<Props> = ({
         {/* Steering messages the server accepted but has not added to the turn yet */}
         {pendingSteers.length > 0 && (
           <div className="flex flex-wrap items-center gap-1" data-testid="pending-steers">
-            {pendingSteers.map((text, index) => (
+            {pendingSteers.map(({ clientId, content: text }) => (
               <Badge
-                key={`${index}:${text}`}
+                key={clientId}
                 variant="outline"
                 className="flex items-center gap-1.5 border-amber-500 bg-amber-50 dark:bg-amber-950"
                 title={text}
@@ -1482,7 +1565,11 @@ export const ChatInput: FC<Props> = ({
                 }}
                 onEdit={(text) => {
                   const saved = setMessageQueue((prev) =>
-                    prev.map((item) => (item.id === msg.id ? { ...item, text } : item))
+                    prev.map((item) =>
+                      item.id === msg.id && item.text !== text
+                        ? { ...item, text, retrySteerId: undefined }
+                        : item
+                    )
                   );
                   if (!saved)
                     toast({
@@ -1525,6 +1612,11 @@ export const ChatInput: FC<Props> = ({
             ))}
           </div>
         )}
+        {shownBlock && (
+          <p id={blockedId} className="px-3 text-xs text-muted-foreground">
+            {shownBlock}
+          </p>
+        )}
         <div className="flex">
           <Computed>
             {() => (
@@ -1544,10 +1636,7 @@ export const ChatInput: FC<Props> = ({
                 <FileAutocomplete
                   files={fileAutocomplete.state.files}
                   selectedIndex={fileAutocomplete.state.selectedIndex}
-                  onSelect={(file) => {
-                    const newValue = fileAutocomplete.selectFile(file);
-                    setMessage(newValue);
-                  }}
+                  onSelect={completeFile}
                   onHover={fileAutocomplete.setSelectedIndex}
                   isOpen={fileAutocomplete.state.isOpen}
                   query={fileAutocomplete.state.query}
@@ -1564,7 +1653,7 @@ export const ChatInput: FC<Props> = ({
                   onPaste={handlePaste}
                   placeholder={editMode ? 'Edit message...' : placeholder}
                   aria-label={editMode ? 'Edit message' : 'Chat message'}
-                  aria-describedby={inputHelpId}
+                  aria-describedby={shownBlock ? `${inputHelpId} ${blockedId}` : inputHelpId}
                   className={
                     editMode
                       ? 'max-h-[min(42vh,300px)] min-h-[60px] resize-none overflow-y-auto pb-12 coarse:pb-14 sm:pb-8 coarse:sm:pb-14'
@@ -1606,7 +1695,11 @@ export const ChatInput: FC<Props> = ({
                         variant="secondary"
                         className="h-6 px-2 text-xs coarse:h-11"
                         onClick={() => void handleEditSave(true)}
-                        disabled={isDisabled || (!message.trim() && attachedFiles.length === 0)}
+                        disabled={
+                          isDisabled ||
+                          !!hostBlock ||
+                          (!message.trim() && attachedFiles.length === 0)
+                        }
                       >
                         Save & Re-run
                       </Button>
@@ -1791,7 +1884,7 @@ export const ChatInput: FC<Props> = ({
                           type="button"
                           variant="ghost"
                           className="h-7 shrink-0 rounded-full px-2 text-xs coarse:h-11"
-                          disabled={isDisabled || isSteering}
+                          disabled={isDisabled || isSteering || sendBlocked}
                           title="Queue until the turn is done (Alt+Enter)"
                           aria-label="Queue message"
                           onClick={() => void submitMessage('composer', 'queue')}
@@ -1802,7 +1895,11 @@ export const ChatInput: FC<Props> = ({
                       )}
                       <SubmitButton
                         isBusy={isBusy}
-                        isDisabled={isDisabled || isSteering}
+                        isDisabled={
+                          isDisabled ||
+                          isSteering ||
+                          (sendBlocked && (!!message.trim() || attachedFiles.length > 0))
+                        }
                         hasText={!!message.trim() || attachedFiles.length > 0}
                         steers={canSteer && !attachedFiles.length}
                       />

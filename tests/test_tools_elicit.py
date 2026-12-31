@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from gptme.tools.elicit import execute_elicit, parse_elicitation_spec
 
 # --- parse_elicitation_spec: valid specs ---
@@ -197,6 +199,29 @@ def test_parse_empty_prompt():
     assert result is None
 
 
+@pytest.mark.parametrize(
+    "spec",
+    [
+        '{"type": [], "prompt": "Q"}',
+        '{"type": {}, "prompt": "Q"}',
+        '{"type": "text", "prompt": 123}',
+        '{"type": "form", "prompt": "Q", "fields": null}',
+        '{"type": "form", "prompt": "Q", "fields": 42}',
+        '{"type": "form", "prompt": "Q", "fields": {"name": "a"}}',
+    ],
+)
+def test_parse_malformed_parameter_types(spec: str):
+    """Non-string type/prompt or non-list form fields return None instead of raising TypeError."""
+    assert parse_elicitation_spec(spec) is None
+
+
+def test_execute_malformed_spec_returns_error_message():
+    """Malformed parameter types yield an invalid-spec message instead of crashing."""
+    messages = list(execute_elicit('{"type": [], "prompt": "Q"}', None, None))
+    assert len(messages) == 1
+    assert "Invalid elicitation spec" in messages[0].content
+
+
 # --- execute_elicit ---
 
 
@@ -227,6 +252,23 @@ def test_execute_invalid_type():
     messages = list(execute_elicit(spec, None, None))
     assert len(messages) == 1
     assert "Invalid elicitation spec" in messages[0].content
+
+
+@pytest.mark.parametrize("secret_type", ["secret", "Secret", "password"])
+def test_form_with_secret_is_refused_before_asking(monkeypatch, secret_type):
+    """Nobody types a password that the agent then doesn't get."""
+    asked: list = []
+    monkeypatch.setattr("gptme.tools.elicit.elicit", asked.append)
+    fields = [
+        {"name": "user", "prompt": "User name?"},
+        {"name": "password", "prompt": "Password?", "type": secret_type},
+    ]
+    spec = json.dumps({"type": "form", "prompt": "Log in:", "fields": fields})
+    messages = list(execute_elicit(spec, None, None))
+    assert not asked
+    assert len(messages) == 1
+    assert "The user was not asked" in messages[0].content
+    assert "Leave out password and ask" in messages[0].content
 
 
 # --- Tool registration ---

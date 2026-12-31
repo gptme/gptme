@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import re
 import subprocess
 import sys
+import tempfile
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -14,6 +17,11 @@ import click
 if TYPE_CHECKING:
     from collections.abc import Iterable
     from typing import TextIO
+
+    from ..tools.base import ToolFormat
+
+# How long a timed-out child gets to stop its own commands before it is killed.
+STOP_GRACE_S = 10.0
 
 
 def _read_prompts(stdin: TextIO) -> list[str]:
@@ -70,10 +78,59 @@ def _iter_json_events(stdout: str) -> Iterable[dict[str, Any]]:
             yield event
 
 
-def _count_tool_calls(content: str) -> int:
-    from ..tools import ToolUse  # fmt: skip
+def _count_tool_calls(content: str, tool_format: ToolFormat | None = None) -> int:
+    from ..tools import ToolUse, get_tools, init_tools  # fmt: skip
 
-    return sum(1 for _tooluse in ToolUse.iter_from_content(content))
+    # Parsing recognises only loaded tools, and gptme-util loads none by itself.
+    # MCP calls are not counted: that would start every MCP server here as well.
+    if not get_tools():
+        init_tools(include_mcp=False)
+    return sum(
+        1
+        for _tooluse in ToolUse.iter_from_content(
+            content, tool_format_override=tool_format
+        )
+    )
+
+
+_LOG_RECORD_RE = re.compile(r"\S+ (DEBUG|INFO|WARNING|ERROR|CRITICAL) +(.*)")
+
+
+def _error_from_stderr(stderr: str) -> str | None:
+    """The reason a child gives for failing, as one line.
+
+    A fatal error is logged as its message, then where it was raised, both
+    wrapped at the console width: the last line of stderr is not the reason.
+    """
+    records: list[tuple[str, str]] = []
+    lines = [line.rstrip() for line in stderr.splitlines()]
+    last_line = next((line.strip() for line in reversed(lines) if line), None)
+    in_headline = False
+    for line in lines:
+        if match := _LOG_RECORD_RE.match(line):
+            records.append((match[1], match[2].strip()))
+            in_headline = True
+        elif not line:
+            in_headline = False  # what follows is advice, not the reason
+        elif not line.startswith(" "):
+            # Not a log record, such as Click's "Error: ..." or a traceback.
+            records.append(("", line))
+            in_headline = False
+        elif in_headline:
+            level, text = records[-1]
+            records[-1] = (level, f"{text} {line.strip()}".strip())
+
+    if not records or records[-1][0] not in ("ERROR", "CRITICAL"):
+        return last_line
+    errors = [text for level, text in records if level in ("ERROR", "CRITICAL")]
+    # The path can be folded anywhere, also inside its line number.
+    if (
+        len(errors) > 1
+        and errors[-1].startswith("at ")
+        and re.search(r"\.py:\d+in\S+$", "".join(errors[-1].split()))
+    ):
+        errors.pop()
+    return errors[-1] or last_line
 
 
 def _summarize_child_output(
@@ -109,9 +166,13 @@ def _summarize_child_output(
         ):
             exit_reason = "max_turns"
 
+        # Prompts and tool output can contain code blocks that nobody called.
         content = event.get("content")
-        if isinstance(content, str):
-            tool_calls += _count_tool_calls(content)
+        if event.get("role") == "assistant" and isinstance(content, str):
+            tool_format = (
+                metadata.get("tool_format") if isinstance(metadata, dict) else None
+            )
+            tool_calls += _count_tool_calls(content, tool_format)
 
     record: dict[str, Any] = {
         "index": index,
@@ -123,9 +184,49 @@ def _summarize_child_output(
     }
     if returncode != 0:
         record["returncode"] = returncode
-        if stderr.strip():
-            record["error"] = stderr.strip().splitlines()[-1]
+        if error := _error_from_stderr(stderr):
+            record["error"] = error
     return record
+
+
+def _run_child(
+    cmd: list[str], *, env: dict[str, str], timeout: float
+) -> tuple[subprocess.CompletedProcess[str], bool]:
+    """Run ``cmd``, returning its result and whether it timed out.
+
+    ``subprocess.run`` kills the child on timeout. That leaves the command its
+    shell tool was running alive, next to the prompts that follow, so ask the
+    child to stop first: it then ends its own commands.
+
+    The output goes to files, because a pipe stays open for as long as anything
+    the child left running holds it.
+    """
+    timed_out = False
+    with (
+        tempfile.TemporaryFile() as stdout,
+        tempfile.TemporaryFile() as stderr,
+        subprocess.Popen(
+            cmd, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, env=env
+        ) as process,
+    ):
+        try:
+            process.wait(timeout=timeout)
+        except BaseException as e:  # Ctrl-C has to end its commands too
+            process.terminate()
+            try:
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=STOP_GRACE_S)
+            finally:
+                process.kill()
+            if not isinstance(e, subprocess.TimeoutExpired):
+                raise
+            timed_out = True
+            process.wait()
+        texts = []
+        for file in (stdout, stderr):
+            file.seek(0)
+            texts.append(file.read().decode("utf-8", errors="replace"))
+    return subprocess.CompletedProcess(cmd, process.returncode, *texts), timed_out
 
 
 def _run_one_prompt(
@@ -141,6 +242,7 @@ def _run_one_prompt(
 
     cmd = [
         sys.executable,
+        "-P",  # Never import from the directory it starts in.
         "-m",
         "gptme",
         "--non-interactive",
@@ -154,27 +256,7 @@ def _run_one_prompt(
 
     start = time.monotonic()
     try:
-        completed = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        duration_s = time.monotonic() - start
-        return {
-            "index": index,
-            "prompt": prompt,
-            "exit_reason": "timeout",
-            "tokens": 0,
-            "duration_s": round(duration_s, 3),
-            "tool_calls": 0,
-            "error": f"timed out after {timeout:g}s",
-            "returncode": None,
-        }
+        completed, timed_out = _run_child(cmd, env=env, timeout=timeout)
     except (OSError, ValueError) as error:
         duration_s = time.monotonic() - start
         return {
@@ -189,7 +271,7 @@ def _run_one_prompt(
         }
 
     duration_s = time.monotonic() - start
-    return _summarize_child_output(
+    record = _summarize_child_output(
         index=index,
         prompt=prompt,
         duration_s=duration_s,
@@ -197,6 +279,11 @@ def _run_one_prompt(
         stdout=completed.stdout,
         stderr=completed.stderr,
     )
+    if timed_out:
+        record["exit_reason"] = "timeout"
+        record["error"] = f"timed out after {timeout:g}s"
+        record["returncode"] = None
+    return record
 
 
 @click.command("batch")

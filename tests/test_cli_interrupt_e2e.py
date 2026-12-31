@@ -12,6 +12,7 @@ would hide the interruptible-state bugs these tests exist to catch.
 
 import json
 import os
+import re
 import sys
 import textwrap
 import time
@@ -392,3 +393,33 @@ def test_resume_after_interrupted_tool_does_not_rerun_it(spawn_cli, tmp_path):
     _assert_back_at_prompt_then_exit(child)
     assert not (workspace / STARTED_FILE).exists(), "resume re-ran the stopped tool"
     assert not (workspace / FINISHED_FILE).exists()
+
+
+def test_quitting_names_the_background_jobs_it_stops(spawn_cli):
+    """Quitting stops an app that the user was told runs in the background."""
+    start_app = (
+        '@shell(call_1): {"command": "sleep 300 && echo app", "background": true}'
+    )
+    child = spawn_cli(
+        [start_app, "The app is running."],
+        "--no-confirm",
+        "--tool-format",
+        "tool",
+        prompt="",
+    )
+    _submit(child, "start the app")
+    child.expect("The app is running")
+    child.expect("User")
+    output = re.sub(
+        r"\x1b\[[0-9;?]*[a-zA-Z]", "", _assert_back_at_prompt_then_exit(child)
+    )
+    assert output.count("#1: sleep 300 && echo app") == 1
+    assert "start it in another terminal" in output
+
+
+def test_quitting_without_background_jobs_says_nothing_about_them(spawn_cli):
+    child = spawn_cli(["Hi there."], prompt="")
+    _submit(child, "hello")
+    child.expect("Hi there")
+    child.expect("User")
+    assert "background" not in _assert_back_at_prompt_then_exit(child)

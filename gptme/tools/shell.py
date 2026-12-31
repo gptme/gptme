@@ -1,6 +1,12 @@
 """
 The assistant can execute shell commands with bash by outputting code blocks with `shell` as the language.
 
+The lines of a call run one at a time, and the call stops at the first line that
+exits nonzero, like ``set -e``. So if a ``cd`` fails, a following ``rm`` does not run
+in the wrong folder. Commands joined with ``;`` on one line all run, as in Bash.
+To go on past an expected nonzero exit (``grep`` with no match, ``diff`` with a
+difference), write ``|| true`` after it.
+
 Configuration:
     GPTME_SHELL_TIMEOUT: Environment variable to configure command timeout (set before starting gptme)
 
@@ -84,6 +90,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, TYPE_CHECKING
 
+from ..guards._grep_options import GREP_VARIABLES
 from ..hooks._policy_block import policy_block_message
 from ..message import Message
 from ..sandbox import (
@@ -101,7 +108,7 @@ from ..util.context_savings import record_context_savings
 from ..util.output_storage import save_large_output
 from ..util.redact import redact_secret_values_from_output
 from ..util.terminal import LiveEchoFilter, collapse_progress, strip_escape_sequences
-from ..util.tokens import get_tokenizer, len_tokens
+from ..util.tokens import encode_text, get_tokenizer, len_tokens
 from ..util.win_pipe import (
     kill_process_tree,
     pipe_bytes_available,
@@ -109,6 +116,7 @@ from ..util.win_pipe import (
     set_nonblocking,
     track_process_tree,
 )
+from ..util.workbook_parts import lost_parts_note, workbooks_in
 from ..util.workspace import (
     _promoted_next_cwd as _promoted_next_cwd,
 )
@@ -150,7 +158,9 @@ from .shell_background import (
     format_job_output,
     get_background_job,
     jobs_controls_reachable,
+    jobs_ended_with_session,
     register_background_job,
+    running_jobs,
 )
 from .shell_background import (
     list_background_jobs as list_background_jobs,
@@ -252,6 +262,15 @@ def trim_blank_lines(text: str) -> str:
     while end > start and not lines[end - 1].strip():
         end -= 1
     return "\n".join(lines[start:end])
+
+
+def _skipped_commands_notice(command: str, skipped: int) -> str:
+    """Say where a script stopped, and that the rest of it did not run."""
+    first, *more = command.split("\n")
+    if len(first) > 80 or more:
+        first = first[:80] + " ..."
+    rest = "command after it" if skipped == 1 else f"{skipped} commands after it"
+    return f"Stopped at `{first}`: the {rest} did not run."
 
 
 logger = logging.getLogger(__name__)
@@ -407,7 +426,9 @@ def examples(tool_format):
 {ToolUse("shell", [], "python train.py").to_output(tool_format)}
 > System: Promoted to background shell job #1 after 120s: `python train.py`
 >
-> The command is still running. Its exit code and output will be reported automatically when it finishes.
+> The command is still running. Its exit code and output will be reported automatically when it finishes. It is stopped when this gptme session ends.
+>
+> The current command has about 1079.9s left before its hard timeout (GPTME_SHELL_TIMEOUT=1200s per command). For longer work, use `background: true` when starting the shell call (no shell timeout); this job's timeout is unchanged.
 >
 > Control it with the `jobs` tool (typed calls, not shell commands):
 > - `job_output(1)` - show recent output (`job_output(1, new=True)` for output since the last check)
@@ -778,6 +799,7 @@ class ShellSession:
     _memory_limit: int | None  # Address-space ceiling in bytes (None = off)
     _state_path: str | None  # cwd + exported-env snapshot, restored on restart
     _restart_notice: str | None  # pending note for the model about a restart
+    _skipped_notice: str | None  # the same about commands that did not run
     _restarting: bool
     _starting: bool
     _closed: bool
@@ -788,6 +810,7 @@ class ShellSession:
     # Whether the current or last statement of this run() went to the persistent
     # Bash; False while it runs on the TTY path's own ``bash -c``.
     _statement_in_shell: bool = False
+    _command_deadline: float | None = None
     _active_output: tuple[list[str], list[str]] | None
     # Every command's (stdout, stderr) chunk lists for the ``run()`` in flight,
     # in order.  A promoted job adopts this capture instead of re-reading it.
@@ -803,6 +826,7 @@ class ShellSession:
         pin_sandbox_root(cwd or get_sandbox_root())
         self._memory_limit = _get_memory_limit()
         self._restart_notice = None
+        self._skipped_notice = None
         self._restarting = False
         self._starting = False
         # Set when a replacement shell could not be started during a call.
@@ -966,11 +990,12 @@ class ShellSession:
                     output=False,
                 )
 
-            # suppress pagers, prevent editors from opening, unbuffer Python output
+            # suppress pagers, prevent editors from opening, unbuffer Python output.
+            # `: ''` leaves `$_` empty, not naming gptme's own last argument.
             self._run(
                 "export PAGER= GH_PAGER= GIT_PAGER=cat"
                 " EDITOR=true GIT_EDITOR=true VISUAL=true"
-                " PYTHONUNBUFFERED=1"
+                " PYTHONUNBUFFERED=1; : ''"
             )
         finally:
             self._starting = False
@@ -1064,6 +1089,11 @@ class ShellSession:
         notice, self._restart_notice = getattr(self, "_restart_notice", None), None
         return notice
 
+    def consume_skipped_notice(self) -> str | None:
+        """Return (and clear) the note about commands that did not run, if any."""
+        notice, self._skipped_notice = getattr(self, "_skipped_notice", None), None
+        return notice
+
     def _queue_restart_notice(self, notice: str) -> None:
         existing = getattr(self, "_restart_notice", None)
         self._restart_notice = notice if not existing else existing + "\n" + notice
@@ -1137,6 +1167,7 @@ class ShellSession:
         self._terminal_echo.muted = self._echo_muted
         self._echo_filters = (LiveEchoFilter(), LiveEchoFilter())
         self._statement_in_shell = False
+        self._command_deadline = None
         # Jobs of earlier calls, taken before parsing: a stop that lands while
         # this call is still parsing must spare them, and the snapshot kept from
         # the previous call lacks the jobs that call started.
@@ -1219,6 +1250,7 @@ class ShellSession:
         res_code: int | None = None
         res_stdout, res_stderr = "", ""
         self._restart_failed = False
+        self._skipped_notice = None
         for i, cmd in enumerate(commands):
             res_cur = self._run(
                 cmd,
@@ -1240,6 +1272,12 @@ class ShellSession:
                 # A closed session still raises: that is a cancellation.
                 res_stderr += "\n[gptme] The remaining commands were not run.\n"
                 res_code = res_code or -1
+            elif res_code != 0 and i + 1 < len(commands):
+                # The result shows the whole script as run. Without this, a grep
+                # that finds nothing reads as a failure of the tests after it.
+                self._skipped_notice = _skipped_commands_notice(
+                    cmd, len(commands) - i - 1
+                )
             if res_code != 0:
                 break
         # Trim presentation-only blank lines after concatenation: each command's
@@ -1320,6 +1358,8 @@ class ShellSession:
             # Inherit session env overrides so sudo commands behave consistently
             # (e.g. no pager, consistent EDITOR) with commands run via _run_pipe
             session_env = os.environ.copy()
+            for name in GREP_VARIABLES:
+                session_env.pop(name, None)
             session_env.update(
                 {
                     "PAGER": "",
@@ -1547,6 +1587,10 @@ class ShellSession:
         tty = self._command_needs_tty(command)
         outer, self._statement_in_shell = self._statement_in_shell, not tty
         if tty:
+            # This statement runs in a separate bash, whose last argument cannot
+            # be recovered here. Clear the persistent value before running it,
+            # even if it fails or is interrupted, rather than reuse a stale path.
+            self._run_pipe("builtin : ''", output=False)
             return self._run_with_tty(
                 command, output=output, timeout=timeout, trim_output=False
             )
@@ -1653,6 +1697,13 @@ class ShellSession:
         # process dies and is restarted, so we only need to clear it on the
         # success path.
         full_command = f"echo {start_marker_pattern}\n"  # Start marker first
+        # The guards judge one command at a time, so none may leave these variables set
+        # for a later grep. A reset could be undone (a DEBUG trap, a function named
+        # `builtin`), readonly can't. The first command of the shell is gptme's own;
+        # `unset` is for what a startup file set. This is not for a command that replaces
+        # the shell or defines a function named grep: no reset holds against those.
+        variables = " ".join(GREP_VARIABLES)
+        full_command += f"unset {variables} 2>/dev/null || :; readonly {variables}\n"
         # Capture the status before querying the physical cwd. Hex gives
         # arbitrary valid path bytes a portable, single-line encoding.
         # Snapshot cwd + exported env before reporting completion. This
@@ -1679,11 +1730,16 @@ class ShellSession:
         # _FAST_BASH_BUILTINS pass the DEBUG trap without a new snapshot, and one
         # here would overwrite the state that a restart is about to restore.
         full_command += (
-            'test -z "${__gptme_trace:-}" || builtin set "-$__gptme_trace"\n'
+            'test -z "${__gptme_trace:-}" || builtin set "-$__gptme_trace"; '
         )
+        # The wrapper's own commands changed `$_`: give the user's command the last
+        # argument of the user's previous one. On the same line as the above, because
+        # `set -v` prints every line that is read after it.
+        full_command += '{ builtin : "${__gptme_last_arg:-}"; } 2>/dev/null\n'
         full_command += f"{command}\n"
         full_command += (
-            "{ __gptme_rc=$?; __gptme_trace=${-//[!vx]/}; builtin set +vx; } "
+            "{ __gptme_rc=$? __gptme_last_arg=$_; "
+            "__gptme_trace=${-//[!vx]/}; builtin set +vx; } "
             "2>/dev/null; "
             f"{restore_trap}"
             f"{snapshot}"
@@ -1738,6 +1794,14 @@ class ShellSession:
             segments.append((stdout, stderr))
         return_code: int | None = None
         start_time = time.time() if timeout else None
+        # Recovery setup runs without a timeout and must not replace the
+        # deadline of the user's statement.
+        if not self._restarting:
+            self._command_deadline = (
+                start_time + timeout
+                if start_time is not None and timeout is not None
+                else None
+            )
         max_output_bytes = _get_max_output_bytes()
 
         # Each pipe keeps incomplete UTF-8 sequences across reads. Reset for
@@ -1770,6 +1834,10 @@ class ShellSession:
             max_output_bytes,
             protected_pids=protected_pids,
         )
+        # Between statements no command is timing: a promotion landing there
+        # reports the full budget of the next one, not this one's spent deadline.
+        if not self._restarting:
+            self._command_deadline = None
         # The Windows reader has joined its producer threads before returning.
         # Flush a genuinely incomplete final sequence using the same replacement
         # policy as invalid bytes, even when a dead shell changed its pipe fds.
@@ -3320,13 +3388,17 @@ def _inflight_state_trap(state_path: str) -> str:
     DEBUG runs *before* each simple command. Snapshotting then captures prefix
     side effects of a still-running compound list (``export X=1; sleep 180``)
     without waiting for the post-command snapshot that only runs at completion.
+
+    The trap puts ``$_`` back. The snapshot's ``mv`` would otherwise leave the
+    state file there, and ``mkdir d && mv f $_`` would move ``f`` onto it.
     """
     skip = "|".join(_FAST_BASH_BUILTINS)
     body = (
         # Under `set -x` the trap body would be traced before every command.
-        f"{{ case ${{BASH_COMMAND%% *}} in {skip}) ;; "
+        "{ __gptme_trap_arg=$_; "
+        f"case ${{BASH_COMMAND%% *}} in {skip}) ;; "
         f"*) {_shell_state_snapshot_cmd(state_path)} ;; "
-        "esac; } 2>/dev/null"
+        'esac; builtin : "$__gptme_trap_arg"; } 2>/dev/null'
     )
     return (
         "__gptme_old_debug=$(trap -p DEBUG 2>/dev/null || true)\n"
@@ -3366,7 +3438,7 @@ def _apply_promoted_state(shell: ShellSession) -> None:
             output=False,
         )
         if live_cwd:
-            shell.run(f"cd -- {shlex.quote(live_cwd)}", output=False)
+            shell.run(f"cd -- {shlex.quote(live_cwd)} && : ''", output=False)
     finally:
         if fd >= 0:
             os.close(fd)
@@ -3459,7 +3531,7 @@ def close_conversation_shell(conversation_id: str) -> None:
 
 
 def _session_end_shell_cleanup(
-    manager: "LogManager", **kwargs
+    manager: "LogManager", server_managed: bool = False, **kwargs
 ) -> "Generator[Message | StopPropagation, None, None]":
     """Close shell session for a conversation to prevent file descriptor leaks.
 
@@ -3469,9 +3541,11 @@ def _session_end_shell_cleanup(
     conversation_id = manager.logdir.name if manager.logdir else None
     if conversation_id:
         close_conversation_shell(conversation_id)
+        ended = running_jobs(conversation_id)
         reset_background_jobs(conversation_id, all_conversations=False)
-
-    yield from ()
+        # On a server the last closed tab ends the session, and gptme runs on.
+        if ended and not server_managed:
+            yield jobs_ended_with_session(ended)
 
 
 def get_shell_command(
@@ -3951,6 +4025,7 @@ def execute_shell_impl(
     shell = get_shell()
     shell.restart_after_interrupt()  # a second Ctrl+C may have cut the first one's short
     allowlisted = is_allowlisted(cmd, cwd=shell.get_cwd())
+    workbooks = workbooks_in(cmd, shell.get_cwd())
 
     start_time = time.monotonic()
     # Classify interactive commands before choosing how to run them. Without a
@@ -4089,6 +4164,11 @@ def execute_shell_impl(
                 # the job keeps the RAM-only callback path.
                 adopted = adopt_foreground_capture(job, shell.capture_segments())
                 _replace_promoted_shell(shell)
+                # Read the deadline before anything else can end the command:
+                # the reader clears it on exit, and a command that already
+                # finished has no time left to report.
+                promoted_deadline = shell._command_deadline
+                command_done = finished.is_set()
 
                 def publish() -> None:
                     worker.join()
@@ -4119,12 +4199,26 @@ def execute_shell_impl(
                 partial_stdout, partial_stderr = shell.active_output()
                 partial = format_job_output(job, partial_stdout, partial_stderr)
                 tail = f"\n\nOutput so far:\n\n{partial}" if partial else ""
+                timeout_note = ""
+                if timeout is not None and not (
+                    promoted_deadline is None and command_done
+                ):
+                    now = time.time()
+                    remaining = max(0, (promoted_deadline or now + timeout) - now)
+                    timeout_note = (
+                        f"The current command has about {remaining:.1f}s left before "
+                        f"its hard timeout (GPTME_SHELL_TIMEOUT={timeout:g}s per command). "
+                        "For longer work, use `background: true` when starting the "
+                        "shell call (no shell timeout); this job's timeout is unchanged."
+                    )
                 msg = (
                     f"Promoted to background shell job #{job.id} after "
                     f"{foreground_timeout:g}s: `{cmd}`\n\n"
                     "The command is still running. Its exit code and output "
-                    "will be reported automatically when it finishes.\n\n"
-                    f"{control_commands_help(job.id)}{tail}"
+                    "will be reported automatically when it finishes. It is stopped "
+                    "when this gptme session ends.\n\n"
+                    + (f"{timeout_note}\n\n" if timeout_note else "")
+                    + f"{control_commands_help(job.id)}{tail}"
                 )
                 yield Message(
                     "system",
@@ -4132,6 +4226,7 @@ def execute_shell_impl(
                     terminal_display_content=(
                         f"Promoted to background shell job #{job.id} after "
                         f"{foreground_timeout:g}s; completion will be reported automatically. "
+                        + (f"{timeout_note} " if timeout_note else "")
                         + (
                             f"Stop it with job_stop({job.id}) from the jobs tool (not a PID)."
                             if _jobs_tool_loaded()
@@ -4221,6 +4316,16 @@ def execute_shell_impl(
     restart_notice = shell.consume_restart_notice()
     if isinstance(restart_notice, str) and restart_notice:
         workspace_hint_content += "\n\n" + restart_notice
+
+    # The same for a call that stopped before its last command.
+    skipped_notice = shell.consume_skipped_notice()
+    if isinstance(skipped_notice, str) and skipped_notice:
+        workspace_hint_content += "\n\n" + skipped_notice
+
+    # Also when the command failed: it may have saved the file before that.
+    workbook_note = lost_parts_note(workbooks)
+    if workbook_note:
+        workspace_hint_content += "\n\n" + workbook_note
 
     # stdout/stderr were already streamed live by ShellSession (both the
     # persistent-pipe and the TTY path stream as bytes arrive), so the
@@ -4722,7 +4827,8 @@ def execute_shell(
                 "system",
                 f"Started background shell job #{job.id}: `{command}`\n\n"
                 "Its exit code and output will be reported automatically when "
-                f"it finishes.\n\n{control_commands_help(job.id)}",
+                "it finishes. It is stopped when this gptme session ends.\n\n"
+                f"{control_commands_help(job.id)}",
             )
             return
         yield from execute_shell_impl(command, path, timeout=timeout)
@@ -4796,10 +4902,7 @@ def _shorten_stdout(
         model_name = model.model if model else "gpt-4"
         tokenizer = get_tokenizer(model_name)
         if tokenizer is not None:
-            # Count special token strings (e.g. "<|endoftext|>") as plain text,
-            # matching len_tokens(); default encode() raises ValueError on them,
-            # which would fail the whole tool call.
-            tokens = tokenizer.encode(stdout, disallowed_special=[])
+            tokens = encode_text(tokenizer, stdout)
             stdout_tokens_model = model_name
             will_truncate_by_tokens = len(tokens) > pre_tokens + post_tokens
         else:
@@ -4899,7 +5002,7 @@ def _shorten_stdout(
             model_name = model.model if model else "gpt-4"
             tokenizer = get_tokenizer(model_name)
             if tokenizer is not None:
-                tokens = tokenizer.encode(stdout, disallowed_special=[])
+                tokens = encode_text(tokenizer, stdout)
                 stdout_tokens_model = model_name
         if tokenizer is not None and len(tokens) > pre_tokens + post_tokens:
             truncation_msg = "... (output truncated"

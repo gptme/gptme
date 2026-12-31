@@ -105,3 +105,23 @@ it('previews and downloads from the server that owns the conversation', async ()
     { headers: { Authorization: 'Bearer other-token' }, signal: undefined }
   );
 });
+
+it('falls back to a descriptive error when an error response is not JSON', async () => {
+  mockFetch.mockResolvedValue({
+    ok: false,
+    status: 502,
+    json: async () => {
+      throw new SyntaxError('Unexpected token < in JSON');
+    },
+  });
+  const { result } = renderHook(() => useWorkspaceApi());
+  await expect(result.current.listWorkspace('conversation')).rejects.toThrow(
+    'Failed to list workspace'
+  );
+  await expect(result.current.previewFile('conversation', 'a.txt')).rejects.toThrow(
+    'Failed to preview file'
+  );
+  await expect(result.current.downloadFile('conversation', 'a.txt')).rejects.toThrow(
+    'Failed to download file'
+  );
+});

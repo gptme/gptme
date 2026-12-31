@@ -31,10 +31,13 @@ Enable with: --tools precommit
 Or configure pre-commit checks via: GPTME_CHECK=true
 """
 
+import contextlib
 import logging
 import os
 import shutil
+import signal
 import subprocess
+import sys
 import time
 from collections.abc import Generator
 from pathlib import Path
@@ -47,6 +50,8 @@ from ..logmanager import check_for_modifications
 from ..message import Message
 from ..util.context import md_codeblock
 from ..util.git_cmd import GIT_CMD, git_inspect_cmd, git_inspect_env
+from ..util.processes import list_descendants, list_marked, marked_env
+from ..util.win_pipe import kill_process_tree
 from ..util.workspace import current_workspace
 from .base import (
     ToolSpec,
@@ -62,6 +67,107 @@ logger = logging.getLogger(__name__)
 # implementation, fall back to prek (the Rust reimplementation) when only it
 # is installed — otherwise checks silently disable in prek-only repos.
 PRECOMMIT_RUNNERS = ("pre-commit", "prek")
+
+# How long hooks get to exit by themselves before they are killed.
+_STOP_GRACE_SECONDS = 1.0
+
+
+def _stop_runner(process: subprocess.Popen[str], marker: str) -> None:
+    """Stop a runner and the hooks it started, which carry ``marker``."""
+    if sys.platform == "win32":
+        kill_process_tree(process)
+        return
+
+    def find(roots: set[int]) -> set[int]:
+        # Once reaped, the runner's PID can belong to an unrelated process.
+        if process.poll() is not None:
+            roots = roots - {process.pid}
+        # A hook can outlive the runner. Parentage no longer finds it then.
+        roots = roots | list_marked(marker)
+        if not roots:
+            return set()
+        try:
+            return list_descendants(roots)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            logger.warning("Could not list the running hooks", exc_info=True)
+            return roots
+
+    def signal_all(pids: set[int], sig: int) -> set[int]:
+        """Signal the processes and return those that were still there."""
+        found = set()
+        for pid in pids:
+            try:
+                if pid == process.pid:
+                    # Popen checks/reaps its child before signalling, unlike
+                    # os.kill on a PID retained from before the runner exited.
+                    process.send_signal(sig)
+                    if process.returncode is not None:
+                        continue
+                else:
+                    os.kill(pid, sig)
+                found.add(pid)
+            except (ProcessLookupError, PermissionError):
+                pass
+        return found
+
+    # Hooks stay in gptme's own process group, so that closing the terminal or
+    # Ctrl-Z still reaches them. That is why they are looked up one by one here.
+    # Ask first, so that a formatter can finish the file it is writing.
+    running = signal_all(find({process.pid}), signal.SIGTERM)
+    deadline = time.monotonic() + _STOP_GRACE_SECONDS
+    try:
+        while running and time.monotonic() < deadline:
+            time.sleep(0.05)
+            process.poll()  # reap the runner, or it looks alive
+            # A hook can start another process while it shuts down.
+            running = signal_all(running | list_marked(marker), 0)
+    finally:  # also on a second Ctrl-C
+        # Look until nothing is found twice in a row: a process that is just
+        # being started doesn't show its marker yet.
+        empty = 0
+        for _ in range(20):
+            running = find(running)
+            signal_all(running, signal.SIGKILL)
+            empty = 0 if running else empty + 1
+            if empty == 2:
+                break
+            running = set()
+            time.sleep(0.02)
+
+
+def _run_runner(
+    cmd: list[str], *, cwd: Path | None = None, timeout: float, check: bool = False
+) -> subprocess.CompletedProcess[str]:
+    """``subprocess.run`` for a runner, which also stops its hooks when it ends early.
+
+    ``subprocess.run`` kills only the runner on a timeout. Its hooks would keep
+    running, and keep rewriting files, after the user was told the check ended.
+    """
+    env, marker = marked_env()
+    process = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",  # hooks print lines of files in any encoding
+    )
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except BaseException:  # timeout or Ctrl-C
+        try:
+            _stop_runner(process, marker)
+        finally:  # a second Ctrl-C must not leave a zombie and open pipes
+            # Bounded: a hook that was not found can hold the pipes open.
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.communicate(timeout=5)
+        raise
+    result = subprocess.CompletedProcess(cmd, process.returncode, stdout, stderr)
+    if check:
+        result.check_returncode()
+    return result
 
 
 def get_precommit_runner() -> str | None:
@@ -276,11 +382,9 @@ def run_precommit_checks(*, all_files: bool = True) -> tuple[bool, str | None]:
     start_time = time.monotonic()
     logger.info(f"Running pre-commit checks: {' '.join(cmd)}")
     try:
-        subprocess.run(
+        _run_runner(
             cmd,
             cwd=root if root is not None else current_workspace(),
-            capture_output=True,
-            text=True,
             check=True,
             timeout=300,
         )
@@ -396,13 +500,7 @@ def run_precommit_on_file(
 
     try:
         # Check if the runner is working
-        check_result = subprocess.run(
-            [runner, "--version"],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
+        check_result = _run_runner([runner, "--version"], timeout=5)
         if check_result.returncode != 0:
             logger.debug("pre-commit runner not available, skipping hook")
             return
@@ -424,11 +522,8 @@ def run_precommit_on_file(
             p.resolve() for p in file_history.unmodified_in_current_turn()
         }
         try:
-            result = subprocess.run(
+            result = _run_runner(
                 cmd,
-                check=False,
-                capture_output=True,
-                text=True,
                 timeout=30,
                 cwd=root if root is not None else current_workspace(),
             )
@@ -531,9 +626,11 @@ def run_full_precommit_checks(
         yield Message(
             "system",
             f"Pre-commit check failed: {e}",
-            hide=True,
+            quiet=False,
             metadata={"modification_check": True},
         )
+        # Autocommit would say that the checks have passed
+        yield StopPropagation()
 
 
 # Tool specification

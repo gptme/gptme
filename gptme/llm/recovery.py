@@ -24,6 +24,7 @@ from urllib.request import getproxies, proxy_bypass
 
 import httpx
 
+from .constants import OLLAMA_DEFAULT_BASE_URL
 from .retry_abort import backoff_wait, current_generation
 from .retry_policy import (
     _retry_after_seconds,
@@ -38,6 +39,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 DEFAULT_RECOVERY_SECONDS = 600.0
+# ChatGPT bills about 4 output tokens for a message without text. A message that
+# billed clearly more has lost its text, even if it was closed properly.
+_EMPTY_MESSAGE_MAX_TOKENS = 16
 T = TypeVar("T")
 # Anthropic error types for HTTP 429/500/529, delivered as SSE error events.
 _ANTHROPIC_SSE_TRANSIENT_TYPES = {"rate_limit_error", "api_error", "overloaded_error"}
@@ -87,10 +91,16 @@ class EmptyStreamError(httpx.RemoteProtocolError):
         # replaying it only repeats the same blank answer.
         output_tokens = (usage or {}).get("output_tokens")
         reasoning_tokens = (usage or {}).get("reasoning_tokens") or 0
+        visible_tokens = (
+            output_tokens - reasoning_tokens if isinstance(output_tokens, int) else 0
+        )
+        # The message did arrive, and there is no text in it.
+        self.empty_message = (
+            bool((metadata or {}).get("empty_message"))
+            and visible_tokens <= _EMPTY_MESSAGE_MAX_TOKENS
+        )
         self.lost_output = (
-            not received_output
-            and isinstance(output_tokens, int)
-            and output_tokens - reasoning_tokens > 0
+            not received_output and not self.empty_message and visible_tokens > 0
         )
         detail = f" (usage: {usage})" if usage else ""
         if self.native_finish_reason:
@@ -292,7 +302,7 @@ def recovery_scope() -> Iterator[RecoveryBudget]:
 
 
 @contextmanager
-def independent_recovery_scope() -> Iterator[None]:
+def independent_recovery_scope(*, inherit_deadline: bool = True) -> Iterator[None]:
     """Give an auxiliary reply its own allowance instead of the enclosing one.
 
     A GENERATION_PRE hook that makes its own LLM call (the context selector)
@@ -303,11 +313,13 @@ def independent_recovery_scope() -> Iterator[None]:
     auxiliary reply's own deadline. Its retries are not reported to the bound
     consumer, which would show them as failures of the main reply. SDK network phase timeouts use the remaining
     allowance, but the selector can still consume all of that allowance.
+
+    Set ``inherit_deadline=False`` for a separately submitted request, such as
+    /btw during a long stream, that can outlive the enclosing reply's deadline.
     """
     enclosing = get_recovery_budget()
-    cap_token = _deadline_cap.set(
-        enclosing.deadline if enclosing is not None else _deadline_cap.get()
-    )
+    cap = enclosing.deadline if enclosing is not None else _deadline_cap.get()
+    cap_token = _deadline_cap.set(cap if inherit_deadline else None)
     budget_token = _budget.set(None)
     recovering_token = _recovering.set(False)
     notification_token = _notification.set(None)
@@ -438,10 +450,36 @@ _DETERMINISTIC_LOCAL_PROTOCOL_HINTS = ("illegal header name", "illegal header va
 _TRANSPORT_MODULE_ROOTS = frozenset({"httpx", "httpx2", "h11"})
 
 
+# Ollama's words when a model doesn't fit into memory, sent as a 500. Older versions
+# say "llama runner", newer ones "llama-server"; "signal: killed" is Linux ending the
+# process that took the last of the memory.
+_OUT_OF_MEMORY_RE = re.compile(
+    r"llama[ -](?:runner|server) (?:process |reported ).*"
+    r"(?:signal: killed|out[ -]?of[ -]?(?:device[ -]?)?memory"
+    r"|(?:not enough|insufficient) memory|(?:unable|failed) to allocate"
+    r"|allocation failed|malloc failed|failed to reserve graph)"
+    r"|model requires more system memory",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def is_out_of_memory_error(error: BaseException) -> bool:
+    """True if the user's own model server could not fit the model into memory."""
+    return getattr(error, "status_code", None) == 500 and bool(
+        # The text can be just the code, the reason in the body is cut when long.
+        _OUT_OF_MEMORY_RE.search(
+            f"{error} {_reason_in_body(getattr(error, 'body', None))}"
+        )
+    )
+
+
 def is_deterministic_request_error(error: BaseException) -> bool:
     """True if *error* or a cause is a failure that every retry would repeat: a
     malformed URL or header (bad scheme, bad base URL, API key containing a
-    newline), a certificate that does not verify, or a proxy that wants a login."""
+    newline), a certificate that does not verify, a proxy that wants a login, or
+    a model that doesn't fit into the memory of the user's own server."""
+    if is_out_of_memory_error(error):
+        return True
     seen: set[int] = set()
     err: BaseException | None = error
     while err is not None and id(err) not in seen:
@@ -455,6 +493,9 @@ def is_deterministic_request_error(error: BaseException) -> bool:
                 err
             ):
                 return True
+            if cls.__name__ == "ConnectError" and _at_default_local_address(error):
+                # A missing setting, or Ollama isn't started: say so at once.
+                return True
             if cls.__name__ == "ProxyError" and str(err).startswith("407"):
                 return True
             if cls.__name__ == "LocalProtocolError" and any(
@@ -463,6 +504,27 @@ def is_deterministic_request_error(error: BaseException) -> bool:
                 return True
         err = err.__cause__ or err.__context__
     return False
+
+
+def _at_default_local_address(error: BaseException) -> bool:
+    """True if a request went to Ollama's address only because none was set."""
+    from ..config import get_config
+    from .provider_plugins import discover_provider_plugins
+
+    try:
+        url = str(error.request.url)  # type: ignore[attr-defined]
+    except (AttributeError, RuntimeError):  # httpx raises when it has no request
+        return False
+    if not url.startswith(OLLAMA_DEFAULT_BASE_URL):
+        return False
+    config = get_config()
+    named = [p.base_url for p in config.user.providers]
+    named += [p.base_url for p in discover_provider_plugins()]
+    return not (
+        config.get_env("OPENAI_API_BASE")
+        or config.get_env("OPENAI_BASE_URL")
+        or any((u or "").startswith(OLLAMA_DEFAULT_BASE_URL) for u in named)
+    )
 
 
 def _netloc(host: str, port: int | None) -> str:
@@ -541,7 +603,12 @@ def describe_connection_failure(error: BaseException) -> str | None:
         text += f" through the proxy {proxy}"
     if reason:
         text += f" ({reason})"
-    if hint := _connection_hint(reason, host, proxy):
+    if not proxy and _at_default_local_address(error):
+        text += (
+            ". Is Ollama running? For another server, set OPENAI_BASE_URL to its "
+            "address, as in http://127.0.0.1:1234/v1"
+        )
+    elif hint := _connection_hint(reason, host, proxy):
         text += f". {hint}"
     return text
 
@@ -620,12 +687,13 @@ def is_transient_provider_error(error: BaseException) -> bool:
         return False
     if (
         isinstance(error, EmptyStreamError)
-        and _empty_reply_ends_turn.get()
+        and (_empty_reply_ends_turn.get() or error.empty_message)
         and error.normal_finish
     ):
         # The caller accepts an empty reply as the model ending its turn (e.g.
         # gpt-6.1-sol after its last tool result, with no `complete` tool):
         # replaying it repeats the same empty answer up to the attempt limit.
+        # So does replaying a message that arrived and is empty, for any caller.
         return False
     if isinstance(
         error,
@@ -697,7 +765,9 @@ def recover_generation(generate: Callable[[], T]) -> T:
     """
     if _recovering.get():
         return generate()
-    with recovery_scope() as budget:
+    from .sent_keys import capture_sent_keys
+
+    with capture_sent_keys(), recovery_scope() as budget:
         return _recover_with_budget(generate, budget)
 
 

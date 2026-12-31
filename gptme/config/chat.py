@@ -224,6 +224,20 @@ def _restore_unowned(
                 table[k] = v
 
 
+RUN_KINDS = ("eval", "test", "work")
+
+
+def declared_run_kind() -> str | None:
+    """The kind of run its starter declared in GPTME_RUN_KIND."""
+    kind = os.environ.get("GPTME_RUN_KIND") or None
+    if kind is not None and kind not in RUN_KINDS:
+        logger.warning(
+            "Ignoring GPTME_RUN_KIND=%r; use one of %s", kind, ", ".join(RUN_KINDS)
+        )
+        return None
+    return kind
+
+
 @dataclass
 class ChatConfig:
     """Configuration for a chat session."""
@@ -236,8 +250,9 @@ class ChatConfig:
     # Empty string explicitly restores inheritance; None means no PATCH override.
     reasoning_effort: str | None = None
     tools: list[str] | None = None
-    # True only when the CLI added watch as an interactive default. Saved lists
-    # without this provenance are explicit; never infer intent from their shape.
+    # True only when the CLI added watch as an interactive default on a
+    # concrete saved list. Relative ``+x``/``-x`` selectors persist False and
+    # re-derive watch each run. Never infer intent from a list's shape.
     implicit_watch: bool = False
     tool_format: "ToolFormat | None" = None
     stream: bool = True
@@ -271,6 +286,10 @@ class ChatConfig:
     # system prompt even when the flag is not passed again.
     agent_profile: str | None = None
 
+    # What the conversation was started for: "eval", "test" or "work". Set from
+    # GPTME_RUN_KIND by the first save; None when the starter didn't say.
+    run_kind: str | None = None
+
     # A lenient read may serve metadata, but must never persist its defaults.
     _degraded: bool = False
     # Why config.toml could not be read (path and parse error); named by save().
@@ -287,6 +306,27 @@ class ChatConfig:
     # removed). save() leaves those raw values on disk unless the caller changed
     # the stand-in, so a read-then-save never deletes what it could not parse.
     _preserved: dict = field(default_factory=dict, repr=False, compare=False)
+    # Live tools are expanded; this persist hint is the stored ``+x``/``-x``
+    # spec so a later save() does not freeze the expansion. Underscore-prefixed,
+    # so to_dict() omits it. Disk ``chat.tools`` is the one store.
+    _relative_tool_spec: str | None = field(default=None, repr=False, compare=False)
+    # What that spec expanded to. Once ``tools`` differs, a caller replaced it
+    # and save() writes the replacement instead of the spec.
+    _relative_tools: tuple[str, ...] = field(default=(), repr=False, compare=False)
+    # A resumed conversation whose tools this run's environment limited keeps
+    # its own saved value here, so a later save() writes that back instead of
+    # this run's expansion. The baseline records the live tools it was captured
+    # from, so a deliberate ``/tools load`` still wins.
+    _saved_tools_to_persist: tuple[list[str] | None, bool] | None = field(
+        default=None, repr=False, compare=False
+    )
+    _saved_tools_baseline: tuple[str, ...] = field(
+        default=(), repr=False, compare=False
+    )
+    # True for a resumed conversation whose tools this run's environment limited.
+    # Runtime tool changes (``/tools load``) then apply to this run only: the
+    # saved selection is not rewritten from this run's expansion.
+    _tools_for_this_run: bool = field(default=False, repr=False, compare=False)
 
     # The ``tools`` list as read from disk. An entry from it that cannot run on
     # this machine is skipped at tool init; a newly requested one is an error.
@@ -436,6 +476,8 @@ class ChatConfig:
             or not all(isinstance(t, str) for t in tools_val)
         ):
             raise ValueError("chat.tools must be a list of strings")
+        if chat_data.get("run_kind") not in (None, *RUN_KINDS):
+            raise ValueError(f"chat.run_kind must be one of {', '.join(RUN_KINDS)}")
         for field_name in ("name", "model"):
             val = chat_data.get(field_name)
             if val is not None and not isinstance(val, str):
@@ -521,10 +563,16 @@ class ChatConfig:
         # `gear` was removed; discard it from older saved configs instead of
         # refusing to load the conversation.
         chat_data.pop("gear", None)
+        chat_data.pop("_relative_tool_spec", None)
         _known_chat_fields = {f.name for f in fields(cls)} - {
             "_logdir",
             "_preserved",
             "_degraded",
+            "_relative_tool_spec",
+            "_relative_tools",
+            "_saved_tools_to_persist",
+            "_saved_tools_baseline",
+            "_tools_for_this_run",
             "_saved_tools",
             "_load_failure",
             "agent",
@@ -668,6 +716,11 @@ class ChatConfig:
                     )
                     chat.pop("tool_format", None)
                     preserved[("chat", "tool_format")] = _DROPPED
+                # A label must not make the conversation read-only.
+                if chat.get("run_kind") not in (None, *RUN_KINDS):
+                    logger.warning("Ignoring unknown saved run_kind in %s", path)
+                    del chat["run_kind"]
+                    preserved[("chat", "run_kind")] = _DROPPED
                 # The settings used to save any number here. Use the default, so
                 # that the conversation still runs and its settings can be saved.
                 for key, upper in _SAMPLING_MAX.items():
@@ -830,6 +883,19 @@ class ChatConfig:
                     "Could not clean workspace staging dir %s: %s", tmp, error
                 )
 
+    def _declare_run_kind(self) -> None:
+        """Take GPTME_RUN_KIND for a conversation that is only now starting.
+
+        One without a config can still be old: whoever opens it didn't start it.
+        """
+        if (
+            self.run_kind is None
+            and self._logdir is not None
+            and not (self._logdir / "config.toml").exists()
+            and not (self._logdir / "conversation.jsonl").exists()
+        ):
+            self.run_kind = declared_run_kind()
+
     def save(self) -> Self:
         """Save the chat config to the log directory.
 
@@ -860,8 +926,33 @@ class ChatConfig:
             raise ValueError("ChatConfig has no logdir set")
         self._logdir.mkdir(parents=True, exist_ok=True)
         chat_config_path = self._logdir / "config.toml"
+        self._declare_run_kind()
 
         config_dict = self.to_dict()
+        if (
+            self._relative_tool_spec is not None
+            and tuple(self.tools or ()) == self._relative_tools
+        ):
+            chat = config_dict.setdefault("chat", {})
+            chat["tools"] = [self._relative_tool_spec]
+            chat.pop("implicit_watch", None)
+        elif (
+            self._saved_tools_to_persist is not None
+            and tuple(self.tools or ()) == self._saved_tools_baseline
+        ):
+            # No relative selector to write back (plain defaults or a concrete
+            # list): keep the conversation's own value rather than this run's
+            # environment-limited expansion.
+            saved_tools, saved_implicit_watch = self._saved_tools_to_persist
+            chat = config_dict.setdefault("chat", {})
+            if saved_tools is None:
+                chat.pop("tools", None)
+            else:
+                chat["tools"] = list(saved_tools)
+            if saved_implicit_watch:
+                chat["implicit_watch"] = True
+            else:
+                chat.pop("implicit_watch", None)
         mcp_dict = config_dict.get("mcp")
         if isinstance(mcp_dict, dict) and mcp_dict_has_secret_values(mcp_dict):
             try:
@@ -1147,4 +1238,5 @@ class ChatConfig:
         if config.system_prompt == "":
             config = replace(config, system_prompt=None)
 
+        config._declare_run_kind()  # here too: some callers write the log before save()
         return config

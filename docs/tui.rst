@@ -34,6 +34,9 @@ also resume an idle agent without another prompt. Progress updates are displayed
 without starting generation. Unsent text and its cursor position are preserved;
 results arriving during generation, a command or a confirmation wait for a safe
 boundary. Results for another branch wait until you return to that branch.
+In full-screen mode, lines that one ``watch stream`` delivers together share one
+row, such as ``▶ Watch w9 · 5 events · …``, which expands to all of them.
+Expired, failed and ended watches always keep a row of their own.
 
 Set ``watch_autowake = false`` under ``[chat]`` in the conversation's
 ``config.toml`` for notification-only delivery. Tool and URL confirmations still
@@ -263,16 +266,24 @@ turn ends, and so does everything queued after it.
 
 When a tool is about to execute, a confirmation dialog shows a preview;
 press :kbd:`y` to execute, :kbd:`n` to skip, or :kbd:`a` to auto-confirm for
-the rest of the session. These letters answer after half a second. If you go on
+the rest of the session. If the call looks risky, for example because it
+can show a password, the dialog says so. These letters answer after half a second. If you go on
 typing or paste text in that time, or begin with any other letter, you are
-writing a message, and nothing is answered. :kbd:`Backspace` takes the letter
-back. :kbd:`Enter`, or the same letter twice, answers at once.
+writing a message, and nothing is answered. :kbd:`Backspace`, or
+scrolling the preview with a key, takes the letter back. :kbd:`Enter`, or the
+same letter twice, answers at once.
 
 If you are writing a message when a dialog opens, the keys you type still go to
 that message, :kbd:`Enter` and :kbd:`Tab` included. Press :kbd:`Esc` to move the
 keyboard to the dialog; then its own keys answer it, and a second :kbd:`Esc`
-skips it. Your message is kept. :kbd:`PageUp` and :kbd:`PageDown` scroll the
-preview.
+skips it. Your message is kept.
+
+When a command is longer than the dialog, its lower edge says how many lines are
+still below, as shown there: a long line that wraps counts once for each row.
+:kbd:`PageUp` and :kbd:`PageDown` scroll the preview. A long question or
+description scrolls with the same keys, and its answers stay in view below it.
+The arrow keys move through the answers.
+
 If the agent asks for a secret, such as an API key, pasted text goes to that
 question and not to your message, and :kbd:`Enter` doesn't send your message
 until you have answered.
@@ -283,8 +294,19 @@ Commands
 The TUI supports the same :doc:`slash-commands <commands>` as the CLI
 (``/model``, ``/undo``, ``/tokens``, …), with the same Tab completion,
 by routing them through the shared command registry. Command output is
-shown inline in the conversation. ``/quit`` is a TUI-local alias for
-``/exit``, and ``/display`` (see `Display settings`_) is TUI-only.
+shown inline in the conversation. ``/exit`` closes the app first and then
+ends the session, so what ending it says (such as which background shell jobs
+it stopped) is printed in the terminal, as with Ctrl+D. ``/quit`` is a
+TUI-local alias for ``/exit``, and ``/display`` (see `Display settings`_) is
+TUI-only.
+
+While the agent is working, commands that only read the conversation still run,
+beside its turn: ``/btw``, ``/context``, ``/tokens`` (``/cost``), ``/help`` and
+``/feedback``. ``/btw`` sees the conversation up to the last finished message.
+Their output is shown but not saved. ``/feedback`` can't ask for your approval
+then, so it sends nothing and gives a link to file the report on GitHub.
+``/display``, ``/log`` and ``/quit`` work too; other commands have to wait until
+the agent is done.
 
 Outside commands, Tab completes the last word as a file path, adding a
 trailing ``/`` to directories. Prefix a path with ``@`` to attach it:

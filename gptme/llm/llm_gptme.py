@@ -7,7 +7,7 @@ or falls back to a ``GPTME_CLOUD_API_KEY`` environment variable.
 Usage:
     1. Authenticate: ``gptme-auth login``
     2. List models:  ``gptme --list-models`` (shows ``gptme/anthropic/MODEL`` etc.)
-    3. Use models:   ``gptme -m gptme/anthropic/claude-sonnet-4-6``
+    3. Use models:   ``gptme -m gptme`` (the recommended one)
 
     Model IDs from the gptme cloud service include a provider prefix (e.g.
     ``anthropic/``, ``openai/``). The full model spec for gptme is therefore
@@ -63,6 +63,9 @@ from ..credentials import get_credentials_dir
 from ..util.file_write import fsync_directory
 
 logger = logging.getLogger(__name__)
+
+# A token counts as expired this many seconds early.
+_EXPIRY_MARGIN_S = 60
 
 
 class GptmeAuthError(KeyError):
@@ -234,6 +237,8 @@ def _load_token(
     Returns the token dict if valid, None otherwise. With ``allow_expired`` an
     expired token is returned too, to tell "was signed in" from "never was".
     """
+    from .models.resolution import log_warn_once
+
     token_path = _get_token_path(service_url)
     if not token_path.exists():
         # Migration: if using the default URL and no new token exists, check
@@ -256,13 +261,22 @@ def _load_token(
     except (ValueError, OSError, RecursionError) as e:
         # RecursionError: a deeply nested JSON document. Treat it like any other
         # unreadable token so callers can fall back to GPTME_CLOUD_API_KEY.
-        logger.warning(f"Failed to read gptme token: {e}")
+        log_warn_once(f"Failed to read gptme token: {e}")
         return None
 
     # Must be a JSON object — a list, null, string, etc. is not a valid token
     if not isinstance(data, dict):
-        logger.warning(
+        log_warn_once(
             "gptme token file is malformed (not a JSON object), treating as missing"
+        )
+        return None
+
+    # Validate the credential before reporting expiry: a malformed file is not a
+    # usable sign-in, even when its timestamp is in the past.
+    access_token = data.get("access_token")
+    if not isinstance(access_token, str) or not access_token:
+        log_warn_once(
+            "gptme token has missing or non-string access_token, treating as missing"
         )
         return None
 
@@ -270,31 +284,45 @@ def _load_token(
     # Treat missing/zero expires_at as expired to avoid bypassing expiration
     expires_at = data.get("expires_at", 0)
     if not isinstance(expires_at, (int, float)):
-        logger.warning("gptme token has non-numeric expires_at, treating as expired")
+        log_warn_once("gptme token has non-numeric expires_at, treating as expired")
         return None
     # auth_status formats this timestamp. Validate its representability here so
     # malformed numbers also leave API-key fallback usable (including huge ints).
     try:
         datetime.fromtimestamp(expires_at, tz=timezone.utc)
     except (OverflowError, OSError, ValueError):
-        logger.warning("gptme token has out-of-range expires_at, treating as expired")
+        log_warn_once("gptme token has out-of-range expires_at, treating as expired")
         return None
-    if not allow_expired and (not expires_at or time.time() > expires_at - 60):
+    if not allow_expired and (
+        not expires_at or time.time() > expires_at - _EXPIRY_MARGIN_S
+    ):
         if expires_at:
-            logger.warning(
-                "gptme token expired, run `gptme-auth login` to re-authenticate"
+            # Every credential lookup comes through here: say it once. The time
+            # makes a later sign-in that expires in the same process a new message.
+            ended = datetime.fromtimestamp(expires_at, tz=timezone.utc)
+            log_warn_once(
+                f"gptme token expired at {ended:%Y-%m-%d %H:%M:%S} UTC, "
+                "run `gptme-auth login` to re-authenticate"
+            )
+        else:
+            log_warn_once(
+                "gptme token has missing or zero expires_at, treating as expired; "
+                "run `gptme-auth login` to re-authenticate"
             )
         return None
 
-    # access_token must be a non-empty string to be usable
-    access_token = data.get("access_token")
-    if not isinstance(access_token, str) or not access_token:
-        logger.warning(
-            "gptme token has missing or non-string access_token, treating as missing"
-        )
-        return None
-
     return data
+
+
+def sign_in_expired(service_url: str | None = None) -> bool:
+    """Whether there is a stored sign-in and only its age makes it unusable."""
+    data = _load_token(service_url, allow_expired=True)
+    if not data:
+        return False
+    expires_at = data.get("expires_at", 0)
+    # _load_token() rejects a missing or zero expires_at as expired; say the same
+    # here, or `status`/the auth error call such a stored sign-in "not logged in".
+    return not expires_at or time.time() > expires_at - _EXPIRY_MARGIN_S
 
 
 def get_api_key(config: Config) -> str:
@@ -316,6 +344,12 @@ def get_api_key(config: Config) -> str:
     if api_key:
         return api_key
 
+    if sign_in_expired():
+        raise GptmeAuthError(
+            "Your gptme.ai sign-in has expired. Either:\n"
+            "  1. Run `gptme-auth login` to sign in again\n"
+            "  2. Set the GPTME_CLOUD_API_KEY environment variable"
+        )
     raise GptmeAuthError(
         "gptme provider requires authentication. Either:\n"
         "  1. Run `gptme-auth login` to authenticate via Device Flow\n"
@@ -403,6 +437,19 @@ def get_models_url(config: Config) -> str:
     return DEFAULT_MODELS_BASE_URL
 
 
+def _expiry_timestamp(expires_in: float, more_than: float = 0) -> float:
+    """Turn a server's ``expires_in`` (seconds) into a usable timestamp.
+
+    Raises for values that are not numbers, not finite, out of range, or not
+    ``more_than`` the given number of seconds.
+    """
+    if expires_in <= more_than:
+        raise ValueError(f"expires_in too short: {expires_in}")
+    expires_at = time.time() + expires_in
+    datetime.fromtimestamp(expires_at, tz=timezone.utc)
+    return expires_at
+
+
 def device_flow_authenticate(
     server_url: str = DEFAULT_SERVICE_URL,
     device_auth_url: str = DEFAULT_DEVICE_AUTH_URL,
@@ -434,13 +481,21 @@ def device_flow_authenticate(
 
     try:
         data = resp.json()
+        if not isinstance(data, dict):
+            raise TypeError(f"expected JSON object, got {type(data).__name__}")
         device_code = data["device_code"]
         user_code = data["user_code"]
         verification_uri = data["verification_uri"]
         verification_uri_complete = data.get("verification_uri_complete") or ""
         interval = data.get("interval", 5)
         expires_in = data.get("expires_in", 900)
-    except (json.JSONDecodeError, KeyError) as e:
+        deadline = _expiry_timestamp(expires_in)
+        # A longer interval would sleep past the deadline before the first poll.
+        if not 0 <= interval < expires_in:
+            raise ValueError(f"interval out of range: {interval}")
+        # Zero would poll in a tight loop for as long as the code is valid.
+        interval = max(interval, 1)
+    except (KeyError, TypeError, ValueError, OverflowError, OSError) as e:
         raise RuntimeError(f"Invalid device authorization response: {e}") from e
 
     # Step 2: Display code to user. Prefer the RFC 8628 complete URI when the
@@ -452,7 +507,6 @@ def device_flow_authenticate(
     print("Waiting for you to authorize in the browser...\n")
 
     # Step 3: Poll for token
-    deadline = time.time() + expires_in
     while time.time() < deadline:
         time.sleep(interval)
 
@@ -472,8 +526,16 @@ def device_flow_authenticate(
         if poll_resp.status_code == 200:
             try:
                 token_data = poll_resp.json()
+                if not isinstance(token_data, dict):
+                    raise TypeError(
+                        f"expected JSON object, got {type(token_data).__name__}"
+                    )
                 access_token = token_data["access_token"]
-            except (json.JSONDecodeError, KeyError) as e:
+                expires_at = _expiry_timestamp(
+                    token_data.get("expires_in", 86400),
+                    more_than=_EXPIRY_MARGIN_S,
+                )
+            except (KeyError, TypeError, ValueError, OverflowError, OSError) as e:
                 raise RuntimeError(f"Invalid token response: {e}") from e
 
             # Save token; keyed by service URL.
@@ -481,7 +543,7 @@ def device_flow_authenticate(
             # use the server_url+/v1 fallback in get_base_url() instead.
             result: dict = {
                 "access_token": access_token,
-                "expires_at": time.time() + token_data.get("expires_in", 86400),
+                "expires_at": expires_at,
                 "server_url": service_base,
             }
             if is_supabase_service_url(service_base):
@@ -495,7 +557,12 @@ def device_flow_authenticate(
 
         # Other errors
         try:
-            error = poll_resp.json().get("error", "unknown")
+            error_data = poll_resp.json()
+            error = (
+                error_data.get("error", "unknown")
+                if isinstance(error_data, dict)
+                else f"HTTP {poll_resp.status_code}"
+            )
         except (json.JSONDecodeError, KeyError):
             error = f"HTTP {poll_resp.status_code}"
 

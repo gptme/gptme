@@ -1056,6 +1056,28 @@ class TestFileToolSecretPaths:
         assert "PRIVATE KEY" not in out
         assert "Secret path access blocked" in out
 
+    def test_read_without_a_path_denied_in_a_secret_directory(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        secret_dir = tmp_path / ".ssh"
+        secret_dir.mkdir()
+        (secret_dir / "id_work").write_text("PRIVATE KEY\n")
+        monkeypatch.chdir(secret_dir)
+        out = self._execute(monkeypatch, ToolUse("read", None, None, {}))
+        assert "id_work" not in out
+        assert "Secret path access blocked" in out
+
+        # A caller such as the MCP server shows the arguments as the preview.
+        from gptme.hooks.guardrails import guardrail_hook
+
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        for preview in (None, "", "{}", "# read", str(tmp_path / "notes.txt")):
+            call = ToolUse("read", None, None, {})
+            assert guardrail_hook(call, preview) is not None, preview
+        monkeypatch.chdir(tmp_path)
+        assert guardrail_hook(ToolUse("read", None, None, {}), "{}") is None
+
     def test_hashline_edit_secret_path_denied(self, tmp_path, monkeypatch):
         from gptme.tools import load_tool
 
@@ -1314,6 +1336,8 @@ class TestFileToolSecretPaths:
 
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", value)
         monkeypatch.setenv("CODEX_HOME", "")
+        monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+        monkeypatch.delenv("XDG_DATA_HOME", raising=False)
         assert _agent_credential_files() == []
 
     @pytest.mark.parametrize("var", ["CLAUDE_CONFIG_DIR", "CODEX_HOME"])
@@ -1446,7 +1470,7 @@ class TestFileToolSecretPaths:
         credential_calls = [
             c
             for c in calls
-            if c.endswith(("claude/.credentials.json", "codex/auth.json"))
+            if c.endswith(("/claude/.credentials.json", "/codex/auth.json"))
         ]
         assert len(credential_calls) == 2  # one per variable, not one per word
 
@@ -1456,10 +1480,10 @@ class TestFileToolSecretPaths:
 
         real = tmp_path / "real"
         real.mkdir()
-        (real / ".credentials.json").write_text("{}")
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "link"))
-        monkeypatch.delenv("CODEX_HOME", raising=False)
-        cmd = f"cat {real / '.credentials.json'}"
+        (real / "auth.json").write_text("{}")
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path / "link"))
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        cmd = f"cat {real / 'auth.json'}"
         assert detect(cmd, tmp_path) is None
         (tmp_path / "link").symlink_to(real)
         assert detect(cmd, tmp_path) is not None
@@ -1472,6 +1496,8 @@ class TestFileToolSecretPaths:
 
         monkeypatch.setenv("CODEX_HOME", "~/alt-codex")
         monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+        monkeypatch.delenv("XDG_DATA_HOME", raising=False)
         expected = Path.home() / "alt-codex" / "auth.json"
         files = _agent_credential_files()
         assert files[0] == str(expected)

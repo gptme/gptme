@@ -23,6 +23,12 @@ from ..util.documents import (
     is_document,
 )
 from ..util.output_storage import save_large_output
+from ..util.text_encoding import (
+    ENCODING_NAMES,
+    encoding_note,
+    guess_text,
+    is_garbled_utf8,
+)
 from ..util.tokens import len_tokens
 from ..util.workspace import current_workspace, resolve_in_workspace
 from .base import (
@@ -80,6 +86,9 @@ def _get_read_paths(
     The kwargs and args entry points always carry a single path (tool-format
     callers and CLI invocations). The markdown code-block entry point may
     contain multiple newline-separated paths for batch reading.
+
+    A call that names nothing at all means the working directory: models make
+    one to look around, and asking the user to approve "{}" helps nobody.
     """
     if kwargs and kwargs.get("path"):
         return [Path(kwargs["path"]).expanduser()]
@@ -92,7 +101,9 @@ def _get_read_paths(
             if line.strip() and not line.strip().startswith("#")
         ]
         return paths
-    return []
+    if kwargs and ("start_line" in kwargs or "end_line" in kwargs):
+        return []  # lines of a file whose name is missing
+    return [Path(".")]
 
 
 _MAX_DIR_ENTRIES = 100
@@ -178,15 +189,26 @@ def _cap_lines(lines: list[str], start_idx: int) -> tuple[list[str], bool]:
     return lines, False
 
 
+def _mark_invalid(error: UnicodeError) -> tuple[str, int]:
+    """Decode what is no character to the first of the escapes for single bytes."""
+    if not isinstance(error, UnicodeDecodeError):
+        raise error
+    return "\udc80", error.end
+
+
+_MARK_INVALID = "gptme.mark_invalid"
+codecs.register_error(_MARK_INVALID, _mark_invalid)
+
+
 def _read_line_range(
-    path: Path, start_idx: int, end_line: int | None
+    path: Path, start_idx: int, end_line: int | None, codec: str = "utf-8"
 ) -> tuple[list[str], int, bool, bool, bool]:
     """Stream lines ``start_idx:end_line`` with bounded input and output.
 
     Line boundaries match ``str.splitlines()`` on the full content. Reading
     stops as soon as ``end_line`` or the output byte cap is reached, so neither
     a huge physical line nor the unselected remainder is buffered. The byte cap
-    includes rendered line-number prefixes and separators. Invalid UTF-8 bytes
+    includes rendered line-number prefixes and separators. Invalid bytes
     inside selected lines are shown as U+FFFD and reported.
     Returns (selected, total, truncated, total_exact, has_invalid_utf8).
     """
@@ -265,7 +287,9 @@ def _read_line_range(
                 pending_bytes += char_bytes
         return False, False
 
-    decoder = codecs.getincrementaldecoder("utf-8")(errors="surrogateescape")
+    # In UTF-16, not every byte that can't be decoded has an escape.
+    errors = _MARK_INVALID if codec == "utf-16" else "surrogateescape"
+    decoder = codecs.getincrementaldecoder(codec)(errors=errors)
     with path.open("rb") as f:
         while chunk := f.read(_READ_CHUNK_BYTES):
             stop, truncated = process(decoder.decode(chunk))
@@ -372,6 +396,7 @@ def _read_one(
         return
 
     document_note = ""
+    codec = "utf-8"
     document_text: str | None = None
     if is_document(path):
         try:
@@ -416,12 +441,19 @@ def _read_one(
                 document_text if document_text is not None else _read_text_bounded(path)
             )
         except UnicodeDecodeError:
-            if start_line == 1 and end_line is None:
+            # The file was within the limit, but it may have grown since.
+            with path.open("rb") as f:
+                data = f.read(_MAX_READ_BYTES + 1)
+            if len(data) <= _MAX_READ_BYTES and (guessed := guess_text(data)):
+                document_text = content = guessed[0].replace("\r\n", "\n")
+                document_note = encoding_note(guessed[1])
+            elif start_line == 1 and end_line is None:
                 raise
-            # Explicit ranges use the same bounded decoder for damaged small
-            # files as for large files. Unselected bytes must not reject the
-            # requested text; no full, exact snapshot exists in this case.
-            content = None
+            else:
+                # Explicit ranges use the same bounded decoder for damaged small
+                # files as for large files. Unselected bytes must not reject the
+                # requested text; no full, exact snapshot exists in this case.
+                content = None
         if content is None:
             if start_line == 1 and end_line is None:
                 size = path.stat().st_size
@@ -431,9 +463,34 @@ def _read_one(
                     f"{_MAX_READ_BYTES}). Pass start_line/end_line to read a range.",
                 )
                 return
+            # A file above the limit is judged by its start.
+            with path.open("rb") as f:
+                data = f.read(_MAX_READ_BYTES + 1)
+            if len(data) > _MAX_READ_BYTES and (
+                guessed := guess_text(data, complete=False)
+            ):
+                codec = guessed[1]
+                document_note = encoding_note(codec)
             selected, total_lines, range_truncated, total_exact, has_invalid_utf8 = (
-                _read_line_range(path, start_idx, end_line)
+                _read_line_range(path, start_idx, end_line, codec)
             )
+            if codec == "cp1252" and is_garbled_utf8("\n".join(selected), data):
+                # One damaged byte in the start of a UTF-8 file led to the guess.
+                document_note, codec = "", "utf-8"
+                (
+                    selected,
+                    total_lines,
+                    range_truncated,
+                    total_exact,
+                    has_invalid_utf8,
+                ) = _read_line_range(path, start_idx, end_line)
+            elif codec == "cp1252":
+                # Another range of the same file can still turn out to be UTF-8.
+                document_note += (
+                    "\n[Only the start of this large file and the lines shown were "
+                    "checked. It can also be UTF-8 with a few damaged bytes, so "
+                    "check all of it for UTF-8 letters before changing it.]"
+                )
         else:
             lines = content.splitlines()
             total_lines = len(lines)
@@ -573,7 +630,7 @@ def _read_one(
         )
     if has_invalid_utf8:
         body += (
-            "\n\nWarning: the selected range contains invalid UTF-8 bytes "
+            f"\n\nWarning: the selected range contains invalid {ENCODING_NAMES[codec]} bytes "
             "(shown as \N{REPLACEMENT CHARACTER}). "
             "The displayed content does not exactly match the file."
         )
@@ -677,7 +734,7 @@ tool = ToolSpec(
         Parameter(
             name="path",
             type="string",
-            description="File or directory path.",
+            description="File or directory path (default: working directory).",
             required=False,
         ),
         Parameter(

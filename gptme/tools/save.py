@@ -2,18 +2,23 @@
 Gives the assistant the ability to save whole files, or append to them.
 """
 
+import codecs
 import os
 import re
+import stat as stat_module
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Literal
 
-from ..hooks import confirm
+from ..hooks import ConfirmAction, get_confirmation
+from ..hooks.confirm import declined_message
 from ..message import Message
 from ..util import file_history, path_with_tilde
 from ..util.ask_execute import execute_with_confirmation
 from ..util.file_write import write_text_preserving_original
+from ..util.text_encoding import keep_bom
 from ..util.workspace import (
     check_not_conversation_config,
     current_workspace,
@@ -112,24 +117,136 @@ def _read_tail_text(path: Path) -> str | None:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def _inspect_line_endings(path: Path) -> tuple[str, bool]:
-    """Return a file's dominant line ending and whether its last line is ended.
+# UTF-32-LE starts with the mark of UTF-16-LE, so it has to come first.
+_WIDE_ENCODINGS = (
+    (codecs.BOM_UTF32_LE, "utf-32-le"),
+    (codecs.BOM_UTF32_BE, "utf-32-be"),
+    (codecs.BOM_UTF16_LE, "utf-16-le"),
+    (codecs.BOM_UTF16_BE, "utf-16-be"),
+)
 
-    Same answer as ``detect_newline`` on the whole content, without holding a
-    large file in memory. The line ending is ``""`` for an empty file.
+
+@dataclass(frozen=True)
+class _AppendTarget:
+    """What append has to know about a file before it adds to it."""
+
+    # As ``detect_newline`` on the whole content; "" for a new or empty file.
+    newline: str = ""
+    last_line_ended: bool = True
+    # The codec if the file starts with the mark of UTF-16 or UTF-32.
+    wide_codec: str | None = None
+    is_utf8: bool = True
+
+    @classmethod
+    def inspect(cls, path: Path) -> "_AppendTarget":
+        """Read the whole file once, in chunks."""
+        try:
+            f = os.fdopen(_open_without_waiting(path), "rb")
+        except FileNotFoundError:
+            return cls()
+        with f:
+            if not stat_module.S_ISREG(os.fstat(f.fileno()).st_mode):
+                raise OSError("not a regular file")
+
+            start = f.read(4)
+            for bom, codec in _WIDE_ENCODINGS:
+                if start.startswith(bom):
+                    return cls(wide_codec=codec)
+            f.seek(0)
+
+            crlf = lf = 0
+            last = b""
+            is_utf8 = True
+            decoder = codecs.getincrementaldecoder("utf-8")()
+            while chunk := f.read(_READ_CHUNK_BYTES):
+                lf += chunk.count(b"\n")
+                crlf += chunk.count(b"\r\n")
+                if last == b"\r" and chunk.startswith(b"\n"):
+                    crlf += 1
+                last = chunk[-1:]
+                if is_utf8:
+                    is_utf8 = _decodes(decoder, chunk)
+            is_utf8 = is_utf8 and _decodes(decoder, b"", final=True)
+        if not last:
+            return cls()
+        newline = "\r\n" if crlf and crlf >= lf - crlf else "\n"
+        return cls(newline, last == b"\n", is_utf8=is_utf8)
+
+    def encoding_conflict(self, content: str) -> str | None:
+        """Why ``content``, written as UTF-8, would garble the end of this file.
+
+        A CSV from a bank or from Excel is often Windows-1252: a UTF-8 "ä" added to
+        it shows up as "Ã¤" in every program that opens the file. Plain ASCII is the
+        same in both, so it can still be added. In UTF-16 and UTF-32 no text is.
+        """
+        if self.wide_codec:
+            return f"is {self.wide_codec.upper()} text (encoding='{self.wide_codec}')"
+        if not self.is_utf8 and not content.isascii():
+            return "is not valid UTF-8 (older programs often write Windows-1252)"
+        return None
+
+
+def _open_without_waiting(path: Path) -> int:
+    """Opening a FIFO waits for a writer, and a file can be swapped for one."""
+    # Windows has no O_NONBLOCK, and changes line endings without O_BINARY.
+    flags = getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    return os.open(path, os.O_RDONLY | flags)
+
+
+def _decodes(
+    decoder: codecs.IncrementalDecoder, data: bytes, final: bool = False
+) -> bool:
+    try:
+        decoder.decode(data, final)
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def _inspect_for_append(
+    path: Path, path_display: Path, content: str, seen: _AppendTarget | None = None
+) -> _AppendTarget | Message:
+    """Inspect the file at ``path``, or say why ``content`` can't be added to it.
+
+    With ``seen``, what an earlier look found, the file is not read again.
     """
-    crlf = lf = 0
-    last = b""
-    with path.open("rb") as f:
-        while chunk := f.read(_READ_CHUNK_BYTES):
-            lf += chunk.count(b"\n")
-            crlf += chunk.count(b"\r\n")
-            if last == b"\r" and chunk.startswith(b"\n"):
-                crlf += 1
-            last = chunk[-1:]
-    if not last:
-        return "", True
-    return ("\r\n" if crlf and crlf >= lf - crlf else "\n"), last == b"\n"
+    try:
+        target = seen or _AppendTarget.inspect(path)
+    except OSError as err:
+        return Message(
+            "system",
+            f"Append aborted: cannot inspect {path_display}: {err}",
+            metadata={"tool_status": "failed"},
+        )
+    if conflict := target.encoding_conflict(content):
+        return Message(
+            "system",
+            f"Append aborted: {path_display} {conflict}, and append writes UTF-8, "
+            "which would garble the new text. The file is unchanged. Find out its "
+            "encoding and line endings and add the text with those instead, e.g. "
+            "with Python's open(path, 'a', encoding=..., newline='').",
+            metadata={"tool_status": "failed"},
+        )
+    return target
+
+
+def _resolve_writable(path_display: Path) -> Path:
+    """Resolve a path that save and append may write, or raise ValueError."""
+    path = resolve_in_workspace(path_display)
+    check_not_conversation_config(path)
+
+    # Path traversal protection: validate relative paths stay within cwd
+    # Absolute paths are intentional and allowed, relative paths should not escape cwd
+    if not path_display.is_absolute():
+        cwd = current_workspace()
+        try:
+            path.relative_to(cwd)
+        except ValueError as err:
+            raise ValueError(
+                f"Path traversal detected: {path_display} resolves to {path} "
+                f"which is outside current directory {cwd}"
+            ) from err
+    return path
 
 
 def _is_non_regular(path: Path) -> bool:
@@ -149,6 +266,34 @@ def _get_preview_lang(
     if not path.exists():
         return None
     return "diff" if read(path) is not None else None
+
+
+def _refuse_other_encoding(path: Path, content: str) -> Message | None:
+    """Refuse to replace an existing file that is not UTF-8 with UTF-8 text.
+
+    The model may have read it through a guessed encoding (see
+    ``util.text_encoding``). Saving that text would make every wrong letter, and
+    the change of encoding, permanent. Emptying the file garbles nothing.
+    """
+    resolved = resolve_in_workspace(path)
+    if not content or not resolved.is_file():
+        return None
+    try:
+        resolved.read_bytes().decode("utf-8")
+    except UnicodeDecodeError as e:
+        return Message(
+            "system",
+            f"Save aborted: {path} is not valid UTF-8 (byte 0x{e.object[e.start]:02x} "
+            f"at offset {e.start}), and save writes UTF-8, which would change its "
+            "encoding and could garble its text for good. The file is unchanged. Find "
+            "out its encoding and line endings and write it with those instead, e.g. "
+            "with Python's Path(path).write_bytes(text.encode(encoding)), or save to a "
+            "new path.",
+            metadata={"tool_status": "failed"},
+        )
+    except OSError:
+        return None  # reported where the file is read for the preview or written
+    return None
 
 
 @dataclass(frozen=True)
@@ -191,7 +336,7 @@ class _SaveBaseline:
         except UnicodeDecodeError:
             return content
         current = current.replace("\r\n", "\n").replace("\r", "\n")
-        diff = Patch(current, content).diff_minimal()
+        diff = Patch(current, keep_bom(current, content)).diff_minimal()
         return diff if diff.strip() else None
 
 
@@ -203,10 +348,33 @@ def preview_save(content: str, path: Path | None) -> str | None:
         current = _read_text_safe(path)
         if current is None:
             return content  # can't diff binary files, show full content
-        p = Patch(current, content)
+        p = Patch(current, keep_bom(current, content))
         diff_str = p.diff_minimal()
         return diff_str if diff_str.strip() else None
     return content
+
+
+# A longer file gets no diff on the web approval card: computing one could hold up
+# the reply, and the card still shows the full new content.
+_PENDING_DIFF_MAX_BYTES = 100_000
+
+
+def preview_pending_save(call: ToolUse, path: Path) -> str | None:
+    """What a ``save`` waiting for approval changes in the file at ``path``.
+
+    The terminal shows this diff before it asks (see ``preview_save``). A
+    server registers the call before running it, so it asks for the diff here.
+    None when there is nothing to compare: a new file, content that is missing or
+    not text, or a file too large to diff quickly.
+    """
+    content = (call.kwargs or {}).get("content", call.content)
+    if not isinstance(content, str) or len(content) > _PENDING_DIFF_MAX_BYTES:
+        return None
+    if not path.is_file() or path.stat().st_size > _PENDING_DIFF_MAX_BYTES:
+        return None
+    if _read_text_safe(path) is None:
+        return None
+    return preview_save(content, path)
 
 
 def preview_append(content: str, path: Path | None) -> str | None:
@@ -248,25 +416,17 @@ def execute_save_impl(
         baseline.validate(path_display)
 
     # Print full path to give agent feedback about where exactly the file is saved
-    path = resolve_in_workspace(path)
-    check_not_conversation_config(path)
-
-    # Path traversal protection: validate relative paths stay within cwd
-    # Absolute paths are intentional and allowed, relative paths should not escape cwd
-    if not path_display.is_absolute():
-        cwd = current_workspace()
-        try:
-            path.relative_to(cwd)
-        except ValueError as err:
-            raise ValueError(
-                f"Path traversal detected: {path_display} resolves to {path} "
-                f"which is outside current directory {cwd}"
-            ) from err
+    path = _resolve_writable(path)
 
     # Re-check at use time: the target may have been swapped for a FIFO while
     # the confirmation prompt was pending.
     if _is_non_regular(path):
         yield Message("system", f"Cannot save to {path_display}: not a regular file")
+        return
+
+    # Again at use time: the content can be edited while the prompt is pending.
+    if refusal := _refuse_other_encoding(path_display, content):
+        yield refusal
         return
 
     # Trigger pre-save hooks (file.save.pre)
@@ -294,10 +454,11 @@ def execute_save_impl(
     # Check if folder exists
     missing_parent_created = False
     if not path.parent.exists():
-        if not confirm(f"Folder {path_display.parent} doesn't exist, create it?"):
-            yield Message(
-                "system", "Save aborted: user refused to create a missing folder."
-            )
+        answer = get_confirmation(
+            preview=f"Folder {path_display.parent} doesn't exist, create it?"
+        )
+        if answer.action != ConfirmAction.CONFIRM:
+            yield declined_message(answer)
             return
         if baseline is not None:
             baseline.validate(path_display)
@@ -317,7 +478,7 @@ def execute_save_impl(
     # Preserve an existing text file's line endings before truncating it.
     newline = file_newline(path) if original_content else ""
     if original_content:
-        content = content.replace("\r\n", "\n")
+        content = keep_bom(original_content, content.replace("\r\n", "\n"))
     # Validate UTF-8 before staging the replacement.
     try:
         content.encode("utf-8")
@@ -373,27 +534,14 @@ def execute_save_impl(
 
 
 def execute_append_impl(
-    content: str, path: Path | None
+    content: str, path: Path | None, *, seen: _AppendTarget | None = None
 ) -> Generator[Message, None, None]:
     """Append with save hooks: PRE receives the request, POST the written chunk."""
     from ..hooks import HookType, trigger_hook
 
     assert path
     path_display = path
-    path = resolve_in_workspace(path)
-    check_not_conversation_config(path)
-
-    # Path traversal protection: validate relative paths stay within cwd
-    # (matches the same check in execute_save_impl)
-    if not path_display.is_absolute():
-        cwd = current_workspace()
-        try:
-            path.relative_to(cwd)
-        except ValueError as err:
-            raise ValueError(
-                f"Path traversal detected: {path_display} resolves to {path} "
-                f"which is outside current directory {cwd}"
-            ) from err
+    path = _resolve_writable(path)
 
     # Re-check at use time: the target may have been swapped for a FIFO while
     # the confirmation prompt was pending.
@@ -406,19 +554,20 @@ def execute_append_impl(
 
     # Check if folder exists first
     if not path.parent.exists():
-        if not confirm(f"Folder {path_display.parent} doesn't exist, create it?"):
-            yield Message(
-                "system", "Append aborted: user refused to create a missing folder."
-            )
+        answer = get_confirmation(
+            preview=f"Folder {path_display.parent} doesn't exist, create it?"
+        )
+        if answer.action != ConfirmAction.CONFIRM:
+            yield declined_message(answer)
             return
         path.parent.mkdir(parents=True)
 
     if created:
-        if not confirm(f"File {path_display} doesn't exist, create it?"):
-            yield Message(
-                "system",
-                "Append aborted: user refused to create the missing destination file.",
-            )
+        answer = get_confirmation(
+            preview=f"File {path_display} doesn't exist, create it?"
+        )
+        if answer.action != ConfirmAction.CONFIRM:
+            yield declined_message(answer)
             return
         # The target can appear while this second confirmation is pending.
         if _is_non_regular(path):
@@ -426,6 +575,13 @@ def execute_append_impl(
                 "system", f"Cannot append to {path_display}: not a regular file"
             )
             return
+
+    # Refuse before a hook acts on an append that won't happen. What was seen before
+    # the approval is enough for that: the file is read again before the write.
+    target = _inspect_for_append(path, path_display, content, seen)
+    if isinstance(target, Message):
+        yield target
+        return
 
     # Like save, PRE receives the requested content before newline normalization.
     yield from trigger_hook(
@@ -446,22 +602,17 @@ def execute_append_impl(
     if not content.endswith("\n"):
         content += "\n"
 
-    # Decide the separator and line ending from raw bytes: a non-UTF-8 file is
-    # not empty, and a CRLF file must not get LF lines appended.
-    try:
-        newline, ends_with_newline = (
-            _inspect_line_endings(path) if path.exists() else ("", True)
-        )
-    except OSError as err:
-        yield Message(
-            "system",
-            f"Append aborted: cannot inspect {path_display}: {err}",
-            metadata={"tool_status": "failed"},
-        )
+    # Always read again: the file may have changed during the approval or in a hook,
+    # and its size and times don't reliably tell. The separator and line ending
+    # come from raw bytes: a non-UTF-8 file is not empty, and a CRLF file must not
+    # get LF lines appended.
+    target = _inspect_for_append(path, path_display, content)
+    if isinstance(target, Message):
+        yield target
         return
-    if newline:
+    if target.newline:
         content = content.replace("\r\n", "\n")
-    if not ends_with_newline:
+    if not target.last_line_ended:
         content = "\n" + content
 
     # Hooks may have replaced the destination; do not open a FIFO or device.
@@ -471,7 +622,7 @@ def execute_append_impl(
 
     file_history.before_write(path)
     try:
-        with open(path, "a", encoding="utf-8", newline=newline) as f:
+        with open(path, "a", encoding="utf-8", newline=target.newline) as f:
             f.write(content)
     except BaseException:
         file_history.forget(path)
@@ -532,10 +683,27 @@ def _validate_and_execute(
         yield Message("system", "No path provided")
         return
 
+    if operation == "append":
+        # Before the checks and the preview below read the file.
+        try:
+            _resolve_writable(path)
+        except ValueError as err:
+            yield Message(
+                "system",
+                f"Append aborted: {err}",
+                metadata={"tool_status": "failed"},
+            )
+            return
+
     # Opening a FIFO or device blocks (the preview reads it before the user is
     # even asked), so refuse anything that exists but is not a regular file.
     if _is_non_regular(path):
         yield Message("system", f"Cannot {operation} to {path}: not a regular file")
+        return
+
+    # Before anybody is asked to approve it.
+    if operation == "save" and (refusal := _refuse_other_encoding(path, code)):
+        yield refusal
         return
 
     preview_lang = _get_preview_lang(
@@ -564,6 +732,13 @@ def _validate_and_execute(
 
         execute_fn = save_confirmed
         preview_fn = baseline.preview
+    else:
+        # Before anybody is asked to approve it.
+        target = _inspect_for_append(resolve_in_workspace(path), path, code)
+        if isinstance(target, Message):
+            yield target
+            return
+        execute_fn = partial(execute_append_impl, seen=target)
 
     yield from execute_with_confirmation(
         code,

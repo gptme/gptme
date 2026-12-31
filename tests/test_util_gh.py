@@ -366,8 +366,9 @@ def test_get_github_pr_content_real():
     # so the unresolved section should NOT appear
     assert "Review Comments (Unresolved)" not in content
 
-    # Check for GitHub Actions status
-    assert "GitHub Actions Status" in content
+    # The "GitHub Actions Status" section is not asserted here: GitHub no longer
+    # returns check runs for this old PR's head commit.  Stubbed coverage lives
+    # in ``test_util_gh_mocked.py::test_pr_content_includes_actions_status``.
 
 
 @pytest.mark.slow

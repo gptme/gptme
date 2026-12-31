@@ -67,7 +67,7 @@ def load_pass_rate_data(path: Path | str | None = None) -> dict | None:
         data = json.loads(p.read_text(encoding="utf-8"))
     except json.JSONDecodeError as e:
         raise ValueError(f"Invalid pass-rate gate JSON at {p}: {e}") from e
-    if "lookup" not in data or not isinstance(data["lookup"], dict):
+    if not isinstance(data, dict) or not isinstance(data.get("lookup"), dict):
         raise ValueError(f"Pass-rate gate JSON at {p} missing top-level 'lookup' dict")
     return data
 

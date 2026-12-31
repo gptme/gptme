@@ -247,7 +247,8 @@ def test_stream_captures_openrouter_provider_in_metadata(monkeypatch, include_us
         assert metadata["usage"] == {"input_tokens": 3, "output_tokens": 2}
     else:
         assert "usage" not in metadata
-    stream_obj.response.headers.get.assert_called_once_with("x-openrouter-provider")
+    # The content type is read too, to recognise a web page.
+    stream_obj.response.headers.get.assert_any_call("x-openrouter-provider")
 
 
 def test_stream_responses_forwards_caller_sampling_values(monkeypatch):

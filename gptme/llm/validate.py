@@ -5,6 +5,8 @@ from enum import Enum
 
 import requests
 
+from . import PROVIDER_DEFAULT_MODELS
+
 logger = logging.getLogger(__name__)
 
 
@@ -38,6 +40,7 @@ PROVIDER_DOCS: dict[str, str] = {
     "azure": "https://portal.azure.com/#view/Microsoft_Azure_ProjectOxford/CognitiveServicesHub",
     "nvidia": "https://build.nvidia.com/",
     "requesty": "https://app.requesty.ai/",
+    "opencode-go": "https://opencode.ai/go",
     "moonshot": "https://platform.moonshot.ai/console/api-keys",
     "local": "https://gptme.org/docs/getting-started.html#local-models",
     "openai-subscription": "https://gptme.org/docs/providers-supported.html#openai-subscription",
@@ -115,6 +118,10 @@ def validate_api_key_status(
         elif provider == "requesty":
             is_valid, message = _validate_openai_compatible(
                 api_key, timeout, "https://router.requesty.ai/v1"
+            )
+        elif provider == "opencode-go":
+            is_valid, message = _validate_openai_compatible(
+                api_key, timeout, "https://opencode.ai/inference/go/openai/v1"
             )
         elif provider == "moonshot":
             is_valid, message = _validate_openai_compatible(
@@ -204,7 +211,7 @@ def _validate_anthropic(api_key: str, timeout: int) -> tuple[bool, str]:
             "content-type": "application/json",
         },
         json={
-            "model": "claude-haiku-4-5",
+            "model": PROVIDER_DEFAULT_MODELS["anthropic"].removeprefix("anthropic/"),
             "max_tokens": 1,
             "messages": [],  # Empty messages will fail validation but key is checked first
         },
@@ -221,9 +228,16 @@ def _validate_anthropic(api_key: str, timeout: int) -> tuple[bool, str]:
             error_data = response.json()
         except ValueError:
             return False, "Invalid API key. Please check your key and try again."
-        error = error_data.get("error", {})
-        error_type = error.get("type", "").lower()
-        error_msg = error.get("message", "").lower()
+        error = error_data.get("error") if isinstance(error_data, dict) else error_data
+        if isinstance(error, str):
+            # Gateways and proxies often send the reason as a plain string.
+            error = {"message": error}
+        elif not isinstance(error, dict):
+            error = {}
+        raw_type = error.get("type")
+        error_type = raw_type.lower() if isinstance(raw_type, str) else ""
+        raw_msg = error.get("message")
+        error_msg = raw_msg.lower() if isinstance(raw_msg, str) else ""
         # Check permission_error BEFORE auth substrings: the key is valid even if
         # the message happens to contain "authentication" (e.g. "Authentication
         # required to access model"). If auth-substrings were checked first, a
@@ -238,15 +252,23 @@ def _validate_anthropic(api_key: str, timeout: int) -> tuple[bool, str]:
         if (
             "authentication" in error_msg
             or "invalid api key" in error_msg
+            or "invalid x-api-key" in error_msg
             or "invalid_api_key" in error_type
             or "authentication_error" in error_type
         ):
             return False, "Invalid API key. Please check your key and try again."
         if "usage limits" in error_msg:
             # Key is valid but account has hit its usage quota
-            raw_msg = error_data.get("error", {}).get("message", "")
             return True, f"API quota exhausted — {raw_msg}"
         return True, ""  # Key is valid, request format was just wrong
+    if response.status_code == 404:
+        # Anthropic checks the key before the model: only the probe model is gone.
+        # It is our default, so say so before every chat fails with a 404.
+        return (
+            True,
+            "API key valid, but gptme's default Anthropic model is no longer "
+            "available. Update gptme or choose another model.",
+        )
     if response.status_code == 429:
         # Rate limited but key is valid
         return True, ""
@@ -318,7 +340,10 @@ def _validate_openai_compatible(
 
     if response.status_code == 200:
         return True, ""
-    if response.status_code == 401:
+    # Requesty answers 403 both to a wrong key and to one without the permission
+    if response.status_code == 401 or (
+        response.status_code == 403 and "Invalid authorization token" in response.text
+    ):
         return False, "Invalid API key. Please check your key and try again."
     if response.status_code == 403:
         return False, "API key forbidden. It may lack required permissions."
@@ -340,12 +365,19 @@ def _validate_google(api_key: str, timeout: int) -> tuple[bool, str]:
         return True, ""
     if response.status_code == 400:
         try:
-            error = response.json().get("error", {})
+            error_data = response.json()
         except ValueError:
+            error_data = {}
+        error = error_data.get("error", {}) if isinstance(error_data, dict) else {}
+        if not isinstance(error, dict):
             error = {}
         if error.get("status") == "INVALID_ARGUMENT":
             return False, "Invalid API key. Please check your key and try again."
-        return False, error.get("message", "Unknown error")
+        message = error.get("message")
+        return (
+            False,
+            message if isinstance(message, str) and message else "Unknown error",
+        )
     if response.status_code == 403:
         return False, "API key forbidden. It may lack required permissions."
     if response.status_code == 429:
@@ -403,7 +435,8 @@ def _validate_xai(api_key: str, timeout: int) -> tuple[bool, str]:
 
     if response.status_code == 200:
         return True, ""
-    if response.status_code == 401:
+    # xAI answers 400 to a wrong key, and this request has nothing else to be wrong
+    if response.status_code in (400, 401):
         return False, "Invalid API key. Please check your key and try again."
     if response.status_code == 429:
         return True, ""  # Rate limited but key is valid

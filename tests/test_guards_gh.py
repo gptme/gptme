@@ -5,6 +5,8 @@ Ported from gptme-contrib. These pin the supported and refused boundary.
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from typing import TYPE_CHECKING
 
 import pytest
@@ -128,6 +130,7 @@ ALLOWED_READS = [
     "head=$(gh pr view 1 --json headRefOid -q .headRefOid)",
     'gh -R "$REPO" issue view "$N" --comments',
     'gh api repos/o/r/pulls/1/comments --jq ".[] | .id" | wc -l',
+    'gh api "repos/$R/pulls/$n/comments" --jq ".[] | .id" | wc -l',
     "gh api -X GET search/code -q .total_count --paginate > $OUT",
     "gh api graphql -f query='{ viewer { login } }'",
     'mv "$TMP" "$OUT" && gh pr comment 1 --body \'done\'',
@@ -209,7 +212,6 @@ NOT_ONLY_READS = [
     # An expansion can hold the flags that turn a read into a post.
     "gh api $ARGS",
     'gh api "$ARGS"',
-    'gh api "repos/$R/pulls/$n/comments" --jq ".[] | .id" | wc -l',
     'gh api "$URL" --paginate --jq "$FILTER" > $OUT',
     "gh api repos/o/r/issues/1/comments $ARGS",
     'gh api repos/o/r/issues/1/comments "$@"',
@@ -590,3 +592,29 @@ def test_redirect_support_does_not_skip_unverifiable_commands(command: str) -> N
 )
 def test_literal_gh_named_redirect_target_is_allowed(command: str) -> None:
     assert gh.evaluate(command) is None
+
+
+def test_many_variables_in_an_endpoint_do_not_hang() -> None:
+    # In a subprocess: a regex that backtracks for hours cannot be interrupted here.
+    names = "/".join(f"$ABCDEFGHIJKLMNOPQRS{n}" for n in range(9))
+    code = (
+        "import sys; from gptme.guards import gh\n"
+        "for end in ('...$(git rev-parse HEAD)\"', '\"?x'):\n"
+        "    gh.evaluate('gh api \"repos/' + sys.argv[1] + end)\n"
+    )
+    subprocess.run([sys.executable, "-c", code, names], check=True, timeout=30)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        '>/dev/null $GH $SUB 1 -b "$(cmd)"',
+        'time -p $GH $SUB 1 -b "$(cmd)"',
+        '/usr/bin/time $GH $SUB 1 -b "$(cmd)"',
+        'coproc $GH $SUB 1 -b "$(cmd)"',
+        'env "A=;echo" $GH $SUB 1 -b "$(cmd)"',
+        'echo "$GH $SUB 1 $(cmd)" | sh',
+    ],
+)
+def test_read_does_not_vouch_for_a_computed_program(call: str) -> None:
+    assert gh.evaluate(f"gh pr view 1; {call}") is not None

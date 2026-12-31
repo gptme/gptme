@@ -12,6 +12,7 @@ import bisect
 import itertools
 import re
 import sys
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from .shell import Pipeline, Word, split_pipelines
@@ -283,13 +284,47 @@ def _drop_message_options(text: str) -> str:
     return _DATA_OPTION_TEXT_RE.sub(strip, text)
 
 
+def _drop_clobber_bars(text: str) -> str:
+    """Remove the ``|`` of each ``>|`` or ``N>|`` redirection.
+
+    It writes a file even under ``noclobber`` and is not a pipe. Only a ``>``
+    outside quotes and not escaped counts: ``\\>| cat`` pipes a ``>`` to cat.
+    ``>>|`` and ``&>|`` are syntax errors in bash and keep their bar.
+    """
+    if ">|" not in text:
+        return text
+    quote_at = _quote_state_at(text)
+    kept: list[str] = []
+    escaped = False
+    redirect = False  # the previous character is an operator `>` that may clobber
+    for i, ch in enumerate(text):
+        if ch == "|" and redirect:
+            redirect = False
+            continue
+        redirect = (
+            ch == ">"
+            and not escaped
+            and not quote_at[i]
+            and (i == 0 or text[i - 1] not in "<>&")
+        )
+        if escaped:
+            escaped = False
+        elif ch == "\\" and quote_at[i] != "'":
+            escaped = True
+        kept.append(ch)
+    return "".join(kept)
+
+
 def _live_text(command: str) -> str:
     """*command* without text that is plainly data.
 
     Quoted heredoc bodies and message text given to a data option are not a
-    pipeline: ``-m 'a | b'`` or a PR body table must not trip the guard.
+    pipeline: ``-m 'a | b'`` or a PR body table must not trip the guard. Nor is
+    the bar of a ``>|`` redirection.
     """
-    return _drop_message_options(_drop_heredocs(command, _is_message_heredoc))
+    return _drop_clobber_bars(
+        _drop_message_options(_drop_heredocs(command, _is_message_heredoc))
+    )
 
 
 _PIPE_RE = re.compile(r"(?<!\|)\|(?!\|)")
@@ -686,15 +721,41 @@ def _pipefail_before(pipelines: Sequence[Pipeline]) -> list[bool]:
     return result
 
 
-def evaluate(command: str) -> str | None:
-    """Return a generic deny reason for *command*, or None to allow it."""
-    if not _could_be_relevant(command):
+@dataclass(frozen=True)
+class Policy:
+    """Additional agent policy for the shared verification engine.
+
+    ``publication`` identifies stages that publish a result; ``claim`` identifies
+    stages whose success must gate *any* following command. Both receive parsed
+    shell words, with redirections removed. Leading assignments and wrappers such
+    as ``timeout 60`` stay in the stage, so the command need not be its first word.
+    They supplement the built-in rules.
+
+    ``relevant`` is a conservative text screen for the agent's names in unread
+    shell syntax. When it matches such syntax containing a pipe, evaluation
+    denies and rewriting abstains. Parsed commands always reach the callbacks.
+    Keep literal data out of the screen when possible.
+    """
+
+    publication: Callable[[Stage], bool]
+    claim: Callable[[Stage], bool]
+    relevant: Callable[[str], bool]
+
+
+def evaluate(command: str, *, policy: Policy | None = None) -> str | None:
+    """Return a deny reason, optionally extending the built-in publication policy."""
+    relevant = policy is not None and policy.relevant(command)
+    if policy is None and not _could_be_relevant(command):
         return None
     try:
         pipelines = split_pipelines(command, redirects=True, heredocs=True)
     except Exception:
         # Unsupported syntax or a tokenizer fault.
-        return UNSUPPORTED_REASON if _may_mask_known_check(command) else None
+        return (
+            UNSUPPORTED_REASON
+            if _may_mask_known_check(command) or (relevant and _has_pipe(command))
+            else None
+        )
 
     outside = {
         idx: stage
@@ -703,9 +764,9 @@ def evaluate(command: str) -> str | None:
         if _outside_grammar(stage, "<<" in command)
     }
     if _has_pipe(command) and outside:
-        if _may_mask_known_check(command):
+        if relevant or _may_mask_known_check(command):
             return UNSUPPORTED_REASON
-        masked = _masked(pipelines, _pipefail_before(pipelines))
+        masked = _masked(pipelines, _pipefail_before(pipelines), policy)
         if masked:
             # `time`, `[[` and a `{ ...; }` group change nothing about the
             # commands around them.
@@ -726,10 +787,18 @@ def evaluate(command: str) -> str | None:
                 return MASKED_REASON
         return None
 
-    return MASKED_REASON if _masked(pipelines, _pipefail_before(pipelines)) else None
+    return (
+        MASKED_REASON
+        if _masked(pipelines, _pipefail_before(pipelines), policy)
+        else None
+    )
 
 
-def _masked(pipelines: Sequence[Pipeline], pipefail: Sequence[bool]) -> dict[int, bool]:
+def _masked(
+    pipelines: Sequence[Pipeline],
+    pipefail: Sequence[bool],
+    policy: Policy | None = None,
+) -> dict[int, bool]:
     """Pipelines that hide a failure from a publication.
 
     Maps the index to whether stopping at that failure is enough: not when the
@@ -741,16 +810,25 @@ def _masked(pipelines: Sequence[Pipeline], pipefail: Sequence[bool]) -> dict[int
     count = len(pipelines)
     publishes = [False] * (count + 1)
     past_chain = [False] * (count + 1)
+    work_past_chain = [False] * (count + 1)
+    gated_stages = [
+        [
+            _is_gated(stage) or bool(policy and policy.publication(stage))
+            for stage in p.stages
+        ]
+        for p in pipelines
+    ]
     for idx in range(count - 1, -1, -1):
-        publishes[idx] = publishes[idx + 1] or any(
-            _is_gated(stage) for stage in pipelines[idx].stages
-        )
+        publishes[idx] = publishes[idx + 1] or any(gated_stages[idx])
         after = past_chain if pipelines[idx].separator == "&&" else publishes
         past_chain[idx] = after[idx + 1]
+        work_past_chain[idx] = idx + 1 < count and (
+            pipelines[idx].separator != "&&" or work_past_chain[idx + 1]
+        )
     for idx, pipeline in enumerate(pipelines):
         if len(pipeline.stages) < 2:
             continue
-        gated = [_is_gated(stage) for stage in pipeline.stages]
+        gated = gated_stages[idx]
         if sum(gated) > 1 or (
             any(gated)
             and any(
@@ -767,6 +845,9 @@ def _masked(pipelines: Sequence[Pipeline], pipefail: Sequence[bool]) -> dict[int
         exposed = past_chain[idx] if pipefail[idx] else publishes[idx + 1]
         if exposed and any(not _is_benign(stage) for stage in producers):
             found[idx] = True
+        claim_exposed = work_past_chain[idx] if pipefail[idx] else idx + 1 < count
+        if policy and claim_exposed and any(policy.claim(stage) for stage in producers):
+            found[idx] = True
     return found
 
 
@@ -777,7 +858,7 @@ def _has_fallback(pipelines: Sequence[Pipeline], idx: int) -> bool:
     return pipelines[idx].separator == "||"
 
 
-def rewrite(command: str) -> str | None:
+def rewrite(command: str, *, policy: Policy | None = None) -> str | None:
     """*command* with every masked check stopping the call when it fails.
 
     Each such pipeline ``P`` becomes
@@ -797,10 +878,10 @@ def rewrite(command: str) -> str | None:
     with the check's output already shown: cheaper than a denial, after which the
     check has to run again. None when more than that would change.
     """
-    if evaluate(command) != MASKED_REASON:
+    if evaluate(command, policy=policy) != MASKED_REASON:
         return None
     pipelines = split_pipelines(command, redirects=True, heredocs=True)
-    masked = _masked(pipelines, _pipefail_before(pipelines))
+    masked = _masked(pipelines, _pipefail_before(pipelines), policy)
     # A pipeline at or after unread syntax may sit inside a construct (`for ...; do
     # P | cat; done`) that the wrapper cannot enclose.
     first_outside = min(

@@ -2,7 +2,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from gptme.message import Message
-from gptme.tools.pruner import plan_tool_output_prune
+from gptme.tools.pruner import _parse_ranges, plan_tool_output_prune
 
 
 def test_plan_tool_output_prune_selects_requested_ranges(monkeypatch, tmp_path: Path):
@@ -42,3 +42,10 @@ def test_plan_tool_output_prune_skips_full_output_requests(monkeypatch):
         return_value="show the full output",
     ):
         assert plan_tool_output_prune("shell", "line 1\nline 2\n") is None
+
+
+def test_parse_ranges_rejects_booleans():
+    assert _parse_ranges('{"ranges": [[true, 2]]}', 5) is None
+    assert _parse_ranges('{"ranges": [[1, true]]}', 5) is None
+    assert _parse_ranges('{"ranges": [[false, true]]}', 5) is None
+    assert _parse_ranges('{"ranges": [[true, 2], [3, 4]]}', 5) == [(3, 4)]

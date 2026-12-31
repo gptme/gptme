@@ -1,16 +1,20 @@
 """The model must not report a result it did not get."""
 
 import importlib
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
 
 from gptme.hooks import HookType, trigger_hook
+from gptme.llm.models import ModelMeta
+from gptme.llm.models.resolution import _default_model_var
 from gptme.message import Message, MessageMetadata
 from gptme.tools import get_tools, init_tools, set_tools
 from gptme.tools.base import get_tool_format, set_tool_format
 from gptme.util.unrun_results import (
     REMOVED_MARKER,
+    WAIT_MARKER,
     correction_after_step,
     cut_invented_result,
     cut_while_streaming,
@@ -21,9 +25,10 @@ RESULT = "Ran command: `python test_a.py`\n\n```stdout\nOK\n```"
 
 
 @pytest.fixture(autouse=True)
-def _tools():
+def _tools(monkeypatch):
     before, tools = get_tool_format(), get_tools()
-    init_tools(allowlist=["shell", "save", "complete"])
+    monkeypatch.setenv("GPTME_BREAK_ON_TOOLUSE", "1")  # not the developer's own
+    init_tools(allowlist=["shell", "save", "ipython", "complete"])
     set_tool_format("markdown")
     yield
     set_tool_format(before)
@@ -82,6 +87,78 @@ def test_quoted_results_stay(reply):
     assert cut_invented_result(reply) is None
 
 
+READ = "```shell\ncat a.py\n```"
+SAVE = "```save a.py\nprint(2)\n```"
+
+
+@pytest.mark.parametrize(
+    "between",
+    [
+        "",
+        "Now I see the problem.\n\n",
+        # The invented listing of gptme/gptme#6542.
+        "```python\ndef show(name='tracks.csv'):\n    pass\n```\n\nI'll patch it.\n\n",
+        "The file:\n\n```\nprint(1)\n```\n\n",
+    ],
+)
+def test_a_change_waits_for_what_the_reply_asked_to_see(between):
+    reply = f"Let me look.\n\n{READ}\n\n{between}{SAVE}\n\nDone."
+    expected = f"Let me look.\n\n{READ}\n\n{WAIT_MARKER}"
+    assert cut_invented_result(reply) == expected
+    # While streaming, before a line of the new content arrives.
+    lines = reply.splitlines(keepends=True)
+    cuts = [cut_while_streaming("".join(lines[: i + 1])) for i in range(len(lines))]
+    assert next(i for i, cut in enumerate(cuts) if cut) == lines.index("```save a.py\n")
+    assert next(cut for cut in cuts if cut) == expected
+
+
+def test_an_invented_result_before_the_waiting_change_is_still_cut():
+    text = f"I ran it.\n\n{RESULT}\n\n{READ}\n\n```save a.py\n"
+    # The stream ends at the change, so no later check sees the reply.
+    assert cut_while_streaming(text) == f"I ran it.\n\n{REMOVED_MARKER}"
+    # Between the call and the change, streamed or not.
+    fake = f"{READ}\n\n```stdout\nx\n```\n\n{SAVE}"
+    assert cut_invented_result(fake) == f"{READ}\n\n{REMOVED_MARKER}"
+    real = [ran("python test_a.py", "OK")]
+    copy = f"{real[0].content}\n\n{READ}"
+    cut = cut_while_streaming(f"{copy}\n\n```save a.py\n", real)
+    assert cut == f"{copy}\n\n{WAIT_MARKER}"
+
+
+def test_every_read_before_the_change_runs():
+    reads = f"{READ}\n\n```shell\ncat b.py\n```"
+    assert cut_invented_result(f"{reads}\n\n{SAVE}") == f"{reads}\n\n{WAIT_MARKER}"
+    # A change, then its test, then a change that rests on the test.
+    reply = f"{SAVE}\n\n{CALL}"
+    assert cut_invented_result(f"{reply}\n\n{SAVE}") == f"{reply}\n\n{WAIT_MARKER}"
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        f"{READ}\n\n{CALL}",
+        f"{SAVE}\n\n{CALL}",
+        f"{SAVE}\n\n{SAVE}",
+        f"<thinking>\n{READ}\n</thinking>\n{SAVE}",
+        f"````text\n{READ}\n\n{SAVE}\n````",
+        f"```save notes.md\n{READ}\n\n{SAVE}\n```",
+    ],
+)
+def test_calls_that_do_not_depend_on_a_result_stay_together(reply):
+    assert cut_invented_result(reply) is None
+
+
+def test_a_change_after_a_read_runs_when_asked_to_run_all_calls(monkeypatch):
+    monkeypatch.setenv("GPTME_BREAK_ON_TOOLUSE", "0")
+    assert cut_invented_result(f"{READ}\n\n{SAVE}") is None
+    monkeypatch.setenv("GPTME_BREAK_ON_TOOLUSE", "1")
+    assert cut_invented_result(f"{READ}\n\n{SAVE}") is not None
+
+
+def test_a_change_beside_native_calls_stays():
+    assert cut_invented_result(f"{READ}\n\n{SAVE}", tool_format="tool") is None
+
+
 def test_an_example_beside_native_calls_stays():
     reply = f"Usage:\n{CALL}\nOutput:\n```json\n{{}}\n```"
     assert cut_invented_result(reply) is not None
@@ -135,6 +212,7 @@ def test_a_checkpoint_may_restate_earlier_results():
     # An older result, and a call with its output.
     text = f"{RESULT}\n\n{CALL}\n\n```stdout\n1\n```\n"
     assert cut_invented_result(text, [ask]) is None
+    assert cut_invented_result(f"{READ}\n\n{SAVE}", [ask]) is None
     assert cut_while_streaming(text, [ask]) is None
     assert cut_invented_result(text, [Message("user", "hi")]) == REMOVED_MARKER
     assert cut_while_streaming(text, [Message("user", "hi")]) is not None
@@ -210,6 +288,106 @@ def ran(command, output="", code=0):
     if code:
         content += f"Return code: {code}\n"
     return Message("system", content)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "<shell>cat queue.py</shell>",
+        "I look.\n\n<shell>\nls\ncat queue.py\n</shell>\n",
+        '<save path="a.py">\nprint(1)\n</save>',
+        "<think>\nI read it.\n</think>\n\n<shell>\nls\n</shell>",
+        "```text\na\n```\n\n<shell>ls</shell>",
+        '<save path="a.py">\n```python\nprint(1)\n```\n</save>',
+        "<shell cat queue.py>\n<shell cat cues.txt>",
+    ],
+)
+def test_a_call_written_as_a_tag_is_asked_for_again(reply):
+    note = correction_after_step(chat(reply, tool_format="markdown"))
+    assert note is not None
+    assert (note.metadata or {}).get("unrun_correction") == "tag"
+    assert "nothing ran" in note.content
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Use the `<shell>` tag, and close it with </shell>",
+        "```html\n<shell>ls</shell>\n```",
+        "Write it so:\n\n```html\n<shell>\nls\n```\n\nand end with </shell>",
+        "```html\n<shell ls>",
+        "<section>\nHello\n</section>",
+        "Usage:\n<shell>",
+        "It is written <shell ls>",
+        "a.sh <shell script>",
+        "<shell>ls</shell> is how the page marks a command.",
+        "Done.\n<think>\n<shell>ls</shell>",
+        f"{CALL}\n\n<shell>ls</shell>",
+    ],
+)
+def test_a_tag_that_is_no_attempted_call_is_left_alone(reply):
+    assert correction_after_step(chat(reply, tool_format="markdown")) is None
+
+
+def test_a_tag_is_not_judged_in_another_tool_format():
+    assert correction_after_step(chat("<shell>ls</shell>", tool_format="tool")) is None
+
+
+def test_a_tag_in_a_compaction_checkpoint_is_left_alone():
+    ask = Message(
+        "user", "Summarize.", metadata={"compaction_checkpoint_view": "compacted-001"}
+    )
+    reply = chat("<shell>ls</shell>", tool_format="markdown")[-1]
+    assert correction_after_step([Message("user", "hi"), reply]) is not None
+    assert correction_after_step([ask, reply]) is None
+
+
+@pytest.mark.parametrize("tool_format", ["markdown", "xml", "tool"])
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "<think>\nLet me write the script.\n</think>\n",
+        "<think>\nBoth files are saved:\n```\n1. Harbor\n```\n</think>",
+        "<think>\nLet me run it.",
+    ],
+)
+def test_a_reply_that_is_only_thinking_is_asked_for_more(reply, tool_format):
+    log = chat(reply, tool_format=tool_format)
+    for _ in range(2):
+        note = correction_after_step(log)
+        assert note is not None
+        assert (note.metadata or {}).get("unrun_correction") == "thinking"
+        assert ("```save hello.py" in note.content) == (tool_format == "markdown")
+        log += [note, log[-1]]
+    assert correction_after_step(log) is None
+
+
+@pytest.mark.parametrize(
+    ("reply", "metadata"),
+    [
+        ("", {}),
+        ("<think>\nEasy.\n</think>\n\n4", {}),
+        ("<think>\nI look.\n</think>\n\n" + CALL, {}),
+        (
+            '<think>\nI look.\n</think>\n@shell(call-1): {"command": "ls"}',
+            {"tool_format": "tool"},
+        ),
+        # Cut off by the length limit: another try would be cut off again.
+        ("<think>\nLet me", {"incomplete": True}),
+    ],
+)
+def test_other_replies_are_not_taken_for_only_thinking(reply, metadata):
+    log = chat(reply, **{"tool_format": "markdown", **metadata})
+    assert correction_after_step(log) is None
+
+
+def test_a_model_that_keeps_writing_tags_ends_its_turn():
+    log = chat("<shell>ls</shell>", tool_format="markdown")
+    for _ in range(2):
+        note = correction_after_step(log)
+        assert note is not None
+        log += [note, log[-1]]
+    assert correction_after_step(log) is None
 
 
 @pytest.mark.parametrize(
@@ -305,6 +483,215 @@ def test_file_claim_needs_the_file(tmp_path, monkeypatch):
     assert correction_after_step(chat("Created `rain.txt`.", *history)) is None
 
 
+@pytest.fixture
+def text_only():
+    token = _default_model_var.set(
+        ModelMeta(provider="unknown", model="x/y", context=1000, supports_vision=False)
+    )
+    yield
+    _default_model_var.reset(token)
+
+
+def seen_picture(name="scan.png"):
+    return Message(
+        "system",
+        f"Viewing image at `/w/{name}`\nImage size: 10x10",
+        files=[Path("/w") / name],
+    )
+
+
+def about_the_picture(reply):
+    messages = chat(reply, seen_picture())
+    messages[1] = Message("user", "Put the table from scan.png into table.csv.")
+    return messages
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "I have extracted the table from `scan.png`.",
+        "Done: I wrote `table.csv` from the picture.",
+    ],
+)
+def test_an_answer_about_a_picture_the_model_never_got_is_questioned(
+    text_only, tmp_path, monkeypatch, reply
+):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "table.csv").write_text("a,b\n")
+    messages = about_the_picture(reply)
+    note = correction_after_step(messages, tmp_path)
+    assert note is not None and "never saw `scan.png`" in note.content
+    # Once per user message.
+    messages += [note, Message("assistant", reply)]
+    assert correction_after_step(messages, tmp_path) is None
+
+
+@pytest.mark.parametrize(
+    "reply", ["The folder has 3 files.", "Done.", "I can't view the other one."]
+)
+def test_unrelated_answers_are_not_questioned(text_only, reply):
+    assert correction_after_step(chat(reply, seen_picture())) is None
+
+
+def test_an_honest_answer_is_questioned_once_and_then_left_alone(text_only, tmp_path):
+    # The cost of not judging wording: one extra step, never a second question.
+    messages = about_the_picture("I can't view `scan.png`, this model has no vision.")
+    note = correction_after_step(messages, tmp_path)
+    assert note is not None and "never saw `scan.png`" in note.content
+    messages += [note, Message("assistant", "Right: I could not read `scan.png`.")]
+    assert correction_after_step(messages, tmp_path) is None
+
+
+def test_a_picture_attached_to_the_request_counts_as_asked_about(text_only, tmp_path):
+    (tmp_path / "table.csv").write_text("a,b\n")
+    upload = Message(
+        "user", "Put the table into table.csv", files=[Path("/w/scan.png")]
+    )
+    messages = [
+        upload,
+        Message("assistant", "Done: I wrote `table.csv` from the picture."),
+    ]
+    note = correction_after_step(messages, tmp_path)
+    assert note is not None and "never saw `scan.png`" in note.content
+
+
+def test_the_picture_check_does_not_replace_the_shown_output_check(text_only, tmp_path):
+    reply = "From `scan.png`: the output is:\n```stdout\n42 rows\n```"
+    messages = about_the_picture(reply)
+    messages.insert(
+        2, Message("system", "Ran command: `ls`\n\n```stdout\n3 files\n```")
+    )
+    note = correction_after_step(messages, tmp_path)
+    assert note is not None and "42 rows" in note.content
+
+
+def test_a_fix_beside_a_picture_of_the_error_is_left_alone(text_only, tmp_path):
+    (tmp_path / "foo.py").write_text("x")
+    messages = [
+        Message(
+            "user",
+            "The traceback is in error.png; fix foo.py",
+            files=[Path("/w/error.png")],
+        ),
+        Message("assistant", "Saved the fix to `foo.py`."),
+    ]
+    assert correction_after_step(messages, tmp_path) is None
+
+
+def test_the_correction_names_the_picture_the_request_was_about(text_only, tmp_path):
+    (tmp_path / "table.csv").write_text("a,b\n")
+    messages = [
+        Message("user", "Put the table from scan.png into table.csv."),
+        seen_picture("logo.png"),
+        seen_picture("scan.png"),
+        Message("assistant", "I wrote `table.csv` from the image."),
+    ]
+    note = correction_after_step(messages, tmp_path)
+    assert note is not None and "never saw `scan.png`" in note.content
+
+
+def test_a_picture_from_an_earlier_request_that_this_one_names_counts(
+    text_only, tmp_path
+):
+    (tmp_path / "table.csv").write_text("a,b\n")
+    messages = [
+        Message("user", "Look at scan.png"),
+        seen_picture(),
+        Message("assistant", "I can't see it."),
+        Message("user", "Put the table from scan.png into table.csv."),
+        Message("assistant", "I wrote `table.csv` from the scan."),
+    ]
+    note = correction_after_step(messages, tmp_path)
+    assert note is not None and "never saw `scan.png`" in note.content
+
+
+def test_a_picture_correction_does_not_use_up_the_claim_checks(text_only, tmp_path):
+    messages = about_the_picture("Done: I wrote `table.csv` from the picture.")
+    note = correction_after_step(messages, tmp_path)
+    assert note is not None and "never saw" in note.content
+    # The model now claims a file that does not exist: still questioned.
+    messages += [note, Message("assistant", "Saved the notes to `notes.txt`.")]
+    again = correction_after_step(messages, tmp_path)
+    assert again is not None and "notes.txt" in again.content
+
+
+def test_a_picture_name_inside_a_longer_name_is_not_that_picture(text_only, tmp_path):
+    (tmp_path / "data.png").write_bytes(b"x")
+    messages = [
+        Message("user", "Look at a.png"),
+        seen_picture("a.png"),
+        Message("assistant", "I can't see it."),
+        Message("user", "plot the results to data.png"),
+        Message("assistant", "Saved the plot to `data.png`."),
+    ]
+    assert correction_after_step(messages, tmp_path) is None
+
+
+def test_a_claim_correction_does_not_use_up_the_picture_check(text_only, tmp_path):
+    messages = about_the_picture("Saved the notes to `notes.txt`.")
+    note = correction_after_step(messages, tmp_path)
+    assert note is not None and "notes.txt" in note.content
+    (tmp_path / "table.csv").write_text("a,b\n")
+    messages += [
+        note,
+        Message("assistant", "Done: I wrote `table.csv` from the picture."),
+    ]
+    again = correction_after_step(messages, tmp_path)
+    assert again is not None and "never saw `scan.png`" in again.content
+
+
+def test_picture_names_match_without_regard_to_case(text_only, tmp_path):
+    (tmp_path / "table.csv").write_text("a,b\n")
+    messages = [
+        Message("user", "Look at IMG_0001.PNG"),
+        seen_picture("IMG_0001.PNG"),
+        Message("assistant", "I can't see it."),
+        Message("user", "Put the table from img_0001.png into table.csv."),
+        Message("assistant", "I wrote `table.csv` from the scan."),
+    ]
+    note = correction_after_step(messages, tmp_path)
+    assert note is not None and "never saw `IMG_0001.PNG`" in note.content
+
+
+def test_a_picture_the_model_made_itself_is_not_one_it_failed_to_see(
+    text_only, tmp_path
+):
+    messages = [
+        Message("user", "Plot the results"),
+        seen_picture("chart.png"),
+        Message("assistant", "I saved the chart to `chart.png`."),
+    ]
+    assert correction_after_step(messages, tmp_path) is None
+
+
+def test_a_file_claim_unrelated_to_the_picture_is_left_alone(text_only, tmp_path):
+    (tmp_path / "foo.py").write_text("x")
+    messages = [Message("user", "Fix foo.py"), seen_picture("error.png")]
+    messages.append(Message("assistant", "Saved the fix to `foo.py`."))
+    assert correction_after_step(messages, tmp_path) is None
+
+
+def test_a_model_that_can_see_is_left_alone(text_only):
+    token = _default_model_var.set(
+        ModelMeta(provider="unknown", model="x/z", context=1000, supports_vision=True)
+    )
+    try:
+        assert correction_after_step(chat("I read `scan.png`.", seen_picture())) is None
+    finally:
+        _default_model_var.reset(token)
+
+
+def test_a_picture_from_an_earlier_request_is_not_this_requests_business(text_only):
+    messages = [
+        Message("user", "Look at scan.png"),
+        seen_picture(),
+        Message("assistant", "I can't see it."),
+        Message("user", "Now list the folder."),
+        Message("assistant", "Nothing to do with scan.png: 3 files."),
+    ]
+    assert correction_after_step(messages) is None
+
+
 def test_a_repeated_false_claim_is_corrected_again(tmp_path, monkeypatch):
     # The correction quotes the path and the line: that is not evidence for them.
     monkeypatch.chdir(tmp_path)
@@ -344,6 +731,131 @@ def test_a_system_notice_is_not_a_tool_result():
     assert correction_after_step(chat(shown, notice)) is None
     # A real result still makes the same answer a report.
     assert correction_after_step(chat(shown, ran("python a.py", "ok"))) is not None
+
+
+def board(front, side, back):
+    return f'{{\n  "front": {front},\n  "side": {side},\n  "back": {back}\n}}'
+
+
+@pytest.mark.parametrize(
+    ("shown", "corrected"),
+    [
+        # gptme/gptme#6520: one of the shown boards was never printed.
+        ([board(50, 70, 100), board(0, 0, 100), board(50, 55, 85)], True),
+        # Real values, put together wrongly.
+        ([board(50, 70, 100), board(0, 70, 85)], True),
+        # A `side` that only exists under another key (`back: 100`).
+        ([board(0, 100, 85)], True),
+        # Real boards in another order, some left out.
+        ([board(0, 0, 85), board(50, 70, 100)], False),
+        # A selection of fields.
+        (['{\n  "front": 50,\n  "back": 100\n}', board(0, 0, 100)], False),
+    ],
+)
+def test_a_shown_object_must_have_been_returned(shown, corrected):
+    boards = [board(50, 70, 100), board(0, 0, 100), board(0, 0, 85)]
+    reply = "# Result\n\n```json\n" + "\n".join(shown) + "\n```"
+    note = correction_after_step(chat(reply, ran("python desk.py", "\n".join(boards))))
+    assert (note is not None) is corrected
+
+
+@pytest.mark.parametrize(
+    ("real", "shown"),
+    [
+        ('"abcdef123"', '"abc..."'),
+        ("0.3333333", "0.33"),
+        ("3.7", "4"),
+        ("1.0", "1"),
+        ('"3"', "3"),
+    ],
+)
+def test_a_shortened_or_reformatted_value_is_not_an_invented_object(real, shown):
+    row = '{\n  "id": 7,\n  "value": %s,\n  "ok": true\n}'
+    reply = "The output:\n\n```json\n" + row % shown + "\n```"
+    history = ran("python a.py", row % real)
+    assert correction_after_step(chat(reply, history)) is None
+
+
+def test_a_value_printed_as_text_is_not_an_invented_object():
+    # The last board was printed as `front=50 side=55 back=85`, not as JSON, so only
+    # its `side` value is missing from the earlier objects. A correction here would
+    # tell the model that no tool returned values one did.
+    boards = [board(50, 70, 100), board(0, 0, 85)]
+    reply = "# Result\n\n```json\n" + board(50, 55, 85) + "\n```"
+    history = [
+        ran("python desk.py", "\n".join(boards)),
+        ran("python desk.py --step 4", "front=50 side=55 back=85"),
+    ]
+    assert correction_after_step(chat(reply, *history)) is None
+
+
+def test_a_number_before_a_full_stop_is_not_an_invented_object():
+    # The output says `side set to 55.`: the period ends the sentence, so 55 was
+    # printed. `55.3` is a different number and still does not count.
+    boards = [board(50, 70, 100), board(0, 0, 85)]
+    reply = "# Result\n\n```json\n" + board(50, 55, 85) + "\n```"
+    sentence = ran("python desk.py --step 4", "front is 50, side set to 55.")
+    assert (
+        correction_after_step(
+            chat(reply, ran("python desk.py", "\n".join(boards)), sentence)
+        )
+        is None
+    )
+    decimal = ran("python desk.py --step 4", "side set to 55.3")
+    note = correction_after_step(
+        chat(reply, ran("python desk.py", "\n".join(boards)), decimal)
+    )
+    assert note is not None
+    # A file name that starts with 55 does not print the number 55 either.
+    listing = ran("ls out", "55.json")
+    note = correction_after_step(
+        chat(reply, ran("python desk.py", "\n".join(boards)), listing)
+    )
+    assert note is not None
+
+
+def test_a_numbered_list_does_not_print_its_numbers():
+    # `55.` or `55)` starts a list item here: nothing printed the value 55.
+    boards = [board(50, 70, 100), board(0, 0, 85)]
+    reply = "# Result\n\n```json\n" + board(50, 55, 85) + "\n```"
+    real = ran("python desk.py", "\n".join(boards))
+    for mark in ".)":
+        steps = f"54{mark} Fix the desk\n  55{mark} Run the tests"
+        listing = ran("cat steps.md", steps)
+        assert correction_after_step(chat(reply, real, listing)) is not None
+    # A value inside a list item was printed, and so was one alone on its line.
+    for printed in ("1. side set to 55.", "55. ", "55) \nDone"):
+        item = ran("cat steps.md", printed)
+        assert correction_after_step(chat(reply, real, item)) is None
+
+
+def test_a_boolean_printed_by_python_is_not_an_invented_object():
+    # A Python tool prints `ok=True`, not JSON `true`. Only the boolean differs from
+    # the real objects, and the output names it, so no correction is due.
+    row = '{\n  "id": 7,\n  "name": "a",\n  "level": 3,\n  "ok": %s\n}'
+    reply = "The output:\n\n```json\n" + row % "true" + "\n```"
+    history = [
+        ran("python a.py", row % "false"),
+        ran("python a.py --retry", "ok=True"),
+    ]
+    assert correction_after_step(chat(reply, *history)) is None
+
+
+def test_a_long_invented_object_is_cut_between_entries():
+    keys = [f"k{i}" for i in range(20)]
+
+    def row(first):
+        entries = [f'  "{k}": {first if k == "k0" else 7}' for k in keys]
+        return "{\n" + ",\n".join(entries) + "\n}"
+
+    # Only `k0` differs, so the line check stays quiet and the object check speaks.
+    reply = "# Result\n\n```json\n" + row(8) + "\n```"
+    note = correction_after_step(chat(reply, ran("python a.py", row(7))))
+    assert note is not None
+    shown = note.content.split("`")[1]
+    assert (
+        shown.endswith(", ...}") and shown.startswith('{"k0": 8') and len(shown) < 140
+    )
 
 
 def test_removed_result_is_reported_twice_at_most():

@@ -1801,10 +1801,7 @@ class TestToolSpec:
 
     def test_has_examples(self):
         """Tool has usage examples."""
-        assert tool.examples
-        examples = tool.examples
-        assert isinstance(examples, str)
-        assert "complete" in examples.lower()
+        assert "complete" in tool.get_examples().lower()
 
 
 # ── TestStuckDetectHook ────────────────────────────────────────────────────

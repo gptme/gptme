@@ -34,7 +34,8 @@ def _get_matching_messages(
     if not query.strip():
         return []
     matching = []
-    for i, msg in enumerate(log_manager.log):
+    # Not .log: after a compaction, that is a summary and what came after it.
+    for i, msg in enumerate(log_manager.full_log):
         if msg.role == "system" and not system:
             continue
         if not isinstance(msg.content, str):
@@ -732,7 +733,7 @@ def print_chat(
             raise ValueError(
                 f"{', '.join(unsupported)} not supported for another harness's "
                 "session; it reads the most recent messages (use max_results, "
-                "full and max_chars)"
+                "full=True and max_chars)"
             )
         for ext in external.read(max_results):
             text = str(ext.get("content") or "")
@@ -753,11 +754,12 @@ def print_chat(
         return
 
     log_path = Path(conv.path)
-    logmanager = LogManager.load(log_path, lock=False)
+    # Not .log: after a compaction, that is a summary and what came after it.
+    log = LogManager.load(log_path, lock=False).full_log
     print(f"Reading conversation: {conv.name} ({conv.id})")
     messages = [
         (number, msg)
-        for number, msg in enumerate(logmanager.log, 1)
+        for number, msg in enumerate(log, 1)
         if msg.role != "system" or incl_system
     ]
     start = start_message or 1
@@ -766,7 +768,7 @@ def print_chat(
         len(messages),
     )
     # An out-of-range start is an empty page, even if context was requested.
-    if start > len(logmanager.log):
+    if start > len(log):
         return
     first = max(0, anchor - context_messages)
     for number, msg in messages[first : first + max_results]:
@@ -1134,11 +1136,13 @@ def conversation_stats(
 
     # Histogram window: match the --since window (or default to 14 days).
     # Cap at 365 to avoid thousands of output lines for old --since dates.
-    if since_ts:
-        hist_days = min(
-            365,
-            max(1, (now - datetime.fromtimestamp(since_ts, tz=timezone.utc)).days),
-        )
+    if since_ts is not None and since is not None:
+        cutoff = datetime.fromtimestamp(since_ts, tz=timezone.utc)
+        days = (now - cutoff).days
+        # A calendar date includes both the start day and today.
+        if not since.endswith("d"):
+            days += 1
+        hist_days = min(365, max(1, days))
     else:
         hist_days = 14
 

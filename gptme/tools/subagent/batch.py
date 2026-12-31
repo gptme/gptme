@@ -24,9 +24,14 @@ from pathlib import Path
 from typing import Literal, cast
 
 from .api import _cancel_subagent as subagent_cancel
-from .api import _pipeline_subprocess_registration, _without_inprocess_cwd_pin
+from .api import (
+    _find_subagent,
+    _pipeline_subprocess_registration,
+    _without_inprocess_cwd_pin,
+)
 from .api import _spawn_subagent as subagent
 from .api import _wait_subagent as subagent_wait
+from .hooks import mark_result_delivered
 from .types import ReturnType, Subagent, SubagentBudget
 
 logger = logging.getLogger(__name__)
@@ -91,6 +96,21 @@ def _parse_result(result_dict: dict, output_schema: "type | dict | None") -> dic
     return out
 
 
+def _mark_delivered(run: Subagent | None, status: str) -> None:
+    """Drop the completion notice of a result the parent is about to receive.
+
+    ``status`` can be a placeholder (a batch timeout or a sibling's failure).
+    Then the parent does not have the run's own outcome, and its notice stays.
+    """
+    if run is None:
+        return
+    # Every notice follows a published outcome, so without one there is nothing
+    # to drop.
+    outcome = run._cached_result(exact=True)
+    if outcome is not None and outcome.status == status:
+        mark_result_delivered(run)
+
+
 @dataclass
 class BatchJob:
     """Manages a batch of subagents for parallel execution.
@@ -106,6 +126,15 @@ class BatchJob:
     budget: SubagentBudget | None = field(default=None)
     _lock: threading.Lock = field(default_factory=threading.Lock)
     _budget_recorded_ids: set = field(default_factory=set, init=False, repr=False)
+    # The runs behind ``results``. An ID alone can mean a later continuation.
+    _runs: dict[str, Subagent | None] = field(
+        default_factory=dict, init=False, repr=False
+    )
+
+    def _track_runs(self, agent_ids: list[str]) -> None:
+        """Remember which runs a wait is about to collect."""
+        for aid in agent_ids:
+            self._runs[aid] = _find_subagent(aid, newest=True)
 
     @_without_inprocess_cwd_pin
     def wait_all(
@@ -207,10 +236,8 @@ class BatchJob:
         # _wait_one threads (ThreadPoolExecutor.__exit__ calls shutdown(wait=True)).
         pool = ThreadPoolExecutor(max_workers=len(self.agent_ids) or 1)
         try:
-            futures = {
-                pool.submit(
-                    contextvars.copy_context().run, _wait_one, aid, deadline
-                ): aid
+            to_wait = [
+                aid
                 for aid in self.agent_ids
                 # Re-wait agents whose previous wait_all() call timed out, or
                 # whose post-cancel sweep left a synthetic "cancelled" placeholder
@@ -219,6 +246,13 @@ class BatchJob:
                 # eventually finishes in a later call.
                 if aid not in self.results
                 or self.results[aid].status in ("timeout", "cancelled")
+            ]
+            self._track_runs(to_wait)
+            futures = {
+                pool.submit(
+                    contextvars.copy_context().run, _wait_one, aid, deadline
+                ): aid
+                for aid in to_wait
             }
             # Reverse lookup so the cancel_on_failure path can collect real
             # results from concurrently-completed futures before writing synthetic
@@ -331,6 +365,8 @@ class BatchJob:
                             pass
 
         raw = {aid: asdict(r) for aid, r in self.results.items()}
+        for aid, r in list(self.results.items()):
+            _mark_delivered(self._runs.get(aid), r.status)
 
         # Record output tokens from completed agents into the shared budget.
         # Track per-agent IDs so repeated wait_all() calls (e.g. after a timeout
@@ -482,13 +518,15 @@ class BatchJob:
 
         # If any result is already cached, return it immediately.
         with self._lock:
-            for aid in self.agent_ids:
-                if aid in self.results:
-                    raw = asdict(self.results[aid])
-                    if self.output_schema is not None:
-                        raw = _parse_result(raw, self.output_schema)
-                    return aid, raw
+            stored = next((aid for aid in self.agent_ids if aid in self.results), None)
             pending = [aid for aid in self.agent_ids if aid not in self.results]
+        if stored is not None:
+            _mark_delivered(self._runs.get(stored), self.results[stored].status)
+            raw = asdict(self.results[stored])
+            if self.output_schema is not None:
+                raw = _parse_result(raw, self.output_schema)
+            return stored, raw
+        self._track_runs(pending)
 
         threads = [
             # Each worker runs in a copy of the caller's context, so
@@ -510,6 +548,7 @@ class BatchJob:
             )
 
         first_id, first_ret = first_result[0]
+        _mark_delivered(self._runs.get(first_id), first_ret.status)
         raw = asdict(first_ret)
         if self.output_schema is not None:
             raw = _parse_result(raw, self.output_schema)
@@ -919,6 +958,9 @@ def _subagent_parallel_capped(
     deadline = time.monotonic() + timeout
     results_map: dict[str, dict] = {}
     results_lock = threading.Lock()
+    # The runs spawned here. An ID alone could also name an older run, or another
+    # conversation's.
+    runs: dict[str, Subagent | None] = {}
     cancel_event = threading.Event()
     # Track agents currently blocked in subagent_wait() so we can cancel them
     # immediately when cancel_on_failure fires, rather than waiting for their
@@ -970,7 +1012,7 @@ def _subagent_parallel_capped(
             )
 
         try:
-            subagent(
+            runs[agent_id] = subagent(
                 agent_id=agent_id,
                 prompt=prompt,
                 use_subprocess=use_subprocess,
@@ -1126,6 +1168,8 @@ def _subagent_parallel_capped(
         # cannot mutate the shared budget after this function returns.
         pool.shutdown(wait=not _timed_out, cancel_futures=_timed_out)
 
+    for aid, result in results_map.items():
+        _mark_delivered(runs.get(aid), result.get("status", "failure"))
     raw_results = [
         results_map.get(
             aid, asdict(ReturnType("failure", "No result (timeout or missing)"))
@@ -1336,9 +1380,16 @@ def subagent_pipeline(
     pending: dict[int, _PipelineStage] = {}
     pending_lock = threading.Lock()
 
-    def publish_result(item_idx: int, stage_idx: int, result: dict) -> None:
+    # Stages whose own outcome this call returns.
+    published: list[tuple[_PipelineStage, str]] = []
+
+    def publish_result(
+        item_idx: int, stage_idx: int, result: dict, stage: _PipelineStage | None = None
+    ) -> None:
         """Record a stage's terminal result; the caller holds results_lock."""
         all_results[item_idx][stage_idx] = result
+        if stage is not None:
+            published.append((stage, result.get("status", "failure")))
         if result.get("status") != "success":
             for remaining in range(stage_idx + 1, len(stages)):
                 all_results[item_idx][remaining] = {
@@ -1483,7 +1534,7 @@ def subagent_pipeline(
                     # Publish before releasing pending_lock: once the stage
                     # leaves pending, the timeout sweep cannot report it.
                     with results_lock:
-                        publish_result(item_idx, stage_idx, result)
+                        publish_result(item_idx, stage_idx, result, stage)
             if result.get("status") != "success":
                 return
             prev_result_text = result.get("result") or ""
@@ -1529,7 +1580,7 @@ def subagent_pipeline(
             idx = stage.stage_idx
             if result is None or idx is None or all_results[item_idx][idx] is not None:
                 continue
-            publish_result(item_idx, idx, result)
+            publish_result(item_idx, idx, result, stage)
         # Fill any missing results (thread timed out before join). Threads may
         # continue running after this point, so return a deep-copied snapshot
         # rather than the mutable worker-owned result matrix.
@@ -1549,4 +1600,9 @@ def subagent_pipeline(
                     all_results[item_idx][final_idx] or {}, output_schema
                 )
 
-        return copy.deepcopy(cast(list[list[dict]], all_results))
+        snapshot = copy.deepcopy(cast(list[list[dict]], all_results))
+        returned = list(published)
+
+    for stage, status in returned:
+        _mark_delivered(stage.attempt, status)
+    return snapshot

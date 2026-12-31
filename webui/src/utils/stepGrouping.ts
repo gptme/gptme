@@ -152,8 +152,14 @@ function isRequestError(message: Message): boolean {
 function isEndedCommand(message: Message | undefined): boolean {
   return (
     message?.role === 'system' &&
-    message.call_id != null &&
-    message.content.startsWith('Tool call interrupted before it returned a result: the process')
+    ((message.call_id != null &&
+      message.content.startsWith(
+        'Tool call interrupted before it returned a result: the process'
+      )) ||
+      // A background job, whose own call was answered long ago (`_report_lost_jobs`).
+      message.content.startsWith(
+        'The gptme server restarted before it could report background shell job #'
+      ))
   );
 }
 
@@ -202,7 +208,8 @@ export function buildStepRoles(
     // Collect visible (non-hidden) indices in this range.
     const visibleIndices: number[] = [];
     for (let k = i + 1; k < j; k++) {
-      if (!isHidden(k)) {
+      // The answer to a slash command is no step of the assistant's work.
+      if (!isHidden(k) && !messages[k].metadata?.command_output) {
         visibleIndices.push(k);
       }
     }

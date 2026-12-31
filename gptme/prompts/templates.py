@@ -9,7 +9,7 @@ from ..config import ProjectConfig, get_config, get_project_config
 from ..dirs import get_project_git_dir
 from ..llm.models import get_model
 from ..message import Message
-from ..tools import FUNCTION_CALL_TOOL, ToolFormat, ToolSpec, tools_loaded_as
+from ..tools import FUNCTION_CALL_TOOL, ToolFormat, ToolSpec, ToolUse, tools_loaded_as
 from ..util import clock, path_with_tilde
 from ..util.workspace import current_workspace, workspace_scope
 from . import _xml_section
@@ -150,10 +150,12 @@ Always consider the full range of your available tools and abilities when approa
     # Codex found ending on an offer/question instead of an action to be the
     # shared weakness, not a per-backend one.
     next_step_guidance = (
-        "End with a concrete next step (a command or specific action), not an offer to elaborate."
+        "End with a concrete next step (a command or specific action), not an offer to elaborate. "
+        "If you found a problem you were not asked to fix, name the fix; do not apply it."
         if compact
         else """End your response with a concrete next step: a command to run, a file to change, or a specific action to take.
-Do not end with an offer to elaborate ("I can give you a patch if you want") or a generic suggestion."""
+Do not end with an offer to elaborate ("I can explain more if you want") or a generic suggestion.
+If you found a problem the user did not ask you to fix, the next step is to name the fix in your reply, not to apply it."""
     )
     if interactive:
         next_step_guidance += (
@@ -217,7 +219,8 @@ If you could only check helper functions, simulate state by hand, or skip a step
         if has_patch:
             bullets.append(
                 "- **patch**: targeted edits to existing files (conflict-marker format). "
-                "Read the file first so context lines match; do not use patch on CSV/Excel/JSON cells."
+                "Read the file first so context lines match; "
+                "do not use patch on CSV/Excel cells or large JSON datasets."
             )
         if has_save:
             bullets.append(
@@ -300,6 +303,7 @@ You are in non-interactive mode. The user is not available to provide feedback.
 All code blocks you suggest will be automatically executed.
 Do not provide examples or ask for permission before running commands.
 Proceed directly with the most appropriate actions to complete the task.
+The task is what the user asked for. A request to run, check, compare or explain something is complete once you have answered it, without editing files.
 """.strip()
 
     projectdir = _get_project_dir()
@@ -518,6 +522,72 @@ def prompt_project(
         )
 
 
+# Exchanges that show the call syntax when examples are left out:
+# (request, tool, args, content).
+_CALL_FORMAT_SAMPLES: list[tuple[str, str, list[str], str]] = [
+    ("read the readme", "read", [], "README.md"),
+    (
+        "write a hello world script to hello.py",
+        "save",
+        ["hello.py"],
+        'print("Hello world")',
+    ),
+    # Its instructions name the conflict markers but don't show them.
+    (
+        "make hello.py greet Bob",
+        "patch",
+        ["hello.py"],
+        '<<<<<<< ORIGINAL\nprint("Hello world")\n=======\n'
+        'print("Hello Bob")\n>>>>>>> UPDATED',
+    ),
+    ("list the files", "shell", [], "ls"),
+    ("add 1 and 1", "ipython", [], "1 + 1"),
+]
+
+
+def _call_format_note(tools: list[ToolSpec], tool_format: ToolFormat) -> str:
+    """Show basic tool calls as text, for prompts that leave out the examples.
+
+    Without a call to copy, a model trained on native tool calls answers with
+    its own call markup, which gptme does not run in a text format. Some hosts
+    even remove that markup, so the reply is empty. The calls are written as
+    answers to a user: listing them without the exchange worked less often.
+    """
+    names = {tool.name for tool in tools}
+    calls = "\n".join(
+        f"> User: {request}\n> Assistant:\n"
+        + ToolUse(name, args, content).to_output(tool_format)
+        for request, name, args, content in _CALL_FORMAT_SAMPLES
+        if name in names
+    )
+    if not calls:
+        # None of the sampled tools: the loaded tool's own example is the only
+        # source of its real arguments and body (a bare block would not run).
+        calls = next(
+            (
+                example
+                for tool in tools
+                if tool.block_types
+                and (example := tool.get_examples(tool_format).strip())
+            ),
+            "",
+        )
+        if not calls:
+            return ""
+    if tool_format == "xml":
+        return (
+            "\n<call-format>\nCall tools by writing them in your reply, "
+            f"exactly like this:\n\n{calls}\n\n"
+            "No other call syntax works.\n</call-format>"
+        )
+    return (
+        "\n\n## How to call a tool\n\n"
+        "Write the call in your reply as a code block whose language tag is the "
+        f"tool name, exactly like this:\n\n{calls}\n\n"
+        "No other call syntax works."
+    )
+
+
 def prompt_tools(
     tools: list[ToolSpec],
     tool_format: ToolFormat = "markdown",
@@ -531,7 +601,8 @@ def prompt_tools(
     (e.g. `@shell: {}`) are redundant and bloat every step's input prefix.
 
     For text-based formats (markdown/xml), examples are kept because they serve
-    as syntax documentation in the system prompt.
+    as syntax documentation in the system prompt. With ``examples=False`` those
+    formats still get a few sample calls, since nothing else shows the syntax.
     """
     if examples and tool_format == "tool":
         logger.debug("Skipping tool examples for native tool-calling format")
@@ -555,6 +626,8 @@ def prompt_tools(
     # (`@shell: {}`). Render against the tools being described instead.
     with tools_loaded_as(tools):
         docs = "".join(tool.get_tool_prompt(examples, tool_format) for tool in tools)
+        if not examples and tool_format != "tool":
+            docs += _call_format_note(tools, tool_format)
     if tool_format == "xml":
         prompt = f"<tools>{docs}\n</tools>"
     else:

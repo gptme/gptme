@@ -10,7 +10,7 @@ import json
 import pytest
 
 from gptme.logmanager import LogManager
-from gptme.message import Message
+from gptme.message import Message, msgs_to_toml, toml_to_msgs
 
 
 def _rewrite_undo(m: LogManager) -> None:
@@ -21,6 +21,11 @@ def _rewrite_edit(m: LogManager) -> None:
     msgs = list(m.log.messages)
     msgs[-1] = msgs[-1].replace(content="a2-edited")
     m.edit(msgs)
+
+
+def _rewrite_edit_command(m: LogManager) -> None:
+    toml = msgs_to_toml(reversed(m.log))
+    m.edit(list(reversed(toml_to_msgs(toml.replace("a2", "a2-edited")))))
 
 
 def _rewrite_insert_after(m: LogManager) -> None:
@@ -45,6 +50,7 @@ def _rewrite_fork(m: LogManager) -> None:
     [
         _rewrite_undo,
         _rewrite_edit,
+        _rewrite_edit_command,
         _rewrite_insert_after,
         _rewrite_map_logs,
         _rewrite_branch,
@@ -62,7 +68,7 @@ def test_rewrite_keeps_unknown_fields_on_untouched_rows(tmp_path, monkeypatch, r
         "role": "user",
         "content": "u1",
         "timestamp": "2026-01-01T00:00:01+00:00",
-        "future_field": {"x": 1},
+        "future_field": {"x": 1, "none": None, "text": '"é"\n'},
     }
     rows = [
         {"role": "system", "content": "sys", "timestamp": "2026-01-01T00:00:00+00:00"},
@@ -126,3 +132,21 @@ def test_editing_a_row_drops_its_unknown_fields(tmp_path):
     assert msg.replace(pinned=True).to_dict()["future_field"] == 1
     assert "future_field" not in msg.replace(content="edited").to_dict()
     assert "future_field" not in dataclasses.replace(msg, content="x").to_dict()
+    for restore in (toml_to_msgs, lambda toml: [Message.from_toml(toml)]):
+        toml = msgs_to_toml([msg]) if restore is toml_to_msgs else msg.to_toml()
+        assert restore(toml)[0].to_dict() == msg.to_dict()
+        edited = restore(toml.replace("u1", "edited"))[0].to_dict()
+        assert edited["content"] == "edited"
+        assert "future_field" not in edited
+
+
+@pytest.mark.parametrize("line", ["", 'unknown_fields = "{"', 'unknown_fields = "[1]"'])
+def test_a_broken_line_of_unknown_fields_is_left_out(line):
+    msg = Message(
+        "user", "u1", unknown_fields={"future_field": 1}, _unknown_fields_content="u1"
+    )
+    toml = msgs_to_toml([msg])
+    [written] = [x for x in toml.splitlines() if x.startswith("unknown_fields = ")]
+    [restored] = toml_to_msgs(toml.replace(written, line))
+    assert restored.content == "u1"
+    assert "future_field" not in restored.to_dict()

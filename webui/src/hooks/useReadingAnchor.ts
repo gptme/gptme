@@ -281,8 +281,13 @@ export function useReadingAnchor<TScroll extends Element, TItem extends Element>
       // The viewport changed size, or the list changed height.
       const onLayout = () => {
         if (widthChanged()) {
-          if (leftVacuousBottom()) remember();
-          hold();
+          // Nothing is above that reader, so there is no place to hold. Holding the
+          // top would undo the scroll to the end of a chat that just loaded.
+          if (leftVacuousBottom()) {
+            release();
+            width = container.clientWidth;
+            remember();
+          } else hold();
         }
         // Content rewrapped during a hold: correct it straight away.
         else if (holdFrame !== null) restore();

@@ -322,6 +322,10 @@ class TestPromptGptme:
             0
         ].content
         assert "leave files unchanged" in content
+        # The next-step rule used to push for a patch nobody asked for (#6543).
+        assert "I can give you a patch" not in content
+        assert "name the fix" in content
+        assert ("without editing files" in content) is not interactive
         assert "existing defaults" in content
         assert "real implementation" in content
         assert "skipped" in content and "&&" in content
@@ -1291,9 +1295,9 @@ class TestPromptGptmeEditingGuidance:
                     "patch tool",
                     "save tool",
                     "Code Editing Strategy",
-                    "do not use patch on CSV/Excel/JSON cells",
+                    "do not use patch on CSV/Excel cells or large JSON datasets",
                 ],
-                ["show the changes clearly"],
+                ["show the changes clearly", "CSV/Excel/JSON cells"],
             ),
             # Patch only
             (
@@ -1301,9 +1305,9 @@ class TestPromptGptmeEditingGuidance:
                 [
                     "patch tool",
                     "Code Editing Strategy",
-                    "do not use patch on CSV/Excel/JSON cells",
+                    "do not use patch on CSV/Excel cells or large JSON datasets",
                 ],
-                ["save tool", "show the changes clearly"],
+                ["save tool", "show the changes clearly", "CSV/Excel/JSON cells"],
             ),
             # Save only
             (
@@ -1312,7 +1316,7 @@ class TestPromptGptmeEditingGuidance:
                 [
                     "patch tool",
                     "show the changes clearly",
-                    "do not use patch on CSV/Excel/JSON cells",
+                    "do not use patch on CSV/Excel cells or large JSON datasets",
                 ],
             ),
             # No editing tools

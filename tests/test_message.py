@@ -46,6 +46,14 @@ def test_toml():
     assert ms[1].hide == msg2.hide
 
 
+def test_str_is_the_full_content_and_repr_stays_short():
+    content = "first line\n" + "x" * 100
+    msg = Message("system", content)
+
+    assert str(msg) == f"{msg}" == content
+    assert repr(msg) == "<Message role=system content=first line...>"
+
+
 def test_get_codeblocks():
     # single codeblock only
     msg = Message(
@@ -253,6 +261,60 @@ def test_print_msg_highlight_preserves_codeblocks(
     rendered = Text.from_ansi(captured.getvalue())
     assert block in rendered.plain
     assert rendered.get_style_at_offset(console, rendered.plain.index(lang)).underline
+
+
+@pytest.mark.parametrize("label", ["python", "save a.py", "append a.py"])
+def test_print_msg_colours_code_blocks(
+    monkeypatch: pytest.MonkeyPatch, label: str
+) -> None:
+    """Keywords have a colour of their own, and lines are not padded with spaces."""
+    from rich.console import Console
+    from rich.text import Text
+
+    from gptme.message import print_msg
+
+    captured = StringIO()
+    console = Console(
+        file=captured,
+        force_terminal=True,
+        no_color=False,
+        color_system="standard",
+        width=120,
+    )
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    monkeypatch.setattr("gptme.message.console", console)
+    code = "def f(x):\n    return x  # [red]\\[0-9]"
+
+    print_msg(Message("assistant", f"```{label}\n{code}\n```"), highlight=True)
+
+    shown = Text.from_ansi(captured.getvalue())
+    assert f"```{label}\n{code}\n```" in shown.plain
+    keyword, name = (
+        shown.get_style_at_offset(console, shown.plain.index(word)).color
+        for word in ("return", "x):")
+    )
+    assert keyword is not None and keyword != name
+
+
+def test_code_block_colours_stay_on_their_word_after_a_tab() -> None:
+    from rich.console import Console
+    from rich.text import Text
+
+    from gptme.message import _code_markup
+
+    code = "func f() {\n\tif a {\n\t\treturn 1\n\t}\n}"
+    text = Text.from_markup(_code_markup(code, "go"))
+    assert text.plain == code
+    at, console = code.index("return"), Console()
+    colours = [
+        text.get_style_at_offset(console, i).color for i in range(at - 1, at + 7)
+    ]
+    assert len(set(colours[1:7])) == 1  # the whole word
+    assert colours[1] not in (colours[0], colours[7])  # and nothing around it
+
+    # Line endings that the highlighter changes: no colours rather than wrong ones.
+    crlf = "def f():\r\n    return [1]"
+    assert _code_markup(crlf, "python") == crlf
 
 
 @pytest.mark.parametrize("oneline", [False, True])

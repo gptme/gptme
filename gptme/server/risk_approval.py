@@ -36,9 +36,13 @@ from pathlib import Path
 from typing import Any
 
 from ..config import get_config
+from ..config.project import get_project_config
 from ..hooks.guardrails import _is_secret_path, _tool_block_reason
+from ..prompts import AGENT_FILES
 from ..tools import get_tool
 from ..tools.base import ToolUse, get_path
+from ..tools.save import preview_pending_save
+from ..util.workspace import check_not_conversation_config
 
 logger = logging.getLogger(__name__)
 
@@ -55,8 +59,15 @@ _WRITE_TOOLS = ("save", "append", "patch")
 # Files that configure gptme or instruct later sessions. Hidden files and
 # directories (.git/hooks, .env, .pre-commit-config.yaml) are refused as well.
 _PROTECTED_NAMES = frozenset(
-    {"gptme.toml", "gptme.local.toml", "agents.md", "claude.md", "gemini.md"}
+    {
+        "gptme.toml",
+        "gptme.local.toml",
+        *(Path(name).name.lower() for name in AGENT_FILES),
+    }
 )
+# Markdown below these directories reaches later sessions as memory, skills or lessons.
+_INSTRUCTION_DIRS = frozenset({"lessons", "memory", "skills"})
+_INSTRUCTION_SUFFIXES = (".md", ".mdc")
 # Options that follow symlinks out of the workspace, or take the list of paths
 # to open from a file.
 _UNCONFINED_LONG_OPTIONS = (
@@ -175,6 +186,33 @@ def _may_hold_credentials(path: Path, root: Path) -> bool:
         _is_secret_path("~/" + "/".join(parts[i:]), Path.home())
         for i in range(len(parts))
     )
+
+
+def pending_save_diff(
+    tool_use: ToolUse, workspace: Path | None, cwd: Path
+) -> str | None:
+    """What a ``save`` waiting for approval changes, for clients to show.
+
+    The diff holds lines of the file that is there now, so showing it is a read
+    that nobody approved. Hence the rule for a ``read`` that needs no approval:
+    a file in the workspace that can't hold credentials, and a workspace that
+    holds the home directory is no boundary at all.
+    """
+    if tool_use.tool != "save" or workspace is None:
+        return None
+    try:
+        root = workspace.resolve()
+        if Path.home().resolve().is_relative_to(root):
+            return None
+        path = get_path(tool_use.content, tool_use.args, tool_use.kwargs)
+        resolved = _resolve_in_root(path, root, cwd)
+        if resolved is None or _may_hold_credentials(resolved, root):
+            return None
+        check_not_conversation_config(resolved)
+        return preview_pending_save(tool_use, resolved)
+    except (OSError, RuntimeError, TypeError, ValueError):
+        # TypeError: a native call can carry a path that is no string.
+        return None
 
 
 def _assess_read(tool_use: ToolUse, root: Path, cwd: Path) -> RiskAssessment | None:
@@ -296,6 +334,32 @@ def _assess_shell(tool_use: ToolUse, root: Path, cwd: Path) -> RiskAssessment | 
     return RiskAssessment(RISK_READ_ONLY, "allowlisted command within the workspace")
 
 
+def _instructs_later_sessions(parts: tuple[str, ...], root: Path) -> bool:
+    """Whether the file at ``parts`` below ``root`` is loaded as memory, skill or lesson."""
+    if not parts[-1].lower().endswith(_INSTRUCTION_SUFFIXES):
+        return False
+    # At any depth: a later session can have a subdirectory as its workspace.
+    if _INSTRUCTION_DIRS & {part.lower() for part in parts[:-1]}:
+        return True
+    project = get_project_config(root, quiet=True)
+    user_lessons = get_config().user.lessons
+    configured = [
+        *(project.lessons.dirs if project else []),
+        *(user_lessons.dirs if user_lessons else []),
+    ]
+    # Compare without case on every filesystem, including macOS where
+    # normcase() is a no-op. Resolve the original spelling before folding.
+    path = Path(str(root.joinpath(*parts)).casefold())
+    return any(
+        path.is_relative_to(Path(str(base).casefold()))
+        for name in configured
+        for base in (
+            Path(os.path.normpath(root / Path(name).expanduser())),
+            (root / Path(name).expanduser()).resolve(),
+        )
+    )
+
+
 def _assess_write(tool_use: ToolUse, root: Path, cwd: Path) -> RiskAssessment | None:
     # Resolve the target exactly as the tools do.
     content = tool_use.content
@@ -313,6 +377,8 @@ def _assess_write(tool_use: ToolUse, root: Path, cwd: Path) -> RiskAssessment | 
         if any(part.startswith(".") for part in parts):
             return None
         if parts[-1].lower() in _PROTECTED_NAMES:
+            return None
+        if _instructs_later_sessions(parts, root):
             return None
     # A hard link can share its content with a file outside the workspace.
     if target.exists() and (not target.is_file() or target.stat().st_nlink > 1):

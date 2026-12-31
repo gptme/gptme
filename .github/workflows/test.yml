@@ -46,6 +46,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       pull-requests: read
+      actions: write
     outputs:
       # Core Python code changed (any gptme source, tests, deps, or docs read by tests)
       code: ${{ steps.filter.outputs.code }}
@@ -68,9 +69,50 @@ jobs:
       no-api-shards: ${{ steps.affected.outputs.shards }}
       no-api-files: ${{ steps.affected.outputs.files }}
     steps:
+    # When the merge queue rebuilds an entry for a PR (because an earlier entry
+    # failed or was evicted), GitHub starts a new merge_group run on a fresh SHA
+    # without cancelling the previous one. Cancel any older active merge_group
+    # Test run for the same PR before starting the 6 test shards.
+    - name: Cancel superseded merge_group Test runs
+      if: github.event_name == 'merge_group'
+      continue-on-error: true
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        REPO: ${{ github.repository }}
+        REF_NAME: ${{ github.ref_name }}
+        CURRENT_RUN_ID: ${{ github.run_id }}
+        CURRENT_RUN_NUMBER: ${{ github.run_number }}
+        CURRENT_SHA: ${{ github.sha }}
+      run: |
+        if [[ ! "$REF_NAME" =~ ^(gh-readonly-queue/.+/pr-[0-9]+-) ]]; then
+          echo "Ref '$REF_NAME' is not a per-PR merge_group ref; skipping."
+          exit 0
+        fi
+        prefix="${BASH_REMATCH[1]}"
+        cancelled=0
+        for status in in_progress queued; do
+          payload=$(gh api "repos/${REPO}/actions/workflows/test.yml/runs?event=merge_group&status=${status}&per_page=100") || continue
+          ids=$(jq -r \
+            --arg prefix "$prefix" \
+            --arg sha "$CURRENT_SHA" \
+            --argjson cur_id "$CURRENT_RUN_ID" \
+            --argjson cur_num "$CURRENT_RUN_NUMBER" \
+            '.workflow_runs[]
+             | select((.head_branch // "") | startswith($prefix))
+             | select(.id != $cur_id and .run_number < $cur_num and .head_sha != $sha)
+             | .id' <<< "$payload") || continue
+          while IFS= read -r rid; do
+            [ -n "$rid" ] || continue
+            echo "Cancelling superseded merge_group Test run ${rid} for ${prefix}*"
+            gh api -X POST "repos/${REPO}/actions/runs/${rid}/cancel" >/dev/null || true
+            cancelled=$((cancelled + 1))
+          done <<< "$ids"
+        done
+        echo "Cancelled ${cancelled} superseded merge_group Test run(s)."
     - uses: actions/checkout@v7
       if: github.event_name == 'pull_request'
       with:
+        persist-credentials: false
         # The PR merge commit and its first parent (the base), for the test selection.
         fetch-depth: 2
     - uses: dorny/paths-filter@v4
@@ -128,6 +170,8 @@ jobs:
             # conftest and the shared helpers it loads
             - 'tests/!(test_)*.py'
             - 'tests/test_bash_cmd.py'
+            - 'tests/test_guards_without_nonblock.py'
+            - 'scripts/smoke_first_tool_call.sh'
             - 'tests/test_dirs.py'
             - 'tests/test_cmd_init_junctions.py'
             - 'tests/test_logmanager_locking.py'
@@ -145,6 +189,9 @@ jobs:
             - 'gptme/prompts/**'
             - 'tests/!(test_)*.py'
             - 'tests/test_prompt_agent_file_walk.py'
+            - 'gptme/guards/**'
+            - 'tests/test_guards_grep_filter_reading.py'
+            - 'tests/test_guards_grep_on_a_mac.py'
             - 'uv.lock'
             - 'pyproject.toml'
             - '.github/workflows/test.yml'
@@ -226,7 +273,10 @@ jobs:
     # comfortable headroom for the merge queue.
     timeout-minutes: 30
     strategy:
-      fail-fast: false
+      # On PRs/nightly keep running all shards so every failure surfaces at once.
+      # In the merge queue one failed shard dooms the entry and blocks every PR
+      # behind it, so abort sibling shards immediately.
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
         # PRs: one or two shards over the selected tests; everything else: all four.
         shard: ${{ fromJSON(github.event_name == 'pull_request' && needs.changes.outputs.no-api-shards || '[1, 2, 3, 4]') }}
@@ -247,6 +297,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
+        persist-credentials: false
         submodules: 'recursive'
     - name: Install apt dependencies
       # zsh/fish: the real-shell completion tests skip without them (gptme/gptme#5118).
@@ -391,6 +442,8 @@ jobs:
     timeout-minutes: 10
     steps:
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
       if: needs.test-no-api-shard.result != 'skipped'
 
     - name: Download shard coverage and test results
@@ -478,7 +531,8 @@ jobs:
     # Nightly/dispatch also run the slow-marked tests; PRs keep the fast budget.
     timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 40 || 20 }}
     strategy:
-      fail-fast: false
+      # Same as test-no-api-shard: abort sibling shard immediately in merge_group.
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
         shard: [1, 2]
     env:
@@ -490,6 +544,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
+        persist-credentials: false
         submodules: 'recursive'
     - name: Install apt dependencies
       # zsh/fish: the real-shell completion tests skip without them (gptme/gptme#5118).
@@ -589,6 +644,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
+        persist-credentials: false
         submodules: 'recursive'
     - name: Install apt dependencies
       uses: ./.github/actions/apt-install
@@ -639,6 +695,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
+        persist-credentials: false
         submodules: 'recursive'
 
     - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -657,6 +714,7 @@ jobs:
       run: |
         uv run pytest -v `
           tests/test_bash_cmd.py `
+          tests/test_guards_without_nonblock.py `
           tests/test_dirs.py `
           tests/test_cmd_init_junctions.py `
           tests/test_logmanager_locking.py `
@@ -669,6 +727,16 @@ jobs:
           tests/test_llm_openai.py::TestIsProxy `
           tests/test_cli.py::test_help `
           tests/test_cli.py::test_version
+
+    # The nightly install smoke runs the same script on the published package.
+    # This runs it on the checkout, so a break shows before a release.
+    - name: First tool call through the CLI
+      if: ${{ !cancelled() }}
+      shell: bash
+      # A broken shell tool can restart forever instead of exiting.
+      timeout-minutes: 3
+      run: |
+        PATH="$PWD/.venv/Scripts:$PATH" bash scripts/smoke_first_tool_call.sh
 
   # macOS has no O_PATH, so instruction-file reads take a different descriptor
   # walk than Linux (gptme/gptme#5538). A narrow slice, not a full matrix.
@@ -688,6 +756,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
+        persist-credentials: false
         submodules: 'recursive'
 
     - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -704,7 +773,7 @@ jobs:
         TERM: xterm
         MODEL: local/test
       run: |
-        uv run pytest -v tests/test_prompt_agent_file_walk.py
+        uv run pytest -v tests/test_prompt_agent_file_walk.py tests/test_guards_grep_filter_reading.py tests/test_guards_grep_on_a_mac.py tests/test_guards_grep_options.py
 
   # Quick lockfile health check: verifies that [dependency-groups] resolves
   # and the installed env satisfies the two most basic CLI smoke tests.
@@ -728,6 +797,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
+        persist-credentials: false
         submodules: 'recursive'
 
     - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -783,6 +853,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
+        persist-credentials: false
         submodules: 'recursive'
     - name: Install apt dependencies
       uses: ./.github/actions/apt-install

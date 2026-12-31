@@ -46,6 +46,13 @@ class TestReduceTreeOutputByDepth:
         result = _reduce_tree_output_by_depth(output, budget=10)
         assert result is None
 
+    def test_returns_none_when_only_deep_paths_exceed_budget(self):
+        """Returns None instead of '' when no shallow paths exist and deep paths exceed budget."""
+        lines = [f"a/b/c/file_{i}.txt" for i in range(100)]
+        output = "\n".join(lines)
+        result = _reduce_tree_output_by_depth(output, budget=10)
+        assert result is None
+
     def test_progressive_depth_reduction(self):
         """Verifies progressive reduction keeps shallowest files."""
         lines = [

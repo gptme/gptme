@@ -53,6 +53,28 @@ If ``uv`` is not installed, you can install it using pip, pipx, or your system p
 
    system-dependencies
 
+Updating
+~~~~~~~~
+
+To see whether there is a newer version, run ``gptme-doctor``. To update, run the one-line
+installer again. It finds out whether uv or pipx installed gptme:
+
+.. code-block:: bash
+
+    curl -sSf https://gptme.ai/install.sh | sh
+
+Or update with the tool you installed gptme with:
+
+.. code-block:: bash
+
+    uv tool upgrade gptme
+    # or
+    pipx upgrade gptme
+
+Your chats and settings stay as they are, and so do extras and packages you added. If you
+installed gptme with a version limit, such as ``gptme<0.40``, uv stays within it.
+What changed is in the :doc:`changelog <changelog>`.
+
 Usage
 -----
 
@@ -104,7 +126,7 @@ Here are some compelling examples to get you started:
 
     # Development workflows
     git status -vv | gptme 'commit'
-    make test | gptme 'fix the failing tests'
+    make test 2>&1 | gptme 'fix the failing tests'
     gptme 'implement this' https://github.com/gptme/gptme/issues/286
 
     # Chain multiple tasks
@@ -158,8 +180,7 @@ To run gptme without an API key, use a local model via `Ollama <https://ollama.c
     # Check that gptme can see the local server (probes /v1/models)
     gptme providers list
 
-    # Use with gptme (OPENAI_BASE_URL is required by the local provider)
-    export OPENAI_BASE_URL="http://127.0.0.1:11434/v1"
+    # Use with gptme (for another server or port, set OPENAI_BASE_URL)
     gptme "hello" -m local/llama3.1:8b
 
 .. important::
@@ -169,6 +190,9 @@ To run gptme without an API key, use a local model via `Ollama <https://ollama.c
    rest without an error, so the model answers without having read the instructions.
    If Ollama already runs as an app or a service, set the window
    `there <https://docs.ollama.com/context-length>`_.
+
+   The window needs memory too: at 32768 tokens about 4 GB, on top of the 5 GB for
+   ``llama3.1:8b`` itself.
 
 Very small models such as ``llama3.2:1b`` run on almost any machine, but they can't
 handle gptme's tools: use one to check the connection, not to work with.

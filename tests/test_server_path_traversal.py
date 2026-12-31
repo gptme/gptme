@@ -1188,3 +1188,114 @@ def test_agent_avatar_swap_before_open_returns_404(
         f"/api/v2/agents/avatar?path={agent_dir}", headers=auth_headers
     )
     assert response.status_code == 404
+
+
+def test_conversation_snapshot_under_symlinked_logdir_uses_protected_open(
+    client: FlaskClient, tmp_path, monkeypatch, auth_headers
+):
+    """Snapshot files under a symlinked logdir must still pass a serve_root to _open_beneath."""
+    from types import SimpleNamespace
+
+    from gptme.server import workspace_api
+
+    real_logs = tmp_path / "real_logs"
+    conv_dir = real_logs / "conv1"
+    (conv_dir / "files").mkdir(parents=True)
+    workspace_dir = tmp_path / "workspace"
+    workspace_dir.mkdir()
+
+    # Store a snapshot under a different extension than the requested URL so
+    # serve_conversation_file takes the get_stored_path() fallback branch.
+    digest = "a" * 16
+    snapshot_file = conv_dir / "files" / f"{digest}.png"
+    snapshot_file.write_bytes(b"snapshot-bytes")
+
+    sym_logs = tmp_path / "sym_logs"
+    sym_logs.symlink_to(real_logs)
+    sym_logdir = sym_logs / "conv1"
+
+    fake_manager = SimpleNamespace(logdir=sym_logdir, workspace=workspace_dir)
+    monkeypatch.setattr(workspace_api, "_find_conversation", lambda cid: fake_manager)
+
+    seen_roots: list = []
+    real_open_beneath = workspace_api._open_beneath
+
+    def spy_open_beneath(root, path):
+        seen_roots.append(root)
+        return real_open_beneath(root, path)
+
+    monkeypatch.setattr(workspace_api, "_open_beneath", spy_open_beneath)
+
+    response = client.get(
+        f"/api/v2/conversations/conv1/files/files/{digest}.jpg",
+        headers=auth_headers,
+    )
+    assert response.status_code == 200
+    assert response.data == b"snapshot-bytes"
+    assert seen_roots == [sym_logdir]
+
+
+def test_conversation_snapshot_symlink_escape_under_symlinked_logdir_returns_404(
+    client: FlaskClient, tmp_path, monkeypatch, auth_headers
+):
+    """A symlinked snapshot pointing outside a symlinked logdir must return 404."""
+    from types import SimpleNamespace
+
+    from gptme.server import workspace_api
+
+    secret = tmp_path / "secret.txt"
+    secret.write_text("top-secret")
+
+    real_logs = tmp_path / "real_logs"
+    conv_dir = real_logs / "conv1"
+    (conv_dir / "files").mkdir(parents=True)
+    workspace_dir = tmp_path / "workspace"
+    workspace_dir.mkdir()
+
+    digest = "b" * 16
+    (conv_dir / "files" / f"{digest}.png").symlink_to(secret)
+
+    sym_logs = tmp_path / "sym_logs"
+    sym_logs.symlink_to(real_logs)
+    sym_logdir = sym_logs / "conv1"
+
+    fake_manager = SimpleNamespace(logdir=sym_logdir, workspace=workspace_dir)
+    monkeypatch.setattr(workspace_api, "_find_conversation", lambda cid: fake_manager)
+
+    response = client.get(
+        f"/api/v2/conversations/conv1/files/files/{digest}.jpg",
+        headers=auth_headers,
+    )
+    assert response.status_code == 404
+    assert b"top-secret" not in response.data
+
+
+def test_conversation_snapshot_symlink_to_internal_config_returns_404(
+    client: FlaskClient, tmp_path, monkeypatch, auth_headers
+):
+    """A symlinked snapshot pointing to ../config.toml inside logdir must return 404."""
+    from types import SimpleNamespace
+
+    from gptme.server import workspace_api
+
+    real_logs = tmp_path / "real_logs"
+    conv_dir = real_logs / "conv1"
+    (conv_dir / "files").mkdir(parents=True)
+    workspace_dir = tmp_path / "workspace"
+    workspace_dir.mkdir()
+
+    config_toml = conv_dir / "config.toml"
+    config_toml.write_text('mcp_secret = "super-secret-token"\n')
+
+    digest = "c" * 16
+    (conv_dir / "files" / f"{digest}.png").symlink_to(config_toml)
+
+    fake_manager = SimpleNamespace(logdir=conv_dir.resolve(), workspace=workspace_dir)
+    monkeypatch.setattr(workspace_api, "_find_conversation", lambda cid: fake_manager)
+
+    response = client.get(
+        f"/api/v2/conversations/conv1/files/files/{digest}.jpg",
+        headers=auth_headers,
+    )
+    assert response.status_code == 404
+    assert b"super-secret-token" not in response.data

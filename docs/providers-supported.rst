@@ -41,7 +41,7 @@ both work):
      - ``ANTHROPIC_BASE_URL``
    * - ``local``
      - no
-     - **required**
+     - yes (default: Ollama's ``http://127.0.0.1:11434/v1``)
      - none (``OPENAI_API_BASE`` also accepted)
    * - ``gemini``, ``xai``, ``groq``, ``deepseek``, ``moonshot``, ``nvidia``
      - no
@@ -507,14 +507,14 @@ Authenticate using the Device Flow command:
 
     gptme-auth login
 
-This opens your browser to approve access, then stores a token locally at ``~/.config/gptme/auth/gptme-cloud-<hash>.json``. Tokens are refreshed automatically.
+This opens your browser to approve access, then stores a token locally at ``~/.config/gptme/auth/gptme-cloud-<hash>.json``. The sign-in is not renewed automatically: when gptme says it has expired, run ``gptme-auth login`` again.
 
 **Usage:**
 
 .. code-block:: sh
 
-    gptme "hello" -m gptme/claude-sonnet-4-6
-    gptme "hello" -m gptme                    # uses default model
+    gptme "hello" -m gptme                                         # uses the recommended model
+    gptme "hello" -m gptme/openrouter/anthropic/claude-sonnet-5.5  # names one
 
 Models are pass-through: ``gptme/<model>`` proxies to the corresponding backend provider.
 

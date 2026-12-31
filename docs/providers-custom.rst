@@ -66,7 +66,8 @@ Then: ``gptme 'hello' -m ollama/llama3.2:3b``
 +---------------------------+----------------------------------+------------------------------------------+
 | Error                     | Cause                            | Fix                                      |
 +===========================+==================================+==========================================+
-| Connection refused :11434 | Ollama not running               | ``ollama serve``                         |
+| Connection refused :11434 | Ollama not running, or your      | ``ollama serve``, or set                 |
+|                           | server is another one            | ``OPENAI_BASE_URL`` to its address       |
 +---------------------------+----------------------------------+------------------------------------------+
 | Unknown model X (warning) | Model not in gptme's known list  | Harmless; the model still works          |
 +---------------------------+----------------------------------+------------------------------------------+
@@ -75,6 +76,9 @@ Then: ``gptme 'hello' -m ollama/llama3.2:3b``
 | about 11,000 tokens")     | instructions                     |                                          |
 +---------------------------+----------------------------------+------------------------------------------+
 | "does not support tools"  | Model has no native tool calls   | ``gptme --tool-format markdown``         |
++---------------------------+----------------------------------+------------------------------------------+
+| "process has terminated:  | Not enough memory for the model  | A smaller model, or a window of 16384    |
+| signal: killed"           | and its context window           | instead of 32768                         |
 +---------------------------+----------------------------------+------------------------------------------+
 | Tool use fails or loops   | Window too small (see above), or | Use 7B+ (e.g. ``llama3.1:8b``, Mistral)  |
 |                           | model too small for tool format  |                                          |

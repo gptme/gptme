@@ -20,6 +20,7 @@ import ctypes
 import functools
 import logging
 import os
+import platform
 import shutil
 import signal
 import subprocess
@@ -44,6 +45,9 @@ COOLDOWN = 5.0
 
 # macOS kern.memorystatus_vm_pressure_level: 1 normal, 2 warn, 4 critical
 _MACOS_PRESSURE_WARN = 2
+
+# gVisor's own memory, which its /proc/meminfo leaves out (66 MB measured).
+_GVISOR_RESERVE = 100 * 1024**2
 
 
 @dataclass
@@ -80,7 +84,16 @@ def _sysctl_int(name: str) -> int | None:
 
 
 def system_memory() -> tuple[int, float, bool] | None:
-    """(total bytes, available share, kernel reports pressure), or None if unknown."""
+    """(total bytes, available share, kernel reports pressure), or None if unknown.
+
+    gVisor counts the program files a process maps as used memory, and reports
+    MemAvailable equal to MemFree. A starting browser then reads as 0% available
+    although those pages belong to the host's page cache: in a 768 MB sandbox
+    the host saw at most 466 MB. On a kernel identifying itself as gVisor,
+    count what is not anonymous memory (gVisor includes tmpfs in AnonPages).
+    Equal readings alone are not sufficient: ordinary Linux can report them
+    under pressure and must keep its own free/reclaimable accounting.
+    """
     if sys.platform == "darwin":
         total = _sysctl_int("hw.memsize")
         free_pct = _sysctl_int("kern.memorystatus_level")
@@ -93,9 +106,15 @@ def system_memory() -> tuple[int, float, bool] | None:
         with open("/proc/meminfo", encoding="utf-8") as f:
             for line in f:
                 key, _, rest = line.partition(":")
-                if key in ("MemTotal", "MemAvailable"):
+                if key in ("MemTotal", "MemFree", "MemAvailable", "AnonPages"):
                     info[key] = int(rest.split()[0]) * 1024
         total, available = info["MemTotal"], info["MemAvailable"]
+        if (
+            available == info.get("MemFree")
+            and "AnonPages" in info
+            and platform.release().endswith("-gvisor")
+        ):
+            available = max(available, total - info["AnonPages"] - _GVISOR_RESERVE)
     except (OSError, KeyError, ValueError, IndexError):
         return None
     return total, available / total, False

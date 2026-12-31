@@ -27,7 +27,10 @@ from gptme.llm.llm_openai import (
     _should_use_responses_api,
 )
 from gptme.llm.models import get_default_model, get_model, set_default_model
-from gptme.llm.openai_responses import _tool_spec_to_responses_tool
+from gptme.llm.openai_responses import (
+    ResponsesStreamError,
+    _tool_spec_to_responses_tool,
+)
 from gptme.message import Message
 from gptme.tools import ToolSpec, clear_tools, get_tool, init_tools
 from gptme.tools.base import MAX_TOOL_DESCRIPTION_LENGTH
@@ -851,7 +854,10 @@ def test_message_conversion_tool_response_with_image_no_vision():
         assert messages_dicts[2]["role"] == "tool"
         # The model must learn that the picture did not arrive.
         assert "doesn't support viewing" in str(messages_dicts[2]["content"])
-        assert str(image_path) in str(messages_dicts[2]["content"])
+        content = messages_dicts[2]["content"]
+        assert isinstance(content, list)
+        text = "".join(part["text"] for part in content if isinstance(part, dict))
+        assert str(image_path) in text
     finally:
         image_path.unlink(missing_ok=True)
 
@@ -1155,6 +1161,42 @@ def test_chat_uses_responses_api_for_gpt5_by_default(monkeypatch):
     assert kwargs["store"] is False
     assert kwargs["timeout"] == pytest.approx(30.0, abs=0.1)
     mock_client.chat.completions.create.assert_not_called()
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_chat_rejects_failed_responses_and_counts_usage(
+    monkeypatch: pytest.MonkeyPatch, partial: bool
+) -> None:
+    from openai.types.responses import Response
+
+    message = {
+        "type": "message",
+        "content": [{"type": "output_text", "text": "private partial answer"}],
+    }
+    response = Response.model_construct(
+        status="failed",
+        instructions="private instructions",
+        error={"code": "invalid_prompt", "message": "Invalid input"},
+        output=[message] if partial else [],
+        usage={"input_tokens": 10, "output_tokens": 2, "total_tokens": 12},
+    )
+    create = Mock(return_value=response)
+    client = SimpleNamespace(responses=SimpleNamespace(create=create))
+    monkeypatch.setattr(llm_openai, "get_client", lambda provider: client)
+    monkeypatch.setattr(llm_openai, "_is_proxy", lambda client: False)
+    record = Mock()
+    monkeypatch.setattr(llm_openai, "record_llm_request", record)
+
+    with pytest.raises(
+        ResponsesStreamError, match="invalid_prompt.*Invalid input"
+    ) as exc:
+        llm_openai.chat([Message(role="user", content="Hello")], "openai/gpt-5", None)
+
+    assert "private" not in str(exc.value)
+    create.assert_called_once()
+    record.assert_called_once()
+    assert record.call_args.kwargs["success"] is False
+    assert record.call_args.kwargs["total_tokens"] == 12
 
 
 def test_chat_does_not_send_after_subagent_deadline_expires(monkeypatch) -> None:
@@ -2366,9 +2408,7 @@ class TestOpenAIRetryLogic:
         )
 
     @staticmethod
-    def _warnings_for(
-        caplog, status: int, message: str, text: str | None = None
-    ) -> list[str]:
+    def _warnings_for(caplog, status: int, message: str) -> list[str]:
         import httpx2
         from openai import APIStatusError
 
@@ -2376,9 +2416,9 @@ class TestOpenAIRetryLogic:
 
         response = httpx2.Response(status, request=httpx2.Request("POST", "http://x"))
         error = APIStatusError(
-            text or f"Error code: {status} - {message}",
+            f"Error code: {status} - {message}",
             response=response,
-            body={"detail" if text else "message": message},
+            body={"message": message},
         )
         with caplog.at_level("WARNING"), pytest.raises(APIStatusError):
             _handle_openai_transient_error(
@@ -2386,18 +2426,53 @@ class TestOpenAIRetryLogic:
             )
         return [r.getMessage() for r in caplog.records]
 
-    def test_out_of_credits_says_the_reason_once(self, caplog):
-        reason = "Insufficient credits. Add more at https://example.com/Credits"
-        (warning,) = self._warnings_for(caplog, 402, reason)
-        assert warning.count(reason) == 1
-        assert "{" not in warning
+    @pytest.mark.parametrize("reason_in_text", [True, False])
+    @pytest.mark.parametrize(
+        ("reason", "advice"),
+        [
+            ("Insufficient credits. Add more at https://example.com/C", "Top up"),
+            # what gptme.ai sends: no reservation to lower
+            (
+                "Insufficient credits. Please add more credits to your account.",
+                "Top up",
+            ),
+            (
+                "This request requires more credits, or fewer max_tokens. You "
+                "requested up to 65536 tokens, but can only afford 200.",
+                "--max-tokens",
+            ),
+        ],
+    )
+    def test_out_of_credits_says_the_reason_once(
+        self, caplog, reason, advice, reason_in_text
+    ):
+        """The warning advises; only the raised error quotes the provider.
 
-    def test_out_of_credits_reason_only_in_the_body(self, caplog):
-        """openai 3 leaves just the code in the text for some body shapes."""
-        (warning,) = self._warnings_for(
-            caplog, 402, "Insufficient credits", text="Error code: 402"
+        openai 3 leaves just the code in the text for some body shapes.
+        """
+        import httpx2
+        from openai import APIStatusError
+
+        from gptme.llm.llm_openai import _handle_openai_transient_error
+
+        response = httpx2.Response(402, request=httpx2.Request("POST", "http://x"))
+        error = APIStatusError(
+            f"Error code: 402 - {reason}" if reason_in_text else "Error code: 402",
+            response=response,
+            body={"message" if reason_in_text else "detail": reason},
         )
-        assert "Insufficient credits" in warning
+        with (
+            caplog.at_level("WARNING"),
+            pytest.raises(APIStatusError) as raised,
+        ):
+            _handle_openai_transient_error(
+                error, attempt=0, max_retries=3, base_delay=0.1
+            )
+        (warning,) = [r.getMessage() for r in caplog.records]
+        assert advice in warning
+        assert reason.lower() not in warning.lower()
+        assert "{" not in warning
+        assert str(raised.value).count(reason) == 1
 
     @pytest.mark.parametrize(
         "message",
@@ -4634,6 +4709,11 @@ class TestRecordUsageCacheTokens:
         ("azure/gpt-35-turbo", False),
         ("azure/gpt-35-turbo-16k", False),
         ("azure/gpt-35-turbo-instruct", False),
+        ("azure/gpt-35", False),
+        ("azure/gpt-35-turbo16k", False),
+        ("azure/gpt-35-turbo_prod", False),
+        ("azure/gpt-41-mini", False),
+        ("azure/gpt-52", True),
         ("local/gpt-35-turbo", False),
         ("openai/gpt-4o", False),
         ("openai/gpt-5", True),
@@ -4769,30 +4849,36 @@ class TestOpenrouterModelToModelmeta:
         from gptme.llm.llm_openai import openrouter_model_to_modelmeta
 
         meta = openrouter_model_to_modelmeta(
-            self._model_data("openrouter/anthropic/claude-sonnet-4-20250514"),
-            proxied=True,
+            self._model_data("openrouter/anthropic/claude-sonnet-4-20250514")
         )
         assert meta.full == "openrouter/anthropic/claude-sonnet-4-20250514"
 
     @pytest.mark.parametrize(
-        ("model_id", "proxied"),
-        [("openrouter/free", False), ("openrouter/openrouter/free", True)],
+        "model_id", ["openrouter/free", "openrouter/openrouter/free"]
     )
-    def test_genuine_openrouter_prefixed_id_is_kept(self, model_id, proxied):
+    def test_genuine_openrouter_prefixed_id_is_kept(self, model_id):
         """gptme/gptme#6904: "openrouter/free" became model "free", which 404s."""
         from gptme.llm import _get_base_model
         from gptme.llm.llm_openai import openrouter_model_to_modelmeta
 
-        meta = openrouter_model_to_modelmeta(
-            self._model_data(model_id), proxied=proxied
-        )
+        meta = openrouter_model_to_modelmeta(self._model_data(model_id))
         assert meta.full == "openrouter/openrouter/free"
         assert _get_base_model(meta.full) == "openrouter/free"
 
-    @pytest.mark.parametrize("proxied", [False, True])
+    @pytest.mark.parametrize(
+        ("proxied", "model_id"),
+        [
+            (False, "openrouter/free"),
+            (True, "openrouter/openrouter/free"),
+            # A proxy that passes OpenRouter's own list on unchanged.
+            (True, "openrouter/free"),
+        ],
+    )
     @patch("gptme.llm.llm_openai.requests.get")
     @patch("gptme.llm.llm_openai.get_config")
-    def test_listing_strips_only_proxy_ids(self, mock_get_config, mock_get, proxied):
+    def test_listing_strips_only_added_prefixes(
+        self, mock_get_config, mock_get, proxied, model_id
+    ):
         from gptme.llm.llm_openai import get_available_models
 
         get_available_models.cache_clear()
@@ -4801,7 +4887,6 @@ class TestOpenrouterModelToModelmeta:
             env |= {"LLM_PROXY_API_KEY": "k", "LLM_PROXY_URL": "https://p/messages"}
         mock_get_config.return_value.get_env.side_effect = env.get
         mock_get_config.return_value.get_env_required.side_effect = env.__getitem__
-        model_id = "openrouter/openrouter/free" if proxied else "openrouter/free"
         mock_get.return_value.json.return_value = {"data": [self._model_data(model_id)]}
 
         try:
@@ -5884,6 +5969,100 @@ class TestDegenerationThresholdValidation:
 
         monkeypatch.setenv("GPTME_DEGENERATION_THRESHOLD", "1.0")
         assert _degeneration_threshold() == pytest.approx(1.0)
+
+
+class TestDegenerationConfigEnv:
+    """Ensure degeneration settings go through get_config().get_env()."""
+
+    @staticmethod
+    def _fresh_config(monkeypatch, *, user_env=None, env_overrides=None):
+        from gptme.config import Config, get_config, set_config
+        from gptme.config.user import UserConfig
+
+        original = get_config()
+        cfg = Config(user=UserConfig(env=dict(user_env or {})))
+        if env_overrides:
+            cfg.env_overrides.update(env_overrides)
+        monkeypatch.delenv("GPTME_DEGENERATION_THRESHOLD", raising=False)
+        monkeypatch.delenv("DEGENERATION_THRESHOLD", raising=False)
+        monkeypatch.delenv("GPTME_DEGENERATION_RETRY", raising=False)
+        monkeypatch.delenv("DEGENERATION_RETRY", raising=False)
+        set_config(cfg)
+        return original, set_config
+
+    @pytest.mark.parametrize(("raw", "expected"), [("0", None), ("0.75", 0.75)])
+    def test_threshold_reads_user_config_env(self, monkeypatch, raw, expected):
+        from gptme.llm._degeneration import _degeneration_threshold
+
+        original, set_config = self._fresh_config(
+            monkeypatch, user_env={"DEGENERATION_THRESHOLD": raw}
+        )
+        try:
+            assert _degeneration_threshold() == expected
+        finally:
+            set_config(original)
+
+    def test_threshold_env_override_beats_os_environ(self, monkeypatch):
+        from gptme.llm._degeneration import _degeneration_threshold
+
+        original, set_config = self._fresh_config(
+            monkeypatch, env_overrides={"DEGENERATION_THRESHOLD": "0"}
+        )
+        monkeypatch.setenv("GPTME_DEGENERATION_THRESHOLD", "0.75")
+        try:
+            assert _degeneration_threshold() is None
+        finally:
+            set_config(original)
+
+    def test_threshold_invalid_user_config_value_falls_back_to_default(
+        self, monkeypatch, caplog
+    ):
+        from gptme.llm._degeneration import (
+            _DEGEN_THRESHOLD_DEFAULT,
+            _degeneration_threshold,
+        )
+
+        original, set_config = self._fresh_config(
+            monkeypatch, user_env={"DEGENERATION_THRESHOLD": "bad"}
+        )
+        try:
+            with caplog.at_level("WARNING"):
+                assert _degeneration_threshold() == _DEGEN_THRESHOLD_DEFAULT
+            assert "GPTME_DEGENERATION_THRESHOLD" in caplog.text
+        finally:
+            set_config(original)
+
+    @pytest.mark.parametrize("source", ["user_env", "env_overrides"])
+    def test_retry_reads_config_env_and_overrides(self, monkeypatch, source):
+        from gptme.llm._degeneration import _degeneration_retry_enabled
+
+        original, set_config = self._fresh_config(
+            monkeypatch, **{source: {"DEGENERATION_RETRY": "1"}}
+        )
+        try:
+            assert _degeneration_retry_enabled() is True
+        finally:
+            set_config(original)
+
+    def test_unset_config_returns_defaults_and_os_environ_still_works(
+        self, monkeypatch
+    ):
+        from gptme.llm._degeneration import (
+            _DEGEN_THRESHOLD_DEFAULT,
+            _degeneration_retry_enabled,
+            _degeneration_threshold,
+        )
+
+        original, set_config = self._fresh_config(monkeypatch)
+        try:
+            assert _degeneration_threshold() == _DEGEN_THRESHOLD_DEFAULT
+            assert _degeneration_retry_enabled() is False
+            monkeypatch.setenv("GPTME_DEGENERATION_THRESHOLD", "0.6")
+            monkeypatch.setenv("GPTME_DEGENERATION_RETRY", "yes")
+            assert _degeneration_threshold() == pytest.approx(0.6)
+            assert _degeneration_retry_enabled() is True
+        finally:
+            set_config(original)
 
 
 _OR_MODEL = "openrouter/deepseek/deepseek-v4-flash-0731"

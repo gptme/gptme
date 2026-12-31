@@ -74,6 +74,7 @@ from ..chat import (
     step,
 )
 from ..commands import execute_cmd, get_command_completer, get_user_commands
+from ..commands.side import SIDE_COMMANDS, run_side_command
 from ..config import ChatConfig, get_config
 from ..constants import (
     DECLINED_CONTENT,
@@ -91,6 +92,7 @@ from ..hooks.elicitation import (
     _cli_form,
     _confirmation_default,
 )
+from ..hooks.guardrails import guardrail_warning
 from ..hooks.types import ToolExecutePreData, emit_turn_blocked
 from ..lessons.skill_events import (
     SkillPhase,
@@ -107,13 +109,13 @@ from ..llm.recovery import (
     recovery_notifications,
 )
 from ..logmanager import LogManager
-from ..message import Message
+from ..message import Message, turn_messages
 from ..prompt_queue import drain_peer_prompts, drain_prompt_queue
 from ..tools import ToolFormat, ToolUse
 from ..tools.base import ToolUse as ToolUseType
 from ..tools.base import find_json_end, get_tool_format
 from ..tools.base import toolcall_re as _TOOL_CALL_RE
-from ..tools.complete import SessionCompleteException
+from ..tools.complete import SessionCompleteException, is_turn_end_marker
 from ..tools.restart import (
     Interface,
     RestartError,
@@ -152,6 +154,7 @@ from .work import (
     is_unviewed,
     load_viewed,
     needs_attention,
+    running_background_jobs,
     save_viewed,
     viewed_stamp,
     work_key,
@@ -406,6 +409,31 @@ def _flow_kind(msg: Message) -> str:
     return "other"
 
 
+def _watch_burst(msg: Message) -> str | None:
+    """Which burst of one watch a message belongs to (take_queued_watch_messages)."""
+    event = (msg.metadata or {}).get("watch_event")
+    return event.get("burst") if event else None
+
+
+def _watch_event_text(msg: Message) -> str:
+    """The event itself, without the "Watch w1 fired:" the burst's title replaces."""
+    event = (msg.metadata or {}).get("watch_event")
+    content = msg.content.strip()
+    if not event:
+        return content
+    return content.removeprefix(f"Watch {event['watch_id']} {event['status']}: ")
+
+
+def _watch_burst_title(first: Message, count: int) -> str:
+    """One line for a burst: its watch, its size and the first event."""
+    event = (first.metadata or {})["watch_event"]
+    head = f"Watch {event['watch_id']} · {count} event{'s' if count != 1 else ''} · "
+    lines = _watch_event_text(first).splitlines() or [""]
+    room = SUMMARY_MAXLEN - len(head)
+    preview = lines[0] if len(lines[0]) <= room else lines[0][: room - 1] + "…"
+    return head + preview
+
+
 def _call_index(msg: Message) -> int | None:
     """Which tool call of its step a result came from (see execute_msg)."""
     call = (msg.metadata or {}).get("tool_call")
@@ -453,6 +481,10 @@ def _split_tool_calls(text: str) -> list[tuple[bool, str]]:
     return segments or [(False, text)]
 
 
+# Tools that run ``command``. The others run ``code``, and a call can carry both.
+_COMMAND_TOOLS = ("shell", "tmux", "gh", "mcp", "todo")
+
+
 def _tool_call_renderable(call_text: str) -> tuple[str, str, str]:
     """Parse a tool-format line into (title, code, lang) for a Collapsible."""
     import json  # local import — json not used elsewhere in this module
@@ -469,14 +501,34 @@ def _tool_call_renderable(call_text: str) -> tuple[str, str, str]:
         args = None
     if not isinstance(args, dict):
         return _tool_renderable(tool_name, None, json_body)
-    if text := args.get("code") or args.get("command"):
+    keys = ("command", "code") if tool_name in _COMMAND_TOOLS else ("code", "command")
+    if text := args.get(keys[0]) or args.get(keys[1]):
         return _tool_renderable(tool_name, None, str(text))
     if tool_name == "patch_many":
         return _patch_many_renderable(args.get("patches"))
     path = args.get("path")
     text = args.get("content") or args.get("patch") or args.get("edit")
-    if isinstance(text, str) and path:
-        return _tool_renderable(tool_name, str(path), text)
+    # a text argument beside others that aren't shown: those come first, as JSON
+    other = {k: v for k, v in args.items() if k != "content"}
+    content = args.get("content")
+    titled_by_path = tool_name in (*_FILE_CONTENT_TOOLS, "patch")
+    if isinstance(text, str) and path and (titled_by_path or text != content):
+        title, body, lang = _tool_renderable(tool_name, str(path), text)
+        if titled_by_path:
+            other.pop("path")
+        if other and text == content:
+            body = f"{json.dumps(other, indent=2)}\n\n{body}"
+        return title, body, lang
+    if (
+        isinstance(content, str)
+        and content.strip()
+        and not {"patch", "edit"} & other.keys()
+    ):
+        # the same key as in the line while the call streams in
+        named_by = path or args.get("file") or content
+        title, _, _ = _tool_renderable(tool_name, None, str(named_by).strip())
+        prefix = f"{json.dumps(other, indent=2)}\n\n" if other else ""
+        return title, prefix + content, "text"
     # unknown shape: title by path if any, expand to all arguments
     title, _, _ = _tool_renderable(tool_name, None, str(path or json_body))
     return title, json.dumps(args, indent=2), "json"
@@ -690,18 +742,33 @@ def _streaming_tool_stub(tool_body: str) -> str:
     """One-line stub for a streaming (open/incomplete) markdown tool call."""
     first_line = tool_body.lstrip("\n").split("\n")[0].rstrip()
     if native := re.match(r"^@(\w+)\(", first_line):
-        # native call: show its main argument (command/code/path), if any yet
-        arg = _NATIVE_ARG_RE.search(first_line)
+        # native call: show its main argument, if any yet. For a tool we know, only
+        # the one that runs, even while just the other has arrived.
+        tool_name = native.group(1)
+        keys: tuple[str, ...] = ("code", "command", "path", "file")
+        if tool_name in _COMMAND_TOOLS:
+            keys = ("command",)
+        elif tool_name in ("ipython", "py"):
+            keys = ("code",)
+        elif tool_name not in (*_FILE_CONTENT_TOOLS, "patch"):
+            # a file tool's text can arrive before the path that names the call
+            keys += ("content",)
+        # the whole call, not its first line: the JSON can be spread over several
+        # patch_many has a path per patch: the first stays, as in the finished line
+        args: dict[str, str] = {}
+        for key, value in _NATIVE_ARG_RE.findall(tool_body):
+            args.setdefault(key, value)
+        raw = next((args[key] for key in keys if args.get(key)), "")
         summary = ""
-        if arg:
+        if raw:
             with contextlib.suppress(ValueError):
-                summary = json.loads(f'"{arg.group(1)}"')
-            summary = summary or arg.group(1)
+                summary = json.loads(f'"{raw}"')
+            summary = summary or raw
             summary = summary.strip().split("\n")[0]
         if summary:
             summary = summary if len(summary) <= 55 else summary[:54] + "…"
-            return f"▶ {native.group(1)}: {summary}…"
-        return f"▶ {native.group(1)}…"
+            return f"▶ {tool_name}: {summary}…"
+        return f"▶ {tool_name}…"
     m = re.match(r"^`{3,}(\S+)(?:\s+(.+?))?[ \t]*$", first_line)
     if not m:
         return "▶ tool…"
@@ -790,7 +857,9 @@ def _split_streaming_xml_tool_calls(text: str) -> list[tuple[bool, str]]:
     return out
 
 
-_NATIVE_ARG_RE = re.compile(r'"(?:command|code|path|file)"\s*:\s*"((?:[^"\\]|\\.)*)')
+_NATIVE_ARG_RE = re.compile(
+    r'"(command|code|path|file|content)"\s*:\s*"((?:[^"\\]|\\.)*)'
+)
 
 
 def _xml_call_spans(
@@ -1221,16 +1290,18 @@ def _prose_gaps(kinds: list[str], index: int) -> list[str]:
     return gaps
 
 
-_SYSTEM_TAG_RE = re.compile(r"\A<(system_\w+)>(.*)</\1>\Z", re.DOTALL)
+_SYSTEM_TAG_RE = re.compile(r"\A<(system(?:_\w+)?)>(.*)</\1>\Z", re.DOTALL)
 
 
 def _system_display_text(content: str) -> str:
-    """System message text for display, without a wrapping <system_*> tag.
+    """System message text for display, without a wrapping <system> or <system_*> tag.
 
     Hooks wrap notices (cwd changes, warnings) in tags meant for the model.
     """
     content = content.strip()
-    if m := _SYSTEM_TAG_RE.match(content):
+    m = _SYSTEM_TAG_RE.match(content)
+    # a closer inside means siblings or nesting, not one wrapper: keep as written
+    if m and f"</{m.group(1)}>" not in m.group(2):
         return m.group(2).strip()
     return content
 
@@ -1503,7 +1574,8 @@ class _RunningTool:
     def from_tool_use(cls, tool_use: ToolUse) -> "_RunningTool":
         content = tool_use.content or ""
         if not content and tool_use.kwargs:
-            content = tool_use.kwargs.get("command") or " ".join(
+            runs = "command" if tool_use.tool in _COMMAND_TOOLS else "code"
+            content = tool_use.kwargs.get(runs) or " ".join(
                 str(v) for v in tool_use.kwargs.values()
             )
         if not content and tool_use.args:
@@ -1662,6 +1734,35 @@ class BouncingError(Static):
         )
 
 
+class WatchBurst(Vertical):
+    """Events one watch delivered together: one row, expanding to all of them."""
+
+    def __init__(
+        self, first: Message, highlight: bool = True, expanded: bool = False
+    ) -> None:
+        super().__init__(classes="message system")
+        self.events = [first]
+        self.highlight = highlight
+        self._body = Static(self._text())
+        self._row = Collapsible(self._body, title=self._title(), collapsed=not expanded)
+
+    def compose(self) -> ComposeResult:
+        yield self._row
+
+    def add_event(self, msg: Message) -> None:
+        self.events.append(msg)
+        self._row.title = self._title()
+        self._body.update(self._text())
+
+    def _title(self) -> str:
+        title = _watch_burst_title(self.events[0], len(self.events))
+        return _summary_title(title, self.highlight)  # type: ignore[return-value]
+
+    def _text(self) -> Text:
+        # plain text: event lines come from a command, not from the agent
+        return Text("\n".join(f"• {_watch_event_text(e)}" for e in self.events))
+
+
 def renderables_for_message(
     msg: Message,
     expanded: bool = False,
@@ -1759,7 +1860,7 @@ def renderables_for_message(
 
 
 # display-only settings toggled by /display (they never affect the model)
-DISPLAY_SETTINGS = ("thinking", "outputs", "hidden", "highlight")
+DISPLAY_SETTINGS = ("thinking", "outputs", "hidden", "highlight", "grouping")
 _ON = ("on", "show", "expanded", "true", "1")
 _OFF = ("off", "hide", "collapsed", "false", "0")
 
@@ -2041,6 +2142,14 @@ class ChatInput(TextArea):
                 return
             self._clear_completions()
             self.post_message(self.Submitted(self._expand_pastes(self.text)))
+            # Only the parent composer: a child view's has no height to hold.
+            if self.id == "input" and (
+                hold_height := getattr(self.app, "_hold_input_height", None)
+            ):
+                hold_height()
+            # Now, not when the app gets to the message: that would also wipe
+            # what is typed in between.
+            self.text = ""
             self._pastes.clear()
             return
         if event.key == "ctrl+d" and not self.text:
@@ -2203,15 +2312,23 @@ class DialogScreen(ModalScreen[_DialogResult]):
     message (usually what the dialog asks about) scrolls into view above it.
     """
 
+    BINDINGS = [
+        # before the part with the focus, which only knows about itself
+        Binding("pagedown", "page(1)", "Scroll down", show=False, priority=True),
+        Binding("pageup", "page(-1)", "Scroll up", show=False, priority=True),
+    ]
+
     # what gives way when the dialog has less room than its content
-    SCROLL_AREAS = "#confirm-preview, #elicit-preview, #elicit-choice, #elicit-multi"
+    SCROLL_AREAS = (
+        ".dialog-text, #confirm-preview, #elicit-preview, #elicit-choice, #elicit-multi"
+    )
 
     # the chat we padded and its padding before, restored on close (by
     # then this screen is off the stack, so the chat can't be looked up)
     _padded: tuple[ChatScroll, Spacing] | None = None
 
-    # rows of the help line when we last looked
-    _help_height = 0
+    # what the lower edge says about lines that are out of view
+    _more = ""
 
     # The user was writing a message when the dialog opened. Then the keyboard
     # stays with that message until Esc (or a click on the answer) hands it to
@@ -2236,6 +2353,13 @@ class DialogScreen(ModalScreen[_DialogResult]):
     # A letter ignored as a second press of the last answer. It comes back if
     # more text follows at once: then it began a message ("yes but...").
     _ignored: events.Key | None = None
+
+    class Page(TextualMessage):
+        """PageDown or PageUp was pressed: 1 or -1."""
+
+        def __init__(self, direction: int) -> None:
+            super().__init__()
+            self.direction = direction
 
     class AnswerDue(TextualMessage):
         """The wait for more text is over; takes the way that keys take."""
@@ -2279,12 +2403,20 @@ class DialogScreen(ModalScreen[_DialogResult]):
             text.append(line[column + 1 :])
         self._show_help(text)
 
+    @staticmethod
+    def _text(text: Text, id: str) -> VerticalScroll:
+        """A text that scrolls when it is too long, and never has the focus."""
+        return VerticalScroll(
+            Static(text, id=id), classes=f"dialog-text {id}-text", can_focus=False
+        )
+
     def _hint(self) -> str:
         """Name the keys that answer this dialog."""
         raise NotImplementedError
 
     def _show_help(self, text: Text) -> None:
         self.query_one("#confirm-help", Static).update(text)
+        self.call_after_refresh(self._settle)  # it can take more rows, or fewer
 
     def _start_answering(self) -> None:
         """Hand the keyboard from the message to the dialog."""
@@ -2455,23 +2587,17 @@ class DialogScreen(ModalScreen[_DialogResult]):
 
     def on_mount(self) -> None:
         self._sync_draft()
-        # where each area was scrolled to while _refit_scroll_area works
-        self._scrolled: dict[Widget, int] = {}
-        self._refits = 0
         self._dock_above_input()
-        self.call_after_refresh(self._reserve_chat_space)
+        self.call_after_refresh(self._settle)
         # the composer can move while the dialog is open without the screen
         # resizing: a held input height is released, the statusline wraps
         # ("awaiting confirmation"), the work indicator appears
-        self.set_interval(0.25, self._dock_above_input)
-        self.set_interval(0.25, self._refit_after_help)
-        self.call_after_refresh(self._fit_scroll_area)
-        self.set_interval(0.25, self._fit_scroll_area)
+        self.set_interval(0.25, self._settle)
+        for area in self.query(self.SCROLL_AREAS):
+            self.watch(area, "scroll_y", self._show_more, init=False)
 
     def on_resize(self) -> None:
-        self._dock_above_input()
-        self.call_after_refresh(self._reserve_chat_space)
-        self._refit_scroll_area()
+        self.call_after_refresh(self._settle)
 
     def on_unmount(self) -> None:
         if self._padded is not None:
@@ -2510,56 +2636,134 @@ class DialogScreen(ModalScreen[_DialogResult]):
         for dialog in self.query("#confirm-dialog"):
             if dialog.styles.margin != Spacing(0, 1, offset, 1):
                 dialog.styles.margin = (0, 1, offset, 1)
-                self._refit_scroll_area()
 
-    def _refit_after_help(self) -> None:
-        """Inline, the help shows the message being written: Esc frees its rows."""
-        for help_line in self.query("#confirm-help"):
-            height = help_line.outer_size.height
-            if height < self._help_height:
-                self._refit_scroll_area()
-            self._help_height = height
+    def _settle(self) -> None:
+        """Fit the dialog to the room it has now. Changes nothing if it fits."""
+        self._dock_above_input()
+        self._fit_scroll_areas()
+        self.call_after_refresh(self._reserve_chat_space)
+        self.call_after_refresh(self._show_more)
 
-    def _refit_scroll_area(self) -> None:
-        """The room changed, maybe grew: start again from the stylesheet's height."""
-        for area in self.query(self.SCROLL_AREAS):
-            # at full height there is nothing to scroll, which resets the offset
-            self._scrolled.setdefault(area, area.scroll_offset.y)
-            area.styles.max_height = None
-        self._refits += 1
-        self.call_after_refresh(self._fit_and_scroll_back, self._refits)
+    def _room(self, dialog: Widget) -> int:
+        """The most rows the dialog can have for its content."""
+        size = self.size
+        if self.app.is_inline:  # the region grows with the dialog, up to its limit
+            size = self.app.size
+            if (limit := self.styles.max_height) is not None:
+                size = Size(size.width, int(limit.resolve(size, size)))
+        size = Size(size.width, size.height - dialog.styles.margin.height)
+        if (limit := dialog.styles.max_height) is not None:
+            size = Size(size.width, int(limit.resolve(size, self.app.size)))
+        return size.height - dialog.gutter.height
 
-    def _fit_and_scroll_back(self, refit: int) -> None:
-        self._fit_scroll_area()
-        self.call_after_refresh(self._scroll_back, refit)
+    @staticmethod
+    def _most_rows(area: Widget) -> int:
+        """The most rows the stylesheet gives this part."""
+        most = area.styles.base.max_height
+        return int(most.value) if most is not None and most.is_cells else sys.maxsize
 
-    def _scroll_back(self, refit: int) -> None:
-        if refit != self._refits:  # at full height again: the later one does it
-            return
-        for area, y in self._scrolled.items():
-            if not isinstance(area, OptionList):  # shows its highlight instead
-                area.scroll_to(y=y, animate=False)
-        # scroll_to waits for a refresh, too: until then this is the only record
-        self.call_after_refresh(self._forget_scrolled, refit)
-
-    def _forget_scrolled(self, refit: int) -> None:
-        if refit == self._refits:
-            self._scrolled.clear()
-
-    def _fit_scroll_area(self) -> None:
-        """Shrink the part that scrolls to the rows the dialog has for it.
+    def _fit_scroll_areas(self) -> None:
+        """Share the rows the dialog has among the parts that scroll.
 
         At its full height the dialog would cut off its last lines, out of
         reach of scrolling and with no scrollbar to say that there is more.
+        A short part gets all it needs, long ones the same share of the rest. A
+        list of answers gets more, as long as a few lines of the others show.
         """
         for dialog in self.query("#confirm-dialog"):
-            room = dialog.content_size.height
-            missing = dialog.virtual_size.height - room
-            if room and missing > 0:
-                for area in dialog.query(self.SCROLL_AREAS):
-                    area.styles.max_height = max(area.outer_size.height - missing, 1)
-                    if isinstance(area, OptionList):  # Enter picks this one
-                        area.call_after_refresh(area.scroll_to_highlight)
+            # A part that is wholly cut off has no region: its rows count as
+            # taken, so the others make way and it gets its share after that.
+            areas = [a for a in dialog.query(self.SCROLL_AREAS) if a.region.height]
+            taken = dialog.virtual_size.height - sum(a.region.height for a in areas)
+            left = self._room(dialog) - taken
+            most = {area: self._most_rows(area) for area in areas}
+            needs = {
+                area: min(area.region.height + area.max_scroll_y, most[area])
+                for area in areas
+            }
+            heights: dict[Widget, int] = {}
+            for i, area in enumerate(sorted(areas, key=needs.__getitem__)):
+                others = len(areas) - i - 1
+                share = left // (others + 1)
+                if isinstance(area, OptionList):
+                    share = max(share, left - 3 * others)
+                heights[area] = max(min(needs[area], share), 1)
+                left -= heights[area]
+            changed = False
+            for area, height in heights.items():
+                height = min(height + max(left, 0), most[area])  # room to grow
+                limit = area.styles.inline.max_height
+                if limit is not None and limit.value == height:
+                    continue
+                changed = True
+                area.styles.max_height = height
+                if isinstance(area, OptionList):  # Enter picks this one
+                    area.call_after_refresh(area.scroll_to_highlight)
+            if changed:
+                self.call_after_refresh(self._settle)
+
+    def action_page(self, direction: int) -> None:
+        # behind the keys that are typed but not handled yet: a `y` before this
+        # one is taken back, so it has to be known
+        (self.focused or self).post_message(self.Page(direction))
+
+    def on_dialog_screen_page(self, message: Page) -> None:
+        message.stop()
+        self._release_held()
+        # the app handles End and the like, after they were here
+        self.app.call_later(self._page, message.direction)
+
+    def _page(self, direction: int) -> None:
+        """Scroll through the texts of the dialog as if they were one.
+
+        A list only moves if there is no text to read: one PageDown too many
+        would mark another answer, and Enter sends the marked one.
+        """
+        # a list that is out of view would crash
+        areas = [
+            area
+            for area in self.query(self.SCROLL_AREAS)
+            if area.scrollable_content_region.height
+        ]
+        texts = [a for a in areas if a.max_scroll_y and not isinstance(a, OptionList)]
+        for text in texts[::direction]:
+            # not scroll_target_y: it keeps an old value when the window changes
+            if text.scroll_offset.y != (text.max_scroll_y if direction > 0 else 0):
+                if direction > 0:
+                    text.scroll_page_down()
+                else:
+                    text.scroll_page_up()
+                return
+        for area in areas:
+            if isinstance(area, OptionList) and area.has_focus and not texts:
+                if direction > 0:
+                    area.action_page_down()
+                else:
+                    area.action_page_up()
+
+    def _show_more(self) -> None:
+        """Say on the lower edge how many lines are out of view below it."""
+        for dialog in self.query("#confirm-dialog"):
+            areas = list(dialog.query(self.SCROLL_AREAS))
+            below = {
+                area: max(area.max_scroll_y - area.scroll_offset.y, 0) for area in areas
+            }
+            lines = sum(below.values())
+            more = ""
+            if dialog.virtual_size.height > dialog.content_size.height or any(
+                area.outer_size.height and not area.scrollable_content_region.height
+                for area in areas
+            ):
+                # not even one line of the part that scrolls fits
+                more = "↓ the window is too small for the rest"
+            elif lines:
+                more = f"↓ {lines} more line{'s' if lines > 1 else ''}"
+                # a list has keys of its own, and none while a message is written
+                if any(n and not isinstance(a, OptionList) for a, n in below.items()):
+                    more += " [pgdn]"
+            if more != self._more:
+                self._more = more
+                dialog.border_subtitle = Text(more)
 
     def _reserve_chat_space(self) -> None:
         """Pad the chat's end by the dialog's height, keeping it at the end."""
@@ -2574,7 +2778,10 @@ class DialogScreen(ModalScreen[_DialogResult]):
             self._padded = (chat, chat.styles.padding)
         at_end = chat.scroll_y >= chat.max_scroll_y
         top, right, _, left = self._padded[1]
-        chat.styles.padding = (top, right, dialog.outer_size.height, left)
+        padding = Spacing(top, right, dialog.outer_size.height, left)
+        if chat.styles.padding == padding:
+            return
+        chat.styles.padding = padding
         if at_end:
             chat.call_after_refresh(chat.scroll_end, animate=False)
 
@@ -2589,9 +2796,15 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
         Binding("a", "auto", "Auto-confirm session"),
     ]
 
-    def __init__(self, tool_use: ToolUseType | None, preview: str | None):
+    def __init__(
+        self,
+        tool_use: ToolUseType | None,
+        preview: str | None,
+        warning: str | None = None,
+    ):
         super().__init__()
         self.tool_name = tool_use.tool if tool_use else "tool"
+        self.warning = warning
         self.confirmation_header = tool_use.confirmation_header if tool_use else None
         self.confirmation_default = tool_use.confirmation_default if tool_use else True
         self.confirmation_question = (
@@ -2603,7 +2816,7 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="confirm-dialog"):
-            yield Static(
+            yield self._text(
                 Text(self.confirmation_question, style="bold"), id="confirm-title"
             )
             # key hints go above the preview: a tall preview can push the
@@ -2613,8 +2826,15 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
                 id="confirm-help",
             )
             if self.confirmation_header:
-                yield Static(Text(self.confirmation_header), id="confirm-header")
+                yield self._text(Text(self.confirmation_header), id="confirm-header")
             with VerticalScroll(id="confirm-preview"):
+                # In the part that scrolls: the warning quotes paths, and a long
+                # one must not push the command out of reach.
+                if self.warning:
+                    yield Static(
+                        Text(show_terminal_controls(f"Warning: {self.warning}")),
+                        id="confirm-warning",
+                    )
                 yield Static(
                     Syntax(
                         show_terminal_controls(self.preview_content),
@@ -2783,14 +3003,14 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
         req = self.request
         options = req.options or []
         with Vertical(id="confirm-dialog"):
-            yield Static(Text(req.prompt, style="bold"), id="confirm-title")
+            yield self._text(Text(req.prompt, style="bold"), id="confirm-title")
             yield Static(Text(self._hint()), id="confirm-help")
             if req.description:
                 if req.type == "confirmation":
                     with VerticalScroll(id="elicit-preview"):
                         yield Static(Text(req.description))
                 else:
-                    yield Static(Text(req.description), id="confirm-header")
+                    yield self._text(Text(req.description), id="confirm-header")
             if req.type == "choice" and options:
                 # Labels are markup-enabled by default: an option containing
                 # "[bold]x[/bold]" would render differently from its value, and
@@ -2984,6 +3204,17 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
         self.dismiss(ElicitationResponse.cancel())
 
 
+def _plain_output(printed: str) -> str:
+    """What a command printed, as plain text.
+
+    The shared rich console chose its colours when stdout was the terminal and
+    keeps using them: `/tokens` showed their codes as text. It also pads its
+    lines to the width of the terminal, which wrapped each of them.
+    """
+    plain = Text.from_ansi(printed).plain
+    return "\n".join(line.rstrip() for line in plain.splitlines()).strip("\n")
+
+
 @dataclass
 class _CommandResult:
     """Outcome of a registry command, handed back to the UI thread."""
@@ -3170,19 +3401,22 @@ class WorkOverviewScreen(ModalScreen):
         self._branch = branch
         self._children: list[SubagentSnapshot] = []
         self._watches: list = []
+        self._jobs: list = []
         self._cursor = 0
         self._reading = False
         self._loaded = False  # first read landed; before it, rows are placeholders
 
-    def _read_inputs(self) -> "tuple[list[SubagentSnapshot], list]":
+    def _read_inputs(self) -> "tuple[list[SubagentSnapshot], list, list]":
         """Read child and monitor snapshots from disk (blocking).
+
+        Also lists the running background shell jobs (in memory).
 
         Restored children can reload their whole history, so the periodic
         refresh runs this in a thread (see ``_refresh_off_loop``); only the
         explicit, one-shot refreshes call it on the UI loop.
         """
         if not self._logdir:
-            return [], []
+            return [], [], []
         try:
             from ..tools.subagent import subagent_snapshots
 
@@ -3195,10 +3429,14 @@ class WorkOverviewScreen(ModalScreen):
             watches = watch_snapshots(self._logdir, branch=self._branch)
         except Exception:
             watches = []
-        return children, watches
+        return (
+            children,
+            watches,
+            running_background_jobs(self._logdir, self._branch),
+        )
 
     def _snapshot_summary(
-        self, inputs: "tuple[list[SubagentSnapshot], list] | None" = None
+        self, inputs: "tuple[list[SubagentSnapshot], list, list] | None" = None
     ) -> tuple[str, str]:
         """Render the summary from ``inputs`` (read now when omitted)."""
         # Planner runs reuse their logdir, so run_id alone can repeat; the
@@ -3211,7 +3449,7 @@ class WorkOverviewScreen(ModalScreen):
             if self._children
             else None
         )
-        self._children, self._watches = inputs or self._read_inputs()
+        self._children, self._watches, self._jobs = inputs or self._read_inputs()
         self._loaded = True
 
         keys = [(c.run_id, c.started_at) for c in self._children]
@@ -3230,6 +3468,7 @@ class WorkOverviewScreen(ModalScreen):
             cursor=self._cursor,
             width=self._child_row_width(),
             watches=self._watches,
+            jobs=self._jobs,
             unread={
                 (c.run_id, c.started_at, c.status)
                 for c in self._children
@@ -3238,7 +3477,7 @@ class WorkOverviewScreen(ModalScreen):
             },
         )
         if not children and not monitors:
-            children = "(No children or monitors for this conversation)"
+            children = "(No children, monitors or jobs for this conversation)"
         return children, monitors
 
     def compose(self) -> ComposeResult:
@@ -3316,7 +3555,7 @@ class WorkOverviewScreen(ModalScreen):
 
     def _show_summary(
         self,
-        inputs: "tuple[list[SubagentSnapshot], list] | None" = None,
+        inputs: "tuple[list[SubagentSnapshot], list, list] | None" = None,
         *,
         scroll: bool = False,
     ) -> None:
@@ -3665,7 +3904,10 @@ class GptmeApp(App):
     DialogScreen:inline #confirm-dialog {
         max-height: 100%;
     }
-    #confirm-header {
+    .dialog-text {
+        height: auto;
+    }
+    .confirm-header-text {
         margin-top: 1;
     }
     #confirm-preview {
@@ -3679,6 +3921,10 @@ class GptmeApp(App):
     }
     #confirm-help {
         color: $text-muted;
+    }
+    #confirm-warning {
+        color: $text-error;
+        margin-bottom: 1;
     }
     #completions {
         display: none;
@@ -3730,6 +3976,7 @@ class GptmeApp(App):
         _close_interrupted_tool_calls(manager, quiet=True)
         # Inspection never replaces the parent manager, context or widgets.
         self._child_view: Widget | None = None
+        self._pending_parent_submissions: list[str] = []
         # the letter that answered a dialog, and until when it is ignored
         self.answered_with: tuple[str, float] = ("", 0.0)
         # when the key or mouse button being handled was pressed
@@ -3739,6 +3986,9 @@ class GptmeApp(App):
         self._pending_parent_confirm: (
             tuple[DialogScreen[Any], Callable[[Any], None]] | None
         ) = None
+        # Threads of commands that run beside the turn; they open no dialogs.
+        self._side_threads: set[int] = set()
+        self._side_output_shown = False  # since the agent's last step
         self._parent_visibility: list[tuple[Widget, bool]] = []
         self._parent_scroll: tuple[float, float, bool, bool] | None = None
         # Opened transcripts belong to this TUI, not the model delivery queues.
@@ -3774,6 +4024,11 @@ class GptmeApp(App):
         self._statusline_pending: dict | None = None
         self._statusline_output: str | None = None
         self._started = time.monotonic()
+        # tokens in the log for the status, counted off the event loop
+        self._log_tokens: int | None = None
+        self._counting_tokens = False
+        self._token_count_due = False
+
         # conversation display name (config.toml ``name``), for the statusline
         # and terminal title; None until auto-named or renamed
         self._conversation_name: str | None = None
@@ -3837,6 +4092,8 @@ class GptmeApp(App):
         self._flow_prev: str | None = None
         # the turn's latest step, whose tool calls take their results
         self._turn_step: Widget | None = None
+        # the last chat item if it is a watch burst: its next events join it
+        self._watch_burst: WatchBurst | None = None
         self._stdio_sink: IO[str] | None = None
         self._real_stdout: IO[str] | None = None
         self._real_stderr: IO[str] | None = None
@@ -3934,6 +4191,19 @@ class GptmeApp(App):
         self._save_child_draft()
         self._child_view.remove()
         self._child_view = None
+        if self._pending_parent_submissions:
+            chat_input = self.query_one("#input", ChatInput)
+            # Restore the whole batch once, in arrival order, before the draft
+            # typed after Enter. Submitted pastes are already expanded.
+            restored = "\n\n".join(
+                text.rstrip("\n") for text in self._pending_parent_submissions
+            )
+            # Keep live draft labels from re-expanding literal labels in the
+            # already-expanded submissions when Enter is pressed again.
+            draft = chat_input._expand_pastes(chat_input.text)
+            chat_input._pastes.clear()
+            chat_input._set_text(_restore_input_text(restored, draft))
+            self._pending_parent_submissions.clear()
         self.default_screen.remove_class("child-inspection")
         for widget, visible in self._parent_visibility:
             widget.display = visible
@@ -4024,12 +4294,13 @@ class GptmeApp(App):
         self._named_logdir = self.manager.logdir
         self._write_title(push=True)
         # confirmation dialog for tool execution; takes precedence over the
-        # CLI hook (priority 0) registered by init()
+        # CLI hook (priority 0) registered by init(), but runs after the shell
+        # and watch allowlists (10), so read-only commands need no answer
         register_hook(
             name="tui_confirm",
             hook_type=HookType.TOOL_CONFIRM,
             func=self._tui_confirm_hook,
-            priority=100,
+            priority=5,
         )
         # same for agent questions (elicit): without this they fall back to
         # input()/getpass on a terminal Textual owns
@@ -4111,7 +4382,7 @@ class GptmeApp(App):
             take_queued_completions,
             take_queued_progress,
         )
-        from ..tools.watch import format_watch_event, take_queued_watch_events
+        from ..tools.watch import take_queued_watch_messages
 
         manager = self.manager
         branch = manager.current_branch
@@ -4125,12 +4396,7 @@ class GptmeApp(App):
                 manager.logdir, branch=branch
             )
         ]
-        terminal.extend(
-            Message("system", format_watch_event(watch_id, text, status))
-            for watch_id, text, status in take_queued_watch_events(
-                manager.logdir, branch=branch
-            )
-        )
+        terminal.extend(take_queued_watch_messages(manager.logdir, branch=branch))
         for msg in messages + terminal:
             manager.append(msg)
             self._on_step_message(msg)
@@ -4380,6 +4646,8 @@ class GptmeApp(App):
         """
         from ..tools.mcp_adapter import close_mcp_clients
 
+        notes: list[str] = []
+
         def run_hooks() -> None:
             if msgs := trigger_hook(
                 HookType.SESSION_END,
@@ -4388,6 +4656,8 @@ class GptmeApp(App):
             ):
                 for msg in msgs:
                     self.manager.append(msg)
+                    if not msg.hide:
+                        notes.append(msg.content)
 
         try:
             try:
@@ -4397,6 +4667,11 @@ class GptmeApp(App):
                 # a generation thread that outlived the app still holds the context
                 logger.warning("Skipping session-end hooks: generation still running")
             self.manager.write(sync=True)
+            # The app keeps the log's own printing quiet. A terminal that is gone
+            # or can't show the text must not stop the rest of the exit.
+            with contextlib.suppress(OSError, UnicodeError):
+                for note in notes:
+                    RichConsole().print(WithoutControls(Text(note)), end="\n\n")
         finally:
             close_mcp_clients()
 
@@ -4412,10 +4687,14 @@ class GptmeApp(App):
             msgs = msgs[-MAX_INITIAL_MESSAGES:]
         self._flow_prev = None
         self._turn_step = None
+        self._watch_burst = None
         for msg in msgs:
+            if self._join_watch_burst(msg):
+                continue
             widget = self._widget_for(msg)
             if not widget:
                 continue
+            self._watch_burst = widget if isinstance(widget, WatchBurst) else None
             slot = self._place_in_turn(widget, _flow_kind(msg), msg)
             if slot is None:
                 chat.mount(widget)
@@ -4442,12 +4721,24 @@ class GptmeApp(App):
             chat.anchor()
 
     def _widget_for(self, msg: Message) -> Widget | None:
+        if _watch_burst(msg):
+            return WatchBurst(
+                msg, highlight=self.highlight, expanded=self._outputs_expanded
+            )
         return message_widget(
             msg,
             show_thinking=self.show_thinking,
             highlight=self.highlight,
             expanded=self._outputs_expanded,
         )
+
+    def _join_watch_burst(self, msg: Message) -> bool:
+        """Add a watch event to the row of its burst, if that is the last item."""
+        row = self._watch_burst
+        if row is None or _watch_burst(msg) != _watch_burst(row.events[0]):
+            return False
+        row.add_event(msg)
+        return True
 
     def _print_above(self, *renderables) -> None:
         """Print rich renderables into the terminal's native scrollback,
@@ -4500,6 +4791,8 @@ class GptmeApp(App):
                 renderables.insert(-1, Text(cost_text, style="dim"))
             self._print_above(*renderables)
             return
+        if self._join_watch_burst(msg):
+            return
         widget = self._widget_for(msg)
         slot = self._place_in_turn(widget, _flow_kind(msg), msg) if widget else None
         delivered = self._delivered_widget if msg.role == "user" else None
@@ -4512,6 +4805,7 @@ class GptmeApp(App):
                 delivered.remove()
         elif widget:
             self._mount_in_chat(widget, into=slot)
+            self._watch_burst = widget if isinstance(widget, WatchBurst) else None
         if cost_text:
             self._mount_in_chat(CostMessage(cost_text))
 
@@ -4533,6 +4827,8 @@ class GptmeApp(App):
         prev, self._flow_prev = self._flow_prev, kind
         if kind == "step":
             self._turn_step = widget
+            if self._side_output_shown:  # it is above: show the agent's name again
+                self._side_output_shown, prev = False, "other"
         if not self.group_turns or prev not in ("step", "result"):
             if kind == "result":
                 # shown on its own (e.g. after hook output): the block is
@@ -4542,13 +4838,18 @@ class GptmeApp(App):
         if kind == "step":
             widget.add_class("turn-step")
         elif kind == "result":
-            widget.add_class("turn-result")
             step = self._turn_step
             if isinstance(step, AssistantMessage) and msg is not None:
                 call, call_id = _call_index(msg), msg.call_id
                 if slot := step.call_slot(call, call_id, self.tool_format):
+                    widget.add_class("turn-result")
                     step.results.append((step.result_slots.index(slot), msg))
                     return slot
+            if self._side_output_shown:
+                # This line mounts below the side answer, away from its step.
+                # Matched results above still go under their own tool calls.
+                return None
+            widget.add_class("turn-result")
             # e.g. the running tool's line: under the step
             if color := _role_color_hex("assistant"):
                 widget.styles.border_left = ("thick", color)
@@ -4599,6 +4900,8 @@ class GptmeApp(App):
             into.pending.append(widget)  # shown with the message it is in
             return
         chat = self.query_one("#chat", VerticalScroll)
+        if not at_end:  # queued prompts wait below the conversation
+            self._watch_burst = None
         if before is None:
             before = replaces
         if before is None and not at_end and into is None:
@@ -4775,31 +5078,36 @@ class GptmeApp(App):
             for c in children
         )
         armed = sum(w.status == "armed" for w in watches)
+        jobs = len(running_background_jobs(logdir, branch))
         indicator = self.screen_stack[0].query_one("#work-indicator", Static)
         # one line that never wraps: a count change must not grow the bottom
         # area and push the composer around
-        line = format_work_indicator(running=running, armed=armed, attention=attention)
+        line = format_work_indicator(
+            running=running, armed=armed, attention=attention, jobs=jobs
+        )
         indicator.update(Text(line or "", no_wrap=True, overflow="ellipsis"))
         self._set_parent_display(indicator, line is not None)
 
     def _update_status(self, run_statusline: bool = True) -> None:
         parts = []
         model = self._model
-        tokens: int | None = None
         request_tokens: int | None = None
         if model:
             parts.append(model.full)
             try:
-                tokens = len_tokens(self.manager.log.messages, model.model)
-
                 request_tokens = last_provider_input_tokens(
                     self.manager.log.messages, model.full
                 )
-                parts.append(
-                    format_context_status(tokens, model.context, request_tokens)
-                )
+                if self._log_tokens is not None:
+                    parts.append(
+                        format_context_status(
+                            self._log_tokens, model.context, request_tokens
+                        )
+                    )
             except Exception:  # token counting must never break the UI
                 pass
+            if run_statusline:  # not when only showing a finished count
+                self._request_token_count()
         cost = sum(e.cost for e in self._session_costs.snapshot_entries())
         if cost:
             parts.append(f"${cost:.2f}")
@@ -4828,6 +5136,36 @@ class GptmeApp(App):
             self.query_one("#status", Static).update(Text(" | ".join(parts)))
         if self.inline:
             self._update_queued_view()
+
+    def _request_token_count(self) -> None:
+        """Count the log's tokens; while a count runs, one more follows it."""
+        self._token_count_due = True
+        if not self._counting_tokens:
+            self._counting_tokens = True
+            # The function, not its coroutine: quitting may cancel it unstarted.
+            count: Callable[[], Awaitable[None]] = self._count_log_tokens
+            self.run_worker(count, group="token-count")
+
+    async def _count_log_tokens(self) -> None:
+        """Count off the event loop: a long log, or the first use of a tokenizer
+        (which may download it), can take seconds, and typing would freeze."""
+        try:
+            while self._token_count_due and (model := self._model):
+                self._token_count_due = False
+                try:
+                    tokens = await asyncio.to_thread(
+                        len_tokens, list(self.manager.log.messages), model.model
+                    )
+                except Exception:  # token counting must never break the UI
+                    logger.debug("counting the log's tokens failed", exc_info=True)
+                    continue
+                if self._quitting or not self.is_running:
+                    return
+                if tokens != self._log_tokens:
+                    self._log_tokens = tokens
+                    self._update_status(run_statusline=False)
+        finally:
+            self._counting_tokens = False
 
     def _update_queued_view(self) -> None:
         """Show pending prompts above the input (inline mode)."""
@@ -5010,12 +5348,17 @@ class GptmeApp(App):
         w.display = True
 
     async def on_chat_input_submitted(self, event: ChatInput.Submitted) -> None:
-        if self._child_view is not None:
-            return  # ChildView owns its composer; never route it to parent.
-        text = event.value.strip()
         chat_input = self.query_one("#input", ChatInput)
-        self._hold_input_height()
-        chat_input.text = ""
+        if self._child_view is not None:
+            # ChildView owns its composer; never route it to parent.
+            if event._sender is chat_input:
+                # Keep submits delayed by opening the view in arrival order.
+                # close_child restores the batch before any newer draft. An empty
+                # Enter leaves no text to restore.
+                if event.value.strip():
+                    self._pending_parent_submissions.append(event.value)
+            return
+        text = event.value.strip()
         if text:
             chat_input._push_history(text)
             if self._web_restart_pending is not None:
@@ -5071,7 +5414,9 @@ class GptmeApp(App):
             self.call_later(self._submit, msg)
 
     def _can_resume(self) -> bool:
-        last = next((m for m in reversed(self.manager.log) if not m.hide), None)
+        # Notices, such as the jobs that quitting stopped, leave nothing to answer.
+        turns = turn_messages(self.manager.log)
+        last = next((m for m in reversed(turns) if not m.hide), None)
         return last is not None and last.role != "assistant"
 
     # commands that take over the terminal (e.g. spawn $EDITOR), which would
@@ -5099,6 +5444,15 @@ class GptmeApp(App):
         if cmd == "display":  # TUI-local: display only, allowed while working
             self._display_command(text.split()[1:])
             return
+        if cmd == "log":  # would print nothing: the messages are on screen
+            if "--hidden" in text.split():
+                self._display_command(["hidden", "on"])
+            else:
+                self._show_info(
+                    "The conversation is shown above; /display hidden also shows "
+                    "the messages that are normally left out."
+                )
+            return
         if cmd in self.UNSUPPORTED_COMMANDS:
             self._show_info(
                 f"/{cmd} takes over the terminal and is not supported in the "
@@ -5106,9 +5460,21 @@ class GptmeApp(App):
             )
             return
         if self.generating:
+            if cmd in SIDE_COMMANDS:
+                self._start_side_command(text, cmd)
+                return
+            allowed = ", ".join(f"/{c}" for c in sorted(SIDE_COMMANDS))
             self._show_info(
-                "Commands can't run while the agent is working; retry when idle."
+                f"/{cmd} can't run while the agent is working; retry when idle. "
+                f"These can: {allowed}, /display, /log, /quit."
             )
+            return
+        if cmd == "exit":
+            # The shared command runs the session-end hooks while the app is on
+            # screen, where nothing they say is shown: closing the shell there
+            # left end_session() no background jobs to name. Exit instead, and
+            # let end_session() run them once, after the app has closed.
+            self._request_exit()
             return
         if cmd == "restart":
             # The shared command prompts on stdin and execs in place, which
@@ -5150,6 +5516,45 @@ class GptmeApp(App):
             thread=True,
             group="command",
         )
+
+    def _show_beside_turn(self, text: str, error: bool) -> None:
+        """Show a side command's output. A tool's result still goes under its
+        call; the agent's next step starts a new block, with its name."""
+        flow = self._flow_prev
+        self._show_info(text, error)
+        self._flow_prev = flow
+        self._side_output_shown = True
+
+    def _start_side_command(self, text: str, cmd: str) -> None:
+        """Run a read-only command beside the running turn, and show its output."""
+        if cmd == "btw":
+            self.notify("Answering your side question…")
+
+        def work() -> None:
+            self._side_threads.add(threading.get_ident())
+            try:
+                output, error = run_side_command(text, self.manager), False
+            except Exception as e:
+                logger.exception("Side command failed")
+                output, error = f"Command failed: {e}", True
+            finally:
+                self._side_threads.discard(threading.get_ident())
+            if self._quitting:
+                return
+            # It appears amid the agent's output: say what it answers.
+            shown = f"{text}\n\n{_plain_output(output)}"
+            # The app can close between the check above and this call.
+            with contextlib.suppress(RuntimeError):
+                self.call_from_thread(self._show_beside_turn, shown, error)
+
+        # A copy of the chat context: the turn is inside the context itself.
+        # A daemon thread, so that quitting does not wait for the model.
+        threading.Thread(
+            target=self._chat_ctx.copy().run,
+            args=(work,),
+            name=f"side-{cmd}",
+            daemon=True,
+        ).start()
 
     def _command_worker(
         self,
@@ -5243,7 +5648,7 @@ class GptmeApp(App):
             return _CommandResult(error=f"Command failed: {e}")
         finally:
             sys.stdin = real_stdin
-        return _CommandResult(handled=handled, output=buf.getvalue().strip())
+        return _CommandResult(handled=handled, output=_plain_output(buf.getvalue()))
 
     def _finish_command(
         self, cmd: str, before: list[Message], result: _CommandResult
@@ -5252,6 +5657,11 @@ class GptmeApp(App):
             self._request_exit()
             return
         if result.error:
+            # The model would otherwise answer what a failed command left at the
+            # end of the log: its own line and partial output (as in execute_cmd).
+            messages = self.manager.log.messages
+            if len(messages) > len(before) and messages[: len(before)] == before:
+                self.manager.undo(len(messages) - len(before), quiet=True)
             self._show_info(result.error, error=True)
             return
         self._model = self._chat_ctx.run(get_default_model)
@@ -5650,6 +6060,7 @@ class GptmeApp(App):
                 interrupt_recorded = False
                 interrupt: KeyboardInterrupt | None = None
                 declined = False
+                turn_ended = False
                 response: Message | None = None
                 # Ctrl+C raises KeyboardInterrupt into this thread while in
                 # step() (see action_interrupt): Textual's raw-mode Ctrl+C is a
@@ -5681,6 +6092,8 @@ class GptmeApp(App):
                             persister.append(msg)
                             if msg.role == "assistant":
                                 response = msg
+                            elif is_turn_end_marker(msg):
+                                turn_ended = True
                             if msg.content == DECLINED_CONTENT:
                                 declined = True
                             if (
@@ -5735,6 +6148,9 @@ class GptmeApp(App):
                     )
                 except Exception:  # cosmetic: never fail the turn over it
                     logger.warning("Failed to start auto-naming", exc_info=True)
+                if turn_ended:  # on an empty reply, before the step limit counts it
+                    outcome = "completed"
+                    break
                 step_count += 1
                 if max_steps is not None and step_count >= max_steps:
                     self.call_from_thread(
@@ -6201,6 +6617,8 @@ class GptmeApp(App):
         # not respond and typed chars/mouse reports would echo as garbage)
         self._restore_terminal()
 
+        # The hook's own warning goes to the log, which is not on the screen.
+        warning = guardrail_warning(tool_use)
         result: dict[str, ConfirmationResult] = {}
         done = threading.Event()
 
@@ -6212,7 +6630,7 @@ class GptmeApp(App):
                 result["r"] = r or ConfirmationResult.skip("Dialog dismissed")
                 done.set()
 
-            dialog = ConfirmScreen(tool_use, preview)
+            dialog = ConfirmScreen(tool_use, preview, warning)
             if self._child_view is not None:
                 self._pending_parent_confirm = (dialog, on_result)
             else:
@@ -6231,6 +6649,11 @@ class GptmeApp(App):
 
     def _tui_elicit_hook(self, request: ElicitationRequest) -> ElicitationResponse:
         """ELICIT hook; called from the worker thread, blocks on the dialog."""
+        if threading.get_ident() in self._side_threads:
+            # The turn owns the dialogs: one of a command beside it could cover
+            # an approval, or outlive the turn. /feedback then sends nothing and
+            # gives a link instead.
+            return ElicitationResponse(cancelled=True, unavailable=True)
         if request.type == "form":
             asked = False
             secret_form = any(f.type == "secret" for f in request.fields or [])

@@ -170,6 +170,43 @@ def test_the_warning_returns_with_the_approval(client, monkeypatch, tmp_path):
     assert warnings() == before
 
 
+def test_a_restored_save_shows_what_it_changes_now(client):
+    """The file can have changed while the call waited, so the old diff won't do."""
+    from gptme.server import session_cwd
+
+    call = '@save(call_a): {"path": "notes.txt", "content": "new\\n"}'
+    conversation_id = _waiting(client, call)
+    notes = LogManager.load(conversation_id, lock=False).workspace / "notes.txt"
+
+    def diff() -> str | None:
+        (pending,) = _connect(client, conversation_id)["pending_tools"]
+        return pending["tooluse"].get("diff")
+
+    assert diff() is None  # a new file
+    for old in ("old", "older"):
+        notes.write_text(f"{old}\n")
+        _restart(conversation_id)
+        assert (diff() or "").splitlines() == [f"-{old}", "+new"]
+        # The next round is a new process, which knows no directory either.
+        session_cwd._states.pop((conversation_id, "main"), None)
+
+
+def test_a_restored_save_follows_the_published_workspace(client, monkeypatch, tmp_path):
+    """Where the next call starts is the published pair, not the recorded workspace."""
+    call = '@save(call_a): {"path": "notes.txt", "content": "new\\n"}'
+    conversation_id = _waiting(client, call)
+    moved = tmp_path / "moved"
+    moved.mkdir()
+    (moved / "notes.txt").write_text("moved\n")
+    monkeypatch.setattr(
+        "gptme.server.pending_approvals.published_cwd",
+        lambda conversation, branch: (moved, moved),
+    )
+    _restart(conversation_id)
+    (pending,) = _connect(client, conversation_id)["pending_tools"]
+    assert pending["tooluse"]["diff"].splitlines() == ["-moved", "+new"]
+
+
 @pytest.mark.parametrize("dropped", [False, True])
 def test_a_warning_found_later_returns_too(client, monkeypatch, dropped):
     """The check runs again once the calls wait: after a ``cd``, or for tmux on rerun."""

@@ -3,7 +3,7 @@ import re
 import threading
 from contextvars import ContextVar
 from dataclasses import replace
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from .data import MODELS, OPENAI_COMPAT_PROVIDERS
 from .recommended import get_recommended_model, get_summary_model
@@ -18,6 +18,9 @@ from .types import (
     _ModelDictMeta,
     infer_supports_mid_system,
 )
+
+if TYPE_CHECKING:
+    from ...tools.base import ToolFormat
 
 logger = logging.getLogger(__name__)
 
@@ -362,6 +365,10 @@ def _find_closest_model(
         family_props.pop("context_budget", None)
         return best[0], family_props
 
+    # Requesty serves many vendors: its recommended model says nothing about another's
+    if provider == "requesty":
+        return None
+
     # Fall back to the recommended model's properties for this provider
     try:
         rec_name = get_recommended_model(provider)
@@ -481,7 +488,17 @@ def _resolve_model(model: str) -> ModelMeta:
         if custom_provider:
             # Custom provider - store full model path, use "unknown" as provider type
             # The routing logic in __init__.py handles custom providers via is_custom_provider()
-            return ModelMeta(provider="unknown", model=model, context=128_000)
+            # Preserve the existing default (markdown) for providers without an
+            # explicit override: arbitrary OpenAI-compatible servers may reject
+            # a tools array. Set tool_format on the provider to opt in.
+            return ModelMeta(
+                provider="unknown",
+                model=model,
+                context=128_000,
+                default_tool_format=cast(
+                    "ToolFormat | None", custom_provider.tool_format
+                ),
+            )
 
         # Check if model starts with a plugin provider prefix
         from ..provider_plugins import get_provider_plugin  # fmt: skip

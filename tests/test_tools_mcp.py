@@ -11,6 +11,7 @@ Tests cover:
 from unittest.mock import MagicMock, patch
 
 from gptme.config import Config, MCPConfig, MCPServerConfig
+from gptme.constants import DECLINED_CONTENT
 from gptme.hooks import ConfirmationResult
 from gptme.tools.mcp import (
     _cmd_mcp_info,
@@ -102,7 +103,7 @@ class TestExecuteMcpDispatch:
     def test_load_cancelled(self, _):
         msgs = list(execute_mcp("load sqlite", None, None))
         assert len(msgs) == 1
-        assert "Cancelled" in msgs[0].content
+        assert msgs[0].content == DECLINED_CONTENT
 
     def test_unload_missing_name(self):
         msgs = list(execute_mcp("unload", None, None))
@@ -110,18 +111,20 @@ class TestExecuteMcpDispatch:
         assert "Usage" in msgs[0].content
 
     @patch("gptme.tools.mcp.unload_mcp_server")
-    @patch("gptme.tools.mcp.confirm", return_value=True)
+    @patch(
+        "gptme.tools.mcp.get_confirmation", return_value=ConfirmationResult.confirm()
+    )
     def test_unload_confirmed(self, _, mock_unload):
         mock_unload.return_value = "Server sqlite unloaded"
         msgs = list(execute_mcp("unload sqlite", None, None))
         assert len(msgs) == 1
         assert "unloaded" in msgs[0].content
 
-    @patch("gptme.tools.mcp.confirm", return_value=False)
+    @patch("gptme.tools.mcp.get_confirmation", return_value=ConfirmationResult.skip())
     def test_unload_cancelled(self, _):
         msgs = list(execute_mcp("unload sqlite", None, None))
         assert len(msgs) == 1
-        assert "Cancelled" in msgs[0].content
+        assert msgs[0].content == DECLINED_CONTENT
 
     @patch("gptme.tools.mcp.list_loaded_servers")
     def test_list_command(self, mock_list):

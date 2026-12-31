@@ -1172,7 +1172,7 @@ def test_precommit_timeout_after_formatting_does_not_mark_changed_since(
     )
     monkeypatch.setattr(precommit, "_checks_enabled", lambda *_a: True)
     monkeypatch.setattr(precommit, "run_checks_per_file", lambda: True)
-    monkeypatch.setattr(precommit.subprocess, "run", fake_run)
+    monkeypatch.setattr(precommit, "_run_runner", fake_run)
 
     msgs = list(precommit.run_precommit_on_file(None, tmp_path, a, "x=1\n"))
     assert msgs and "timed out" in msgs[0].content

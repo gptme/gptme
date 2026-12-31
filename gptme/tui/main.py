@@ -19,8 +19,12 @@ if TYPE_CHECKING:
 
 from ..cli.completion import complete_model
 from ..cli.fatal_error import ReportLogsDirError
-from ..commands.resume_prompt import ResumePromptArgs, append_cli_resume_prompt
-from ..config import require_workspace_exists, setup_config_from_cli
+from ..commands.resume_prompt import (
+    ResumePromptArgs,
+    append_cli_resume_prompt,
+    undo_unfinished_model_switch,
+)
+from ..config import get_config, require_workspace_exists, setup_config_from_cli
 from ..config.trust import sanitize_for_prompt
 from ..dirs import create_logs_dir, get_logs_dir
 from ..init import init, init_logging
@@ -546,17 +550,37 @@ def main(
         raise click.UsageError(f"Workspace is not a directory: {workspace_path}")
     logdir = _select_logdir(name, resume)
 
-    config = setup_config_from_cli(
-        workspace=workspace_path,
-        logdir=logdir,
-        model=model,
-        tool_allowlist=tool_allowlist,
-        tool_format=tool_format,  # type: ignore[arg-type]
-        # The TUI renders streamed output; never inherit a saved --no-stream.
-        stream=True,
-        interactive=True,
-        workspace_explicit=bool(workspace),
-    )
+    parsed_tool_allowlist = tool_allowlist
+    if tool_allowlist:
+        from ..config.cli_setup import parse_tool_specs
+
+        try:
+            parsed_tool_allowlist = parse_tool_specs([tool_allowlist])
+            # A separator-only value (",", " , ") means "no tools". Bare "+"/
+            # "-" also parses to None but means "keep the defaults", so leave
+            # those as None instead of disabling every tool.
+            if parsed_tool_allowlist is None and not any(
+                ch in tool_allowlist for ch in "+-"
+            ):
+                parsed_tool_allowlist = ""
+        except ValueError as e:
+            raise click.UsageError(str(e)) from e
+
+    click.get_current_context().call_on_close(undo_unfinished_model_switch)
+    try:
+        config = setup_config_from_cli(
+            workspace=workspace_path,
+            logdir=logdir,
+            model=model,
+            tool_allowlist=parsed_tool_allowlist,
+            tool_format=tool_format,  # type: ignore[arg-type]
+            # The TUI renders streamed output; never inherit a saved --no-stream.
+            stream=True,
+            interactive=True,
+            workspace_explicit=bool(workspace),
+        )
+    except ValueError as e:  # e.g. a config file with a syntax error, as in the CLI
+        raise click.UsageError(str(e)) from e
     assert config.chat and config.chat.tool_format
     # A resume without -w returns to the conversation's own workspace, as in the CLI.
     workspace_path = config.chat.workspace
@@ -573,6 +597,9 @@ def main(
     # autonomous runs may still list it, so filter defensively.
     if config.chat.tools and "complete" in config.chat.tools:
         config.chat.tools = [t for t in config.chat.tools if t != "complete"]
+        config.chat._relative_tools = tuple(
+            t for t in config.chat._relative_tools if t != "complete"
+        )
 
     try:
         init(
@@ -610,7 +637,8 @@ def main(
     # A resume keeps the persisted system prompt. When -m switched the model,
     # append a replacement prompt for the new model/tool format, as /model does.
     if is_existing:
-        config._cli_resume_prompt = ResumePromptArgs()
+        # init() may have reloaded the config after API key entry.
+        get_config()._cli_resume_prompt = ResumePromptArgs()
         append_cli_resume_prompt(
             manager, model=config.chat.model, tool_format=config.chat.tool_format
         )

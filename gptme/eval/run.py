@@ -3,6 +3,7 @@ import hashlib
 import importlib
 import io
 import logging
+import logging.handlers
 import multiprocessing
 import os
 import signal
@@ -20,7 +21,7 @@ from concurrent.futures import (
 from concurrent.futures.process import BrokenProcessPool
 from multiprocessing import Manager, Process
 from pathlib import Path
-from typing import TYPE_CHECKING, TypedDict
+from typing import TYPE_CHECKING, Any, NamedTuple, TypedDict
 
 from tqdm import tqdm
 
@@ -29,6 +30,7 @@ from .agents import Agent, GPTMe
 from .agents.claude_code import ClaudeCodeAgent, is_claude_code_model
 from .cost import CostSummary, get_eval_costs, token_fields_from_cost
 from .execenv import DockerExecutionEnv, OpenShellExecutionEnv, SimpleExecutionEnv
+from .filestore import FileStore
 from .pass_rate_gate import apply_gate, load_pass_rate_data
 from .types import (
     CaseResult,
@@ -48,12 +50,44 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _configure_worker_logging(cli_logging: bool) -> None:
+class LogForwarding(NamedTuple):
+    """Where eval workers send their log records, and at which level.
+
+    ``queue`` must be a ``multiprocessing.Manager().Queue()`` proxy: unlike a
+    plain ``multiprocessing.Queue`` it can be pickled as an argument to
+    ``ProcessPoolExecutor.submit()``, so it works under every start method.
+    """
+
+    # Any: the manager proxy type is not exposed (typeshed: _QueueLike)
+    queue: Any
+    level: int
+    # Explicit per-logger levels set in the parent (e.g. httpx=WARNING): spawn
+    # and forkserver workers do not inherit them, and the listener replays
+    # records without re-checking the parent's logger levels.
+    logger_levels: dict[str, int] = {}
+
+
+def _configure_worker_logging(
+    cli_logging: bool, log_forwarding: LogForwarding | None = None
+) -> None:
     """Restore CLI-owned logging in spawn/forkserver workers, never library calls.
 
     The explicit opt-in travels through both process boundaries, since being a
     multiprocessing child alone does not mean the caller owns logging policy.
+
+    With ``log_forwarding`` the worker's root handlers are replaced by a
+    ``QueueHandler``, so the parent's own handlers format and emit every record
+    regardless of start method (fork would otherwise duplicate the inherited
+    handlers, spawn/forkserver would start with none).
     """
+    if log_forwarding is not None:
+        root = logging.getLogger()
+        root.handlers[:] = [logging.handlers.QueueHandler(log_forwarding.queue)]
+        root.setLevel(log_forwarding.level)
+        for name, level in log_forwarding.logger_levels.items():
+            logging.getLogger(name).setLevel(level)
+        return
+
     if not cli_logging:
         return
 
@@ -293,23 +327,56 @@ def _write_result_unless_success(sync_dict, result: ProcessResult) -> None:
 
 
 def _graceful_killpg(pgrp: int, grace_period: float = 2.0) -> None:
-    """Terminate process group gracefully with SIGTERM, then SIGKILL after grace period."""
+    """Terminate a process group with SIGTERM, then SIGKILL after a grace period.
+
+    ``act_process`` leads the group it cleans up, so it first moves back to its
+    parent's group: otherwise it would wait for itself and then SIGKILL itself.
+    ``pgrp`` is its own PID, which stays reserved while it lives, so signals to
+    the group can't reach unrelated processes.
+
+    This is terminal teardown and it takes over the exit status of the group's
+    children: ``waitpid(-pgrp)`` reaps every exited member, including children
+    the agent holds as ``subprocess.Popen``. A later ``wait()``/``poll()`` on
+    one gets ECHILD, which Python reports as status 0, so a child that failed
+    reads as a success. Its only caller, ``act_process``, runs it after the
+    eval result is stored and reads no child status afterwards. The local shell
+    of ``execenv`` starts its own session and is outside the group. Its
+    ``docker exec`` clients are in the group, but their status is read before
+    ``act()`` returns. Read a status before calling this if a caller ever needs it.
+    """
     try:
-        # First, try graceful termination
+        if os.getpgrp() == pgrp:
+            try:
+                os.setpgid(0, os.getpgid(os.getppid()))
+            except OSError:
+                # Intentional fallback (e.g. after a session change or when
+                # the parent is gone): we stay in the group and signal it with
+                # ourselves. Callers have ignored SIGTERM and published their
+                # result, so the group never empties and the final SIGKILL
+                # below ends us after the grace period, with the children.
+                # Covered by tests/test_eval_killpg.py (gptme/gptme#7878).
+                pass
+
         os.killpg(pgrp, signal.SIGTERM)
-        # Wait for processes to terminate gracefully
         deadline = time.time() + grace_period
         while time.time() < deadline:
+            # Unreaped children would keep the group alive
             try:
-                # Check if process group still exists
-                os.killpg(pgrp, 0)  # Signal 0 = check existence
-                time.sleep(0.1)
-            except ProcessLookupError:
-                return  # Process group terminated
-        # Grace period expired, force kill
-        os.killpg(pgrp, signal.SIGKILL)
-    except ProcessLookupError:
-        pass  # Process group already terminated
+                while os.waitpid(-pgrp, os.WNOHANG)[0]:
+                    pass
+            except ChildProcessError:
+                pass
+            os.killpg(pgrp, 0)  # raises once the group is empty
+            time.sleep(0.05)
+    except (ProcessLookupError, PermissionError):
+        pass  # nothing left that we can signal
+    finally:
+        # Ctrl-C can interrupt cleanup after the worker rejoins the parent's
+        # group. End any stubborn children before allowing it to unwind.
+        try:
+            os.killpg(pgrp, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
 
 
 class SyncedDict(TypedDict):
@@ -327,6 +394,7 @@ def run_evals(
     no_lessons: bool = False,
     system_prompt: str | None = None,
     cli_logging: bool = False,
+    log_forwarding: LogForwarding | None = None,
 ) -> dict[ModelConfig, list[EvalResult]]:
     """
     Run evals for a list of tests.
@@ -346,6 +414,8 @@ def run_evals(
             Claude Code agents, which own their system prompt.
         cli_logging: Restore gptme-eval's logging in workers. Leave False for
             library callers and when an embedding application owns logging.
+        log_forwarding: Forward worker log records to the caller's root
+            handlers through this queue (see ``LogForwarding``).
     """
     # For coverage to work with multiprocessing
     # https://pytest-cov.readthedocs.io/en/latest/subprocess-support.html
@@ -377,6 +447,9 @@ def run_evals(
         )
     model_results: dict[ModelConfig, dict[str, EvalResult]] = defaultdict(dict)
     parallel = min(n_runs, parallel)
+    # Children that exist before the run belong to the caller (e.g. the
+    # log-forwarding SyncManager); the final sweep must leave them alone.
+    preexisting_children = set(multiprocessing.active_children())
     interrupt_event = multiprocessing.Event()
     pool_guard = _KeepResultsOnExitInterrupt(
         ProcessPoolExecutor(
@@ -450,6 +523,7 @@ def run_evals(
                         adversarial=adversarial,
                         no_lessons=eval_no_lessons,
                         cli_logging=cli_logging,
+                        log_forwarding=log_forwarding,
                     )
                     future_to_model_test[future] = (config, test, agent)
                     futures.append(future)
@@ -578,6 +652,8 @@ def run_evals(
     # Ensure all processes are terminated. Workers unwind ``execute`` on SIGTERM
     # (see ``_init_worker``), so give them time to stop their eval processes.
     for process in multiprocessing.active_children():
+        if process in preexisting_children:
+            continue
         interrupted = _stop_process(process) or interrupted
 
     model_results_final: dict[ModelConfig, list[EvalResult]] = defaultdict(list)
@@ -604,11 +680,12 @@ def execute(
     adversarial: bool = False,
     no_lessons: bool = False,
     cli_logging: bool = False,
+    log_forwarding: LogForwarding | None = None,
 ) -> EvalResult:
     """
     Executes the code for a specific model with a timeout.
     """
-    _configure_worker_logging(cli_logging and not suppress_output)
+    _configure_worker_logging(cli_logging and not suppress_output, log_forwarding)
     logger.info(f'Running "{test["name"]}" for {agent.model}')
     time_gen = 0.0
     time_run = 0.0
@@ -645,6 +722,7 @@ def execute(
                 parallel,
                 suppress_output,
                 cli_logging,
+                log_forwarding,
             ),
         )
 
@@ -671,7 +749,23 @@ def execute(
                 p.join(timeout=1)
                 # Force kill if still alive to prevent race condition on sync_dict
                 if p.is_alive():
+                    # The handler may be stuck in workspace cleanup before its
+                    # group teardown. Kill its dedicated group from the parent
+                    # too, but never signal an inherited group if setpgrp failed.
+                    try:
+                        if p.pid is not None and os.getpgid(p.pid) == p.pid:
+                            os.killpg(p.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass  # The worker already exited.
                     p.kill()
+                    # Its children may ignore SIGTERM. If the worker has no group,
+                    # this raises: POSIX gives no process a PID that an existing
+                    # group uses, and join() hasn't freed this one yet.
+                    if p.pid is not None:
+                        try:
+                            os.killpg(p.pid, signal.SIGKILL)
+                        except (ProcessLookupError, PermissionError):
+                            pass
                     p.join()  # Wait for forced termination
 
         parent_timeout = status == "timeout"
@@ -933,9 +1027,10 @@ def act_process(
     parallel: bool,
     suppress_output: bool = False,
     cli_logging: bool = False,
+    log_forwarding: LogForwarding | None = None,
 ):
     # Only the CLI may opt in; library children must not acquire root handlers.
-    _configure_worker_logging(cli_logging and not suppress_output)
+    _configure_worker_logging(cli_logging and not suppress_output, log_forwarding)
     subprocess_logger = logging.getLogger(f"gptme.eval:{agent.model}@{test_name}")
     subprocess_logger.setLevel(logging.INFO)
 
@@ -995,6 +1090,21 @@ def act_process(
         cleanup_process_group()
 
     # handle SIGTERM (parent join-timeout calls Process.terminate)
+    #
+    # Forced-termination guarantees (see "Timeouts" in docs/evals.rst):
+    #
+    # - Kept: what ``stdout``/``stderr`` (``StreamTee``) captured before the
+    #   signal, the cost snapshot, and the duration. They are written to
+    #   ``sync_dict`` first, so a later kill cannot lose them.
+    # - Best-effort cleanup: ``FileStore`` temp directories this process created.
+    #   Their ``atexit`` hook never runs, because the process ends by SIGKILL.
+    #   Descendants can still write; filesystem errors or the parent's SIGKILL
+    #   deadline can leave directories behind.
+    # - Lost: ``finally`` blocks and ``atexit`` callbacks, and anything still
+    #   in a userspace buffer (an unflushed ``open()``, a subprocess's stdio).
+    #   Running arbitrary callbacks here could hang on the agent's own locks
+    #   or let the agent resume, and the parent kills this process anyway
+    #   after about a second.
     def sigterm_handler(*_):
         # Ignore further SIGTERM before writing: _graceful_killpg sends
         # SIGTERM to our own process group, which would re-enter this
@@ -1011,7 +1121,14 @@ def act_process(
             "cost": _cost_snapshot(),
         }
         _write_result_unless_success(sync_dict, result_timeout)
+        try:
+            FileStore._cleanup_all()
+        except Exception:
+            subprocess_logger.exception("Temp workspace cleanup failed")
         cleanup_process_group()
+        # The result is stored in the parent's manager by now. Returning would
+        # resume the agent, which could then report a success.
+        os._exit(128 + signal.SIGTERM)
 
     signal.signal(signal.SIGTERM, sigterm_handler)
     # Don't inherit the pool worker's handler, which ignores repeated SIGINTs.

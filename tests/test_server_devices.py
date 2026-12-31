@@ -460,33 +460,45 @@ def test_an_empty_secret_file_is_replaced_not_used(data_dir):
     assert stat.S_IMODE(path.stat().st_mode) == 0o600 or os.name == "nt"
 
 
-def test_preview_http_response_stops_when_its_device_is_removed(data_dir, monkeypatch):
+def test_preview_http_response_stops_when_its_device_is_removed(data_dir):
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
     import flask
 
     from gptme.server import preview_proxy_api as proxy
 
     code, _ = devices.create_pairing_code()
     device_id, _key = devices.redeem_pairing_code(code) or ("", "")
+    removed = threading.Event()
 
-    class Upstream:
-        status_code = 200
-        headers = {"Content-Type": "text/event-stream"}
+    class App(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(b"data: one\n\n")
+            removed.wait(10)
+            self.wfile.write(b"data: two\n\n")
 
-        def iter_content(self, chunk_size):
-            for _ in range(50):
-                yield b"data: more\n\n"
-
-        def close(self):
+        def log_message(self, format, *args):
             pass
 
-    monkeypatch.setattr(proxy.req_lib, "request", lambda **_: Upstream())
-    app = flask.Flask(__name__)
-    with app.test_request_context("/preview/1234/"):
-        flask.g.device_id = device_id
-        body = iter(proxy._http_stream_proxy(1234, "").response)
-        assert next(body) == b"data: more\n\n"
-        devices.remove_device(device_id)
-        assert list(body) == []
+    server = HTTPServer(("127.0.0.1", 0), App)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        app = flask.Flask(__name__)
+        with app.test_request_context("/preview/1234/"):
+            flask.g.device_id = device_id
+            body = iter(proxy._http_stream_proxy(server.server_port, "").response)
+            assert next(body) == b"data: one\n\n"
+            devices.remove_device(device_id)
+            removed.set()
+            assert list(body) == []
+    finally:
+        removed.set()
+        server.shutdown()
+        server.server_close()
 
 
 def test_a_device_seen_a_moment_ago_is_not_looked_up_under_the_lock(
