@@ -102,19 +102,25 @@ def _wait_for_agent(agent_id: str, timeout: float = 5.0) -> None:
         sa.thread.join(timeout=timeout)
 
 
+@pytest.mark.parametrize("retain_worktree", [False, True])
 @pytest.mark.parametrize("string_mode", [False, True], ids=["isolated", "isolation"])
 def test_planner_inherits_isolation(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     git_repo: Path,
     string_mode: bool,
+    retain_worktree: bool,
 ) -> None:
     """Planner children preserve the parent tree and report their output branches."""
     import re
 
     from gptme.logmanager import Log
     from gptme.message import Message
-    from gptme.tools.subagent.api import subagent_status, subagent_wait
+    from gptme.tools.subagent.api import (
+        subagent_release,
+        subagent_status,
+        subagent_wait,
+    )
 
     # Test-repository commits must not depend on the operator's global Git hooks.
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
@@ -143,6 +149,7 @@ def test_planner_inherits_isolation(
         execution_mode="sequential",
         isolated=None if string_mode else True,
         isolation="worktree" if string_mode else None,
+        retain_worktree=retain_worktree,
         workdir=git_repo,
         subtasks=[
             {"id": "first", "description": "write a file"},
@@ -164,7 +171,8 @@ def test_planner_inherits_isolation(
         assert child.isolation_mode == ("worktree" if string_mode else None)
         assert child.base_workdir == git_repo
         assert child.worktree_path is not None
-        assert not child.worktree_path.exists()
+        assert child.retain_worktree is retain_worktree
+        assert child.worktree_path.exists() is retain_worktree
     branches = subprocess.check_output(
         ["git", "branch", "--format=%(refname:short)", "--list", "subagent-*"],
         cwd=git_repo,
@@ -173,13 +181,30 @@ def test_planner_inherits_isolation(
     assert len(branches) == 2
     reported_branches = set()
     for child in children:
+        assert child.worktree_path is not None
         for result in (subagent_wait(child.agent_id), subagent_status(child.agent_id)):
             assert result["status"] == "success"
             assert "child output saved" in result["result"]
+            if retain_worktree:
+                branch = subprocess.check_output(
+                    ["git", "branch", "--show-current"],
+                    cwd=child.worktree_path,
+                    text=True,
+                ).strip()
+                assert branch.startswith(f"subagent-{child.agent_id}-")
+                reported_branches.add(branch)
+                continue
             match = re.search(r"git merge (subagent-\S+)", result["result"])
             assert match is not None, result["result"]
             assert match[1].startswith(f"subagent-{child.agent_id}-")
             reported_branches.add(match[1])
+        if retain_worktree:
+            assert subagent_release(child.agent_id)["status"] == "cleanup_required"
+            assert child.worktree_path.exists()
+            released = subagent_release(child.agent_id, force=True)
+            assert released["status"] == "released"
+            assert released["preserved"] in reported_branches
+            assert not child.worktree_path.exists()
     assert reported_branches == set(branches)
     for branch in reported_branches:
         assert (

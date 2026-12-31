@@ -910,6 +910,8 @@ def _spawn_subagent(
                     f"Auto-detected profile '{profile}' from agent_id alias '{agent_id}'"
                 )
 
+    # Planner children resolve their own roles, not the planner's role defaults.
+    planner_isolated = isolated
     # Role-based defaults: explicit caller args > role defaults > agent_id auto-detection
     if role is not None:
         use_sub, use_iso, role_profile = resolve_role_defaults(
@@ -927,8 +929,6 @@ def _spawn_subagent(
             f"Role '{role}' resolved: profile={profile}, use_subprocess={use_subprocess}, isolated={isolated}"
         )
 
-    # Planner children need to distinguish omitted isolation from explicit False.
-    planner_isolated = isolated
     # Normalize to bool after role resolution (None = "not set" → False default)
     use_subprocess = bool(use_subprocess)
     isolated = bool(isolated)
@@ -1035,6 +1035,7 @@ def _spawn_subagent(
                 reasoning_effort=reasoning_effort,
                 isolated=planner_isolated,
                 isolation=isolation,
+                retain_worktree=retain_worktree,
             )
             return None
         finally:

@@ -2207,6 +2207,7 @@ def _run_planner(
     reasoning_effort: str | None = None,
     isolated: bool | None = None,
     isolation: Literal["worktree"] | None = None,
+    retain_worktree: bool = False,
 ) -> None:
     """Run a planner that delegates work to multiple executor subagents.
 
@@ -2228,6 +2229,7 @@ def _run_planner(
             None, each executor falls back to current_workspace() at spawn time.
         isolated: Explicit executor isolation, overriding per-subtask role defaults.
         isolation: String isolation mode to retain on isolated executors.
+        retain_worktree: Keep executor worktrees until explicitly released.
     """
     # Executors run in threads that start with an empty tool context; capture
     # the operator allowlist here so they cannot widen it (#3974, #5192).
@@ -2384,6 +2386,7 @@ def _run_planner(
                 context_window=executor_context_window,
                 parent_logdir=parent_logdir,
                 parent_branch=parent_branch,
+                retain_worktree=retain_worktree,
             )
 
             # Subprocess mode: a combined thread acquires the concurrency slot before
@@ -2494,6 +2497,7 @@ def _run_planner(
                 None,
                 logdir,
                 model,
+                retain_worktree=retain_worktree,
                 workdir=workspace,
                 base_workdir=base_workdir,
                 isolated=resolved_isolated,
@@ -2615,6 +2619,7 @@ def _run_planner(
                 role=subtask_role,
                 parent_logdir=parent_logdir,
                 parent_branch=parent_branch,
+                retain_worktree=retain_worktree,
             )
             # Register subagent BEFORE starting thread to avoid race condition
             # (matches pattern in api.py — thread closure may look up _subagents)
