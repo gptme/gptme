@@ -3,6 +3,7 @@
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -116,6 +117,7 @@ HARMLESS = [
     "env $x ./run.sh",
     "env $(grep -v '^#' a.txt | xargs) python3 a.py",
     "env A=$(date +%s -d now) make",
+    "env A=$(date -u +%F) make",
     "sudo A=$(date -d now) make",
     "sudo A=$x make",
     "sudo A${x}=b/c make",
@@ -244,6 +246,10 @@ def test_is_not_refused(folder: Path, command: str) -> None:
         "env A=$((1 + 2)) printenv",
         "env A=<(true a b) printenv",
         "env A=$(echo -i printenv)",
+        "env A=$(true -i y) printenv",
+        "env A=$(true -u X y) printenv",
+        "env A=$(true -uX y) printenv",
+        "env A=$(true -- y) printenv",
         "sudo ${x:-A=1 printenv}",
         "sudo A=${x:-1 printenv}",
         "sudo ${x:-A=1 -u root printenv}",
@@ -265,6 +271,13 @@ def test_is_not_refused(folder: Path, command: str) -> None:
 )
 def test_the_environment_is_not_printed(command: str) -> None:
     assert credential_output_reason(command)
+
+
+@pytest.mark.parametrize("start", ["env", "sudo"])
+def test_many_expansions_take_no_long_time(start: str) -> None:
+    begin = time.perf_counter()
+    assert credential_output_reason(f"{start} {'${x:-a b} ' * 4000}make")
+    assert time.perf_counter() - begin < 2
 
 
 @pytest.mark.parametrize("command", [*ENV, *PLAIN_FILES])

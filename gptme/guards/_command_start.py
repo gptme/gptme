@@ -27,6 +27,8 @@ _ENV_MORE_FLAGS = re.compile(
 _ENV_MORE_VALUES = re.compile(r"-[i0v]*[uCaP]|--(?:un|ch|ar)[^=]*")
 
 # `A=${x:-1 tool}`: what stands before, inside and behind such an expansion.
+# Each one costs a pass over the words before it, so there is a limit.
+_MAX_DEFAULT_WORDS = 20
 _DEFAULT_WORDS = re.compile(r"([^$`]*)\$\{[^-+=:}]+:?[-+=]\s*(.*)\}([^}]*)", re.DOTALL)
 
 
@@ -50,6 +52,14 @@ def _is_only_expanded(word: str) -> bool:
     return "/" not in before and "/" not in after
 
 
+def _is_env_option(arg: str) -> bool:
+    return (
+        arg == "--"
+        or arg in _ENV_FLAGS | _ENV_VALUE_OPTIONS
+        or arg.startswith(("--unset=", "--chdir=", "-u", "-C"))
+    )
+
+
 def env_command_index(args: list[str]) -> int:
     """Index of the program that ``env`` starts, ``len(args)`` if there is none.
 
@@ -62,17 +72,24 @@ def env_command_index(args: list[str]) -> int:
         end = _word_end(args, index)
         split = index + 1 < end < len(args)
         if split and "=" in args[index] and args[index + 1].startswith("-"):
-            # What `A=$(echo -n x printenv)` prints can name a program. Its second word
-            # stays an option that isn't known, and that is refused.
-            end = index + 1
+            # What `A=$(echo -n x printenv)` prints can name a program. An option in it
+            # that env doesn't know is refused as one of env's own. With only options
+            # that env knows, it is a setting: `A=$(date -u +%F)`.
+            unknown = [
+                i
+                for i in range(index + 1, end)
+                if args[i].startswith("-") and not _is_env_option(args[i])
+            ]
+            if unknown:
+                index = unknown[0]
+                break
         arg = " ".join(args[index:end])
         if options and arg == "--":
             options = False
         elif options and arg in _ENV_VALUE_OPTIONS:
             end = _word_end(args, end)
         elif options and arg.startswith("-"):
-            attached = arg.startswith(("--unset=", "--chdir=", "-u", "-C"))
-            if arg not in _ENV_FLAGS and not attached:
+            if not _is_env_option(arg):
                 if expanded is None:
                     break
                 if _ENV_SPLIT.fullmatch(arg):
@@ -151,11 +168,14 @@ def starts_in_expansion(
     In `env ${x:-A=1 tool} file` the expansion holds a setting and the program, and
     `file` is only its operand. `command_index` finds the program among given words.
     """
-    at = 0
+    at = seen = 0
     while at < min(index, len(args)):
         end = _word_end(args, at)
         match = _DEFAULT_WORDS.fullmatch(" ".join(args[at:end]))
         if end > at + 1 and match:
+            seen += 1
+            if seen > _MAX_DEFAULT_WORDS:
+                return True  # nobody writes that many: refuse it instead of reading on
             before, inner, after = match.groups()
             words = [*args[:at], *(before + inner + after).split()]
             found = command_index(words)
