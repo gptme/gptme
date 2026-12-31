@@ -75,6 +75,8 @@ def clean_reader_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     # Environment-specific cases below explicitly set the settings they test.
     monkeypatch.delenv("POSIXLY_CORRECT", raising=False)
     monkeypatch.delenv("RIPGREP_CONFIG_PATH", raising=False)
+    monkeypatch.delenv("GREP_OPTIONS", raising=False)
+    monkeypatch.delenv("CDPATH", raising=False)
 
 
 @pytest.fixture()
