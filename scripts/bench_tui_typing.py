@@ -47,11 +47,13 @@ import termios
 import threading
 import time
 from dataclasses import dataclass
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from socketserver import ThreadingMixIn
 
 from gptme.logmanager import Log
 from gptme.message import Message
+from gptme.util.loopback_server import LoopbackHTTPServer
 from gptme.util.tokens import get_tokenizer
 
 # Letters that the TUI and the synthetic history never show.
@@ -59,6 +61,9 @@ FIRST_CHAR = 0x4E00
 PACE = 0.1
 STREAM_PACE = 0.02
 LOAD_PROMPT = "start the load"
+SAVE_TIMEOUT = 30.0
+# The streamed answer takes far longer to show on a slow runner than to send.
+ANSWER_TIMEOUT = 120.0
 FRAME_MARKER = re.compile(rb"\x1b\]777;gptme-bench;(\d+);([0-9.]+);([0-9.]+);(\d+)\x07")
 TOOL_TICK = "tool-tick"
 
@@ -109,7 +114,7 @@ def seed_history(
     Log(log).write_jsonl(logdir / "conversation.jsonl")
 
 
-class Stub(ThreadingHTTPServer):
+class Stub(ThreadingMixIn, LoopbackHTTPServer):
     """OpenAI-compatible: a shell call, then a long streamed answer, then short ones."""
 
     daemon_threads = True
@@ -518,11 +523,14 @@ def run(scenario: Scenario, args: argparse.Namespace) -> dict:
             )
             if not scenario.scroll:
                 os.write(tui.master, b"\r")
-                saved = tui.wait_for_message("user", typed[:5], 30)
-                assert saved == typed, "the submitted text is not what was typed"
             if stub:
-                tui.wait_for_message("system", TOOL_TICK, 30)
-                tui.wait_for_message("assistant", "word1 ", 30)
+                # First: the TUI saves the typed text only after this answer, and
+                # a slow answer must not look like lost text.
+                tui.wait_for_message("assistant", "word1 ", ANSWER_TIMEOUT)
+                tui.wait_for_message("system", TOOL_TICK, SAVE_TIMEOUT)
+            if not scenario.scroll:
+                saved = tui.wait_for_message("user", typed[:5], SAVE_TIMEOUT)
+                assert saved == typed, "the submitted text is not what was typed"
         except Exception as error:
             if not scenario.scroll:
                 raise
