@@ -53,6 +53,7 @@ from ..message import Message
 from ..util.context import md_codeblock
 from ..util.file_write import write_text_preserving_original
 from ..util.git_cmd import GIT_CMD
+from ..util.text_encoding import keep_bom
 from ..util.workspace import check_not_conversation_config, resolve_in_workspace
 from ._hashline_snapshot import lookup_snapshot, store_snapshot
 from .base import (
@@ -60,7 +61,6 @@ from .base import (
     ToolSpec,
     ToolUse,
     file_newline,
-    keep_bom,
     read_text_lf,
 )
 

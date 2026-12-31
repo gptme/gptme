@@ -18,6 +18,7 @@ from ..message import Message
 from ..util import file_history, path_with_tilde
 from ..util.ask_execute import execute_with_confirmation
 from ..util.file_write import write_text_preserving_original
+from ..util.text_encoding import keep_bom
 from ..util.workspace import (
     check_not_conversation_config,
     current_workspace,
@@ -29,7 +30,6 @@ from .base import (
     ToolUse,
     file_newline,
     get_path,
-    keep_bom,
 )
 from .patch import Patch
 
