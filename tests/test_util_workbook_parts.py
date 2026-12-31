@@ -11,7 +11,7 @@ import pytest
 
 from gptme.tools.shell import execute_shell_impl
 from gptme.util import workbook_parts
-from gptme.util.workbook_parts import lost_parts_note, workbooks_in
+from gptme.util.workbook_parts import Unchecked, lost_parts_note, workbooks_in
 
 PICTURE = "<xdr:pic><xdr:blipFill/></xdr:pic>"
 TEXT_BOX = "<xdr:sp macro=''><xdr:spPr/></xdr:sp>"
@@ -89,10 +89,44 @@ def test_says_nothing_when_nothing_is_lost(tmp_path):
     assert before
     write(book, drawing=PICTURE * 2, media=1)
     assert lost_parts_note(before) == ""
-    book.write_bytes(b"not a zip")
-    assert lost_parts_note(before) == ""
     book.unlink()
     assert lost_parts_note(before) == ""
+
+
+@pytest.mark.parametrize("damage", [lambda data: b"", lambda data: data[:-50]])
+def test_says_when_a_file_is_damaged(tmp_path, damage):
+    book = write(tmp_path / "budget.xlsx")
+    original = book.read_bytes()
+    before = workbooks_in("python edit.py budget.xlsx", tmp_path)
+    book.write_bytes(damage(original))
+
+    note = lost_parts_note(before)
+
+    assert f"`{book}` is damaged" in note
+    assert "content is missing" not in note
+    assert Path(note.split("as it was before: `")[1][:-2]).read_bytes() == original
+
+
+def test_a_password_is_no_damage(tmp_path):
+    book = write(tmp_path / "budget.xlsx")
+    before = workbooks_in("python lock.py budget.xlsx", tmp_path)
+    book.write_bytes(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + bytes(1000))
+    note = lost_parts_note(before)
+    assert "damaged" not in note
+    assert "it has a password" in note
+
+
+def test_warns_without_a_place_for_the_earlier_file(tmp_path, monkeypatch):
+    def no_home():
+        raise RuntimeError("Could not determine home directory.")
+
+    book = write(tmp_path / "budget.xlsx")
+    before = workbooks_in("python edit.py budget.xlsx", tmp_path)
+    write(book, charts=0)
+    monkeypatch.setattr(workbook_parts, "get_state_dir", no_home)
+    note = lost_parts_note(before)
+    assert "lost 1 of 1 chart." in note
+    assert "as it was before" not in note
 
 
 def test_what_old_programs_show_instead_of_a_chart_is_no_shape(tmp_path):
@@ -220,8 +254,20 @@ def too_large(path: Path) -> Path:
 def test_never_opens_a_huge_file(tmp_path, opened, make):
     book = make(tmp_path / "budget.xlsx")
     opened.clear()
-    assert workbooks_in("python edit.py budget.xlsx", tmp_path) == {}
+    before = workbooks_in("python edit.py budget.xlsx", tmp_path)
     assert opened == []
+
+    # Only a command that wrote to the file has to be told.
+    assert lost_parts_note(before) == ""
+    with book.open("ab") as file:
+        file.write(b"more")
+    opened.clear()
+    note = lost_parts_note(before)
+    assert f"may have removed pictures or charts from `{book}`" in note
+    assert f"and has {book.stat().st_size:,} now." in note
+    assert opened == []
+    book.unlink()
+    assert lost_parts_note(before) == ""
 
     # The same when it is the command that makes it huge.
     write(book)
@@ -229,15 +275,46 @@ def test_never_opens_a_huge_file(tmp_path, opened, make):
     assert before
     make(book)
     opened.clear()
-    assert lost_parts_note(before) == ""
+    note = lost_parts_note(before)
+    assert f"may have removed pictures or charts from `{book}`" in note
+    assert "The file as it was before: `" in note
     assert opened == []
+
+
+@pytest.mark.parametrize(
+    ("parts", "told"),
+    [
+        ({"drawing": "", "charts": 0, "media": 0}, False),
+        ({"drawing": "", "charts": 1, "media": 0}, True),
+    ],
+)
+def test_says_nothing_about_a_huge_file_of_plain_data(
+    tmp_path, monkeypatch, parts, told
+):
+    book = write(tmp_path / "export.xlsx", **parts)
+    data = book.read_bytes().replace(b"xl/drawings/drawing1", b"xl/worksheets/sheet1")
+    book.write_bytes(data)
+    monkeypatch.setattr(workbook_parts, "_MAX_TOTAL_BYTES", len(data) - 1)
+    before = workbooks_in("python edit.py export.xlsx", tmp_path)
+    book.write_bytes(data + b"more")
+    assert ("may have removed" in lost_parts_note(before)) is told
+
+
+def test_tells_when_the_list_of_members_is_too_long_to_look_at(tmp_path, monkeypatch):
+    write(tmp_path / "export.xlsx", drawing="", charts=0)
+    monkeypatch.setattr(workbook_parts, "_MAX_TOTAL_BYTES", 10)
+    monkeypatch.setattr(workbook_parts, "_TAIL_BYTES", 100)
+    assert workbooks_in("python edit.py export.xlsx", tmp_path) != {}
 
 
 def test_a_huge_file_does_not_hide_a_small_one(tmp_path):
     too_large(tmp_path / "huge.xlsx")
     book = write(tmp_path / "budget.xlsx")
-    command = "python edit.py huge.xlsx budget.xlsx"
-    assert list(workbooks_in(command, tmp_path)) == [book.resolve()]
+    before = workbooks_in("python edit.py huge.xlsx budget.xlsx", tmp_path)
+    write(book, charts=0)
+    note = lost_parts_note(before)
+    assert "lost 1 of 1 chart." in note
+    assert "huge.xlsx" not in note
 
 
 def test_all_files_together_have_a_limit(tmp_path, monkeypatch):
@@ -245,10 +322,16 @@ def test_all_files_together_have_a_limit(tmp_path, monkeypatch):
     write(tmp_path / "b.xlsx")
     size = first.stat().st_size
     command = "python edit.py a.xlsx b.xlsx"
+
+    def unchecked() -> list[str]:
+        found = workbooks_in(command, tmp_path)
+        assert len(found) == 2
+        return [p.name for p, book in found.items() if isinstance(book, Unchecked)]
+
     monkeypatch.setattr(workbook_parts, "_MAX_TOTAL_BYTES", 2 * size)
-    assert len(workbooks_in(command, tmp_path)) == 2
+    assert unchecked() == []
     monkeypatch.setattr(workbook_parts, "_MAX_TOTAL_BYTES", 2 * size - 1)
-    assert list(workbooks_in(command, tmp_path)) == [first.resolve()]
+    assert unchecked() == ["b.xlsx"]
 
 
 def test_a_file_counts_once_however_many_folders_lead_to_it(tmp_path, monkeypatch):
@@ -270,7 +353,18 @@ def test_all_files_together_have_a_limit_after_the_command_too(tmp_path, monkeyp
     monkeypatch.setattr(workbook_parts, "_MAX_TOTAL_BYTES", 2 * size)
     assert lost_parts_note(before).count("` lost ") == 2
     monkeypatch.setattr(workbook_parts, "_MAX_TOTAL_BYTES", 2 * size - 1)
-    assert lost_parts_note(before).count("` lost ") == 1
+    note = lost_parts_note(before)
+    assert note.count("` lost 1 of 1") == 1
+    assert "gptme couldn't check it" in note
+
+
+@pytest.mark.parametrize("grown", ["a.xlsx", "b.xlsx"])
+def test_a_file_left_alone_needs_no_check(tmp_path, monkeypatch, grown):
+    books = [write(tmp_path / name) for name in ("a.xlsx", "b.xlsx")]
+    monkeypatch.setattr(workbook_parts, "_MAX_TOTAL_BYTES", 2 * books[0].stat().st_size)
+    before = workbooks_in("python edit.py a.xlsx b.xlsx", tmp_path)
+    write(tmp_path / grown, media=4)
+    assert lost_parts_note(before) == ""
 
 
 def test_does_not_unpack_huge_drawings(tmp_path):
@@ -279,7 +373,8 @@ def test_does_not_unpack_huge_drawings(tmp_path):
     with zipfile.ZipFile(book, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("xl/drawings/drawing1.xml", PICTURE + blanks)
     assert book.stat().st_size < 100_000
-    assert workbooks_in("python edit.py budget.xlsx", tmp_path) == {}
+    (found,) = workbooks_in("python edit.py budget.xlsx", tmp_path).values()
+    assert isinstance(found, Unchecked)
 
 
 @pytest.mark.parametrize(
@@ -358,6 +453,9 @@ def test_reads_what_the_command_can_reach(
     for name in ("link.xlsx", "../budget.xlsx", str(book)):
         found = workbooks_in(f"python edit.py '{name}'", workspace)
         assert list(found) == ([book.resolve()] if outside else []), name
+    # Nor is anything said about a large file out there.
+    too_large(book)
+    assert bool(workbooks_in(f"python edit.py '{book}'", workspace)) == outside
 
 
 @linux_only
@@ -377,6 +475,29 @@ def test_in_a_sandbox_the_command_cannot_point_elsewhere(
         book.symlink_to(write(tmp_path / "other.xlsx", charts=0))
     except OSError:
         pytest.skip("needs symlinks")
+    assert lost_parts_note(before) == ""
+
+
+def test_says_where_the_copy_is_when_the_current_folder_is_gone(monkeypatch):
+    def gone():
+        raise FileNotFoundError
+
+    monkeypatch.setattr(workbook_parts, "_sandbox", gone)
+    note = workbook_parts._earlier_file("budget.xlsx", b"data", ())
+    assert "The file as it was before: `" in note
+    assert "sandbox" not in note
+
+
+@linux_only
+def test_in_a_sandbox_the_size_of_a_file_outside_is_not_said(
+    tmp_path, workspace, monkeypatch
+):
+    monkeypatch.setenv("GPTME_SANDBOX", "bwrap")
+    book = too_large(workspace / "budget.xlsx")
+    before = workbooks_in("python edit.py budget.xlsx", workspace)
+    assert isinstance(before[book.resolve()], Unchecked)
+    book.unlink()
+    book.symlink_to(too_large(tmp_path / "other.xlsx"))
     assert lost_parts_note(before) == ""
 
 
@@ -472,7 +593,7 @@ def test_keeps_what_an_earlier_command_made_of_a_copy(tmp_path, monkeypatch, san
     monkeypatch.setenv("GPTME_SANDBOX", sandbox)
     copy = workbook_parts._keep("budget.xlsx", b"earlier", [])
     assert workbook_parts._keep("budget.xlsx", b"earlier", []) == copy
-    copy.write_bytes(b"repaired by the model")
+    copy.write_bytes(b"repaired by the model")  # larger than before
 
     second = workbook_parts._keep("budget.xlsx", b"earlier", [])
     assert second != copy
