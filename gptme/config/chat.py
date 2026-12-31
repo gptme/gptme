@@ -1007,8 +1007,10 @@ class ChatConfig:
         overtaken = self._title is not None and self._title != saved
         if self._title_change is not None and not overtaken:
             return write_title(doc, saved, name, *self._title_change)
-        if self._title_change is not None or (
-            self._title is not None and name == self._title.name
+        if (
+            overtaken
+            or self._title_change is not None
+            or (self._title is not None and name == self._title.name)
         ):
             # Not renamed here, or too late. Keep what is on disk.
             if saved.name is not None:

@@ -321,3 +321,26 @@ def test_fork_command_moves_the_process_when_the_shell_is_elsewhere(
     finally:
         _shell_var.reset(token)
         shell.close()
+
+
+@pytest.mark.slow
+def test_fork_with_an_exited_shell_reports_the_new_conversation(logs, monkeypatch):
+    workspace = _own_workspace(logs)
+    monkeypatch.chdir(workspace)
+    shell = ShellSession()
+    token = _shell_var.set(shell)
+    try:
+        shell.process.kill()
+        shell.process.wait(timeout=5)
+        assert shell.get_cwd() == workspace
+        manager = _chat(logs)
+        with session_status(manager.logdir.name):
+            execute_cmd(Message("user", "/fork copy"), manager)
+            assert manager.logdir.name == "copy"
+            assert _conversation.get() == "copy"
+        own = (logs / "copy" / "workspace").resolve()
+        assert Path.cwd() == own
+        assert shell.run("pwd", output=False)[1].strip() == str(own)
+    finally:
+        _shell_var.reset(token)
+        shell.close()

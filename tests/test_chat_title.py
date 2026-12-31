@@ -341,3 +341,38 @@ def test_generation_survives_redundant_cli_unpin(logs, monkeypatch):
         assert result.exit_code == 0, result.output
 
     assert _auto_name(logdir, monkeypatch, meanwhile) == "Generated"
+
+
+@pytest.mark.parametrize("name", ["B", None])
+def test_direct_name_assignment_keeps_a_newer_rename(logs, name):
+    logdir = _chat(logs)
+    rename_conversation(logdir.name, "A")
+    config = ChatConfig.from_logdir(logdir)
+    config.name = name
+    config.model = "test/settings"
+    rename_conversation(logdir.name, "C")
+    before = _title(logdir)
+    config.save()
+    saved = ChatConfig.from_logdir(logdir)
+    assert saved.title == before
+    assert config.name == "C"
+    assert saved.model == "test/settings"
+
+
+@pytest.mark.parametrize("pin_during_generation", [False, True])
+def test_auto_naming_without_a_snapshot_keeps_a_pin(
+    logs, monkeypatch, pin_during_generation
+):
+    logdir = _chat(logs)
+    if not pin_during_generation:
+        update_conversation_title(logdir.name, pinned=True)
+
+    def generate(messages, model):
+        if pin_during_generation:
+            update_conversation_title(logdir.name, pinned=True)
+        return "Generated"
+
+    monkeypatch.setattr(auto_naming, "auto_generate_display_name", generate)
+    config = ChatConfig(_logdir=logdir)
+    assert auto_naming.try_auto_name(config, MESSAGES, "test/model") is None
+    assert (_title(logdir).name, _title(logdir).pinned) == (None, True)

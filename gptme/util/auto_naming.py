@@ -402,8 +402,13 @@ def try_auto_name(
                         return None
                     with chat_config_lock(Path(logdir)):
                         current = _ChatConfig.from_logdir(Path(logdir))
-                        if current.name or (
-                            revision is not None and current.title.revision != revision
+                        if (
+                            current.name
+                            or current.title.pinned
+                            or (
+                                revision is not None
+                                and current.title.revision != revision
+                            )
                         ):
                             logger.debug(
                                 "Conversation was named concurrently; keeping it"
