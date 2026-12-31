@@ -470,7 +470,7 @@ def execute_feedback(
             "retry": kwargs.get("retry"),
         }
         fields = {k: str(v) for k, v in native.items() if v is not None}
-    elif not (code or "").strip():
+    elif code is not None and not code.strip():
         yield Message(
             "system",
             "feedback: nothing sent. Say what went wrong: /feedback <description>",

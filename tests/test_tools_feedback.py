@@ -129,6 +129,7 @@ class TestDraft:
             ("it broke\nwith CRLF", "it broke", "it broke\nwith CRLF"),
             ("category: bug\nit broke", "it broke", "it broke"),
             ("title: T\nsummary: it broke", "T", "it broke"),
+            ("summary:\nit broke", "it broke", "it broke"),
         ],
     )
     def test_plain_text_is_a_report(self, typed, title, summary):
@@ -136,12 +137,17 @@ class TestDraft:
         assert isinstance(report, fb.FeedbackReport)
         assert (report.title, report.summary) == (title, summary)
 
-    @pytest.mark.parametrize("typed", ["", "  \n", None])
+    @pytest.mark.parametrize("typed", ["", "  \n"])
     def test_nothing_typed_shows_how_to_use_it(self, typed, tmp_path):
         output = run(typed)
         assert "nothing sent" in output
         assert "/feedback <description>" in output
         assert not local_copies(tmp_path)
+
+    def test_empty_native_call_names_the_missing_fields(self):
+        output = run(None, {})
+        assert "needs a title and a summary" in output
+        assert "/feedback" not in output
 
     def test_defaults_and_validation(self):
         report = fb.build_report({"title": "t", "summary": "s"})
