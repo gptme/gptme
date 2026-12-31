@@ -547,7 +547,27 @@ def run(scenario: Scenario, args: argparse.Namespace) -> dict:
                 else e
                 for e in events
             ]
-        loops = [e["gap_ms"] for e in events if e["event"] == "loop"]
+            last_loop = max(
+                (
+                    e["at"]
+                    for e in process_events
+                    if e["event"] == "loop" and e["at"] <= finished
+                ),
+                default=None,
+            )
+            # A suspended child may never emit the next heartbeat. Include
+            # the overdue part at the observation deadline as a lower bound,
+            # excluding the normal 50 ms interval and time before measurement.
+            if last_loop is not None and finished - last_loop > 0.05:
+                events.append(
+                    {
+                        "event": "loop_pending",
+                        "at": finished,
+                        "gap_ms": min(finished - last_loop - 0.05, finished - started)
+                        * 1000,
+                    }
+                )
+        loops = [e["gap_ms"] for e in events if e["event"] in {"loop", "loop_pending"}]
         # A short typing sample can finish between two 50 ms callbacks. Check
         # hook liveness over the process trace, but never report startup gaps as
         # measurement samples. An empty in-window aggregate stays null.
@@ -652,6 +672,14 @@ def markdown(report: dict, earlier: dict | None) -> str:
                 "",
                 f"{name}: pending input remained at the observation deadline; "
                 "the no-progress duration is a lower bound.",
+            ]
+        if not result.get("measurement_error") and any(
+            e["event"] == "loop_pending" for e in result.get("timeline", [])
+        ):
+            lines += [
+                "",
+                f"{name}: a heartbeat remained overdue at the observation deadline; "
+                "the loop-gap maximum includes this unfinished interval's lower bound.",
             ]
     if earlier:
         lines += ["", f"Last master run ({str(earlier.get('commit'))[:10]}):", ""]

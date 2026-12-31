@@ -191,6 +191,42 @@ def test_scroll_reports_a_freeze_with_a_loop_gap_and_flushed_frames(tmp_path):
 
 @pytest.mark.slow
 @pytest.mark.timeout(120)
+def test_scroll_reports_a_heartbeat_gap_still_pending_at_the_deadline(tmp_path):
+    output, summary = tmp_path / "scroll.json", tmp_path / "summary.md"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(_BENCH_PATH),
+            "--scenario",
+            "scroll-idle",
+            "--typed",
+            "50",
+            "--stall",
+            "10",
+            "--output",
+            str(output),
+            "--markdown",
+            str(summary),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=110,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    scroll = json.loads(output.read_text(encoding="utf-8"))["scenarios"]["scroll-idle"]
+    assert "measurement_error" not in scroll
+    assert scroll["pending_at_end"] is True
+    assert scroll["pending_no_progress_ms_max"] >= 3000
+    assert scroll["loop_gap_ms_max"] >= 3000
+    pending = [e for e in scroll["timeline"] if e["event"] == "loop_pending"]
+    assert len(pending) == 1
+    assert pending[0]["gap_ms"] >= 3000
+    assert "heartbeat remained overdue" in summary.read_text(encoding="utf-8")
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 def test_slow_statusline_has_worker_and_callback_timings(tmp_path):
     output = tmp_path / "statusline.json"
     result = subprocess.run(
@@ -409,6 +445,9 @@ def test_heartbeat_liveness_is_separate_from_measurement_samples(
 ):
     import argparse
 
+    clock = [10.0]
+    monkeypatch.setattr(bench.time, "monotonic", lambda: clock[0])
+
     class ShortTUI:
         def __init__(self, root, *args, **kwargs):
             self.master, self.frames = 42, []
@@ -418,7 +457,7 @@ def test_heartbeat_liveness_is_separate_from_measurement_samples(
                     {
                         "event": "loop" if heartbeat else "redraw",
                         "gap_ms": 9999,
-                        "at": bench.time.monotonic() - 1,
+                        "at": 9.99,
                     }
                 )
                 + "\n",
@@ -436,7 +475,12 @@ def test_heartbeat_liveness_is_separate_from_measurement_samples(
 
     monkeypatch.setattr(bench, "TerminalTUI", ShortTUI)
     monkeypatch.setattr(bench, "seed_history", lambda *args, **kwargs: None)
-    monkeypatch.setattr(bench, "measure_typing", lambda *args: [0.001])
+
+    def measure(*args):
+        clock[0] = 10.01
+        return [0.001]
+
+    monkeypatch.setattr(bench, "measure_typing", measure)
     monkeypatch.setattr(bench.os, "write", lambda fd, data: len(data))
     args = argparse.Namespace(typed=1, messages=4, chars=400, stall=0)
     if not heartbeat:
@@ -454,7 +498,7 @@ def test_heartbeat_liveness_is_separate_from_measurement_samples(
 @pytest.mark.parametrize("scenario", ["idle", "scroll-idle"])
 @pytest.mark.parametrize(
     ("at", "gap_ms", "expected"),
-    [(10.01, 960, 10), (10.01, 5, 5), (10.0, 960, 0)],
+    [(10.01, 960, 10), (10.01, 5, 5), (10.0, 960, 0), (9.0, 960, 20)],
 )
 def test_heartbeat_gap_excludes_time_before_measurement(
     tmp_path, monkeypatch, scenario, at, gap_ms, expected
