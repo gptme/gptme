@@ -55,6 +55,7 @@ from ..util.gh import (
 )
 from ..util.workspace import get_workspace_cwd
 from . import Parameter, ToolSpec, ToolUse
+from .base import get_current_tool_use
 
 logger = logging.getLogger(__name__)
 
@@ -1317,18 +1318,16 @@ def _apply_repo_flag(args: list[str]) -> tuple[list[str], str | None]:
     return [*args[:2], *positional], None
 
 
-def _shell_words(args: list[str]) -> list[str]:
-    """Read ``args`` as a shell would, unless they already are single words.
+def _typed_arguments() -> bool:
+    """Whether the running call has its arguments as the model typed them.
 
     A fence line arrives cut at every space, with its quotes, and an XML ``args``
-    attribute as one string. An argument with a space among others can only come
-    from a caller that has split the command itself.
+    attribute as one string. Arguments from anywhere else are already split.
     """
-    if len(args) > 1 and (
-        any(" " in arg for arg in args) or not re.search(r"[\"'\\]", "".join(args))
-    ):
-        return args
-    return shlex.split(" ".join(args))
+    use = get_current_tool_use()
+    if use is None or use.kwargs:
+        return False
+    return use._format == "xml" or (use._format == "markdown" and use.start is not None)
 
 
 def execute_gh(
@@ -1351,9 +1350,9 @@ def execute_gh(
         except ValueError as e:
             yield Message("system", f"Error parsing command: {e}")
             return
-    elif args:
+    elif args and _typed_arguments():
         try:
-            args = _shell_words(args)
+            args = shlex.split(" ".join(args))
         except ValueError as e:
             yield Message("system", f"Error parsing command: {e}")
             return
