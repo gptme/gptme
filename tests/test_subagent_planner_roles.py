@@ -390,6 +390,47 @@ def test_planner_subprocess_executor_gets_caller_timeout(planner_env, role) -> N
     assert sa.timeout == 60
 
 
+@pytest.mark.parametrize("execution_mode", ["parallel", "sequential"])
+@pytest.mark.parametrize("use_subprocess", [None, True])
+def test_planner_tool_refusal_does_not_launch_earlier_children(
+    planner_env, monkeypatch, tmp_path, execution_mode, use_subprocess
+) -> None:
+    """A later child's invalid tool selection refuses the whole plan before launch."""
+    tool_file = tmp_path / "planner_tools.py"
+    tool_file.write_text(
+        "from gptme.tools.base import ToolSpec\n"
+        'read = ToolSpec(name="read", desc="read")\n'
+        'write = ToolSpec(name="write", desc="write")\n'
+    )
+    monkeypatch.setattr(execution, "get_session_allowlist", lambda: [str(tool_file)])
+    create_worktree = MagicMock()
+    monkeypatch.setattr(git_worktree, "create_worktree", create_worktree)
+    # The unrestricted first child is valid on either backend. The second
+    # child's profile permits read but not write from the same tool file.
+    restricted_role = "verify" if use_subprocess is None else "explore"
+    with pytest.raises(ValueError, match="only part of tool file"):
+        subagent(
+            "planner-refused",
+            "ctx",
+            mode="planner",
+            subtasks=[_subtask("first"), _subtask("second", role=restricted_role)],
+            execution_mode=execution_mode,
+            use_subprocess=use_subprocess,
+            isolated=True,
+            workdir=tmp_path,
+        )
+
+    planner_env["subprocess_spawn"].assert_not_called()
+    planner_env["create_thread"].assert_not_called()
+    create_worktree.assert_not_called()
+    assert [s.agent_id for s in _registered()] == ["planner-refused"]
+    with _subagent_results_lock:
+        result = _subagent_results["planner-refused"]
+    assert result.status == "failure"
+    assert isinstance(result.result, str)
+    assert "only part of tool file" in result.result
+
+
 @pytest.mark.parametrize("output_schema", [None, {"answer": str}])
 def test_planner_warns_that_output_schema_is_ignored(
     planner_env, caplog, output_schema

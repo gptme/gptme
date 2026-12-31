@@ -2307,14 +2307,12 @@ def _run_planner(
 
     if children is None:
         children = []
+    # Validate every child's tool selection before registering or launching any
+    # executor: a later refusal must not leave earlier children running.
+    prepared = []
     for subtask in subtasks:
         if planner is not None and planner.status(_exact=True).status != "running":
             break
-        executor_id = f"{agent_id}-{subtask['id']}"
-        executor_prompt = f"Context: {prompt}\n\nSubtask: {subtask['description']}"
-        name = f"subagent-{executor_id}"
-        logdir = get_logdir(name + "-" + random_string(4))
-
         # Resolve role-based defaults per subtask if role is set.
         # Per-subtask role is more specific than the planner-level profile, so it
         # always wins — even when the planner itself carries a profile.
@@ -2340,6 +2338,36 @@ def _run_planner(
                 f"isolated={resolved_isolated}"
             )
 
+        tools_arg = (
+            _capture_subprocess_tools(resolved_profile, parent_tool_allowlist)
+            if resolved_use_subprocess
+            else None
+        )
+        prepared.append(
+            (
+                subtask,
+                resolved_profile,
+                resolved_use_subprocess,
+                resolved_isolated,
+                tools_arg,
+            )
+        )
+
+    for (
+        subtask,
+        resolved_profile,
+        resolved_use_subprocess,
+        resolved_isolated,
+        tools_arg,
+    ) in prepared:
+        if planner is not None and planner.status(_exact=True).status != "running":
+            break
+        executor_id = f"{agent_id}-{subtask['id']}"
+        executor_prompt = f"Context: {prompt}\n\nSubtask: {subtask['description']}"
+        subtask_role = subtask.get("role")
+        name = f"subagent-{executor_id}"
+        logdir = get_logdir(name + "-" + random_string(4))
+
         # Lean default follows the subtask's own resolved profile, not the planner's.
         executor_context_window = _lean_context_window(
             resolved_profile, context_window, context_mode
@@ -2358,13 +2386,6 @@ def _run_planner(
         # Keep the requested workspace separate from the disposable isolated
         # workspace so clarification replies can recreate isolation after cleanup.
         base_workdir = workspace
-
-        # Reject tool selection before allocating a disposable workspace.
-        tools_arg = (
-            _capture_subprocess_tools(resolved_profile, parent_tool_allowlist)
-            if resolved_use_subprocess
-            else None
-        )
 
         # Set up worktree isolation from the role or inherited planner default.
         worktree_path: Path | None = None
