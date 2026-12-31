@@ -170,8 +170,12 @@ async def _sign_in_lock(path: Path) -> AsyncGenerator[OSError | None, None]:
     if not os.access(path.parent, os.W_OK):
         # A lock file left by a session that could still write here opens
         # fine, but saving needs a new file in the folder.
+        # os.access cannot distinguish a read-only mount from permissions;
+        # don't pretend this diagnostic came from a failed write syscall.
         read_only = PermissionError(
-            errno.EACCES, os.strerror(errno.EACCES), str(path.parent)
+            errno.EACCES,
+            "folder is not writable (permissions or read-only filesystem)",
+            str(path.parent),
         )
     with lock_file as lock:
         if _msvcrt is not None and _fcntl is None:  # pragma: no cover - Windows
@@ -430,7 +434,9 @@ class StaticClientTokenStorage(FileTokenStorage):
             try:
                 self._write("client_info", dumped)
             except OSError as e:
-                if e.errno not in _READ_ONLY_ERRNOS:
+                if e.errno not in _READ_ONLY_ERRNOS or os.access(
+                    self.path.parent, os.W_OK
+                ):
                     raise
                 # Read-only cache: get_tokens already ignores another client's
                 # tokens, and a session that can write records this client.
@@ -762,10 +768,12 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         need = "renewed" if self.context.current_tokens else "created"
         error = OSError(
             read_only.errno,
-            f"the MCP sign-in must be {need}, but {storage.path.parent} is not "
-            f"writable ({read_only.strerror}), so it could not be saved; sign "
-            "in once where gptme can write that folder, or configure "
+            f"the MCP sign-in must be {need}, but its cache is not writable or "
+            f"cannot be locked ({read_only.strerror}), so it could not be saved; "
+            f"check {storage.path.parent} and its lock-file permissions, "
+            "sign in once where gptme can save the sign-in, or configure "
             "[mcp.servers.headers] with an Authorization value",
+            read_only.filename,
         )
         error.__cause__ = read_only
         return error

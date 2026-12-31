@@ -725,3 +725,81 @@ def test_first_sign_in_in_a_read_only_folder_says_so(server, tmp_path: Path, sta
     finally:
         tmp_path.chmod(0o700)
     assert (server.browser, server.registered, server.sent_refresh) == (0, 0, [])
+
+
+@pytest.mark.parametrize("known_expiry", [True, False])
+def test_unwritable_sign_in_lock_names_the_lock_not_the_folder(
+    server, session, tmp_path: Path, known_expiry
+):
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        path = token_storage_path("srv", URL, config_dir=tmp_path)
+        lock = path.with_name(f".{path.name}.sign-in.lock")
+        lock.chmod(0o400)
+        try:
+            if os.access(lock, os.W_OK):
+                pytest.skip("cannot drop write permission (running as root?)")
+            assert os.access(path.parent, os.W_OK)
+            if known_expiry:
+                reader = first
+                first.expire()
+            else:
+                reader = session(can_prompt=False)
+                server.access.clear()
+            with pytest.raises(PermissionError) as caught:
+                await reader.call()
+            assert caught.value.filename == str(lock)
+            assert str(lock) in str(caught.value)
+            assert f"{path.parent} is not writable" not in str(caught.value)
+            assert server.sent_refresh == []
+            assert (server.browser, server.registered) == (1, 1)
+        finally:
+            lock.chmod(0o600)
+
+    asyncio.run(run())
+
+
+def test_static_client_write_lock_failure_stops_before_browser_consent(
+    server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The configured client changed, but its write sidecar cannot be opened."""
+    old = StaticOAuthClient("old-client", 4321)
+    path = token_storage_path("srv", URL, config_dir=tmp_path)
+    path = path.with_name(f"{path.stem}-static{path.suffix}")
+    asyncio.run(FileTokenStorage(path).set_client_info(old.client_info()))
+    lock = path.with_name(f".{path.name}.lock")
+    lock.chmod(0o400)
+    handler = None
+    try:
+        if os.access(lock, os.W_OK):
+            pytest.skip("cannot drop write permission (running as root?)")
+        assert os.access(path.parent, os.W_OK)
+        handler = build_oauth_provider(
+            "srv",
+            URL,
+            config_dir=tmp_path,
+            can_prompt=True,
+            static_client=StaticOAuthClient("new-client", 4321),
+        )
+        assert handler is not None
+
+        def no_consent(url: str) -> bool:
+            pytest.fail("must report the write-lock failure before opening a browser")
+
+        monkeypatch.setattr("gptme.mcp.oauth.webbrowser.open", no_consent)
+
+        async def call() -> None:
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(server), auth=handler.provider
+            ) as client:
+                await client.post(URL, json={})
+
+        with pytest.raises(PermissionError) as caught:
+            asyncio.run(call())
+        assert caught.value.filename == str(lock)
+        assert (server.browser, server.registered, server.sent_refresh) == (0, 0, [])
+        assert json.loads(path.read_text())["client_info"]["client_id"] == "old-client"
+    finally:
+        close_oauth_provider(handler)
+        lock.chmod(0o600)
