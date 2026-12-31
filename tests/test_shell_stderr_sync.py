@@ -158,6 +158,28 @@ def test_stderr_just_after_return_is_still_captured(command: str, tmp_path: Path
         shell.close()
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="needs libproc")
+@pytest.mark.parametrize("own_session", [False, True])
+def test_late_stderr_of_a_root_process_is_still_captured(
+    own_session: bool, tmp_path: Path
+):
+    """Another user's descriptors can't be read, so its session and coalition tell."""
+    if subprocess.run(["sudo", "-n", "true"], check=False).returncode:
+        pytest.skip("needs sudo without a password")
+    script = tmp_path / "launch.py"
+    script.write_text(
+        "import subprocess\n"
+        "subprocess.Popen(['sh', '-c', 'sleep 0.05; echo late-error >&2; sleep 1'],"
+        f" start_new_session={own_session})\n"
+    )
+    shell = ShellSession()
+    try:
+        _rc, _out, err = shell.run(f"sudo -n python3 {script}", output=False)
+        assert err == "late-error"
+    finally:
+        shell.close()
+
+
 @pytest.mark.skipif(
     not sys.platform.startswith(("linux", "darwin")), reason="needs /proc or libproc"
 )

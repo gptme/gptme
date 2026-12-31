@@ -644,10 +644,10 @@ def _descriptors(pid: int) -> list[str] | list[int]:
     return os.listdir(f"/proc/{pid}/fd")
 
 
-def _cgroup(pid: int) -> bytes:
-    """The cgroup of ``pid``. macOS has none, so there all processes share one."""
+def _cgroup(pid: int) -> bytes | int:
+    """The cgroup of ``pid``, on macOS its coalition."""
     if is_macos:
-        return b""
+        return macos_proc.coalition(pid)
     return Path(f"/proc/{pid}/cgroup").read_bytes()
 
 

@@ -25,6 +25,11 @@ _PROC_FDINFO = struct.Struct("=iI")
 # struct pipe_fdinfo: the handles of this end of the pipe and of the other one.
 _PIPE_FDINFO = struct.Struct("=160xQQ8x")
 
+# Private: bsd/sys/proc_info_private.h in Apple's xnu source, not in the SDK.
+_PROC_PIDCOALITIONINFO = 20
+# struct proc_pidcoalitioninfo: the ids of the resource and of the jetsam coalition.
+_PROC_PIDCOALITIONINFO_IDS = struct.Struct("=QQ24x")
+
 
 @functools.lru_cache(maxsize=1)
 def _libc() -> ctypes.CDLL:
@@ -107,3 +112,19 @@ def pipe_descriptors(pid: int) -> list[int]:
         for fd, kind in _PROC_FDINFO.iter_unpack(buffer.raw[:size])
         if kind == _PROX_FDTYPE_PIPE
     ]
+
+
+def coalition(pid: int) -> int:
+    """The coalition of ``pid``, what macOS has instead of a cgroup.
+
+    launchd makes a new one for each job, and children inherit it. Works for other
+    users' processes too. The parent can't answer this: launchd adopts orphans, and
+    after an exec even the kernel's record of the first parent says launchd.
+    """
+    buffer = ctypes.create_string_buffer(_PROC_PIDCOALITIONINFO_IDS.size)
+    ctypes.set_errno(0)
+    size = _libc().proc_pidinfo(pid, _PROC_PIDCOALITIONINFO, 0, buffer, len(buffer))
+    if size != len(buffer):
+        _raise_errno()
+    resource, _jetsam = _PROC_PIDCOALITIONINFO_IDS.unpack(buffer.raw)
+    return resource

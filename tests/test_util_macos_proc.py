@@ -1,6 +1,7 @@
 """The kernel's answers about processes and pipes on macOS."""
 
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -70,10 +71,32 @@ def test_pipe_descriptors_finds_a_high_one_among_few():
         os.close(write_end)
 
 
+def test_an_orphan_keeps_its_coalition_and_a_service_has_another():
+    ours = macos_proc.coalition(os.getpid())
+    service = int(subprocess.check_output(["pgrep", "-x", "logd"]).split()[0])
+    assert macos_proc.coalition(service) != ours
+    # Its parent exits at once, so launchd adopts it, mostly before its exec.
+    orphan = int(
+        subprocess.check_output(["sh", "-c", "sleep 30 >/dev/null 2>&1 & echo $!"])
+    )
+    try:
+        parent = ["ps", "-o", "ppid=", "-p", str(orphan)]
+        deadline = time.monotonic() + 5
+        while int(subprocess.check_output(parent)) != 1:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        assert macos_proc.coalition(orphan) == ours
+    finally:
+        os.kill(orphan, signal.SIGKILL)
+
+
 def test_failures_are_the_same_errors_as_from_proc():
     child = subprocess.Popen(["true"])
     child.wait()
     with pytest.raises(ProcessLookupError):
         macos_proc.pipe_descriptors(child.pid)
-    with pytest.raises(PermissionError):
-        macos_proc.pipe_descriptors(1)
+    with pytest.raises(ProcessLookupError):
+        macos_proc.coalition(child.pid)
+    if os.geteuid():
+        with pytest.raises(PermissionError):
+            macos_proc.pipe_descriptors(1)
