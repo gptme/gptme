@@ -1,0 +1,134 @@
+"""What of a prompt's ``@file`` references reaches the model, and at what cost."""
+
+import random
+import re
+import time
+
+import pytest
+
+from gptme.message import Message
+from gptme.util.context import _strip_xml_elements, extract_urls, include_paths
+
+
+def _added(prompt: str) -> str:
+    content = include_paths(Message("user", prompt)).content
+    assert content.startswith(prompt)
+    return content[len(prompt) :]
+
+
+@pytest.fixture
+def ws(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("GPTME_DISABLE_PATH_INCLUDE", raising=False)
+    monkeypatch.delenv("GPTME_AUTO_INCLUDE_PATHS", raising=False)
+    (tmp_path / "main.py").write_text("MAIN-TEXT\n")
+    return tmp_path
+
+
+@pytest.mark.parametrize("auto_include", [False, True])
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "(@main.py)",
+        '"@main.py"',
+        "'@main.py',",
+        "**@main.py**",
+        "_@main.py_,",
+        "[@main.py]:",
+        "@main.py's",
+        "@main.py’s",
+        "“@main.py”",
+        "@main.py。",
+        "@main.py…",
+        "@main.py:10",
+        "@main.py:10-20.",
+        "@main.py:10:5",
+        "@main.py#L10",
+        "(@main.py#L10-L20)",
+    ],
+)
+def test_reference_next_to_other_characters(ws, ref, auto_include, monkeypatch):
+    if auto_include:
+        monkeypatch.setenv("GPTME_AUTO_INCLUDE_PATHS", "1")
+    assert _added(f"fix {ref} please").count("MAIN-TEXT") == 1
+
+
+def test_a_file_with_such_a_character_in_its_name_wins(ws):
+    (ws / "main.py's").write_text("OWN-NAME\n")
+    (ws / "notes(1)").write_text("PARENTHESES\n")
+    assert "OWN-NAME" in _added("read @main.py's")
+    assert "MAIN-TEXT" not in _added("read @main.py's")
+    assert "PARENTHESES" in _added("read (@notes(1))")
+
+
+@pytest.mark.parametrize(
+    "ref", ['"@gone.py"', "(@gone.py)", "@gone.py:10", "@gone.py's"]
+)
+def test_missing_file_is_named(ws, ref, caplog):
+    assert _added(f"fix {ref} please") == ""
+    assert "no such file: @gone.py" in caplog.text
+
+
+def test_wildcard_does_not_attach_the_folder(ws):
+    (ws / "src").mkdir()
+    (ws / "src" / "a.py").write_text("A\n")
+    assert _added("fix @src/* please") == ""
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "me@main.py",
+        "wait @...",
+        '"@..."',
+        '"@bob" said',
+        "(@/)",
+        '{"@types/node": "^20"}',
+    ],
+)
+def test_prose_is_not_a_reference(ws, prompt):
+    assert _added(prompt) == ""
+
+
+def test_model_is_told_about_every_skipped_file(ws):
+    for name in ("jan", "feb"):
+        (ws / f"{name}.csv").write_text("1,2,3\n" * 20_000)
+    added = _added("compare @jan.csv @feb.csv")
+    assert (
+        "Not included, because this message is over its size limit: feb.csv." in added
+    )
+
+
+def test_strip_xml_elements_matches_the_plain_regex():
+    plain = re.compile(r"<([a-zA-Z_][a-zA-Z0-9_-]*)(?:\s[^>]*)?>[\s\S]*?</\1>")
+    parts = ["<a>", "<a x='1'>", "<a\n", "<a", "<ab>", "</a>", "</ab>", "</a >", "<b >"]
+    parts += [
+        "</b>",
+        ">",
+        "<",
+        "</",
+        " ",
+        "\n",
+        "x",
+        "<1>",
+        "<_a-b>",
+        "</_a-b>",
+        "<a/>",
+    ]
+    rng = random.Random(0)
+    removed = 0
+    for _ in range(20_000):
+        text = "".join(rng.choices(parts, k=rng.randint(1, 14)))
+        expected = plain.sub("", text)
+        removed += expected != text
+        assert _strip_xml_elements(text) == expected, repr(text)
+    assert removed > 2_000
+
+
+@pytest.mark.parametrize("line", ["  <Function test_{}>\n", "<w a{} ", "<w a{}></x>\n"])
+def test_pasted_tags_cost_linear_time(ws, line):
+    text = "".join(line.format(i) for i in range(40_000))
+    start = time.process_time()
+    extract_urls(text)
+    # A search to the end for every open tag takes minutes here
+    assert time.process_time() - start < 5

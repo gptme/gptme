@@ -13,6 +13,7 @@ import tempfile
 import time
 import urllib
 import urllib.parse
+from bisect import bisect_right
 from collections import Counter
 from copy import copy
 from dataclasses import replace
@@ -958,17 +959,6 @@ def _include_paths(
     files = []
     total_content_size = 0
     skipped_paths: list[str] = []
-    skipped_documents: list[str] = []
-
-    def skip(word: str) -> None:
-        from .documents import is_document  # fmt: skip
-
-        skipped_paths.append(word)
-        try:
-            if (f := _prompt_file_path(word)).is_file() and is_document(f):
-                skipped_documents.append(word)
-        except OSError:
-            pass
 
     # Process file paths
     for word in file_paths:
@@ -977,7 +967,7 @@ def _include_paths(
         if not use_fresh_context():
             if total_content_size >= INCLUDE_PATHS_MAX_CONTENT:
                 # Budget exhausted: skip entirely (text and binary alike)
-                skip(word)
+                skipped_paths.append(word)
                 continue
             try:
                 f = _prompt_file_path(word)
@@ -1044,7 +1034,7 @@ def _include_paths(
                         logger.warning("Skipping unreadable file: %s", word)
                         continue
                 if is_text:
-                    skip(word)
+                    skipped_paths.append(word)
                     continue  # text file: skip binary handling too
                 # Binary/image file: fall through so it still gets attached via msg.files
                 # (binary attachments are not counted against the text budget)
@@ -1053,7 +1043,7 @@ def _include_paths(
             ):
                 content_size = len(contents)
                 if total_content_size + content_size > INCLUDE_PATHS_MAX_CONTENT:
-                    skip(word)
+                    skipped_paths.append(word)
                     continue  # text file: skip binary handling
                 total_content_size += content_size
                 append_msg += "\n\n" + contents
@@ -1108,13 +1098,13 @@ def _include_paths(
             f"skipped {len(skipped_paths)} path(s) to stay within limit: {skipped_paths}"
         )
 
-    if skipped_documents:
-        # A document the model never saw must not be answered from the others:
+        # What the model never saw must not be answered from the rest:
         # "how much do I pay in total?" over a partial set of invoices.
         append_msg += (
             "\n\nNot included, because this message is over its size limit: "
-            + ", ".join(skipped_documents)
-            + ". Say that these were left out instead of answering as if you had read them."
+            + ", ".join(skipped_paths)
+            + ". Read them with a tool if you can. Otherwise say that they were "
+            "left out instead of answering as if you had read them."
         )
 
     if files:
@@ -1253,6 +1243,71 @@ def _strip_trailing_prose_punctuation(word: str) -> str:
     return word[:end]
 
 
+_REF_OPENERS = "([{<\"'*_“‘«„（「『"
+_REF_CLOSERS = ")]}>\"'”’»“）」』?.,!:;…。，、！？：；"
+_REF_LINES = re.compile(r"(?::\d+(?:[-:]\d+)*|#L\d+(?:-L?\d+)?)$")
+
+
+def _unwrap_reference(word: str) -> str | None:
+    """The bare ``@path`` in ``"@a.py"``, ``**@a.py**``, ``@a.py's`` or ``@a.py:10-20``.
+
+    None if ``word`` holds no such reference. Stops at the first form that exists,
+    so a file whose own name ends in one of these characters is still found.
+    """
+    ref = word.lstrip(_REF_OPENERS)
+    # No file reference is longer, and each step below asks the file system.
+    if not ref.startswith("@") or "://" in ref or len(ref) > 1024:
+        return None
+    # "*" and "_" close only what they opened: "@src/*" is not "@src/"
+    closers = _REF_CLOSERS + word[: len(word) - len(ref)]
+    while True:
+        if ref.endswith(("'s", "’s")):
+            shorter = ref[:-2]
+        elif lines := _REF_LINES.search(ref):
+            shorter = ref[: lines.start()]
+        elif ref[-1] in closers:
+            shorter = ref[:-1]
+        else:
+            break
+        if _exists(ref[1:]):
+            break
+        ref = shorter
+    # "@..." is an ellipsis, not the parent folder
+    return ref if ref[1:].strip("./") else None
+
+
+def _strip_xml_elements(text: str) -> str:
+    """Remove each ``<name ...>`` up to the first ``</name>`` after it.
+
+    Not a regex with a backreference: that searches to the end of the text for
+    every tag that is never closed, which takes seconds on a pasted log full of
+    ``<module>`` or ``<Function test_x>``.
+    """
+    closes: dict[str, list[int]] = {}
+    for m in re.finditer(r"</([a-zA-Z_][a-zA-Z0-9_-]*)>", text):
+        closes.setdefault(m[1], []).append(m.start())
+    if not closes:
+        return text
+
+    kept: list[str] = []
+    done = 0  # everything before this is kept or removed
+    tag_end = -1
+    for m in re.finditer(r"<([a-zA-Z_][a-zA-Z0-9_-]*)(?=[\s>])", text):
+        if m.start() < done or m[1] not in closes:
+            continue
+        if tag_end < m.end():
+            tag_end = text.find(">", m.end())
+            if tag_end < 0:
+                break
+        starts = closes[m[1]]
+        i = bisect_right(starts, tag_end)
+        if i < len(starts):
+            kept.append(text[done : m.start()])
+            done = starts[i] + len(m[1]) + 3
+    kept.append(text[done:])
+    return "".join(kept)
+
+
 def _iter_discovered_paths(
     content: str, *, auto_include: bool = True, missing: list[str] | None = None
 ) -> list[_DiscoveredPath]:
@@ -1299,8 +1354,7 @@ def _iter_discovered_paths(
     content_no_codeblocks = re.sub(re_codeblock, "", content)
 
     # Also remove paths inside XML tags (e.g. user pastes XML/tool output into prompt)
-    re_xml_tags = r"<([a-zA-Z_][a-zA-Z0-9_-]*)(?:\s[^>]*)?>[\s\S]*?</\1>"
-    content_no_xml = re.sub(re_xml_tags, "", content_no_codeblocks)
+    content_no_xml = _strip_xml_elements(content_no_codeblocks)
 
     # List current directory contents for relative path matching
     cwd_entries: set[str] = set()
@@ -1433,6 +1487,8 @@ def _iter_discovered_paths(
         # @reference that names an existing entry exactly keeps its punctuation.
         if trimmed != word and word.startswith("@") and _exists(word[1:]):
             trimmed = word
+        elif "@" in word:
+            trimmed = _unwrap_reference(word) or trimmed
         word = trimmed
         if not word:
             continue
