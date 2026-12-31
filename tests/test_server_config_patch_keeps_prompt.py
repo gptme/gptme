@@ -190,6 +190,42 @@ def test_explicit_prompt_patch_supersedes_cli_system(
         _patch(client, cid, change)
 
 
+@pytest.mark.parametrize("command", ["model", "tools"])
+@pytest.mark.parametrize("prompt", [PIRATE, "short", ""])
+def test_runtime_command_keeps_api_prompt(
+    client: FlaskClient, tmp_path: Path, command: str, prompt: str
+) -> None:
+    from gptme.commands.base import CommandContext
+    from gptme.commands.llm import cmd_model, cmd_tools
+    from gptme.commands.resume_prompt import saved_prompt_args
+    from gptme.tools import clear_tools, init_tools
+
+    cid = _create(
+        client, tmp_path, {"tools": ["save"], "model": "mock/echo"}, prompt=prompt
+    )
+    clear_tools()
+    init_tools(["save"])
+    args = ["mock/static"] if command == "model" else ["load", "shell"]
+    with LogManager.load(cid, lock=True) as manager:
+        ctx = CommandContext(args=args, full_args=" ".join(args), manager=manager)
+        generated = list(cmd_model(ctx) if command == "model" else cmd_tools(ctx))
+        assert generated
+        content = "\n".join(m.content for m in generated)
+        if prompt == PIRATE:
+            assert generated[0].content.startswith(PIRATE)
+        elif prompt == "short":
+            assert "You help users with programming tasks" in content
+        else:
+            assert "You are gptme" not in content
+        assert "You are designed to help users with programming tasks" not in content
+        # A persisted HTTP selection must not become a synthetic CLI override.
+        assert saved_prompt_args(generated).system_prompt is None
+        for message in generated:
+            manager.append(message)
+
+    assert ChatConfig.from_logdir(api_v2.get_logs_dir() / cid).prompt == prompt
+
+
 def test_rebuild_keeps_agent_profile(client: FlaskClient, tmp_path: Path) -> None:
     profile = get_profile("explorer")
     assert profile and profile.system_prompt
