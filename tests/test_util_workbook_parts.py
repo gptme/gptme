@@ -359,6 +359,15 @@ def test_all_files_together_have_a_limit_after_the_command_too(tmp_path, monkeyp
     assert "gptme couldn't check it" in note
 
 
+@pytest.mark.parametrize("grown", ["a.xlsx", "b.xlsx"])
+def test_a_file_left_alone_needs_no_check(tmp_path, monkeypatch, grown):
+    books = [write(tmp_path / name) for name in ("a.xlsx", "b.xlsx")]
+    monkeypatch.setattr(workbook_parts, "_MAX_TOTAL_BYTES", 2 * books[0].stat().st_size)
+    before = workbooks_in("python edit.py a.xlsx b.xlsx", tmp_path)
+    write(tmp_path / grown, media=4)
+    assert lost_parts_note(before) == ""
+
+
 def test_does_not_unpack_huge_drawings(tmp_path):
     book = tmp_path / "budget.xlsx"
     blanks = " " * workbook_parts._MAX_DRAWING_BYTES

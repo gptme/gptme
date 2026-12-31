@@ -62,6 +62,7 @@ _PLURAL = {
 class Workbook:
     data: bytes
     parts: dict[str, int]
+    stamp: tuple[int, ...] | None
 
 
 @dataclass
@@ -264,6 +265,7 @@ def workbooks_in(command: str, cwd: Path) -> dict[Path, Workbook | Unchecked]:
             if path in read:
                 continue
             read.add(path)
+            stamp = _stamp(path)  # before reading, so that no change goes unseen
             try:
                 data = _read(path, _MAX_TOTAL_BYTES - total)
                 if data is None:
@@ -271,11 +273,11 @@ def workbooks_in(command: str, cwd: Path) -> dict[Path, Workbook | Unchecked]:
                 total += len(data)
                 parts = _count_parts(data)
             except _CannotCheck as e:
-                if not _has_nothing_to_lose(path) and (stamp := _stamp(path)):
+                if stamp and not _has_nothing_to_lose(path):
                     found[path] = Unchecked(str(e), stamp)
                 continue
             if parts and any(parts.values()):
-                found[path] = Workbook(data, parts)
+                found[path] = Workbook(data, parts, stamp)
     return found
 
 
@@ -353,10 +355,13 @@ def lost_parts_note(before: dict[Path, Workbook | Unchecked]) -> str:
     others = []  # broken files, and those that could not be checked
     total = 0
     for path, old in before.items():
+        # Often a command only reads a file: then there is nothing to say, and
+        # the file must not use up the limit for those that did change.
+        now = _stamp(path)
+        if now == old.stamp:
+            continue
         if isinstance(old, Unchecked):
-            # Often a command only reads a large file: then there is nothing to say.
-            now = _stamp(path)
-            if now and now != old.stamp:
+            if now:
                 others.append(
                     f"{_unchecked_note(path, old.reason)} It had {old.stamp[0]:,} "
                     f"bytes before the command and has {now[0]:,} now."
