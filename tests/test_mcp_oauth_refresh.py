@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import subprocess
+import sys
 import threading
 from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
@@ -42,6 +44,7 @@ class FakeServer:
         self.return_refresh_token = True
         self.accept_new_tokens = True
         self.scope_required = False
+        self.revoke_on_reuse = False
         self.on_refresh = lambda: None
 
     def _tokens(self) -> httpx.Response:
@@ -95,6 +98,9 @@ class FakeServer:
             if self.refresh_status != 200:
                 return httpx.Response(self.refresh_status)
             if token not in self.refresh:
+                if self.revoke_on_reuse:
+                    self.access.clear()
+                    self.refresh.clear()
                 return httpx.Response(400, json={"error": "invalid_grant"})
             if self.return_refresh_token:
                 self.refresh.discard(token)
@@ -258,8 +264,12 @@ def test_running_session_tries_the_access_token_saved_elsewhere(server, session)
     asyncio.run(run())
 
 
-def test_sessions_starting_together_share_one_renewed_sign_in(server, session):
-    """The loser of the race takes over what the other session has saved."""
+@pytest.mark.parametrize("revoke_on_reuse", [True, False])
+def test_sessions_starting_together_share_one_renewed_sign_in(
+    server, session, revoke_on_reuse
+):
+    """Only one session spends the refresh token, even on strict servers."""
+    server.revoke_on_reuse = revoke_on_reuse
 
     async def run() -> None:
         first = session()
@@ -268,7 +278,7 @@ def test_sessions_starting_together_share_one_renewed_sign_in(server, session):
 
         started = [session(can_prompt=False) for _ in range(4)]
         assert await asyncio.gather(*(s.call() for s in started)) == [200] * 4
-        assert server.sent_refresh == ["r1"] * 4  # they did collide
+        assert server.sent_refresh == ["r1"]
         assert server.browser == 1
 
     asyncio.run(run())
@@ -300,6 +310,53 @@ def test_refused_refresh_in_a_running_session_is_not_repeated(server, session):
         assert server.browser == 2
 
     asyncio.run(run())
+
+
+@pytest.mark.slow
+def test_another_process_holds_the_sign_in_lock_until_it_finishes(
+    server, session, tmp_path: Path
+):
+    asyncio.run(session().call())
+    server.access.clear()
+    path = token_storage_path("srv", URL, config_dir=tmp_path)
+    script = """
+import asyncio, sys
+from pathlib import Path
+from gptme.mcp.oauth import _sign_in_lock
+async def main():
+    async with _sign_in_lock(Path(sys.argv[1])):
+        print("locked", flush=True)
+        await asyncio.to_thread(sys.stdin.read)
+asyncio.run(main())
+"""
+    with subprocess.Popen(
+        [sys.executable, "-c", script, str(path)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as child:
+        assert child.stdout is not None and child.stdin is not None
+        try:
+            assert child.stdout.readline() == "locked\n"
+
+            async def run() -> None:
+                pending = asyncio.create_task(session(can_prompt=False).call())
+                await asyncio.sleep(0.1)
+                assert not pending.done()
+                pending.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await pending
+                pending = asyncio.create_task(session(can_prompt=False).call())
+                await asyncio.sleep(0.1)
+                assert not pending.done()  # cancelling did not unlock the child
+                child.stdin.close()
+                assert await asyncio.wait_for(pending, timeout=10) == 200
+
+            asyncio.run(run())
+        finally:
+            child.stdin.close()
+        assert child.wait(timeout=10) == 0
+    assert server.sent_refresh == ["r1"]
 
 
 def test_server_hiccup_does_not_end_the_sign_in(server, session):

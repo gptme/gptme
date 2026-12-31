@@ -18,6 +18,7 @@ server.
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
 import importlib
 import json
@@ -29,7 +30,7 @@ import tempfile
 import threading
 import time
 import webbrowser
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -133,6 +134,37 @@ def _token_write_lock(path: Path) -> Iterator[None]:
                 lock.flush()
             lock.seek(0)
             _msvcrt.locking(lock.fileno(), _msvcrt.LK_LOCK, 1)
+        try:
+            yield
+        finally:
+            if _fcntl is not None:
+                _fcntl.flock(lock, _fcntl.LOCK_UN)
+            elif _msvcrt is not None:  # pragma: no cover - Windows
+                lock.seek(0)
+                _msvcrt.locking(lock.fileno(), _msvcrt.LK_UNLCK, 1)
+
+
+@asynccontextmanager
+async def _sign_in_lock(path: Path) -> AsyncGenerator[None, None]:
+    """Serialize complete sign-in/refresh flows without blocking the event loop."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with path.with_name(f".{path.name}.sign-in.lock").open("a+b") as lock:
+        if _msvcrt is not None and _fcntl is None:  # pragma: no cover - Windows
+            if lock.seek(0, os.SEEK_END) == 0:
+                lock.write(b"\0")
+                lock.flush()
+        while True:
+            try:
+                if _fcntl is not None:
+                    _fcntl.flock(lock, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+                elif _msvcrt is not None:  # pragma: no cover - Windows
+                    lock.seek(0)
+                    _msvcrt.locking(lock.fileno(), _msvcrt.LK_NBLCK, 1)
+                break
+            except OSError as e:
+                if e.errno not in (errno.EACCES, errno.EAGAIN):
+                    raise
+                await asyncio.sleep(0.05)
         try:
             yield
         finally:
@@ -638,6 +670,27 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
             self.context.client_info = None
 
     async def async_auth_flow(
+        self, request: httpx.Request
+    ) -> AsyncGenerator[httpx.Request, httpx.Response]:
+        storage = self.context.storage
+        lock = (
+            _sign_in_lock(storage.path)
+            if isinstance(storage, FileTokenStorage)
+            else nullcontext()
+        )
+        async with lock:
+            flow = self._locked_auth_flow(request)
+            try:
+                next_request = await flow.__anext__()
+                while True:
+                    response = yield next_request
+                    next_request = await flow.asend(response)
+            except StopAsyncIteration:
+                return
+            finally:
+                await flow.aclose()
+
+    async def _locked_auth_flow(
         self, request: httpx.Request
     ) -> AsyncGenerator[httpx.Request, httpx.Response]:
         scope_challenge: str | None = None
