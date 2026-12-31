@@ -1254,8 +1254,8 @@ without a continuation.</p>
 <p>All boolean flags accept “1”, “true” (case-insensitive) as truthy values.</p>
 <p>Variables that can be set in <code class="docutils literal notranslate"><span class="pre">[env]</span></code> also accept a <code class="docutils literal notranslate"><span class="pre">GPTME_</span></code> prefix in the
 shell, which wins over the bare name: <code class="docutils literal notranslate"><span class="pre">GPTME_LLM_PROXY_URL</span></code> works like
-<code class="docutils literal notranslate"><span class="pre">LLM_PROXY_URL</span></code>. In <code class="docutils literal notranslate"><span class="pre">[env]</span></code> itself, write the bare name:
-<code class="docutils literal notranslate"><span class="pre">AUTOCOMPACT_KEEP_HEAD</span></code>, not <code class="docutils literal notranslate"><span class="pre">GPTME_AUTOCOMPACT_KEEP_HEAD</span></code>.</p>
+<code class="docutils literal notranslate"><span class="pre">LLM_PROXY_URL</span></code>. <code class="docutils literal notranslate"><span class="pre">[env]</span></code> accepts both names as well, but there the bare name
+wins if one file has both.</p>
 <p class="rubric">Externally Enforced Session Deadlines</p>
 <p>Runners that terminate a session after a wall-clock limit can expose that budget
 through <code class="docutils literal notranslate"><span class="pre">GPTME_SESSION_START</span></code> and <code class="docutils literal notranslate"><span class="pre">GPTME_SESSION_DEADLINE</span></code>. Both must be
