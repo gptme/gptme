@@ -501,7 +501,9 @@ def test_markdown_shows_all_times_in_the_local_zone(tmp_path):
     """The first message of a web chat has a UTC offset, later ones have none."""
     now = datetime(2026, 7, 1, 12, 0, 0)  # noqa: DTZ001
     # Any offset but the local one, so this also fails without the fix in UTC.
-    other = timezone(now.astimezone().utcoffset() + timedelta(hours=3))
+    local_offset = now.astimezone().utcoffset()
+    assert local_offset is not None
+    other = timezone(local_offset + timedelta(hours=3))
     msgs = [
         Message("user", "q", timestamp=now.astimezone(other)),
         Message("assistant", "a", timestamp=now),
