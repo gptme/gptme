@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
 
 import httpx
 import pytest
+from mcp.client.auth import OAuthFlowError
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -27,6 +28,7 @@ from gptme.mcp.oauth import (
 
 URL = "https://mcp.example.com/mcp"
 AUTH = "https://login.example.com"
+OTHER = "https://other-login.example.net"
 
 
 class FakeServer:
@@ -46,6 +48,35 @@ class FakeServer:
         self.scope_required = False
         self.revoke_on_reuse = False
         self.on_refresh = lambda: None
+        # The MCP server starts naming another sign-in server.
+        self.names_other_server = False
+        # The sign-in server's description can't be read (HTTP status).
+        self.metadata_status: int | None = None
+        # Refresh tokens that reached a server other than AUTH's token endpoint.
+        self.misdelivered: list[tuple[str, str]] = []
+
+    def _foreign(self, request: httpx.Request) -> httpx.Response | None:
+        """Serve the servers a refresh token must never reach."""
+        url = str(request.url)
+        if url.startswith(f"{OTHER}/.well-known/"):
+            return httpx.Response(
+                200,
+                json={
+                    "issuer": OTHER,
+                    "authorization_endpoint": f"{OTHER}/authorize",
+                    "token_endpoint": f"{OTHER}/token",
+                    "registration_endpoint": f"{OTHER}/register",
+                    "code_challenge_methods_supported": ["S256"],
+                },
+            )
+        if url.startswith(("https://mcp.example.com/", OTHER)) and url != URL:
+            if "well-known" in url:
+                return None
+            form = dict(parse_qsl(request.content.decode()))
+            if "refresh_token" in form:
+                self.misdelivered.append((url, form["refresh_token"]))
+            return httpx.Response(400, json={"error": "invalid_grant"})
+        return None
 
     def _tokens(self) -> httpx.Response:
         n = next(self._count)
@@ -59,6 +90,10 @@ class FakeServer:
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         url = str(request.url)
+        if (foreign := self._foreign(request)) is not None:
+            return foreign
+        if self.metadata_status and url.startswith(f"{AUTH}/.well-known/"):
+            return httpx.Response(self.metadata_status)
         if url == URL:
             token = request.headers.get("Authorization", "").removeprefix("Bearer ")
             if token not in self.access:
@@ -70,8 +105,9 @@ class FakeServer:
                 return httpx.Response(403, headers={"WWW-Authenticate": challenge})
             return httpx.Response(200, json={})
         if url.startswith("https://mcp.example.com/.well-known/oauth-protected"):
+            named = OTHER if self.names_other_server else AUTH
             return httpx.Response(
-                200, json={"resource": URL, "authorization_servers": [AUTH]}
+                200, json={"resource": URL, "authorization_servers": [named]}
             )
         if url.startswith(f"{AUTH}/.well-known/"):
             return httpx.Response(
@@ -647,6 +683,108 @@ def test_refresh_token_is_kept_when_the_server_does_not_repeat_it(
         server.access.clear()
         assert await session().call() == 200
         assert server.sent_refresh == ["r1", "r1"]
+        assert server.browser == 1
+
+    asyncio.run(run())
+
+
+def _edit_stored_sign_in(tmp_path: Path, edit) -> None:
+    path = token_storage_path("srv", URL, config_dir=tmp_path)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    edit(data)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_token_endpoint_is_saved_with_the_tokens(server, session, tmp_path: Path):
+    async def run() -> None:
+        s = session()
+        assert await s.call() == 200
+        path = token_storage_path("srv", URL, config_dir=tmp_path)
+        saved = FileTokenStorage(path).saved_token_endpoint()
+        assert saved == f"{AUTH}/oauth/token"
+        s.expire()
+        assert await s.call() == 200  # renewed through the same endpoint
+        assert FileTokenStorage(path).saved_token_endpoint() == saved
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("strip_issuer", [True, False])
+@pytest.mark.parametrize("can_prompt", [True, False])
+def test_refresh_token_never_goes_to_another_sign_in_server(
+    server, session, tmp_path: Path, monkeypatch, strip_issuer, can_prompt
+):
+    """After a 401 the MCP server names a server that never issued the token."""
+
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        close_oauth_provider(first.handler)
+        if strip_issuer:  # saved before issuer binding, or by mcp 1.28
+            _edit_stored_sign_in(
+                tmp_path, lambda d: d["client_info"].pop("issuer", None)
+            )
+        server.access.clear()
+        server.names_other_server = True
+        # A person asked to sign in at the other server declines.
+        monkeypatch.setattr("gptme.mcp.oauth.webbrowser.open", lambda url: False)
+        late = session(can_prompt)
+        late.handler.receiver.timeout = 0.5
+        with pytest.raises((OAuthLoginUnavailable, OAuthFlowError, TimeoutError)):
+            await asyncio.wait_for(late.call(), 5)
+        assert server.misdelivered == []
+        assert server.sent_refresh == []
+
+    asyncio.run(run())
+
+
+def test_sign_in_without_a_saved_endpoint_asks_again(server, session, tmp_path: Path):
+    """Saved by an older gptme: no proof where the refresh token came from."""
+
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        close_oauth_provider(first.handler)
+        _edit_stored_sign_in(tmp_path, lambda d: d.pop("token_endpoint"))
+        server.access.clear()
+
+        assert await session().call() == 200
+        assert server.sent_refresh == []
+        assert server.misdelivered == []
+        assert (server.browser, server.registered) == (2, 1)
+        saved = FileTokenStorage(
+            token_storage_path("srv", URL, config_dir=tmp_path)
+        ).saved_token_endpoint()
+        assert saved == f"{AUTH}/oauth/token"  # the next start can refresh
+
+        server.access.clear()
+        assert await session().call() == 200
+        assert server.sent_refresh == ["r2"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("status", [404, 503])
+@pytest.mark.parametrize("strip_issuer", [True, False])
+def test_unreadable_sign_in_server_description_does_not_misdirect_refresh(
+    server, session, tmp_path: Path, status, strip_issuer
+):
+    """Without its description, the saved endpoint is used, not the MCP server's."""
+
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        close_oauth_provider(first.handler)
+        if strip_issuer:
+            _edit_stored_sign_in(
+                tmp_path, lambda d: d["client_info"].pop("issuer", None)
+            )
+        server.access.clear()
+        server.metadata_status = status
+
+        assert await session(False).call() == 200
+        assert server.sent_refresh == ["r1"]
+        assert server.misdelivered == []
         assert server.browser == 1
 
     asyncio.run(run())
