@@ -1,4 +1,4 @@
-"""A2A context-only follow-ups retain the existing conversation."""
+"""Refuse unsupported context-only sends rather than silently losing history."""
 
 from typing import cast
 
@@ -89,7 +89,13 @@ def test_a2a_send_message_and_get_task(client, monkeypatch, tmp_path, reference_
 
     followup = _send_message_request("what did I say?", request_id=3)
     followup["params"]["message"].update(dict.fromkeys(reference_fields, task["id"]))
-    continued = client.post("/api/a2a", json=followup).get_json()["result"]["task"]
+    response = client.post("/api/a2a", json=followup).get_json()
+    if reference_fields == ("contextId",):
+        assert response["error"]["code"] == -32602
+        assert len(prompts) == 1
+        followup["params"]["message"]["taskId"] = task["id"]
+        response = client.post("/api/a2a", json=followup).get_json()
+    continued = response["result"]["task"]
     assert continued["id"] == task["id"]
     assert continued["contextId"] == task["contextId"]
     assert continued["status"]["state"] == "TASK_STATE_COMPLETED"
@@ -105,8 +111,7 @@ def test_a2a_send_message_and_get_task(client, monkeypatch, tmp_path, reference_
     missing = _send_message_request("continue missing context", request_id=4)
     missing["params"]["message"]["contextId"] = "a2a-missing-context"
     error = client.post("/api/a2a", json=missing).get_json()["error"]
-    assert error["code"] == -32001
-    assert error["data"][0]["reason"] == "TASK_NOT_FOUND"
+    assert error["code"] == -32602
     assert set(tmp_path.iterdir()) == existing_logs
 
     conflicting = _send_message_request("conflicting references", request_id=5)

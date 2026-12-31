@@ -802,8 +802,11 @@ def _handle_send_message(params: dict[str, Any]) -> dict[str, Any]:
     if task_id and context_id and task_id != context_id:
         raise A2AError(JSONRPC_INVALID_PARAMS, "Invalid parameters")
 
-    # Each context is backed by one task/conversation in this implementation.
-    task_id = task_id or context_id
+    if context_id and not task_id:
+        raise A2AError(
+            JSONRPC_INVALID_PARAMS,
+            "Context-only messages are not supported; provide taskId to resume a task",
+        )
     resume = bool(task_id)
     if task_id:
         _validate_task_id(task_id)

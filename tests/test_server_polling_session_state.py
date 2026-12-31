@@ -14,6 +14,18 @@ from test_server_a2a_followup_while_generating import (
 from gptme.server.session_models import SessionManager
 
 
+@pytest.fixture(autouse=True)
+def isolated_a2a(client, monkeypatch, tmp_path):
+    import gptme.server.session_step as step
+    from gptme.message import Message
+    from gptme.server import a2a_api
+
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path))
+    monkeypatch.setattr(a2a_api, "get_prompt", lambda **kw: [Message("system", "test")])
+    monkeypatch.setattr(a2a_api, "_resolve_model", lambda cfg: "openai/mock-model")
+    monkeypatch.setattr(step, "_try_auto_name_and_notify", lambda *a, **k: None)
+
+
 @pytest.mark.parametrize("tab", [False, True])
 def test_rest_poll_keeps_running_state(client, blocked_model, monkeypatch, tab):  # noqa: F811
     monkeypatch.setenv("GPTME_A2A_BLOCKING_TIMEOUT", "0.5")

@@ -111,6 +111,10 @@ def test_followup_during_generation_gets_answered(
     followup = _send("follow-up question", request_id=2)
     followup["params"]["message"][reference_field] = task_id
     second = client.post("/api/a2a", json=followup).get_json()
+    if reference_field == "contextId":
+        assert second["error"]["code"] == -32602
+        followup["params"]["message"]["taskId"] = task_id
+        second = client.post("/api/a2a", json=followup).get_json()
     assert "result" in second, second
     assert second["result"]["task"]["status"]["state"] == "TASK_STATE_WORKING"
 
