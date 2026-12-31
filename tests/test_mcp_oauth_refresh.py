@@ -37,6 +37,7 @@ class FakeServer:
         self.sent_refresh: list[str] = []
         self.browser = 0
         self.registered = 0
+        self.redirect_uris: dict[str, list[str]] = {}
         self.refresh_status = 200
         self.return_refresh_token = True
         self.accept_new_tokens = True
@@ -82,9 +83,9 @@ class FakeServer:
         if url == f"{AUTH}/register":
             self.registered += 1
             client = json.loads(request.content)
-            return httpx.Response(
-                201, json={**client, "client_id": f"client-{self.registered}"}
-            )
+            client_id = f"client-{self.registered}"
+            self.redirect_uris[client_id] = client["redirect_uris"]
+            return httpx.Response(201, json={**client, "client_id": client_id})
         if url == f"{AUTH}/oauth/token":
             form = dict(parse_qsl(request.content.decode()))
             if form["grant_type"] == "authorization_code":
@@ -107,6 +108,8 @@ class FakeServer:
 
         self.browser += 1
         query = parse_qs(urlsplit(url).query)
+        registered = self.redirect_uris[query["client_id"][0]]
+        assert query["redirect_uri"][0] in registered
         back = urlencode({"code": "c", "state": query["state"][0]})
         target = f"{query['redirect_uri'][0]}?{back}"
         threading.Thread(
@@ -192,6 +195,31 @@ def test_refresh_works_while_another_session_holds_the_redirect_port(server, ses
 
         assert await session().call() == 200
         assert (server.browser, server.registered) == (1, 1)
+
+    asyncio.run(run())
+
+
+def test_changed_sign_in_server_registers_this_sessions_redirect(
+    server, session, tmp_path: Path
+):
+    """The old server's refresh token is useless there, and so is its client."""
+    from mcp.shared.auth import OAuthClientInformationFull
+
+    if "issuer" not in OAuthClientInformationFull.model_fields:
+        pytest.skip("this mcp version doesn't record the sign-in server")
+
+    async def run() -> None:
+        first = session()  # keeps listening on the registered port
+        assert await first.call() == 200
+        path = token_storage_path("srv", URL, config_dir=tmp_path)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["client_info"]["issuer"] = "https://old-login.example.com"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        server.access.clear()
+
+        assert await session().call() == 200
+        assert server.sent_refresh == []
+        assert (server.browser, server.registered) == (2, 2)
 
     asyncio.run(run())
 
