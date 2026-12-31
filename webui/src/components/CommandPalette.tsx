@@ -27,6 +27,8 @@ import { conversations$, selectedConversation$ } from '@/stores/conversations';
 import { demoConversations } from '@/democonversations';
 import { commandPaletteOpen$ } from '@/stores/commandPalette';
 import { getClientForServer } from '@/stores/serverClients';
+import { serverRegistry$ } from '@/stores/servers';
+import { getClientGeneration } from '@/utils/api';
 import {
   exportConversationAsMarkdown,
   exportConversationAsJSON,
@@ -177,6 +179,7 @@ export function CommandPalette() {
       try {
         const demoConversation = demoConversations.find(({ id }) => id === convId);
         let fullData;
+        let selectedBranch = 'main';
         if (isDemoMode() && demoConversation) {
           fullData = conversations$.get(convId)?.data.peek();
         } else {
@@ -185,17 +188,41 @@ export function CommandPalette() {
             toast.error('Server not found');
             return;
           }
-          fullData = await (serverId ? getClient(serverId) : api).getConversation(convId);
+          const client = serverId ? getClient(serverId) : api;
+          const storeConv = conversations$.get(convId);
+          const cachedOwnerId = storeConv?.serverId?.peek();
+          const cachedGeneration = storeConv?.streamClientGeneration?.peek();
+          const ownerId = serverId ?? serverRegistry$.peek().activeServerId;
+          // The ID-keyed store may belong to another server. Stable ownership
+          // survives token/client replacement; generations cover legacy entries.
+          const cacheBelongsToOwner =
+            cachedOwnerId !== undefined
+              ? cachedOwnerId === ownerId
+              : typeof cachedGeneration === 'number' &&
+                cachedGeneration === getClientGeneration(client);
+          // Snapshot before fetching, then use the complete fresh branch log,
+          // never a paginated cache or a branch selected while the request runs.
+          selectedBranch = cacheBelongsToOwner
+            ? (storeConv?.currentBranch?.peek() ?? 'main')
+            : 'main';
+          fullData = await client.getConversation(convId);
         }
         if (!fullData) {
           toast.error('No messages to copy');
           return;
         }
-        if (!fullData.log.length) {
+        const branchLog =
+          selectedBranch !== 'main' ? fullData.branches?.[selectedBranch] : undefined;
+        if (selectedBranch !== 'main' && !branchLog) {
+          toast.error(`Cannot copy: branch "${selectedBranch}" is unavailable`);
+          return;
+        }
+        const messages = branchLog ?? fullData.log;
+        if (!messages.length) {
           toast.error('No messages to copy');
           return;
         }
-        await copyConversationToClipboard(fullData.name || convId, fullData.log, {
+        await copyConversationToClipboard(fullData.name || convId, messages, {
           includeThinking,
           includeTools,
         });
