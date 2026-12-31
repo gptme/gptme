@@ -283,9 +283,7 @@ def _assess_shell(tool_use: ToolUse, root: Path, cwd: Path) -> RiskAssessment | 
         _shell_tokens(cmd, posix=False)
     ):
         return None
-    # ``ls -R`` lists links without following them; ``grep -R`` follows them.
-    recursive = "" if tokens[:1] == ["ls"] and not _separators(tokens) else "R"
-    unconfined = f"L{recursive}" + "".join(
+    unconfined = "LR" + "".join(
         flags for name, flags in _UNCONFINED_SHORT_FLAGS.items() if name in tokens
     )
     for token in tokens:

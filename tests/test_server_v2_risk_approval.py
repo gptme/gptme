@@ -76,6 +76,7 @@ def test_read_only_shell_in_workspace(workspace, command):
         "cd .. && cat outside.txt",
         "grep -f../outside.txt a.py",
         "grep -R private .",
+        "ls -R .",
         "cat $HOME/notes",
         "cat ~/notes",
         "ls /",

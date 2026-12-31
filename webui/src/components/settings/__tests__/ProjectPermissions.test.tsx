@@ -1,9 +1,9 @@
 import '@testing-library/jest-dom';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { observable } from '@legendapp/state';
 import { ProjectPermissions } from '../ProjectPermissions';
 
-const api = { getProjectPermissions: jest.fn(), removeProjectPermission: jest.fn() };
+let api = { getProjectPermissions: jest.fn(), removeProjectPermission: jest.fn() };
 const isConnected$ = observable(true);
 jest.mock('@/contexts/ApiContext', () => ({ useApi: () => ({ api, isConnected$ }) }));
 
@@ -17,7 +17,10 @@ const allowed = [
   },
 ];
 
-beforeEach(() => jest.resetAllMocks());
+beforeEach(() => {
+  jest.resetAllMocks();
+  api = { getProjectPermissions: jest.fn(), removeProjectPermission: jest.fn() };
+});
 
 it('lists what is allowed and removes one of it', async () => {
   api.getProjectPermissions.mockResolvedValueOnce(allowed).mockResolvedValueOnce([]);
@@ -35,4 +38,24 @@ it('says so when it could not be removed', async () => {
   fireEvent.click(await screen.findByRole('button', { name: /remove: run/i }));
   await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Could not remove it'));
   expect(screen.getByText('run `pytest`')).toBeInTheDocument();
+});
+
+it('ignores a permission response from the previous server', async () => {
+  let finish!: (value: typeof allowed) => void;
+  api.getProjectPermissions.mockReturnValue(
+    new Promise<typeof allowed>((resolve) => {
+      finish = resolve;
+    })
+  );
+  const { rerender } = render(<ProjectPermissions />);
+  const current = [{ project: '/server-b', entries: [{ rule: ['ruff'], label: 'run ruff' }] }];
+  api = {
+    getProjectPermissions: jest.fn().mockResolvedValue(current),
+    removeProjectPermission: jest.fn().mockResolvedValue(undefined),
+  };
+  rerender(<ProjectPermissions />);
+  await screen.findByText('/server-b');
+  await act(async () => finish(allowed));
+  expect(screen.queryByText('/home/a/pages')).not.toBeInTheDocument();
+  expect(screen.getByText('/server-b')).toBeInTheDocument();
 });

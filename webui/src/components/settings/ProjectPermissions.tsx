@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { use$ } from '@legendapp/state/react';
 import { Button } from '@/components/ui/button';
 import { useApi } from '@/contexts/ApiContext';
@@ -14,13 +14,18 @@ export function ProjectPermissions() {
   const isConnected = use$(isConnected$);
   const [projects, setProjects] = useState<ProjectPermission[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const currentApi = useRef(api);
+  currentApi.current = api;
 
   const load = useCallback(async () => {
+    if (currentApi.current !== api) return;
     try {
-      setProjects(await api.getProjectPermissions());
+      const projects = await api.getProjectPermissions();
+      if (currentApi.current !== api) return;
+      setProjects(projects);
       setError(null);
     } catch {
-      setError('Could not load what is allowed on this server.');
+      if (currentApi.current === api) setError('Could not load what is allowed on this server.');
     }
   }, [api]);
 
@@ -33,7 +38,8 @@ export function ProjectPermissions() {
     try {
       await api.removeProjectPermission(project, rule);
     } catch {
-      setError('Could not remove it. gptme still does this without asking.');
+      if (currentApi.current === api)
+        setError('Could not remove it. gptme still does this without asking.');
       return;
     }
     await load();

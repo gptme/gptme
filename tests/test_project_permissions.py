@@ -660,9 +660,7 @@ def test_server_follows_the_same_answers(ws):
     risk = assess_tool_risk(use, ws)
     assert risk is not None and risk.risk_class == "project"
     assert assess_tool_risk(ToolUse("save", ["a.py"], "y"), ws) is not None
-    # Listing doesn't follow links, so the web UI no longer asks for it.
-    listing = assess_tool_risk(ToolUse("shell", [], "ls -R"), ws)
-    assert listing is not None and listing.risk_class == "read-only"
+    assert assess_tool_risk(ToolUse("shell", [], "ls -R"), ws) is None
     assert assess_tool_risk(ToolUse("shell", [], "ls -RL"), ws) is None
 
 
