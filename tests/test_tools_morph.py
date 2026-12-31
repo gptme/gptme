@@ -657,8 +657,9 @@ def test_execute_morph_keeps_the_byte_order_mark(tmp_path: Path, mark: str) -> N
 
     assert target.read_bytes() == "\ufefffirst\r\nnew\r\n".encode()
     # The preview shows the first line as unchanged.
-    assert "-\ufefffirst" not in str(confirm.call_args)
-    assert "+new" in str(confirm.call_args)
+    preview = confirm.call_args.kwargs["preview"]
+    assert "+new" in preview
+    assert "-\ufefffirst" not in preview
 
 
 @pytest.mark.parametrize(
