@@ -65,11 +65,12 @@ Paths below are relative to the repository root.
 
 ## Completion and side-effect safety
 
-`llm._reply_stream()` can break on a complete runnable tool and drain remaining
-provider events for metadata before returning. The drained text is always
-dropped, so nothing in it can change the call. If only the connection is lost
-during the drain (`recovery.stream_tail_lost`), the reply is kept with the call
-and without the final token usage, instead of paying for the generation again.
+`llm._reply_stream()` can break on a complete runnable tool, or before a tool
+result that the model wrote itself, and drain remaining provider events for
+metadata before returning. The drained text is always dropped, so nothing in it
+can change the reply or its call. If only the connection is lost during the
+drain (`recovery.stream_tail_lost`), the reply is kept without the final token
+usage, instead of paying for the generation again.
 A failure that the provider reports, any other error, and a connection cut by
 Stop or a cancel still discard the attempt, and its tool must not run. Server
 custom streaming has a separate early-break path that doesn't read the rest.

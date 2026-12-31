@@ -133,7 +133,28 @@ def test_connection_lost_after_a_complete_call_keeps_it(monkeypatch, caplog, err
     # The final usage event was in the lost part: none is made up.
     assert result.metadata is not None
     assert result.metadata["model"] == MODEL and "usage" not in result.metadata
-    assert "keeping the tool call" in caplog.text
+    assert "keeping the reply" in caplog.text
+
+
+def test_connection_lost_after_an_invented_result_keeps_the_reply(monkeypatch):
+    """The text from the invented result on is dropped too, received or not."""
+    from gptme.tools import init_tools
+    from gptme.tools.base import set_tool_format
+
+    monkeypatch.setenv("GPTME_BREAK_ON_TOOLUSE", "0")
+    set_tool_format("markdown")
+    tools = init_tools(allowlist=["shell"])
+    call = "```shell\necho hi\n"
+    calls, closed = install_stream(
+        monkeypatch,
+        [
+            [call, "```Ran command: `echo hi`\n", httpx.ReadError("cut")],
+            ["replayed"],
+        ],
+    )
+    result = llm.reply([Message("user", "tool")], MODEL, stream=True, tools=tools)
+    assert result.content.startswith(call) and "Ran command" not in result.content
+    assert len(calls) == 1 and closed == [0]
 
 
 def responses_error():
