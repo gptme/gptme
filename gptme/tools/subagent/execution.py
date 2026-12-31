@@ -2630,12 +2630,16 @@ def _run_planner(
                             _finish_planner_thread(own_run[0], preserved_branch)
                         elif preserved_branch:
                             run = own_run[0]
-                            set_subagent_result_if_absent(
-                                executor_agent_id, run._read_log(), attempt=run
-                            )
-                            update_subagent_result_with_branch(
-                                executor_agent_id, preserved_branch, attempt=run
-                            )
+                            try:
+                                set_subagent_result_if_absent(
+                                    executor_agent_id, run._read_log(), attempt=run
+                                )
+                            finally:
+                                # A saved failure/cancel still needs its branch
+                                # even when the interrupted log cannot be read.
+                                update_subagent_result_with_branch(
+                                    executor_agent_id, preserved_branch, attempt=run
+                                )
                     except Exception:
                         logger.exception(
                             f"Failed to announce planner executor {executor_agent_id}"

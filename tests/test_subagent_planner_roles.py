@@ -235,6 +235,7 @@ def test_finished_thread_subtask_is_saved_and_announced(notices):
     saved = _subagent_results["p-a"]
     assert saved.status == "success"
     # Without a saved result the duration keeps growing after the end.
+    assert saved.duration_s is not None and saved.duration_s >= 0
     assert sa.status().duration_s == saved.duration_s
 
 
@@ -283,9 +284,10 @@ def test_cancelled_thread_subtask_is_not_announced_again(
     assert str(saved.result).count("Changes preserved") == 1
 
 
+@pytest.mark.parametrize("unreadable_log", [False, True])
 @pytest.mark.parametrize("cancelled", [False, True])
 def test_interrupted_thread_subtask_keeps_its_branch(
-    planner_env, notices, monkeypatch, cancelled
+    planner_env, notices, monkeypatch, cancelled, unreadable_log
 ):
     def interrupted(**kwargs):
         (sa,) = _registered()
@@ -298,6 +300,10 @@ def test_interrupted_thread_subtask_keeps_its_branch(
 
     planner_env["create_thread"].side_effect = interrupted
     monkeypatch.setattr(execution, "_cleanup_isolation", lambda sa: "kept-branch")
+    if unreadable_log:
+        monkeypatch.setattr(
+            Subagent, "_read_log", MagicMock(side_effect=OSError("disk"))
+        )
     _run_thread_subtask()
 
     saved = _subagent_results["p-a"]
