@@ -65,6 +65,16 @@ def test_multiple_articles_are_all_returned(
     assert "Footer noise" not in content
 
 
+def test_body_without_content_candidates_removes_hidden_noise(page: Page) -> None:
+    page.set_content(
+        "<body><p>Visible body text</p>"
+        "<div aria-hidden='true'>Hidden noise</div></body>"
+    )
+    content = _extract_main_content(page)
+    assert "Visible body text" in content
+    assert "Hidden noise" not in content
+
+
 def test_single_article_remains_preferred_over_body(page: Page) -> None:
     page.set_content(
         "<body><p>Outside noise</p><article><h2>The article</h2>Body</article></body>"
