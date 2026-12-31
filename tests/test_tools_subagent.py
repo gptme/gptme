@@ -5462,3 +5462,29 @@ def test_subagent_passes_parent_allowlist_to_child(monkeypatch):
     finally:
         set_session_allowlist(None)
     assert seen == [["ipython", "subagent", "complete"]]
+
+
+def test_subagent_read_log_returns_the_full_output(tmp_path):
+    """subagent_wait points here for a result it cut; it must not cut again."""
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+    from gptme.tools.subagent import subagent_read_log
+    from gptme.tools.subagent.types import Subagent, _subagents, _subagents_lock
+
+    log = LogManager(
+        [Message("assistant", "x" * 2900 + "THE-END")],
+        logdir=tmp_path / "c",
+        lock=False,
+    )
+    log.write()
+    sa = Subagent("long-log-agent", "p", None, tmp_path / "c", None)
+    with _subagents_lock:
+        _subagents.append(sa)
+    try:
+        assert "THE-END" in subagent_read_log("long-log-agent")
+        capped = subagent_read_log("long-log-agent", max_message_chars=100)
+        assert "THE-END" not in capped
+        assert "x" * 100 + "..." in capped
+    finally:
+        with _subagents_lock:
+            _subagents.remove(sa)

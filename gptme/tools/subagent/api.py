@@ -3257,6 +3257,7 @@ def subagent_read_log(
     max_messages: int = 50,
     include_system: bool = False,
     message_filter: str | None = None,
+    max_message_chars: int | None = None,
 ) -> str:
     """Read the conversation log of a subagent.
 
@@ -3265,6 +3266,9 @@ def subagent_read_log(
         max_messages: Maximum number of messages to return
         include_system: Whether to include system messages
         message_filter: Filter messages by role (user/assistant/system) or None for all
+        max_message_chars: Cut each message to this many characters. None (the
+            default) shows messages whole, which is what ``subagent_wait``
+            points to when it truncates a long result.
 
     Returns:
         Formatted log output showing the conversation
@@ -3297,9 +3301,12 @@ def subagent_read_log(
 
         for msg in messages:
             timestamp = msg.timestamp.strftime("%H:%M:%S") if msg.timestamp else "N/A"
-            content_preview = (
-                msg.content[:500] + "..." if len(msg.content) > 500 else msg.content
-            )
+            content_preview = msg.content
+            if (
+                max_message_chars is not None
+                and len(content_preview) > max_message_chars
+            ):
+                content_preview = content_preview[:max_message_chars] + "..."
             output += f"[{timestamp}] {msg.role}:\n{content_preview}\n\n"
 
         return output
