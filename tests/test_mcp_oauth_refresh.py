@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 from gptme.mcp.oauth import (
     FileTokenStorage,
     OAuthLoginUnavailable,
+    StaticOAuthClient,
     build_oauth_provider,
     close_oauth_provider,
     token_storage_path,
@@ -586,16 +587,17 @@ def test_refresh_token_is_kept_when_the_server_does_not_repeat_it(
 def read_only_cache(tmp_path: Path):
     """Make the token folder readable but not writable, as on a read-only mount.
 
-    ``locked`` keeps the sign-in lock file of an earlier session (itself not
-    writable); otherwise the folder holds only the token file.
+    ``locks``: ``"kept"`` leaves the lock files of the earlier session as they
+    are (still writable), ``"read-only"`` makes them read-only too, and
+    ``"none"`` removes them.
     """
     folder = token_storage_path("srv", URL, config_dir=tmp_path).parent
 
-    def seal(locked: bool) -> None:
+    def seal(locks: str) -> None:
         for lock in folder.glob(".*.lock"):
-            if locked and lock.name.endswith(".sign-in.lock"):
+            if locks == "read-only":
                 lock.chmod(0o400)
-            else:
+            elif locks == "none":
                 lock.unlink()
         folder.chmod(0o500)
         if os.access(folder, os.W_OK):
@@ -605,15 +607,15 @@ def read_only_cache(tmp_path: Path):
     folder.chmod(0o700)
 
 
-@pytest.mark.parametrize("locked", [True, False])
+@pytest.mark.parametrize("locks", ["kept", "read-only", "none"])
 def test_valid_token_works_from_a_read_only_cache(
-    server, session, read_only_cache, locked
+    server, session, read_only_cache, locks
 ):
     async def run() -> None:
         first = session()
         assert await first.call() == 200
         close_oauth_provider(first.handler)
-        read_only_cache(locked)
+        read_only_cache(locks)
 
         reader = session(can_prompt=False)
         assert await reader.call() == 200
@@ -644,9 +646,10 @@ def test_anonymous_request_works_without_a_writable_config_folder(
     assert (server.registered, server.sent_refresh) == (0, [])
 
 
+@pytest.mark.parametrize("locks", ["kept", "none"])
 @pytest.mark.parametrize("known_expiry", [True, False])
 def test_read_only_cache_refuses_to_renew_before_spending_the_refresh_token(
-    server, session, read_only_cache, known_expiry, tmp_path: Path
+    server, session, read_only_cache, known_expiry, locks, tmp_path: Path
 ):
     """Sessions started together on an expired read-only sign-in spend nothing.
 
@@ -657,7 +660,7 @@ def test_read_only_cache_refuses_to_renew_before_spending_the_refresh_token(
     async def run() -> None:
         first = session()
         assert await first.call() == 200
-        read_only_cache(False)
+        read_only_cache(locks)
         readers = [session(can_prompt=False) for _ in range(4)]
         if known_expiry:
             # Signed in while the folder was writable: the SDK knows when its
@@ -675,6 +678,7 @@ def test_read_only_cache_refuses_to_renew_before_spending_the_refresh_token(
         for r, result in zip(readers, results):
             assert isinstance(result, PermissionError), result
             assert r.handler.errors == [result]
+            assert "must be renewed" in str(result)
             assert "not writable" in str(result)
         assert server.sent_refresh == []
         assert (server.browser, server.registered) == (1, 1)
@@ -685,3 +689,39 @@ def test_read_only_cache_refuses_to_renew_before_spending_the_refresh_token(
         assert server.sent_refresh == ["r1"]
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("static", [False, True])
+def test_first_sign_in_in_a_read_only_folder_says_so(server, tmp_path: Path, static):
+    tmp_path.chmod(0o500)
+    try:
+        if os.access(tmp_path, os.W_OK):
+            pytest.skip("cannot drop write permission (running as root?)")
+        client = StaticOAuthClient("abc", 4321) if static else None
+        handler = build_oauth_provider(
+            "srv",
+            URL,
+            config_dir=tmp_path / "missing",
+            can_prompt=True,
+            timeout=10,
+            static_client=client,
+        )
+        assert handler is not None
+        try:
+
+            async def call(anonymous: bool) -> int:
+                server.anonymous = anonymous
+                async with httpx.AsyncClient(
+                    transport=httpx.MockTransport(server), auth=handler.provider
+                ) as client:
+                    return (await client.post(URL, json={})).status_code
+
+            assert asyncio.run(call(anonymous=True)) == 200
+            with pytest.raises(PermissionError, match="must be created"):
+                asyncio.run(call(anonymous=False))
+            assert handler.errors and "must be created" in str(handler.last_error)
+        finally:
+            close_oauth_provider(handler)
+    finally:
+        tmp_path.chmod(0o700)
+    assert (server.browser, server.registered, server.sent_refresh) == (0, 0, [])

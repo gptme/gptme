@@ -153,10 +153,10 @@ _READ_ONLY_ERRNOS = frozenset({errno.EACCES, errno.EPERM, errno.EROFS})
 async def _sign_in_lock(path: Path) -> AsyncGenerator[OSError | None, None]:
     """Serialize complete sign-in/refresh flows without blocking the event loop.
 
-    Yields ``None`` while holding the lock. If the lock file cannot be created
-    or opened because the folder is read-only, yields that error without a
-    lock: the caller may still send the stored access token, but must not
-    renew it, since the new tokens could not be saved either.
+    Yields ``None`` while holding the lock. If the folder is read-only, yields
+    why instead: the caller may still send the stored access token, but must
+    not renew it, since the new tokens could not be saved. That holds without
+    the lock too, when the lock file cannot be created or opened.
     """
     try:
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -166,6 +166,13 @@ async def _sign_in_lock(path: Path) -> AsyncGenerator[OSError | None, None]:
             raise
         yield e
         return
+    read_only: OSError | None = None
+    if not os.access(path.parent, os.W_OK):
+        # A lock file left by a session that could still write here opens
+        # fine, but saving needs a new file in the folder.
+        read_only = PermissionError(
+            errno.EACCES, os.strerror(errno.EACCES), str(path.parent)
+        )
     with lock_file as lock:
         if _msvcrt is not None and _fcntl is None:  # pragma: no cover - Windows
             if lock.seek(0, os.SEEK_END) == 0:
@@ -184,7 +191,7 @@ async def _sign_in_lock(path: Path) -> AsyncGenerator[OSError | None, None]:
                     raise
                 await asyncio.sleep(0.05)
         try:
-            yield None
+            yield read_only
         finally:
             if _fcntl is not None:
                 _fcntl.flock(lock, _fcntl.LOCK_UN)
@@ -420,7 +427,14 @@ class StaticClientTokenStorage(FileTokenStorage):
         self._client_id = info.client_id
         self._client_info = dumped
         if not isinstance(stored, dict) or stored != dumped:
-            self._write("client_info", dumped)
+            try:
+                self._write("client_info", dumped)
+            except OSError as e:
+                if e.errno not in _READ_ONLY_ERRNOS:
+                    raise
+                # Read-only cache: get_tokens already ignores another client's
+                # tokens, and a session that can write records this client.
+                logger.debug(f"MCP OAuth: cannot record the client in {self.path}: {e}")
         return info
 
     async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
@@ -737,7 +751,7 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
                 await flow.aclose()
 
     def _renewal_refused(self, read_only: OSError) -> OSError:
-        """The error for a sign-in that must be renewed in a read-only cache.
+        """The error for a sign-in that must be renewed or created read-only.
 
         Renewing it anyway would spend the refresh token on tokens that cannot
         be saved, losing the sign-in for every session sharing the cache, and
@@ -745,11 +759,13 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         """
         storage = self.context.storage
         assert isinstance(storage, FileTokenStorage)
+        need = "renewed" if self.context.current_tokens else "created"
         error = OSError(
             read_only.errno,
-            "the MCP sign-in must be renewed, but "
-            f"{storage.path.parent} is not writable ({read_only.strerror}); "
-            "run gptme once where it can save the renewed sign-in",
+            f"the MCP sign-in must be {need}, but {storage.path.parent} is not "
+            f"writable ({read_only.strerror}), so it could not be saved; sign "
+            "in once where gptme can write that folder, or configure "
+            "[mcp.servers.headers] with an Authorization value",
         )
         error.__cause__ = read_only
         return error
