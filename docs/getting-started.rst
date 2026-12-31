@@ -22,7 +22,7 @@ Alternatively, install directly with ``uv`` or ``pipx``:
 
 .. code-block:: bash
 
-    uv tool install gptme
+    uv tool install --python 3.12 gptme
     # or, with Python 3.11.5 or newer
     pipx install gptme
 
@@ -35,8 +35,9 @@ If ``uv`` is not installed, you can install it using pip, pipx, or your system p
    ``pipx install gptme`` does not fail: it installs gptme 0.35.1, the last release for that Python,
    which stops on the first prompt with ``ModuleNotFoundError: No module named 'tomli'``.
    Check ``python3 --version`` first. If it is older, install with ``uv tool install --force --python 3.12 gptme``
-   (without ``--python``, uv uses the system Python and picks the same 0.35.1; ``--force`` overwrites an
-   existing pipx install), or, if a newer Python is installed, point pipx at it:
+   (without ``--python``, uv uses the system Python and picks the same 0.35.1).
+   When switching from pipx, run ``pipx uninstall gptme`` first: ``--force`` replaces conflicting
+   executable links but does not remove pipx's environment. Or, if a newer Python is installed, point pipx at it:
 
    .. code-block:: bash
 

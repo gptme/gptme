@@ -133,7 +133,7 @@ function Hero() {
                 data-copy="curl -sSf https://gptme.ai/install.sh | sh"
                 aria-label="Copy install command"
                 hidden
-                className="group inline-flex h-8 w-8 items-center justify-center rounded-sm text-term-muted hover:bg-term-header hover:text-term-text"
+                className="group inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-sm text-term-muted hover:bg-term-header hover:text-term-text"
               >
                 <CopyIcon className="group-data-[state=copied]:hidden" />
                 <CheckIcon className="hidden text-term-pass group-data-[state=copied]:block" />

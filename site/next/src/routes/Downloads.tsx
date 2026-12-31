@@ -97,7 +97,7 @@ export function Downloads({ releases }: { releases: Release[] }) {
         </p>
         <div className="flex flex-wrap gap-3">
           <Command>curl -sSf https://gptme.ai/install.sh | sh</Command>
-          <Command>uv tool install gptme</Command>
+          <Command>uv tool install --python 3.12 gptme</Command>
           <Command>pipx install gptme</Command>
         </div>
         <span className="sr-only" id="copy-status" role="status" aria-live="polite" />
