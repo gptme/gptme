@@ -142,11 +142,12 @@ def test_a_broken_base_address_does_not_lose_the_page():
 def test_a_page_is_read_with_one_request(site, monkeypatch):
     methods = []
     real = browser._request_allowlisted
-    monkeypatch.setattr(
-        browser,
-        "_request_allowlisted",
-        lambda method, *a, **k: methods.append(method) or real(method, *a, **k),
-    )
+
+    def record(method, *args, **kwargs):
+        methods.append(method)
+        return real(method, *args, **kwargs)
+
+    monkeypatch.setattr(browser, "_request_allowlisted", record)
     browser.read_url(site + "/page")
     assert methods == ["GET"]
 
