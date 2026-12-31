@@ -1301,9 +1301,6 @@ def _unwrap_reference(word: str) -> str | None:
     if not ref.startswith("@") or "://" in ref or len(ref) > 1024:
         return None
     prefix = word[: len(word) - len(ref)]
-    # A quoted mapping key is structured data, not an attachment request.
-    if ref.endswith(('":', "':")) and prefix.endswith(ref[-2]):
-        return None
     # "*" and "_" close only what they opened: "@src/*" is not "@src/"
     emphasis = prefix
     while True:
@@ -1513,8 +1510,16 @@ def _iter_discovered_paths(
         except (RuntimeError, ValueError):
             pass
 
+    # Quoted mapping keys are data, not attachment requests. Exclude them before
+    # splitting words: whitespace (including newlines) may precede the colon.
+    content_no_mapping_keys = re.sub(
+        r"""(?:"@(?:[^"\\\r\n]|\\.)*"|'@(?:[^'\\\r\n]|\\.)*')\s*:""",
+        " ",
+        content_no_xml,
+    )
+
     # First find backtick-wrapped content
-    for match in re.finditer(r"`([^`]+)`", content_no_xml):
+    for match in re.finditer(r"`([^`]+)`", content_no_mapping_keys):
         word = match.group(1).strip()
         # Backticks already mark where the reference ends; only trim the
         # sentence punctuation that was always trimmed here.
@@ -1532,7 +1537,7 @@ def _iter_discovered_paths(
 
     # Then find non-backtick-wrapped words
     # Remove backtick-wrapped content first to avoid double-processing
-    content_no_backticks = re.sub(r"`[^`]+`", "", content_no_xml)
+    content_no_backticks = re.sub(r"`[^`]+`", "", content_no_mapping_keys)
     for word in re.split(r"\s+", content_no_backticks):
         word = word.strip()
         trimmed = _strip_trailing_prose_punctuation(word)

@@ -106,6 +106,8 @@ def test_prose_is_not_a_reference(ws, prompt):
 
 
 @pytest.mark.parametrize("auto_include", [False, True])
+@pytest.mark.parametrize("fresh", [False, True])
+@pytest.mark.parametrize("separator", ["", " ", "\t", "\n", "\r\n", " \n\t "])
 @pytest.mark.parametrize(
     "prompt",
     [
@@ -116,9 +118,31 @@ def test_prose_is_not_a_reference(ws, prompt):
         "{'@main.py': True}",
     ],
 )
-def test_quoted_mapping_keys_are_not_references(ws, monkeypatch, prompt, auto_include):
+def test_quoted_mapping_keys_are_not_references(
+    ws, monkeypatch, prompt, separator, fresh, auto_include
+):
     monkeypatch.setenv("GPTME_AUTO_INCLUDE_PATHS", "1" if auto_include else "0")
-    assert _added(prompt) == ""
+    monkeypatch.setattr("gptme.util.context.use_fresh_context", lambda: fresh)
+    prompt = prompt.replace('":', f'"{separator}:').replace("':", f"'{separator}:")
+    included = _include_paths(Message("user", prompt), workspace=ws)
+    assert included.content == prompt
+    assert not included.files
+
+
+@pytest.mark.parametrize("auto_include", [False, True])
+@pytest.mark.parametrize("fresh", [False, True])
+@pytest.mark.parametrize("quote", ['"', "'"])
+def test_mapping_key_does_not_hide_deliberate_quoted_reference(
+    ws, monkeypatch, auto_include, fresh, quote
+):
+    monkeypatch.setenv("GPTME_AUTO_INCLUDE_PATHS", "1" if auto_include else "0")
+    monkeypatch.setattr("gptme.util.context.use_fresh_context", lambda: fresh)
+    prompt = f"{{{quote}@main.py{quote} \n : true}} then read {quote}@main.py{quote}"
+    included = _include_paths(Message("user", prompt), workspace=ws)
+    if fresh:
+        assert ws / "main.py" in included.files
+    else:
+        assert included.content[len(prompt) :].count("MAIN-TEXT") == 1
 
 
 def test_model_is_told_about_every_skipped_file(ws):
