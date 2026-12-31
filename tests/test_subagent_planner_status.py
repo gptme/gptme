@@ -113,8 +113,17 @@ def test_planner_tracks_executor_runs(
                 agent_id,
                 "success" if terminal == "success" else "failure",
             )
+            # A long first report must not hide a later child's failure/status.
+            assert planner.queued_notice[3].splitlines()[:2] == [
+                f"{agent_id}-a: success",
+                f"{agent_id}-b: {terminal}",
+            ]
         compact = subagent_wait(agent_id, timeout=5)
         if parent_stop is None:
+            assert compact["result"].splitlines()[:2] == [
+                f"{agent_id}-a: success",
+                f"{agent_id}-b: {terminal}",
+            ]
             assert "max_result_chars=0" in compact["result"]
         result = subagent_wait(agent_id, timeout=5, max_result_chars=0)
         expected = parent_stop or ("success" if terminal == "success" else "failure")

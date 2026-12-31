@@ -53,9 +53,17 @@ def monitor_planner(
         status: Status = (
             "success" if all(r.status == "success" for r in results) else "failure"
         )
-        report = "\n\n".join(
-            f"{child.agent_id}: {result.status}\n{result.result}"
+        summary = "\n".join(
+            f"{child.agent_id}: {result.status}"
             for child, result in zip(children, results, strict=True)
+        )
+        report = (
+            summary
+            + "\n\n"
+            + "\n\n".join(
+                f"{child.agent_id}: {result.status}\n{result.result}"
+                for child, result in zip(children, results, strict=True)
+            )
         )
         finish_planner(planner, status, report)
     except Exception as error:
