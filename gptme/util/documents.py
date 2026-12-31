@@ -1213,8 +1213,9 @@ def _pptx_slide_order(r: _ZipReader) -> list[str] | None:
     if not (r.has("ppt/presentation.xml") and r.has("ppt/_rels/presentation.xml.rels")):
         return None
     rels = {
-        rel.get("Id", ""): "ppt/"
-        + rel.get("Target", "").lstrip("/").removeprefix("ppt/")
+        rel.get("Id", ""): posixpath.normpath(
+            "ppt/" + rel.get("Target", "").lstrip("/").removeprefix("ppt/")
+        )
         for rel in r.xml("ppt/_rels/presentation.xml.rels")
     }
     # sldId carries a plain ``id`` too; the relationship is the namespaced one.
