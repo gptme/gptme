@@ -788,11 +788,11 @@ def create_task_conversation(task: Task, workspace: Path | None = None) -> str:
 
     # Without a chosen folder, use the task-level workspace
     # (all conversations for this task will share it)
-    clone_failed = False
+    not_cloned = False
     if workspace is None:
         workspace = setup_task_workspace(task.id, task.target_repo)
         # A clone gets a folder of its own inside the task's.
-        clone_failed = bool(task.target_repo) and workspace == (
+        not_cloned = bool(task.target_repo) and workspace == (
             get_tasks_dir() / task.id / "workspace"
         )
 
@@ -810,12 +810,12 @@ def create_task_conversation(task: Task, workspace: Path | None = None) -> str:
     task_prompt = f"Task: {task.content}"
     if task.target_type == "pr" and task.target_repo:
         task_prompt += f"\n\nTarget: Create a PR in {task.target_repo}"
-    if clone_failed:
+    if not_cloned:
         task_prompt += (
             f"\n\nNote: gptme could not clone {task.target_repo}, so its files are "
-            "not in this folder. The name may be misspelled, the repository may be "
-            "private, or the network may be down. Tell the user before doing "
-            "anything that needs the repository."
+            "not in this folder. The name must have the form owner/repo and may be "
+            "misspelled, the repository may be private, or the network may be down. "
+            "Tell the user before doing anything that needs the repository."
         )
 
     from .api_v2 import (

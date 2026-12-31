@@ -1163,9 +1163,12 @@ class TestTasksCreateWorkspace:
         assert resp.json["workspace"] == str(project.resolve())
         setup.assert_not_called()
 
-    @pytest.mark.parametrize("cloned", [True, False])
+    @pytest.mark.parametrize(
+        ("target_repo", "cloned"),
+        [("acme/widgets", True), ("acme/widgets", False), ("widgets", False)],
+    )
     def test_first_message_says_when_the_clone_failed(
-        self, client, logs_dir: Path, cloned: bool
+        self, client, logs_dir: Path, target_repo: str, cloned: bool
     ):
         run = subprocess.run
 
@@ -1184,7 +1187,7 @@ class TestTasksCreateWorkspace:
                 json={
                     "content": "Fix it",
                     "target_type": "pr",
-                    "target_repo": "acme/widgets",
+                    "target_repo": target_repo,
                 },
             )
         assert resp.status_code == 201, resp.json
@@ -1193,7 +1196,7 @@ class TestTasksCreateWorkspace:
         log = (logs_dir / conversation_id / "conversation.jsonl").read_text()
         first = json.loads(log.splitlines()[-1])
         assert first["role"] == "user"
-        assert ("could not clone acme/widgets" in first["content"]) is not cloned
+        assert (f"could not clone {target_repo}" in first["content"]) is not cloned
 
     @pytest.mark.parametrize("workspace", [None, "", "."])
     def test_own_folder_when_none_is_chosen(self, client, tmp_path: Path, workspace):
