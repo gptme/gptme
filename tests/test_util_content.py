@@ -230,3 +230,7 @@ $(echo "debug output")
         content = 'Before <thinking type="internal">secret</thinking> After'
         result = extract_content_summary(content)
         assert result == "Before After"
+
+    def test_removes_xml_tags_with_namespace(self) -> None:
+        content = "Before <catalog:item>Book</catalog:item> After"
+        assert extract_content_summary(content) == "Before After"
