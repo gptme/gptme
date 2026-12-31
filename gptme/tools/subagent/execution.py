@@ -2481,8 +2481,8 @@ def _run_planner(
             with _subagents_lock:
                 _subagents.append(sa)
             persist_subagent_meta(sa)
-            monitor_t.start()
             children.append(sa)
+            monitor_t.start()
 
             # Sequential mode: wait for this executor before starting the next
             if execution_mode == "sequential":
@@ -2618,8 +2618,8 @@ def _run_planner(
             with _subagents_lock:
                 _subagents.append(sa)
             persist_subagent_meta(sa)
-            t.start()
             children.append(sa)
+            t.start()
 
             # Sequential mode: wait for each task to complete before starting next
             if execution_mode == "sequential":
