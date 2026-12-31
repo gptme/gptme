@@ -412,8 +412,18 @@ def test_probe_waits_for_active_watchdog_before_closing(
     closed_during_callback: list[bool] = []
     original_shutdown = socket.socket.shutdown
     original_close = socket.socket.close
+    original_connect = socket.socket.connect
     shutdown_socket: socket.socket | None = None
     releases: list[threading.Timer] = []
+
+    def connect_with_long_read_timeout(
+        sock: socket.socket, address: tuple[str, int]
+    ) -> None:
+        original_connect(sock, address)
+        # Exercise the watchdog, not a race with the independent socket timeout.
+        # Keep the production exchange deadline at 0.3s, but let reads wait for
+        # the explicitly synchronized callback even on a contended test runner.
+        sock.settimeout(5)
 
     def delayed_shutdown(sock: socket.socket, how: int) -> None:
         nonlocal shutdown_socket
@@ -430,6 +440,7 @@ def test_probe_waits_for_active_watchdog_before_closing(
             closed_during_callback.append(not callback_finished.is_set())
         original_close(sock)
 
+    monkeypatch.setattr(socket.socket, "connect", connect_with_long_read_timeout)
     monkeypatch.setattr(socket.socket, "shutdown", delayed_shutdown)
     monkeypatch.setattr(socket.socket, "close", tracked_close)
 
