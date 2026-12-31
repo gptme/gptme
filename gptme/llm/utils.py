@@ -500,13 +500,16 @@ class ThinkDelimiterSanitizer:
                     tail = data[i:]
                     if self._could_be_think_tag(tail):
                         self._buf = tail
-                    else:
-                        out.append(tail)
-                    break
+                        break
+                    out.append("<")
+                    i += 1
+                    continue
                 tag = data[i : j + 1]
-                if not _THINK_TAG_RE.fullmatch(tag):
-                    out.append(tag)
-                i = j + 1
+                if _THINK_TAG_RE.fullmatch(tag):
+                    i = j + 1
+                else:
+                    out.append("<")
+                    i += 1
             else:
                 k = data.find("<", i)
                 if k == -1:

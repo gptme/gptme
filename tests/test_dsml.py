@@ -199,3 +199,22 @@ def test_normalize_dsml_strips_abandoned_draft_without_executing():
     assert f"<{MARK}DSML{MARK}" not in out
     assert "@shell(" not in out
     assert "Done." in out
+
+
+def test_normalize_dsml_keeps_call_with_fence_in_parameter():
+    code = "```python\\nprint(1)\\n```"
+    block = _block("shell", _param("command", f"echo '{code}'", "true"))
+    out = normalize_dsml_tool_calls(block, "tool")
+    assert f"<{MARK}DSML{MARK}" not in out
+    assert "@shell(call_dsml_" in out
+
+
+def test_think_sanitizer_strips_delimiter_after_comparison():
+    from gptme.llm.utils import ThinkDelimiterSanitizer
+
+    single = ThinkDelimiterSanitizer().feed("if x < 5 then</think>more")
+    assert single == "if x < 5 thenmore"
+    sanitizer = ThinkDelimiterSanitizer()
+    out = "".join(sanitizer.feed(c) for c in ["x <", "5 </think> tail"])
+    assert "</think>" not in out
+    assert "tail" in out

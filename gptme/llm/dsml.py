@@ -54,9 +54,8 @@ def _parse_invokes(text: str) -> list[tuple[str, dict[str, Any]]]:
     return calls
 
 
-def _overlaps(span: tuple[int, int], ranges: list[tuple[int, int]]) -> bool:
-    start, end = span
-    return any(start < r_end and end > r_start for r_start, r_end in ranges)
+def _starts_inside(pos: int, ranges: list[tuple[int, int]]) -> bool:
+    return any(r_start <= pos < r_end for r_start, r_end in ranges)
 
 
 def _existing_native_calls(
@@ -68,7 +67,7 @@ def _existing_native_calls(
     for match in toolcall_re.finditer(content):
         start = match.start(3)
         end = find_json_end(content, start)
-        if end is None or _overlaps((match.start(), end), fence_ranges):
+        if end is None or _starts_inside(match.start(), fence_ranges):
             continue
         try:
             kwargs = json.loads(content[start:end])
@@ -105,7 +104,7 @@ def normalize_dsml_tool_calls(
     wrapper_spans: list[tuple[int, int]] = []
     for call_block in _CALLS_RE.finditer(content):
         span = call_block.span()
-        if _overlaps(span, fence_ranges):
+        if _starts_inside(span[0], fence_ranges):
             continue
         parsed = _parse_invokes(call_block.group(1))
         if parsed:
@@ -113,7 +112,7 @@ def normalize_dsml_tool_calls(
             wrapper_spans.append(span)
     for invoke in _INVOKE_RE.finditer(content):
         span = invoke.span()
-        if _overlaps(span, fence_ranges):
+        if _starts_inside(span[0], fence_ranges):
             continue
         if any(ws <= span[0] and span[1] <= we for ws, we in wrapper_spans):
             continue
