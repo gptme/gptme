@@ -110,12 +110,12 @@ test("a stable release without a Mac app offers the previous version's, labelled
   const html = renderReleases(withoutMac());
   assert.deepEqual(tags(html).slice(0, 1), ["v0.41.2"]);
   const mac = macCard(html);
-  assert.deepEqual(links(mac), [
-    "https://example.invalid/v0.41.1/gptme_0.41.1_aarch64.dmg",
-    ...links(mac).slice(1), // the server-only tarball of the new release
-  ]);
+  const [app, server, ...others] = links(mac);
+  assert.equal(app, "https://example.invalid/v0.41.1/gptme_0.41.1_aarch64.dmg");
+  assert.match(server!, /\/gptme-server-bin-[^/]*-macos-[^/]*$/); // the new release's own
+  assert.deepEqual(others, []);
   assert.match(mac, /data-recommended[^>]*>Disk image \(\.dmg\), 0\.41\.1</);
-  assert.match(mac, /v0\.41\.2 Mac app is still being built; this is v0\.41\.1/);
+  assert.match(mac, /v0\.41\.2 Mac app is not available yet, so this is v0\.41\.1/);
 });
 
 test("the previous version's Mac file goes away once the release has its own", () => {

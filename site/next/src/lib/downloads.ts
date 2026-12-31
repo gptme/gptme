@@ -133,7 +133,7 @@ function renderCards(release: Release, mac?: { release: Release; asset: Asset })
   return PLATFORMS.map(({ name, note: baseNote }) => {
     const note =
       mac && name === "macOS"
-        ? `${baseNote}. The ${release.tag_name} Mac app is still being built; this is ${mac.release.tag_name}, and this page switches over when it is ready.`
+        ? `${baseNote}. The ${release.tag_name} Mac app is not available yet, so this is ${mac.release.tag_name}.`
         : baseNote;
     const items = found
       .filter((d) => d.platform === name)
