@@ -76,7 +76,10 @@ describe('getExportableMessages', () => {
   });
 
   it('includes system messages when requested', () => {
-    const result = getExportableMessages(sampleMessages, { includeSystem: true });
+    const result = getExportableMessages(sampleMessages, {
+      includeSystem: true,
+      includeTools: false,
+    });
     expect(result).toHaveLength(5);
     expect(result.some((msg) => msg.role === 'system')).toBe(true);
   });
@@ -106,6 +109,7 @@ describe('formatConversationAsMarkdown', () => {
   it('includes system messages when requested', () => {
     const result = formatConversationAsMarkdown('Test Chat', sampleMessages, {
       includeSystem: true,
+      includeTools: false,
     });
     expect(result).toContain('## System');
     expect(result).toContain('You are a helpful assistant.');
