@@ -146,6 +146,65 @@ def test_server_settings_preserve_explicit_prompt(
         assert build_prompt.call_args.kwargs["prompt"] == "short"
 
 
+@pytest.mark.parametrize("initial_message", [False, True])
+def test_server_settings_can_enable_prompt_from_none(
+    client: FlaskClient, project: Path, initial_message: bool
+) -> None:
+    cid = f"enable-prompt-{uuid4().hex}"
+    messages = (
+        [{"role": "user", "content": "Keep this question"}] if initial_message else []
+    )
+    created = client.put(
+        f"/api/v2/conversations/{cid}",
+        json={
+            "prompt": "none",
+            "messages": messages,
+            "config": {"chat": {"workspace": str(project), "tools": []}},
+        },
+    )
+    assert created.status_code == 200, created.get_json()
+    before = client.get(f"/api/v2/conversations/{cid}").get_json()["log"]
+    # "none" disables the base prompt, not the workspace context messages.
+    assert before[0]["role"] == "system"
+    response = client.patch(
+        f"/api/v2/conversations/{cid}/config", json={"chat": {"prompt": "short"}}
+    )
+    assert response.status_code == 200, response.get_json()
+    log = client.get(f"/api/v2/conversations/{cid}").get_json()["log"]
+    assert log[0]["role"] == "system"
+    assert "You help users with programming tasks" in log[0]["content"]
+    assert [m["content"] for m in log if m["role"] == "user"] == (
+        ["Keep this question"] if initial_message else []
+    )
+
+
+def test_server_settings_none_removes_webui_hint(
+    client: FlaskClient, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GPTME_SERVE_HTML_HINT", "true")
+    cid = f"disable-prompt-{uuid4().hex}"
+    created = client.put(
+        f"/api/v2/conversations/{cid}",
+        json={
+            "prompt": "full",
+            "config": {"chat": {"workspace": str(project), "tools": []}},
+        },
+    )
+    assert created.status_code == 200, created.get_json()
+    before = client.get(f"/api/v2/conversations/{cid}").get_json()["log"]
+    assert any("Output format:" in m["content"] for m in before)
+    response = client.patch(
+        f"/api/v2/conversations/{cid}/config", json={"chat": {"prompt": "none"}}
+    )
+    assert response.status_code == 200, response.get_json()
+    after = client.get(f"/api/v2/conversations/{cid}").get_json()["log"]
+    assert not any("Output format:" in m["content"] for m in after)
+    assert not any(
+        "You are designed to help users with programming tasks" in m["content"]
+        for m in after
+    )
+
+
 @pytest.mark.parametrize("prompt", [None, 42, True, {}])
 def test_server_rejects_explicit_non_string_prompt(
     client: FlaskClient, prompt: object

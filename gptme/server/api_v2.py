@@ -5317,16 +5317,17 @@ def api_conversation_config_patch(conversation_id: str):
             prompt_args = saved_prompt_args(
                 manager.log.messages, chat_system_prompt=existing_config.system_prompt
             )
+            prompt = (
+                chat_config.prompt
+                if chat_config.prompt is not None
+                else prompt_args.system_prompt
+                or (config.project.system if config.project else None)
+                or "full"
+            )
             new_system_msgs = list(
                 get_prompt(
-                    prompt=(
-                        chat_config.prompt
-                        if chat_config.prompt is not None
-                        else (config.project.system if config.project else None)
-                        or "full"
-                    ),
+                    prompt=prompt,
                     tools=tools,
-                    prompt=prompt_args.system_prompt or "full",
                     context_mode=prompt_args.context_mode,
                     context_include=prompt_args.context_include,
                     profile=(
@@ -5344,7 +5345,7 @@ def api_conversation_config_patch(conversation_id: str):
                 )
             )
             if had_webui_html_hint:
-                _append_webui_html_hint(new_system_msgs, preserve=True)
+                _append_webui_html_hint(new_system_msgs, prompt=prompt, preserve=True)
             _append_conversation_system_prompt(
                 new_system_msgs, _resolve_conversation_system_prompt(chat_config)
             )
