@@ -55,9 +55,10 @@ def prompt_chat_history() -> Generator[Message, None, None]:
             try:
                 # Load the conversation
                 log_manager = LogManager.load(Path(conv.path).parent, lock=False)
+                # Not .log: after a compaction, that is a summary and what came after it.
                 messages = [
                     m
-                    for m in log_manager.log.messages
+                    for m in log_manager.full_log.messages
                     if not (m.metadata or {}).get("context_only")
                 ]
 
