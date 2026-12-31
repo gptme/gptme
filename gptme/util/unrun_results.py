@@ -1,6 +1,6 @@
 """Keep the model from reporting a result it did not get.
 
-Two checks, both against what the tools really returned:
+Two checks against what the tools really returned:
 
 - A reply that goes on after a tool call with "the output", or that holds gptme's
   own result text ("Ran command: …" and the output block) with lines no tool
@@ -10,6 +10,9 @@ Two checks, both against what the tools really returned:
 - A final answer that says tests pass, names a file it saved or shows an output,
   when the tool results say otherwise, gets one correction round
   (:func:`correction_after_step`, gptme/gptme#6541, gptme/gptme#6490).
+
+The same step answers a reply that ends in a call written as a tag
+(``<read>a.py</read>``): nothing ran, and the turn would end there in silence.
 
 ``GPTME_CHECK_CLAIMS=0`` turns the second check off.
 """
@@ -782,7 +785,60 @@ def _unseen_picture_problem(
     )
 
 
-def _correction(kind: Literal["invented", "claim", "picture"], text: str) -> Message:
+_MARKDOWN_CALLS = """
+
+Native function calls do not arrive here. A call is plain text: a code block with the \
+tool's name, and a path if it needs one, after the opening fence. Two examples:
+
+```shell
+ls
+```
+
+```save hello.py
+print("hello")
+```"""
+
+
+def _written_in(reply: Message) -> str:
+    """The tool format in use when the reply was written."""
+    from ..tools.base import get_tool_format
+
+    return (reply.metadata or {}).get("tool_format") or get_tool_format()
+
+
+def _call_written_as_tag(reply: Message) -> str | None:
+    """The tool of a call written as a tag at the end of a markdown reply, or None.
+
+    Some models fall back to such tags. In the markdown format only code blocks are
+    calls, so the user would get the bare tag and nothing else.
+    """
+    from ..context.compress import remove_reasoning
+    from ..tools import get_tool_for_langtag
+
+    if _written_in(reply) != "markdown":
+        return None
+    text = remove_reasoning(reply.content, drop_unclosed=True).rstrip()
+    # `<read>a.py</read>`, or `<read a.py>` alone on the last line.
+    if closing := re.search(r"</(\w+)>\Z", text[-80:]):
+        name = closing.group(1)
+        opening = rf"^[ \t]*<{name}(?:[ \t][^<>\n]*)?>"
+        starts = [m.start() for m in re.finditer(opening, text, re.MULTILINE)]
+    elif alone := re.match(r"<(\w+)[ \t][^<>]+>\Z", text.rpartition("\n")[2].strip()):
+        name = alone.group(1)
+        starts = [len(text)]
+    else:
+        return None
+    # A tag in a code block is shown, not called.
+    states = _line_fence_states(text)
+    shown = [states[text.count("\n", 0, at)][0] > 0 for at in starts]
+    if states[-1][0] > 0 or all(shown):
+        return None
+    return name if get_tool_for_langtag(name) else None
+
+
+def _correction(
+    kind: Literal["invented", "tag", "thinking", "claim", "picture"], text: str
+) -> Message:
     from ..message import Message
 
     return Message(
@@ -849,14 +905,47 @@ def correction_after_step(
             "To quote an earlier result, put it in a code block.",
         )
 
+    # A compaction checkpoint repeats earlier results; it answers nobody.
+    if "compaction_checkpoint_view" in (messages[turn_at].metadata or {}):
+        return None
+
+    calls = tool_uses(reply)
+    # Some models think the whole answer. Others think "Let me write the file." and
+    # call a tool in their own native format, which the provider then drops: they need
+    # to see the format that works here. Thinking cut off by a length limit would only
+    # be cut off again.
+    if (
+        not calls
+        and not (reply.metadata or {}).get("incomplete")
+        and sent.count("thinking") < 2
+        and reply.content.strip()
+        and not remove_reasoning(reply.content, drop_unclosed=True).strip()
+    ):
+        return _correction(
+            "thinking",
+            "Only your private thinking arrived: no tool call and no answer. The user "
+            "saw nothing and nothing ran. Continue now, outside the thinking: make the "
+            "call you had in mind, or write your answer."
+            + (_MARKDOWN_CALLS if _written_in(reply) == "markdown" else ""),
+        )
+    if (
+        not any(c.is_runnable or c.call_id for c in calls)
+        and sent.count("tag") < 2
+        and (name := _call_written_as_tag(reply))
+    ):
+        return _correction(
+            "tag",
+            f"Your reply ended in a `<{name}>` tag. That is not a tool call, so "
+            "nothing ran. A call is a code block with the tool's name after the "
+            f"opening fence:\n\n```{name}\n...\n```\n\nAn argument such as the path "
+            "of `save` goes on the opening line, after the tool's name. Send the call "
+            "again in that form. If the tag was part of your answer, say so and finish.",
+        )
+
     if get_config().get_env_bool("GPTME_CHECK_CLAIMS") is False:
         return None
     # A claim correction was sent: those checks are done, the picture check is not.
     spent = "claim" in sent
-    # A compaction checkpoint repeats earlier results; it answers nobody.
-    if "compaction_checkpoint_view" in (messages[turn_at].metadata or {}):
-        return None
-    calls = tool_uses(reply)
     # Claims are judged on the final answer, not beside calls still to run. With
     # `complete` beside them no other answer follows: the model never saw a failure.
     if any(c.tool != "complete" for c in calls if c.is_runnable or c.call_id):
