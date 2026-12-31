@@ -117,6 +117,9 @@ def test_parse_content_numbered_options():
         (None, ["API:", "REST:"]),
         (None, ["C:", "D:", "Network share"]),
         (None, ["Only option"]),
+        # A question mark inside a word is not the end of a question.
+        (None, ["https://example.com/?page=1", "https://example.com/?page=2"]),
+        (None, ["colou?r", "color"]),
     ],
 )
 def test_parse_question_line(

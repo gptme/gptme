@@ -64,7 +64,8 @@ Run tests''',
 
 
 _LIST_MARKER = re.compile(r"(?:\d+[.)]|[-*•])\s+")
-_QUESTION_MARK = re.compile(r"[?？]")
+# Not one inside a word, as in a URL or a pattern.
+_QUESTION_MARK = re.compile(r"\?(?=[\s*_]|$)|？")
 
 
 def _split_question(lines: list[str]) -> tuple[str | None, list[str]]:
