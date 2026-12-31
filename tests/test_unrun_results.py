@@ -298,6 +298,7 @@ def ran(command, output="", code=0):
         '<save path="a.py">\nprint(1)\n</save>',
         "<think>\nI read it.\n</think>\n\n<shell>\nls\n</shell>",
         "```text\na\n```\n\n<shell>ls</shell>",
+        '<save path="a.py">\n```python\nprint(1)\n```\n</save>',
         "<shell cat queue.py>\n<shell cat cues.txt>",
     ],
 )
@@ -313,6 +314,8 @@ def test_a_call_written_as_a_tag_is_asked_for_again(reply):
     [
         "Use the `<shell>` tag, and close it with </shell>",
         "```html\n<shell>ls</shell>\n```",
+        "Write it so:\n\n```html\n<shell>\nls\n```\n\nand end with </shell>",
+        "```html\n<shell ls>",
         "<section>\nHello\n</section>",
         "Usage:\n<shell>",
         "It is written <shell ls>",
@@ -328,6 +331,15 @@ def test_a_tag_that_is_no_attempted_call_is_left_alone(reply):
 
 def test_a_tag_is_not_judged_in_another_tool_format():
     assert correction_after_step(chat("<shell>ls</shell>", tool_format="tool")) is None
+
+
+def test_a_tag_in_a_compaction_checkpoint_is_left_alone():
+    ask = Message(
+        "user", "Summarize.", metadata={"compaction_checkpoint_view": "compacted-001"}
+    )
+    reply = chat("<shell>ls</shell>", tool_format="markdown")[-1]
+    assert correction_after_step([Message("user", "hi"), reply]) is not None
+    assert correction_after_step([ask, reply]) is None
 
 
 def test_a_model_that_keeps_writing_tags_ends_its_turn():

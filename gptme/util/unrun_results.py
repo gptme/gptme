@@ -803,11 +803,16 @@ def _call_written_as_tag(reply: Message) -> str | None:
     if closing := re.search(r"</(\w+)>\Z", text[-80:]):
         name = closing.group(1)
         opening = rf"^[ \t]*<{name}(?:[ \t][^<>\n]*)?>"
-        if not re.search(opening, text, re.MULTILINE):
-            return None
+        starts = [m.start() for m in re.finditer(opening, text, re.MULTILINE)]
     elif alone := re.match(r"<(\w+)[ \t][^<>]+>\Z", text.rpartition("\n")[2].strip()):
         name = alone.group(1)
+        starts = [len(text)]
     else:
+        return None
+    # A tag in a code block is shown, not called.
+    states = _line_fence_states(text)
+    shown = [states[text.count("\n", 0, at)][0] > 0 for at in starts]
+    if states[-1][0] > 0 or all(shown):
         return None
     return name if get_tool_for_langtag(name) else None
 
@@ -881,6 +886,10 @@ def correction_after_step(
             "To quote an earlier result, put it in a code block.",
         )
 
+    # A compaction checkpoint repeats earlier results; it answers nobody.
+    if "compaction_checkpoint_view" in (messages[turn_at].metadata or {}):
+        return None
+
     calls = tool_uses(reply)
     if (
         not any(c.is_runnable or c.call_id for c in calls)
@@ -891,17 +900,15 @@ def correction_after_step(
             "tag",
             f"Your reply ended in a `<{name}>` tag. That is not a tool call, so "
             "nothing ran. A call is a code block with the tool's name after the "
-            f"opening fence:\n\n```{name}\n...\n```\n\nSend the call again in that "
-            "form. If the tag was part of your answer, say so and finish.",
+            f"opening fence:\n\n```{name}\n...\n```\n\nAn argument such as the path "
+            "of `save` goes on the opening line, after the tool's name. Send the call "
+            "again in that form. If the tag was part of your answer, say so and finish.",
         )
 
     if get_config().get_env_bool("GPTME_CHECK_CLAIMS") is False:
         return None
     # A claim correction was sent: those checks are done, the picture check is not.
     spent = "claim" in sent
-    # A compaction checkpoint repeats earlier results; it answers nobody.
-    if "compaction_checkpoint_view" in (messages[turn_at].metadata or {}):
-        return None
     # Claims are judged on the final answer, not beside calls still to run. With
     # `complete` beside them no other answer follows: the model never saw a failure.
     if any(c.tool != "complete" for c in calls if c.is_runnable or c.call_id):
