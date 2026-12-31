@@ -2908,7 +2908,8 @@ def _stream_with_client(
         _degen_emitted = False
         # Native syntax must not reach early tool consumers before the provider
         # confirms completion. Buffer everything after the first call for order.
-        native_pending: list[str] | None = None
+        native_pending: list[str | list[str]] | None = None
+        native_arguments: dict[int, list[str]] = {}
 
         def _emit(
             text: str,
@@ -3075,12 +3076,21 @@ def _stream_with_client(
                         ):
                             func = tool_call.function
                             if isinstance(func, ChoiceDeltaToolCallFunction):
+                                parts = native_arguments.get(tool_call.index)
                                 if func.name:
                                     yield from _emit(
                                         f"\n@{canonical_tool_name(func.name)}({tool_call.id}): "
                                     )
+                                    # Reserve a slot after the header. Parallel calls
+                                    # can finish in a different order than they start.
+                                    parts = []
+                                    native_arguments[tool_call.index] = parts
+                                    native_pending.append(parts)
                                 if func.arguments:
-                                    yield from _emit(func.arguments)
+                                    if parts is None:
+                                        yield from _emit(func.arguments)
+                                    else:
+                                        parts.append(func.arguments)
 
                 # TODO: figure out how to get reasoning summary from OpenAI using Chat Completions API
                 # if delta.type == "response.reasoning_summary.delta":
@@ -3124,7 +3134,10 @@ def _stream_with_client(
                 )
 
         if not _degen_detected and native_pending is not None:
-            completed_native = "".join(native_pending)
+            completed_native = "".join(
+                part if isinstance(part, str) else "".join(part)
+                for part in native_pending
+            )
             native_pending = None
             yield from _emit(completed_native)
 
