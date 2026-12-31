@@ -144,7 +144,7 @@ def _turn_changes(
         turn=turn,
         message_timestamp=timestamp,
         files=files,
-        commands=file_history.commands_in_turn(manager.log.messages, turn),
+        commands=file_history.commands_in_turn(manager.history_log.messages, turn),
     )
 
 
@@ -158,7 +158,7 @@ def _load(conversation_id: str) -> LogManager | None:
 def _turns(manager: LogManager) -> list[tuple[str, str]]:
     return [
         (m.timestamp.strftime("%Y%m%dT%H%M%S%f"), isoformat_with_offset(m.timestamp))
-        for m in manager.log.messages
+        for m in manager.history_log.messages
         if m.role == "user" and not is_message_command(m.content)
     ]
 
