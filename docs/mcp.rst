@@ -383,7 +383,9 @@ including dynamic client registration and token refresh:
   requires for native clients; later sessions reuse the registered port, or
   register again when it is taken,
 - the issued token and client registration are cached per server under
-  ``mcp-oauth/`` in the config directory, in a ``0600`` file.
+  ``mcp-oauth/`` in the config directory, in a ``0600`` file,
+- an expired token is renewed without the browser, also in a later session and in
+  one that cannot open a browser, for as long as the server accepts the refresh.
 
 An ``Authorization`` value in ``[mcp.servers.headers]`` always wins over the
 flow, so existing static-token setups keep working unchanged. Set

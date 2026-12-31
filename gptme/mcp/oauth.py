@@ -531,6 +531,12 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
     this session's redirect URI before a full authorization, so the SDK registers
     again instead of sending a URI the server rejects. Without a person to
     authorize, the stored registration stays: another process may be using it.
+
+    A 401 first spends the stored refresh token. The SDK refreshes only a token
+    whose expiry it saw itself, so a later session would otherwise ask for a new
+    sign-in as soon as the stored access token runs out. The refresh takes the
+    place of the authorization step, after the SDK has discovered the token
+    endpoint. If it doesn't help, the request runs once more with a full sign-in.
     """
 
     def __init__(
@@ -539,6 +545,63 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         super().__init__(*args, **kwargs)
         self._errors = errors
         self._can_reauthorize = can_reauthorize
+        # Only touched while the SDK holds its lock around the whole flow.
+        self._refresh_on_401 = False
+        self._refreshing = False
+        self._sent_refresh_token: str | None = None
+        self._refused_refresh_token: str | None = None
+
+    async def _load_stored_sign_in(self) -> None:
+        """Take over the stored tokens: another session may have renewed them.
+
+        Reusing a refresh token that session already spent fails, and some
+        servers then revoke the whole sign-in.
+        """
+        stored = await self.context.storage.get_tokens()
+        info = await self.context.storage.get_client_info()
+        if stored and stored.refresh_token and info:
+            self.context.current_tokens = stored
+            self.context.client_info = info
+
+    def _can_refresh(self) -> bool:
+        tokens = self.context.current_tokens
+        return (
+            self.context.can_refresh_token()
+            and tokens is not None
+            and tokens.refresh_token != self._refused_refresh_token
+        )
+
+    async def _refresh_token(self) -> httpx.Request:
+        await self._load_stored_sign_in()
+        request = await super()._refresh_token()
+        tokens = self.context.current_tokens
+        self._sent_refresh_token = tokens.refresh_token if tokens else None
+        return request
+
+    async def _handle_refresh_response(self, response: httpx.Response) -> bool:
+        refreshed = await super()._handle_refresh_response(response)
+        tokens = self.context.current_tokens
+        if refreshed and tokens and not tokens.refresh_token:
+            # A server may leave it out when the old one stays valid.
+            tokens.refresh_token = self._sent_refresh_token
+            await self.context.storage.set_tokens(tokens)
+        elif 400 <= response.status_code < 500 and response.status_code != 429:
+            self._refused_refresh_token = self._sent_refresh_token
+        return refreshed
+
+    async def _perform_authorization(self) -> httpx.Request:
+        # Checked again: the SDK drops tokens of a changed sign-in server.
+        if self._refresh_on_401 and self._can_refresh():
+            self._refreshing = True
+            return await self._refresh_token()
+        return await super()._perform_authorization()
+
+    async def _handle_token_response(self, response: httpx.Response) -> None:
+        if self._refreshing:
+            # A refusal is not an error here: a full sign-in follows.
+            await self._handle_refresh_response(response)
+        else:
+            await super()._handle_token_response(response)
 
     def _drop_unusable_registration(self) -> None:
         info = self.context.client_info
@@ -552,26 +615,39 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
     async def async_auth_flow(
         self, request: httpx.Request
     ) -> AsyncGenerator[httpx.Request, httpx.Response]:
-        flow = super().async_auth_flow(request)
-        try:
-            next_request = await flow.__anext__()
-            while True:
-                response = yield next_request
-                if response.status_code == 401 or (
-                    response.status_code == 403
-                    and extract_field_from_www_auth(response, "error")
-                    == "insufficient_scope"
-                ):
-                    self._drop_unusable_registration()
-                next_request = await flow.asend(response)
-        except StopAsyncIteration:
-            return
-        except (OAuthFlowError, OSError) as e:
-            # OSError: token storage failed (e.g. EIO while saving a refresh).
-            self._errors.append(e)
-            raise
-        finally:
-            await flow.aclose()
+        for may_refresh in (True, False):
+            holds_lock = refreshed = refused = False
+            flow = super().async_auth_flow(request)
+            try:
+                next_request = await flow.__anext__()
+                holds_lock = True
+                while True:
+                    response = yield next_request
+                    refused = response.status_code == 401
+                    if refused and may_refresh and not self._refreshing:
+                        await self._load_stored_sign_in()
+                        self._refresh_on_401 = self._can_refresh()
+                    if self._refresh_on_401:
+                        pass  # the refresh token belongs to this registration
+                    elif refused or (
+                        response.status_code == 403
+                        and extract_field_from_www_auth(response, "error")
+                        == "insufficient_scope"
+                    ):
+                        self._drop_unusable_registration()
+                    next_request = await flow.asend(response)
+                    refreshed = refreshed or self._refreshing
+            except StopAsyncIteration:
+                if not (refreshed and refused):
+                    return
+            except (OAuthFlowError, OSError) as e:
+                # OSError: token storage failed (e.g. EIO while saving a refresh).
+                self._errors.append(e)
+                raise
+            finally:
+                if holds_lock:  # not when cancelled while another request has it
+                    self._refresh_on_401 = self._refreshing = False
+                await flow.aclose()
 
 
 @dataclass
