@@ -42,9 +42,13 @@ def _get(port: int, target: str) -> int:
 
 def _browser(
     port: int, stray: list[str], *, approve: bool = True
-) -> tuple[Callable[[str], bool], list[int]]:
-    """A browser that sends the stray requests first, then the real callback."""
+) -> tuple[Callable[[str], bool], Callable[[], list[int]]]:
+    """A browser that sends the stray requests first, then the real callback.
+
+    Also returns a function that waits for it and gives the answers it got.
+    """
     statuses: list[int] = []
+    threads: list[threading.Thread] = []
 
     def visit(auth_url: str) -> None:
         query = parse_qs(urlparse(auth_url).query)
@@ -58,10 +62,16 @@ def _browser(
         statuses.append(_get(port, f"{path}?code=real{state}"))
 
     def open_url(auth_url: str) -> bool:
-        threading.Thread(target=visit, args=(auth_url,), daemon=True).start()
+        threads.append(threading.Thread(target=visit, args=(auth_url,), daemon=True))
+        threads[-1].start()
         return False
 
-    return open_url, statuses
+    def finish() -> list[int]:
+        for thread in threads:
+            thread.join(timeout=10)
+        return statuses
+
+    return open_url, finish
 
 
 def _provider(**answer: object) -> Mock:
@@ -74,7 +84,7 @@ def _provider(**answer: object) -> Mock:
 def test_grok_sign_in(port):
     from gptme.llm import llm_grok_subscription as grok
 
-    browser, statuses = _browser(port, STRAY)
+    browser, finish = _browser(port, STRAY)
     post = _provider(access_token="tok", refresh_token="r")
     with (
         patch.object(grok, "OAUTH_CALLBACK_PORT", port),
@@ -86,7 +96,7 @@ def test_grok_sign_in(port):
         )
     assert auth.access_token == "tok"
     assert post.call_args.kwargs["data"]["code"] == "real"
-    assert statuses == [404, 400, 400, 400, 400, 200]
+    assert finish() == [404, 400, 400, 400, 400, 200]
 
 
 @pytest.mark.slow  # real callback server
@@ -117,7 +127,7 @@ def test_openrouter_sign_in(port):
     from gptme.llm import llm_openrouter_subscription as openrouter
 
     # OpenRouter sends no state with this flow, so a made-up code can't be told apart.
-    browser, statuses = _browser(port, [""])
+    browser, finish = _browser(port, [""])
     post = _provider(key="sk-or-v1-x")
     with (
         patch.object(openrouter, "OAUTH_CALLBACK_PORT", port),
@@ -125,7 +135,7 @@ def test_openrouter_sign_in(port):
     ):
         assert openrouter.oauth_get_api_key(20, on_url_ready=browser) == "sk-or-v1-x"
     assert post.call_args.kwargs["json"]["code"] == "real"
-    assert statuses[:2] == [404, 400]
+    assert finish()[:2] == [404, 400]
 
 
 @pytest.mark.slow  # real callback server
@@ -133,11 +143,11 @@ def test_openrouter_sign_in_reports_a_refusal(port):
     from gptme.llm import llm_openrouter_subscription as openrouter
 
     browser, _ = _browser(
-        port, ["error=access_denied&error_description=No+thanks"], approve=False
+        port, ["error=access_denied&error_description=%1b[2JNo+thanks"], approve=False
     )
     with (
         patch.object(openrouter, "OAUTH_CALLBACK_PORT", port),
-        pytest.raises(RuntimeError, match="No thanks"),
+        pytest.raises(RuntimeError, match="error: No thanks$"),
     ):
         openrouter.oauth_get_api_key(20, on_url_ready=browser)
 
@@ -165,7 +175,7 @@ def test_openrouter_account_reports_a_refusal_without_state(port, extra):
     browser, _ = _browser(port, [refusal], approve=False)
     with (
         patch("requests.post") as post,
-        pytest.raises(openrouter.OAuthError, match="No thanks"),
+        pytest.raises(openrouter.OAuthError, match="refused or cancelled$"),
     ):
         openrouter.authenticate(timeout=5, open_browser=browser, callback_port=port)
     post.assert_not_called()

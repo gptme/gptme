@@ -42,6 +42,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 import requests
 
 from ..util.loopback_server import LoopbackHTTPServer
+from ..util.terminal import strip_terminal_controls
 from .oauth_signin import CANCEL_POLL_S, CANCEL_READ_TIMEOUT_S, raise_if_cancelled
 
 logger = logging.getLogger(__name__)
@@ -116,7 +117,8 @@ def oauth_get_api_key(
                 # The first code counts, not one from a later request.
                 _result.setdefault("code", code_list[0])
             elif "error" in qs:
-                _result.setdefault("error", qs.get("error_description", qs["error"])[0])
+                message = qs.get("error_description", qs["error"])[0]
+                _result.setdefault("error", strip_terminal_controls(message))
             else:
                 # Not from OpenRouter: the real callback may still arrive.
                 self._respond(400, "No authorization code received")
