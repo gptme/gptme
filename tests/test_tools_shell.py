@@ -4058,6 +4058,47 @@ def test_cdpath_works_within_one_command(two_folders: ShellSession, tmp_path: Pa
         assert two_folders.run(command, output=False) == (0, elsewhere, "")
 
 
+@pytest.mark.parametrize(
+    ("setup", "folder"),
+    [
+        ("export CDPATH=$ELSEWHERE", "src"),
+        ("readonly CDPATH=$ELSEWHERE", "src"),
+        ("shopt -s cdable_vars; app=$ELSEWHERE/src", "app"),
+    ],
+)
+def test_the_lines_of_a_call_are_one_script(
+    two_folders: ShellSession, tmp_path: Path, setup: str, folder: str
+):
+    script = f"{setup}\ncd {folder} >/dev/null\npwd -P\ncd $ELSEWHERE/../work"
+    elsewhere = str((tmp_path / "elsewhere" / "src").resolve())
+    assert two_folders.run(script, output=False) == (0, elsewhere, "")
+    _, out, _ = two_folders.run("cd src && pwd -P", output=False)
+    assert out.strip() == str((tmp_path / "work" / "src").resolve())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="kills the shell")
+def test_a_restarted_shell_does_not_keep_cdpath(
+    two_folders: ShellSession, tmp_path: Path
+):
+    """The restart brings back the exports, and its setup must not use up the reset."""
+    two_folders.run("export CDPATH=$ELSEWHERE", output=False)
+    two_folders.process.kill()
+    two_folders.process.wait()
+    _, out, _ = two_folders.run("cd src >/dev/null; pwd -P", output=False)
+    assert out.strip() == str((tmp_path / "work" / "src").resolve())
+
+
+def test_a_line_outside_the_shell_does_not_use_up_the_reset(
+    two_folders: ShellSession, tmp_path: Path, monkeypatch
+):
+    """`sudo` with a password prompt runs in a process of its own."""
+    two_folders.run("export CDPATH=$ELSEWHERE", output=False)
+    monkeypatch.setattr(two_folders, "_command_needs_tty", lambda c: c == "sudo true")
+    monkeypatch.setattr(two_folders, "_run_with_tty", lambda *a, **k: (0, "", ""))
+    _, out, _ = two_folders.run("sudo true\ncd src >/dev/null\npwd -P", output=False)
+    assert out.strip() == str((tmp_path / "work" / "src").resolve())
+
+
 def test_a_cdpath_from_outside_is_kept(tmp_path: Path, monkeypatch):
     (tmp_path / "projects" / "app").mkdir(parents=True)
     monkeypatch.setenv("CDPATH", str(tmp_path / "projects"))

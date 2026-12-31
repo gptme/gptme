@@ -1147,6 +1147,9 @@ class ShellSession:
         # replaces the shell again and the note stays with the interrupt.
         self._list_interrupted = False
 
+    # Whether the next command is the first that this call sends to the shell.
+    _cdpath_reset_due = True
+
     def run(
         self,
         code: str,
@@ -1166,6 +1169,7 @@ class ShellSession:
         self._terminal_echo.muted = self._echo_muted
         self._echo_filters = (LiveEchoFilter(), LiveEchoFilter())
         self._statement_in_shell = False
+        self._cdpath_reset_due = True
         self._command_deadline = None
         # Jobs of earlier calls, taken before parsing: a stop that lands while
         # this call is still parsing must spare them, and the snapshot kept from
@@ -1611,6 +1615,8 @@ class ShellSession:
         protected_pids: dict[int, int | None] | None = None,
     ) -> tuple[int | None, str, str]:
         assert self.process.stdin
+        # Taken before a restart below, whose own setup commands come first.
+        reset_cdpath, self._cdpath_reset_due = self._cdpath_reset_due, False
 
         # Diagnostic logging for Issue #408: Log command start
         logger.debug(f"Shell: Running command: {command[:200]}")
@@ -1749,8 +1755,9 @@ class ShellSession:
         # reset, because `CDPATH= cd -- "$dir"` is common and fails if it is readonly. If a
         # command made it readonly, a new bash takes over, with the exports and the folder;
         # hence a line of its own, before the block that is read as a whole.
+        # Only once per call: its lines are one script, and one may set CDPATH for the next.
         # Someone who starts gptme with a CDPATH keeps it: `cd src` is not trusted then.
-        if "CDPATH" not in os.environ:
+        if reset_cdpath and "CDPATH" not in os.environ:
             payload = (
                 # `unset -v` follows a name reference: `declare -n CDPATH=PATH`. And with
                 # `declare -n OLDPWD=CDPATH`, each `cd` sets CDPATH.
@@ -1795,6 +1802,7 @@ class ShellSession:
                 return -signal.SIGKILL, "", ""
             if tries == 0 and sent == 0:
                 self._restart_after_death(status, "before this command was received")
+                self._cdpath_reset_due = reset_cdpath
                 return self._run_pipe(
                     command, output=output, tries=tries + 1, timeout=timeout
                 )

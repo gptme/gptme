@@ -1450,6 +1450,9 @@ class TestSensitiveArgs:
         [
             "CDPATH=~; cd src && cat a.py",
             "export CDPATH=~ && cd src && cat a.py",
+            "export CDPATH=~\ncd src && cat a.py",
+            "CDPATH=~\ncd src\ncat a.py",
+            "shopt -s cdable_vars\ncd src && cat a.py",
             "CDPATH=~ cd src && cat a.py",
             "echo ${CDPATH:=~}; cd src && cat a.py",
             "echo $((CDPATH=1)); cd src && cat a.py",
