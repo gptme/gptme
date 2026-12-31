@@ -324,6 +324,8 @@ class NativeComputerTransport(ComputerTransport):
             _linux_scroll(sx, sy, direction, display, amount)
 
     def screenshot(self, width: int = 0, height: int = 0) -> Path:
+        from PIL import Image
+
         from .computer import _get_api_resolution
         from .screenshot import screenshot as take_screenshot
 
@@ -332,7 +334,8 @@ class NativeComputerTransport(ComputerTransport):
             raise RuntimeError("Screenshot failed")
         if not width or not height:
             width, height = _get_api_resolution()
-        _resize_image(path, width, height)
+        with Image.open(path) as image:
+            image.resize((width, height), Image.Resampling.LANCZOS).save(path)
         return path
 
     def cursor_position(self) -> tuple[int, int]:

@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from PIL import Image
 
 from gptme.tools import computer as c
 from gptme.tools.computer_transport import NativeComputerTransport
@@ -68,11 +69,12 @@ def test_native_screenshot_uses_coordinate_space(
 ) -> None:
     """Default native screenshots use the same API dimensions as mouse actions."""
     path = tmp_path / "screenshot.png"
-    path.touch()
+    Image.new("RGB", (3840, 1080), color="white").save(path)
     with (
         patch("gptme.tools.screenshot.screenshot", return_value=path),
         patch.object(c, "_get_api_resolution", return_value=(1280, 360)),
-        patch("gptme.tools.computer_transport._resize_image") as resize,
+        patch("subprocess.run", side_effect=FileNotFoundError("convert")),
     ):
         assert NativeComputerTransport().screenshot(*size) == path
-    resize.assert_called_once_with(path, *(size if all(size) else (1280, 360)))
+    with Image.open(path) as image:
+        assert image.size == (size if all(size) else (1280, 360))
