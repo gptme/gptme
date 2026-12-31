@@ -6,12 +6,18 @@ https://github.com/thetarnav/streaming-markdown
 */
 
 import {
+  URL_PUNCTUATION,
+  ast_or_strike,
   block_marker_state,
   equation_line_start,
   equation_continues,
   display_next,
+  fence_line_code,
+  idx_of_token,
   is_digit,
+  is_multiplication,
   underscore_flanking,
+  url_length,
 } from './smdHelpers';
 
 export const DOCUMENT = 1,
@@ -242,9 +248,6 @@ const TOKEN_ARRAY_CAP = 24;
 // Unmatched underscore openers stack up until their block ends. Stop nesting
 // them well before the token array is full.
 const UNDERSCORE_NEST_LIMIT = 16;
-// At the end of a raw URL, these belong to the sentence around it.
-const URL_PUNCTUATION = '.,;:!?\'"';
-
 /**
  * Makes a new Parser object.
  * @param   {Any_Renderer} renderer
@@ -360,40 +363,11 @@ function add_token(p, token, literal) {
 }
 
 /**
- * @param   {Parser} p
- * @param   {number} token
- * @param   {number} start_idx
- * @returns {number} */
-function idx_of_token(p, token, start_idx) {
-  while (start_idx <= p.len) {
-    if (p.tokens[start_idx] === token) {
-      return start_idx;
-    }
-    start_idx += 1;
-  }
-  return -1;
-}
-
-/**
  * The source delimiter of an underscore emphasis token, or '' for other tokens.
  * @param   {number} token
  * @returns {string} */
 function underscore_literal(token) {
   return token === ITALIC_UND ? '_' : token === STRONG_UND ? '__' : '';
-}
-
-/** `17*23` is a multiplication, whether or not emphasis is open around it. */
-function is_multiplication(
-  /** @type {string} */ pending,
-  /** @type {string} */ before,
-  /** @type {string} */ char
-) {
-  return '*' === pending && /^\d$/.test(before) && /^\d$/.test(char);
-}
-
-/** @param {number} token */
-function ast_or_strike(token) {
-  return token === ITALIC_AST || token === STRONG_AST || token === STRIKE;
 }
 
 /** @param {number} token The opener of a token that is plain text until it closes, or ''. */
@@ -498,44 +472,6 @@ function clear_root_pending(p) {
   p.indent = '';
   p.indent_len = 0;
   p.pending = '';
-}
-
-/**
- * The code in a line of a fenced block, without the `>` of the quotes around the
- * block and without the indentation of its opening fence.
- * @param   {Parser} p
- * @param   {string} line The line, or its start
- * @returns {string | null | undefined} null: the line is outside the quote, undefined: too short to tell */
-function fence_line_code(p, line) {
-  let i = 0;
-  for (let idx = 1; idx <= p.blockquote_idx; idx += 1) {
-    if (p.tokens[idx] !== BLOCKQUOTE) continue;
-    while (' ' === line[i] || '\t' === line[i]) i += 1;
-    if (i === line.length) return undefined;
-    if ('>' !== line[i]) return null;
-    i += 1;
-  }
-  for (let indent = p.fence_indent; indent > 0; i += 1) {
-    if (' ' === line[i]) indent -= 1;
-    else if ('\t' === line[i] && indent >= 4) indent -= 4;
-    else break;
-  }
-  return i === line.length ? undefined : line.slice(i);
-}
-
-/**
- * How much of a raw URL is the link: the punctuation after it belongs to the
- * sentence, and so does a `)` that no `(` in the URL opens.
- * @param   {string} url
- * @returns {number} */
-function url_length(url) {
-  let unopened = url.split(')').length - url.split('(').length;
-  let end = url.length;
-  while (URL_PUNCTUATION.includes(url[end - 1]) || (')' === url[end - 1] && unopened > 0)) {
-    if (')' === url[end - 1]) unopened -= 1;
-    end -= 1;
-  }
-  return end;
 }
 
 /**
