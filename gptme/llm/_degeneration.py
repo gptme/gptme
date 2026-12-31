@@ -8,7 +8,6 @@ subprovider.
 from __future__ import annotations
 
 import logging
-import os
 import re
 from collections import deque
 
@@ -320,7 +319,9 @@ def _degeneration_threshold() -> float | None:
     ``nan``, infinities, negatives, or a value above 1) is rejected in favour
     of the default rather than silently disabling or over-arming the guard.
     """
-    value = os.environ.get(_ENV_DEGEN_THRESHOLD)
+    from ..config import get_config
+
+    value = get_config().get_env(_ENV_DEGEN_THRESHOLD)
     if value is None:
         return _DEGEN_THRESHOLD_DEFAULT  # on by default
     value = value.strip().lower()
@@ -351,7 +352,9 @@ def _degeneration_retry_enabled() -> bool:
     to trip, so an early trip can be discarded cleanly; a trip that happens
     after the prefix is flushed aborts the stream without a retry.
     """
-    return os.environ.get(_ENV_DEGEN_RETRY, "").strip().lower() in {
+    from ..config import get_config
+
+    return (get_config().get_env(_ENV_DEGEN_RETRY) or "").strip().lower() in {
         "1",
         "true",
         "on",
