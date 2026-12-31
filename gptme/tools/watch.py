@@ -1052,7 +1052,7 @@ def _expand_unquoted_tilde(raw: str) -> str:
             assert match is not None
             prefix = match.group(0)
             expanded = os.path.expanduser(prefix)
-            out.append(expanded)
+            out.append(shlex.quote(expanded))
             i += len(prefix)
             at_word_start = False
             continue
