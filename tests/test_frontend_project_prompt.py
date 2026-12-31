@@ -70,6 +70,45 @@ def test_server_prompt_default_is_scoped_to_workspace(
     ]
 
 
+@pytest.mark.parametrize("system", ["short", "full", None])
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"name": "Renamed conversation"},
+        {"model": "openai/gpt-4o"},
+        {"tools": ["shell"]},
+        {"name": "Saved settings", "model": "openai/gpt-4o", "tools": []},
+    ],
+    ids=["rename", "model", "tools", "settings-save"],
+)
+def test_server_settings_preserve_project_prompt(
+    client: FlaskClient, project: Path, system: str | None, settings: dict
+) -> None:
+    (project / "gptme.toml").write_text(
+        f'[prompt]\nsystem = "{system}"\n' if system else "[prompt]\n",
+        encoding="utf-8",
+    )
+    cid = f"project-prompt-patch-{uuid4().hex}"
+    created = client.put(
+        f"/api/v2/conversations/{cid}",
+        json={"config": {"chat": {"workspace": str(project), "tools": []}}},
+    )
+    assert created.status_code == 200, created.get_json()
+    expected = (
+        "You help users with programming tasks"
+        if system == "short"
+        else "You are designed to help users with programming tasks"
+    )
+    before = client.get(f"/api/v2/conversations/{cid}").get_json()["log"][0]["content"]
+    assert expected in before
+    patched = client.patch(
+        f"/api/v2/conversations/{cid}/config", json={"chat": settings}
+    )
+    assert patched.status_code == 200, patched.get_json()
+    after = client.get(f"/api/v2/conversations/{cid}").get_json()["log"][0]["content"]
+    assert expected in after
+
+
 @pytest.mark.parametrize("prompt", [None, 42, True, {}])
 def test_server_rejects_explicit_non_string_prompt(
     client: FlaskClient, prompt: object

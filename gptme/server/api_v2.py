@@ -5314,6 +5314,8 @@ def api_conversation_config_patch(conversation_id: str):
             )
             new_system_msgs = list(
                 get_prompt(
+                    prompt=(config.project.system if config.project else None)
+                    or "full",
                     tools=tools,
                     prompt=prompt_args.system_prompt or "full",
                     context_mode=prompt_args.context_mode,
