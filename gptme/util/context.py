@@ -804,7 +804,9 @@ def _names_a_file(name: str) -> bool:
     """True for ``invioce.pdf`` and ``*.png``, not for a handle or ``@app.route``."""
     from .documents import is_document  # fmt: skip
 
-    path = Path(name)
+    # Recognize line references for warnings only. A literal filename such
+    # as "notes.txt#L10" still takes precedence over the unsuffixed file.
+    path = Path(re.sub(r"(?::[0-9]+(?:-[0-9]+)?|#L[0-9]+(?:-L[0-9]+)?)\Z", "", name))
     suffix = path.suffix.lower()
     return (
         suffix in _WRITTEN_FILE_SUFFIXES
