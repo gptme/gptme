@@ -522,7 +522,11 @@ def _scale_coordinates(
 
 
 def _run_xdotool(cmd: str, display: str | None = None) -> str:
-    """Run an xdotool command with optional display setting and wait for completion."""
+    """Run an xdotool command with optional display setting and wait for completion.
+
+    Don't use ``mousemove --sync``: it waits for the pointer to move, so it hangs
+    when the pointer is already there. X handles the requests in order without it.
+    """
     if IS_MACOS:
         raise RuntimeError("xdotool is not supported on macOS")
 
@@ -747,7 +751,7 @@ def _linux_scroll(
     button = button_map.get(direction)
     if button is None:
         raise ValueError(f"Invalid scroll direction: {direction!r}")
-    _run_xdotool(f"mousemove --sync {x} {y}", display)
+    _run_xdotool(f"mousemove {x} {y}", display)
     _run_xdotool(f"click --repeat {amount} {button}", display)
 
 
@@ -916,7 +920,7 @@ def _linux_click_accessible_element(
 
     Looks up the element via AT-SPI2, computes its bounding box, and returns the
     center (x, y) in screen coordinates.  The caller should then use
-    ``xdotool mousemove --sync x y click 1`` or a transport-layer click to
+    ``xdotool mousemove x y click 1`` or a transport-layer click to
     actually interact with it.
 
     Args:
@@ -1653,9 +1657,9 @@ def computer(
                 _macos_drag(x, y)
         else:
             if action == "mouse_move":
-                _run_xdotool(f"mousemove --sync {x} {y}", display)
+                _run_xdotool(f"mousemove {x} {y}", display)
             else:  # left_click_drag
-                _run_xdotool(f"mousedown 1 mousemove --sync {x} {y} mouseup 1", display)
+                _run_xdotool(f"mousedown 1 mousemove {x} {y} mouseup 1", display)
 
         # Show the API space coordinates in the output, not the physical ones
         print(f"Moved mouse to {coordinate[0]},{coordinate[1]}")
@@ -1680,6 +1684,20 @@ def computer(
                 _linux_type(text, display)
                 print(f"Typed text: {text}")
         return None
+    move = ""  # xdotool arguments that take the pointer to the coordinate first
+    if coordinate and action in (
+        "left_click",
+        "right_click",
+        "middle_click",
+        "double_click",
+    ):
+        x, y = _scale_coordinates(
+            _ScalingSource.API, coordinate[0], coordinate[1], width, height
+        )
+        if IS_MACOS:
+            _macos_mouse_move(x, y)
+        else:
+            move = f"mousemove {x} {y} "
     if action == "double_click":
         if IS_MACOS:
             # Get current position and double-click using cliclick's dc command
@@ -1704,7 +1722,7 @@ def computer(
             except subprocess.CalledProcessError as e:
                 raise RuntimeError(f"Failed to double-click: {e.stderr}") from e
         else:
-            _run_xdotool("click --repeat 2 --delay 100 1", display)
+            _run_xdotool(f"{move}click --repeat 2 --delay 100 1", display)
         print("Performed double_click")
         return None
     if action == "triple_click":
@@ -1727,7 +1745,7 @@ def computer(
                     raise RuntimeError(f"Failed to triple-click: {e.stderr}") from e
             else:
                 _run_xdotool(
-                    f"mousemove --sync {sx} {sy} click --repeat 3 --delay 100 1",
+                    f"mousemove {sx} {sy} click --repeat 3 --delay 100 1",
                     display,
                 )
         else:
@@ -1773,7 +1791,7 @@ def computer(
                 "middle_click": "2",
                 "double_click": "--repeat 2 --delay 500 1",
             }[action]
-            _run_xdotool(f"click {click_arg}", display)
+            _run_xdotool(f"{move}click {click_arg}", display)
 
         print(f"Performed {action}")
         return None
@@ -1952,7 +1970,7 @@ def computer(
                 role_name.strip(), element_name.strip(), display
             )
             # AT-SPI2 DESKTOP_COORDS are already physical screen pixels — no scaling needed.
-            _run_xdotool(f"mousemove --sync {x} {y} click 1", display)
+            _run_xdotool(f"mousemove {x} {y} click 1", display)
         print(
             f"Clicked accessible element {role_name!r}: {element_name!r} at ({x}, {y})"
         )
