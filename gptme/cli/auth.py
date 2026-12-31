@@ -311,22 +311,25 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
                 raise _DeviceAuthError(f"Unexpected token response: {e}") from e
             return token_data
 
-        if poll_resp.status_code == 429:
-            # Some servers send slow_down as 429; a proxy sends no JSON at all.
-            interval = min(interval + 5, 30)
-            return _SlowDown(interval)
         if poll_resp.status_code >= 500:
             raise requests.exceptions.HTTPError(
                 f"HTTP {poll_resp.status_code}", response=poll_resp
             )
 
+        # A 429 can carry an answer about the sign-in (RFC 8628). Anything else in
+        # it, such as a proxy's page, only means: ask less often.
+        rate_limited = poll_resp.status_code == 429
         try:
             error_data = poll_resp.json()
-            error = error_data.get("error", "unknown_error")
         except json.JSONDecodeError:
-            raise _DeviceAuthError(
-                f"Unexpected server response (HTTP {poll_resp.status_code})"
-            ) from None
+            if not rate_limited:
+                raise _DeviceAuthError(
+                    f"Unexpected server response (HTTP {poll_resp.status_code})"
+                ) from None
+            error_data = {}
+        if rate_limited and not isinstance(error_data, dict):
+            error_data = {}
+        error = error_data.get("error", "unknown_error")
 
         if error == "authorization_pending":
             return None  # normal, keep polling
@@ -337,6 +340,9 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
             raise _DeviceAuthError("Authorization was denied.")
         if error == "expired_token":
             raise _DeviceAuthError("Device code expired. Please try again.")
+        if rate_limited:
+            interval += 5
+            return _SlowDown(interval)
         raise _DeviceAuthError(f"Unexpected error: {error}")
 
     token_data = _poll_device_authorization(

@@ -107,6 +107,31 @@ def test_transient_poll_error_is_retried(exc):
     save.assert_called_once()
 
 
+@pytest.mark.parametrize(
+    ("body", "wait"),
+    [
+        ({"error": "slow_down", "interval": 60}, 60),
+        ({"error": "rate_limited"}, 10),
+        (["busy"], 10),
+    ],
+)
+def test_rate_limit_waits_as_long_as_the_server_asks(body, wait):
+    result, _, sleep, _ = _login(
+        [_resp(200, AUTHORIZE), _resp(429, body), _resp(200, {"access_token": "tok"})]
+    )
+    assert result.exit_code == 0, result.output
+    assert [c.args[0] for c in sleep.call_args_list] == [5, wait]
+
+
+def test_rate_limit_status_with_a_refusal_ends_the_login():
+    result, _, _, save = _login(
+        [_resp(200, AUTHORIZE), _resp(429, {"error": "access_denied"})]
+    )
+    assert result.exit_code == 1
+    assert "denied" in result.output
+    save.assert_not_called()
+
+
 def test_rate_limit_without_json_does_not_end_the_login():
     result, post, _, save = _login(
         [_resp(200, AUTHORIZE), _resp(429), _resp(200, {"access_token": "tok"})]

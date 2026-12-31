@@ -40,7 +40,9 @@ def _get(port: int, target: str) -> int:
             conn.close()
 
 
-def _browser(port: int, stray: list[str]) -> tuple[Callable[[str], bool], list[int]]:
+def _browser(
+    port: int, stray: list[str], *, approve: bool = True
+) -> tuple[Callable[[str], bool], list[int]]:
     """A browser that sends the stray requests first, then the real callback."""
     statuses: list[int] = []
 
@@ -50,6 +52,8 @@ def _browser(port: int, stray: list[str]) -> tuple[Callable[[str], bool], list[i
         path = urlparse(callback[0]).path
         statuses.append(_get(port, "/favicon.ico"))
         statuses.extend(_get(port, f"{path}?{q}") for q in stray)
+        if not approve:
+            return
         state = f"&state={query['state'][0]}" if "state" in query else ""
         statuses.append(_get(port, f"{path}?code=real{state}"))
 
@@ -66,6 +70,7 @@ def _provider(**answer: object) -> Mock:
     return Mock(return_value=response)
 
 
+@pytest.mark.slow  # real callback server
 def test_grok_sign_in(port):
     from gptme.llm import llm_grok_subscription as grok
 
@@ -84,6 +89,7 @@ def test_grok_sign_in(port):
     assert statuses == [404, 400, 400, 400, 400, 200]
 
 
+@pytest.mark.slow  # real callback server
 def test_grok_sign_in_from_the_command_line(port):
     from click.testing import CliRunner
 
@@ -106,6 +112,7 @@ def test_grok_sign_in_from_the_command_line(port):
     save.assert_called_once()
 
 
+@pytest.mark.slow  # real callback server
 def test_openrouter_sign_in(port):
     from gptme.llm import llm_openrouter_subscription as openrouter
 
@@ -121,10 +128,13 @@ def test_openrouter_sign_in(port):
     assert statuses[:2] == [404, 400]
 
 
+@pytest.mark.slow  # real callback server
 def test_openrouter_sign_in_reports_a_refusal(port):
     from gptme.llm import llm_openrouter_subscription as openrouter
 
-    browser, _ = _browser(port, ["error=access_denied&error_description=No+thanks"])
+    browser, _ = _browser(
+        port, ["error=access_denied&error_description=No+thanks"], approve=False
+    )
     with (
         patch.object(openrouter, "OAUTH_CALLBACK_PORT", port),
         pytest.raises(RuntimeError, match="No thanks"),
@@ -132,6 +142,7 @@ def test_openrouter_sign_in_reports_a_refusal(port):
         openrouter.oauth_get_api_key(20, on_url_ready=browser)
 
 
+@pytest.mark.slow  # real callback server
 def test_openrouter_account_sign_in(port):
     from gptme.oauth import openrouter
 
@@ -170,3 +181,22 @@ def test_gptme_device_sign_in_survives_a_server_hiccup(status):
     save.assert_called_once()
     waits = [call.args[0] for call in sleep.call_args_list]
     assert waits == ([5, 10] if status == 429 else [5, 5])
+
+
+def test_gptme_device_sign_in_ends_on_a_refusal_sent_as_429():
+    from gptme.llm.llm_gptme import device_flow_authenticate
+
+    start = Mock(status_code=200)
+    start.json.return_value = {
+        "device_code": "d",
+        "user_code": "U",
+        "verification_uri": "https://example.com/device",
+    }
+    refusal = Mock(status_code=429)
+    refusal.json.return_value = {"error": "access_denied"}
+    with (
+        patch("requests.post", side_effect=[start, refusal]),
+        patch("gptme.llm.llm_gptme.time.sleep"),
+        pytest.raises(RuntimeError, match="access_denied"),
+    ):
+        device_flow_authenticate()
