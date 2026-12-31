@@ -4068,9 +4068,36 @@ def test_no_command_runs_if_no_bash_can_take_over(
 ):
     two_folders._bash_path = str(tmp_path / "gone")
     two_folders.run("shopt -s execfail; readonly CDPATH=$ELSEWHERE", output=False)
-    code, out, _ = two_folders.run("cd src; pwd -P; touch ran", output=False)
+    code, out, err = two_folders.run("cd src; pwd -P; touch ran", output=False)
     assert code != 0 and not out
     assert not list(tmp_path.rglob("ran"))
+    # It says what happened, and doesn't blame the command.
+    assert "no new bash could be started" in err
+    assert "a new bash took over" not in err and "`exec`" not in err
+
+
+@pytest.mark.skipif(os.name == "nt", reason="kills with a signal")
+@pytest.mark.parametrize("when", ["between", "during"])
+def test_a_shell_that_replaces_a_dead_one_resets_cdpath(
+    two_folders: ShellSession, tmp_path: Path, monkeypatch, when: str
+):
+    rc = tmp_path / "rc"
+    rc.write_text(f"CDPATH={tmp_path / 'elsewhere'}\n")
+    monkeypatch.setenv("BASH_ENV", str(rc))
+    run_pipe = two_folders._run_pipe
+
+    def die_after_first(command: str, *args, **kwargs):
+        result = run_pipe(command, *args, **kwargs)
+        if when == "between" and command.startswith("echo first"):
+            two_folders.process.kill()
+            two_folders.process.wait()
+        return result
+
+    monkeypatch.setattr(two_folders, "_run_pipe", die_after_first)
+    first = "echo first" if when == "between" else "kill -9 $$"
+    two_folders._run(first, output=False)
+    _, out, _ = two_folders._run("cd src; pwd -P", output=False)
+    assert out.split()[-1] == str((tmp_path / "work" / "src").resolve())
 
 
 def test_a_name_reference_loses_no_other_variable(two_folders: ShellSession):

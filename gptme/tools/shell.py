@@ -787,6 +787,12 @@ def _record_shell_pgid(pid: int) -> None:
         logger.debug("could not record shell pgid in %s", path, exc_info=True)
 
 
+_NO_TAKEOVER = (
+    "[gptme] CDPATH or OLDPWD was readonly and no new bash could be started, "
+    "so this command did not run."
+)
+
+
 class ShellSession:
     process: subprocess.Popen
     stdout_fd: int
@@ -1151,7 +1157,8 @@ class ShellSession:
         # replaces the shell again and the note stays with the interrupt.
         self._list_interrupted = False
 
-    # Whether the next command is the first that this call sends to the shell.
+    # Whether the next command is the first of this call, or the first of a new shell,
+    # whose $BASH_ENV may have set CDPATH.
     _cdpath_reset_due = True
     _bash_path = "bash"  # until bash has said where it is
 
@@ -1620,9 +1627,6 @@ class ShellSession:
         protected_pids: dict[int, int | None] | None = None,
     ) -> tuple[int | None, str, str]:
         assert self.process.stdin
-        # Taken before a restart below, whose own setup commands come first.
-        reset_cdpath, self._cdpath_reset_due = self._cdpath_reset_due, False
-
         # Diagnostic logging for Issue #408: Log command start
         logger.debug(f"Shell: Running command: {command[:200]}")
 
@@ -1643,6 +1647,8 @@ class ShellSession:
             self._restart_after_death(self.process.returncode, "before this command")
             protected_pids = None
             assert self.process.stdin
+        # Taken after the restart above, since a new shell needs the reset again.
+        reset_cdpath, self._cdpath_reset_due = self._cdpath_reset_due, False
 
         # No per-command stdin rewrite: _encode_command_payload runs the whole
         # block as `eval ... </dev/null`, so every command (background jobs
@@ -1771,12 +1777,13 @@ class ShellSession:
                 b"! builtin test -R CDPATH || builtin unset -n CDPATH; } 2>/dev/null && "
                 b"{ ! builtin test -R OLDPWD || builtin unset -n OLDPWD; } 2>/dev/null && "
                 b"builtin unset -v CDPATH 2>/dev/null || "
-                b"{ builtin echo '[gptme] CDPATH or OLDPWD was readonly, so a new bash took over. "
+                # The new bash says this, once it has taken over.
+                b"{ __gptme_notice='[gptme] CDPATH or OLDPWD was readonly, so a new bash took over. "
                 b"Functions, aliases, unexported variables, shell options and traps are "
-                b"gone.' >&2; __gptme_jobs=$(builtin jobs -pr); "
+                b"gone.'; __gptme_jobs=$(builtin jobs -pr); "
                 b'builtin test -z "$__gptme_jobs" || '
-                b"builtin echo '[gptme] Earlier background jobs still run, but this shell "
-                b"cannot list or wait for them.' >&2; "
+                b"__gptme_notice+=$'\\n[gptme] Earlier background jobs still run, but this "
+                b"shell cannot list or wait for them.'; "
                 # For _finish_worker_shell: each job with its start time, field 22 of
                 # its stat file, since a finished job's number can be given out again.
                 b"while IFS= builtin read -r __gptme_pid; do "
@@ -1786,15 +1793,21 @@ class ShellSession:
                 b'__gptme_prior_jobs+=" $__gptme_pid/${__gptme_stat[19]}"; '
                 b'done <<<"$__gptme_jobs"; '
                 # Not through `env`, which the command's PATH may not have.
-                b"builtin export __gptme_prior_jobs; "
-                # If no bash can take over, this shell must not go on.
+                b"builtin export __gptme_prior_jobs __gptme_notice; "
+                # If no bash can take over, this shell must not go on. With `execfail` it
+                # lives long enough to say why.
                 # `-p`: it reads no $BASH_ENV, BASHOPTS or function, which could set CDPATH
                 # again. Later bashes still do, since `set +p` ends that mode here.
-                b"builtin exec " + bash + b" -p; builtin exit 1; }\n"
+                b"builtin shopt -s execfail; builtin exec " + bash + b" -p; "
+                b"builtin echo '"
+                + _NO_TAKEOVER.encode()
+                + b"' >&2; builtin exit 1; }\n"
                 # The new bash got an exported CDPATH along, but can unset it.
                 b"builtin set +p; builtin shopt -u cdable_vars && "
                 b"builtin unset -v CDPATH || builtin exit 1; "
-                b"builtin export -n __gptme_prior_jobs\n"
+                b"builtin export -n __gptme_prior_jobs; "
+                b'builtin test -z "${__gptme_notice:-}" || '
+                b'{ builtin echo "$__gptme_notice" >&2; builtin unset -v __gptme_notice; }\n'
             ) + payload
         sent = 0
         fd = self.process.stdin.fileno()
@@ -1813,7 +1826,6 @@ class ShellSession:
                 return -signal.SIGKILL, "", ""
             if tries == 0 and sent == 0:
                 self._restart_after_death(status, "before this command was received")
-                self._cdpath_reset_due = reset_cdpath
                 return self._run_pipe(
                     command, output=output, tries=tries + 1, timeout=timeout
                 )
@@ -2949,13 +2961,13 @@ class ShellSession:
         interrupted = self._list_interrupted
         # A signal came from somewhere else (memory guard, `kill`), so don't
         # blame what the command itself can do. A sandbox wrapper reports it as
-        # 128 + the signal number.
+        # 128 + the signal number. Nor if it never ran: _NO_TAKEOVER says why.
         signalled = rc is not None and (
             rc < 0 or (getattr(self, "_shell_wrapped", False) and rc > 128)
         )
         hint = (
             ""
-            if signalled
+            if signalled or _NO_TAKEOVER in "".join(stderr)
             else " `exit`, `exec` and a failure under `set -e` or `set -u` end "
             "the tool shell: run those in a subshell, `( ... )`."
         )
@@ -3218,6 +3230,7 @@ class ShellSession:
             self._init()
         finally:
             self._restarting = False
+            self._cdpath_reset_due = True
 
     def restart(self, *, preserve_jobs: bool = False) -> None:
         with self._lifecycle_lock:
