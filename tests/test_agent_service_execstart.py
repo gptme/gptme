@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
+import tempfile
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
@@ -13,6 +15,7 @@ import pytest
 from gptme.agent.service import SystemdManager, systemd_exec_path
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
 
 
@@ -67,6 +70,15 @@ def test_systemd_exec_path_escapes_what_systemd_reads(word: str, expected: str):
     assert systemd_exec_path(word) == expected
 
 
+@pytest.fixture
+def systemd_runtime(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    # pytest/xdist paths can exceed the user manager's Unix-socket path limit.
+    # TemporaryDirectory supplies a private mode-0700 directory and cleans it up.
+    with tempfile.TemporaryDirectory(prefix="gptme-", dir="/tmp") as runtime:
+        monkeypatch.setenv("XDG_RUNTIME_DIR", runtime)
+        yield runtime
+
+
 @pytest.mark.slow
 @pytest.mark.skipif(not shutil.which("systemd-analyze"), reason="needs systemd")
 @pytest.mark.parametrize(
@@ -76,11 +88,10 @@ def test_systemd_accepts_the_generated_unit(
     manager: SystemdManager,
     tmp_path: Path,
     folder: str,
-    monkeypatch: pytest.MonkeyPatch,
+    systemd_runtime: str,
 ):
-    runtime = tmp_path / "runtime"
-    runtime.mkdir(mode=0o700)
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
+    # systemd's user sockets must fit Linux's 108-byte sockaddr_un.sun_path.
+    assert len(os.fsencode(f"{systemd_runtime}/systemd/io.systemd.AskPassword")) < 108
     workspace = tmp_path / folder
     content = _install(manager, workspace)
     script = workspace / "scripts/runs/autonomous/autonomous-run.sh"
@@ -99,7 +110,10 @@ def test_systemd_accepts_the_generated_unit(
         # Isolate WorkingDirectory with a script outside that workspace; this
         # does not claim the original unit can execute a backslash-named path.
         assert result.returncode != 0
-        assert "Executable name contains special characters" in result.stderr
+        # systemd versions differ in whether this diagnostic says name or path.
+        assert re.search(
+            r"Executable (name|path) contains special characters", result.stderr
+        )
         executable = tmp_path / "run.sh"
         executable.write_text("#!/bin/sh\n")
         executable.chmod(0o755)
