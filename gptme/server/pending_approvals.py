@@ -333,7 +333,7 @@ def _restore_call(
         max_tokens=record["max_tokens"],
         temperature=record["temperature"],
         top_p=record["top_p"],
-        stream=record.get("stream", True),
+        stream=record.get("stream"),
         guardrail_warning=record.get("guardrail_warning"),
         step_seq=step_seq,
         restored=True,

@@ -765,8 +765,6 @@ def api_conversation_step(conversation_id: str):
                     "changed_fields": changed_fields,
                 },
             )
-        if stream is None:
-            stream = chat_config.stream
         # bool is a subclass of int: True grants one call, False none.
         session.auto_confirm_count = -1 if auto_confirm is False else int(auto_confirm)
         auto_confirm_enabled = session.auto_confirm_count > 0
@@ -1499,7 +1497,6 @@ def api_conversation_rerun(conversation_id: str):
                     else guardrail_warning(tooluse),
                     branch=branch,
                     assistant_msg_timestamp=last_assistant.timestamp,
-                    stream=chat_config.stream,
                     step_seq=session.step_seq,
                 )
                 session.pending_tools[tool_id] = tool_exec
@@ -1537,7 +1534,6 @@ def api_conversation_rerun(conversation_id: str):
                 chat_config,
                 reserved=True,
                 branch=branch,
-                stream=chat_config.stream,
             )
         # Other viewers may still show a card from the replaced batch.
         if superseded:

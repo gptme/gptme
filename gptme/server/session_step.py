@@ -2265,7 +2265,7 @@ def step(
     workspace: Path,
     branch: str = "main",
     auto_confirm: bool = False,
-    stream: bool = True,
+    stream: bool | None = None,
     step_seq: int | None = None,
     max_tokens: int | None = None,
     temperature: float | None = None,
@@ -2288,7 +2288,7 @@ def step(
         workspace: Workspace to use
         branch: Branch to use (default: "main")
         auto_confirm: Whether to auto-confirm tools (default: False)
-        stream: Whether to stream the response (default: True)
+        stream: Whether to stream the response (default: the conversation's setting)
         step_seq: The epoch this step owns, captured under step_lock by the caller.
             Used in finally to detect whether the continuation has taken ownership.
             If None, falls back to sampling session.step_seq at entry (racy on delay).
@@ -2325,6 +2325,7 @@ def step(
         temperature if temperature is not None else chat_config.temperature
     )
     effective_top_p = top_p if top_p is not None else chat_config.top_p
+    effective_stream = stream if stream is not None else chat_config.stream
     prepare_execution_environment(
         workspace=workspace,
         tools=SessionManager.clamp_to_server_tools(chat_config.tools),
@@ -2726,7 +2727,7 @@ def step(
                 output, tooluses, invented = "", [], False
                 sse_token_batch.clear()
                 try:
-                    if stream:
+                    if effective_stream:
                         stream_wrapper = _stream(
                             generation_msgs,
                             model,
@@ -3585,7 +3586,7 @@ def start_tool_execution(
     max_tokens: int | None = None,
     temperature: float | None = None,
     top_p: float | None = None,
-    stream: bool = True,
+    stream: bool | None = None,
     model_is_default: bool = False,
 ) -> threading.Thread:
     """Execute a tool and handle its output.
@@ -4449,7 +4450,7 @@ def _start_step_thread(
     workspace: Path,
     branch: str = "main",
     auto_confirm: bool = False,
-    stream: bool = True,
+    stream: bool | None = None,
     *,
     reserved: bool = False,
     step_seq: int | None = None,
