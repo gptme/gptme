@@ -1,5 +1,6 @@
 """LogManager.fork() must carry the whole conversation directory."""
 
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -111,6 +112,31 @@ def test_fork_shares_a_workspace_outside_the_conversation(logs: Path, tmp_path: 
     assert ChatConfig.from_logdir(logs / "copy").workspace == project.resolve()
 
 
+@pytest.mark.parametrize("branch", ["main", "feature"])
+def test_fork_keeps_attached_files_when_the_original_is_deleted(
+    logs: Path, tmp_path: Path, branch: str
+):
+    workspace = _own_workspace(logs)
+    attached = logs / "orig" / "attachments" / "a.png"
+    attached.parent.mkdir()
+    outside = tmp_path / "outside.png"
+    files = [attached, workspace / "b.png", outside]
+    for file in files:
+        file.write_bytes(file.name.encode())
+    manager = _chat(logs)
+    manager.append(Message("user", "look", files=[*files], quiet=True))
+    manager.branch("feature")  # a second transcript with the same message
+    manager.fork("copy")
+    shutil.rmtree(logs / "orig")
+
+    copy = (logs / "copy").resolve()
+    message = LogManager.load(copy, branch=branch, lock=False).log[-1]
+    own = [copy / "attachments" / "a.png", copy / "workspace" / "b.png", outside]
+    assert message.files == own
+    assert [Path(f).read_bytes() for f in own] == [b"a.png", b"b.png", b"outside.png"]
+    assert set(message.file_hashes) == {str(f) for f in own}
+
+
 def test_fork_moves_the_lock_to_the_new_conversation(logs: Path, monkeypatch):
     monkeypatch.delenv("PYTEST_CURRENT_TEST")  # gptme takes no locks under pytest
     with _chat(logs) as manager:
@@ -171,3 +197,19 @@ def test_fork_command_continues_in_the_copied_workspace(
         _shell_var.reset(token)
         if shell:
             shell.close()
+
+
+def test_fork_command_moves_the_process_when_the_shell_is_elsewhere(
+    logs: Path, monkeypatch, tmp_path: Path
+):
+    workspace = _own_workspace(logs)
+    monkeypatch.chdir(workspace)
+    shell = ShellSession(cwd=str(tmp_path))
+    token = _shell_var.set(shell)
+    try:
+        execute_cmd(Message("user", "/fork copy"), _chat(logs))
+        assert Path.cwd() == (logs / "copy" / "workspace").resolve()
+        assert shell.get_cwd() == tmp_path
+    finally:
+        _shell_var.reset(token)
+        shell.close()

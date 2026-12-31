@@ -71,16 +71,21 @@ def _follow_fork(source: Path, dest: Path) -> None:
 
     if get_workspace_cwd() is not None:
         return  # a server or subagent session: its workspace is fixed
+
+    def in_fork(cwd: Path) -> Path | None:
+        cwd, root = cwd.resolve(), source.resolve()
+        if not cwd.is_relative_to(root):
+            return None
+        target = dest.resolve() / cwd.relative_to(root)
+        return target if target.is_dir() else None
+
     shell = _shell_var.get()
-    cwd = (shell.get_cwd() if shell else Path.cwd()).resolve()
-    if not cwd.is_relative_to(source.resolve()):
-        return
-    target = dest.resolve() / cwd.relative_to(source.resolve())
-    if not target.is_dir():
-        return
-    if shell:
-        shell.run(f"cd -- {shlex.quote(str(target))}", output=False)
-    os.chdir(target)
+    process_cwd = in_fork(Path.cwd())
+    # The shell can be somewhere else than the process.
+    if shell and (shell_cwd := in_fork(shell.get_cwd())):
+        shell.run(f"cd -- {shlex.quote(str(shell_cwd))}", output=False)
+    if process_cwd:
+        os.chdir(process_cwd)
 
 
 @command("fork", completer=_complete_fork)

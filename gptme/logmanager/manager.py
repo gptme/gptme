@@ -3228,7 +3228,23 @@ class LogManager:
                 raise
         self._sync_root = sync_root
         self.chat_id = name
+        self._point_files_at_copy(source, dest)
         self.write()
+
+    def _point_files_at_copy(self, source: Path, dest: Path) -> None:
+        """Name the fork's own copies of attached files, not the original's."""
+        from .fork import point_messages_at_workspace_copy
+
+        for logs in (
+            self._branches,
+            self._views,
+            self._main_lossless,
+            self._branch_lossless_logs,
+        ):
+            for name, log in list(logs.items()):
+                messages = point_messages_at_workspace_copy(log.messages, source, dest)
+                if any(new is not old for new, old in zip(messages, log.messages)):
+                    logs[name] = log.replace(messages=messages)
 
     @staticmethod
     def _copy_logdir(source: Path, dest: Path) -> None:

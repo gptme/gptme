@@ -309,6 +309,9 @@ def point_messages_at_workspace_copy(
     result = []
     for msg in messages:
         moved = {str(f): str(move(f)) for f in msg.files}
+        if all(old == new for old, new in moved.items()):
+            result.append(msg)
+            continue
         result.append(
             replace(
                 msg,
