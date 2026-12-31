@@ -711,9 +711,14 @@ def _task_from_conversation(
     if owner is not None and a2a_peers.task_active(task_id):
         # Includes approval waits and unknown workers after server restart.
         state = "TASK_STATE_WORKING"
-    elif SessionManager._conversation_busy(
-        task_id, sessions
-    ) or SessionManager._pending_continuations.get(task_id):
+    elif (
+        SessionManager.conversation_generating(task_id)
+        or SessionManager.command_is_active(task_id)
+        or SessionManager.conversation_pending_call_cleanup(task_id)
+        or any(session.pending_tools for session in sessions)
+        or SessionManager.conversation_executing_current_tools(task_id)
+        or SessionManager._pending_continuations.get(task_id)
+    ):
         state = "TASK_STATE_WORKING"
     elif latest_session and latest_session.last_error:
         state = "TASK_STATE_FAILED"

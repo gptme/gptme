@@ -105,3 +105,31 @@ def test_successful_later_step_supersedes_older_error():
 
     state = _latest_session_state(conversation_id)
     assert state == {"id": succeeded.id, "generating": False, "last_error": None}
+
+
+def test_revoked_tool_does_not_hide_replacement_answer(client, blocked_model):  # noqa: F811
+    blocked_model.release.set()
+    task = client.post("/api/a2a", json=_send("replacement question")).get_json()[
+        "result"
+    ]["task"]
+    conversation_id = task["id"]
+    worker = SessionManager.latest_step_session(conversation_id)
+    assert worker is not None
+    worker._executing_tools.add("revoked-call")
+    worker._executing_tool_epochs["revoked-call"] = worker.step_seq - 1
+    worker._revoked_tools.add("revoked-call")
+    try:
+        got = client.post(
+            "/api/a2a",
+            json={
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "GetTask",
+                "params": {"id": conversation_id},
+            },
+        ).get_json()["result"]["task"]
+        assert got["status"]["state"] == "TASK_STATE_COMPLETED"
+    finally:
+        worker._executing_tools.discard("revoked-call")
+        worker._executing_tool_epochs.pop("revoked-call", None)
+        worker._revoked_tools.discard("revoked-call")
