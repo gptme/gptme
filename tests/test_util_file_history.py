@@ -370,6 +370,52 @@ def test_undo_prints_no_escape_sequence_of_the_model(
     assert "bad record \\x1b]52" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("next_turn", [False, True])
+def test_undo_names_what_stays_of_a_compacted_turn(
+    manager, tmp_path, capsys, monkeypatch, next_turn
+):
+    from gptme.commands.base import CommandContext
+    from gptme.commands.session import cmd_undo
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    early = tmp_path / "early.txt"
+    write_text_preserving_original(early, "new\n", newline="\n")
+    manager.append(Message("assistant", "```shell\ntouch summarised.txt\n```"))
+    # The view keeps neither the message that started the turn nor that command.
+    manager.create_view("compacted-001", [Message("system", "Summary so far.")])
+    manager.switch_view("compacted-001")
+    manager.append(Message("assistant", "```shell\ntouch removed.txt\n```"))
+    if next_turn:
+        manager.append(Message("user", "next"))
+    n = "2" if next_turn else "1"
+    cmd_undo(CommandContext(args=[n], full_args=n, manager=manager))
+
+    out = capsys.readouterr().out
+    named = [line for line in out.splitlines() if "may have changed files" in line]
+    assert named == [
+        "Not taken back, this command may have changed files: touch removed.txt"
+    ]
+    assert "changed 1 file(s), which stay as they are" in out
+    assert str(early.resolve()) in out
+    assert early.read_text() == "new\n"
+
+
+def test_undoing_a_whole_turn_after_compaction_names_no_earlier_one(
+    manager, tmp_path, capsys, monkeypatch
+):
+    from gptme.commands.base import CommandContext
+    from gptme.commands.session import cmd_undo
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    write_text_preserving_original(tmp_path / "early.txt", "new\n", newline="\n")
+    manager.create_view("compacted-001", [Message("system", "Summary so far.")])
+    manager.switch_view("compacted-001")
+    manager.append(Message("user", "next"))
+    manager.append(Message("assistant", "ok"))
+    cmd_undo(CommandContext(args=["2"], full_args="2", manager=manager))
+    assert "early.txt" not in capsys.readouterr().out
+
+
 def test_turns_of_tail_cuts_only_the_turn_it_enters():
     u1, a1, u2, a2 = (
         Message("user", "one"),
