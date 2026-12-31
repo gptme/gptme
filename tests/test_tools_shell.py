@@ -4012,6 +4012,11 @@ def two_folders(tmp_path: Path, monkeypatch) -> Generator[ShellSession, None, No
         "set -e; readonly CDPATH=$ELSEWHERE",
         "declare -n CDPATH=place; readonly place=$ELSEWHERE",
         "declare -rx CDPATH=$ELSEWHERE; export PATH=/nowhere",
+        "declare -n CDPATH=OLDPWD",
+        "declare -rn CDPATH=OLDPWD",
+        "declare -n CDPATH=place; declare -n place=OLDPWD",
+        "declare -n OLDPWD=CDPATH",
+        "declare -rn OLDPWD=CDPATH",
     ],
 )
 def test_no_command_changes_where_a_later_cd_goes(
@@ -4025,10 +4030,15 @@ def test_no_command_changes_where_a_later_cd_goes(
         )
         assert code == 0
         # The model is told once that a new bash took over.
-        replaced = "readonly" in setup or "-rx" in setup
+        replaced = "readonly CDPATH" in setup or "declare -r" in setup
         assert ("a new bash took over" in err) == (replaced and attempt == 0)
         assert "background jobs" not in err  # there are none
         assert out.split() == [str((tmp_path / "work" / "src").resolve()), "yes"]
+
+
+def test_a_name_reference_loses_no_other_variable(two_folders: ShellSession):
+    two_folders.run("place=kept; declare -n CDPATH=place", output=False)
+    assert two_folders.run("echo $place", output=False) == (0, "kept", "")
 
 
 def test_a_later_cd_does_not_go_to_a_variable(

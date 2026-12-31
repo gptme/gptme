@@ -1752,8 +1752,13 @@ class ShellSession:
         # Someone who starts gptme with a CDPATH keeps it: `cd src` is not trusted then.
         if "CDPATH" not in os.environ:
             payload = (
-                b"builtin shopt -u cdable_vars; builtin unset -v CDPATH 2>/dev/null || "
-                b"{ builtin echo '[gptme] CDPATH was readonly, so a new bash took over. "
+                # `unset -v` follows a name reference: `declare -n CDPATH=PATH`. And with
+                # `declare -n OLDPWD=CDPATH`, each `cd` sets CDPATH.
+                b"builtin shopt -u cdable_vars; { "
+                b"! builtin test -R CDPATH || builtin unset -n CDPATH; } 2>/dev/null && "
+                b"{ ! builtin test -R OLDPWD || builtin unset -n OLDPWD; } 2>/dev/null && "
+                b"builtin unset -v CDPATH 2>/dev/null || "
+                b"{ builtin echo '[gptme] CDPATH or OLDPWD was readonly, so a new bash took over. "
                 b"Functions, aliases, unexported variables, shell options and traps are "
                 b"gone.' >&2; __gptme_jobs=$(builtin jobs -pr); "
                 b'builtin test -z "$__gptme_jobs" || '
