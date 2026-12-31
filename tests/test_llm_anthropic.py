@@ -1300,6 +1300,9 @@ class TestRequiresAdaptiveThinking:
             "claude-opus-4-8",
             "anthropic/claude-opus-4-8",
             "openrouter/anthropic/claude-opus-4-8",
+            "claude-opus-5",
+            "claude-sonnet-5",
+            "anthropic/claude-sonnet-5-20260701",
             "claude-sonnet-5-5",
             "anthropic/claude-sonnet-5-5-20260928",
             "claude-opus-5-5",
@@ -2308,9 +2311,30 @@ def test_haiku_reasoning_off_is_explicit(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 @pytest.mark.parametrize(
+    "model", ["claude-opus-5", "claude-sonnet-5", "claude-sonnet-5-0"]
+)
+@pytest.mark.parametrize(
+    ("reasoning", "thinking"),
+    [
+        ("1", {"type": "adaptive", "display": "summarized"}),
+        ("0", {"type": "disabled"}),
+    ],
+)
+def test_claude_5_0_never_sends_budget_tokens(model, reasoning, thinking, monkeypatch):
+    """Opus 5 and Sonnet 5 answer 400 to budget_tokens, and think if left alone."""
+    monkeypatch.setenv("GPTME_REASONING", reasoning)
+    meta = llm_anthropic.get_model(f"anthropic/{model}")
+    enabled = llm_anthropic._should_use_thinking(meta, None)
+    assert _build_thinking_param(model, enabled, 16000) == thinking
+
+
+@pytest.mark.parametrize(
     ("model", "limit", "expected"),
     [
         ("claude-haiku-5-5", 1279, False),
+        ("claude-opus-5", 128, False),
+        ("claude-sonnet-5-20260701", 128, False),
+        ("claude-sonnet-5", 8192, True),
         ("anthropic/claude-haiku-5-5-20261007", 128, False),
         ("claude-haiku-5-5", 1280, True),
         ("claude-haiku-5-5", 8192, True),

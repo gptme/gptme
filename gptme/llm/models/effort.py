@@ -30,17 +30,19 @@ def reasoning_effort_levels(model: ModelMeta) -> list[str]:
     if is_kimi_k3(model):
         return kimi_k3_effort_levels(model)
     if provider == "anthropic":
+        # https://platform.claude.com/docs/en/build-with-claude/effort
+        # "opus-5" and "sonnet-5" cover 5, 5.5 and 5.6.
         if (
             "opus-4-7" in name
             or "opus-4-8" in name
-            or "opus-5-5" in name
-            or "opus-5-6" in name
-            or "sonnet-5-5" in name
-            or "sonnet-5-6" in name
+            or "opus-5" in name
+            or "sonnet-5" in name
             or "haiku-5-5" in name
             or "fable-5" in name
         ):
             return ["low", "medium", "high", "xhigh", "max"]
+        if "opus-4-6" in name or "sonnet-4-6" in name:
+            return ["low", "medium", "high", "max"]
         return ["low", "medium", "high"]
     if provider == "openrouter":
         # OpenRouter translates these common levels to upstream budgets. Do not

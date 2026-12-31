@@ -114,6 +114,97 @@ def test_stream_metadata_keeps_message_start_input_tokens(monkeypatch):
     }
 
 
+def _text_block(index, text):
+    return [
+        {
+            "type": "content_block_start",
+            "index": index,
+            "content_block": {"type": "text", "text": ""},
+        },
+        {
+            "type": "content_block_delta",
+            "index": index,
+            "delta": {"type": "text_delta", "text": text},
+        },
+        {"type": "content_block_stop", "index": index},
+    ]
+
+
+def test_native_web_search_query_stays_out_of_the_reply(monkeypatch, caplog):
+    """Anthropic runs the search itself; its arguments are not reply text."""
+    search = [
+        {
+            "type": "content_block_start",
+            "index": 1,
+            "content_block": {
+                "type": "server_tool_use",
+                "id": "srvtoolu_1",
+                "name": "web_search",
+                "input": {},
+            },
+        },
+        *(
+            {
+                "type": "content_block_delta",
+                "index": 1,
+                "delta": {"type": "input_json_delta", "partial_json": part},
+            }
+            for part in ('{"query": "gptme', ' news"}')
+        ),
+        {"type": "content_block_stop", "index": 1},
+        {
+            "type": "content_block_start",
+            "index": 2,
+            "content_block": {
+                "type": "web_search_tool_result",
+                "tool_use_id": "srvtoolu_1",
+                "content": [
+                    {
+                        "type": "web_search_result",
+                        "url": "https://example.com",
+                        "title": "T",
+                        "encrypted_content": "ENC",
+                        "page_age": None,
+                    }
+                ],
+            },
+        },
+        {"type": "content_block_stop", "index": 2},
+    ]
+    events = [
+        EVENTS[0],
+        *_text_block(0, "Let me search. "),
+        *search,
+        *_text_block(3, "Here is the news."),
+        *EVENTS[-2:],
+    ]
+    client = anthropic.Anthropic(
+        api_key="sk-test",
+        http_client=httpx.Client(
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(
+                    200,
+                    headers={"content-type": "text/event-stream"},
+                    content=_sse(events),
+                )
+            )
+        ),
+        max_retries=0,
+    )
+    monkeypatch.setattr(llm_anthropic, "_anthropic", client)
+
+    reply = "".join(
+        llm_anthropic.stream(
+            [Message("system", "sys"), Message("user", "hi")],
+            "claude-sonnet-4-6",
+            None,
+        )
+    )
+
+    assert reply == "Let me search. Here is the news."
+    assert "Unknown" not in caplog.text
+
+
 def test_merge_stream_usage_prefers_delta_values_when_present():
     start = SimpleNamespace(
         input_tokens=10,
