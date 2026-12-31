@@ -1011,16 +1011,60 @@ def _reject_unquoted_operators(raw: str) -> None:
         i += 1
 
 
+def _expand_unquoted_tilde(raw: str) -> str:
+    """Expand ``~`` prefixes only where the shell would: unquoted word starts."""
+    out: list[str] = []
+    quote = ""
+    at_word_start = True
+    i = 0
+    while i < len(raw):
+        ch = raw[i]
+        if quote:
+            out.append(ch)
+            if ch == quote:
+                quote = ""
+            elif ch == "\\" and quote == '"' and i + 1 < len(raw):
+                out.append(raw[i + 1])
+                i += 1
+            i += 1
+            continue
+        if ch in "\"'":
+            quote = ch
+            at_word_start = False
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "\\":
+            out.append(ch)
+            at_word_start = False
+            i += 1
+            if i < len(raw):
+                out.append(raw[i])
+                i += 1
+            continue
+        if ch.isspace():
+            out.append(ch)
+            at_word_start = True
+            i += 1
+            continue
+        if at_word_start and ch == "~":
+            match = re.match(r"~[^/\s\"']*", raw[i:])
+            assert match is not None
+            prefix = match.group(0)
+            expanded = os.path.expanduser(prefix)
+            out.append(expanded)
+            i += len(prefix)
+            at_word_start = False
+            continue
+        out.append(ch)
+        at_word_start = False
+        i += 1
+    return "".join(out)
+
+
 def _join_command(positional: list[str]) -> str:
     """Join command tokens into the command string run by the worker."""
-    # shlex.join quotes ``~/...``, which stops the shell from expanding it.
-    # The content was parsed with shlex.split, so expand a leading tilde here
-    # like the shell would for an unquoted word.
-    expanded = [
-        os.path.expanduser(token) if token == "~" or token.startswith("~/") else token
-        for token in positional
-    ]
-    return shlex.join(expanded)
+    return shlex.join(positional)
 
 
 def _require_safe_command(command: str) -> None:
@@ -1033,7 +1077,7 @@ def _require_safe_command(command: str) -> None:
 def _command_from_watch_content(content: str) -> str | None:
     """Return the inner shell command for ``run``/``until``/``stream``, else None."""
     try:
-        tokens = shlex.split(content or "")
+        tokens = shlex.split(_expand_unquoted_tilde(content or ""))
     except ValueError:
         return None
     if not tokens or tokens[0] not in ("run", "until", "stream"):
@@ -1306,7 +1350,7 @@ def _watch(
     manager = LogManager.get_current_log()
     logdir = getattr(manager, "logdir", None) if manager else None
     branch = getattr(manager, "current_branch", "main")
-    tokens = shlex.split(code or "")
+    tokens = shlex.split(_expand_unquoted_tilde(code or ""))
     if not tokens:
         raise ValueError(
             "usage: watch <run|until|stream|timer|tmux|list|cancel|wait> ..."

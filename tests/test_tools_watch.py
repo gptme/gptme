@@ -1987,13 +1987,3 @@ def test_until_reprobes_in_session_workspace(session_workspaces):
     assert w.fired
     assert not w.expired
     assert "condition met" in w.events[-1]
-
-
-def test_join_command_expands_leading_tilde(monkeypatch):
-    from gptme.tools.watch import _join_command
-
-    monkeypatch.setenv("HOME", "/tmp/watch-home")
-    assert (
-        _join_command(["python3", "~/probe.py"]) == "python3 /tmp/watch-home/probe.py"
-    )
-    assert _join_command(["echo", "a~b"]) == "echo 'a~b'"
