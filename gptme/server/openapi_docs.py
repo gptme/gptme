@@ -915,7 +915,9 @@ class ChatConfig(BaseModel):
         None,
         description=(
             "Base prompt selection (full, short, none, or custom text). "
-            "Null restores the workspace's [prompt] system default."
+            "Changing a saved selection to null restores the workspace's [prompt] "
+            "system default. Unchanged values, including null, preserve startup "
+            "prompt choices."
         ),
     )
     approval_policy: str | None = Field(

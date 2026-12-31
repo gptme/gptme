@@ -126,12 +126,53 @@ def test_rebuild_keeps_cli_choices(client: FlaskClient, tmp_path: Path) -> None:
     assert has_no_workspace(messages)
 
 
-@pytest.mark.parametrize("prompt", [None, "short"])
-def test_explicit_prompt_patch_supersedes_cli_system(
-    client: FlaskClient, tmp_path: Path, prompt: str | None
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"name": "Renamed"},
+        {"model": "openai/gpt-4o"},
+        {"tools": ["shell"]},
+        {"interactive": False},
+    ],
+    ids=["rename", "model", "tools", "interactive"],
+)
+@pytest.mark.parametrize("prompt", [None, "full"])
+def test_full_config_echo_keeps_cli_choices(
+    client: FlaskClient, tmp_path: Path, change: dict, prompt: str | None
 ) -> None:
     (tmp_path / "AGENTS.md").write_text(RULES, encoding="utf-8")
-    cid = _create(client, tmp_path)
+    options = {"prompt": prompt} if prompt is not None else {}
+    cid = _create(client, tmp_path, **options)
+    _restart_like_cli(cid, ResumePromptArgs(PIRATE, "selective", []))
+    before = _messages(cid)
+
+    config = client.get(f"/api/v2/conversations/{cid}/config").get_json()
+    # Schema-based clients may materialize an omitted nullable field as null.
+    config["chat"]["prompt"] = prompt
+    config["chat"].update(change)
+    response = client.patch(f"/api/v2/conversations/{cid}/config", json=config)
+    assert response.status_code == 200, response.get_json()
+    if "name" in change:
+        assert _messages(cid) == before
+    for update in ({"interactive": False}, {"interactive": True}):
+        _patch(client, cid, update)
+        messages = _messages(cid)
+        assert messages[0].content.startswith(PIRATE)
+        assert RULES not in _system_text(cid)
+        assert has_no_workspace(messages)
+        assert [m.content for m in messages if m.role == "user"] == ["hi"]
+
+
+@pytest.mark.parametrize(
+    ("initial_prompt", "prompt"), [(None, "short"), ("full", "short"), ("full", None)]
+)
+def test_explicit_prompt_patch_supersedes_cli_system(
+    client: FlaskClient, tmp_path: Path, initial_prompt: str | None, prompt: str | None
+) -> None:
+    (tmp_path / "AGENTS.md").write_text(RULES, encoding="utf-8")
+    # Null resets a persisted selection; echoing an already-null value does not.
+    options = {"prompt": initial_prompt} if initial_prompt is not None else {}
+    cid = _create(client, tmp_path, **options)
     _restart_like_cli(cid, ResumePromptArgs(PIRATE, "selective", []))
 
     _patch(client, cid, {"prompt": prompt})

@@ -222,7 +222,10 @@ def test_server_settings_can_set_prompt_without_system_messages(
     cid = f"missing-system-prompt-{uuid4().hex}"
     created = client.put(
         f"/api/v2/conversations/{cid}",
-        json={"config": {"chat": {"workspace": str(project), "tools": []}}},
+        json={
+            "prompt": "full",
+            "config": {"chat": {"workspace": str(project), "tools": []}},
+        },
     )
     assert created.status_code == 200, created.get_json()
     # Existing/imported transcripts need not contain a startup system prompt.
@@ -248,6 +251,38 @@ def test_server_settings_can_set_prompt_without_system_messages(
     assert [m["content"] for m in after if m["role"] == "user"] == (
         ["Keep this question"] if initial_message else []
     )
+
+
+@pytest.mark.parametrize("initial_message", [False, True])
+@pytest.mark.parametrize("prompt", [None, "short"])
+def test_unchanged_prompt_echo_leaves_transcript_alone(
+    client: FlaskClient, project: Path, initial_message: bool, prompt: str | None
+) -> None:
+    from gptme.logmanager import Log, LogManager
+    from gptme.message import Message
+
+    cid = f"unchanged-prompt-{uuid4().hex}"
+    options = {"prompt": prompt} if prompt is not None else {}
+    created = client.put(
+        f"/api/v2/conversations/{cid}",
+        json={
+            "config": {"chat": {"workspace": str(project), "tools": []}},
+            **options,
+        },
+    )
+    assert created.status_code == 200, created.get_json()
+    messages = [Message("user", "Keep this question")] if initial_message else []
+    with LogManager.load(cid, lock=True) as manager:
+        manager.log = Log(messages)
+        manager.write()
+
+    config = client.get(f"/api/v2/conversations/{cid}/config").get_json()
+    config["chat"].update(prompt=prompt, name="Renamed")
+    patched = client.patch(f"/api/v2/conversations/{cid}/config", json=config)
+    assert patched.status_code == 200, patched.get_json()
+    assert patched.get_json()["config"]["chat"].get("prompt") == prompt
+    with LogManager.load(cid, lock=True) as manager:
+        assert manager.log.messages == messages
 
 
 @pytest.mark.parametrize("origin", ["terminal", "server-hint-disabled"])
@@ -373,9 +408,7 @@ def test_server_settings_none_removes_webui_hint(
     )
     # Temporarily disabling the hint does not lose its conversation provenance.
     monkeypatch.setenv("GPTME_SERVE_HTML_HINT", "true")
-    reenabled = client.patch(
-        f"/api/v2/conversations/{cid}/config", json={"chat": {"prompt": "full"}}
-    )
+    reenabled = client.patch(f"/api/v2/conversations/{cid}/config", json={"chat": {}})
     assert reenabled.status_code == 200, reenabled.get_json()
     final = client.get(f"/api/v2/conversations/{cid}").get_json()["log"]
     assert sum("Output format:" in m["content"] for m in final) == 1

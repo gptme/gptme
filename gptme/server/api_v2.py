@@ -5256,6 +5256,7 @@ def api_conversation_config_patch(conversation_id: str):
 
         tools = get_tools()
 
+        prompt_changed = chat_config.prompt != existing_config.prompt
         if (
             manager.log.messages
             and manager.log.messages[0].role == "system"
@@ -5263,9 +5264,9 @@ def api_conversation_config_patch(conversation_id: str):
                 not changed_fields  # an empty patch asks for a fresh prompt
                 or _startup_prompt_affected(existing_config, chat_config)
             )
-        ) or (isinstance(chat_patch, dict) and "prompt" in chat_patch):
-            # An explicit prompt change also initializes empty/user-only logs;
-            # unrelated settings retain their existing no-system-message behavior.
+        ) or prompt_changed:
+            # A changed selection also initializes empty/user-only logs; an
+            # unchanged value in a settings echo leaves their transcript alone.
             # Remove leading system messages and replace with new ones
             # Use immutable Log interface instead of mutating the frozen dataclass's list
             first_non_system = 0
@@ -5318,17 +5319,17 @@ def api_conversation_config_patch(conversation_id: str):
             prompt_args = saved_prompt_args(
                 manager.log.messages, chat_system_prompt=existing_config.system_prompt
             )
-            if isinstance(chat_patch, dict) and "prompt" in chat_patch:
-                # Explicit selection/reset supersedes a saved CLI --system, but
-                # retains its workspace context selection.
+            if prompt_changed:
+                # Only a changed selection supersedes a saved CLI --system.
+                # Null resets a non-null choice; an already-null echo keeps it.
                 prompt_args = replace(prompt_args, system_prompt=None)
-            prompt = (
-                chat_config.prompt
-                if chat_config.prompt is not None
-                else prompt_args.system_prompt
-                or (config.project.system if config.project else None)
-                or "full"
-            )
+            prompt = prompt_args.system_prompt
+            if prompt is None:
+                prompt = (
+                    chat_config.prompt
+                    if chat_config.prompt is not None
+                    else (config.project.system if config.project else None) or "full"
+                )
             new_system_msgs = list(
                 get_prompt(
                     prompt=prompt,
