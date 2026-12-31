@@ -1,11 +1,14 @@
 """How the gh tool reads its arguments, from a parsed block and from a direct call."""
 
+import shutil
 from unittest.mock import patch
 
 import pytest
 
 from gptme.tools import ToolUse, init_tools
 from gptme.tools.gh import execute_gh
+
+pytestmark = pytest.mark.skipif(shutil.which("gh") is None, reason="needs gh CLI")
 
 
 @pytest.mark.parametrize(
