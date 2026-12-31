@@ -457,25 +457,37 @@ def select_from_touch_map(
     changed_set = set(changed)
     came_or_went = _with_parents(before) ^ _with_parents(after)
     chosen: dict[str, str] = {}
+    covered: set[str] = set()
     for test in sorted(tests):
         touched = touch_map["tests"].get(test)
         if touched is None:
             chosen[test] = "not in the map"
         elif touched == "always":
             chosen[test] = "always runs"
-        elif test in changed_set:
-            chosen[test] = "changed itself"
         elif isinstance(touched, dict):
             paths = _with_parents(touched.get("touched") or ())
             listed = set(touched.get("listed") or ())
+            listed_changes = {
+                p for p in came_or_went if (os.path.dirname(p) or ".") in listed
+            }
+            covered.update(paths & changed_set)
+            covered.update(
+                p for p in changed_set if _with_parents([p]) & listed_changes
+            )
             if hits := sorted(paths & (changed_set | came_or_went)):
                 chosen[test] = f"touches {hits[0]}"
-            elif hits := sorted(
-                p for p in came_or_went if (os.path.dirname(p) or ".") in listed
-            ):
+            elif hits := sorted(listed_changes):
                 chosen[test] = f"lists the directory of {hits[0]}"
         else:
             chosen[test] = "unrecognized map entry"
+        if test in changed_set:
+            chosen.setdefault(test, "changed itself")
+    # Always/unmapped tests are not evidence that a changed file is covered.
+    for path in sorted(changed_set - covered):
+        if path.startswith(TESTED_ROOTS) and not _is_test_filename(
+            path.rsplit("/", 1)[-1]
+        ):
+            return None, [f"{path}: no test found for it, running all"]
     reasons = [f"{t}: {chosen[t]}" for t in sorted(chosen)]
     return sorted(chosen), reasons
 

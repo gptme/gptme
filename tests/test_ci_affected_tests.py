@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -326,6 +327,103 @@ def test_select_from_touch_map_hits_always_unmapped_and_listed() -> None:
     assert "tests/test_b.py: lists the directory of docs/new.md" in reasons
     assert "tests/test_always.py: always runs" in reasons
     assert "tests/test_new.py: not in the map" in reasons
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("root", cat.TESTED_ROOTS)
+@pytest.mark.parametrize("change", ["modified", "added", "deleted"])
+@pytest.mark.parametrize("suffix", ["py", "txt"])
+def test_cli_touch_map_uncovered_file_runs_all(
+    repo: Path, root: str, change: str, suffix: str
+) -> None:
+    # Use the workflow's --base/--touch-map/--touch-map-ref invocation, with a
+    # real diff. A mapped change and an always-test must not hide an uncovered one.
+    uncovered = f"{root}uncovered.{suffix}"
+    if change != "added":
+        _write(repo, uncovered, "before\n")
+    subprocess.run(["git", "init", "-q", "-b", "test-fixture", str(repo)], check=True)
+    for key, value in (("user.name", "Bob"), ("user.email", "bob@superuserlabs.org")):
+        subprocess.run(["git", "config", key, value], cwd=repo, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "base"], cwd=repo, check=True)
+    if change == "deleted":
+        (repo / uncovered).unlink()
+    else:
+        _write(repo, uncovered, "after\n")
+    _write(repo, "gptme/other.py", "CHANGED = True\n")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "change"], cwd=repo, check=True)
+    touch_tests: dict[str, object] = {
+        test: {"touched": [test], "listed": []}
+        for test in cat.discover_test_files(cat.DEFAULT_ROOTS)
+    }
+    touch_tests["tests/test_b.py"] = "always"
+    touch_tests["tests/test_other.py"] = {"touched": ["gptme/other.py"], "listed": []}
+    touch_map = {"version": 1, "commit": "HEAD^1", "tests": touch_tests}
+    map_path = repo / "map.json"
+    map_path.write_text(json.dumps(touch_map))
+    for extra in ([], ["--touch-map", str(map_path), "--touch-map-ref", "FETCH_HEAD"]):
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(_SCRIPTS / "ci_affected_tests.py"),
+                "--base",
+                "HEAD^1",
+                *extra,
+            ],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert result.stdout == "ALL\n", result.stderr
+        assert uncovered in result.stderr
+        assert "running all" in result.stderr
+
+
+@pytest.mark.parametrize("entry", [{"touched": [], "listed": []}, "always", None])
+def test_touch_map_uncovered_module_runs_all_even_with_no_recorded_tests(
+    entry: object,
+) -> None:
+    touch_map = {"version": 1, "tests": {"tests/test_a.py": entry}}
+    result = cat.select_from_touch_map(
+        touch_map, ["gptme/foo.py"], set(), set(), ["tests/test_a.py"]
+    )
+    assert result == (None, ["gptme/foo.py: no test found for it, running all"])
+
+
+def test_touch_map_listed_new_directory_covers_added_file_not_modified_file() -> None:
+    touch_map = {
+        "version": 1,
+        "tests": {"tests/test_docs.py": {"touched": [], "listed": ["docs"]}},
+    }
+    before = {"docs/old.md"}
+    after = before | {"docs/new/page.md"}
+    result = cat.select_from_touch_map(
+        touch_map, ["docs/new/page.md"], before, after, ["tests/test_docs.py"]
+    )
+    assert result is not None and result[0] == ["tests/test_docs.py"]
+    # A hit for one new directory does not cover an existing sibling's contents.
+    result = cat.select_from_touch_map(
+        touch_map,
+        ["docs/old.md", "docs/new/page.md"],
+        before,
+        after,
+        ["tests/test_docs.py"],
+    )
+    assert result == (None, ["docs/old.md: no test found for it, running all"])
+
+
+def test_touch_map_changed_test_and_unrelated_paths_keep_selective_behavior() -> None:
+    touch_map = {"version": 1, "tests": {"tests/test_a.py": {"touched": []}}}
+    result = cat.select_from_touch_map(
+        touch_map,
+        ["tests/test_a.py", "tests/test_gone.py", "webui/src/App.tsx"],
+        set(),
+        set(),
+        ["tests/test_a.py"],
+    )
+    assert result == (["tests/test_a.py"], ["tests/test_a.py: changed itself"])
 
 
 def test_select_from_touch_map_full_run_path_returns_all() -> None:
