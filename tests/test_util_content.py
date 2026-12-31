@@ -234,3 +234,11 @@ $(echo "debug output")
     def test_removes_xml_tags_with_namespace(self) -> None:
         content = "Before <catalog:item>Book</catalog:item> After"
         assert extract_content_summary(content) == "Before After"
+
+    def test_self_closing_tag_preserves_following_text(self) -> None:
+        content = "Use <note /> marker. Then <note>Book</note> after"
+        assert extract_content_summary(content) == "Use marker. Then after"
+
+    def test_removes_xml_tags_with_mixed_case(self) -> None:
+        content = "Before <Note>Book</note> After"
+        assert extract_content_summary(content) == "Before After"
