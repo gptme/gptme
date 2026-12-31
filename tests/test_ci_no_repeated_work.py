@@ -259,3 +259,178 @@ def test_lint_failure_in_merge_group_cancels_matching_sha_test_run(
         "repos/gptme/gptme/actions/runs/2001/cancel",
         "repos/gptme/gptme/actions/runs/2003/cancel",
     ]
+
+
+def test_webui_master_changes_pathspecs_match_pull_request_paths() -> None:
+    """Master change-detection pathspecs must stay in sync with pull_request.paths."""
+    wf = yaml.safe_load((ROOT / ".github/workflows/webui.yml").read_text())
+    pr_paths = wf[True]["pull_request"]["paths"]
+    expected_pathspecs = [p[:-2] if p.endswith("/**") else p for p in pr_paths]
+
+    changes = wf["jobs"]["changes"]
+    assert changes["if"] == "github.event_name == 'push'"
+    assert changes["permissions"] == {"contents": "read", "actions": "read"}
+
+    build = wf["jobs"]["build"]
+    assert build["needs"] == "changes"
+    assert (
+        build["if"]
+        == "${{ !cancelled() && needs.changes.result != 'failure' && needs.changes.outputs.run != 'false' }}"
+    )
+
+    step = next(s for s in changes["steps"] if s.get("id") == "check")
+    assert step["working-directory"] == "."
+    script = step["run"]
+    # Extract the pathspecs listed after `git diff --quiet "$base_sha" "$HEAD_SHA" --`.
+    after = script.split('git diff --quiet "$base_sha" "$HEAD_SHA" --', 1)[1]
+    before_then = after.split("\nthen", 1)[0]
+    actual_pathspecs = [
+        tok.strip() for tok in before_then.replace("\\", " ").split() if tok.strip()
+    ]
+    assert actual_pathspecs == expected_pathspecs
+
+
+@pytest.mark.skipif(
+    not (shutil.which("bash") and shutil.which("jq") and shutil.which("git")),
+    reason="requires bash, jq, and git",
+)
+def test_webui_master_changes_gate_behavior(tmp_path: Path) -> None:
+    """Execute webui.yml's master change-detection step verbatim against a real git repo."""
+    wf = yaml.safe_load((ROOT / ".github/workflows/webui.yml").read_text())
+    step = next(s for s in wf["jobs"]["changes"]["steps"] if s.get("id") == "check")
+    script = step["run"]
+
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+
+    git_env = {
+        **os.environ,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_AUTHOR_NAME": "CI",
+        "GIT_AUTHOR_EMAIL": "ci@example.com",
+        "GIT_COMMITTER_NAME": "CI",
+        "GIT_COMMITTER_EMAIL": "ci@example.com",
+    }
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", *args],
+            cwd=repo_dir,
+            env=git_env,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+
+    git("init", "-b", "master")
+
+    def commit_file(rel: str, content: str, msg: str) -> str:
+        target = repo_dir / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
+        git("add", rel)
+        git("commit", "--no-verify", "-m", msg)
+        return git("rev-parse", "HEAD")
+
+    c1 = commit_file("webui/src/App.tsx", "v1\n", "initial webui")
+    c2 = commit_file("gptme/tools/shell.py", "v1\n", "unrelated python change")
+    c3 = commit_file("gptme/server/api_v2.py", "v1\n", "server change")
+    c4 = commit_file("docs/index.rst", "v1\n", "docs only after server change")
+
+    def run_gate(
+        case_name: str, head_sha: str, runs: list[dict[str, object]] | None
+    ) -> str:
+        case_dir = tmp_path / case_name
+        case_dir.mkdir()
+        endpoint = "repos/gptme/gptme/actions/workflows/webui.yml/runs?branch=master&event=push&status=completed&per_page=20"
+        responses = {} if runs is None else {endpoint: runs}
+        bin_dir, _ = _install_stub_gh(case_dir, responses)
+        gh_out = case_dir / "github_output.txt"
+        gh_out.write_text("")
+        env = {
+            **os.environ,
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "HEAD_SHA": head_sha,
+            "CURRENT_RUN_ID": "9999",
+            "REPO": "gptme/gptme",
+            "REF_NAME": "master",
+            "GITHUB_OUTPUT": str(gh_out),
+        }
+        subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", script],
+            cwd=repo_dir,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        lines = dict(
+            line.split("=", 1)
+            for line in gh_out.read_text().splitlines()
+            if "=" in line
+        )
+        return lines["run"]
+
+    # 1. Unchanged WebUI/server inputs since last green run (ignoring cancelled intermediate) -> skip.
+    assert (
+        run_gate(
+            "skip_unchanged",
+            c2,
+            [
+                {"id": 9999, "conclusion": "success", "head_sha": c2},
+                {"id": 5002, "conclusion": "cancelled", "head_sha": c2},
+                {"id": 5001, "conclusion": "success", "head_sha": c1},
+            ],
+        )
+        == "false"
+    )
+
+    # 2. Intermediate server change across a cancelled run -> must run even on docs-only HEAD.
+    assert (
+        run_gate(
+            "detect_across_cancelled",
+            c4,
+            [
+                {"id": 6002, "conclusion": "cancelled", "head_sha": c3},
+                {"id": 6001, "conclusion": "success", "head_sha": c2},
+            ],
+        )
+        == "true"
+    )
+
+    # 3. Last non-cancelled run failed -> must run even when HEAD changed only unrelated files.
+    assert (
+        run_gate(
+            "fail_open_after_failure",
+            c2,
+            [
+                {"id": 7002, "conclusion": "cancelled", "head_sha": c2},
+                {"id": 7001, "conclusion": "failure", "head_sha": c1},
+            ],
+        )
+        == "true"
+    )
+
+    # 4. GitHub API error -> fail open.
+    assert run_gate("fail_open_api_error", c2, None) == "true"
+
+    # 5. Unknown/non-ancestor baseline SHA -> fail open.
+    assert (
+        run_gate(
+            "fail_open_unknown_sha",
+            c2,
+            [{"id": 8001, "conclusion": "success", "head_sha": "0" * 40}],
+        )
+        == "true"
+    )
+
+    # 6. All returned runs were cancelled -> fail open.
+    assert (
+        run_gate(
+            "fail_open_all_cancelled",
+            c2,
+            [{"id": 9001, "conclusion": "cancelled", "head_sha": c1}],
+        )
+        == "true"
+    )

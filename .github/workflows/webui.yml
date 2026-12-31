@@ -3,9 +3,11 @@ name: WebUI
 on:
   push:
     branches: [ master ]
-    # No `paths` on master pushes: release.yml judges only the runs on the release
-    # commit itself, and a path-filtered workflow creates no run at all, so an
-    # earlier commit's failure here would go unseen at a later docs-only HEAD.
+    # No top-level `paths` on master pushes: release.yml judges only the runs on
+    # the release commit itself, and a path-filtered workflow creates no run at
+    # all. Instead, the `changes` job runs on HEAD, fails open whenever the last
+    # non-cancelled master run did not succeed, and skips build/e2e/deploy only
+    # when none of the inputs below changed since that green run.
   pull_request:
     branches: [ master, 'dev/*' ]
     # ready_for_review is not in the default pull_request types; it starts the
@@ -40,7 +42,87 @@ defaults:
     working-directory: webui
 
 jobs:
+  changes:
+    name: Detect WebUI and server changes on master
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+        filter: blob:none
+
+    - name: Check whether WebUI inputs changed since last green master run
+      id: check
+      working-directory: .
+      env:
+        HEAD_SHA: ${{ github.sha }}
+        CURRENT_RUN_ID: ${{ github.run_id }}
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        REPO: ${{ github.repository }}
+        REF_NAME: ${{ github.ref_name }}
+      run: |
+        # Skip build/e2e/deploy on master pushes when none of WebUI's inputs
+        # changed since the last non-cancelled completed push run on this
+        # branch AND that run succeeded. Fails open to run=true on API error,
+        # missing/non-ancestor baseline, or any non-success previous verdict so
+        # a broken master never turns green silently for release.yml.
+        runs_json=$(gh api "repos/${REPO}/actions/workflows/webui.yml/runs?branch=${REF_NAME}&event=push&status=completed&per_page=20" 2>/dev/null || true)
+        if [ -z "$runs_json" ]; then
+          echo "run=true" >> "$GITHUB_OUTPUT"
+          echo "Could not read previous WebUI push runs; failing open."
+          exit 0
+        fi
+        latest=$(printf '%s\n' "$runs_json" | jq -r --argjson cur "$CURRENT_RUN_ID" '
+          [.workflow_runs[] | select(.id != $cur and .conclusion != "cancelled")]
+          | .[0] // empty
+          | "\(.conclusion // "") \(.head_sha // "")"
+        ' 2>/dev/null || true)
+        conclusion=${latest%% *}
+        base_sha=${latest#* }
+        if [ "$conclusion" != "success" ] || [ -z "$base_sha" ] || [ "$base_sha" = "$latest" ]; then
+          echo "run=true" >> "$GITHUB_OUTPUT"
+          echo "Last non-cancelled master WebUI run was '${conclusion:-none}'; running full WebUI."
+          exit 0
+        fi
+        if ! git cat-file -e "${base_sha}^{commit}" 2>/dev/null || ! git merge-base --is-ancestor "$base_sha" "$HEAD_SHA" 2>/dev/null; then
+          echo "run=true" >> "$GITHUB_OUTPUT"
+          echo "Baseline commit $base_sha is not a known ancestor of $HEAD_SHA; failing open."
+          exit 0
+        fi
+        # Keep this pathspec list in sync with on.pull_request.paths above
+        # (enforced by tests/test_ci_no_repeated_work.py).
+        # No pipe: `git diff | grep -q` can SIGPIPE git, which under pipefail
+        # reads as unchanged. `--quiet` exits 0 only when nothing changed.
+        if git diff --quiet "$base_sha" "$HEAD_SHA" -- \
+          webui/ \
+          media/chime.wav \
+          gptme/server/ \
+          pyproject.toml \
+          uv.lock \
+          Makefile \
+          scripts/validate_release_package.py \
+          .github/workflows/webui.yml \
+          .github/workflows/webui-visual-diff.yml \
+          .github/scripts/diff-screenshots.sh
+        then
+          echo "run=false" >> "$GITHUB_OUTPUT"
+          echo "Skipping WebUI build/e2e/deploy: no WebUI/server inputs changed since green run at $base_sha."
+        else
+          echo "run=true" >> "$GITHUB_OUTPUT"
+          echo "WebUI/server inputs changed since $base_sha; running full WebUI."
+        fi
+
   build:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result != 'failure' && needs.changes.outputs.run != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
