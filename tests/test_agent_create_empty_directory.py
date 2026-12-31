@@ -382,3 +382,105 @@ def test_replacement_during_copy_does_not_receive_template_metadata(
         assert path.stat().st_mtime_ns == original_metadata.st_mtime_ns
     assert error is not None
     assert "Failed to move the workspace" in str(error)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("interrupted", [False, True])
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission modes")
+def test_private_output_is_restricted_before_copying(
+    tmp_path: Path, monkeypatch, interrupted: bool
+):
+    """The real fork path must never publish a 0600 file as umask-derived 0644."""
+    from pathlib import Path
+    from stat import S_IMODE
+
+    tpl = _template(
+        tmp_path,
+        '#!/bin/sh\nset -e\nmkdir "$1"\ncp gptme.toml "$1/"\n'
+        'mkdir -m 700 "$1/private"\nprintf synthetic > "$1/private/.env"\n'
+        'chmod 600 "$1/private/.env"\n',
+    )
+    dest = tmp_path / "agent"
+    dest.mkdir()
+    observed = []
+    real_copy = shutil.copyfileobj
+
+    def observe_copy(src, dst, length=0):
+        if Path(dst.name) == dest / "private" / ".env":
+            dst.write(b"synthetic")
+            dst.flush()
+            observed.append(
+                (
+                    S_IMODE(os.fstat(dst.fileno()).st_mode),
+                    S_IMODE((dest / "private").stat().st_mode),
+                )
+            )
+            if interrupted:
+                raise OSError(errno.ENOSPC, "interrupted private copy")
+        return real_copy(src, dst, length)
+
+    monkeypatch.setattr(shutil, "copyfileobj", observe_copy)
+    previous_umask = os.umask(0o022)
+    try:
+        if interrupted:
+            with pytest.raises(WorkspaceError, match="Failed to move the workspace"):
+                _create(tpl, dest, fork_command="./scripts/fork.sh {path} {name}")
+        else:
+            _create(tpl, dest, fork_command="./scripts/fork.sh {path} {name}")
+    finally:
+        os.umask(previous_umask)
+    assert observed == [(0o600, 0o700)]
+    if interrupted:
+        assert list(dest.iterdir()) == []
+    else:
+        assert S_IMODE((dest / "private" / ".env").stat().st_mode) == 0o600
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("fail_later", [False, True])
+@pytest.mark.skipif(os.name == "nt", reason="POSIX read-only directories")
+def test_readonly_fork_output_success_and_rollback(
+    tmp_path: Path, monkeypatch, fail_later: bool
+):
+    """Actual 0555 output, without injecting a staging-deletion failure."""
+    from pathlib import Path
+    from stat import S_IMODE
+
+    if os.geteuid() == 0:
+        pytest.skip("Permission errors require a non-root user")
+    tpl = _template(
+        tmp_path,
+        '#!/bin/sh\nset -e\nmkdir "$1"\ncp gptme.toml "$1/"\n'
+        'mkdir "$1/readonly"\nprintf payload > "$1/readonly/data"\n'
+        'chmod 555 "$1/readonly"\nprintf last > "$1/z-last"\n',
+    )
+    dest = tmp_path / "agent"
+    dest.mkdir()
+    inode = dest.stat().st_ino
+    real_copy = shutil.copyfileobj
+
+    def fail_after_readonly(src, dst, length=0):
+        if Path(dst.name) == dest / "z-last":
+            raise OSError(errno.ENOSPC, "disk full after readonly directory")
+        return real_copy(src, dst, length)
+
+    try:
+        if fail_later:
+            with monkeypatch.context() as m:
+                m.setattr(shutil, "copyfileobj", fail_after_readonly)
+                with pytest.raises(
+                    WorkspaceError, match="Failed to move the workspace"
+                ):
+                    _create(tpl, dest, fork_command="./scripts/fork.sh {path} {name}")
+            assert list(dest.iterdir()) == []
+            _create(tpl, dest, fork_command="./scripts/fork.sh {path} {name}")
+        else:
+            _create(tpl, dest, fork_command="./scripts/fork.sh {path} {name}")
+        assert dest.stat().st_ino == inode
+        assert (dest / "readonly" / "data").read_text() == "payload"
+        assert S_IMODE((dest / "readonly").stat().st_mode) == 0o555
+        assert not list(tmp_path.glob(".agent.*"))
+    finally:
+        # Permit pytest to clean up even when demonstrating the original bug.
+        for path in tmp_path.rglob("readonly"):
+            path.chmod(0o755)

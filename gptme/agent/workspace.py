@@ -20,6 +20,7 @@ import shlex
 import shutil
 import stat
 import subprocess
+import tempfile
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -181,9 +182,13 @@ def create_workspace_from_template(
     # Clone beside the destination, not into the system's temp folder: that is
     # often mounted noexec, and the fork script runs from the clone. One level
     # down, so that ``detect_workspaces`` doesn't take the clone for an agent.
-    temp_root = path.with_name(f".{path.name}.{uuid.uuid4()}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    staging = tempfile.TemporaryDirectory(
+        prefix=f".{path.name}.", dir=path.parent, ignore_cleanup_errors=True
+    )
+    temp_root = Path(staging.name)
     temp_dir = temp_root / "template"
-    temp_dir.mkdir(parents=True, exist_ok=True)
+    temp_dir.mkdir()
 
     _success = False
     claim = path.with_name(f".{path.name}.creating")
@@ -286,7 +291,9 @@ def create_workspace_from_template(
     finally:
         # The fork script copies out of the clone, so the clone is left over
         # after a successful run too.
-        shutil.rmtree(temp_root, ignore_errors=True)
+        # TemporaryDirectory also handles read-only template output. Cleanup is
+        # best-effort and must not turn a completed publication into a failure.
+        staging.cleanup()
         if owns_path and not _success and path.exists():
             # If a step failed after something was written to the destination,
             # clean up the partially-created workspace so callers can retry
@@ -301,7 +308,9 @@ def _is_empty_dir(path: Path) -> bool:
 
 
 def _move_contents_into(src: Path, dest: Path) -> None:
-    """Move everything in ``src`` into the empty directory ``dest``.
+    """Publish everything in ``src`` into the empty directory ``dest``.
+
+    Staging removal belongs to the caller, outside the publication transaction.
 
     ``dest`` itself stays, so a shell whose working directory it is keeps
     working. Every descendant is created exclusively, never merged into an
@@ -334,7 +343,7 @@ def _move_contents_into(src: Path, dest: Path) -> None:
             target.symlink_to(os.readlink(entry), target_is_directory=entry.is_dir())
             created.append((target, target.lstat()))
         elif entry.is_dir():
-            target.mkdir()
+            target.mkdir(mode=0o700)
             original = target.lstat()
             created.append((target, original))
             for child in sorted(entry.iterdir()):
@@ -359,7 +368,9 @@ def _move_contents_into(src: Path, dest: Path) -> None:
                     os.close(descriptor)
         else:
             # Keep the exclusive descriptor open for contents AND metadata.
-            with target.open("xb") as output:
+            with open(
+                target, "xb", opener=lambda path, flags: os.open(path, flags, 0o600)
+            ) as output:
                 original = os.fstat(output.fileno())
                 created.append((target, original))
                 with entry.open("rb") as source:
@@ -371,8 +382,25 @@ def _move_contents_into(src: Path, dest: Path) -> None:
     try:
         for entry in sorted(src.iterdir()):
             copy_entry(entry, dest / entry.name)
-        shutil.rmtree(src)
     except OSError as e:
+        # Metadata may already have made an owned directory read-only. Restore
+        # owner access top-down before unlinking children, but never chmod a
+        # replacement (including a symlink) through its pathname.
+        if os.name != "nt" and os.chmod in os.supports_fd:
+            for target, original in created:
+                if not stat.S_ISDIR(original.st_mode):
+                    continue
+                try:
+                    descriptor = os.open(
+                        target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                    )
+                    try:
+                        if os.path.samestat(original, os.fstat(descriptor)):
+                            os.chmod(descriptor, stat.S_IMODE(original.st_mode) | 0o700)
+                    finally:
+                        os.close(descriptor)
+                except OSError:
+                    pass  # The removal pass below reports cleanup failures.
         for target, original in reversed(created):
             try:
                 current = target.lstat()
