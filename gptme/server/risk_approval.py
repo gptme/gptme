@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import get_config
+from ..config.env_table import env_table_get
 from ..config.project import get_project_config
 from ..hooks.guardrails import _is_secret_path, _tool_block_reason
 from ..prompts import AGENT_FILES
@@ -114,7 +115,9 @@ def approval_fields(
 
 
 def auto_approve_mode() -> str:
-    value = os.environ.get(f"GPTME_{SETTING}") or get_config().user.env.get(SETTING)
+    value = os.environ.get(f"GPTME_{SETTING}") or env_table_get(
+        get_config().user.env, SETTING
+    )
     if not value:
         return MODE_READ_ONLY
     if value not in MODES:

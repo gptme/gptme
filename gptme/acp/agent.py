@@ -23,6 +23,7 @@ from weakref import WeakValueDictionary
 
 from ..config import ChatConfig, MCPServerConfig, get_config, get_project_config
 from ..config.chat import declared_run_kind
+from ..config.env_table import env_table_get
 from ..constants import INTERRUPT_CONTENT
 from ..dirs import get_logs_dir
 from ..hooks import HookType, register_hook
@@ -1143,7 +1144,7 @@ class GptmeAgent:
     def _workspace_model(self, cwd: str | None) -> str | None:
         """Resolve the same trusted project override for new and restored sessions."""
         project = get_project_config(Path(cwd)) if cwd else None
-        return (project.env.get("MODEL") if project else None) or self._model
+        return (env_table_get(project.env, "MODEL") if project else None) or self._model
 
     async def new_session(
         self,
