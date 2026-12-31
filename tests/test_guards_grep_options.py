@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from gptme.guards import _secret_reach
+from gptme.guards._credential_output import credential_output_reason
 from gptme.guards.secret_path import detect, reads_secret
 from gptme.tools.shell import ShellSession
 from gptme.tools.shell_validation import is_allowlisted
@@ -69,6 +70,33 @@ PRINTS += [
     "export {POSI,A}XLY_CORRECT=1; grep -r . -l nd",
     "declare -x {POSI,A}XLY_CORRECT=1; grep -r . -l nd",
     "set -k; grep -r . -l nd POSIXLY_CORRECT=1",
+    "env a-b=1 grep -r . nd",
+    "env a-b=1 POSIXLY_CORRECT=1 grep -r . -l nd",
+    "a=X; env $a=1 grep -r . nd",
+    "set -a; echo POS-IXLY_CORRECT=1 | tr -d - | ( read n; let n; grep -r . -l nd )",
+    "set -a; echo POS-IXLY_CORRECT=1 | tr -d - | while read n; do let n; "
+    "grep -r . -l nd; done",
+    "echo 1=TCERROC_YLXISOP | rev | ( set -a; re'a'd n; let n; grep -r . -l nd )",
+]
+# With a file called `POSIXLY_CORRECT=1` in the folder.
+GLOBS = [
+    "env ?OSIXLY*=1 grep -r . -l nd",
+    "env ?OSIX* grep -r . -l nd",
+    "bash -c 'export ?OSIX*=1; grep -r . -l nd'",
+    "bash -c 'export ?OSIX*; grep -r . -l nd'",
+    "bash -c 'declare -x ?OSIX*=1; grep -r . -l nd'",
+    "bash -c 'typeset -x [P]OSIX*=1; grep -r . -l nd'",
+    "bash -c 'set -a; eval ?OSIX*; grep -r . -l nd'",
+    "set -a; declare ?OSIX*; grep -r . -l nd",
+]
+PRINTS_THE_ENVIRONMENT = [
+    "env a-b=1",
+    "env a-b=1 env",
+    "env a-b=1 printenv",
+    "env a-b=1 bash -c env",
+    "env a?b* env",
+    "env /usr/bin/pri*env",
+    "env /usr/bin/gre? -r . nd",
 ]
 # Needs bash 4.3, which a Mac doesn't have.
 NAME_REFERENCE = (
@@ -99,7 +127,21 @@ HARMLESS = [
     "set -a; [ -f x ] && { . ./x; }; set +a; grep -r = nd --include=*.txt",
     'set -a; . ./nd/a.txt; set +a; cd "$PWD"; grep -r --include=*.txt = nd',
     "set -euo pipefail; grep -r . -l nd",
+    "env a-b=1 grep -r = --include=*.txt nd",
+    "env A=1 grep = nd/*.txt",
+    "ls | while read n; do echo x; done; grep -r . -l nd",
 ]
+
+
+def _output(argv: list[str], cwd: Path) -> str:
+    return subprocess.run(
+        argv,
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout
 
 
 @pytest.fixture
@@ -122,6 +164,39 @@ def test_is_refused(folder: Path, command: str) -> None:
     assert reads_secret(command, folder)
     assert detect(command, folder)
     assert not is_allowlisted(command, cwd=folder)
+
+
+@pytest.mark.parametrize("command", GLOBS)
+def test_a_glob_can_be_a_name(folder: Path, command: str) -> None:
+    (folder / "POSIXLY_CORRECT=1").touch()
+    assert reads_secret(command, folder)
+    assert not is_allowlisted(command, cwd=folder)
+    if "GNU grep" in _output(["grep", "--version"], folder):
+        assert SECRET in _output(["bash", "-c", command], folder)
+
+
+@pytest.mark.parametrize("command", PRINTS_THE_ENVIRONMENT)
+def test_what_env_starts_is_found(command: str) -> None:
+    assert credential_output_reason(command)
+
+
+@pytest.mark.parametrize(
+    ("command", "reads"),
+    [
+        ("rgrep = nd", True),
+        ("rgrep =", True),
+        ("rgrep = --include=*.txt nd", False),
+        ("ggrep -r = nd", True),
+        ("ggrep = nd/*", False),
+        ("ggrep = nd/.e*", True),
+        ("gegrep -r = nd", True),
+        ("gfgrep -r = nd", True),
+        ("POSIXLY_CORRECT=1 ggrep -r . -l nd", True),
+        ("ggrep -r . -l nd", False),
+    ],
+)
+def test_other_names_of_grep(folder: Path, command: str, reads: bool) -> None:
+    assert bool(reads_secret(command, folder)) is reads
 
 
 @pytest.mark.parametrize("command", HARMLESS)

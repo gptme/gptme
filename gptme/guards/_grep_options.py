@@ -43,8 +43,11 @@ _ALL_EXPORTED = re.compile(r"-[A-Za-z]*a[A-Za-z]*|allexport")
 # With `declare -n`, the name that is set stands in the value of another variable.
 _NAME_REFERENCE = re.compile(r"-[A-Za-z]*n[A-Za-z]*")
 # What can put a name together. After `set -a` any arithmetic can assign to it (`((`,
-# `let`, a subscript, `[[ n -eq 1 ]]`, also through the value of n), as can `read`.
-_PUTS_TOGETHER = re.compile(rb"[$`]|\+=|\{[^\s}]|<\(|printf")
+# `let`, a subscript, `[[ n -eq 1 ]]`, also through the value of n), as can `read`,
+# which takes the name from a pipe or a file.
+_PUTS_TOGETHER = re.compile(
+    rb"[$`]|\+=|\{[^\s}]|<\(|printf|\b(?:read|mapfile|readarray)\b"
+)
 # After `set -k`, `grep x NAME=value` sets the variable instead of reading a file.
 _KEYWORD = re.compile(rb"\b(?:set|shopt)\b[^;\n]*?(?:\s-[A-Za-z]*k|keyword)")
 _ANSI_C_STRING = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.DOTALL)
@@ -164,13 +167,15 @@ def _exports_a_computed_name(root: Any) -> bool:
             if word == "set" and following[:1] == ["--"]:
                 break  # `set -- $words` sets the positional parameters only
             names = [w.partition("=")[0].replace("{}", "") for w in following]
-            if any(set("$`{") & set(w) for w in names):
+            if any(set("$`{*?[") & set(w) for w in names):
                 return True
             if name in {"declare", "local", "typeset"} and any(
                 _NAME_REFERENCE.fullmatch(w) for w in following
             ):
                 return True
-    return exports_all and bool(_PUTS_TOGETHER.search(root.text or b""))
+    source = root.text or b""
+    unquoted = re.sub(rb"[\"'\\]", b"", source)
+    return exports_all and any(map(_PUTS_TOGETHER.search, (source, unquoted)))
 
 
 def grep_environment(roots: Iterable[Any], readers: Iterable[str]) -> tuple[bool, bool]:
