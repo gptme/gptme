@@ -19,7 +19,7 @@ AUTHORIZE = {
 }
 
 
-def _resp(status: int = 200, body: dict | None = None) -> MagicMock:
+def _resp(status: int = 200, body: dict | list | None = None) -> MagicMock:
     r = MagicMock()
     r.status_code = status
     r.json.return_value = body if body is not None else {}
