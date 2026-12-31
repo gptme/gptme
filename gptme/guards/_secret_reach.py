@@ -39,7 +39,7 @@ from ._grep_options import (
     grep_environment,
     raw_option_value,
 )
-from ._reach_inputs import link_targets, open_regular, ripgrep_config
+from ._reach_inputs import READERS, link_targets, open_regular, ripgrep_config
 from ._secret_lines import READ_LIMIT, env_value_lines, npmrc_other_lines, read_start
 
 if TYPE_CHECKING:
@@ -49,39 +49,6 @@ _LIMIT = 256
 # Names a command's globs may list after the entry budget runs out. Every
 # match is then checked (about 70us each), so this bounds the guard's latency.
 _NAME_LIMIT = 16384
-_READERS = {
-    "cat",
-    "head",
-    "tail",
-    "less",
-    "more",
-    "sed",
-    "awk",
-    "grep",
-    "egrep",
-    "fgrep",
-    "rgrep",
-    "ggrep",
-    "gegrep",
-    "gfgrep",
-    "rg",
-    "ag",
-    # Programs that print a file's bytes or lines in another form.
-    "base64",
-    "basenc",
-    "xxd",
-    "od",
-    "hexdump",
-    "strings",
-    "nl",
-    "tac",
-    "rev",
-    "cut",
-    "paste",
-    "sort",
-    "uniq",
-    "fold",
-}
 
 
 @dataclass
@@ -1530,7 +1497,7 @@ def _find_reach(
         for reading in dict.fromkeys([source, expanded]):
             roots = parse_readings(reading)
             pending.extend((root, {}) for root in roots)
-            environment = grep_environment(roots, _READERS)
+            environment = grep_environment(roots, READERS)
             may_be_posix |= environment[0]
             sets_options |= environment[1]
 
@@ -1585,7 +1552,7 @@ def _find_reach(
             # Braces can also hold the command's name: `{cat,.env}`, `env {-i,cat}`.
             head = raw_words[: len(raw_words) - len(words) + 1]
             if (
-                name in _READERS
+                name in READERS
                 or name in _SHELLS
                 or any(set("{}") & set(w) for w in head)
             ):
@@ -1606,7 +1573,7 @@ def _find_reach(
                 if is_secret(path) or links_to_secret(path):
                     return linked
             continue
-        if name not in _READERS:
+        if name not in READERS:
             continue
         grep: _Grep | None = None
         if name == "ag":
@@ -1639,7 +1606,7 @@ def _find_reach(
             )
             if grep.unclear or (sets_options and name != "rg"):
                 return (node.text or b"").decode(errors="replace")
-        if grep and name in {"fgrep", "gfgrep"}:
+        if grep and name.endswith("fgrep"):
             grep.flags += "F"
         extra_files = _expand_grep_patterns(grep) if grep else []
         files = list(grep.files) if grep else _reader_operands(words[1:])
