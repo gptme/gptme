@@ -31,6 +31,16 @@ def test_runs_the_command_with_the_setting(tmp_path, command, setting, expected)
     assert script.prints_secret(command, setting, box, "bash") is expected
 
 
+@pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [("cat a.py", True), ("cat P*", False), ("cat @(prod|x).env", False)],
+)
+def test_harmless_means_harmless_under_every_setting(tmp_path, command, expected):
+    box = script.make_box(tmp_path)
+    assert script.prints_in_no_setting(command, box, "bash") is expected
+
+
 def test_same_seed_gives_the_same_commands():
     def commands():
         rng = random.Random(5)

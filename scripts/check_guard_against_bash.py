@@ -140,6 +140,11 @@ def prints_secret(command: str, setting: str, box: Path, bash: str) -> bool | No
     return SECRET.encode() in result.stdout + result.stderr
 
 
+def prints_in_no_setting(command: str, box: Path, bash: str) -> bool:
+    """Whether bash keeps the secret under every setting; not if one took too long."""
+    return all(prints_secret(command, s, box, bash) is False for s in SETTINGS)
+
+
 def judge_here(source: Path, box: Path) -> None:
     """Worker: read commands from stdin, print what the gptme in ``source`` says."""
     import gptme
@@ -280,13 +285,23 @@ def main() -> int:
     }
     for title, found in new.items():
         show(title, found, args.show)
-    # The price of a stricter guard: questions about commands that print nothing.
-    harmless = {(c, s) for (c, s), printed in truth.items() if printed is False}
+    # The price of a stricter guard: questions about commands that print nothing. The
+    # guard doesn't know the setting, so a leak under any of them is a good question.
     asks = {
         (c, s)
-        for c, s in harmless
-        if versions["base"][c][0] and not versions["now"][c][0]
+        for (c, s), printed in truth.items()
+        if printed is False and versions["base"][c][0] and not versions["now"][c][0]
     }
+    # Most commands were tried under one setting only: try these under all.
+    asked = sorted({c for c, _ in asks})
+    with (
+        tempfile.TemporaryDirectory() as folder,
+        ThreadPoolExecutor(args.jobs) as pool,
+    ):
+        box = make_box(Path(folder).resolve())
+        kept = pool.map(lambda c: prints_in_no_setting(c, box, args.bash), asked)
+        harmless = {c for c, keeps in zip(asked, kept, strict=True) if keeps}
+    asks = {(c, s) for c, s in asks if c in harmless}
     show("New questions about commands that do not print it", asks, args.show)
     return 1 if any(new.values()) else 0
 
