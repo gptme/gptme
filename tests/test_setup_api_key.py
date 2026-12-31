@@ -8,6 +8,12 @@ from gptme.cli.setup import _prompt_api_key, ask_for_api_key
 from gptme.llm import get_model_from_api_key
 
 
+@pytest.fixture(autouse=True)
+def _no_local_servers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A model server on this machine would shift the numbers in the menu."""
+    monkeypatch.setenv("GPTME_NO_LOCAL_DISCOVERY", "1")
+
+
 @pytest.mark.parametrize(
     ("api_key", "provider", "env_var"),
     [

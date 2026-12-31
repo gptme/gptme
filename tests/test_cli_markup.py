@@ -305,7 +305,8 @@ def test_setup_ask_for_api_key_escapes_provider_and_local_path(
     console, buf = _recording_console()
     monkeypatch.setattr(setup_mod, "console", console)
     local_path = tmp_path / "local[/dir]" / "config.local.toml"
-    monkeypatch.setattr(setup_mod, "_choose_first_run_auth", lambda: "5")
+    monkeypatch.setattr(setup_mod, "running_local_servers", lambda _: [])
+    monkeypatch.setattr(setup_mod, "_choose_first_run_auth", lambda _: "5")
     monkeypatch.setattr(setup_mod, "_show_api_key_sources", lambda: None)
     monkeypatch.setattr(
         setup_mod,
