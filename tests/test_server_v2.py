@@ -4206,7 +4206,7 @@ def test_v2_chat_config_patch_renews_webui_hint_with_earlier_wording(
     assert created.status_code == 200
 
     config = client.get(f"{url}/config").get_json()
-    config["chat"]["name"] = "renamed"
+    config["chat"]["interactive"] = False
     assert client.patch(f"{url}/config", json=config).status_code == 200
 
     log = client.get(url).get_json()["log"]
@@ -8375,7 +8375,7 @@ def test_v2_patch_rebuild_does_not_reuse_another_conversations_loaded_set(
         payload = client.get(
             f"/api/v2/conversations/{conversation_id}/config"
         ).get_json()
-        payload["chat"]["name"] = "renamed"
+        payload["chat"]["interactive"] = False
         seen.clear()
         token = _loaded_agent_files_var.set({"/conversation-a/AGENTS.md"})
         try:

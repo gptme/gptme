@@ -26,8 +26,10 @@ import pytest
 import gptme.cli.main as cli_main
 import gptme.tools.subagent.execution as execution
 import gptme.util.git_worktree as git_worktree
+from gptme.tools.subagent.api import subagent
 from gptme.tools.subagent.concurrency import _reset_slot_sem
 from gptme.tools.subagent.types import (
+    ReturnType,
     SubtaskDef,
     _subagent_results,
     _subagent_results_lock,
@@ -188,3 +190,66 @@ def test_mixed_roles_routed_independently(planner_env):
     assert by_id["planner-m-verify-step"].isolated is True
     assert by_id["planner-m-explore-step"].execution_mode == "thread"
     assert by_id["planner-m-explore-step"].isolated is False
+
+
+@pytest.mark.parametrize("planner_role", [None, "explore", "verify"])
+@pytest.mark.parametrize("parent_isolated", [None, False, True, "worktree"])
+@pytest.mark.parametrize("role", [None, "general", "explore", "implement", "verify"])
+def test_explicit_planner_isolation_overrides_subtask_role(
+    planner_env, tmp_path, role, parent_isolated, planner_role
+) -> None:
+    """Explicit isolation wins; omitted isolation retains per-role defaults."""
+    subagent(
+        "planner-role-isolation",
+        "ctx",
+        mode="planner",
+        subtasks=[_subtask("t1", role=role)],
+        execution_mode="sequential",
+        isolated=None if parent_isolated == "worktree" else parent_isolated,
+        isolation="worktree" if parent_isolated == "worktree" else None,
+        role=planner_role,
+        retain_worktree=parent_isolated in (True, "worktree"),
+        retention_deadline=1.0,
+        workdir=tmp_path,
+    )
+
+    sa = next(s for s in _registered() if s.agent_id == "planner-role-isolation-t1")
+    expected_isolated = (
+        role == "verify" if parent_isolated is None else bool(parent_isolated)
+    )
+    assert sa.isolated is expected_isolated
+    assert sa.retain_worktree is (parent_isolated in (True, "worktree"))
+    assert sa.retention_deadline == 1.0
+    assert sa.workdir != tmp_path if expected_isolated else sa.workdir == tmp_path
+    assert sa.execution_mode == ("subprocess" if role == "verify" else "thread")
+
+
+@pytest.mark.parametrize("role", [None, "verify"])
+@pytest.mark.parametrize("status", ["success", "failure", "timeout", "cancelled"])
+def test_new_planner_child_drops_prior_attempt_result(
+    planner_env, role, status
+) -> None:
+    """Both backends discard a previous terminal outcome before launching."""
+    child_id = "repeat-planner-t"
+    with _subagent_results_lock:
+        _subagent_results[child_id] = ReturnType(status, "previous attempt")
+
+    def assert_no_stale_result(*args, **kwargs):
+        with _subagent_results_lock:
+            assert child_id not in _subagent_results
+
+    planner_env["subprocess_spawn"].side_effect = assert_no_stale_result
+    planner_env["create_thread"].side_effect = assert_no_stale_result
+    subagent(
+        "repeat-planner",
+        "ctx",
+        mode="planner",
+        subtasks=[_subtask("t", role=role)],
+        execution_mode="sequential",
+        isolated=True,
+    )
+
+    backend = "subprocess_spawn" if role == "verify" else "create_thread"
+    planner_env[backend].assert_called_once()
+    with _subagent_results_lock:
+        assert child_id not in _subagent_results

@@ -11,8 +11,10 @@
 
 const REPO = "gptme/gptme";
 export const RELEASES_URL = `https://github.com/${REPO}/releases`;
-// The dev pick (newest prerelease with desktop assets) can be several releases back.
-export const RELEASES_API = `https://api.github.com/repos/${REPO}/releases?per_page=30`;
+// The dev pick (newest prerelease with desktop assets) can be several releases
+// back, and the previous stable (macFallback) further: 42 between v0.31 and
+// v0.32, when dev builds came daily. 100 is the most GitHub gives in one page.
+export const RELEASES_API = `https://api.github.com/repos/${REPO}/releases?per_page=100`;
 
 export interface Asset {
   name: string;
@@ -76,6 +78,24 @@ export function pickReleases(releases: Release[]): { stable?: Release; dev?: Rel
   return { stable, dev: devIsNewer ? dev : undefined };
 }
 
+/**
+ * The Mac disk image of the newest older stable release, for when the newest
+ * stable has none yet (the Mac app is built and notarized last, and a release
+ * goes out without waiting for it). Mac visitors then still get a working app,
+ * labelled with its own version, until the new one is uploaded.
+ */
+export function macFallback(releases: Release[]): { release: Release; asset: Asset } | undefined {
+  const { stable } = pickReleases(releases);
+  if (!stable || stable.assets.some((a) => /\.dmg$/i.test(a.name))) return undefined;
+  for (const release of releases) {
+    if (release.draft || release.prerelease || release === stable) continue;
+    if (release.published_at >= stable.published_at) continue;
+    const asset = release.assets.find((a) => /\.dmg$/i.test(a.name));
+    if (asset) return { release, asset };
+  }
+  return undefined;
+}
+
 // Desktop installers are uploaded hours after the release itself, one platform
 // at a time. Until each platform has one, ask GitHub again from the browser.
 const INSTALLERS = [/\.dmg$/i, /\.(exe|msi)$/i, /\.(appimage|deb|rpm)$/i];
@@ -101,12 +121,20 @@ function formatDay(iso: string): string {
 
 const rank = (d: Download) => (d.recommended ? 0 : d.server ? 2 : 1);
 
-function renderCards(release: Release): string {
+function renderCards(release: Release, mac?: { release: Release; asset: Asset }): string {
   const found = release.assets.flatMap((asset) => {
     const kind = classifyAsset(asset.name);
     return kind ? [{ ...kind, asset }] : [];
   });
-  return PLATFORMS.map(({ name, note }) => {
+  if (mac) {
+    const version = mac.release.tag_name.replace(/^v/, "");
+    found.push({ ...classifyAsset(mac.asset.name)!, label: `Disk image (.dmg), ${version}`, asset: mac.asset });
+  }
+  return PLATFORMS.map(({ name, note: baseNote }) => {
+    const note =
+      mac && name === "macOS"
+        ? `${baseNote}. The ${release.tag_name} Mac app is not available yet, so this is ${mac.release.tag_name}.`
+        : baseNote;
     const items = found
       .filter((d) => d.platform === name)
       .sort((a, b) => rank(a) - rank(b));
@@ -140,7 +168,9 @@ function versionLine(release: Release): string {
 export function renderReleases(releases: Release[]): string {
   const { stable, dev } = pickReleases(releases);
   let html = "";
-  if (stable) html += `${versionLine(stable)}<div data-stable class="${grid}">${renderCards(stable)}</div>`;
+  if (stable) {
+    html += `${versionLine(stable)}<div data-stable class="${grid}">${renderCards(stable, macFallback(releases))}</div>`;
+  }
   if (dev) {
     html += `<details class="rounded-lg border border-border px-5 py-4"${stable ? "" : " open"}><summary class="cursor-pointer text-[15px] font-medium text-ink">Development build</summary><div class="flex flex-col gap-4 pt-4"><p class="m-0 text-[15px] leading-[1.55] text-ink-2">Newer than the stable release and less tested.</p>${versionLine(
       dev,

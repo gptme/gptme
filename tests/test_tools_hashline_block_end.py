@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from gptme.tools.hashline_edit import _resolve_block_end
+from gptme.tools._hashline_blocks import resolve_block_end
 
 
 @pytest.mark.parametrize(
@@ -151,4 +151,4 @@ from gptme.tools.hashline_edit import _resolve_block_end
     ],
 )
 def test_brace_block_survives_miscounted_header(content: str, end: int):
-    assert _resolve_block_end(content.splitlines(), 1) == end
+    assert resolve_block_end(content.splitlines(), 1) == end

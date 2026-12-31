@@ -241,6 +241,7 @@ class BackgroundJob:
         default_factory=threading.Event, repr=False
     )
     _buffer_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    _end_time: float | None = field(default=None, init=False, repr=False)
     _completion_notified: bool = field(default=False, repr=False)
     _wait_expired: bool = field(default=False, repr=False)
     _stdout_decoder: codecs.IncrementalDecoder = field(
@@ -1136,7 +1137,7 @@ class BackgroundJob:
 
         exited_at: float | None = None
         while not self._stop_event.is_set():
-            if self.process.poll() is None:
+            if self.is_running():
                 exited_at = None
             elif not open_fds:
                 break
@@ -1270,8 +1271,12 @@ class BackgroundJob:
             return new_stdout, new_stderr
 
     def is_running(self) -> bool:
-        """Check if process is still running."""
-        return self.process.poll() is None
+        """Check if process is still running, recording the first observed exit."""
+        with self._buffer_lock:
+            running = self.process.poll() is None
+            if not running and self._end_time is None:
+                self._end_time = time.time()
+            return running
 
     def is_output_complete(self) -> bool:
         """Check whether capture has drained and finalized its retained output."""
@@ -1284,8 +1289,11 @@ class BackgroundJob:
         )
 
     def elapsed_time(self) -> float:
-        """Get elapsed time in seconds."""
-        return time.time() - self.start_time
+        """Get running elapsed time or the fixed duration of a finished job."""
+        self.is_running()
+        with self._buffer_lock:
+            end = self._end_time if self._end_time is not None else time.time()
+        return end - self.start_time
 
     def kill(self) -> None:
         """Terminate the background job and its process group."""
@@ -1310,6 +1318,7 @@ class BackgroundJob:
                 self.process.wait()
             except ProcessLookupError:
                 pass
+        self.is_running()
         # Let the reader drain regular completed jobs. Force inherited pipes to
         # stop only when their post-exit grace has elapsed.
         if self._reader_thread and self._reader_thread.is_alive():
@@ -1658,6 +1667,7 @@ def _pending_wait_jobs(conversation_id: str | None) -> list[BackgroundJob]:
 
 
 def _notify_completion(job: BackgroundJob) -> None:
+    job.is_running()
     with _job_lock:
         # A reader can finish after session cleanup. Never resurrect its event,
         # or deliver it to a later session that reused the same job ID.
