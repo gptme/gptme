@@ -30,7 +30,7 @@ from ._secret_reach import (
     _parse_grep,
     _selected,
 )
-from .shell import Fragment, Word, split_commands
+from .shell import Fragment, Word, split_commands, split_pipelines
 
 _CRED_NAME_RE = re.compile(
     r"^(?:\.env(?:\.(?!(?:.*\.)?(?:example|sample|template|dist)$)[\w.\-]+)?"
@@ -493,6 +493,7 @@ def _segment_reason(
     *,
     widest: bool = False,
     folders: list[str],
+    piped: bool = False,
 ) -> str | None:
     while words and words[0].value in _KEYWORDS and len(words[0].fragments) == 1:
         words = words[1:]
@@ -607,7 +608,8 @@ def _segment_reason(
         recursive = name == "rg" or bool(set(search.flags) & set("rR"))
         # Retain fragments rather than re-expand a flattened quoted pattern.
         operands = [by_raw[raw] for raw in search.raw_files]
-        if not operands and recursive:
+        # Without a file operand, rg reads its pipe; grep -r reads the folder.
+        if not operands and recursive and not (piped and name == "rg"):
             operands = [Word((Fragment("unquoted", "."),))]
     searched = len(operands)
     if search is not None:
@@ -676,7 +678,11 @@ def detect(command: str, cwd: Path | None, env: Mapping[str, str]) -> str | None
             pass
     stripped = _strip_harmless_redirects(command)
     try:
-        commands = split_commands(stripped)
+        stages = [
+            (words, index > 0)
+            for pipeline in split_pipelines(stripped)
+            for index, words in enumerate(pipeline.stages)
+        ]
     except Exception:
         if _raw_mentions(command):
             return UNSUPPORTED_REASON
@@ -692,6 +698,7 @@ def detect(command: str, cwd: Path | None, env: Mapping[str, str]) -> str | None
         if any(_unparseable_reader_risk(stripped, folder) for folder in folders):
             return UNSUPPORTED_REASON
         return None
+    commands = [words for words, _ in stages]
     if _reads_new_alias(commands):
         return READ_REASON  # deliberately extend the old snapshot-only boundary
     reader_env = _reader_settings(commands) | _inherited_settings(env)
@@ -701,12 +708,12 @@ def detect(command: str, cwd: Path | None, env: Mapping[str, str]) -> str | None
         found = (_CDPATH_RE.match(word.value) for words in commands for word in words)
         cd_path = _cd_path((match[1] for match in found if match), env)
         known = _possible_folders(_changed_directories(commands), here, cd_path)
-        for words in commands:
+        for words, piped in stages:
             # A loop can change the folder after the reader.
             if moves and words and words[0].value in {"while", "until", "do"}:
                 here = None
             if reason := _segment_reason(
-                words, here, reader_env, widest=widest, folders=known
+                words, here, reader_env, widest=widest, folders=known, piped=piped
             ):
                 return reason
             if _changes_directory(words):

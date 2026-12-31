@@ -811,6 +811,25 @@ def test_a_glob_that_reaches_no_credential_is_allowed(
     assert judge(command, workspace) == "allow"
 
 
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("printf ordinary | rg ordinary", "allow"),
+        ("printf a | cat | rg -n a | rg a", "allow"),
+        ("printf ordinary | rg ordinary .", "deny"),
+        ("printf ordinary | rg ordinary settings", "deny"),
+        ("printf ordinary | grep -r ordinary", "deny"),
+        ("printf ordinary | cat; rg ordinary", "deny"),
+        ("printf ordinary | cat && rg ordinary", "deny"),
+        ("rg ordinary | cat", "deny"),
+    ],
+)
+def test_only_a_piped_rg_without_files_reads_its_input(
+    command: str, expected: str, workspace: Path
+) -> None:
+    assert judge(command, workspace) == expected
+
+
 @pytest.mark.parametrize("name", [".ignore", ".gitignore"])
 def test_a_byte_order_mark_does_not_hide_an_ignore_negation(
     name: str, workspace: Path

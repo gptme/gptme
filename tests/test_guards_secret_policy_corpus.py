@@ -539,6 +539,8 @@ def test_variable_recursive_root_fails_closed(
     ],
 )
 def test_wrapper_cannot_hide_reader_reach(tree: Path, command: str) -> None:
+    if command.startswith("timeout") and not shutil.which("timeout"):
+        pytest.skip("timeout is not installed")
     proc = subprocess.run(
         ["bash", "--noprofile", "--norc", "-c", command],
         cwd=tree,
