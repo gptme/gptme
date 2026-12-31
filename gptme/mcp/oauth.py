@@ -27,6 +27,7 @@ import re
 import sys
 import tempfile
 import threading
+import time
 import webbrowser
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -66,6 +67,8 @@ _LOOPBACK_REDIRECT = re.compile(
 # A browser may open the socket before it sends the request (preconnect), and a
 # stale connection must not hold a worker forever.
 _REQUEST_TIMEOUT_S = 30
+# How long to wait for the tokens of a session that renewed the sign-in first.
+_RENEWED_ELSEWHERE_WAIT_S = 1.0
 
 
 class MCPOAuthError(RuntimeError):
@@ -587,7 +590,25 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
             await self.context.storage.set_tokens(tokens)
         elif 400 <= response.status_code < 500 and response.status_code != 429:
             self._refused_refresh_token = self._sent_refresh_token
+            await self._take_over_renewed_sign_in()
         return refreshed
+
+    async def _take_over_renewed_sign_in(self) -> None:
+        """Use the tokens of a session that spent the refresh token first.
+
+        It has its answer by now, but may still be saving it.
+        """
+        deadline = time.monotonic() + _RENEWED_ELSEWHERE_WAIT_S
+        while True:
+            stored = await self.context.storage.get_tokens()
+            if stored is None:
+                return
+            if stored.refresh_token != self._sent_refresh_token:
+                await self._load_stored_sign_in()
+                return
+            if time.monotonic() >= deadline:
+                return
+            await asyncio.sleep(0.05)
 
     async def _perform_authorization(self) -> httpx.Request:
         # Checked again: the SDK drops tokens of a changed sign-in server.

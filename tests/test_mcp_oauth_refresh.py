@@ -153,6 +153,7 @@ class Session:
 @pytest.fixture
 def server(monkeypatch: pytest.MonkeyPatch) -> FakeServer:
     monkeypatch.delenv("GPTME_MCP_OAUTH", raising=False)
+    monkeypatch.setattr("gptme.mcp.oauth._RENEWED_ELSEWHERE_WAIT_S", 0.2)
     fake = FakeServer()
     monkeypatch.setattr("gptme.mcp.oauth.webbrowser.open", fake.open_browser)
     return fake
@@ -233,6 +234,22 @@ def test_running_sessions_never_reuse_a_spent_refresh_token(server, session):
             s.expire()
             assert await s.call() == 200
         assert server.sent_refresh == ["r1", "r2", "r3", "r4"]
+        assert server.browser == 1
+
+    asyncio.run(run())
+
+
+def test_sessions_starting_together_share_one_renewed_sign_in(server, session):
+    """The loser of the race takes over what the other session has saved."""
+
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        server.access.clear()
+
+        started = [session(can_prompt=False) for _ in range(4)]
+        assert await asyncio.gather(*(s.call() for s in started)) == [200] * 4
+        assert server.sent_refresh == ["r1"] * 4  # they did collide
         assert server.browser == 1
 
     asyncio.run(run())
