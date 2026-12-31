@@ -19,7 +19,10 @@ the tool-confirmation hook. Auto-confirm, ``--no-confirm``, tool allowlists,
 confirmations only, so none of them can answer it. Where no person can be
 asked (a non-interactive run without a terminal), nothing is sent.
 
-**What is sent.** Only what the agent wrote in the report fields, after secret
+Users can also report a problem themselves: type ``/feedback`` and what went
+wrong. The first line becomes the title.
+
+**What is sent.** Only what the report fields contain, after secret
 redaction and length limits, plus environment metadata. The PostHog payload
 includes the gptme version, OS, model, instance id and conversation id when
 available. The GitHub draft includes the gptme and Python versions, OS and
@@ -107,6 +110,7 @@ _MAX_TRACKED_CONVERSATIONS = 256
 _offered: OrderedDict[str, set[str]] = OrderedDict()
 
 _FIELD_RE = re.compile(r"^(category|severity|title|retry)\s*:\s*(.*)$", re.IGNORECASE)
+_SUMMARY_LABEL_RE = re.compile(r"^summary\s*:\s*", re.IGNORECASE)
 _REPRO_RE = re.compile(r"^repro(?:duction)?(?:\s+steps)?\s*:\s*(.*)$", re.IGNORECASE)
 _AUTH_HEADER_RE = re.compile(r"(?i)\b(bearer|basic|token)(\s+)[A-Za-z0-9._~+/=-]{16,}")
 
@@ -166,6 +170,9 @@ def parse_block(code: str) -> dict[str, str]:
 
     Leading ``category:``, ``severity:`` and ``title:`` lines, then the
     summary; an optional ``Repro:`` line starts the reproduction steps.
+
+    Without a ``title:`` the first line of the summary is the title, so a user
+    can type ``/feedback`` and what went wrong.
     """
     fields: dict[str, str] = {}
     lines = code.strip().splitlines()
@@ -183,7 +190,9 @@ def parse_block(code: str) -> dict[str, str]:
             repro = [match.group(1)] if match.group(1) else []
             continue
         (summary if repro is None else repro).append(line)
-    fields["summary"] = "\n".join(summary).strip()
+    fields["summary"] = _SUMMARY_LABEL_RE.sub("", "\n".join(summary).strip())
+    if fields["summary"] and not fields.get("title"):
+        fields["title"] = fields["summary"].splitlines()[0]
     if repro is not None:
         fields["repro"] = "\n".join(repro).strip()
     return fields
@@ -236,7 +245,7 @@ def build_report(fields: dict[str, str]) -> FeedbackReport | str:
     title = " ".join(redact(fields.get("title") or "").split())
     summary = redact(fields.get("summary") or "")
     if not title or not summary.strip():
-        return "a report needs a title and a summary"
+        return "needs a title and a summary (or /feedback <text>)"
     repro = redact(fields.get("repro") or "").strip() or None
     return FeedbackReport(
         category=category,

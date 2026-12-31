@@ -34,6 +34,9 @@ also resume an idle agent without another prompt. Progress updates are displayed
 without starting generation. Unsent text and its cursor position are preserved;
 results arriving during generation, a command or a confirmation wait for a safe
 boundary. Results for another branch wait until you return to that branch.
+In full-screen mode, lines that one ``watch stream`` delivers together share one
+row, such as ``▶ Watch w9 · 5 events · …``, which expands to all of them.
+Expired, failed and ended watches always keep a row of their own.
 
 Set ``watch_autowake = false`` under ``[chat]`` in the conversation's
 ``config.toml`` for notification-only delivery. Tool and URL confirmations still
@@ -291,8 +294,19 @@ Commands
 The TUI supports the same :doc:`slash-commands <commands>` as the CLI
 (``/model``, ``/undo``, ``/tokens``, …), with the same Tab completion,
 by routing them through the shared command registry. Command output is
-shown inline in the conversation. ``/quit`` is a TUI-local alias for
-``/exit``, and ``/display`` (see `Display settings`_) is TUI-only.
+shown inline in the conversation. ``/exit`` closes the app first and then
+ends the session, so what ending it says (such as which background shell jobs
+it stopped) is printed in the terminal, as with Ctrl+D. ``/quit`` is a
+TUI-local alias for ``/exit``, and ``/display`` (see `Display settings`_) is
+TUI-only.
+
+While the agent is working, commands that only read the conversation still run,
+beside its turn: ``/btw``, ``/context``, ``/tokens`` (``/cost``), ``/help`` and
+``/feedback``. ``/btw`` sees the conversation up to the last finished message.
+Their output is shown but not saved. ``/feedback`` can't ask for your approval
+then, so it sends nothing and gives a link to file the report on GitHub.
+``/display``, ``/log`` and ``/quit`` work too; other commands have to wait until
+the agent is done.
 
 Outside commands, Tab completes the last word as a file path, adding a
 trailing ``/`` to directories. Prefix a path with ``@`` to attach it:

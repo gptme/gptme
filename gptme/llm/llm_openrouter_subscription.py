@@ -41,6 +41,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 import requests
 
+from ..util.loopback_server import LoopbackHTTPServer
 from .oauth_signin import CANCEL_POLL_S, CANCEL_READ_TIMEOUT_S, raise_if_cancelled
 
 logger = logging.getLogger(__name__)
@@ -133,7 +134,7 @@ def oauth_get_api_key(
             self.wfile.write(encoded)
 
     try:
-        server = http.server.HTTPServer(("127.0.0.1", OAUTH_CALLBACK_PORT), _Handler)
+        server = LoopbackHTTPServer(("127.0.0.1", OAUTH_CALLBACK_PORT), _Handler)
     except OSError as exc:
         raise RuntimeError(
             f"Could not start OAuth callback server on port {OAUTH_CALLBACK_PORT}: {exc}"

@@ -1,6 +1,7 @@
 """Tests for reading PDF, Word, Excel and PowerPoint files as text."""
 
 import zipfile
+import zlib
 from pathlib import Path
 
 import pytest
@@ -33,14 +34,14 @@ def _docx(path: Path) -> Path:
     return _zip(path, {"word/document.xml": body})
 
 
-def _xlsx(path: Path) -> Path:
+def _xlsx(path: Path, first_sheet_target: str = "worksheets/sheet1.xml") -> Path:
     return _zip(
         path,
         {
             "xl/workbook.xml": f'<workbook {S} {R}><sheets><sheet name="Costs" sheetId="1" r:id="rId1"/>'
             f'<sheet name="Empty" sheetId="2" r:id="rId2"/></sheets></workbook>',
             "xl/_rels/workbook.xml.rels": '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-            '<Relationship Id="rId1" Target="worksheets/sheet1.xml"/>'
+            f'<Relationship Id="rId1" Target="{first_sheet_target}"/>'
             '<Relationship Id="rId2" Target="worksheets/sheet2.xml"/></Relationships>',
             "xl/sharedStrings.xml": f"<sst {S}><si><t>Date</t></si><si><t>Amount</t></si></sst>",
             "xl/styles.xml": f'<styleSheet {S}><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>',
@@ -104,10 +105,58 @@ def test_xlsx_dates_shown_as_dates_and_columns_kept(tmp_path):
     assert doc.summary == "2 sheets"
 
 
+@pytest.mark.parametrize(
+    "target",
+    [
+        "./worksheets/sheet1.xml",
+        "../xl/worksheets/sheet1.xml",
+        "/xl/worksheets/sheet1.xml",
+    ],
+)
+def test_xlsx_resolves_worksheet_relationship_targets(
+    tmp_path: Path, target: str
+) -> None:
+    path = _xlsx(tmp_path / "costs.xlsx", first_sheet_target=target)
+    doc = document_to_text(path)
+    assert "| Date | Amount |" in doc.text
+    assert "| 2026-09-30 | 10 |" in doc.text
+    assert "(sheet data missing)" not in doc.text
+
+
 def test_xlsx_formulas_on_request(tmp_path):
     path = _xlsx(tmp_path / "costs.xlsx")
     assert "=SUM" not in document_to_text(path).text
     assert "10 (=SUM(B2:B2))" in document_to_text(path, formulas=True).text
+
+
+def test_xlsx_escaped_characters(tmp_path):
+    """``_x000D_`` is how Windows line breaks are saved, ``_x005F_`` an underscore."""
+    texts = [
+        "12 High Street_x000D_\nLeeds",
+        "one_x000D_two",
+        "bell_x0007_",
+        "5_x20AC_",
+        "half an emoji_xD83D_",
+        "log_x005F_x000D_.txt",
+        "a_x00_b_x000D",
+    ]
+    strings = "".join(f"<si><t>{text}</t></si>" for text in texts)
+    cells = "".join(f'<c t="s"><v>{i}</v></c>' for i in range(len(texts)))
+    cells += "<c t='inlineStr'><is><t>x_x000D_\ny</t></is></c>"
+    cells += "<c t='str'><f>A1</f><v>x_x000D_\nz</v></c>"
+    path = _zip(
+        tmp_path / "orders.xlsx",
+        {
+            "xl/workbook.xml": f'<workbook {S} {R}><sheets><sheet name="A" sheetId="1" r:id="r1"/></sheets></workbook>',
+            "xl/_rels/workbook.xml.rels": '<Relationships><Relationship Id="r1" Target="worksheets/sheet1.xml"/></Relationships>',
+            "xl/sharedStrings.xml": f"<sst {S}>{strings}</sst>",
+            "xl/worksheets/sheet1.xml": f"<worksheet {S}><sheetData><row>{cells}</row></sheetData></worksheet>",
+        },
+    )
+    assert (
+        "| 12 High Street Leeds | one two | bell | 5€ | half an emoji "
+        "| log_x000D_.txt | a_x00_b_x000D | x y | x z |\n"
+    ) in document_to_text(path).text
 
 
 def test_pptx_slides_in_order(tmp_path):
@@ -149,6 +198,222 @@ def test_pptx_follows_the_presentation_order(tmp_path):
     assert doc.text.index("moved to front") < doc.text.index("first part")
     assert "orphan" not in doc.text
     assert "--- Slide 2 of 2 ---" in doc.text
+
+
+def test_pptx_speaker_notes_follow_their_slide(tmp_path):
+    def shape(kind, t):
+        return f"<p:sp><p:nvPr><p:ph type='{kind}'/></p:nvPr><a:p><a:r><a:t>{t}</a:t></a:r></a:p></p:sp>"
+
+    def notes_page(t):
+        parts = shape("sldImg", "") + shape("body", t) + shape("sldNum", "7")
+        return f"<p:notes {A} xmlns:p='x'><p:spTree>{parts}</p:spTree></p:notes>"
+
+    def rels(number):
+        kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide"
+        target = f"../notesSlides/notesSlide{number}.xml"
+        return f"<Relationships><Relationship Id='rId2' Type='{kind}' Target='{target}'/></Relationships>"
+
+    slides = {
+        f"ppt/slides/slide{i}.xml": f"<p:sld {A} xmlns:p='x'>{shape('title', t)}</p:sld>"
+        for i, t in enumerate(["Results", "No notes", "Empty notes"], 1)
+    }
+    # The numbers of the notes don't have to be those of the slides.
+    path = _zip(
+        tmp_path / "talk.pptx",
+        {
+            **slides,
+            "ppt/slides/_rels/slide1.xml.rels": rels(9),
+            "ppt/slides/_rels/slide3.xml.rels": rels(8),
+            "ppt/notesSlides/notesSlide8.xml": notes_page(" "),
+            "ppt/notesSlides/notesSlide9.xml": notes_page("Mention the one-off sale"),
+        },
+    )
+    assert document_to_text(path).text == (
+        "--- Slide 1 of 3 ---\nResults\n[Speaker notes]\nMention the one-off sale\n\n"
+        "--- Slide 2 of 3 ---\nNo notes\n\n"
+        "--- Slide 3 of 3 ---\nEmpty notes\n"
+    )
+
+
+def test_pptx_smartart_reads_in_the_order_shown(tmp_path):
+    def point(name, text="", kind="node"):
+        return f"<d:pt modelId='{name}' type='{kind}'><d:t><a:p><a:r><a:t>{text}</a:t></a:r></a:p></d:t></d:pt>"
+
+    def link(above, below, order, arrow=""):
+        return f"<d:cxn srcId='{above}' destId='{below}' srcOrd='{order}' sibTransId='{arrow}'/>"
+
+    points = (
+        point("all", kind="doc")
+        + point("c", "Ship")
+        + point("b1", "by hand")
+        + point("a", "Pick")
+        + point("b", "Pack")
+        + point("ab", "then", "sibTrans")
+        + point("view", "a copy for the layout", "pres")
+    )
+    links = (
+        link("all", "c", 10)
+        + link("all", "b", 2)
+        + link("all", "a", 0, arrow="ab")
+        + link("b", "b1", 0)
+        # A broken file can go in circles.
+        + link("b1", "b", 0)
+        + "<d:cxn type='presOf' srcId='a' destId='view' srcOrd='0'/>"
+    )
+    diagram = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+    kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData"
+    path = _zip(
+        tmp_path / "steps.pptx",
+        {
+            "ppt/slides/slide1.xml": f"<p:sld {A} {R} xmlns:p='x' xmlns:d='{diagram}'>"
+            "<a:p><a:r><a:t>How it works</a:t></a:r></a:p>"
+            "<p:graphicFrame><a:graphic><a:graphicData><d:relIds r:dm='rId4' r:lo='rId5'/>"
+            "</a:graphicData></a:graphic></p:graphicFrame>"
+            "<a:p><a:r><a:t>Any questions?</a:t></a:r></a:p></p:sld>",
+            "ppt/slides/_rels/slide1.xml.rels": "<Relationships>"
+            f"<Relationship Id='rId4' Type='{kind}' Target='../diagrams/data3.xml'/></Relationships>",
+            "ppt/diagrams/data3.xml": f"<d:dataModel {A} xmlns:d='{diagram}'>"
+            f"<d:ptLst>{points}</d:ptLst><d:cxnLst>{links}</d:cxnLst></d:dataModel>",
+        },
+    )
+    assert document_to_text(path).text == (
+        "--- Slide 1 of 1 ---\nHow it works\nPick\nthen\nPack\nby hand\nShip\n"
+        "Any questions?\n"
+    )
+
+
+def test_pptx_smartart_that_repeats_or_is_damaged(tmp_path):
+    diagram = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+    kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData"
+    parts = {"rId1": "good", "rId2": "cut", "rId3": "unused"}
+    named = ["rId1"] * 3 + ["rId2"]
+    path = _zip(
+        tmp_path / "steps.pptx",
+        {
+            "ppt/slides/slide1.xml": f"<p:sld {A} {R} xmlns:p='x' xmlns:d='{diagram}'>"
+            "<a:p><a:r><a:t>How it works</a:t></a:r></a:p>"
+            + "".join(f"<d:relIds r:dm='{i}'/>" for i in named)
+            + "<a:p><a:r><a:t>Any questions?</a:t></a:r></a:p></p:sld>",
+            "ppt/slides/_rels/slide1.xml.rels": "<Relationships>"
+            + "".join(
+                f"<Relationship Id='{i}' Type='{kind}' Target='../diagrams/{name}.xml'/>"
+                for i, name in parts.items()
+            )
+            + "</Relationships>",
+            "ppt/diagrams/good.xml": f"<d:dataModel {A} xmlns:d='{diagram}'><d:ptLst>"
+            "<d:pt modelId='all' type='doc'><d:t><a:p><a:r><a:t>Pick</a:t></a:r></a:p>"
+            "</d:t></d:pt></d:ptLst></d:dataModel>",
+            "ppt/diagrams/cut.xml": f"<d:dataModel xmlns:d='{diagram}'><d:ptLst>",
+            "ppt/diagrams/unused.xml": "not XML",
+        },
+    )
+    assert document_to_text(path).text == (
+        "--- Slide 1 of 1 ---\nHow it works\nPick\n"
+        "[A SmartArt graphic could not be read]\nAny questions?\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "graphic",
+    [
+        "<?xml version='1.0' encoding='nope'?><d:dataModel xmlns:d='d'/>",
+        f"<d:dataModel xmlns:d='d'><d:cxn srcOrd='{'9' * 5000}'/></d:dataModel>",
+        "<d:dataModel xmlns:d='d'><d:pt type='doc'>"
+        f"{'<d:t>' * 3000}{'</d:t>' * 3000}</d:pt></d:dataModel>",
+        None,
+    ],
+    ids=["encoding", "number", "nesting", "deflate"],
+)
+def test_pptx_damaged_smartart_does_not_lose_the_deck(tmp_path, graphic):
+    kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData"
+    part = "ppt/diagrams/data1.xml"
+    path = _zip(
+        tmp_path / "steps.pptx",
+        {
+            "ppt/slides/slide1.xml": f"<p:sld {A} {R} xmlns:p='x' xmlns:d='d'>"
+            "<a:p><a:r><a:t>How it works</a:t></a:r></a:p><d:relIds r:dm='rId1'/>"
+            "<a:p><a:r><a:t>Any questions?</a:t></a:r></a:p></p:sld>",
+            "ppt/slides/_rels/slide1.xml.rels": "<Relationships>"
+            f"<Relationship Id='rId1' Type='{kind}' Target='../diagrams/data1.xml'/></Relationships>",
+        },
+    )
+    with zipfile.ZipFile(path, "a", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(part, graphic or "<d:dataModel xmlns:d='d'/>")
+        start = zf.getinfo(part).header_offset + 30 + len(part)
+    if graphic is None:
+        data = bytearray(path.read_bytes())
+        data[start] = 0xFF  # no such kind of deflate block
+        path.write_bytes(data)
+    assert document_to_text(path).text == (
+        "--- Slide 1 of 1 ---\nHow it works\n"
+        "[A SmartArt graphic could not be read]\nAny questions?\n"
+    )
+
+
+@pytest.mark.parametrize("damage", [None, "checksum", "size"])
+def test_pptx_many_names_of_one_graphic_do_not_unpack_it_each_time(
+    tmp_path, monkeypatch, damage
+):
+    """A file of a few KB would otherwise keep the reader busy for minutes."""
+    monkeypatch.setattr(documents, "MAX_TOTAL_BYTES", 3_500_000)
+    kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData"
+    part = "ppt/diagrams/data1.xml"
+    graphic = (
+        f"<d:dataModel {A} xmlns:d='d'><!--{' ' * 1_000_000}--><d:pt type='doc'>"
+        "<a:p><a:r><a:t>Pick</a:t></a:r></a:p></d:pt></d:dataModel>"
+    )
+    names = [f"rId{i}" for i in range(50)]
+    path = _zip(
+        tmp_path / "steps.pptx",
+        {
+            "ppt/slides/slide1.xml": f"<p:sld {A} {R} xmlns:p='x' xmlns:d='d'>"
+            + "".join(f"<d:relIds r:dm='{n}'/>" for n in names)
+            + "<a:p><a:r><a:t>Any questions?</a:t></a:r></a:p></p:sld>",
+            "ppt/slides/_rels/slide1.xml.rels": "<Relationships>"
+            + "".join(
+                f"<Relationship Id='{n}' Type='{kind}' Target='../diagrams/data1.xml'/>"
+                for n in names
+            )
+            + "</Relationships>",
+            part: graphic,
+        },
+    )
+    if damage:
+        data = bytearray(path.read_bytes())
+        entry = data.rindex(b"PK\x01\x02")  # the graphic, as the archive lists it
+        if damage == "checksum":
+            data[entry + 16] ^= 1
+        else:  # says that it has ten bytes, and the checksum of these ten
+            crc = zlib.crc32(graphic[:10].encode())
+            data[entry + 16 : entry + 20] = crc.to_bytes(4, "little")
+            data[entry + 24 : entry + 28] = (10).to_bytes(4, "little")
+        path.write_bytes(data)
+    unpacked = 0
+
+    class Counting:
+        """zlib's own, but it counts what comes out."""
+
+        def __init__(self, *args):
+            self.inner = real(*args)
+
+        def __getattr__(self, name):
+            return getattr(self.inner, name)
+
+        def decompress(self, *args):
+            nonlocal unpacked
+            out = self.inner.decompress(*args)
+            unpacked += len(out)
+            return out
+
+    real = zlib.decompressobj
+    monkeypatch.setattr(zlib, "decompressobj", Counting)
+    text = document_to_text(path).text
+    assert unpacked < 3_500_000
+    assert text.count("Pick") == (0 if damage else 3)
+    assert text.count("[A SmartArt graphic could not be read]") == (
+        50 if damage else 47
+    )
+    assert text.endswith("Any questions?\n")
 
 
 def test_pdf_text_by_page(tmp_path):
@@ -486,6 +751,92 @@ def test_docx_reads_content_controls_and_skips_deleted_text(tmp_path):
     assert "moved away" not in text
 
 
+def test_docx_check_boxes_and_drop_down_lists_of_an_older_form(tmp_path):
+    """Word draws them from settings: the file has no text for them."""
+
+    def field(settings: str) -> str:
+        return (
+            f'<w:r><w:fldChar w:fldCharType="begin"><w:ffData>{settings}</w:ffData>'
+            "</w:fldChar></w:r><w:r><w:instrText> FORM </w:instrText></w:r>"
+            '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+            '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+        )
+
+    def box(settings: str) -> str:
+        return field(f"<w:checkBox>{settings}</w:checkBox>")
+
+    def menu(settings: str) -> str:
+        items = "".join(f'<w:listEntry w:val="{i}"/>' for i in ("Oslo", "Lund", "Rome"))
+        return field(f"<w:ddList>{settings}{items}</w:ddList>")
+
+    path = _word(
+        tmp_path / "form.docx",
+        "<w:p>"
+        + box('<w:default w:val="0"/><w:checked/>')
+        + box('<w:default w:val="1"/><w:checked w:val="0"/>')
+        + box('<w:default w:val="1"/>')
+        + box("")
+        + "</w:p><w:p>"
+        + "<w:r><w:tab/></w:r>".join(
+            [
+                menu('<w:result w:val="2"/><w:default w:val="1"/>'),
+                menu('<w:default w:val="1"/>'),
+                menu(""),
+                menu('<w:result w:val="3"/>'),  # not in the list
+                field("<w:ddList/>"),
+            ]
+        )
+        + "</w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>Paid </w:t></w:r>"
+        + box("<w:checked/>")
+        + "</w:p></w:tc></w:tr></w:tbl>",
+    )
+    assert document_to_text(path).text == (
+        "☒☐☒☐\n\nRome\tLund\tOslo\tOslo\t\n\n| Paid ☒ |\n| --- |\n"
+    )
+
+
+def test_docx_form_field_with_its_result_as_text(tmp_path):
+    """The text is what is shown, so the setting must not repeat it."""
+
+    def menu(result: str) -> str:
+        return (
+            '<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:ddList>'
+            '<w:result w:val="1"/><w:listEntry w:val="Oslo"/><w:listEntry w:val="Lund"/>'
+            "</w:ddList></w:ffData></w:fldChar></w:r>"
+            "<w:r><w:instrText> FORMDROPDOWN </w:instrText></w:r>"
+            f'<w:r><w:fldChar w:fldCharType="separate"/></w:r>{result}'
+            '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+        )
+
+    def run(text: str) -> str:
+        return f'<w:r><w:t xml:space="preserve">{text}</w:t></w:r>'
+
+    saved = menu(run("Lu") + run("nd"))
+    deleted = menu(f"<w:del>{run('Oslo')}</w:del>")
+    path = _word(
+        tmp_path / "form.docx",
+        f"<w:p>{run('To ')}{saved}</w:p>"
+        f"<w:p>{saved}{run('/')}{menu('')}{run('/')}{menu(run(' '))}{run('/')}{deleted}</w:p>"
+        f"<w:tbl><w:tr><w:tc><w:p>{run('To ')}{saved}</w:p></w:tc></w:tr></w:tbl>",
+    )
+    assert document_to_text(path).text == (
+        "To Lund\n\nLund/Lund/Lund /Lund\n\n| To Lund |\n| --- |\n"
+    )
+
+
+@pytest.mark.timeout(20)
+def test_docx_many_open_form_fields(tmp_path):
+    """Fields without an end must not cost a look at all of them for every text."""
+    n = 60_000
+    begin = '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+    separate = '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+    path = _word(
+        tmp_path / "open.docx",
+        f"<w:p>{(begin + separate) * n}{'<w:r><w:t>a</w:t></w:r>' * n}</w:p>",
+    )
+    assert document_to_text(path).text == "a" * n + "\n"
+
+
 def test_docx_translated_heading_style(tmp_path):
     styles = f'<w:styles {W}><w:style w:styleId="berschrift1"><w:name w:val="heading 1"/></w:style></w:styles>'
     path = _word(
@@ -723,6 +1074,41 @@ def test_xlsx_durations_uncalculated_formulas_and_rounding(tmp_path):
     assert "(not calculated: =SUM(A1:B1))" in text
 
 
+def test_xlsx_quoted_units_are_not_durations(tmp_path: Path) -> None:
+    styles = (
+        f"<styleSheet {S}><numFmts>"
+        '<numFmt numFmtId="170" formatCode="0.0&quot; [m]&quot;"/>'
+        '<numFmt numFmtId="171" formatCode="[h]:mm&quot; [h]&quot;"/></numFmts>'
+        '<cellXfs><xf numFmtId="170"/><xf numFmtId="171"/></cellXfs></styleSheet>'
+    )
+    path = _one_sheet(
+        tmp_path / "units.xlsx",
+        '<row><c s="0"><v>2.5</v></c><c s="1"><v>2.5</v></c></row>',
+        styles,
+    )
+    assert "| 2.5 | 60:00:00 |" in document_to_text(path).text
+
+
+def test_xlsx_dates_and_amounts_of_other_countries(tmp_path):
+    """Excel in Chinese has date formats of its own. A format for amounts can have
+    the letters of a date, for a gap as wide as the currency."""
+    amount = (
+        r"_-* #,##0.00\ _D_M_-;\-* #,##0.00\ _D_M_-;_-* &quot;-&quot;??\ _D_M_-;_-@_-"
+    )
+    styles = (
+        f'<styleSheet {S}><numFmts><numFmt numFmtId="170" formatCode="{amount}"/></numFmts>'
+        '<cellXfs><xf numFmtId="31"/><xf numFmtId="57"/><xf numFmtId="32"/><xf numFmtId="170"/></cellXfs></styleSheet>'
+    )
+    path = _one_sheet(
+        tmp_path / "t.xlsx",
+        '<row r="1"><c r="A1" s="0"><v>43831</v></c><c r="B1" s="1"><v>43831.5</v></c>'
+        '<c r="C1" s="2"><v>0.75</v></c><c r="D1" s="3"><v>1234.5</v></c></row>',
+        styles,
+    )
+    text = document_to_text(path).text
+    assert "| 2020-01-01 | 2020-01-01 12:00:00 | 18:00:00 | 1234.5 |" in text
+
+
 OD = (
     'xmlns:o="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
     'xmlns:t="urn:oasis:names:tc:opendocument:xmlns:table:1.0" '
@@ -752,6 +1138,23 @@ def test_ods_keeps_the_grid(tmp_path):
     assert lines[1:] == ["| 5 | 5 |"] * 3
 
 
+def test_odp_speaker_notes_are_told_apart_from_the_slide(tmp_path):
+    def page(text, notes):
+        box = "<d:frame><d:text-box><x:p>{}</x:p></d:text-box></d:frame>"
+        return (
+            f"<d:page>{box.format(text)}<n:notes>{box.format(notes)}</n:notes></d:page>"
+        )
+
+    path = _odf(
+        tmp_path / "a.odp",
+        "<o:presentation xmlns:d='d' xmlns:n='n'>"
+        f"{page('Results', 'Slow down')}{page('Next', '')}</o:presentation>",
+    )
+    assert document_to_text(path).text == (
+        "--- Slide 1 ---\nResults\n[Speaker notes]\nSlow down\n--- Slide 2 ---\nNext\n"
+    )
+
+
 def test_odt_spaces_breaks_and_deleted_text(tmp_path):
     path = _odf(
         tmp_path / "a.odt",
@@ -759,6 +1162,30 @@ def test_odt_spaces_breaks_and_deleted_text(tmp_path):
         '<x:p>a<x:s x:c="2"/>b<x:tab/>c<x:line-break/>d</x:p>',
     )
     assert document_to_text(path).text == "a  b\tc\nd\n"
+
+
+def test_odt_form_fields_of_a_word_form(tmp_path):
+    """As LibreOffice saves the check boxes and drop-down lists of a Word form."""
+
+    def field(kind: str, *params: tuple[str, str]) -> str:
+        inner = "".join(f'<f:param f:name="{n}" f:value="{v}"/>' for n, v in params)
+        name = f"vnd.oasis.opendocument.field.{kind}"
+        return f'<f:fieldmark xmlns:f="f" f:type="{name}">{inner}</f:fieldmark>'
+
+    menu = [("Dropdown_ListEntry", "Oslo"), ("Dropdown_ListEntry", "Lund")]
+    path = _odf(
+        tmp_path / "form.odt",
+        "<x:p>"
+        + field("FORMCHECKBOX", ("Checkbox_Checked", "true"))
+        + " News"
+        + field("FORMCHECKBOX")
+        + "</x:p><x:p>To "
+        + field("FORMDROPDOWN", *menu, ("Dropdown_Selected", "1"))
+        + "/"
+        + field("FORMDROPDOWN", *menu)
+        + ".</x:p>",
+    )
+    assert document_to_text(path).text == "☒ News☐\nTo Lund/Oslo.\n"
 
 
 @pytest.mark.parametrize("starts_with_letter", ["", "own style", "shared style"])

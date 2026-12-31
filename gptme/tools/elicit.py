@@ -19,9 +19,11 @@ is stored in the on-disk conversation log.
 import json
 import logging
 from collections.abc import Generator
+from typing import cast
 
 from ..hooks.elicitation import (
     ElicitationRequest,
+    ElicitationType,
     FormField,
     elicit,
 )
@@ -160,22 +162,28 @@ def parse_elicitation_spec(code: str) -> ElicitationRequest | None:
 
     elicit_type = spec.get("type", "text")
     valid_types = {"text", "choice", "multi_choice", "secret", "confirmation", "form"}
-    if elicit_type not in valid_types:
+    if not isinstance(elicit_type, str) or elicit_type not in valid_types:
         logger.error(
             f"Invalid elicitation type '{elicit_type}', must be one of {sorted(valid_types)}"
         )
         return None
 
     prompt = spec.get("prompt", "")
-    if not prompt:
+    if not isinstance(prompt, str) or not prompt:
         logger.error("Elicitation spec missing 'prompt'")
         return None
 
     # Parse fields for form type
     fields: list[FormField] | None = None
     if elicit_type == "form" and "fields" in spec:
+        raw_fields = spec["fields"]
+        if not isinstance(raw_fields, list):
+            logger.error(
+                f"Elicitation form 'fields' must be a JSON array, got {type(raw_fields).__name__}"
+            )
+            return None
         fields = []
-        for f in spec["fields"]:
+        for f in raw_fields:
             if not isinstance(f, dict):
                 logger.warning(f"Skipping non-dict field entry in form spec: {f!r}")
                 continue
@@ -191,7 +199,7 @@ def parse_elicitation_spec(code: str) -> ElicitationRequest | None:
             )
 
     return ElicitationRequest(
-        type=elicit_type,
+        type=cast(ElicitationType, elicit_type),
         prompt=prompt,
         options=spec.get("options"),
         fields=fields,

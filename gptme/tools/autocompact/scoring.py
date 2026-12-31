@@ -423,8 +423,10 @@ def _split_sentences(text: str) -> tuple[list[str], list[str]]:
         continues_item = (
             not starts_item
             and _LIST_ITEM_RE.match(sentences[-1])
-            # A paragraph after a blank line is part of the item only if indented.
-            and (separator.count("\n") < 2 or separator.endswith(("  ", "\t")))
+            # A sentence on the same line is part of the item; one on a new line
+            # only if indented. Otherwise all the text after a single list line
+            # would become one long item that compression never shortens.
+            and ("\n" not in separator or separator.endswith(("  ", "\t")))
         )
         if (
             continues_item

@@ -18,8 +18,11 @@ from typing import BinaryIO
 from . import resolve_path
 
 
-def _open_regular_binary(filepath: Path) -> BinaryIO:
+def _open_regular_binary(filepath: Path, *, nofollow: bool = False) -> BinaryIO:
     """Open *filepath* for binary reading only if it resolves to a regular file.
+
+    With *nofollow*, a symlink as the final path component is refused, for
+    callers that already confined the path and must not be redirected after.
 
     Uses ``O_NONBLOCK`` (where available) so opening a FIFO cannot block before
     ``fstat`` verifies ``S_ISREG``, ``O_NOCTTY`` so a TTY cannot become the
@@ -30,6 +33,7 @@ def _open_regular_binary(filepath: Path) -> BinaryIO:
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_NOCTTY", 0)
         | getattr(os, "O_BINARY", 0)
+        | (getattr(os, "O_NOFOLLOW", 0) if nofollow else 0)
     )
     fd = os.open(filepath, flags)
     try:
@@ -58,6 +62,10 @@ def _is_safe_name_part(value: str, *, allow_empty: bool = False) -> bool:
 def _validated_stored_file(candidate: Path, files_dir_resolved: Path) -> Path | None:
     """Return *candidate* only if it resolves to a regular file inside *files_dir_resolved*."""
     try:
+        # Entries are written as plain copies, so a symlink here was put there
+        # by something else, and the path returned is opened again later.
+        if candidate.is_symlink():
+            return None
         resolved = resolve_path(candidate)
         if not resolved.is_relative_to(files_dir_resolved):
             return None
@@ -212,7 +220,9 @@ def read_stored_content(logdir: Path, file_hash: str, suffix: str = "") -> str |
         return None
 
     try:
-        with _open_regular_binary(stored_path) as f:
+        # Validation and this open are separate lookups: refuse a symlink swapped
+        # in between rather than follow it out of files/.
+        with _open_regular_binary(stored_path, nofollow=True) as f:
             raw = f.read()
     except OSError:
         return None

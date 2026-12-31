@@ -909,12 +909,17 @@ class TestCLI:
     @pytest.mark.timeout(
         240
     )  # clones from GitHub + submodules; 120s was too tight in CI
+    @pytest.mark.skipif(
+        os.environ.get("GITHUB_EVENT_NAME") in ("pull_request", "merge_group"),
+        reason="needs github.com; required checks must not (runs nightly)",
+    )
     def test_create_template_mode_e2e(self, runner, tmp_path, monkeypatch):
         """Test full `gptme-agent create` using the real gptme-agent-template repo.
 
         This exercises the actual critical path: clone real template, run real
         fork.sh, verify real workspace structure and name substitution.
         Marked slow because it clones from GitHub.
+        ``test_create_workspace_leaves_no_clone_behind`` covers a local template.
         """
         # Set git identity for CI environments where it's not configured
         monkeypatch.setenv("GIT_AUTHOR_NAME", "Test")

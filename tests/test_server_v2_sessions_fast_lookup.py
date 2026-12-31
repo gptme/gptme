@@ -17,13 +17,14 @@ pytest.importorskip(
 
 def _reference_latest_user_timestamp(conversation_id: str) -> str | None:
     from gptme.logmanager import LogManager
+    from gptme.util.clock import isoformat_with_offset
 
     manager = LogManager.load(conversation_id, lock=False)
     latest_user = next(
         (msg for msg in reversed(manager.log.messages) if msg.role == "user"),
         None,
     )
-    return latest_user.timestamp.isoformat() if latest_user else None
+    return isoformat_with_offset(latest_user.timestamp) if latest_user else None
 
 
 @pytest.fixture

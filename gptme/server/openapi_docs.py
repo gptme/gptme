@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 from gptme.__version__ import __version__
 
 from ._macos_permissions import PermissionState
+from .api_v2_common import _CONTENT_EDITABLE_TOOLS
 
 # API versioning: the URL-prefix is the major version (/api/v2).
 # Increment CONTRACT_REVISION for additive (backward-compatible) changes;
@@ -658,9 +659,11 @@ class ToolConfirmRequest(BaseModel):
     action: str = Field(..., description="Action: confirm, edit, skip, auto")
     content: str | None = Field(
         None,
-        description="Modified content (for edit action). Edit is refused with 400 "
-        "for native tool calls and for tools that run args rather than content, "
-        "such as gh; skip those calls instead.",
+        description=(
+            "Modified content (for edit action). Only supported for text-format "
+            f"calls to {', '.join(sorted(_CONTENT_EDITABLE_TOOLS))}; edit is refused "
+            "with 400 for native tool calls and all other tools — skip those calls instead."
+        ),
     )
     count: int | None = Field(None, description="Auto-confirm count (for auto action)")
 

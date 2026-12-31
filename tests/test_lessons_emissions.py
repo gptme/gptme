@@ -344,6 +344,8 @@ def test_final_items_after_selection_caps_dedup_and_materialization(
     env["manager"].log.messages.append(
         Message("system", f"# Relevant Lessons\n*Path: {catalog[3].path}*\n")
     )
+    # Opening a stub saves the lesson cache; keep this test off the real file.
+    monkeypatch.setattr("gptme.lessons.index._save_disk_cache", lambda: None)
     catalog[2].is_stub = True
     materialized = deepcopy(catalog[2])
     materialized.is_stub = False
@@ -352,7 +354,8 @@ def test_final_items_after_selection_caps_dedup_and_materialization(
         tool,
         "_get_lesson_index",
         lambda: SimpleNamespace(
-            lessons=catalog, materialize_lesson=lambda lesson: materialized
+            lessons=catalog,
+            materialize_lesson=lambda lesson, *, persist=True: materialized,
         ),
     )
     env["settings"]["GPTME_LESSONS_MAX_PER_TURN"] = "3"

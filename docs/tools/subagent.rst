@@ -95,6 +95,9 @@ Three ways to restrict tools:
 
 - ``isolated=True`` — runs the subagent in a git worktree so filesystem writes don't
   affect the parent repo. The worktree is auto-cleaned after completion.
+  In planner mode, explicit ``isolated=True`` / ``False`` or
+  ``isolation="worktree"`` override per-subtask role defaults. When omitted,
+  ``verify`` enables isolation; other roles and unroled subtasks do not.
 
 - ``redact_secrets=True`` (default) — scrubs common secret patterns (API keys, tokens,
   passwords) from workspace context messages before they reach the subagent.
@@ -145,7 +148,8 @@ message history by default. The result/transcript lifecycle:
   answer without a tool call counts too, unless ``output_schema`` is set.
 
 - ``subagent_read_log(agent_id)`` — retrieve the full child transcript from the parent
-  after the subagent completes.
+  after the subagent completes. Each selected message is returned in full; use
+  ``max_messages`` (default 50) and ``message_filter`` to select fewer messages.
 
 - ``subagent_status(agent_id)`` — poll completion/error state without waiting.
 

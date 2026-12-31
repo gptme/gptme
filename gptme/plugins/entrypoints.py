@@ -85,7 +85,7 @@ def _discover_entrypoint_plugins_cached(
                         "its fixed work budget, so the plugin is not loaded; there "
                         "is no setting to raise the budget or trust the plugin. "
                         "The budget is shared across the package's files, so "
-                        "reduce its repetitive code overall (the finding names "
+                        "reduce its overall size or repetitive code (the finding names "
                         "where it ran out), or uninstall the package",
                         ep.name,
                         blocked,

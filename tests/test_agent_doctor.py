@@ -319,6 +319,44 @@ class TestCheckLessons:
         check_lessons(workspace, report)
         assert any("no keywords" in r.message for r in report.results)
 
+    def test_non_dict_frontmatter(self, workspace: Path):
+        lessons_dir = workspace / "lessons"
+        lessons_dir.mkdir()
+        (lessons_dir / "list-fm.md").write_text(
+            "---\n- item1\n- item2\n---\n# List Frontmatter\n"
+        )
+        (lessons_dir / "scalar-fm.md").write_text(
+            "---\njust a string\n---\n# Scalar Frontmatter\n"
+        )
+        report = DoctorReport()
+        check_lessons(workspace, report)
+        parse_warns = [r for r in report.results if r.name == "Lesson parse errors"]
+        assert len(parse_warns) == 1
+        assert "list-fm.md" in parse_warns[0].message
+        assert "scalar-fm.md" in parse_warns[0].message
+
+    def test_non_dict_match_field(self, workspace: Path):
+        lessons_dir = workspace / "lessons"
+        lessons_dir.mkdir()
+        (lessons_dir / "list-match.md").write_text(
+            "---\nmatch:\n  - keyword1\n  - keyword2\n---\n# List Match\n"
+        )
+        report = DoctorReport()
+        check_lessons(workspace, report)
+        assert any("no keywords" in r.message for r in report.results)
+
+    def test_lesson_that_is_not_utf8(self, workspace: Path):
+        """Its frontmatter was never read, so don't call it invalid."""
+        lesson = "---\nmatch:\n  keywords: [tea]\n---\n# Café\n"
+        lessons = workspace / "lessons" / "tools"
+        lessons.mkdir(parents=True)
+        (lessons / "cafe.md").write_bytes(lesson.encode("latin-1"))
+        report = DoctorReport()
+        check_lessons(workspace, report)
+        (warning,) = [r for r in report.results if r.status == "warn"]
+        assert "could not be read" in warning.message
+        assert "cafe.md" in warning.message
+
     def test_oversized_lesson(self, workspace: Path):
         lessons_dir = workspace / "lessons"
         lessons_dir.mkdir()

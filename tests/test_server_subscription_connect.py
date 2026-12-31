@@ -658,7 +658,7 @@ def test_openrouter_callback_server_closed_when_url_ready_raises(monkeypatch):
         servers.append(server)
         return server
 
-    monkeypatch.setattr(or_mod.http.server, "HTTPServer", _factory)
+    monkeypatch.setattr(or_mod, "LoopbackHTTPServer", _factory)
 
     def _boom(_url: str) -> None:
         raise RuntimeError("abort oauth")

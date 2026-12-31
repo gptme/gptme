@@ -282,9 +282,24 @@ def test_read_via_kwargs(tmp_path: Path):
     assert "world" in messages[0].content
 
 
-def test_read_no_path():
-    """Test reading with no path provided."""
-    messages = list(execute_read(None, None, None))
+@pytest.mark.parametrize("kwargs", [None, {}, {"path": ""}])
+def test_read_without_a_path_lists_the_working_directory(
+    tmp_path: Path, monkeypatch, kwargs
+):
+    """Models call read with ``{}`` to see what is in the folder."""
+    (tmp_path / "expenses.csv").write_text("a,b\n")
+    monkeypatch.chdir(tmp_path)
+
+    messages = list(execute_read(None, None, kwargs))
+    assert len(messages) == 1
+    assert "expenses.csv" in messages[0].content
+
+
+@pytest.mark.parametrize(
+    ("code", "kwargs"), [(None, {"start_line": "5"}), ("# just a comment", None)]
+)
+def test_read_with_the_path_missing(code, kwargs):
+    messages = list(execute_read(code, None, kwargs))
     assert len(messages) == 1
     assert "No path provided" in messages[0].content
 

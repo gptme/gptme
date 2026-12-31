@@ -1349,6 +1349,21 @@ describe('WelcomeView', () => {
       expect(screen.getByText(/The built-in server failed to start/i)).toBeInTheDocument();
     });
 
+    it('does not say the server is starting when its status cannot be read', async () => {
+      isAutoConnecting$.set(true);
+      mockInvokeTauri.mockRejectedValue(new Error('unknown command get_server_status'));
+
+      render(
+        <SettingsProvider>
+          <WelcomeView />
+        </SettingsProvider>
+      );
+
+      await waitFor(() => expect(mockInvokeTauri).toHaveBeenCalledWith('get_server_status'));
+      expect(await screen.findByText(/The built-in server failed to start/i)).toBeInTheDocument();
+      expect(screen.queryByText(/The built-in server is starting/i)).not.toBeInTheDocument();
+    });
+
     it('says the server is starting again after a restart of a dead process', async () => {
       isAutoConnecting$.set(true);
       mockInvokeTauri.mockResolvedValue({ running: false });

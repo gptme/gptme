@@ -1186,6 +1186,135 @@ def _command_words(node: Node, src: bytes, hoisted: list[Node]) -> list[str]:
 # Nodes whose body is a script of its own, visited when the walk reaches them.
 _SUBSTITUTION_NODE_TYPES = frozenset({"command_substitution", "process_substitution"})
 
+# Horizontal whitespace or backslash-newline continuations that can sit between
+# an ERROR-split bare-glob command word and the rest of the same command
+# without crossing a newline or statement operator.
+_SAME_CMD_GAP_RE = re.compile(rb"(?:[ \t]|\\\n)*")
+_GLOB_BYTES = b"*?["
+_RECOVER_PREFIX = b"__gptme_cmd__ "
+_RECOVER_CONTAINERS = frozenset(
+    {"list", "pipeline", "redirected_statement", "negated_command"}
+)
+
+
+def _leading_command(node: Node | None) -> Node | None:
+    """Return ``node`` if it is a ``command``, or its leftmost leading ``command``."""
+    cur = node
+    while cur is not None and cur.type in _RECOVER_CONTAINERS:
+        if cur.type == "redirected_statement":
+            cur = cur.child_by_field_name("body")
+        else:
+            cur = cur.named_children[0] if cur.named_children else None
+    return cur if cur is not None and cur.type == "command" else None
+
+
+def _redirected_operands(cmd: Node) -> list[Node]:
+    """Words of ``cmd`` that tree-sitter put into a redirect in its middle."""
+    from ..guards._credential_captured_stdin import hoisted_operands
+    from ..guards._credential_output import _last_command
+
+    redirects: list[Node] = []
+    node = cmd.parent
+    while node is not None and node.type in _RECOVER_CONTAINERS:
+        body = node.child_by_field_name("body")
+        if body is not None and _last_command(body) == cmd:
+            redirects += [
+                c for c in node.named_children if c.type.endswith("_redirect")
+            ]
+        node = node.parent
+    return hoisted_operands(redirects)
+
+
+def _recover_glob_command(err: Node, src: bytes) -> bytes | None:
+    """Rejoin a bare-glob command word that tree-sitter-bash split into ERROR + command.
+
+    tree-sitter-bash parses ``k?ll 2`` as ``(ERROR "k")`` + ``(command "?ll 2")``
+    and ``kil[l] 2`` as ``(ERROR "kil[l]")`` + ``(command "2")`` (and inside
+    ``FOO=1 k?ll 2`` as an ``ERROR`` child before ``command_name``). Re-parsing
+    the joined command slice in argument position recovers the real words.
+    """
+    parent = err.parent
+    if parent is not None and parent.type == "command":
+        name = parent.child_by_field_name("name")
+        if name is None or name.start_byte < err.end_byte:
+            return None
+        gap = src[err.end_byte : name.start_byte]
+        if not _SAME_CMD_GAP_RE.fullmatch(gap):
+            return None
+        head_end = name.end_byte
+        cmd = parent
+    else:
+        following = _leading_command(err.next_named_sibling)
+        if following is None:
+            return None
+        cmd = following
+        gap = src[err.end_byte : cmd.start_byte]
+        if not _SAME_CMD_GAP_RE.fullmatch(gap):
+            return None
+        name = cmd.child_by_field_name("name")
+        head_end = name.end_byte if name is not None else cmd.end_byte
+
+    head = src[err.start_byte : head_end]
+    if not any(b in head for b in _GLOB_BYTES):
+        return None
+    hoisted = [n.text or b"" for n in _redirected_operands(cmd)]
+    return b" ".join([src[err.start_byte : cmd.end_byte], *hoisted])
+
+
+def _recovered_command_words(raw: bytes) -> list[str]:
+    """Parse ``raw`` in argument position so bare-glob command words parse cleanly."""
+    from ..guards._bash_parse import _parse_bash
+
+    wrapped = _RECOVER_PREFIX + raw
+    root = _parse_bash(wrapped)
+    cmd = _leading_command(root.named_children[0] if root.named_children else None)
+    if cmd is None:
+        return []
+    words = _command_words(cmd, wrapped, _redirected_operands(cmd))
+    if not words or words[0] != "__gptme_cmd__":
+        return []
+    return words[1:]
+
+
+def _check_command_words(words: list[str], protected: _Protected) -> str | None:
+    """Return a refusal message if ``words`` runs a ``kill`` aimed at ``protected``."""
+    for stripped, wrappers in _peel_wrappers(words):
+        if not stripped or not any(_is_kill_word(w) for w in _spellings(stripped[0])):
+            continue
+        args = stripped[1:]
+        parsers = _kill_parsers(stripped, wrappers)
+        builtin_probe, builtin_targets = _builtin_parse(args)
+        binary_probe = _binary_probe_literal(args)
+        # A probe needs every parser that might run to agree, so a
+        # command one implementation would signal on is refused. Targets
+        # come from the parsers that do not read it as a probe.
+        probe = all(
+            builtin_probe if parser == "builtin" else binary_probe for parser in parsers
+        )
+        targets: list[str] = []
+        if "builtin" in parsers and not builtin_probe:
+            targets.extend(builtin_targets)
+        if "binary" in parsers and not binary_probe:
+            targets.extend(_binary_targets(args))
+        for target in [] if probe else targets:
+            # bash's kill accepts surrounding whitespace and a leading
+            # `+`, so `kill +2` and `kill ' 2'` signal PID 2.
+            for spelling in _spellings(target):
+                target_pid = _legal_pid(spelling)
+                if target_pid is not None and abs(target_pid) in protected():
+                    pid = abs(target_pid)
+                    what = (
+                        "PID 1"
+                        if pid == 1
+                        else f"PID {pid} (gptme or an ancestor of it)"
+                    )
+                    return (
+                        f"Not run: `kill {' '.join(args)}` would signal "
+                        f"{what}, which would kill gptme itself. No part of "
+                        f"this script was run.\n\n{_job_stop_hint()}"
+                    )
+    return None
+
 
 def _is_arithmetic(span: str) -> bool:
     """Whether bash reads a ``$((`` span as arithmetic: the inner ``(`` must close
@@ -1197,7 +1326,8 @@ def _is_arithmetic(span: str) -> bool:
     return inner_end == len(span) - 1 and span[-1] == ")"
 
 
-# Bound the cumulative suffix sizes copied and scanned during error recovery.
+# Bound the cumulative suffix sizes copied and scanned during error recovery,
+# over all the texts one script is checked as.
 _SUBSHELL_SCAN_MAX = 1_000_000
 
 
@@ -1205,7 +1335,20 @@ class _SubshellOverflow(Exception):
     pass
 
 
-def _split_subshells(cmd: str) -> str:
+class _ScanBudget:
+    """Scan work spent so far. Each nesting level and each brace-expanded copy
+    is scanned again, so a limit per call would multiply with the nesting."""
+
+    def __init__(self) -> None:
+        self.work = 0
+
+    def charge(self, size: int) -> None:
+        self.work += size
+        if self.work > _SUBSHELL_SCAN_MAX:
+            raise _SubshellOverflow
+
+
+def _split_subshells(cmd: str, budget: _ScanBudget) -> str:
     """``cmd`` with ``( (`` for each ``((`` that bash reads as two subshells.
 
     bash takes ``((`` as arithmetic only if it closes with ``))``; tree-sitter
@@ -1213,11 +1356,8 @@ def _split_subshells(cmd: str) -> str:
     a space more in quoted text does not add or hide a command.
     """
     out, done = [], 0
-    work = 0
     for match in re.finditer(r"(?<!\$)\((?=\()", cmd):
-        work += len(cmd) - match.start()
-        if work > _SUBSHELL_SCAN_MAX:
-            raise _SubshellOverflow
+        budget.charge(len(cmd) - match.start())
         nested = "$" + cmd[match.start() :]
         if not _is_arithmetic(nested[: _skip_quoted(nested, 0)]):
             out.append(cmd[done : match.end()])
@@ -1338,6 +1478,7 @@ def _find_self_kill_in(
     depth: int = 0,
     skip_substitutions: bool = False,
     seen: set[tuple[str, int, bool]] | None = None,
+    budget: _ScanBudget | None = None,
 ) -> str | None:
     """``cmd``'s self-kill refusal, or ``None``.
 
@@ -1356,13 +1497,14 @@ def _find_self_kill_in(
     # The same substitution is reached through the tree and through the raw text.
     # Checking each text once keeps nesting linear.
     seen = set() if seen is None else seen
+    budget = _ScanBudget() if budget is None else budget
     if (cmd, depth, skip_substitutions) in seen:
         return None
     seen.add((cmd, depth, skip_substitutions))
 
     src = cmd.encode(errors="surrogateescape")
     root = _parse_bash(src)
-    split = _split_subshells(cmd) if root.has_error else cmd
+    split = _split_subshells(cmd, budget) if root.has_error else cmd
     # bash 5.2 forgets that a heredoc delimiter was quoted when it reads a `((`
     # again as subshells.
     quoting_lost = split != cmd
@@ -1377,7 +1519,9 @@ def _find_self_kill_in(
         # below visits their substitutions.
         text = _without_heredoc_bodies(root, src).decode(errors="surrogateescape")
         for inner in _error_substitution_bodies(text):
-            if found := _find_self_kill_in(inner, protected, depth, seen=seen):
+            if found := _find_self_kill_in(
+                inner, protected, depth, seen=seen, budget=budget
+            ):
                 return found
     stack = [root]
     # `kill 2>/dev/null PID` parses as `kill` and a redirect that holds the PID.
@@ -1419,57 +1563,45 @@ def _find_self_kill_in(
                     bodies += _error_substitution_bodies(text, in_double=True)
                 for inner in bodies:
                     if len(inner) < len(cmd) and (
-                        found := _find_self_kill_in(inner, protected, depth, seen=seen)
+                        found := _find_self_kill_in(
+                            inner, protected, depth, seen=seen, budget=budget
+                        )
                     ):
                         return found
             if depth < _BRACE_DEPTH_MAX and "{" in text:
                 expanded = _expand_braces(text, protected)
                 if expanded != text and (
                     found := _find_self_kill_in(
-                        expanded, protected, depth + 1, node.type == "command", seen
+                        expanded,
+                        protected,
+                        depth + 1,
+                        node.type == "command",
+                        seen,
+                        budget,
                     )
                 ):
                     return found
-        if node.type == "command":
-            words = _command_words(node, src, hoisted)
-            for stripped, wrappers in _peel_wrappers(words):
-                if not stripped or not any(
-                    _is_kill_word(w) for w in _spellings(stripped[0])
+        if node.type == "ERROR":
+            raw = _recover_glob_command(node, src)
+            if raw is not None:
+                if depth < _BRACE_DEPTH_MAX and b"{" in raw:
+                    raw_text = raw.decode(errors="surrogateescape")
+                    expanded = _expand_braces(raw_text, protected)
+                    if expanded != raw_text and (
+                        found := _find_self_kill_in(
+                            expanded, protected, depth + 1, True, seen
+                        )
+                    ):
+                        return found
+                if found := _check_command_words(
+                    _recovered_command_words(raw), protected
                 ):
-                    continue
-                args = stripped[1:]
-                parsers = _kill_parsers(stripped, wrappers)
-                builtin_probe, builtin_targets = _builtin_parse(args)
-                binary_probe = _binary_probe_literal(args)
-                # A probe needs every parser that might run to agree, so a
-                # command one implementation would signal on is refused. Targets
-                # come from the parsers that do not read it as a probe.
-                probe = all(
-                    builtin_probe if parser == "builtin" else binary_probe
-                    for parser in parsers
-                )
-                targets: list[str] = []
-                if "builtin" in parsers and not builtin_probe:
-                    targets.extend(builtin_targets)
-                if "binary" in parsers and not binary_probe:
-                    targets.extend(_binary_targets(args))
-                for target in [] if probe else targets:
-                    # bash's kill accepts surrounding whitespace and a leading
-                    # `+`, so `kill +2` and `kill ' 2'` signal PID 2.
-                    for spelling in _spellings(target):
-                        target_pid = _legal_pid(spelling)
-                        if target_pid is not None and abs(target_pid) in protected():
-                            pid = abs(target_pid)
-                            what = (
-                                "PID 1"
-                                if pid == 1
-                                else f"PID {pid} (gptme or an ancestor of it)"
-                            )
-                            return (
-                                f"Not run: `kill {' '.join(args)}` would signal "
-                                f"{what}, which would kill gptme itself. No part of "
-                                f"this script was run.\n\n{_job_stop_hint()}"
-                            )
+                    return found
+        if node.type == "command":
+            if found := _check_command_words(
+                _command_words(node, src, hoisted), protected
+            ):
+                return found
         if skip_substitutions and node.type in _SUBSTITUTION_NODE_TYPES:
             continue
         # A well-parsed ``"..."`` / ``${...}`` can hide a brace command word
@@ -1491,7 +1623,9 @@ def _find_self_kill_in(
                 text, in_double=node.type != "expansion"
             ):
                 if len(inner) < len(cmd) and (
-                    found := _find_self_kill_in(inner, protected, depth, seen=seen)
+                    found := _find_self_kill_in(
+                        inner, protected, depth, seen=seen, budget=budget
+                    )
                 ):
                     return found
         stack.extend(reversed(node.children))
@@ -1512,13 +1646,18 @@ def find_self_kill(cmd: str) -> str | None:
     protected: _Protected = functools.cache(protected_pids)
     from ..guards._bash_parse import without_closes
 
-    # The parser loses words after a closed descriptor, so read it without too.
-    unclosed = without_closes(cmd.encode(errors="surrogateescape")).decode(
-        errors="surrogateescape"
-    )
+    # Shared, so a text that is the same in both readings is checked once.
+    seen: set[tuple[str, int, bool]] = set()
+    budget = _ScanBudget()
     try:
+        # The parser loses words after a closed descriptor, so read it without too.
+        unclosed = without_closes(cmd.encode(errors="surrogateescape")).decode(
+            errors="surrogateescape"
+        )
         for reading in dict.fromkeys([cmd, unclosed]):
-            if found := _find_self_kill_in(reading, protected):
+            if found := _find_self_kill_in(
+                reading, protected, seen=seen, budget=budget
+            ):
                 return found
         return None
     except _SubshellOverflow:

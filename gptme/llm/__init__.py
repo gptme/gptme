@@ -31,8 +31,10 @@ from ..util.tool_display import ToolCallDisplay, ToolCodeDisplay
 from ..util.unrun_results import (
     REMOVED_MARKER,
     cut_invented_result,
+    cut_marker,
     cut_while_streaming,
 )
+from ._tool_break import ToolBreakGate
 from .models import (
     MODELS,
     PROVIDERS_OPENAI,
@@ -66,27 +68,6 @@ def _tooluse_break_check_char(char: str) -> bool:
     if current_format == "xml":
         return char in {">", "\n"}
     return char == "\n"
-
-
-def _may_complete_tooluse(output: str, char: str) -> bool:
-    """Cheap pre-check before re-parsing the whole reply for a runnable tool use.
-
-    In markdown format a streamed tool call can only become complete when a
-    fence line has just been finished, or when a blank line follows a fence
-    line (a block may need that blank line to be confirmed). Re-parsing the
-    whole reply on every other newline (quadratic in line count) is wasted
-    work. Other formats are always checked.
-    """
-    if char != "\n" or get_tool_format() != "markdown":
-        return True
-    end = len(output) - 1  # index of the newline just appended
-    last = output[output.rfind("\n", 0, end) + 1 : end].rstrip()
-    if not last.strip():
-        # Blank line: it can only confirm a fence line, past any earlier blanks.
-        body = output.rstrip()
-        last = body[body.rfind("\n") + 1 :]
-    # The parser also ends a line at a lone "\r", so that line may hold a fence.
-    return "\r" in last or last.lstrip().startswith("```")
 
 
 def _drain_toolbreak_stream(stream: "_StreamWithMetadata") -> None:
@@ -464,11 +445,11 @@ def is_llm_reply_error(e: BaseException) -> bool:
     """Whether an exception deliberately represents a failed LLM reply."""
     if not getattr(e, _LLM_REPLY_ORIGIN_ATTR, False):
         return False
-    from .llm_openai import DegenerationDetected  # fmt: skip
+    from .llm_openai import DegenerationDetected, NotAChatReplyError  # fmt: skip
     from .recovery import RecoveryBudgetExceeded
 
     return is_provider_error(e) or isinstance(
-        e, (DegenerationDetected, RecoveryBudgetExceeded)
+        e, (DegenerationDetected, NotAChatReplyError, RecoveryBudgetExceeded)
     )
 
 
@@ -645,9 +626,10 @@ def _reply_after_hooks(
         raise
     if (cut := cut_invented_result(response, generation_msgs)) is not None:
         response = cut
-        metadata = cast(
-            MessageMetadata, {**(metadata or {}), "invented_result_removed": True}
-        )
+        if cut_marker(cut) == REMOVED_MARKER:
+            metadata = cast(
+                MessageMetadata, {**(metadata or {}), "invented_result_removed": True}
+            )
     if not json_mode and not is_output_quiet():
         rprint(" " * shutil.get_terminal_size().columns, end="\r")
         rprint(f"{prompt_assistant(agent_name)}: ", end="")
@@ -1080,6 +1062,7 @@ def _reply_stream(
             on_token(text)
 
     output = ""
+    tool_break_gate = ToolBreakGate()
     start_time = time.time()
     first_token_time = None
     are_thinking = False
@@ -1332,7 +1315,7 @@ def _reply_stream(
             if (
                 break_on_tooluse
                 and _tooluse_break_check_char(char)
-                and _may_complete_tooluse(output, char)
+                and tool_break_gate.may_complete(output, char)
             ):
                 # TODO: make this more robust/general, maybe with a callback that runs on each char/chunk
                 # pause inference on finished code-block, letting user run the command before continuing
@@ -1366,9 +1349,9 @@ def _reply_stream(
             output, invented = cut, True
         if invented:
             if display_enabled:
-                rprint(Text(f"\n{REMOVED_MARKER}"), end="")
+                rprint(Text(f"\n{cut_marker(output)}"), end="")
             if on_token is not None:
-                on_token(f"\n{REMOVED_MARKER}")
+                on_token(f"\n{cut_marker(output)}")
 
     except Exception as exc:
         setattr(exc, _LLM_CHUNK_HOOK_EMITTED_ATTR, chunk_hook_emitted)
@@ -1478,7 +1461,7 @@ def _reply_stream(
         raise err
 
     metadata = stream.metadata
-    if invented:
+    if invented and cut_marker(output) == REMOVED_MARKER:
         metadata = cast(
             MessageMetadata, {**(metadata or {}), "invented_result_removed": True}
         )

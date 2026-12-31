@@ -31,15 +31,18 @@ def needs_attention(status: str, *, viewed: bool) -> bool:
 
 
 def format_work_indicator(
-    *, running: int = 0, armed: int = 0, attention: int = 0
+    *, running: int = 0, armed: int = 0, attention: int = 0, jobs: int = 0
 ) -> str | None:
     """Footer line, or None when there is nothing that belongs there.
 
     Zero counts are omitted. Successful finished children are not attention.
+    ``jobs`` counts running background shell jobs.
     """
     parts: list[str] = []
     if running:
         parts.append(f"{running} running")
+    if jobs:
+        parts.append(f"{jobs} {'job' if jobs == 1 else 'jobs'}")
     if armed:
         parts.append(f"{armed} armed")
     if attention:
@@ -184,6 +187,35 @@ def _fmt_deadline(deadline: float | None) -> str:
     return f"{_fmt_elapsed(remaining)} left"
 
 
+def running_background_jobs(logdir: Path | None, branch: str | None) -> list:
+    """Running background shell jobs of this conversation and branch.
+
+    Jobs live in this process (``shell_background``), keyed by conversation id,
+    which is the logdir name. Finished jobs drop out, so a job that completes or
+    is stopped disappears on the next refresh.
+    """
+    if logdir is None:
+        return []
+    try:
+        from ..tools.shell_background import running_jobs
+
+        return [
+            job
+            for job in running_jobs(logdir.name)
+            if branch is None or job.branch == branch
+        ]
+    except Exception:
+        return []
+
+
+def _format_job_row(job: Any) -> str:
+    command = " ".join(str(job.command).split())
+    return (
+        f"  ⏳ Job #{job.id} [running] {_fmt_elapsed(job.elapsed_time())}  "
+        f"{_cut_cells(command, 80)}"
+    )
+
+
 def _build_work_summary(
     logdir: Path | None,
     branch: str | None,
@@ -308,8 +340,12 @@ def _build_work_sections(
     unread: set[tuple[str, float, str]] | None = None,
     width: int | None = None,
     watches: list | None = None,
+    jobs: list | None = None,
 ) -> tuple[str, str]:
     """Build the children and monitors sections of the work summary.
+
+    Running background shell jobs are listed after the monitors, in the
+    second section. ``jobs`` is read from memory when omitted.
 
     They render differently: a child is one line cut at the right edge (its
     transcript has the details), a monitor wraps (nothing else shows it).
@@ -374,5 +410,11 @@ def _build_work_sections(
                 f"  {icon} {w.id} ({w.kind})  [{state_str}] age={age} {deadline_str}"
             )
             lines.append(f"    {w.description[:80]}")
+
+    if jobs is None:
+        jobs = running_background_jobs(logdir, branch)
+    if jobs:
+        lines.append("Background jobs:")
+        lines.extend(_format_job_row(job) for job in jobs)
 
     return "\n".join(child_lines), "\n".join(lines)

@@ -15,6 +15,7 @@ from functools import lru_cache, wraps
 from itertools import takewhile
 from threading import Lock
 from typing import TYPE_CHECKING, Any, NoReturn, cast
+from urllib.parse import urlsplit
 
 import requests
 
@@ -190,13 +191,15 @@ __all__ = [
 
 def _get_provider_api_key(config: Config, provider: Provider, env_var: str) -> str:
     """Resolve a provider key from env/config first, then credentials.toml."""
-    from ..credentials import get_stored_api_key
+    from ..credentials import get_stored_api_key, missing_key_error
 
     api_key = config.get_env(env_var) or get_stored_api_key(str(provider))
     if api_key:
         return api_key
-    raise KeyError(
-        f"Environment variable {env_var} not set in env/config or credentials.toml"
+    raise missing_key_error(
+        env_var,
+        f"Environment variable {env_var} not set in env/config or credentials.toml",
+        str(provider),
     )
 
 
@@ -662,8 +665,9 @@ def _create_responses_with_reasoning_retry(
 
 _VALID_VERBOSITY = {"low", "medium", "high"}
 _verbosity_warned = False  # warn at most once per process lifetime
-# Azure calls GPT-3.5 `gpt-35-turbo`; it is not a future GPT-35 model.
-_GPT5_PLUS_RE = re.compile(r"^gpt-(?!35-turbo(?:-|$))(?:[5-9]|\d\d)")
+# On Azure the name is the user's own deployment name, often without the dot:
+# `gpt-35-turbo` is GPT-3.5 and `gpt-41` is GPT-4.1, so only 10-29 are two digits.
+_GPT5_PLUS_RE = re.compile(r"^gpt-(?:[5-9]|[12]\d)")
 
 
 def _supports_verbosity(model_meta: ModelMeta) -> bool:
@@ -1052,9 +1056,12 @@ def init(provider: Provider, config: Config):
                 if plugin.api_key_env:
                     api_key = config.get_env(plugin.api_key_env) or ""
                     if not api_key:
-                        raise KeyError(
+                        from ..credentials import missing_key_error
+
+                        raise missing_key_error(
+                            plugin.api_key_env,
                             f"Missing environment variable {plugin.api_key_env} "
-                            f"required by provider plugin {plugin.name!r}"
+                            f"required by provider plugin {plugin.name!r}",
                         )
                 else:
                     # Provider uses no API key (e.g. per-request payment)
@@ -1181,6 +1188,41 @@ def _is_proxy(client: OpenAI) -> bool:
     return str(client.base_url).rstrip("/") == proxy_url.rstrip("/")
 
 
+class NotAChatReplyError(ValueError):
+    """The server answered, but with something other than a chat reply."""
+
+
+def _describe_non_json_reply(provider: str, client: OpenAI, http_response) -> str:
+    """Explain a reply that the SDK could only read as text, such as a web page.
+
+    The text goes into the conversation, so only scheme, host and port of the
+    URL are named: a login or a path can carry credentials.
+    """
+    from .recovery import _netloc  # fmt: skip
+
+    content_type = http_response.headers.get("content-type", "").split(";")[0]
+    kind = "a web page" if "html" in content_type else "something that isn't JSON"
+    url = urlsplit(str(http_response.url))
+    server = f"{url.scheme}://{_netloc(url.hostname or '', url.port)}"
+    text = f"{provider} answered {server} with {kind}, not a chat reply."
+    if (provider == "local" or is_custom_provider(provider)) and not urlsplit(
+        str(client.base_url)
+    ).path.rstrip("/").endswith("/v1"):
+        text += " Check the base URL: it usually ends in /v1."
+    return text
+
+
+def is_tool_calls_unsupported(e: BaseException) -> bool:
+    """Whether the server refused the request because it can't do native tool calls."""
+    if getattr(e, "status_code", None) != 400:
+        return False
+    text = f"{e} {getattr(e, 'body', None)}".lower()
+    return (
+        "does not support tools" in text  # Ollama
+        or "tool choice requires" in text  # vLLM
+    )
+
+
 def _handle_openai_transient_error(
     e, attempt, max_retries, base_delay, generation=None
 ):
@@ -1296,24 +1338,32 @@ def _handle_openai_transient_error(
                 # diagnostic when the body identifies a credits/budget cause.
                 # A generic 402 (e.g. "Unauthorized") gets no diagnostic so we
                 # don't mislabel auth failures as out-of-credits.
+                # The diagnostic is advice only: the error raised below carries the
+                # provider's reason, and quoting it here showed it twice.
+                from .recovery import restore_provider_reason  # fmt: skip
+
+                restore_provider_reason(e)  # str(e) can be just the code
                 if any(
                     hint in combined_error
-                    for hint in ("affordable", "more credits", "fewer max_tokens")
+                    for hint in (
+                        "affordable",
+                        # not just "more credits": gptme.ai says "Please add
+                        # more credits" when the account has none left
+                        "requires more credits",
+                        "fewer max_tokens",
+                    )
                 ):
                     # OpenRouter reserves model.max_output + reasoning_budget
                     # worth of credits when max_tokens is omitted. A partially-
                     # spent key then rejects requests as 402 even with plenty of
-                    # room for the actual response. Eval callers silently swallow
-                    # the resulting APIStatusError as gen_stderr and write empty
-                    # conversation.jsonl, so surface guidance before re-raising.
+                    # room for the actual response. Say how to lower the
+                    # reservation; the raised error names the affordable size.
                     # See: https://github.com/gptme/gptme/issues/2383
                     logger.warning(
                         "OpenAI/OpenRouter 402 insufficient credits — the request "
                         "reservation exceeds available key budget. Lower the "
                         "reservation by setting --max-tokens (or GPTME_MAX_TOKENS), "
-                        "or top up / switch the key. "
-                        "Detail: %s",
-                        combined_error[:500],
+                        "or top up / switch the key."
                     )
                 elif any(
                     hint in combined_error
@@ -1331,19 +1381,12 @@ def _handle_openai_transient_error(
                     # or gateway (e.g. the gptme.ai LLM gateway). Non-transient:
                     # the account/key needs a top-up or switch, retrying will not
                     # help. See: https://github.com/gptme/gptme-cloud/issues/61
-                    from .recovery import restore_provider_reason  # fmt: skip
-
-                    restore_provider_reason(e)  # str(e) can be just the code
                     logger.warning(
                         "402 payment required — the provider or gateway reports "
                         "the account is out of credits. Top up or switch the API "
-                        "key / account; gptme will not retry. Detail: %s",
-                        str(e)[:500],
+                        "key / account; gptme will not retry."
                     )
-            elif e.status_code == 400 and (
-                "does not support tools" in combined_error  # Ollama
-                or "tool choice requires" in combined_error  # vLLM
-            ):
+            elif is_tool_calls_unsupported(e):
                 logger.warning(
                     "The server does not accept native tool calls for this model. "
                     "Start gptme with --tool-format markdown to use tools without them."
@@ -1959,6 +2002,11 @@ def chat(
         else:
             raise
     response = raw_response.parse()
+    if isinstance(response, str):
+        # A body that isn't JSON, usually a web page at a base URL without /v1.
+        raise NotAChatReplyError(
+            _describe_non_json_reply(provider, client, raw_response.http_response)
+        )
     if _used_relaxed_fallback:
         _remember_openrouter_relaxed(f"{provider}:{model_meta.model}")
     _or_provider = (
@@ -2472,6 +2520,12 @@ def _stream_responses(
         nonlocal incomplete
         incomplete = True
 
+    empty_message = False
+
+    def _capture_empty_message() -> None:
+        nonlocal empty_message
+        empty_message = True
+
     def _capture_usage(usage: Any) -> None:
         nonlocal captured_metadata
         captured_metadata = _record_usage(
@@ -2509,6 +2563,7 @@ def _stream_responses(
                 usage_callback=_capture_usage,
                 model_callback=_capture_model,
                 incomplete_callback=_capture_incomplete,
+                empty_message_callback=_capture_empty_message,
             ):
                 output.append(chunk)
                 yield chunk
@@ -2531,6 +2586,11 @@ def _stream_responses(
         captured_metadata = cast(
             MessageMetadata,
             {**(captured_metadata or {"model": model}), "incomplete": True},
+        )
+    if empty_message:
+        captured_metadata = cast(
+            MessageMetadata,
+            {**(captured_metadata or {"model": model}), "empty_message": True},
         )
     return phases.metadata(captured_metadata, "".join(output))
 
@@ -2804,6 +2864,17 @@ def _stream_with_client(
             else:
                 raise
 
+        # A web page has no events, so the stream would end without a finish
+        # reason and be retried for minutes. Say what it is instead.
+        _stream_http = getattr(_stream_obj, "response", None)
+        if _stream_http is not None and "html" in str(
+            _stream_http.headers.get("content-type", "")
+        ):
+            _stream_obj.close()
+            raise NotAChatReplyError(
+                _describe_non_json_reply(provider, client, _stream_http)
+            )
+
         # Capture which subprovider OpenRouter actually used before consuming the
         # stream. The x-openrouter-provider header is available on the initial
         # HTTP response (before the stream body starts).
@@ -2842,7 +2913,8 @@ def _stream_with_client(
         _degen_emitted = False
         # Native syntax must not reach early tool consumers before the provider
         # confirms completion. Buffer everything after the first call for order.
-        native_pending: list[str] | None = None
+        native_pending: list[str | list[str]] | None = None
+        native_arguments: dict[int, list[str]] = {}
 
         def _emit(
             text: str,
@@ -3009,12 +3081,21 @@ def _stream_with_client(
                         ):
                             func = tool_call.function
                             if isinstance(func, ChoiceDeltaToolCallFunction):
+                                parts = native_arguments.get(tool_call.index)
                                 if func.name:
                                     yield from _emit(
                                         f"\n@{canonical_tool_name(func.name)}({tool_call.id}): "
                                     )
+                                    # Reserve a slot after the header. Parallel calls
+                                    # can finish in a different order than they start.
+                                    parts = []
+                                    native_arguments[tool_call.index] = parts
+                                    native_pending.append(parts)
                                 if func.arguments:
-                                    yield from _emit(func.arguments)
+                                    if parts is None:
+                                        yield from _emit(func.arguments)
+                                    else:
+                                        parts.append(func.arguments)
 
                 # TODO: figure out how to get reasoning summary from OpenAI using Chat Completions API
                 # if delta.type == "response.reasoning_summary.delta":
@@ -3058,7 +3139,10 @@ def _stream_with_client(
                 )
 
         if not _degen_detected and native_pending is not None:
-            completed_native = "".join(native_pending)
+            completed_native = "".join(
+                part if isinstance(part, str) else "".join(part)
+                for part in native_pending
+            )
             native_pending = None
             yield from _emit(completed_native)
 
@@ -3807,7 +3891,6 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
     proxy_key = config.get_env("LLM_PROXY_API_KEY")
     proxy_url = config.get_env("LLM_PROXY_URL")
 
-    proxied = bool(proxy_key and proxy_url)
     if proxy_key and proxy_url:
         # Use proxy for models endpoint
         # Strip /messages from proxy URL and replace with /models
@@ -3844,7 +3927,7 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
         entry_error: Exception | None = None
         for model in raw_models:
             try:
-                models.append(openrouter_model_to_modelmeta(model, proxied=proxied))
+                models.append(openrouter_model_to_modelmeta(model))
             except (
                 AttributeError,
                 KeyError,
@@ -3954,7 +4037,15 @@ def _get_openai_compatible_models(
 
 
 def _positive_int(value: object) -> int | None:
-    """Listings are untrusted: accept only a positive int (bool is an int subclass)."""
+    """Read a positive whole number from an untrusted model listing, else None.
+
+    Some OpenAI-compatible servers send ``32768.0`` or ``"32768"``. Those name a real
+    limit, so they are converted. Bools (an int subclass) are not numbers here.
+    """
+    if (isinstance(value, float) and value.is_integer()) or (
+        isinstance(value, str) and re.fullmatch(r"[0-9]{1,18}", value)
+    ):
+        value = int(value)
     if isinstance(value, int) and not isinstance(value, bool) and value > 0:
         return value
     return None
@@ -3989,6 +4080,12 @@ def _openai_compatible_model_to_modelmeta(
 
     max_output = _positive_int(model_data.get("max_completion_tokens"))
 
+    from .models.resolution import _get_custom_provider_config  # fmt: skip
+
+    custom_provider = _get_custom_provider_config(provider_name)
+    default_tool_format: Any = "tool"  # pre-existing listing default
+    if custom_provider is not None and custom_provider.tool_format:
+        default_tool_format = custom_provider.tool_format
     return ModelMeta(
         provider=provider,
         model=model_id,
@@ -4000,12 +4097,17 @@ def _openai_compatible_model_to_modelmeta(
         supports_mid_system=infer_supports_mid_system(model_id),
         price_input=0,  # pricing unknown for dynamically discovered models
         price_output=0,
-        default_tool_format="tool",  # custom providers are openai-compat
+        default_tool_format=default_tool_format,  # custom providers are openai-compat
     )
 
 
 def _per_million(price_per_token: object) -> float:
     """Convert an OpenRouter per-token price to a price per million tokens.
+
+    A negative price is OpenRouter's marker for a variable-priced router model
+    (``openrouter/auto`` has ``-1``). Report it as 0 (pricing unknown, like an
+    unpriced model) instead of a negative rate that would reach cost
+    accounting and the model listing.
 
     Raises ``ValueError`` for a price that is not a finite number (``NaN``,
     ``1e999``, or one that only overflows after scaling), so the caller skips
@@ -4015,16 +4117,13 @@ def _per_million(price_per_token: object) -> float:
     price = float(price_per_token) * 1_000_000  # type: ignore[arg-type]
     if not math.isfinite(price):
         raise ValueError(f"non-finite OpenRouter price: {price_per_token!r}")
+    if price < 0:
+        return 0.0
     return price
 
 
-def openrouter_model_to_modelmeta(
-    model_data: dict, *, proxied: bool = False
-) -> ModelMeta:
-    """Convert OpenRouter model data to ModelMeta object.
-
-    ``proxied`` marks data from the Supabase models proxy, which pre-prefixes IDs.
-    """
+def openrouter_model_to_modelmeta(model_data: dict) -> ModelMeta:
+    """Convert OpenRouter model data to ModelMeta object."""
     pricing = model_data.get("pricing", {})
     price_input = _per_million(pricing.get("prompt", 0))
     price_output = _per_million(pricing.get("completion", 0))
@@ -4073,11 +4172,11 @@ def openrouter_model_to_modelmeta(
 
     # The Supabase models proxy pre-prefixes IDs (e.g.
     # "openrouter/anthropic/claude-3-5-sonnet") and ModelMeta.full adds the
-    # provider prefix again, so strip it there. OpenRouter's own API has genuine
-    # IDs starting with "openrouter/" ("openrouter/free", "openrouter/auto"),
-    # which must be kept.
+    # provider prefix again, so strip it there. OpenRouter's own IDs have two
+    # parts, and some start with "openrouter/" ("openrouter/free",
+    # "openrouter/auto"): keep those, also when another proxy passes them on.
     model_id = model_data.get("id", "")
-    if proxied:
+    if model_id.count("/") > 1:
         model_id = model_id.removeprefix("openrouter/")
 
     return ModelMeta(

@@ -6,6 +6,7 @@ import types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import Mock, patch
 
+import pytest
 from click.testing import CliRunner
 
 from gptme.cli.util import main
@@ -224,6 +225,45 @@ class TestModelsTest:
         assert result.exit_code == 1, result.output
         assert "Request failed" in result.output
         assert len(requests) == 2
+
+    @pytest.mark.parametrize("path", ["", "/v1"])
+    def test_web_page_is_named(self, monkeypatch, path):
+        """A base URL that serves a web page said "'str' object has no attribute"."""
+        requests = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                requests.append(self.path)
+                body = b"<!doctype html><html><body>Welcome</body></html>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        monkeypatch.delenv("OPENAI_API_BASE", raising=False)
+        monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+        monkeypatch.setenv("no_proxy", "127.0.0.1")
+        monkeypatch.setattr(llm_openai, "backoff_wait", lambda *a, **kw: False)
+        monkeypatch.setattr(llm_openai, "clients", {})
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            monkeypatch.setenv(
+                "OPENAI_BASE_URL", f"http://127.0.0.1:{server.server_port}{path}"
+            )
+            result = CliRunner().invoke(main, ["models", "test", "local/m"])
+            server.shutdown()
+
+        assert result.exit_code == 1, result.output
+        assert "with a web page, not a chat reply" in result.output
+        assert ("usually ends in /v1" in result.output) == (path == "")
+        assert "has no attribute" not in result.output
+        # The generic causes (a bad key, a rate limit) would point elsewhere.
+        assert "Common causes" not in result.output
+        assert len(requests) == 1
 
     def test_bare_provider_no_default(self):
         """Test that providers without a default model (e.g. azure) give a clear error."""

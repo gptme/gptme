@@ -14,9 +14,12 @@ What you get
   with the same tools as a local install.
 - **Model access through your account**, billed with usage-based credits, so you
   don't need keys from individual model providers.
-- **Public Git repositories** can be cloned as on any machine. Giving an instance
-  access to your private GitHub repositories is not available yet; until then,
-  pushing needs credentials you set up in the instance yourself.
+- **Public Git repositories** can be cloned as on any machine. A managed GitHub
+  connection (an app or OAuth sign-in that gives an instance access to your
+  private repositories) is not available yet. Until then, cloning private
+  repositories and pushing need credentials you set up in the instance yourself.
+  Use a fine-grained token limited to the repositories you need, since anything
+  in the instance can use it.
 
 Ways to connect
 ---------------
@@ -30,7 +33,7 @@ Ways to connect
   .. code-block:: sh
 
       gptme-auth login
-      gptme "hello" -m gptme/anthropic/claude-sonnet-4-6
+      gptme "hello" -m gptme
 
   See :ref:`gptme-managed-service` for details.
 

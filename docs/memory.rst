@@ -251,11 +251,15 @@ confirmation and saving, even if the process directory changes. The shared write
 index under its existing policy and budget.
 
 Project ``memory/`` stays local to the selected workspace, including a temporary
-Git worktree. The ``cc`` scope at a registered linked worktree root instead uses
-the main checkout's CC memory directory, shared across worktrees of that
-repository. Ordinary subdirectory workspaces keep their own CC path. Use
-``project`` for worktree-local facts, ``user`` for cross-project feedback, or a
-configured ``agent`` root for agent-wide knowledge.
+Git worktree. The ``cc`` scope instead uses one CC memory directory for the whole
+repository, as Claude Code does: all its subfolders and registered linked
+worktrees share the main checkout's. Use ``project`` for worktree-local facts,
+``user`` for cross-project feedback, or a configured ``agent`` root for agent-wide
+knowledge.
+
+A chat for which no folder was chosen, as is usual in the web UI, works in an empty
+folder of its own. It has no ``cc`` scope, because no new chat would read what is
+saved there: use ``user``.
 
 If Claude Code's ``autoMemoryDirectory`` is set in user settings, the ``cc``
 scope uses that directory instead. gptme reads ``settings.json`` under
@@ -273,11 +277,11 @@ either can arrive in a clone or archive, and gptme does not have a separate
 approval flow for their memory redirects. Managed policy settings are not read.
 Existing entries in the default directory are not moved.
 
-Older gptme versions used the linked worktree's own path to select its CC
-memory directory. Existing entries there are not moved or deleted, but that
-old directory is no longer searched automatically from the worktree root.
+Older gptme versions used the own path of a linked worktree, and in the web UI
+that of a subfolder, to select its CC memory directory. Existing entries there are
+not moved or deleted, but that old directory is no longer searched automatically.
 To inspect those entries, set ``GPTME_MEMORY_DIRS`` to the old
-``~/.claude/projects/<worktree-path-hash>/memory/`` directory when running
+``~/.claude/projects/<path-hash>/memory/`` directory when running
 ``gptme-util memory list`` or ``gptme-util memory recall``. This override
 replaces the usual layered roots for that invocation. Before sharing an old
 entry, review whether it is worktree-specific; re-save shared facts with
@@ -382,6 +386,18 @@ entries, duplicate names, dangling targets, or asymmetric links, making
 Forgetting a memory
 ~~~~~~~~~~~~~~~~~~~
 
+To correct a memory or remove just one fact, read it with ``gptme-util memory
+show <name>``, then save it again with the same name and scope, using the full
+corrected text and a new first-line summary. The scope is shown next to each
+folder where gptme lists the memories it loaded. The
+memory tool updates both the note and its line in ``MEMORY.md``. Do not patch
+or edit only the note file: that leaves the old index line for the next chat.
+For example, a memory saved with ``--scope user`` must be corrected with
+``--scope user`` too; omitting the scope can write a different copy in the
+project or CC root and leave the original unchanged.
+
+To forget a whole memory:
+
 .. code-block:: console
 
    $ gptme-util memory delete old-server-name
@@ -466,9 +482,9 @@ action (a release checklist, a private-review rule, a recurring failure mode).
 **When to save a trigger phrase.** Attach ``--keyword`` as you write the memory,
 using the phrase you will actually see in a prompt or tool call. Prefer
 distinctive multi-word phrases and lesson-style wildcards (``deploy*``).
-Keywords match as substrings, so short single words fire inside unrelated
-words: ``ci`` matches "decide", ``pr`` matches "prompt", ``gate`` matches
-"navigate". Names,
+Keywords match at the start of a word but may end inside one, so short single
+words still fire on unrelated words: ``pr`` matches "prompt", ``ci`` matches
+"city". Start a keyword with ``*`` to match inside words too. Names,
 descriptions, and bodies never trigger, so a memory named ``release-rule`` will
 stay silent until you give it keywords. Skip keywords on ambient facts that
 already belong in the index.
@@ -530,8 +546,9 @@ the ones you want matched.
 Matching uses the same layered-root precedence as the rest of the store:
 superseded and historical entries stay excluded, a nearer entry of any status
 occupies the name, and index selection does not restrict who can trigger.
-Keywords are case-insensitive substrings; ``*`` matches word characters, never
-spaces or punctuation. Empty keywords and a lone ``*`` are disabled. Each
+Keywords are case-insensitive and match at the start of a word; ``*`` matches
+word characters, never spaces or punctuation, and a leading ``*`` also allows a
+match inside a word. Empty keywords and a lone ``*`` are disabled. Each
 matching keyword scores one point. Equal scores keep name order.
 
 Claude Code hook
@@ -654,10 +671,9 @@ memory roots`` prints to ``~/.codex/config.toml``, and create that directory:
    writable_roots = ["~/.claude/projects/<workspace-hash>/memory"]
 
 The entry is written to project ``memory/`` when that directory exists,
-otherwise to ``~/.claude/projects/<workspace-hash>/memory/``. A registered
-linked git worktree uses the main checkout's hash, so gptme and Claude Code
-share one CC memory directory across worktrees of the same repository.
-Nested workspaces that are not linked worktrees still hash their own path.
+otherwise to ``~/.claude/projects/<workspace-hash>/memory/``. In a git
+repository the hash is that of the main checkout's root, so gptme and Claude Code
+share one CC memory directory across its subfolders and linked worktrees.
 The selector checks existence, not writability: an unwritable project
 directory makes ``save`` fail rather than falling back.
 

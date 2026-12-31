@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 from ..codeblock import Codeblock
 from ..logmanager import LogManager
 from ..util import resolve_path
+from ..util.clock import isoformat_with_offset
 from .api_v2_common import _validate_conversation_id, server_error
 from .auth import require_auth
 from .openapi_docs import ErrorResponse, api_doc_simple
@@ -315,10 +316,7 @@ def _artifacts_from_messages(
         descriptors = meta.get("artifacts")
         if not isinstance(descriptors, list):
             continue
-        ts = msg.timestamp
-        if ts.tzinfo is None:
-            ts = ts.replace(tzinfo=timezone.utc)
-        default_created = ts.isoformat()
+        default_created = isoformat_with_offset(msg.timestamp)
         for desc_idx, desc in enumerate(descriptors):
             art = _artifact_from_descriptor(
                 desc, idx, desc_idx, manager.logdir, default_created
@@ -547,9 +545,7 @@ def _artifacts_from_tool_writes(
             relpath = _normalize_workspace_path(write.raw_path, workspace)
             if not relpath:
                 continue
-            ts = msg.timestamp
-            if ts.tzinfo is None:
-                ts = ts.replace(tzinfo=timezone.utc)
+            touched_at = isoformat_with_offset(msg.timestamp)
             created = write.tool in _CREATE_TOOLS
             diff = _diff_for_write(write.tool, write.payload)
             entry = by_path.get(relpath)
@@ -558,13 +554,13 @@ def _artifacts_from_tool_writes(
                     "tool": write.tool,
                     "created": created,
                     "message_index": idx,  # first touch (kept across writes)
-                    "created_at": ts.isoformat(),  # touch time; updated on later writes
+                    "created_at": touched_at,  # touch time; updated on later writes
                     "diff": diff,
                 }
             else:
                 entry["created"] = entry["created"] or created
                 entry["tool"] = write.tool  # most recent operation
-                entry["created_at"] = ts.isoformat()  # most recent touch
+                entry["created_at"] = touched_at  # most recent touch
                 if diff is not None:
                     entry["diff"] = diff  # keep most recent derivable diff
 

@@ -3,6 +3,7 @@ Session management commands: log, undo, edit, rename, fork, delete, exit, restar
 """
 
 import os
+import shlex
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -61,15 +62,46 @@ def _complete_fork(partial: str, _prev_args: list[str]) -> list[tuple[str, str]]
     return completions
 
 
+def _follow_fork(source: Path, dest: Path) -> None:
+    """Move a terminal session working in ``source`` to the same place in ``dest``.
+
+    Otherwise the fork would keep changing the original's files.
+    """
+    from ..util.workspace import _shell_var, get_workspace_cwd
+
+    if get_workspace_cwd() is not None:
+        return  # a server or subagent session: its workspace is fixed
+
+    def in_fork(cwd: Path) -> Path | None:
+        cwd, root = cwd.resolve(), source.resolve()
+        if not cwd.is_relative_to(root):
+            return None
+        target = dest.resolve() / cwd.relative_to(root)
+        return target if target.is_dir() else None
+
+    process_cwd = in_fork(Path.cwd())
+    if process_cwd:
+        os.chdir(process_cwd)
+    shell = _shell_var.get()
+    # The shell can be somewhere else than the process.
+    if shell and (shell_cwd := in_fork(shell.get_cwd())):
+        shell.run(f"cd -- {shlex.quote(str(shell_cwd))}", output=False)
+
+
 @command("fork", completer=_complete_fork)
 def cmd_fork(ctx: CommandContext) -> None:
     """Fork the conversation."""
     new_name = ctx.args[0] if ctx.args else input("New name: ")
+    source = ctx.manager.logdir
     try:
         ctx.manager.fork(new_name)
     except ValueError as exc:
         print(f"❌ {exc}")
         return
+    except FileExistsError:
+        print(f"❌ There is already a conversation named {new_name!r}")
+        return
+    _follow_fork(source, ctx.manager.logdir)
     print(f"✅ Forked conversation to: {ctx.manager.logdir}")
 
 
@@ -227,6 +259,12 @@ def cmd_undo(ctx: CommandContext) -> None:
     from ..util.content import is_message_command  # fmt: skip
 
     messages = ctx.manager.log.messages
+    # What a command printed in the web UI is not a step to take back by itself.
+    for i, m in enumerate(reversed(messages)):
+        if i >= n:
+            break
+        if m.ui_only and (m.metadata or {}).get("command_output"):
+            n += 1
     start = conversation_start(messages)
     if messages:
         if start == len(messages):

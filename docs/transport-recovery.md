@@ -36,7 +36,9 @@ Paths below are relative to the repository root.
 - `GPTME_LLM_MAX_RETRIES` supplies the allowance (default 11, including initial
   attempt). The **600-second monotonic deadline bounds admission and backoff,
   not an already-blocking provider request**. It is not a hard in-flight timeout;
-  adapter network timeouts remain relevant.
+  adapter network timeouts remain relevant. They are capped to the time left, or
+  to `LLM_API_TIMEOUT` if that is set to more than 600 seconds: a request that
+  starts before the deadline may take that long, and none starts after it.
 - `chat._reply_with_overflow_recovery()` establishes the scope outside
   `tools/autocompact/recovery.py::recover_reply`: smaller context views must not
   reset the send allowance or deadline. Overflow recovery remains a separate

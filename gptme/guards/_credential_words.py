@@ -4,7 +4,11 @@ import re
 import shlex
 from typing import TYPE_CHECKING
 
-from ._credential_captured_stdin import _redirect_spans, hoisted_operands
+from ._credential_captured_stdin import (
+    _command_redirects,
+    _redirect_spans,
+    hoisted_operands,
+)
 
 if TYPE_CHECKING:
     from tree_sitter import Node
@@ -48,7 +52,8 @@ def _hoisted_words(redirects: list["Node"]) -> list[str] | None:
     """
     words: list[str] = []
     for operand in hoisted_operands(redirects):
-        split = _split_node(operand)
+        # One operand does not show whether a secret name follows it.
+        split = _split_node(operand, fold=False)
         if split is None:
             return None
         words.extend(split)
@@ -82,15 +87,134 @@ def _apply_edits(full: bytes, start: int, edits: list[tuple[int, int, bytes]]) -
     return text
 
 
-def _split_node(node: "Node") -> list[str] | None:
-    """Split a single AST node into normalized shell words, or None if unsplittable."""
+_ASSIGNED = re.compile(rb"[A-Za-z_]\w*=")
+_IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+_SECRET_NAME = re.compile(
+    r"(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)(?:_|$)",
+    re.IGNORECASE,
+)
+# Commands that normally print one name or path. Unquoted output can still
+# split on IFS (a directory or TMPDIR with spaces, or a custom IFS), so
+# `_split_words` only folds these when no trailing word is a secret name that
+# an injected `printenv` could dump.
+_ONE_WORD_OUTPUT = re.compile(
+    rb"(?:\$\(|`)\s*(?:mktemp(?:[ \t]+[\w./=-]+)*|pwd(?:[ \t]+-[LP])?|nproc"
+    rb"|git[ \t]+rev-parse[ \t]+(?:--show-toplevel|(?:--short[ \t]+)?HEAD))\s*[)`]"
+)
+
+
+def _assigned_substitutions(arguments: "list[Node]") -> list[tuple[int, int]]:
+    """Spans of unquoted `$(mktemp -d)` and the like in `NAME=value` arguments.
+
+    shlex would split `HOME=$(mktemp -d)` at the space, and `env` would then seem
+    to have an option `-d)` and no command. Only commands that normally print one
+    name or path qualify; other output is left for shlex to split as before. The
+    commands inside are checked on their own, as nodes of the same tree.
+    """
+    return [
+        (part.start_byte, part.end_byte)
+        for argument in arguments
+        if argument.type == "concatenation" and _ASSIGNED.match(argument.text or b"")
+        for part in argument.children
+        if part.type == "command_substitution"
+        and _ONE_WORD_OUTPUT.fullmatch(part.text or b"")
+    ]
+
+
+def _has_secret_identifier(words: list[str]) -> bool:
+    """True when any non-assignment argument is a secret-named variable."""
+    return any(
+        _IDENTIFIER.fullmatch(word) and _SECRET_NAME.search(word) for word in words[1:]
+    )
+
+
+def _redirect_has_secret_identifier(node: "Node") -> bool:
+    """`_has_secret_identifier` for the arguments of command `node` that
+    tree-sitter put into a redirect after it (`env A=$(pwd) 2>&1 GITHUB_TOKEN`)."""
+    statement = node.parent
+    # The redirect can belong to a pipeline, list or `!` that ends with `node`.
+    while statement is not None and statement.type != "redirected_statement":
+        if statement.end_byte != node.end_byte:
+            return False
+        statement = statement.parent
+    if statement is None:
+        return False
+    hoisted = _hoisted_words(_command_redirects(statement))
+    return hoisted is None or _has_secret_identifier(["", *hoisted])
+
+
+class SplitWord(str):
+    """The first of the `span` words into which shlex splits a word at the spaces of
+    an unquoted substitution or expansion: `A=$(date -d now)`, `${x:-a b}`.
+
+    The text alone doesn't show it: the quoted `'$('` is a word of its own.
+    """
+
+    span: int = 1
+
+
+# Around such a substitution while shlex splits. Bash source can't have a NUL.
+_OPEN, _CLOSE = "\0<", "\0>"
+_EXPANSIONS = {
+    "command_substitution",
+    "process_substitution",
+    "arithmetic_expansion",
+    "expansion",
+}
+
+
+def _substitution_marks(
+    node: "Node", removed: list[tuple[int, int]], start: int
+) -> list[tuple[int, int, bytes]]:
+    """Edits that mark the outermost unquoted `_EXPANSIONS` inside `node`."""
+    edits = []
+    pending = [node]
+    while pending:
+        cur = pending.pop()
+        if cur.type in {"string", "raw_string", "ansi_c_string", "heredoc_body"}:
+            continue
+        if cur.type in _EXPANSIONS:
+            if _in_scope(cur, start, removed):
+                edits.append((cur.start_byte, cur.start_byte, _OPEN.encode()))
+                edits.append((cur.end_byte, cur.end_byte, _CLOSE.encode()))
+            continue
+        pending.extend(cur.children)
+    return edits
+
+
+def _split_marked(text: str) -> list[str]:
+    """`shlex.split`, with a `SplitWord` where a marked substitution was split."""
+    words: list[str] = []
+    first = depth = 0
+    for index, marked in enumerate(shlex.split(text)):
+        if depth == 0:
+            first = index
+        depth += marked.count(_OPEN) - marked.count(_CLOSE)
+        words.append(marked.replace(_OPEN, "").replace(_CLOSE, ""))
+        if depth == 0 and index > first:
+            word = SplitWord(words[first])
+            word.span = index + 1 - first
+            words[first] = word
+    return words
+
+
+def _split_node(node: "Node", fold: bool = True) -> list[str] | None:
+    """Split a single AST node into normalized shell words, or None if unsplittable.
+
+    `fold` reads `NAME=$(pwd)` as one word (see `_assigned_substitutions`).
+    """
+    if b"\0" in (node.text or b""):
+        return None
+    values = _assigned_substitutions([node]) if fold else []
     try:
-        edits = _word_normalizer_edits(node, [], node.start_byte)
+        edits = _word_normalizer_edits(node, values, node.start_byte)
     except _UnsplittableWord:
         return None
+    edits += _substitution_marks(node, values, node.start_byte)
+    edits += [(s, e, b"$()") for s, e in values]
     text = _apply_edits(node.text or b"", node.start_byte, edits)
     try:
-        return shlex.split(text.decode())
+        return _split_marked(text.decode())
     except ValueError:
         return None
 
@@ -101,23 +225,34 @@ def _split_words(node: "Node") -> list[str] | None:
     name = node.child_by_field_name("name")
     start = name.start_byte if name is not None else node.start_byte
     full = (node.text or b"")[start - node.start_byte :]
+    if b"\0" in full:
+        return None
     removed = [
         span
         for span in _glued_descriptors(node) + _redirect_spans(node)
         if span[1] > start
     ]
+    values = _assigned_substitutions(node.children)
     # shlex does not decode ANSI-C `$'...'` escapes (or treat `\\'` as literal),
     # keeps `\\$`/`\\` inside `"..."`, and keeps a leading `$` on locale `$"..."`.
     # Normalize all of them before splitting.
     try:
-        edits = _word_normalizer_edits(node, removed, start)
+        edits = _word_normalizer_edits(node, removed + values, start)
     except _UnsplittableWord:
         return None
-    text = _apply_edits(full, start, [(s, e, b"") for s, e in removed] + edits)
+    edits += _substitution_marks(node, removed + values, start)
+    edits += [(s, e, b"") for s, e in removed]
+    edits += [(s, e, b"$()") for s, e in values]
+    text = _apply_edits(full, start, edits)
     try:
-        return shlex.split(text.decode())
+        words = _split_marked(text.decode())
     except ValueError:
         return None
+    if values and (
+        _has_secret_identifier(words) or _redirect_has_secret_identifier(node)
+    ):
+        return None
+    return words
 
 
 # Inside double quotes bash drops a backslash before `$`, a backtick, `"`, `\`

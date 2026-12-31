@@ -165,8 +165,13 @@ export function sameLogMessage(a: Message, b: Message): boolean {
   return a.role === b.role && Date.parse(at) === Date.parse(bt) && remainder(at) === remainder(bt);
 }
 
-function mergeAuthoritativeLogPrefix(conversationId: string, snapshot: Message[]): Message[] {
-  const local = conversations$.get(conversationId)!.data.log.get();
+/** The server's log with what this window knows about its rows, then the local rows it lacks. */
+export function mergeAuthoritativeLogPrefix(
+  conversationId: string,
+  snapshot: Message[]
+): Message[] {
+  // A chat opened by its address has no log here yet.
+  const local = conversations$.get(conversationId)?.data.log.get() ?? [];
   return [
     ...snapshot.map((entry, snapshotIndex) => {
       const previous = local.find((candidate) => sameLogMessage(candidate, entry));
@@ -614,7 +619,7 @@ export function getApiErrorPresentation(
       status === '401' ||
       /^(?:error:\s*)?unauthori[sz]ed\b/i.test(message.trim()) ||
       // The server's own text (credential_errors.py), which names the key to replace.
-      /^(?:error:\s*)?\S+ rejected the (?:api key|sign-in) \(401\b/i.test(message.trim())
+      /^(?:error:\s*)?\S+ rejected the (?:api key|sign-in) \(\d{3}:/i.test(message.trim())
     ) {
       title = 'Authentication failed';
     }
@@ -1521,7 +1526,7 @@ export class ApiClient {
     if (!response.ok) {
       // Try to extract error message from response body (may be non-JSON, e.g. proxy HTML)
       // An expired JWT needs only the refusal status, not a possibly stalled body.
-      const errorData = isSignInEnded(this, response.status, null)
+      const errorData = isSignInEnded(this, response, null)
         ? null
         : await parseErrorJson(response).catch((err) => {
             // Operator polling must retain a refusal even if its body is aborted.
@@ -1529,7 +1534,7 @@ export class ApiClient {
             if (preserveHttpError) return null;
             throw err;
           });
-      if (isSignInEnded(this, response.status, errorData)) {
+      if (isSignInEnded(this, response, errorData)) {
         this.signInEnded$.set(true);
         throw new ApiClientError(CLOUD_SIGN_IN_ENDED, 401); // not the gateway's "invalid or expired token"
       }
@@ -1665,7 +1670,7 @@ export class ApiClient {
         clearTimeout(timer);
       }
     }
-    return isSignInEnded(this, response.status, body);
+    return isSignInEnded(this, response, body);
   }
 
   private adoptSupersedingProbe(probe: ProbeAttempt): Promise<boolean> {
@@ -1745,7 +1750,7 @@ export class ApiClient {
         authResponse = await this.fetchWithTimeout(authUrl, {}, 3000);
         if (this._probeNonce !== nonce) return this.adoptSupersedingProbe(probe);
       }
-      if (authResponse.status === 401 || isSignInEnded(this, authResponse.status, null)) {
+      if (authResponse.status === 401 || isSignInEnded(this, authResponse, null)) {
         console.error(
           'API accepted the root probe but rejected authenticated routes:',
           authResponse.status

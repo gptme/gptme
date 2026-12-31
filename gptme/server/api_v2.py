@@ -24,11 +24,11 @@ from collections import deque
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait as futures_wait
-from dataclasses import asdict, replace
+from dataclasses import asdict, fields, replace
 from datetime import datetime, timezone
 from itertools import islice
 from pathlib import Path, PurePath
-from typing import TYPE_CHECKING, BinaryIO, Literal, NamedTuple, cast, get_args
+from typing import TYPE_CHECKING, Any, BinaryIO, Literal, NamedTuple, cast, get_args
 
 import flask
 import tomlkit
@@ -66,13 +66,21 @@ from gptme.llm.models import (
 )
 from gptme.llm.models.types import is_custom_provider
 from gptme.llm.oauth_signin import raise_if_cancelled
+from gptme.llm.recovery import restore_provider_reason
 from gptme.llm.validate import (
     ApiKeyValidationStatus,
     validate_api_key_status,
 )
 from gptme.prompts import _loaded_agent_files_var, get_prompt
+from gptme.prompts.workspace import mark_no_workspace
 
 from ..commands import handle_cmd
+from ..commands.base import as_command_output
+from ..commands.resume_prompt import (
+    ResumePromptArgs,
+    saved_prompt_args,
+    stamp_prompt_args,
+)
 from ..config import get_project_config
 from ..config.chat import chat_config_lock
 from ..config.models import (
@@ -116,6 +124,7 @@ from ..logmanager.metadata import (
     validate_metadata_patch,
 )
 from ..message import Message
+from ..profiles import get_profile
 from ..prompt_queue import (
     PromptQueueError,
     append_steer_prompts,
@@ -156,6 +165,7 @@ from .api_v2_common import (
 from .api_v2_sessions import SessionManager, _publish_tool_state, sessions_api
 from .approval_policy import clear_approval_policy
 from .auth import is_authenticated, require_auth
+from .command_output import capture_printed, printed_note
 from .conversation_listing import ConversationListing
 from .external_sessions import (
     CLIExternalSessionProvider,
@@ -220,12 +230,16 @@ from .pending_approvals import (
     clear_pending_approvals,
     save_pending_approvals,
 )
+from .session_cwd import run_command_at_cwd
 from .workspace_api import _open_beneath, _send_raw
 
 if TYPE_CHECKING:
     from .session_catalog import ExternalScanCache, ExternalSessionInput, RuntimeState
 
 logger = logging.getLogger(__name__)
+
+# Commands that ask when given no argument, and take the answer as one.
+_COMMANDS_TAKING_THE_ANSWER = {"/fork", "/impersonate", "/rename", "/replay"}
 
 # Raster image extensions allowed for user avatars.
 # SVG excluded: can embed <script> tags (XSS via crafted SVG).
@@ -578,6 +592,31 @@ def _append_webui_html_hint(
     messages.append(Message("system", _WEBUI_HTML_HINT))
 
 
+# Settings the startup prompt does not depend on. A field missing here costs a
+# rebuild, never a stale prompt.
+_PROMPT_NEUTRAL_CHAT_FIELDS = (
+    "name",
+    "reasoning_effort",
+    "stream",
+    "no_confirm",
+    "watch_autowake",
+    "approval_policy",
+    "max_tokens",
+    "context_budget",
+    "temperature",
+    "top_p",
+)
+
+
+def _startup_prompt_affected(before: ChatConfig, after: ChatConfig) -> bool:
+    """Whether a config change can alter the startup prompt.
+
+    Compares values: the web UI sends the whole config back on every save.
+    """
+    neutral = {name: getattr(before, name) for name in _PROMPT_NEUTRAL_CHAT_FIELDS}
+    return replace(after, **neutral) != before
+
+
 def _resolve_conversation_system_prompt(chat_config: ChatConfig) -> str | None:
     """Return the conversation prompt, falling back to the server default profile."""
     if chat_config.system_prompt:
@@ -586,8 +625,6 @@ def _resolve_conversation_system_prompt(chat_config: ChatConfig) -> str | None:
     server_default_profile = flask.current_app.config.get("SERVER_DEFAULT_PROFILE")
     if not server_default_profile:
         return None
-
-    from ..profiles import get_profile
 
     profile = get_profile(server_default_profile)
     if profile and profile.system_prompt:
@@ -1489,20 +1526,19 @@ def _etag_conversations(conversations: "list[ConversationMeta]") -> str:
 
 
 def _latest_session_state(conversation_id: str) -> dict | None:
-    """State of the conversation's most recently active session, if any.
+    """State of the conversation's running or latest step, if any.
 
     Lets REST polling clients see generation status and the last step error
     without subscribing to SSE. Errors during /step propagate via SSE error
     events, but clients that only poll the conversation would otherwise see
     {"status": "ok"} from /step and never learn the LLM call failed.
     """
-    sessions = SessionManager.get_sessions_for_conversation(conversation_id)
-    if not sessions:
+    latest = SessionManager.latest_step_session(conversation_id)
+    if latest is None:
         return None
-    latest = max(sessions, key=lambda s: s.last_activity)
     return {
         "id": latest.id,
-        "generating": latest.generating,
+        "generating": SessionManager.conversation_generating(conversation_id),
         "last_error": latest.last_error,
     }
 
@@ -3214,6 +3250,11 @@ def _create_conversation(
                 tool_format=_prompt_tool_format,
                 model=_effective_model(chat_config),
                 prompt=prompt,
+                profile=(
+                    get_profile(chat_config.agent_profile)
+                    if chat_config.agent_profile
+                    else None
+                ),
                 workspace=chat_config.workspace,
                 agent_path=chat_config.agent,
                 initial_prompt=next(
@@ -3240,6 +3281,10 @@ def _create_conversation(
         if resolved_prompt and not chat_config.system_prompt:
             chat_config.system_prompt = resolved_prompt
         _append_conversation_system_prompt(msgs, resolved_prompt)
+        # Not part of the chat config, so a later rebuild reads it from here.
+        msgs = stamp_prompt_args(
+            msgs, ResumePromptArgs(system_prompt=prompt if prompt != "full" else None)
+        )
 
         for role, content, timestamp, files_raw in validated_msgs:
             file_paths: list[FilePath] = []
@@ -3581,14 +3626,15 @@ def api_conversation_post(conversation_id: str):
     running = False
     try:
         CostTracker.ensure_session(session_id_for_logdir(log.logdir))
+        chat_config = _load_execution_config(logdir)
+        if isinstance(chat_config, tuple):
+            return chat_config
         if tool_allowlist is None:
             # A plain message needs no tools, a command its conversation's own, as
             # a step does: this thread can still have those of another conversation.
-            chat_config = _load_execution_config(logdir)
-            if isinstance(chat_config, tuple):
-                return chat_config
             if error := _init_request_tools(chat_config):
                 return error
+        shown = list(log.log.messages)  # what an open page shows
         msg = log.append(msg)
         _remember_client_id(conversation_id, client_id, branch, None)
         running = True
@@ -3597,6 +3643,7 @@ def api_conversation_post(conversation_id: str):
         def _emit(m: Message) -> None:
             m = log.append(m)
             responses.append(m)
+            shown.append(m)
             SessionManager.add_event(
                 conversation_id,
                 {
@@ -3614,17 +3661,27 @@ def api_conversation_post(conversation_id: str):
         _cmd_name = msg.content.strip().split()[0].lstrip("/")
         _is_skill = is_skill_command(_cmd_name)
         if not _is_skill:
+            shown.append(msg)
             SessionManager.add_event(
                 conversation_id,
                 message_added(msg, log),
             )
 
-        try:
+        def _run_command() -> None:
             for resp in handle_cmd(msg.content, log, from_user=True):
                 _emit(resp)
+
+        note: Message | None = None
+        failed = False
+        try:
+            with capture_printed() as printed:
+                run_command_at_cwd(
+                    conversation_id, branch, chat_config.workspace, _run_command
+                )
             # For skill commands: emit only when the handler did not undo the
             # message (log length stayed at or above the pre-responses baseline).
             if _is_skill and len(log.log.messages) >= _len_after_cmd_append:
+                shown.append(msg)
                 SessionManager.add_event(
                     conversation_id,
                     message_added(msg, log),
@@ -3635,6 +3692,10 @@ def api_conversation_post(conversation_id: str):
             # here so the next /step sees the prompt as a normal user message.
             for queued in drain_prompt_queue(log.logdir, branch=log.current_branch):
                 _emit(queued)
+            # A command that answers with messages prints only its progress, or
+            # the same text once more (`/shell`).
+            if not responses:
+                note = printed_note(_cmd_name, printed.getvalue())
         except Exception as e:
             logger.exception("Error executing command: %s", msg.content)
             # Discard any prompt queued by a handler that raised, so stale
@@ -3644,16 +3705,23 @@ def api_conversation_post(conversation_id: str):
                 list(drain_prompt_queue(log.logdir, branch=log.current_branch))
             except Exception:
                 pass
-            error_msg = Message("system", f"Command error: {e}")
-            log.append(error_msg)
-            responses.append(error_msg)
-            SessionManager.add_event(
-                conversation_id,
-                {
-                    "type": "message_added",
-                    "message": msg2dict(error_msg, log.workspace, log.logdir),
-                },
-            )
+            text = f"Command error: {e}"
+            if isinstance(e, EOFError) and str(e) in {"", "EOF when reading a line"}:
+                # Only the name: the arguments may hold a secret, and the line
+                # that held them is removed below.
+                text = f"`/{_cmd_name}` asks a question, which can't be answered here. "
+                if (line := msg.content.strip()) in _COMMANDS_TAKING_THE_ANSWER:
+                    text += f"Put the answer after the command: `{line} <answer>`."
+                else:
+                    text += "Use it in the terminal."
+            # As in the terminal, the model gets neither the failure to answer nor
+            # the command's own line.
+            if log.log.messages[-1:] == [msg]:
+                log.undo(1, quiet=True)
+            note = as_command_output(Message("system", text, ui_only=True))
+            failed = True
+        if note:
+            responses.append(note)
         from ..chat import _should_prompt_for_input  # fmt: skip
 
         answer = {
@@ -3664,16 +3732,56 @@ def api_conversation_post(conversation_id: str):
             # model to answer. The terminal's decision is not enough alone:
             # /commit and /pre-commit remove their own line, so their work
             # may be in a log with no user message left.
-            "awaiting_reply": not _should_prompt_for_input(log.log)
-            or bool(
-                responses
-                and responses[-1].role == "system"
-                and not (responses[-1].metadata or {}).get("command_output")
+            "awaiting_reply": not failed
+            and (
+                not _should_prompt_for_input(log.log)
+                or bool(
+                    responses
+                    and responses[-1].role == "system"
+                    and not (responses[-1].metadata or {}).get("command_output")
+                )
             ),
         }
+        if log.logdir != logdir:  # `/fork` went on in the copy
+            log = LogManager.load(logdir, branch=branch, lock=False)
+        # The page has shown the command's line, but most commands remove it, and
+        # `/undo` removes more. Without this, the page would count its messages
+        # differently from the server, and an edit could hit the wrong one.
+        if shown != log.log.messages:
+            log_dict = log.to_dict(branches=True)
+            SessionManager.add_event(
+                conversation_id,
+                {
+                    "type": "conversation_edited",
+                    "index": len(log.log.messages),
+                    "truncated": True,
+                    "log": log_dict.get("log", []),
+                    "branches": log_dict.get("branches", {}),
+                },
+            )
+        if note:
+            note = log.append(note)
+            SessionManager.add_event(
+                conversation_id,
+                {
+                    "type": "message_added",
+                    "message": msg2dict(note, log.workspace, log.logdir),
+                },
+            )
+        # Other open pages keep the old name until they hear of the new one.
+        config_after = ChatConfig.from_logdir(logdir, create_workspace=False)
+        if config_after.name != chat_config.name:
+            changed_event: ConfigChangedEvent = {
+                "type": "config_changed",
+                "config": _conversation_config_response(config_after, conversation_id),
+                "changed_fields": ["name"],
+            }
+            SessionManager.add_event(conversation_id, changed_event)
         return flask.jsonify(answer)
     finally:
         if running:
+            # A command can also add (`/fork`) or remove conversations.
+            _invalidate_conversations_cache()
             _remember_client_id(conversation_id, client_id, branch, answer)
         command_log_lock.close()
         SessionManager.finish_command(conversation_id)
@@ -4232,6 +4340,21 @@ def api_conversation_fork(conversation_id: str):
             ).save()
         except BaseException:
             shutil.rmtree(new_logdir, ignore_errors=True)
+            # lstat, not exists(): from Python 3.14 exists() hides stat errors.
+            try:
+                new_logdir.lstat()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                logger.warning(
+                    "Could not verify cleanup of partial fork directory %s",
+                    new_logdir,
+                    exc_info=True,
+                )
+            else:
+                logger.warning(
+                    "Failed to clean up partial fork directory %s", new_logdir
+                )
             # A cold-cache listing may have scanned the half-made fork; drop
             # it so that it cannot publish a phantom entry.
             _invalidate_conversations_cache()
@@ -4479,6 +4602,27 @@ def _probe_provider(provider_name: str) -> dict:
             models = get_available_models(provider)
             if not models:
                 raise RuntimeError(f"No models returned from {provider_name}")
+            # OpenRouter lists its models without a key. A proxy has its own key.
+            if provider_name == "openrouter" and not get_config().get_env(
+                "LLM_PROXY_URL"
+            ):
+                from ..llm.llm_openai import _get_provider_api_key  # fmt: skip
+
+                key = _get_provider_api_key(
+                    get_config(), provider, PROVIDER_API_KEYS[provider_name]
+                )
+                time_left = _PROVIDER_HEALTH_TIMEOUT - (time.monotonic() - start)
+                key_status, message = validate_api_key_status(
+                    key, provider_name, timeout=max(1, int(time_left))
+                )
+                if key_status is ApiKeyValidationStatus.INVALID:
+                    raise RuntimeError(message)
+                if key_status is not ApiKeyValidationStatus.VALID:  # not checked
+                    return {
+                        "status": "configured",
+                        "latency_ms": elapsed_ms(),
+                        "error": message,
+                    }
 
         elif provider_name == "anthropic":
             from ..llm.llm_anthropic import (
@@ -4509,8 +4653,9 @@ def _probe_provider(provider_name: str) -> dict:
             "xai",
             "groq",
             "deepseek",
-            "nvidia",
             "moonshot",
+            "opencode-go",
+            "requesty",
         ):
             from ..llm.llm_openai import get_client as get_openai_client  # fmt: skip
             from ..llm.llm_openai import has_client  # fmt: skip
@@ -4537,12 +4682,14 @@ def _probe_provider(provider_name: str) -> dict:
             get_grok_auth(timeout=_PROVIDER_HEALTH_TIMEOUT)
 
         else:
-            # Plugin or unknown provider — key is configured but no live check
+            # Plugin or unknown provider — key is configured but no live check.
+            # NVIDIA too: it lists its models without looking at the key.
             return {"status": "configured", "latency_ms": elapsed_ms(), "error": None}
 
         return {"status": "ok", "latency_ms": elapsed_ms(), "error": None}
 
     except Exception as e:
+        restore_provider_reason(e)  # xAI's would be a bare "Error code: 400"
         return {"status": "error", "latency_ms": elapsed_ms(), "error": str(e)}
 
 
@@ -5040,10 +5187,14 @@ def api_conversation_config_patch(conversation_id: str):
         try:
             chat_config = ChatConfig.load_or_create(logdir, request_config)
             if reset_fields:
-                chat_config = replace(
-                    chat_config,
-                    **{f: getattr(request_config, f) for f in reset_fields},
-                )
+                # Null means the default. Resolve it here: the saved file does so
+                # on reload, but the prompt and response below use this object.
+                resets: dict[str, Any] = {}
+                for f in fields(ChatConfig):
+                    if f.name in reset_fields:
+                        value = getattr(request_config, f.name)
+                        resets[f.name] = f.default if value is None else value
+                chat_config = replace(chat_config, **resets)
             if env_in_patch:
                 chat_config = replace(chat_config, env=request_config.env)
             effective_model = _effective_model_for_effort_validation(chat_config)
@@ -5094,14 +5245,17 @@ def api_conversation_config_patch(conversation_id: str):
             return flask.jsonify({"error": str(exc)}), 400
         except Exception as exc:
             return flask.jsonify({"error": f"Failed to load tool: {exc}"}), 400
-        try:
-            chat_config.save()
-        except ValueError as exc:
-            return flask.jsonify({"error": str(exc)}), 400
 
         tools = get_tools()
 
-        if len(manager.log.messages) >= 1 and manager.log.messages[0].role == "system":
+        if (
+            manager.log.messages
+            and manager.log.messages[0].role == "system"
+            and (
+                not changed_fields  # an empty patch asks for a fresh prompt
+                or _startup_prompt_affected(existing_config, chat_config)
+            )
+        ):
             # Remove leading system messages and replace with new ones
             # Use immutable Log interface instead of mutating the frozen dataclass's list
             first_non_system = 0
@@ -5149,9 +5303,22 @@ def api_conversation_config_patch(conversation_id: str):
             # get_prompt reuses a bound one. Start from None so it allocates
             # this conversation's own.
             _loaded_agent_files_var.set(None)
+            # --system, --no-workspace and --context-include are not in the chat
+            # config; without them the rebuild falls back to the default prompt.
+            prompt_args = saved_prompt_args(
+                manager.log.messages, chat_system_prompt=existing_config.system_prompt
+            )
             new_system_msgs = list(
                 get_prompt(
                     tools=tools,
+                    prompt=prompt_args.system_prompt or "full",
+                    context_mode=prompt_args.context_mode,
+                    context_include=prompt_args.context_include,
+                    profile=(
+                        get_profile(chat_config.agent_profile)
+                        if chat_config.agent_profile
+                        else None
+                    ),
                     tool_format=_resolve_prompt_tool_format(chat_config),
                     interactive=chat_config.interactive,
                     model=_effective_model(chat_config),
@@ -5166,10 +5333,25 @@ def api_conversation_config_patch(conversation_id: str):
             _append_conversation_system_prompt(
                 new_system_msgs, _resolve_conversation_system_prompt(chat_config)
             )
+            if (
+                prompt_args.context_mode == "selective"
+                and prompt_args.context_include == []
+            ):
+                new_system_msgs = mark_no_workspace(new_system_msgs)
+            new_system_msgs = stamp_prompt_args(new_system_msgs, prompt_args)
             manager.log = Log(
                 manager.snapshot_message_files(new_system_msgs) + remaining_msgs
             )
-        manager.write()
+        # If the rebuild or the log write fails, a retry must still see the change.
+        try:
+            chat_config.save()
+        except ValueError as exc:
+            return flask.jsonify({"error": str(exc)}), 400
+        try:
+            manager.write()
+        except Exception:
+            existing_config.save()
+            raise
 
         _invalidate_conversations_cache()
         config_response = _conversation_config_response(chat_config, conversation_id)
@@ -5365,7 +5547,7 @@ def api_agents():
         path = conv.agent_path
         if path not in agent_map:
             agent_map[path] = {
-                "name": conv.agent_name or path.split("/")[-1],
+                "name": conv.agent_name or Path(path).name,
                 "path": path,
                 "has_avatar": conv.agent_avatar is not None,
                 "urls": conv.agent_urls,

@@ -607,8 +607,8 @@ def _handle_pr_merge(
         cmd.append("--delete-branch")
     if match_head:
         cmd += ["--match-head-commit", match_head]
-    if not _confirm_gh(cmd):
-        yield Message("system", "Cancelled.")
+    if refused := _refused_gh(cmd):
+        yield refused
         return
 
     result = merge_github_pr(
@@ -1035,10 +1035,13 @@ def _is_api_read(args: list[str]) -> bool:
     return True
 
 
-def _confirm_gh(cmd: list[str]) -> bool:
-    from ..hooks import confirm
+def _refused_gh(cmd: list[str]) -> Message | None:
+    """Ask before running ``cmd``; return the result to report if refused."""
+    from ..hooks import ConfirmAction, get_confirmation
+    from ..hooks.confirm import declined_message
 
-    return confirm(f"Run `{shlex.join(cmd)}`?")
+    answer = get_confirmation(preview=f"Run `{shlex.join(cmd)}`?")
+    return None if answer.action == ConfirmAction.CONFIRM else declined_message(answer)
 
 
 def _passthrough_gh(
@@ -1066,8 +1069,8 @@ def _passthrough_gh(
         )
         return
 
-    if not _is_read_only(cmd[1:]) and not _confirm_gh(cmd):
-        yield Message("system", "Cancelled.")
+    if not _is_read_only(cmd[1:]) and (refused := _refused_gh(cmd)):
+        yield refused
         return
 
     _group_list_search(cmd)

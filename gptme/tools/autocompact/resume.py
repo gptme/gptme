@@ -22,7 +22,7 @@ from ...llm.models import get_default_model
 from ...logmanager import Log, prepare_messages
 from ...logmanager.manager import _merge_consecutive_messages
 from ...message import Message, MessageMetadata, len_tokens
-from ...tools import ToolUse, has_tool
+from ...tools import ToolSpec, ToolUse, get_native_tools, get_tool_format, has_tool
 from ...util.context import md_codeblock
 from ...util.context_budget import get_context_budget
 from ...util.context_measurement import measure_context_tokens
@@ -1154,6 +1154,21 @@ def _compaction_target_tokens(
     return target
 
 
+def _conversation_native_tools(msgs: list[Message]) -> list[ToolSpec] | None:
+    """The tools this conversation's turns send natively, or None for text formats.
+
+    The server keeps the format per conversation and doesn't set the context's
+    own, so prefer what the latest reply was generated with.
+    """
+    for msg in reversed(msgs):
+        fmt = (msg.metadata or {}).get("tool_format")
+        if msg.role == "assistant" and fmt:
+            break
+    else:
+        fmt = get_tool_format()
+    return get_native_tools() if fmt == "tool" else None
+
+
 def _apply_native_compaction(
     manager: "LogManager",
     prepared_msgs: list[Message],
@@ -1274,6 +1289,7 @@ def _apply_native_compaction(
             system_head + prefix,
             model_str,
             instructions=compact_instructions,
+            tools=_conversation_native_tools(prepared_msgs),
         )
     if block_msg is None:
         return False

@@ -910,6 +910,8 @@ def _spawn_subagent(
                     f"Auto-detected profile '{profile}' from agent_id alias '{agent_id}'"
                 )
 
+    # Planner children resolve their own roles, not the planner's role defaults.
+    planner_isolated = isolated
     # Role-based defaults: explicit caller args > role defaults > agent_id auto-detection
     if role is not None:
         use_sub, use_iso, role_profile = resolve_role_defaults(
@@ -960,13 +962,8 @@ def _spawn_subagent(
         if not workdir_path.is_dir():
             raise ValueError(f"workdir is not a directory: {workdir_path}")
 
-    # Clear any stale cached result for this agent_id before starting a new run.
-    # Without this, a reused deterministic id (e.g. "<item>-s0" in a pipeline) can
-    # return the previous run's terminal result from the shared cache, hiding the
-    # current run entirely.
-    with _subagent_results_lock:
-        _subagent_results.pop(agent_id, None)
-
+    # Each path below drops the ID's cached result when it registers the new run, so
+    # that a reused ID doesn't return the old one. A refused call must keep it.
     if mode == "planner":
         if context_turns is not None:
             logger.warning(
@@ -1036,6 +1033,10 @@ def _spawn_subagent(
                 parent_logdir=parent_logdir,
                 parent_branch=parent_branch,
                 reasoning_effort=reasoning_effort,
+                isolated=planner_isolated,
+                isolation=isolation,
+                retain_worktree=retain_worktree,
+                retention_deadline=retention_deadline,
             )
             return None
         finally:
@@ -1083,6 +1084,10 @@ def _spawn_subagent(
     if use_acp and parent_tool_allowlist is not None:
         raise ValueError(
             "ACP cannot enforce the parent tool allowlist; use thread or subprocess mode."
+        )
+    if use_acp and parent_allow_hosts is not None:
+        raise ValueError(
+            "ACP cannot enforce the parent host allowlist; use thread or subprocess mode."
         )
     tools_arg = (
         _exec._capture_subprocess_tools(profile, parent_tool_allowlist)
@@ -2036,7 +2041,9 @@ def subagent_release(agent_id: str, *, force: bool = False) -> dict:
     # a concurrent subagent_continue() in this process that could start a new
     # writer between the is_running() check and the directory removal.
     with _subagents_lock:
-        current = next((s for s in _subagents if s.agent_id == agent_id), None)
+        current = next(
+            (s for s in reversed(_subagents) if s.agent_id == agent_id), None
+        )
         if current is not sa:
             raise ValueError(
                 f"Subagent '{agent_id}' changed while release was starting "
@@ -2426,6 +2433,10 @@ def subagent_continue(
     if sa.use_acp and parent_tool_allowlist is not None:
         raise ValueError(
             "ACP cannot enforce the parent tool allowlist; use thread or subprocess mode."
+        )
+    if sa.use_acp and parent_allow_hosts is not None:
+        raise ValueError(
+            "ACP cannot enforce the parent host allowlist; use thread or subprocess mode."
         )
     # Tool selection may raise; do it before taking ownership of the writer lease.
     tools_arg = (
@@ -3102,7 +3113,8 @@ def subagent_wait(
         timeout: Maximum seconds to wait (default 60)
         max_result_chars: Truncate result text to this many characters (default 2000).
             Long subagent outputs are truncated to keep the parent's context clean.
-            Call subagent_read_log(agent_id) to read the full output.
+            Call subagent_read_log(agent_id) to read the full logged messages,
+            or set max_result_chars=0 to return the full result here.
 
     Returns:
         Status dict with 'status' and 'result' keys
@@ -3264,7 +3276,8 @@ def subagent_read_log(
         message_filter: Filter messages by role (user/assistant/system) or None for all
 
     Returns:
-        Formatted log output showing the conversation
+        Formatted log output with full content for each selected message.
+        Use max_messages and message_filter to limit the returned transcript.
     """
     # Use the most recently spawned entry — _subagents is append-only, so
     # reversed() finds the newest match when the same agent_id is reused.
@@ -3294,10 +3307,7 @@ def subagent_read_log(
 
         for msg in messages:
             timestamp = msg.timestamp.strftime("%H:%M:%S") if msg.timestamp else "N/A"
-            content_preview = (
-                msg.content[:500] + "..." if len(msg.content) > 500 else msg.content
-            )
-            output += f"[{timestamp}] {msg.role}:\n{content_preview}\n\n"
+            output += f"[{timestamp}] {msg.role}:\n{msg.content}\n\n"
 
         return output
     except Exception as e:

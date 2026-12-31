@@ -19,6 +19,7 @@ from ..logmanager import LogManager
 from ..logmanager.locking import hold_conversation
 from ..logmanager.manager import ConversationLockedError
 from ..util import file_history
+from ..util.clock import isoformat_with_offset
 from ..util.content import is_message_command
 from .api_v2_common import _validate_conversation_id, server_error
 from .auth import require_auth
@@ -143,7 +144,7 @@ def _turn_changes(
         turn=turn,
         message_timestamp=timestamp,
         files=files,
-        commands=file_history.commands_in_turn(manager.log.messages, turn),
+        commands=file_history.commands_in_turn(manager.history_log.messages, turn),
     )
 
 
@@ -156,8 +157,8 @@ def _load(conversation_id: str) -> LogManager | None:
 
 def _turns(manager: LogManager) -> list[tuple[str, str]]:
     return [
-        (m.timestamp.strftime("%Y%m%dT%H%M%S%f"), m.timestamp.isoformat())
-        for m in manager.log.messages
+        (m.timestamp.strftime("%Y%m%dT%H%M%S%f"), isoformat_with_offset(m.timestamp))
+        for m in manager.history_log.messages
         if m.role == "user" and not is_message_command(m.content)
     ]
 

@@ -117,9 +117,8 @@ def _parse_tools_allowlist(tools: str | None) -> list[str] | None:
     An exclusion that names no tool is an error: the tool it was meant for would
     stay allowed.
     """
-    from ..config.cli_setup import _resolve_relative_allowlist, parse_tool_specs
-    from ..tools import get_available_tools
-    from ..tools._allowlist import expand_tool_allowlist_presets
+    from ..tools import get_available_tools, resolve_tool_allowlist_spec
+    from ..tools._allowlist import expand_tool_allowlist_presets, parse_tool_specs
 
     if tools is None:
         return None
@@ -140,11 +139,33 @@ def _parse_tools_allowlist(tools: str | None) -> list[str] | None:
                         f"cannot exclude {', '.join(unknown)}: no such tool "
                         "(patterns and tool files cannot be excluded)"
                     )
-            names, _ = _resolve_relative_allowlist(spec, defaults, interactive=False)
+            names, _ = resolve_tool_allowlist_spec(
+                spec, default_tools=defaults, interactive=False, include_mcp=False
+            )
         expand_tool_allowlist_presets(names)  # rejects a preset mixed with tools
     except ValueError as e:
         raise click.UsageError(f"Invalid --tools {tools!r}: {e}") from e
     return names
+
+
+def _bind_without_name_lookup() -> None:
+    """Let the server listen without asking for the name of its address first.
+
+    ``http.server.HTTPServer`` looks that name up when it binds
+    (``socket.getfqdn``). Nothing uses it, and on macOS the answer can take
+    35 seconds, in which nobody can connect.
+    """
+    import socketserver
+
+    from werkzeug.serving import BaseWSGIServer
+
+    def server_bind(server: BaseWSGIServer) -> None:
+        socketserver.TCPServer.server_bind(server)
+        if isinstance(server.server_address, tuple):  # not for --host unix://PATH
+            server.server_name = str(server.server_address[0])
+            server.server_port = server.server_address[1]
+
+    BaseWSGIServer.server_bind = server_bind  # type: ignore[method-assign,assignment]
 
 
 def _is_reloader_parent(debug: bool) -> bool:
@@ -325,7 +346,7 @@ def main():
 @click.option(
     "--port",
     default=5700,
-    type=int,
+    type=click.IntRange(0, 65535),
     envvar="GPTME_SERVER_PORT",
     help="Port to run the server on.",
 )
@@ -604,6 +625,12 @@ def serve(
         # Written inside the try so a failed startup still removes it.
         if shared_token:
             write_token_file(shared_token)
+        # A slash command that asks a question (`/rename`) would wait for an answer
+        # in this terminal and keep its conversation busy until then. With nothing
+        # to read, the question fails at once. --debug keeps it for breakpoint().
+        if not debug:
+            sys.stdin = open(os.devnull, encoding="utf-8")
+        _bind_without_name_lookup()
         # Flask would otherwise load .env/.flaskenv from the working directory.
         app.run(debug=debug, host=host, port=port, load_dotenv=False)
     finally:

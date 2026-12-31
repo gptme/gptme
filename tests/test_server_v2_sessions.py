@@ -2666,6 +2666,18 @@ class TestToolConfirmEndpoint:
         finally:
             session.pending_tools.pop(tool_id, None)
 
+    def test_tool_confirm_openapi_description_matches_editable_allowlist(self):
+        """OpenAPI docs for ToolConfirmRequest.content name the exact editable allowlist."""
+        from gptme.server.api_v2_common import _CONTENT_EDITABLE_TOOLS
+        from gptme.server.openapi_docs import ToolConfirmRequest
+
+        description = ToolConfirmRequest.model_fields["content"].description or ""
+        assert "tools that run args rather than content" not in description
+        for tool in sorted(_CONTENT_EDITABLE_TOOLS):
+            assert tool in description
+        assert "native tool calls" in description
+        assert "all other tools" in description
+
     @pytest.mark.parametrize(
         ("tooluse", "edited"),
         [
@@ -4666,6 +4678,10 @@ def test_classify_generation_error_payment(raw):
         "Daily credit limit reached (500 credits). Your limit resets at midnight UTC.",
         "Daily allowance used, resets at midnight UTC",
         "Payment required: card declined",  # gptme/gptme#6854: a word beyond the status
+        # gptme/gptme#6857: numbers outside an HTTP version carry information.
+        "Payment required: $5.00",
+        "Payment Required 1005",
+        "Payment required 2026-12-31",
     ],
 )
 def test_classify_generation_error_keeps_the_payment_reason(reason):

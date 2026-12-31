@@ -107,6 +107,12 @@ def test_read_is_confined_to_workspace(workspace, path, approved):
     assert (risk is not None) is approved
 
 
+def test_read_without_a_path_needs_no_approval_in_the_workspace(workspace):
+    call = ToolUse("read", None, None, kwargs={})
+    assert assess_tool_risk(call, workspace) is not None
+    assert assess_tool_risk(call, workspace, cwd=workspace.parent) is None
+
+
 def test_read_root_decides_what_a_relative_read_opens(workspace, monkeypatch):
     monkeypatch.setenv("GPTME_READ_ROOT", str(workspace.parent))
     assert assess_tool_risk(ToolUse("read", [], "outside.txt"), workspace) is None
@@ -206,6 +212,13 @@ def test_workspace_write_opt_in(workspace, monkeypatch, tool_use):
         "link/x.py",
         "gptme.toml",
         "AGENTS.md",
+        "COPILOT.md",
+        "memory/MEMORY.md",
+        "skills/style/SKILL.md",
+        "lessons/style.md",
+        "lessons/style.mdc",
+        "Lessons/tools/style.MD",
+        "sub/lessons/style.md",
         ".git/hooks/pre-commit",
         ".pre-commit-config.yaml",
         ".env",
@@ -214,6 +227,85 @@ def test_workspace_write_opt_in(workspace, monkeypatch, tool_use):
 def test_protected_writes_prompt(workspace, monkeypatch, path):
     monkeypatch.setenv("GPTME_TOOL_AUTO_APPROVE", "workspace-write")
     assert assess_tool_risk(ToolUse("save", [path], "x"), workspace) is None
+
+
+def test_every_agent_file_prompts(workspace, monkeypatch):
+    from gptme.prompts import AGENT_FILES
+
+    monkeypatch.setenv("GPTME_TOOL_AUTO_APPROVE", "workspace-write")
+    for name in AGENT_FILES:
+        assert assess_tool_risk(ToolUse("save", [name], "x"), workspace) is None, name
+
+
+@pytest.mark.parametrize("path", ["docs/guide.md", "lessons.md", "skills/run.py"])
+def test_ordinary_files_near_instruction_dirs_do_not_prompt(
+    workspace, monkeypatch, path
+):
+    monkeypatch.setenv("GPTME_TOOL_AUTO_APPROVE", "workspace-write")
+    assert assess_tool_risk(ToolUse("save", [path], "x"), workspace) is not None
+
+
+def test_configured_lesson_dirs_prompt(workspace, monkeypatch):
+    monkeypatch.setenv("GPTME_TOOL_AUTO_APPROVE", "workspace-write")
+    (workspace / "gptme.toml").write_text(
+        '[lessons]\ndirs = ["docs/rules", "linked"]\n'
+    )
+    (workspace / "notes").mkdir()
+    (workspace / "linked").symlink_to(workspace / "notes")
+    for path in ("docs/rules/style.md", "linked/style.md", "notes/style.md"):
+        assert assess_tool_risk(ToolUse("save", [path], "x"), workspace) is None, path
+    assert assess_tool_risk(ToolUse("save", ["docs/a.md"], "x"), workspace) is not None
+
+
+@pytest.mark.parametrize("source", ["project", "user"])
+@pytest.mark.parametrize("absolute", [False, True])
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("docs/rules/style.md", True),
+        ("Docs/Rules/style.md", True),
+        ("DOCS/RULES/nested/style.mdc", True),
+        ("LINKED/style.md", True),
+        ("Notes/style.md", True),
+        ("docs/rules-extra/style.md", False),
+        ("docs/rules.md", False),
+        ("docs/rules/style.py", False),
+        ("docs/guide.md", False),
+    ],
+)
+def test_configured_lesson_path_spelling(
+    workspace: Path, source: str, absolute: bool, name: str, expected: bool
+) -> None:
+    from dataclasses import replace
+
+    from gptme.config import get_config, set_config
+    from gptme.config.models import LessonsConfig
+    from gptme.server.risk_approval import _instructs_later_sessions
+
+    (workspace / "docs/other").mkdir(parents=True)
+    (workspace / "docs/rules").mkdir()
+    (workspace / "notes").mkdir()
+    (workspace / "linked").symlink_to(workspace / "notes")
+    dirs = ["docs/other/../rules", "linked"]
+    if absolute:
+        dirs = [str(workspace / directory) for directory in dirs]
+    if source == "project":
+        import json
+
+        (workspace / "gptme.toml").write_text(f"[lessons]\ndirs = {json.dumps(dirs)}\n")
+    else:
+        config = get_config()
+        set_config(
+            replace(config, user=replace(config.user, lessons=LessonsConfig(dirs)))
+        )
+
+    assert _instructs_later_sessions(Path(name).parts, workspace) is expected
+
+
+def test_invalid_project_config_prompts_for_markdown(workspace, monkeypatch):
+    monkeypatch.setenv("GPTME_TOOL_AUTO_APPROVE", "workspace-write")
+    (workspace / "gptme.toml").write_text("[lessons\n")
+    assert assess_tool_risk(ToolUse("save", ["docs/a.md"], "x"), workspace) is None
 
 
 def test_hard_linked_target_prompts(workspace, monkeypatch):

@@ -177,7 +177,9 @@ export const WelcomeView = () => {
           if (isCurrent()) setSidecarRunning(status.running);
         })
         .catch(() => {
-          if (isCurrent()) setSidecarRunning(null);
+          // A status we cannot read is not proof the process is alive: don't keep
+          // saying "starting". The next successful poll corrects this.
+          if (isCurrent()) setSidecarRunning(false);
         });
     };
     void check();

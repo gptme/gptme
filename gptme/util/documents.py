@@ -159,13 +159,13 @@ class _ZipReader:
                 f"The document is too large to read ({name} unpacks to "
                 f"{info.file_size // (1024 * 1024)} MB)."
             )
-        with self.zf.open(info) as f:
-            # file_size comes from the archive and can lie: read one byte past it
-            data = f.read(MAX_PART_BYTES + 1)
-        self.total += len(data)
-        if len(data) > MAX_PART_BYTES or self.total > MAX_TOTAL_BYTES:
+        if self.total + info.file_size > MAX_TOTAL_BYTES:
             raise DocumentError("The document is too large to read.")
-        return data
+        # Counted before it is unpacked, so that a damaged part counts as well.
+        self.total += info.file_size
+        with self.zf.open(info) as f:
+            # file_size comes from the archive and can lie: unpack no more than that
+            return f.read(info.file_size)
 
     def xml(self, name: str) -> ET.Element:
         data = self.raw(name)
@@ -246,6 +246,12 @@ class _Out:
 
     def text(self) -> str:
         return "\n".join(self.parts).strip() + "\n"
+
+
+def _chosen_item(items: list[str], *choices: str | None) -> str:
+    """What a drop-down list shows: the first choice that is in it, or the first item."""
+    by_number = {str(i): item for i, item in enumerate(items)}
+    return next((by_number[c] for c in choices if c in by_number), "".join(items[:1]))
 
 
 def _n(count: int, word: str) -> str:
@@ -622,6 +628,7 @@ def _docx_blocks(r: _ZipReader) -> Iterator[tuple[DocxParagraph | DocxTable, boo
 def _docx_content(
     el: ET.Element, styles: dict[str, str]
 ) -> Iterator[DocxParagraph | DocxTable]:
+    _docx_clear_fields_with_text(el)
     for child in _ooxml_children(el):
         tag = _local(child.tag)
         if tag == "p":
@@ -827,6 +834,8 @@ def _ooxml_text(el: ET.Element) -> str:
             parts.append("-")
         elif tag in ("footnoteReference", "endnoteReference"):
             parts.append(child.get(_DOCX_NOTE_MARK, ""))
+        elif tag == "fldChar":
+            parts.append(_docx_form_field(child))
         elif tag == "tbl":
             parts.append(
                 "\n"
@@ -879,6 +888,46 @@ def _docx_prop(el: ET.Element, parent: str, name: str) -> ET.Element | None:
                 if _local(prop.tag) == name:
                     return prop
     return None
+
+
+def _docx_form_field(field: ET.Element) -> str:
+    """What Word draws for a check box or drop-down list of an older form.
+
+    Word saves only the setting, no text for it as in a newer form.
+    """
+    box = _docx_prop(field, "ffData", "checkBox")
+    if box is not None:
+        settings = {_local(e.tag): e for e in box}
+        state = settings.get("checked", settings.get("default"))
+        return "☒" if state is not None and _docx_on(state) else "☐"
+    menu = _docx_prop(field, "ffData", "ddList")
+    if menu is not None:
+        items = [_attr(e, "val") or "" for e in menu if _local(e.tag) == "listEntry"]
+        choices = {_local(e.tag): _attr(e, "val") for e in menu}
+        return _chosen_item(items, choices.get("result"), choices.get("default"))
+    return ""
+
+
+def _docx_clear_fields_with_text(root: ET.Element) -> None:
+    """Empty the form fields that have a saved result, which is read as text."""
+    open_fields: list[ET.Element] = []
+    without_text: list[ET.Element] = []  # the open ones with an empty result so far
+    for e in _docx_live(root):
+        tag = _local(e.tag)
+        if tag == "fldChar":
+            kind = _attr(e, "fldCharType")
+            if kind == "begin":
+                open_fields.append(e)
+            elif open_fields and kind == "separate":
+                without_text.append(open_fields[-1])
+            elif open_fields and kind == "end":
+                field = open_fields.pop()
+                while without_text and without_text[-1] is field:
+                    without_text.pop()
+        elif without_text and tag == "t" and (e.text or "").strip():
+            for field in without_text:
+                field.clear()
+            without_text.clear()
 
 
 def _docx_int(el: ET.Element | None, cap: int = 64) -> int:
@@ -965,15 +1014,20 @@ def _docx_paragraph(p: ET.Element, styles: dict[str, str]) -> DocxParagraph:
 
 # --- Excel -------------------------------------------------------------------
 
-# Built-in number formats that show a date or time.
-_DATE_FMT_IDS = {14, 15, 16, 17, 18, 19, 20, 21, 22, 45, 47}
+# Built-in number formats that show a date or time. The file has no code for them.
+# 27 to 36 and 50 to 58 belong to the Chinese, Japanese and Korean versions of Excel.
+_DATE_FMT_IDS = {*range(14, 23), *range(27, 37), 45, 47, *range(50, 59)}
 
 
 def _date_kind(code: str) -> str:
     """ "date" for dates and times of day, "duration" for elapsed time ([h]:mm)."""
-    if re.search(r"\[(h+|m+|s+)\]", code, re.IGNORECASE):
+    # A quoted "[m]" can be a unit label, e.g. for metres.
+    # "_x" is a gap as wide as x and "*x" fills the cell with it. An amount can have
+    # its currency in such gaps: "#,##0.00\ _D_M_-".
+    code = re.sub(r'"[^"]*"|[\\_*].', "", code).lower()
+    if re.search(r"\[(h+|m+|s+)\]", code):
         return "duration"
-    code = re.sub(r'"[^"]*"|\[[^\]]*\]|\\.', "", code).lower()
+    code = re.sub(r"\[[^\]]*\]", "", code)
     return "date" if re.search(r"[dmyhs]", code) and "general" not in code else ""
 
 
@@ -987,8 +1041,8 @@ def _xlsx(r: _ZipReader, *, formulas: bool) -> DocumentText:
     if r.has("xl/_rels/workbook.xml.rels"):
         for rel in r.xml("xl/_rels/workbook.xml.rels"):
             target = rel.get("Target", "")
-            target = target.lstrip("/") if target.startswith("/") else "xl/" + target
-            rels[rel.get("Id", "")] = target
+            target = posixpath.join("xl", target)
+            rels[rel.get("Id", "")] = posixpath.normpath(target).lstrip("/")
     sheets = [
         (s.get("name", "?"), rels.get(_attr(s, "id") or "", ""))
         for s in wb.iter()
@@ -998,7 +1052,9 @@ def _xlsx(r: _ZipReader, *, formulas: bool) -> DocumentText:
     shared: list[str] = []
     if r.has("xl/sharedStrings.xml"):
         shared = [
-            _texts(si) for si in r.xml("xl/sharedStrings.xml") if _local(si.tag) == "si"
+            _xlsx_text(_texts(si))
+            for si in r.xml("xl/sharedStrings.xml")
+            if _local(si.tag) == "si"
         ]
 
     date_styles: dict[int, str] = {}
@@ -1061,6 +1117,21 @@ def _xlsx(r: _ZipReader, *, formulas: bool) -> DocumentText:
     return DocumentText(out.text(), summary, out.truncated)
 
 
+def _xlsx_text(text: str) -> str:
+    """Text without escapes like ``_x000D_``, a carriage return.
+
+    Nothing is left of a character that shows nothing, and a space of a blank one.
+    """
+
+    def shown(m: re.Match[str]) -> str:
+        char = chr(int(m[1], 16))
+        if char.isprintable():
+            return char
+        return " " if char.isspace() and text[m.end() : m.end() + 1] != "\n" else ""
+
+    return re.sub("_x([0-9A-Fa-f]{4})_", shown, text)
+
+
 _MAX_COLUMNS = 16384  # Excel's last column, XFD
 
 
@@ -1090,7 +1161,7 @@ def _cell_value(
     if kind == "s":
         value = shared[int(v)] if v.isdigit() and int(v) < len(shared) else ""
     elif kind == "inlineStr":
-        value = _texts(c)
+        value = _xlsx_text(_texts(c))
     elif not v:
         value = ""
     elif kind == "b":
@@ -1098,7 +1169,7 @@ def _cell_value(
     elif kind == "n":
         value = _number(v, date_styles.get(int(c.get("s", "0") or 0), ""), date1904)
     else:
-        value = v
+        value = _xlsx_text(v)
     if formula is None:
         return value
     if not v and kind != "str":
@@ -1155,7 +1226,9 @@ def _pptx_slide_order(r: _ZipReader) -> list[str] | None:
     return [n for n in order if r.has(n)] or None
 
 
-def _pptx_shapes(el: ET.Element, out: _Out) -> None:
+def _pptx_shapes(
+    r: _ZipReader, el: ET.Element, out: _Out, smartart: dict[str, str]
+) -> None:
     for child in el:
         tag = _local(child.tag)
         if tag == "p":
@@ -1164,8 +1237,65 @@ def _pptx_shapes(el: ET.Element, out: _Out) -> None:
         elif tag == "tbl":
             for row in _ooxml_table_rows(child):
                 out.add_row(row)
+        elif tag == "relIds":
+            # Taken out: a graphic is read once, however often the slide names it.
+            if (part := smartart.pop(_attr(child, "dm") or "", None)) is None:
+                continue
+            try:
+                for point in _smartart_points(r.xml(part)):
+                    _pptx_shapes(r, point, out, {})
+            except Exception:
+                # Damage can fail anywhere (a corrupt deflate stream, a number too
+                # long to convert). The rest of the deck is still worth reading.
+                out.add("[A SmartArt graphic could not be read]")
         elif tag != "Fallback":
-            _pptx_shapes(child, out)
+            _pptx_shapes(r, child, out, smartart)
+
+
+def _smartart_points(root: ET.Element) -> Iterator[ET.Element]:
+    """The points of a SmartArt graphic, which hold its text, in the order shown."""
+    points = {e.get("modelId", ""): e for e in root.iter() if _local(e.tag) == "pt"}
+    below: dict[str, list[tuple[int, list[str]]]] = {}
+    for e in root.iter():
+        if _local(e.tag) == "cxn" and e.get("type", "parOf") == "parOf":
+            order = e.get("srcOrd", "")
+            # What an arrow says is before or after the point that it belongs to.
+            ids = [e.get(name, "") for name in ("parTransId", "destId", "sibTransId")]
+            below.setdefault(e.get("srcId", ""), []).append(
+                (int(order) if order.isdecimal() else 0, ids)
+            )
+    todo = [i for i, e in points.items() if e.get("type") == "doc"]
+    while todo:
+        i = todo.pop()
+        # Taken out, so that a graphic that contains itself comes to an end.
+        if (point := points.pop(i, None)) is not None:
+            yield point
+            for _, ids in sorted(below.get(i, []), reverse=True):
+                todo.extend(reversed(ids))
+
+
+# What a notes page repeats besides the notes themselves: the picture of the slide
+# and the header, date, footer and number of the page.
+_PPTX_PAGE_PARTS = {"sldImg", "hdr", "dt", "ftr", "sldNum"}
+
+
+def _pptx_notes(r: _ZipReader, rels: dict[str, tuple[str, str]]) -> ET.Element | None:
+    """The speaker notes of a slide, which are in a part of their own, if any."""
+    part = next(
+        (target for kind, target in rels.values() if kind == "notesSlide"), None
+    )
+    if part is None:
+        return None
+    root = r.xml(part)
+    for parent in list(root.iter()):
+        for shape in list(parent):
+            if _local(shape.tag) == "sp" and any(
+                _attr(e, "type") in _PPTX_PAGE_PARTS
+                for e in shape.iter()
+                if _local(e.tag) == "ph"
+            ):
+                parent.remove(shape)
+    return root if _texts(root).strip() else None
 
 
 def _pptx(r: _ZipReader) -> DocumentText:
@@ -1178,7 +1308,12 @@ def _pptx(r: _ZipReader) -> DocumentText:
     out = _Out()
     for i, name in enumerate(slides, 1):
         out.add(f"--- Slide {i} of {len(slides)} ---")
-        _pptx_shapes(r.xml(name), out)
+        rels = _docx_rels(r, name)
+        smartart = {i: t for i, (kind, t) in rels.items() if kind == "diagramData"}
+        _pptx_shapes(r, r.xml(name), out, smartart)
+        if (notes := _pptx_notes(r, rels)) is not None:
+            out.add("[Speaker notes]")
+            _pptx_shapes(r, notes, out, {})
         out.add("")
         if out.truncated:
             break
@@ -1201,12 +1336,26 @@ def _odf_text(el: ET.Element) -> str:
             parts.append("\t")
         elif tag == "line-break":
             parts.append("\n")
+        elif tag == "fieldmark":
+            parts.append(_odf_form_field(child))
         elif tag != "annotation":  # a comment is not part of the value
             text = _odf_text(child)
             # Paragraphs of a cell stay apart.
             parts.append("\n" + text if tag == "p" and any(parts) else text)
         parts.append(child.tail or "")
     return "".join(parts)
+
+
+def _odf_form_field(field: ET.Element) -> str:
+    """The same for LibreOffice, which keeps these fields when it saves a Word form."""
+    kind = (_attr(field, "type") or "").rpartition(".")[2]
+    params = [(_attr(p, "name"), _attr(p, "value") or "") for p in field]
+    if kind == "FORMCHECKBOX":
+        return "☒" if ("Checkbox_Checked", "true") in params else "☐"
+    if kind == "FORMDROPDOWN":
+        items = [value for name, value in params if name == "Dropdown_ListEntry"]
+        return _chosen_item(items, dict(params).get("Dropdown_Selected"))
+    return ""
 
 
 def _odf_int(el: ET.Element, name: str) -> int:
@@ -1381,6 +1530,9 @@ def _odf(r: _ZipReader) -> DocumentText:
             elif tag == "page":
                 slides += 1
                 out.add(f"--- Slide {slides} ---")
+                walk(child)
+            elif tag == "notes" and _odf_text(child).strip():
+                out.add("[Speaker notes]")
                 walk(child)
             else:
                 walk(child)

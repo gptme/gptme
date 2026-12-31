@@ -122,6 +122,8 @@ class ToolExecution:
     approval_reason: str | None = None
     # What the guardrail warns about, for clients to show before the approval.
     guardrail_warning: str | None = None
+    # What a save changes in the existing file, for clients to show.
+    save_diff: str | None = None
     # Which check wrote it (see ConversationSession.next_guardrail_check).
     guardrail_check: int = 0
     registered_at: datetime = field(
@@ -160,6 +162,8 @@ class ToolExecution:
             tooluse["confirmation_header"] = header
         if self.guardrail_warning is not None:
             tooluse["guardrail_warning"] = self.guardrail_warning
+        if self.save_diff is not None:
+            tooluse["diff"] = self.save_diff
         return {
             "tool_id": self.tool_id,
             "tooluse": tooluse,
@@ -743,6 +747,24 @@ class SessionManager:
             return list(cls._conversation_sessions.keys())
 
     @classmethod
+    def latest_step_session(cls, conversation_id: str) -> ConversationSession | None:
+        """The running or most recently started step, rather than its viewers.
+
+        Events touch every observer's last_activity. Turn admission's woken_at
+        survives completion and identifies the session whose last_error applies.
+        Before any turn, retain the most recently active session as a fallback.
+        """
+        return max(
+            cls.get_sessions_for_conversation(conversation_id),
+            key=lambda session: (
+                session.generating,
+                session.woken_at,
+                session.last_activity,
+            ),
+            default=None,
+        )
+
+    @classmethod
     def conversation_generating(cls, conversation_id: str) -> bool:
         """Return whether any session for the conversation is generating.
 
@@ -1142,7 +1164,7 @@ class SessionManager:
         from ..tools.watch import (
             format_watch_event,
             requeue_watch_event,
-            take_queued_watch_events_with_branches,
+            take_queued_watch_records,
         )
 
         logdir = (get_logs_dir() / conversation_id).resolve()
@@ -1154,9 +1176,9 @@ class SessionManager:
         # `generating=True` before returning, so a second call in the same
         # drain would see the conversation busy and requeue — delivering one
         # event per idle turn and stranding the rest until the next command.
-        pending_watch = take_queued_watch_events_with_branches(logdir)
+        pending_watch = take_queued_watch_records(logdir)
         by_branch: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
-        for watch_id, text, branch, status in pending_watch:
+        for watch_id, text, branch, status, _ in pending_watch:
             by_branch[branch].append((watch_id, text, status))
         failed_branches = set()
         for branch, events in by_branch.items():
@@ -1169,10 +1191,15 @@ class SessionManager:
             ):
                 failed_branches.add(branch)
         # Restore failed events in original order, including their branch.
-        for watch_id, text, branch, status in reversed(pending_watch):
+        for watch_id, text, branch, status, ongoing in reversed(pending_watch):
             if branch in failed_branches:
                 requeue_watch_event(
-                    logdir, watch_id, text, branch=branch, status=status
+                    logdir,
+                    watch_id,
+                    text,
+                    branch=branch,
+                    status=status,
+                    ongoing=ongoing,
                 )
         if len(failed_branches) < len(by_branch):
             return
@@ -1420,6 +1447,8 @@ class SessionManager:
         disconnected (``clients`` empty) are evicted once idle past the cutoff,
         including any tool still awaiting confirmation: its owned skill
         invocation is marked abandoned rather than pinning the session forever.
+        While another client has the conversation open, a session with waiting
+        tools stays, since that client shows their approval cards.
         Registered A2A peer workers awaiting approval are retained so the owner
         can approve them without orphaning their durable reservation.
 
@@ -1470,6 +1499,16 @@ class SessionManager:
                     session.last_activity < cutoff
                     and not session.generating
                     and not session.clients
+                    # A reloaded page shows this session's approval cards from
+                    # its own session. Keep them answerable while it is open.
+                    and not (
+                        session.pending_tools
+                        and any(
+                            sibling.clients
+                            for sibling in cls._sessions.values()
+                            if sibling.conversation_id == session.conversation_id
+                        )
+                    )
                 ):
                     to_remove.append(session_id)
                 elif (

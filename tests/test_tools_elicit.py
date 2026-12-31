@@ -199,6 +199,29 @@ def test_parse_empty_prompt():
     assert result is None
 
 
+@pytest.mark.parametrize(
+    "spec",
+    [
+        '{"type": [], "prompt": "Q"}',
+        '{"type": {}, "prompt": "Q"}',
+        '{"type": "text", "prompt": 123}',
+        '{"type": "form", "prompt": "Q", "fields": null}',
+        '{"type": "form", "prompt": "Q", "fields": 42}',
+        '{"type": "form", "prompt": "Q", "fields": {"name": "a"}}',
+    ],
+)
+def test_parse_malformed_parameter_types(spec: str):
+    """Non-string type/prompt or non-list form fields return None instead of raising TypeError."""
+    assert parse_elicitation_spec(spec) is None
+
+
+def test_execute_malformed_spec_returns_error_message():
+    """Malformed parameter types yield an invalid-spec message instead of crashing."""
+    messages = list(execute_elicit('{"type": [], "prompt": "Q"}', None, None))
+    assert len(messages) == 1
+    assert "Invalid elicitation spec" in messages[0].content
+
+
 # --- execute_elicit ---
 
 

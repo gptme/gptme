@@ -294,18 +294,18 @@ def memory_save(
                 "type is reserved; use --type", param_hint="--metadata"
             )
     # None means "no body supplied": an update keeps the existing one.
-    body = None
-    if body_file:
-        with open(body_file, encoding="utf-8") as f:
-            body = f.read()
-    elif not sys.stdin.isatty():
-        body = sys.stdin.read()
-        if not body.strip():
-            body = None
     from ..memory.schema import MemoryParseError, parse_entry  # fmt: skip
 
     store = _store()
     try:
+        body = None
+        if body_file:
+            with open(body_file, encoding="utf-8") as f:
+                body = f.read()
+        elif not sys.stdin.isatty():
+            body = sys.stdin.read()
+            if not body.strip():
+                body = None
         path = store.save(
             name,
             description,

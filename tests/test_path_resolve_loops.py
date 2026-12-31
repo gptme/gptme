@@ -182,7 +182,7 @@ def test_artifact_path_with_loop_is_dropped(tmp_path):
     assert _normalize_workspace_path("ok.txt", workspace) == "ok.txt"
 
 
-def test_doctor_counts_looping_lesson_as_parse_error(tmp_path):
+def test_doctor_counts_looping_lesson_as_unreadable(tmp_path):
     from gptme.agent.doctor import DoctorReport, check_lessons
 
     lessons = tmp_path / "lessons"
@@ -193,7 +193,9 @@ def test_doctor_counts_looping_lesson_as_parse_error(tmp_path):
     report = DoctorReport()
     check_lessons(tmp_path, report)
 
-    assert any("parse errors" in str(r) and "a.md" in str(r) for r in report.results)
+    assert any(
+        "could not be read" in str(r) and "a.md" in str(r) for r in report.results
+    )
 
 
 def test_doctor_counts_looping_lesson_once_in_overlapping_dirs(tmp_path, monkeypatch):
@@ -224,4 +226,6 @@ def test_doctor_counts_looping_lesson_once_in_overlapping_dirs(tmp_path, monkeyp
     # _loop() creates two looping files: a.md and its partner other-a.md.
     # Both are counted once despite the three overlapping lesson dirs.
     text = " ".join(str(r) for r in report.results)
-    assert "2 file(s) with YAML errors: a.md, other-a.md" in text, text
+    assert "2 file(s) could not be read" in text, text
+    assert "a.md, other-a.md" in text, text
+    assert "frontmatter" not in text, text

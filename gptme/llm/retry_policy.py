@@ -41,11 +41,17 @@ DEFAULT_MAX_RETRIES = 11
 DEFAULT_BASE_DELAY = 1.0
 MAX_RETRY_DELAY = 60.0
 
+# Longest wait for a plan cap to reset: about what the default retries add up to.
+MAX_QUOTA_WAIT = 300.0
+
 
 # Permanent quota errors: retrying cannot succeed before the quota resets
 # (hours away for a plan cap). ``insufficient_quota`` is the OpenAI API billing
-# error; ``usage_limit_reached`` is the ChatGPT-plan cap from the Codex backend.
-_QUOTA_EXHAUSTED_CODES = frozenset({"insufficient_quota", "usage_limit_reached"})
+# error (always permanent); ``usage_limit_reached`` is the ChatGPT-plan cap from
+# the Codex backend, which is permanent unless ``resets_in_seconds`` falls within
+# ``MAX_QUOTA_WAIT``.
+_PERMANENT_QUOTA_CODES = frozenset({"insufficient_quota"})
+_RESETTABLE_QUOTA_CODES = frozenset({"usage_limit_reached"})
 
 
 def _error_body(error: BaseException) -> Any:
@@ -67,17 +73,59 @@ def _error_body(error: BaseException) -> Any:
         return None
 
 
-def is_quota_exhausted(error: BaseException) -> bool:
-    """Check the provider error body for a permanent quota error."""
-    body = _error_body(error)
+def _resets_in_seconds(body: Any) -> float | None:
+    """Parse a non-negative finite ``resets_in_seconds`` field from a provider error body."""
     if not isinstance(body, dict):
-        return False
-    return any(
-        isinstance(value := payload.get(key), str) and value in _QUOTA_EXHAUSTED_CODES
+        return None
+    for payload in (body, body.get("error")):
+        if not isinstance(payload, dict):
+            continue
+        value = payload.get("resets_in_seconds")
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        delay = float(value)
+        if math.isfinite(delay) and delay >= 0:
+            return delay
+    return None
+
+
+def _error_codes(body: Any) -> set[str]:
+    """The ``code`` and ``type`` values in a provider's JSON error body."""
+    if not isinstance(body, dict):
+        return set()
+    return {
+        value
         for payload in (body, body.get("error"))
         if isinstance(payload, dict)
         for key in ("code", "type")
-    )
+        if isinstance(value := payload.get(key), str)
+    }
+
+
+def is_out_of_credits(error: BaseException) -> bool:
+    """Whether the provider account itself is out of credits, so waiting won't help.
+
+    Narrower than ``is_quota_exhausted``: a plan cap that resets is not included.
+    """
+    return bool(_error_codes(_error_body(error)) & _PERMANENT_QUOTA_CODES)
+
+
+def is_quota_exhausted(error: BaseException) -> bool:
+    """Check the provider error body for a permanent quota error.
+
+    ``insufficient_quota`` is always permanent. ``usage_limit_reached`` is
+    permanent unless ``resets_in_seconds`` is present and within
+    ``MAX_QUOTA_WAIT``, so an imminent rolling-window reset can still retry.
+    Callers with fewer retries left also check ``outlasts_retries``.
+    """
+    body = _error_body(error)
+    codes = _error_codes(body)
+    if codes & _PERMANENT_QUOTA_CODES:
+        return True
+    if codes & _RESETTABLE_QUOTA_CODES:
+        resets_in = _resets_in_seconds(body)
+        return resets_in is None or resets_in > MAX_QUOTA_WAIT
+    return False
 
 
 _attempt_limit: ContextVar[int | None] = ContextVar("attempt_limit", default=None)
@@ -139,25 +187,26 @@ def _utcnow() -> datetime:
 
 
 def _retry_after_seconds(error: Any) -> float | None:
-    """Parse a provider response's Retry-After header, if present and valid."""
+    """Parse a provider response's Retry-After header, or body ``resets_in_seconds``."""
     response = getattr(error, "response", None)
     headers = getattr(response, "headers", None)
-    if not headers:
-        return None
-    value = headers.get("Retry-After")
-    if not value:
-        return None
-    try:
-        delay = float(value)
-    except (TypeError, ValueError):
-        try:
-            retry_at = parsedate_to_datetime(value)
-        except (TypeError, ValueError, OverflowError):
-            return None
-        if retry_at.tzinfo is None:
-            retry_at = retry_at.replace(tzinfo=timezone.utc)
-        delay = (retry_at - _utcnow()).total_seconds()
-    return delay if delay >= 0 else None
+    if headers:
+        value = headers.get("Retry-After")
+        if value:
+            try:
+                delay = float(value)
+            except (TypeError, ValueError):
+                try:
+                    retry_at = parsedate_to_datetime(value)
+                except (TypeError, ValueError, OverflowError):
+                    delay = -1.0
+                else:
+                    if retry_at.tzinfo is None:
+                        retry_at = retry_at.replace(tzinfo=timezone.utc)
+                    delay = (retry_at - _utcnow()).total_seconds()
+            if delay >= 0:
+                return delay
+    return _resets_in_seconds(_error_body(error))
 
 
 def outlasts_retries(error: Any, retries_left: int) -> bool:

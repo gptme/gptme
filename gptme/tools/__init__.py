@@ -24,12 +24,18 @@ from ..util.interrupt import (
 )
 from ..util.terminal import terminal_state_title
 from ._allowlist import (
+    TOOL_PRESETS,
     allowlist_contains_glob,
+    excludes_complete,
     expand_tool_allowlist_presets,
     is_hint_pattern,
     is_mcp_allowlist_entry,
     is_tool_file_path,
     matching_allowlist_tools,
+    reject_excluded_presets,
+    relative_spec_additions,
+    relative_spec_exclusions,
+    relative_tool_selector,
     tool_matches_allowlist,
 )
 from .base import (
@@ -449,6 +455,10 @@ def _init_single_tool(
                     f"Tool {tool.name!r} init() returned {type(initialized).__name__}; "
                     "it must return a ToolSpec"
                 )
+            if tool.source_path is not None:
+                initialized = dataclasses.replace(
+                    initialized, source_path=tool.source_path
+                )
             tool = initialized
             active = tool
         # Snapshot after init() so a failure there cannot delete pre-existing
@@ -622,6 +632,106 @@ def interactive_default_tools(
     )
 
 
+def resolve_tool_allowlist_spec(
+    spec: str,
+    *,
+    interactive: bool,
+    include_mcp: bool = True,
+    strict: bool = True,
+    default_tools: list[str] | None = None,
+) -> tuple[list[str], bool]:
+    """Expand a ``--tools`` / saved relative spec into concrete names.
+
+    ``strict=False`` skips a default tool whose companion cannot load, like
+    ``get_toolchain(None, strict=False)``; ``init_tools`` uses it.
+
+    ``default_tools`` supplies defaults already discovered by a caller; otherwise
+    they come from the current toolchain.
+
+    Returns ``(names, implicit_watch)``. ``implicit_watch`` is True only when
+    this run added ``watch`` as an interactive default, not when the spec
+    named it. Callers persist ``+``/``-`` specs verbatim and keep this
+    expansion in memory.
+    """
+    implicit_watch = False
+    if spec.startswith("-"):
+        reject_excluded_presets(list(relative_spec_exclusions(spec)))
+    if spec.startswith(("+", "-")) and default_tools is None:
+        default_tools = [
+            tool.name
+            for tool in get_toolchain(None, strict=strict, include_mcp=include_mcp)
+        ]
+    if spec.startswith("+"):
+        additional_tools = [
+            tool.strip() for tool in spec[1:].split(",") if tool.strip()
+        ]
+        assert default_tools is not None
+        resolved = default_tools.copy()
+        for tool in additional_tools:
+            if tool not in resolved:
+                resolved.append(tool)
+        if interactive:
+            extra = interactive_default_tools(resolved, include_mcp=include_mcp)
+            # A glob or hint can explicitly select watch without spelling its
+            # name. Such a match must survive later non-interactive resumes.
+            explicit_watch = any(
+                tool.name == "watch"
+                and tool_matches_allowlist(tool.name, additional_tools, tool.hints)
+                for tool in get_available_tools(include_mcp=include_mcp)
+            )
+            implicit_watch = "watch" in extra and not explicit_watch
+            resolved += extra
+        return resolved, implicit_watch
+    if spec.startswith("-"):
+        excluded_tools = list(relative_spec_exclusions(spec))
+        assert default_tools is not None
+        interactive_tools = interactive_default_tools(
+            default_tools, include_mcp=include_mcp
+        )
+        # ``complete`` is no default tool, but it is excludable in every mode:
+        # an autonomous run would append it after resolving, and a saved
+        # ``-complete`` re-resolves on each resume, so warning here would
+        # repeat a valid choice on every interactive resume.
+        non_default = [
+            t
+            for t in excluded_tools
+            if t not in default_tools + interactive_tools
+            and t not in TOOL_PRESETS
+            and t != "complete"
+            and not is_mcp_allowlist_entry(t)
+        ]
+        # An absent MCP-qualified name can belong to an offline server. Local
+        # typos still warn, even when MCP discovery was deliberately skipped.
+        if non_default:
+            logger.warning(
+                "Tool(s) %s are not in the default toolset and cannot be excluded",
+                ", ".join(non_default),
+            )
+        resolved = [tool for tool in default_tools if tool not in excluded_tools]
+        # A saved ``-a,+b`` also adds ``b``, as ``+b`` does to the defaults.
+        additional_tools = list(relative_spec_additions(spec))
+        resolved += [tool for tool in additional_tools if tool not in resolved]
+        if interactive:
+            extra = [
+                tool
+                for tool in interactive_default_tools(resolved, include_mcp=include_mcp)
+                if tool not in excluded_tools
+            ]
+            # As in the ``+`` branch: a glob or hint added next to the
+            # exclusions can select watch without spelling its name.
+            explicit_watch = any(
+                tool.name == "watch"
+                and tool_matches_allowlist(tool.name, additional_tools, tool.hints)
+                for tool in get_available_tools(include_mcp=include_mcp)
+            )
+            implicit_watch = "watch" in extra and not explicit_watch
+            resolved += extra
+        return resolved, implicit_watch
+    if spec == "":
+        return [], False
+    return [tool.strip() for tool in spec.split(",") if tool.strip()], False
+
+
 def init_tools(
     allowlist: list[str] | None = None,
     *,
@@ -683,9 +793,7 @@ def init_tools(
                 allowlist = tools_from_setting(
                     env_allowlist,
                     lambda: get_toolchain(None, strict=False, include_mcp=include_mcp),
-                    # Without a chat the defaults get neither watch nor complete.
-                    interactive=frontend_interactive if config.chat else None,
-                    include_mcp=include_mcp,
+                    keep_relative=True,
                 )
             elif config.chat and config.chat.tools is not None:
                 allowlist = config.chat.tools
@@ -696,6 +804,36 @@ def init_tools(
             and allowlist == config.chat.tools
         ):
             saved_tools = config.chat._saved_tools
+
+        # Disk and callers may pass a persisted ``+x``/``-x`` selector. Expand
+        # it before partitioning so ``+./tool.py`` is defaults plus the path.
+        if spec := relative_tool_selector(allowlist):
+            allowlist, _ = resolve_tool_allowlist_spec(
+                spec,
+                # Without a chat the defaults get neither watch nor complete,
+                # unless the caller named the mode.
+                interactive=(
+                    interactive
+                    if interactive is not None
+                    else frontend_interactive and config.chat is not None
+                ),
+                include_mcp=include_mcp,
+                strict=False,
+            )
+            # "Defaults plus or minus X" keeps what plain defaults get below:
+            # without `complete` an autonomous session cannot end its turn.
+            # `-complete` asks for exactly that, so it stays out.
+            if (
+                config.chat is not None
+                and not frontend_interactive
+                and "complete" not in allowlist
+                and not excludes_complete(spec)
+            ):
+                allowlist.append("complete")
+            # A saved selector skips a tool it adds that cannot run here, like
+            # a saved plain name does. Its entries are the names after the sign.
+            if saved_tools and relative_tool_selector(list(saved_tools)) == spec:
+                saved_tools = relative_spec_additions(spec)
 
         allowlist = expand_tool_allowlist_presets(allowlist)
         # Startup initializes the same list twice; report skipped tools once.
@@ -873,7 +1011,8 @@ def unavailable_tools(
     ``todo``, or a plugin tool whose plugin is not installed) is included too: it
     is as little use to the conversation as an unavailable one. So are a tool file
     that was deleted and, once MCP servers were asked, an MCP tool that none of them
-    has. Presets, hint patterns and globs are left out.
+    has. So is a glob that matches no available tool (``gone*``). Presets and hint
+    patterns are left out.
     """
     available = get_available_tools(include_mcp=include_mcp)
     by_name = {tool.name: tool for tool in available}
@@ -891,7 +1030,13 @@ def unavailable_tools(
             matches[name] = matched
         elif _PLAIN_TOOL_NAME.fullmatch(name):
             unavailable[name] = f"Tool '{name}' is not known here."
-        elif include_mcp and "." in name and not any(c in name for c in "*?["):
+        elif any(c in name for c in "*?["):
+            # A glob that matches nothing (``github.*`` with the server down)
+            # would make the strict lookup raise. An MCP-form glob stays when
+            # MCP servers were not asked: they may still provide a match.
+            if include_mcp or "." not in name:
+                unavailable[name] = f"No tool here matches '{name}'."
+        elif include_mcp and "." in name:
             unavailable[name] = f"No MCP server here has the tool '{name}'."
 
     skipped: set[str] = set()
@@ -1633,47 +1778,111 @@ def load_tool(tool_name: str, *, allow_required: bool = False) -> ToolSpec:
         if not requested_spec.is_available:
             raise ValueError(_unavailable_message(tool_name, [requested_spec]))
 
-        allowlist = None if allow_required else get_session_allowlist()
-        to_load = _add_required_tools(
+        return _load_with_companions(
             [requested_spec],
             list(available.values()),
-            allowlist=allowlist,
-            already_loaded={spec.name for spec in get_tools()},
-        )
-        if is_read_only_session():
-            for spec in to_load:
-                if _denied_for_read_only(spec):
-                    raise ValueError(
-                        f"Tool '{spec.name}' is not allowed in a read-only session"
-                    )
-        # Initialize the full closure before publishing any of it to the active
-        # toolset.  A companion failure must not leave the requested tool loaded
-        # without its dependency (or make a retry fail as "already loaded").
-        initialized: list[ToolSpec] = []
-        requested: ToolSpec | None = None
-        # _add_required_tools appends dependencies after their dependants, so
-        # reverse the closure: companions must initialize before the tool that
-        # requires them.
-        for spec in reversed(to_load):
-            if has_tool(spec.name):
-                continue
-            initialized_spec = _init_single_tool(spec)
-            initialized.append(initialized_spec)
-            if spec is requested_spec:
-                requested = initialized_spec
+            allowlist=None if allow_required else get_session_allowlist(),
+        )[0]
 
-        assert requested is not None
-        if _read_only_session_var.get():
-            initialized = restrict_tools_for_read_only(initialized)
-            requested_name = requested.name
-            requested = next(t for t in initialized if t.name == requested_name)
-        if not has_tool(FUNCTION_CALL_TOOL):
-            initialized = with_direct_function_calls(initialized)
-            requested_name = requested.name
-            requested = next(t for t in initialized if t.name == requested_name)
 
-        _get_loaded_tools().extend(initialized)
-        for spec in initialized:
-            logger.info("Loaded tool '%s' mid-conversation", spec.name)
+def load_tools_from_file(path: Path) -> list[ToolSpec]:
+    """Load every tool a Python file defines mid-conversation.
 
-        return requested
+    For an explicit user action, ``/tools load path/to/tool.py``: it runs the file.
+
+    Raises:
+        ValueError: If the file can't be loaded, or one of its tools can't.
+    """
+    from .base import load_from_file
+
+    with _tools_init_lock:
+        if is_read_only_session():  # reading the file already runs its code
+            raise ValueError("A tool file can't be loaded in a read-only session")
+        hooks, commands = _copy_hook_registry(), _copy_command_registry()
+        try:
+            # `alias = tool` in the file gives the same tool twice.
+            specs = list({spec.name: spec for spec in load_from_file(path)}.values())
+            if not specs:
+                raise ValueError(f"No tools found in {path}")
+            for spec in specs:
+                if has_tool(spec.name):
+                    raise ValueError(f"Tool '{spec.name}' is already loaded")
+                if not spec.is_available:
+                    raise ValueError(_unavailable_message(spec.name, [spec]))
+            # A file's own companion wins over one of ours with the same name.
+            own = {spec.name for spec in specs}
+            others = [t for t in get_available_tools() if t.name not in own]
+            return _load_with_companions(specs, [*specs, *others], allowlist=None)
+        except (Exception, SystemExit) as err:  # a file may call sys.exit()
+            # Both module execution and init() can register hooks and commands.
+            _restore_hook_registry(hooks)
+            _restore_command_registry(commands)
+            if isinstance(err, ValueError):
+                raise
+            raise ValueError(
+                f"Could not load tool file {path}: {type(err).__name__}: {err}"
+            ) from err
+
+
+def _load_with_companions(
+    requested: list[ToolSpec],
+    available: list[ToolSpec],
+    *,
+    allowlist: list[str] | None,
+) -> list[ToolSpec]:
+    """Add tools and what they require to the loaded ones; return the requested.
+
+    The caller holds ``_tools_init_lock``.
+    """
+    to_load = _add_required_tools(
+        list(requested),
+        available,
+        allowlist=allowlist,
+        already_loaded={spec.name for spec in get_tools()},
+    )
+    if is_read_only_session():
+        for spec in to_load:
+            if _denied_for_read_only(spec):
+                raise ValueError(
+                    f"Tool '{spec.name}' is not allowed in a read-only session"
+                )
+    # Initialize the full closure before publishing any of it to the active
+    # toolset.  A companion failure must not leave the requested tool loaded
+    # without its dependency (or make a retry fail as "already loaded").
+    initialized: list[ToolSpec] = []
+    names: dict[int, str] = {}
+    # Companions initialize before the tools that require them. In a cycle there
+    # is no such order: take the last one, as _add_required_tools appends them.
+    pending = [spec for spec in reversed(to_load) if not has_tool(spec.name)]
+    loaded = _get_loaded_tools()
+    published = len(loaded)
+    try:
+        while pending:
+            waiting = {spec.name for spec in pending}
+            index = next(
+                (
+                    i
+                    for i, s in enumerate(pending)
+                    if waiting.isdisjoint(s.requires_tools)
+                ),
+                0,
+            )
+            spec = pending.pop(index)
+            initialized.append(_init_single_tool(spec))
+            names[id(spec)] = initialized[-1].name
+            # Visible to the tools initialized after it, as at startup.
+            loaded.append(initialized[-1])
+    finally:
+        del loaded[published:]
+
+    if _read_only_session_var.get():
+        initialized = restrict_tools_for_read_only(initialized)
+    if not has_tool(FUNCTION_CALL_TOOL):
+        initialized = with_direct_function_calls(initialized)
+
+    _get_loaded_tools().extend(initialized)
+    for spec in initialized:
+        logger.info("Loaded tool '%s' mid-conversation", spec.name)
+
+    by_name = {spec.name: spec for spec in initialized}
+    return [by_name[names[id(spec)]] for spec in requested]

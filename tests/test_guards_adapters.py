@@ -252,6 +252,25 @@ def _dist_info(root: Path, name: str, entry_points: str) -> None:
     (info / "entry_points.txt").write_text(entry_points)
 
 
+@pytest.fixture(params=[False, True], ids=["stdlib", "backport-removed-finder"])
+def standard_distribution_finders(monkeypatch, request):
+    from importlib.machinery import BuiltinImporter, FrozenImporter, PathFinder
+    from importlib.metadata import MetadataPathFinder
+
+    if request.param:
+        monkeypatch.delattr(PathFinder, "find_distributions", raising=False)
+    # The importlib_metadata backport removes this method when installing its
+    # own finder. Restore both parts of stdlib discovery, irrespective of which
+    # tests imported the backport earlier in the worker.
+    monkeypatch.setattr(
+        PathFinder,
+        "find_distributions",
+        MetadataPathFinder.find_distributions,
+        raising=False,
+    )
+    monkeypatch.setattr(sys, "meta_path", [BuiltinImporter, FrozenImporter, PathFinder])
+
+
 def test_plugin_scan_finds_a_declared_group_through_importlib(monkeypatch, tmp_path):
     _dist_info(tmp_path, "other", "[console_scripts]\nx = y:z\n")
     _dist_info(tmp_path, "mine", f"[{guards.ENTRYPOINT_GROUP}]\nmine = mod:rule\n")
@@ -259,16 +278,102 @@ def test_plugin_scan_finds_a_declared_group_through_importlib(monkeypatch, tmp_p
     assert [ep.name for ep in guards._plugin_entry_points()] == ["mine"]
 
 
+def test_plugin_scan_reads_only_distributions_declaring_guards(
+    monkeypatch, tmp_path, standard_distribution_finders
+):
+    from importlib.metadata import entry_points
+
+    _dist_info(tmp_path, "other", "[console_scripts]\nx = y:z\n")
+    _dist_info(tmp_path, "mine", f"[{guards.ENTRYPOINT_GROUP}]\nmine = mod:rule\n")
+    _dist_info(
+        tmp_path, "another", f"[{guards.ENTRYPOINT_GROUP}]\nextra = extra:rule\n"
+    )
+    monkeypatch.setattr(sys, "path", [str(tmp_path)])
+    expected = list(entry_points(group=guards.ENTRYPOINT_GROUP))
+
+    def full_scan(**kwargs):
+        pytest.fail("a regular plugin must not trigger a full entry-point scan")
+
+    monkeypatch.setattr("importlib.metadata.entry_points", full_scan)
+    points = list(guards._plugin_entry_points())
+    assert {ep.name for ep in points} == {"mine", "extra"}
+    assert points == expected
+    mine = next(ep for ep in points if ep.name == "mine")
+    assert mine.dist is not None
+    assert mine.dist.metadata["Name"] == "mine"
+
+
+@pytest.mark.parametrize("first_declares", [False, True])
+def test_plugin_scan_preserves_distribution_precedence(
+    monkeypatch, tmp_path, first_declares, standard_distribution_finders
+):
+    first, second = tmp_path / "first", tmp_path / "second"
+    group = f"[{guards.ENTRYPOINT_GROUP}]\nmine = mod:rule\n"
+    _dist_info(first, "Mine_Project", group if first_declares else "")
+    if not first_declares:
+        (first / "Mine_Project-1.0.dist-info/entry_points.txt").unlink()
+    _dist_info(second, "mine.project", group)
+    monkeypatch.setattr(sys, "path", [str(first), str(second)])
+    points = list(guards._plugin_entry_points())
+    assert [ep.name for ep in points] == (["mine"] if first_declares else [])
+    if first_declares:
+        assert points[0].dist is not None
+        assert points[0].dist.metadata["Name"] == "Mine_Project"
+
+
+@pytest.mark.parametrize("metadata_name", ["legacy.egg-info", "nonstandard.dist-info"])
+def test_plugin_scan_defers_nonstandard_metadata_to_importlib(
+    monkeypatch, tmp_path, metadata_name, standard_distribution_finders
+):
+    info = tmp_path / metadata_name
+    info.mkdir()
+    (info / "entry_points.txt").write_text(
+        f"[{guards.ENTRYPOINT_GROUP}]\nmine = mod:rule\n"
+    )
+    monkeypatch.setattr(sys, "path", [str(tmp_path)])
+    seen = []
+
+    def full_scan(group):
+        seen.append(group)
+        return []
+
+    monkeypatch.setattr("importlib.metadata.entry_points", full_scan)
+    assert list(guards._plugin_entry_points()) == []
+    assert seen == [guards.ENTRYPOINT_GROUP]
+
+
+@pytest.mark.parametrize(
+    "layout",
+    ["regular", "duplicate-name", "duplicate-path", "egg-info", "egg-info-file"],
+)
 def test_plugin_scan_skips_importlib_metadata_when_nothing_declares_the_group(
     tmp_path,
+    layout,
 ):
     """Importing importlib.metadata and reading every distribution is ~45 ms."""
     _dist_info(tmp_path, "other", "[console_scripts]\nx = y:z\n")
+    paths = [str(tmp_path)]
+    if layout == "duplicate-name":
+        _dist_info(tmp_path, "some_project", "")
+        _dist_info(tmp_path, "Some.Project", "[console_scripts]\nx = y:z\n")
+    elif layout == "duplicate-path":
+        paths.append(str(tmp_path))
+    elif layout == "egg-info":
+        info = tmp_path / "legacy.egg-info"
+        info.mkdir()
+        (info / "entry_points.txt").write_text("[console_scripts]\nx = y:z\n")
+    elif layout == "egg-info-file":
+        (tmp_path / "legacy.egg-info").write_text("Name: legacy\nVersion: 1.0\n")
     code = (
         "import sys\n"
         "import gptme.guards as g\n"
-        f"sys.path[:] = [{str(tmp_path)!r}]\n"
+        "class NoMetadataImport:\n"
+        "    def find_spec(self, fullname, path, target=None):\n"
+        "        assert fullname != 'importlib.metadata', 'unnecessary metadata import'\n"
+        "sys.meta_path.insert(0, NoMetadataImport())\n"
+        f"sys.path[:] = {paths!r}\n"
         "assert list(g._plugin_entry_points()) == []\n"
+        "assert 'tmux-server' in g.rule_names()\n"
         "assert 'importlib.metadata' not in sys.modules\n"
     )
     result = subprocess.run(

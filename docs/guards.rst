@@ -32,9 +32,13 @@ warning, unless you set ``GPTME_GUARDRAILS=enforce`` (see `Inside gptme`_).
      - Shell commands that read secret locations: ``~/.ssh``, ``~/.aws``,
        ``~/.gnupg``, ``~/.kube``, ``~/.config/gh``, ``~/.config/gptme``,
        ``/etc/shadow`` and similar, plus ``.env`` files, ``config.local.toml``,
+       login files such as ``.npmrc``, ``.netrc`` and ``credentials.json``,
        ``.pem``/``.key``-style files and globs that expand to them, also inside
        ``bash -c '...'``. A recursive search is denied only if it would print a
-       value from such a file.
+       value from such a file. Inside gptme, the file tools (``read``, ``save``,
+       ``append``, ``patch`` and the like) may open files in the ``memory``,
+       ``lessons`` and ``skills`` folders of ``~/.config/gptme``. Shell commands,
+       Python code and ``rag_index`` may not.
    * - ``credential-output``
      - Commands that print credentials: shell xtrace (``bash -x``, ``set -x``),
        environment dumps (``env``, ``printenv``, bare ``set``/``export -p``) and
@@ -67,6 +71,27 @@ These rules are part of the :ref:`guardrail hook <guardrails-hook>`, so
 ``GPTME_GUARDRAILS`` selects ``shadow`` (default, warn only), ``enforce`` or
 ``off``. Every rule above is part of ``gptme.guards``, so other harnesses get
 the same rules gptme does.
+
+.. _reading-tool-calls:
+
+Reading tool calls in your own code
+-----------------------------------
+
+For a guard, a transcript reader or a counter that looks for commands:
+
+- Look in the arguments as well as in the call's text. A native call has its text
+  in ``ToolUse.kwargs`` and ``ToolUse.content`` is empty; other harnesses send it
+  as ``tool_input``. A fenced call has it in ``ToolUse.content``.
+- The key depends on the tool: ``command`` for ``shell``, ``code`` for
+  ``ipython``, ``content`` for ``watch`` (``kwargs.content``,
+  ``tool_input.content``).
+- Decide by the tool, not by the text. ``watch`` with ``run gh pr checks 42``
+  runs a command. ``watch`` with ``list`` doesn't, and neither does a ``save`` or a
+  note whose text is ``run gh pr checks 42``.
+- Don't use the line shown in the chat. It is shortened, and looks the same for
+  both kinds.
+- Test both kinds. ``tests/fixtures/tool_content_previews.json`` has examples,
+  with the command each one runs in ``runs``.
 
 Other harnesses
 ---------------
@@ -145,3 +170,62 @@ Agent-specific policy belongs in your own package. Register a rule through the
 
 A rule that raises denies the command. A plugin that fails to load is logged and
 skipped. Keep rules import-light: they run on every shell command.
+
+Built-in rule implementations load when they are first evaluated. A hook using
+``--only`` avoids importing the other implementations, except shared helpers
+its selected rules need. Plugin discovery and loading still run, including for
+``--only`` calls; a plugin's imports therefore contribute to hook startup cost.
+Accessing a built-in module through the package (for example,
+``guards.verify_pipe``) also loads it lazily. For ordinary wheel installs, only
+distributions declaring guard entry points are parsed. Duplicate distribution
+names and legacy metadata use importlib's full discovery path when a guard
+plugin is declared; otherwise the scan skips importing metadata. Archives and
+custom distribution finders always use the full discovery path.
+
+Verification policy plugins
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``gptme.guards.verify_pipe.Policy`` lets an agent add publication helper names
+and coordination claims while reusing the shared parser, pipefail proof and
+Bash correction. Its ``publication(stage)`` and ``claim(stage)`` callbacks take
+a tuple of parsed ``Word`` objects. They add protections; built-in publications
+remain protected. A claim's failure gates any later command, even when that
+command does not publish. A standalone piped claim has no later work to gate.
+
+A stage holds every word of the command, including leading assignments and
+wrappers: ``FOO=1 claim-work``, ``timeout 60 claim-work`` and
+``./bin/claim-work`` all run ``claim-work``, but none has it as the first word.
+Compare the base name of every word, as the built-in rules do. This also matches
+a command that only mentions the name, such as
+``grep claim-work notes.txt | tail; ls``.
+
+The ``relevant(command)`` callback is a conservative text screen for the agent's
+names. When it matches unread syntax containing a pipe, evaluation denies and
+correction abstains. Keep literal data out of this screen where possible;
+a broad screen can refuse harmless quoted text in unsupported syntax.
+
+.. code-block:: python
+
+   from gptme.guards import Decision, verify_pipe
+
+   def names(stage, command):
+       return any(word.value.rsplit("/", 1)[-1] == command for word in stage)
+
+   policy = verify_pipe.Policy(
+       publication=lambda stage: names(stage, "publish-result"),
+       claim=lambda stage: names(stage, "claim-work"),
+       relevant=lambda text: "publish-result" in text or "claim-work" in text,
+   )
+
+   def verification_policy(command, cwd, env):
+       reason = verify_pipe.evaluate(command, policy=policy)
+       if reason:
+           return Decision("deny", reason, "agent-verification")
+       return None
+
+Register that function through ``gptme.guards`` as above. It denies in every
+adapter. The standard Claude adapter's ``--rewrite`` handles the built-in
+``verify-pipe`` rule only. A custom Bash adapter may call
+``verify_pipe.rewrite(command, policy=policy)`` under the same Bash/Monitor and
+``lastpipe`` restrictions described above. A ``None`` result preserves the
+denial. Always pass the same policy to evaluation and correction.

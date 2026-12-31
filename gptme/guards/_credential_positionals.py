@@ -17,15 +17,11 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
 from ._bash_parse import _parse_bash
-from ._credential_words import _split_words
+from ._credential_words import _SECRET_NAME, _split_words
 
 if TYPE_CHECKING:
     from tree_sitter import Node
 
-_SECRET_NAME = re.compile(
-    r"(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)(?:_|$)",
-    re.IGNORECASE,
-)
 # A `$NAME` or `${NAME...}` left in an unquoted argv word. `${#NAME}` is a
 # length, not the value.
 _EXPANDED_NAME = re.compile(r"\$(?:\{(?!#)!?)?([A-Za-z_]\w*)")

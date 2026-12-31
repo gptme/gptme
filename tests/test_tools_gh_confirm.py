@@ -4,6 +4,8 @@ from unittest.mock import patch
 
 import pytest
 
+from gptme.constants import DECLINED_CONTENT
+from gptme.hooks import ConfirmationResult
 from gptme.tools.gh import _is_read_only, execute_gh
 
 
@@ -52,18 +54,20 @@ MUTATING = [
 @pytest.mark.parametrize("command", MUTATING)
 def test_declined_confirmation_stops_passthrough(command):
     with (
-        patch("gptme.hooks.confirm", return_value=False) as confirm,
+        patch(
+            "gptme.hooks.get_confirmation", return_value=ConfirmationResult.skip()
+        ) as confirm,
         patch("gptme.tools.gh.subprocess.run") as run,
     ):
         out = _run(command.split())
     confirm.assert_called_once()
     run.assert_not_called()
-    assert "Cancelled" in out
+    assert DECLINED_CONTENT in out
 
 
 def test_code_form_also_confirms():
     with (
-        patch("gptme.hooks.confirm", return_value=False),
+        patch("gptme.hooks.get_confirmation", return_value=ConfirmationResult.skip()),
         patch("gptme.tools.gh.subprocess.run") as run,
     ):
         _run(code="gh gist create secrets.env --public")
@@ -83,13 +87,15 @@ def test_code_form_also_confirms():
 def test_declined_confirmation_stops_pr_merge(args, kwargs):
     """The prompt names the pull request, also when it comes from ``url``."""
     with (
-        patch("gptme.hooks.confirm", return_value=False) as confirm,
+        patch(
+            "gptme.hooks.get_confirmation", return_value=ConfirmationResult.skip()
+        ) as confirm,
         patch("gptme.tools.gh.merge_github_pr") as merge,
     ):
         out = _run(args, kwargs=kwargs)
     merge.assert_not_called()
-    assert "Cancelled" in out
-    (prompt,), _ = confirm.call_args
+    assert DECLINED_CONTENT in out
+    prompt = confirm.call_args.kwargs["preview"]
     assert "gh pr merge 123 --repo o/r --rebase" in prompt
 
 

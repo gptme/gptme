@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..config import config_path, get_config, get_project_config
-from ..memory import MemoryStore, resolve_roots
+from ..memory import MemoryRoot, MemoryStore, resolve_roots
 from ..memory.policy import POLICY_FILENAME
 from ..message import CheckoutTrustMetadata, Message
 from ..util.context import md_codeblock
@@ -1218,6 +1218,7 @@ def prompt_workspace(
             existing_roots = [r for r in roots if r.exists]
             if existing_roots:
                 parts: list[str] = []
+                loaded_roots: list[MemoryRoot] = []
                 remaining = memory_budget
                 for root in existing_roots:
                     # Separators count against the shared prompt budget too.
@@ -1322,19 +1323,28 @@ def prompt_workspace(
                         continue
                     if root_content:
                         parts.append(root_content)
+                        loaded_roots.append(root)
                         remaining -= separator_bytes + (
                             charged_bytes
                             if charged_bytes is not None
                             else len(root_content.encode("utf-8"))
                         )
-                memory_content = "\n\n".join(parts).strip()
-                if memory_content:
-                    root_paths = ", ".join(f"`{r.path}`" for r in existing_roots)
+                if parts:
+                    # A path does not say which scope to save a correction to.
+                    sources = [f"`{r.path}`, scope: {r.scope}" for r in loaded_roots]
+                    if len(parts) == 1:
+                        source, memory_content = sources[0], parts[0]
+                    else:
+                        source = "several folders, named above each list"
+                        memory_content = "\n\n".join(
+                            f"From {src}:\n\n{part}"
+                            for src, part in zip(sources, parts, strict=True)
+                        )
                     yield Message(
                         "system",
                         f"## Persistent Memory\n\n"
                         f"The following memories are shared across sessions "
-                        f"(from {root_paths}):\n\n{memory_content}",
+                        f"(from {source}):\n\n{memory_content}",
                     )
                     logger.debug(
                         "Loaded %d memory indexes from %d root(s): %s",

@@ -1,0 +1,154 @@
+"""Read text that is not UTF-8, such as a CSV from a bank or from Excel."""
+
+from __future__ import annotations
+
+import codecs
+import re
+
+# Never in text, but nearly always in a picture, an archive or a program.
+# Tab, line breaks, form feed and escape (terminal colours) are fine.
+_NOT_TEXT = re.compile(r"[\x00-\x08\x0e-\x1a\x1c-\x1f\x7f-\x9f\ufeff\ufffe\uffff]")
+
+# UTF-8 read as Windows-1252, where nobody writes this: a capital letter and a symbol
+# after a small letter, as in "CafÃ©", "Ã" and a symbol before a letter, as in
+# "ZÃ¼rich", or "â" and two symbols, as in every curly quote and arrow. "Ã" and a hard
+# space or a long dash can be Portuguese: "AMANHÃ—disse". Two such characters in a row
+# are any other script, such as "Ð¿Ñ€" for "пр", and "ðŸ" is the start of an emoji.
+_GARBLED = re.compile(
+    rb"[a-z][\xc2-\xd6\xd8-\xde][\x80-\xbf]"
+    rb"|\xc3[\x80-\x96\x98-\x9f\xa1-\xbf](?=[A-Za-z])"
+    rb"|\xe2[\x80-\x9f\xa1-\xbf][\x80-\xbf]"
+    rb"|(?:[\xc2-\xde][\x80-\xbf]|[\xe0-\xef][\x80-\xbf]{2}){2}"
+    rb"|\xf0\x9f[\x80-\xbf]{2}"
+)
+
+_PLAIN = re.compile(r"[0-9A-Za-z]")
+
+ENCODING_NAMES = {"utf-8": "UTF-8", "utf-16": "UTF-16", "cp1252": "Windows-1252"}
+
+
+def _special(text: str) -> int:
+    """How many characters are not ASCII."""
+    return len(text) - len(text.encode("ascii", "ignore"))
+
+
+def _only_cut_short(data: bytes, *, complete: bool) -> bool:
+    """Whether the data is UTF-8 that stops in the middle of a character.
+
+    A file that ends in "José" looks the same in Windows-1252. So if nothing was cut
+    off here, one last byte is a letter, except for those that UTF-8 text is most
+    often cut after: the first bytes of "é", "°" and "’".
+    """
+    last = data[-2:]
+    if (
+        complete
+        and last[:-1].isascii()
+        and last[-1:] not in (b"\xc2", b"\xc3", b"\xe2")
+    ):
+        return False
+    try:
+        codecs.getincrementaldecoder("utf-8")().decode(data)
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def keep_bom(original: str, content: str) -> str:
+    """Return ``content`` with the byte order mark that ``original`` starts with.
+
+    A model sees the mark as an invisible character at best, so it leaves it out
+    when it writes the first line again. Windows PowerShell 5.1 and Excel need it
+    to read a file as UTF-8.
+    """
+    if content and original.startswith("\ufeff") and not content.startswith("\ufeff"):
+        return "\ufeff" + content
+    return content
+
+
+def guess_text(data: bytes, *, complete: bool = True) -> tuple[str, str] | None:
+    """Decode bytes that are not valid UTF-8, or return None if they aren't text.
+
+    Returns ``(text, codec)``. Only two encodings are tried: UTF-16, which says so
+    in its first two bytes, and Windows-1252, what Windows programs in Western
+    Europe and America write. The second is a guess, so it is made only where it is
+    likely; where this returns None, the caller treats the data as before.
+    ``complete=False`` allows a character to be cut in half at the end.
+    """
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        try:
+            text = codecs.getincrementaldecoder("utf-16")().decode(data, complete)
+        except UnicodeDecodeError:
+            return None
+        # Any two bytes make some character. Real text has a space or a line break.
+        if _NOT_TEXT.search(text) or not any(c.isascii() for c in text):
+            return None
+        return text, "utf-16"
+
+    # The start of a PDF can be all text.
+    if data.startswith(b"%PDF-"):
+        return None
+    # Windows-1252 has "ÿ" there, which hardly any word needs. In Windows-1251 it is
+    # the Russian "я", and in binary data it is common.
+    if b"\xff" in data:
+        return None
+    # UTF-8 with a broken byte, or cut in the middle of a character, is still UTF-8:
+    # read as Windows-1252, its good characters would be garbled too. One of them is
+    # enough to tell, because in Windows-1252 they are pairs such as "Ã¤".
+    if _special(data.decode("utf-8", "ignore")) or _only_cut_short(
+        data, complete=complete
+    ):
+        return None
+    try:
+        text = data.decode("cp1252")
+    except UnicodeDecodeError:
+        return None
+    if _NOT_TEXT.search(text):
+        return None
+    # Russian, Greek or Japanese text consists mostly of bytes above 127. Languages
+    # written with Windows-1252 use such letters now and then.
+    if _special(text) > len(_PLAIN.findall(text)):
+        return None
+    return text, "cp1252"
+
+
+def _high_bytes(data: bytes) -> int:
+    return sum(byte > 127 for byte in data)
+
+
+def is_garbled_utf8(text: str, start: bytes = b"") -> bool:
+    """Whether text decoded as Windows-1252 is UTF-8, with "Ã¤" for every "ä".
+
+    ``start`` is the start of the file, which was taken for Windows-1252. Real
+    Windows-1252 has such pairs too, as in French "é »" with a hard space. So the
+    UTF-8 characters must outnumber the bytes that are none, here and in ``start``.
+    Where the pairs can't be Windows-1252, a few bytes in ``start`` say nothing.
+    """
+    # Five bytes mean nothing in Windows-1252. The usual one is the end of "”".
+    data = b"\x9d".join(
+        part.encode("cp1252", "replace") for part in text.split("\ufffd")
+    )
+    # "ß“" and "ß…" make letters of N'Ko, a script of West Africa: never meant here.
+    characters = [
+        c
+        for c in data.decode("utf-8", "ignore")
+        if not c.isascii() and not "\u07c0" <= c <= "\u07ff"
+    ]
+    others = _high_bytes(data) - sum(len(c.encode()) for c in characters)
+    return len(_GARBLED.findall(data)) > others or len(
+        characters
+    ) > others + _high_bytes(start)
+
+
+def encoding_note(codec: str, what: str = "file") -> str:
+    """What the model has to know about text read with `guess_text`."""
+    note = (
+        f"This {what} is not UTF-8. It is shown as {ENCODING_NAMES.get(codec, codec)}"
+    )
+    if codec != "utf-16":
+        note += ", which is a guess: if letters look wrong, it is another encoding"
+    if what == "file":
+        note += (
+            f". To change it, use a script that opens it with encoding='{codec}', "
+            "not save, append or patch"
+        )
+    return f"[{note}.]"

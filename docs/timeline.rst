@@ -57,6 +57,11 @@ Unreleased
 
 December
 
+- v0.41.2 (2026-12-29)
+
+  - Pictures and scanned documents reach the model with a ChatGPT sign-in; text piped into gptme is no longer cut off at a pause
+  - In ``gptme-tui`` the message you are writing no longer answers an open question
+
 - v0.41.1 (2026-12-26)
 
   - Typing ahead in ``gptme-tui`` no longer approves a command by accident; the ``read`` tool is on in new chats

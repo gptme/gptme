@@ -1,3 +1,4 @@
+import codecs
 import errno
 import json
 import locale
@@ -12,6 +13,7 @@ import tempfile
 import time
 import urllib
 import urllib.parse
+from bisect import bisect_right
 from collections import Counter
 from copy import copy
 from dataclasses import replace
@@ -37,6 +39,7 @@ from .gh import (
     transform_github_url,
 )
 from .git_cmd import git_inspect_cmd, git_inspect_env
+from .text_encoding import encoding_note, guess_text
 from .uri import URI
 
 logger = logging.getLogger(__name__)
@@ -192,6 +195,9 @@ def _check_content_size(content: str, source: str) -> str:
     return content
 
 
+_BINARY_MIME_TYPES = ("application/octet-stream", "application/pdf")
+
+
 def _read_head(f: Path, encoding: str, max_chars: int) -> tuple[str, int]:
     with f.open(encoding=encoding) as fh:
         head = fh.read(max_chars + 1)
@@ -201,12 +207,18 @@ def _read_head(f: Path, encoding: str, max_chars: int) -> tuple[str, int]:
 
 
 def read_text_prefix(f: Path, max_chars: int) -> tuple[str, int, bool]:
+    """``_read_text_prefix`` without the codec."""
+    return _read_text_prefix(f, max_chars)[:3]
+
+
+def _read_text_prefix(f: Path, max_chars: int) -> tuple[str, int, bool, str | None]:
     """Read at most ``max_chars`` characters from a text file.
 
-    Returns ``(head, size_bytes, truncated)`` where ``truncated`` is True when
-    the file exceeds ``max_chars`` characters. Raises ``UnicodeDecodeError``
-    for definitively binary MIME types, undecodable files, or prefixes
-    containing a NUL byte.
+    Returns ``(head, size_bytes, truncated, codec)`` where ``truncated`` is True
+    when the file exceeds ``max_chars`` characters, and ``codec`` is the machine's
+    own encoding if the file was read with that instead of UTF-8. Raises
+    ``UnicodeDecodeError`` for definitively binary MIME types, undecodable files,
+    or prefixes containing a NUL byte.
     """
     mime, _ = mimetypes.guess_type(str(f))
     # Block only MIME types that are definitively non-text and whose prefix may
@@ -215,7 +227,7 @@ def read_text_prefix(f: Path, max_chars: int) -> tuple[str, int, bool]:
     # legitimate text formats such as image/svg+xml and video/mp2t (.ts files
     # on some platforms).  For everything else let the capped read + NUL-byte
     # check + Python's UTF-8 codec determine whether the file is binary.
-    if mime in ("application/octet-stream", "application/pdf"):
+    if mime in _BINARY_MIME_TYPES:
         raise UnicodeDecodeError("utf-8", b"", 0, 1, f"binary MIME type: {mime}")
 
     # UTF-8 first, whatever the machine locale: a cp936 box reads a UTF-8
@@ -224,15 +236,34 @@ def read_text_prefix(f: Path, max_chars: int) -> tuple[str, int, bool]:
     # attachment is a raw byte copy (``store_file`` uses ``copy2``), so the
     # file really may be in the locale encoding — hence the fallback rather
     # than a hard-coded UTF-8.
+    codec = None
     try:
         head, size = _read_head(f, "utf-8", max_chars)
     except UnicodeDecodeError:
-        head, size = _read_head(f, locale.getpreferredencoding(False), max_chars)
+        codec = codecs.lookup(locale.getpreferredencoding(False)).name
+        head, size = _read_head(f, codec, max_chars)
     if "\x00" in head:
         # cp1252 and friends decode nearly any byte, and ASCII-with-NUL
         # prefixes decode as UTF-8; a NUL byte still marks binary content.
         raise UnicodeDecodeError("utf-8", b"", 0, 1, "NUL byte")
-    return head, size, len(head) > max_chars
+    return head, size, len(head) > max_chars, codec
+
+
+def _guess_text_prefix(f: Path, max_chars: int) -> tuple[str, int, bool, str] | None:
+    """Like ``read_text_prefix`` for text in another encoding, plus its codec."""
+    if mimetypes.guess_type(str(f))[0] in _BINARY_MIME_TYPES:
+        return None
+    # UTF-16 needs up to four bytes for a character, and two for its mark.
+    limit = 4 * (max_chars + 1) + 2
+    with f.open("rb") as fh:
+        data = fh.read(limit)
+        size = os.fstat(fh.fileno()).st_size
+    guessed = guess_text(data, complete=len(data) < limit)
+    if guessed is None:
+        return None
+    text, codec = guessed
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return text[: max_chars + 1], size, len(text) > max_chars, codec
 
 
 def _read_text_capped(f: Path) -> str:
@@ -247,9 +278,16 @@ def _read_text_capped(f: Path) -> str:
     types or a NUL byte), including files under the cap, so every caller leaves
     such content to provider binary handling rather than embedding it as text.
     """
-    head, size, truncated = read_text_prefix(f, CONTENT_SIZE_WARN_THRESHOLD)
-    if not truncated:
-        return head
+    try:
+        head, size, truncated, codec = _read_text_prefix(f, CONTENT_SIZE_WARN_THRESHOLD)
+    except UnicodeDecodeError:
+        guessed = _guess_text_prefix(f, CONTENT_SIZE_WARN_THRESHOLD)
+        if guessed is None:
+            raise
+        head, size, truncated, codec = guessed
+    encoding = f"\n\n{encoding_note(codec)}" if codec else ""
+    if not truncated and len(head) + len(encoding) <= CONTENT_SIZE_WARN_THRESHOLD:
+        return head + encoding
     logger.warning(
         f"Content from {f} is very large ({size:,} bytes), "
         f"truncating to {CONTENT_SIZE_WARN_THRESHOLD:,} chars"
@@ -257,7 +295,7 @@ def _read_text_capped(f: Path) -> str:
     note = (
         f"\n\n[Content truncated to {CONTENT_SIZE_WARN_THRESHOLD:,} characters "
         f"(file is {size:,} bytes)]"
-    )
+    ) + encoding
     return head[: CONTENT_SIZE_WARN_THRESHOLD - len(note)] + note
 
 
@@ -921,17 +959,27 @@ def _include_paths(
     files = []
     total_content_size = 0
     skipped_paths: list[str] = []
-    skipped_documents: list[str] = []
-
-    def skip(word: str) -> None:
-        from .documents import is_document  # fmt: skip
-
-        skipped_paths.append(word)
+    included_paths: set[Path] = set()
+    for attachment in msg.files:
+        if isinstance(attachment, URI):
+            continue
         try:
-            if (f := _prompt_file_path(word)).is_file() and is_document(f):
-                skipped_documents.append(word)
-        except OSError:
-            pass
+            included_paths.add(
+                ((workspace or current_workspace()) / attachment.expanduser()).resolve()
+            )
+        except (OSError, ValueError, RuntimeError):
+            # An unresolvable attachment must not block unrelated references.
+            continue
+
+    def skip_local(word: str) -> None:
+        # Discovery also returns missing names and legacy command phrases.
+        # Name the actual resources, never command arguments or nonexistent paths.
+        if _exists(word):
+            skipped_paths.append(word)
+        elif (
+            auto_include and word not in explicit_paths and _legacy_command_phrase(word)
+        ):
+            skipped_paths.extend(token for token in word.split() if _exists(token))
 
     # Process file paths
     for word in file_paths:
@@ -940,7 +988,7 @@ def _include_paths(
         if not use_fresh_context():
             if total_content_size >= INCLUDE_PATHS_MAX_CONTENT:
                 # Budget exhausted: skip entirely (text and binary alike)
-                skip(word)
+                skip_local(word)
                 continue
             try:
                 f = _prompt_file_path(word)
@@ -953,20 +1001,32 @@ def _include_paths(
                         and word not in explicit_paths
                         and _legacy_command_phrase(word)
                     ):
-                        if contents := _resource_to_codeblock(
-                            word, confirmed_urls=[], literal_path=False
-                        ):
-                            stripped = contents.strip("\n")
+                        blocks = [
+                            (token, contents)
+                            for token in word.split()
+                            if _exists(token)
+                            if (
+                                contents := _resource_to_codeblock(
+                                    token, literal_path=True
+                                )
+                            )
+                        ]
+                        if blocks:
+                            stripped = "".join(text for _, text in blocks).strip("\n")
                             if stripped:
                                 content_size = len(stripped)
                                 if (
                                     total_content_size + content_size
                                     > INCLUDE_PATHS_MAX_CONTENT
                                 ):
-                                    skipped_paths.append(word)
+                                    skip_local(word)
                                     continue
                                 total_content_size += content_size
                                 append_msg += "\n\n" + stripped
+                                included_paths.update(
+                                    _prompt_file_path(token).resolve()
+                                    for token, _ in blocks
+                                )
                     continue
                 from .documents import is_document  # fmt: skip
 
@@ -995,15 +1055,19 @@ def _include_paths(
                     # application/json, application/toml, ... are text too: read
                     # them like the under-budget path does.
                     try:
-                        read_text_prefix(f, CONTENT_SIZE_WARN_THRESHOLD)
-                        is_text = True
-                    except UnicodeDecodeError:
-                        pass
+                        try:
+                            read_text_prefix(f, CONTENT_SIZE_WARN_THRESHOLD)
+                            is_text = True
+                        except UnicodeDecodeError:
+                            is_text = (
+                                _guess_text_prefix(f, CONTENT_SIZE_WARN_THRESHOLD)
+                                is not None
+                            )
                     except OSError:
                         logger.warning("Skipping unreadable file: %s", word)
                         continue
                 if is_text:
-                    skip(word)
+                    skipped_paths.append(word)
                     continue  # text file: skip binary handling too
                 # Binary/image file: fall through so it still gets attached via msg.files
                 # (binary attachments are not counted against the text budget)
@@ -1012,10 +1076,11 @@ def _include_paths(
             ):
                 content_size = len(contents)
                 if total_content_size + content_size > INCLUDE_PATHS_MAX_CONTENT:
-                    skip(word)
+                    skipped_paths.append(word)
                     continue  # text file: skip binary handling
                 total_content_size += content_size
                 append_msg += "\n\n" + contents
+                included_paths.add(f.resolve())
                 continue  # processed as text: skip binary handling
         # Binary/image attachment: runs when use_fresh_context() or
         # _resource_to_codeblock returned None (binary file unrepresentable as text)
@@ -1025,6 +1090,7 @@ def _include_paths(
             # Keep that absolute path for readers outside the originating session.
             logger.debug(f"auto-attaching file: {file}")
             files.append(file)
+            included_paths.add(file.resolve())
 
     # Process URLs (only confirmed ones in interactive mode)
     # Report working before the fetch, but only inside a chat session scope
@@ -1042,23 +1108,32 @@ def _include_paths(
             logger.debug(f"Skipping unconfirmed URL: {url}")
             continue
         logger.debug(f"potential url: {url=}")
-        if not use_fresh_context():
-            # Early exit: skip network fetch entirely if budget already exhausted
-            if total_content_size >= INCLUDE_PATHS_MAX_CONTENT:
+        # Fresh context mode only re-reads local files; fetched URL content is
+        # never refreshed by it, so confirmed URLs are always fetched here.
+        # Early exit: skip network fetch entirely if budget already exhausted
+        if total_content_size >= INCLUDE_PATHS_MAX_CONTENT:
+            skipped_paths.append(url)
+            continue
+        if contents := _resource_to_codeblock(url, confirmed_urls=confirmed_urls):
+            # The resource reader includes provenance and screening warnings.
+            content_size = len(contents)
+            if total_content_size + content_size > INCLUDE_PATHS_MAX_CONTENT:
                 skipped_paths.append(url)
                 continue
-            if contents := _resource_to_codeblock(url, confirmed_urls=confirmed_urls):
-                # The resource reader includes provenance and screening warnings.
-                content_size = len(contents)
-                if total_content_size + content_size > INCLUDE_PATHS_MAX_CONTENT:
-                    skipped_paths.append(url)
-                    continue
-                total_content_size += content_size
-                append_msg += "\n\n" + contents
+            total_content_size += content_size
+            append_msg += "\n\n" + contents
 
     if missing:
         _warn_about_missing_files(list(dict.fromkeys(missing)))
 
+    # Compare local resources by identity, not by their spelling in the prompt.
+    # Keep URL strings intact and preserve the first spelling of omitted paths.
+    omitted: dict[Path | str, str] = {}
+    for path in skipped_paths:
+        key = path if _looks_like_url(path) else _prompt_file_path(path).resolve()
+        if key not in included_paths:
+            omitted.setdefault(key, path)
+    skipped_paths = list(omitted.values())
     if skipped_paths:
         logger.warning(
             f"include_paths: per-message content budget reached "
@@ -1066,13 +1141,13 @@ def _include_paths(
             f"skipped {len(skipped_paths)} path(s) to stay within limit: {skipped_paths}"
         )
 
-    if skipped_documents:
-        # A document the model never saw must not be answered from the others:
+        # What the model never saw must not be answered from the rest:
         # "how much do I pay in total?" over a partial set of invoices.
         append_msg += (
             "\n\nNot included, because this message is over its size limit: "
-            + ", ".join(skipped_documents)
-            + ". Say that these were left out instead of answering as if you had read them."
+            + ", ".join(skipped_paths)
+            + ". Read them with a tool if you can. Otherwise say that they were "
+            "left out instead of answering as if you had read them."
         )
 
     if files:
@@ -1211,6 +1286,38 @@ def _strip_trailing_prose_punctuation(word: str) -> str:
     return word[:end]
 
 
+def _strip_xml_elements(text: str) -> str:
+    """Remove each ``<name ...>`` up to the first ``</name>`` after it.
+
+    Not a regex with a backreference: that searches to the end of the text for
+    every tag that is never closed, which takes seconds on a pasted log full of
+    ``<module>`` or ``<Function test_x>``.
+    """
+    closes: dict[str, list[int]] = {}
+    for m in re.finditer(r"</([a-zA-Z_][a-zA-Z0-9_-]*)>", text):
+        closes.setdefault(m[1], []).append(m.start())
+    if not closes:
+        return text
+
+    kept: list[str] = []
+    done = 0  # everything before this is kept or removed
+    tag_end = -1
+    for m in re.finditer(r"<([a-zA-Z_][a-zA-Z0-9_-]*)(?=[\s>])", text):
+        if m.start() < done or m[1] not in closes:
+            continue
+        if tag_end < m.end():
+            tag_end = text.find(">", m.end())
+            if tag_end < 0:
+                break
+        starts = closes[m[1]]
+        i = bisect_right(starts, tag_end)
+        if i < len(starts):
+            kept.append(text[done : m.start()])
+            done = starts[i] + len(m[1]) + 3
+    kept.append(text[done:])
+    return "".join(kept)
+
+
 def _iter_discovered_paths(
     content: str, *, auto_include: bool = True, missing: list[str] | None = None
 ) -> list[_DiscoveredPath]:
@@ -1257,8 +1364,7 @@ def _iter_discovered_paths(
     content_no_codeblocks = re.sub(re_codeblock, "", content)
 
     # Also remove paths inside XML tags (e.g. user pastes XML/tool output into prompt)
-    re_xml_tags = r"<([a-zA-Z_][a-zA-Z0-9_-]*)(?:\s[^>]*)?>[\s\S]*?</\1>"
-    content_no_xml = re.sub(re_xml_tags, "", content_no_codeblocks)
+    content_no_xml = _strip_xml_elements(content_no_codeblocks)
 
     # List current directory contents for relative path matching
     cwd_entries: set[str] = set()
@@ -1763,15 +1869,19 @@ def _resource_to_codeblock(
         # If GitHub handling failed or not a GitHub issue/PR, fall back to browser
         if not content and has_tool("browser"):
             try:
-                from ..tools.browser import (
-                    read_url,  # deferred to avoid circular import
+                from ..tools.browser import (  # deferred to avoid circular import
+                    read_pr_without_gh,
+                    read_url,
                 )
 
                 # Transform GitHub blob URLs to raw URLs
                 transformed_url = transform_github_url(url)
                 if transformed_url != url:
                     logger.debug(f"Transformed GitHub URL: {url} -> {transformed_url}")
-                content = read_url(transformed_url)
+                if github_info and github_info["type"] == "pull":
+                    content = read_pr_without_gh(url)
+                else:
+                    content = read_url(transformed_url)
             except Exception as e:
                 logger.warning(f"Failed to read URL {url}: {e}")
         elif not content and not has_tool("browser"):

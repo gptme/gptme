@@ -399,7 +399,7 @@ class TestExecuteMorph:
 
         assert f.read_bytes() == (concurrent if concurrent_edit else original)
         expected_message = (
-            "has been modified" if concurrent_edit else "Operation skipped"
+            "has been modified" if concurrent_edit else "declined by user"
         )
         assert any(expected_message in msg.content for msg in msgs)
 
@@ -638,6 +638,28 @@ def test_execute_morph_preserves_trailing_content_cr(
 
     assert "Edit successfully applied" in messages[0].content
     assert target.read_bytes() == b"first\r\r\nnew\r\n"
+
+
+@pytest.mark.parametrize("mark", ["", "\ufeff"], ids=["left-out", "sent-back"])
+def test_execute_morph_keeps_the_byte_order_mark(tmp_path: Path, mark: str) -> None:
+    target = tmp_path / "a.ps1"
+    target.write_bytes("\ufefffirst\r\nold\r\n".encode())
+    with (
+        patch(
+            "gptme.tools.morph._chat_complete",
+            return_value=(f"{mark}first\nnew\n", {}),
+        ),
+        patch(
+            "gptme.hooks.get_confirmation", return_value=ConfirmationResult.confirm()
+        ) as confirm,
+    ):
+        list(execute_morph(None, None, {"path": str(target), "edit": "Update"}))
+
+    assert target.read_bytes() == "\ufefffirst\r\nnew\r\n".encode()
+    # The preview shows the first line as unchanged.
+    preview = confirm.call_args.kwargs["preview"]
+    assert "+new" in preview
+    assert "-\ufefffirst" not in preview
 
 
 @pytest.mark.parametrize(

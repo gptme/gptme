@@ -561,6 +561,35 @@ def _single_registered_function_owner(code: str) -> str | None:
     return registered_function_tools.get(call.func.id)
 
 
+def _starts_workspace_environment() -> bool:
+    """True when the next cell has to start Python with the workspace's own files.
+
+    A kernel starts in the workspace, usually with its ``.venv/bin/python``. The
+    in-process shell adds the workspace's ``.venv``, whose ``.pth`` files can hold
+    code. A harmless helper call says nothing about those, so it needs the same
+    approval as any other cell. Once Python runs, there is nothing left to load.
+    """
+    from ..hooks import current_conversation_id  # avoid an import cycle
+
+    if _should_use_kernel():
+        from .python_kernel import get_backend
+
+        return not get_backend().is_alive()
+
+    conversation_id = current_conversation_id.get()
+    if conversation_id is None:
+        shell = _ipython
+    else:
+        with _conv_ipython_lock:
+            shell = _conversation_ipython.get(conversation_id)
+    if shell is not None or _detect_venv(env_only=True) is not None:
+        # An activated environment (VIRTUAL_ENV) is the user's own choice.
+        return False
+    venv = _detect_venv()
+    # gptme's own environment is loaded already.
+    return venv is not None and venv.resolve() != Path(sys.prefix).resolve()
+
+
 def register_function(func: T, *, tool_name: str | None = None) -> T:
     """Register a function for IPython and optionally record its owning tool."""
     registered_functions[func.__name__] = func
@@ -1285,8 +1314,10 @@ def execute_python(
 
     # Registered helper calls inherit their owning tool's confirmation policy when
     # the cell is exactly one function call. Arbitrary Python remains ``ipython``.
+    # So does one whose first run would load an environment from the workspace.
     confirmation_tool_use = None
-    if owner := _single_registered_function_owner(code):
+    owner = _single_registered_function_owner(code)
+    if owner and not _starts_workspace_environment():
         confirmation_tool_use = ToolUse(tool=owner, args=[], content=code)
     confirm_result = get_confirmation(tool_use=confirmation_tool_use)
     if confirm_result.action != ConfirmAction.CONFIRM:

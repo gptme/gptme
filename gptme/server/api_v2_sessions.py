@@ -661,6 +661,19 @@ def api_conversation_step(conversation_id: str):
         chat_config = _load_step_config(logdir)
         if isinstance(chat_config, tuple):
             return chat_config
+        # The ACP subprocess doesn't see the conversation's host allowlist either.
+        if chat_config.allow_hosts is not None:
+            # Otherwise sticky: leave ACP if the list was set after it started.
+            use_acp = session.use_acp = False
+            if (stale_runtime := session.acp_runtime) is not None:
+                session.acp_runtime = None
+                close_acp_runtime_bg(stale_runtime)
+            if req_json.get("use_acp") is True:
+                return flask.jsonify(
+                    {
+                        "error": "use_acp is not available in a conversation with a host allowlist"
+                    }
+                ), 403
         effort_provided = req_json.get("reasoning_effort") is not None
         if effort_provided:
             try:
@@ -897,7 +910,7 @@ def api_conversation_step(conversation_id: str):
                         "error": event.get("error", "Unknown error"),
                         "session_id": session_id,
                     }
-                ), _early_error_status(event.get("error"))
+                ), _early_error_status(event.get("error"), event.get("code"))
             if event_type == "generation_progress":
                 # First token received — LLM call succeeded
                 return flask.jsonify(

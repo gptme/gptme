@@ -592,6 +592,19 @@ describe('SandboxedIframePanel preview tickets', () => {
     );
   });
 
+  it('opens a preview of a self-hosted server mounted on an instance path', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({ path: '/preview/5173/~ticket/abc/' }),
+    });
+    const apiBaseUrl = 'https://gptme.example.com/api/v1/instances/abc';
+    render(panel({ apiBaseUrl }));
+    expect((await screen.findByTitle('Webapp Preview')).getAttribute('src')).toBe(
+      `${apiBaseUrl}/preview/5173/~ticket/abc/docs/?a=1`
+    );
+  });
+
   it('keeps the sign-in notice on a public server without tickets', async () => {
     mockFetch.mockResolvedValue({ ok: false, status: 404 });
     render(panel({ apiBaseUrl: 'https://gptme.example.com' }));
@@ -622,6 +635,7 @@ describe('SandboxedIframePanel preview tickets', () => {
   it.each([
     ['another local server', 'http://localhost:8080', 'http://localhost:5700'],
     ['a gated remote instance', '/preview/5173/', 'https://fleet.gptme.ai/api/v1/instances/abc'],
+    ['a gateway on a port', '/preview/5173/', 'http://fleet.gptme.local:8080/api/v1/instances/abc'],
     ['a foreign origin', 'https://evil.example.com/preview/5173/', 'http://localhost:5700'],
   ])('sends the token nowhere for %s', (_name, src, apiBaseUrl) => {
     render(panel({ descriptor: { ...baseDescriptor, src }, apiBaseUrl }));

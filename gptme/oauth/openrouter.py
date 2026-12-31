@@ -31,6 +31,8 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 import requests
 
+from ..util.loopback_server import LoopbackHTTPServer
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -186,9 +188,9 @@ def authenticate(
     }
     handler_class = _make_callback_handler(state_holder)
 
-    # Wrap HTTPServer construction to catch races between is_port_available() and bind()
+    # Wrap server construction to catch races between is_port_available() and bind()
     try:
-        server = http.server.HTTPServer(("127.0.0.1", callback_port), handler_class)
+        server = LoopbackHTTPServer(("127.0.0.1", callback_port), handler_class)
     except OSError as e:
         raise OAuthError(
             f"Port {callback_port} is not available. OpenRouter requires "

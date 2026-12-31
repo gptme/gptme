@@ -1,4 +1,5 @@
 import dataclasses
+import hashlib
 import json
 import logging
 import re
@@ -239,6 +240,18 @@ class SubagentCompletionMetadata(TypedDict):
     status: str
 
 
+class WatchEventMetadata(TypedDict):
+    """Identity and outcome of one delivered watch event, for UIs.
+
+    ``burst`` is shared by adjacent events of one watch that were delivered
+    together, so a UI can show them as one row; absent on a single event.
+    """
+
+    watch_id: str
+    status: str
+    burst: NotRequired[str]
+
+
 class MessageMetadata(TypedDict, total=False):
     """
     Metadata stored with each message.
@@ -285,10 +298,11 @@ class MessageMetadata(TypedDict, total=False):
     # infer executable syntax from examples in another tool format.
     tool_format: Literal["markdown", "xml", "tool"]
     # The reply was cut where the model wrote a tool result itself, and the
-    # correction that a step appended for that or for an unbacked claim
+    # correction that a step appended for that, for a call written as a tag, for a
+    # reply that was only thinking or for an unbacked claim
     # (gptme.util.unrun_results).
     invented_result_removed: bool
-    unrun_correction: Literal["invented", "claim", "picture"]
+    unrun_correction: Literal["invented", "tag", "thinking", "claim", "picture"]
     # The subprovider that actually served the request, in @provider suffix form
     # (e.g. "openrouter/deepseek/deepseek-v4-flash-0731@together"). Only set when
     # it differs from `model`, i.e. when OpenRouter auto-routed to a provider
@@ -344,14 +358,17 @@ class MessageMetadata(TypedDict, total=False):
     command_output: bool
     # Complete hook accepted a stop after verification (not the tool ack).
     session_stop_outcome: str
-    # Hidden marker: a headless turn ended on an empty reply after a tool
-    # result (chat.step). With `complete` loaded, auto_reply_hook reads it as a
-    # reply without a tool call.
+    # Hidden marker: the turn ended on an empty reply after a tool result (see
+    # complete.empty_reply_marker). In a headless run with `complete` loaded,
+    # auto_reply_hook reads it as a reply without a tool call.
     empty_reply: bool
     # Provider cut the response off (Responses `response.incomplete`, Chat
     # Completions `length`/`content_filter`):
     # an empty reply then is a cut-off, not the model ending its turn.
     incomplete: bool
+    # The provider closed a message whose text is empty (Responses API): the
+    # model had nothing to add, no output was lost.
+    empty_message: bool
     # Idle child/watch notice. Transparent to crash-recovery so a progress or
     # notification-only completion does not start an unrequested model turn.
     idle_notification: bool
@@ -374,6 +391,8 @@ class MessageMetadata(TypedDict, total=False):
     # Set on the system message announcing a subagent's result, so clients can
     # list subagents and their status without parsing the notice text.
     subagent_completion: SubagentCompletionMetadata
+    # Set on the system message of a watch event. Provenance for display only.
+    watch_event: WatchEventMetadata
     # Durable identity of a user prompt ("<timestamp isoformat>#<content
     # digest>#<ordinal among prompts sharing both>"). Assigned before the
     # prompt is first answered and kept on the message, so editing its text
@@ -647,6 +666,10 @@ class Message:
         content = textwrap.shorten(self.content, 20, placeholder="...")
         return f"<Message role={self.role} content={content}>"
 
+    def __str__(self):
+        """The full content, so ``print(job_output(1))`` shows the output."""
+        return self.content
+
     def __eq__(self, other):
         if not isinstance(other, Message):
             return False
@@ -710,6 +733,10 @@ class Message:
             "content": self.content,
             "timestamp": self.timestamp.isoformat(),
         }
+        # ISO strings omit fold. Keep the second pass of a repeated local hour
+        # without making naive timestamps aware (which would break comparisons).
+        if self.timestamp.fold:
+            d["timestamp_fold"] = self.timestamp.fold
         if self.files:
             # Resolve Paths to absolute paths, keep URIs as-is
             d["files"] = [
@@ -785,6 +812,21 @@ class Message:
     def print(self, oneline: bool = False, highlight: bool = True) -> None:
         print_msg(self, oneline=oneline, highlight=highlight)
 
+    def _unknown_fields_toml(self) -> str:
+        """The unknown fields for :meth:`to_toml`, if they still apply.
+
+        They are JSON in a string, because TOML has no null, and carry a digest of
+        the content, so that :func:`_unknown_fields_from_toml` can tell whether it
+        was edited.
+        """
+        if not self.unknown_fields or self._unknown_fields_content != self.content:
+            return ""
+        fields = escape_string(json.dumps(self.unknown_fields))
+        return (
+            f'unknown_fields = "{fields}"\n'
+            f'unknown_fields_for = "{_content_digest(self.content)}"'
+        )
+
     def to_toml(self) -> str:
         """Converts a message to a TOML string, for easy editing by hand in editor to then be parsed back."""
         flags = []
@@ -832,6 +874,9 @@ class Message:
             + metadata_toml
             + "\n"
             + call_id_toml
+            + ("\ntimestamp_fold = 1" if self.timestamp.fold else "")
+            + "\n"
+            + self._unknown_fields_toml()
         ).strip()
 
         # Escape each real line separately: replacing escaped \\n globally also
@@ -875,9 +920,12 @@ timestamp = "{self.timestamp.isoformat()}"
             ephemeral_ttl=msg.get("ephemeral_ttl"),
             files=[parse_file_reference(f) for f in msg.get("files", [])],
             file_hashes=msg.get("file_hashes", {}),
-            timestamp=isoparse(msg["timestamp"]),
+            timestamp=isoparse(msg["timestamp"]).replace(
+                fold=msg.get("timestamp_fold", 0)
+            ),
             call_id=msg.get("call_id"),
             metadata=metadata,
+            **_unknown_fields_from_toml(msg),
         )
 
     def get_codeblocks(self) -> list[Codeblock]:
@@ -1334,6 +1382,28 @@ def _fix_toml_content(content: str) -> str:
     return content
 
 
+def _content_digest(content: str) -> str:
+    # surrogatepass: a truncated emoji can leave half of one in a message.
+    return hashlib.sha256(content.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _unknown_fields_from_toml(msg: dict) -> dict[str, Any]:
+    """Message arguments for the unknown fields, none if the content was edited.
+
+    Their line can be edited too: without a JSON object in it there are none.
+    """
+    content = _fix_toml_content(msg["content"])
+    if msg.get("unknown_fields_for") != _content_digest(content):
+        return {}
+    try:
+        fields = json.loads(msg["unknown_fields"])
+    except (KeyError, TypeError, ValueError):
+        return {}
+    if not isinstance(fields, dict):
+        return {}
+    return {"unknown_fields": fields, "_unknown_fields_content": content}
+
+
 def toml_to_msgs(toml: str) -> list[Message]:
     """
     Converts a TOML string to a list of messages.
@@ -1355,13 +1425,16 @@ def toml_to_msgs(toml: str) -> list[Message]:
             hide=msg.get("hide", False),
             ui_only=msg.get("ui_only", False),
             ephemeral_ttl=msg.get("ephemeral_ttl"),
-            timestamp=isoparse(msg["timestamp"]),
+            timestamp=isoparse(msg["timestamp"]).replace(
+                fold=msg.get("timestamp_fold", 0)
+            ),
             files=[parse_file_reference(f) for f in msg.get("files", [])],
             file_hashes=dict(msg.get("file_hashes", {})),
             call_id=msg.get("call_id"),
             metadata=_migrate_metadata(dict(msg["metadata"]))
             if msg.get("metadata")
             else None,
+            **_unknown_fields_from_toml(msg),
         )
         for msg in msgs
     ]

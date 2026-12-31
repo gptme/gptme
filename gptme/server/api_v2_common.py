@@ -7,6 +7,7 @@ import logging
 import os
 import re
 from collections.abc import Iterator
+from copy import copy
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypedDict
@@ -31,6 +32,7 @@ from ..dirs import get_logs_dir
 from ..logmanager import LogManager
 from ..logmanager.locking import held_by_another_process
 from ..message import Message
+from ..util.clock import isoformat_with_offset
 from ..util.conversation_ids import conversation_id_error
 from ..util.uri import URI, is_uri
 
@@ -179,10 +181,39 @@ def _step_config_error(chat_config: ChatConfig) -> tuple[flask.Response, int] | 
     previous = get_config()
     set_config(config)
     try:
+        from ..tools import resolve_tool_allowlist_spec
+        from ..tools._allowlist import (
+            excludes_complete,
+            is_tool_file_path,
+            relative_spec_additions,
+            relative_tool_selector,
+        )
+        from ..tools.base import load_from_file
+
+        try:
+            if spec := relative_tool_selector(chat_config.tools):
+                # Check what init_tools() makes of a saved +x/-x selection. The
+                # conversation's own config keeps the selection.
+                chat_config = copy(chat_config)
+                chat_config.tools, _ = resolve_tool_allowlist_spec(
+                    spec,
+                    interactive=chat_config.interactive,
+                    include_mcp=False,
+                    strict=False,
+                )
+                if (
+                    not chat_config.interactive
+                    and not excludes_complete(spec)
+                    and "complete" not in chat_config.tools
+                ):
+                    chat_config.tools.append("complete")
+                # init_tools() skips a tool the selector adds that cannot run
+                # here by the names after the sign, not the raw "+x" entry.
+                chat_config._saved_tools = relative_spec_additions(spec)
+        except ValueError as exc:
+            return flask.jsonify({"error": str(exc)}), 400
         if error := _unknown_tool_error(chat_config):
             return error
-        from ..tools._allowlist import is_tool_file_path
-        from ..tools.base import load_from_file
 
         for entry in chat_config.tools or []:
             if not is_tool_file_path(entry):
@@ -346,7 +377,7 @@ def _latest_user_timestamp(conversation_id: str) -> str | None:
             (msg for msg in reversed(manager.log.messages) if msg.role == "user"),
             None,
         )
-        return latest_user.timestamp.isoformat() if latest_user else None
+        return isoformat_with_offset(latest_user.timestamp) if latest_user else None
 
     from ..logmanager.conversations import _read_tail_lines
     from ..logmanager.manager import _parse_jsonl_message
@@ -364,7 +395,7 @@ def _latest_user_timestamp(conversation_id: str) -> str | None:
             line = raw_line.decode("utf-8", errors="replace")
             msg = _parse_jsonl_message(line, logfile, file_mtime)
             if msg is not None and msg.role == "user":
-                return msg.timestamp.isoformat()
+                return isoformat_with_offset(msg.timestamp)
     return None
 
 
@@ -687,6 +718,8 @@ class ToolUseDict(TypedDict):
     # False when POST /tool/confirm would refuse action "edit" for this call.
     editable: NotRequired[bool]
     guardrail_warning: NotRequired[str | None]
+    # What a save changes in the file that is there now, as a diff.
+    diff: NotRequired[str]
 
 
 # Event Type Definitions
@@ -874,9 +907,14 @@ class InterruptedEvent(BaseEvent):
 
 
 class ErrorEvent(BaseEvent):
-    """Sent when an error occurs."""
+    """Sent when an error occurs.
+
+    ``code`` is ``insufficient_quota`` when the provider account is out of
+    credits; ``error`` is text for people and doesn't always say so.
+    """
 
     error: str
+    code: NotRequired[str]
 
 
 class ConfigChangedEvent(BaseEvent):
@@ -950,7 +988,7 @@ def msg2dict(msg: Message, workspace: Path, logdir: Path | None = None) -> Messa
     result: MessageDict = {
         "role": msg.role,
         "content": msg.content,
-        "timestamp": msg.timestamp.isoformat(),
+        "timestamp": isoformat_with_offset(msg.timestamp),
     }
     if msg.files:
         result["files"] = [

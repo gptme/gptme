@@ -24,7 +24,7 @@ from urllib.request import getproxies, proxy_bypass
 
 import httpx
 
-from .constants import OLLAMA_DEFAULT_BASE_URL
+from .constants import OLLAMA_DEFAULT_BASE_URL, parse_api_timeout
 from .retry_abort import backoff_wait, current_generation
 from .retry_policy import (
     _retry_after_seconds,
@@ -39,6 +39,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 DEFAULT_RECOVERY_SECONDS = 600.0
+# ChatGPT bills about 4 output tokens for a message without text. A message that
+# billed clearly more has lost its text, even if it was closed properly.
+_EMPTY_MESSAGE_MAX_TOKENS = 16
 T = TypeVar("T")
 # Anthropic error types for HTTP 429/500/529, delivered as SSE error events.
 _ANTHROPIC_SSE_TRANSIENT_TYPES = {"rate_limit_error", "api_error", "overloaded_error"}
@@ -88,10 +91,16 @@ class EmptyStreamError(httpx.RemoteProtocolError):
         # replaying it only repeats the same blank answer.
         output_tokens = (usage or {}).get("output_tokens")
         reasoning_tokens = (usage or {}).get("reasoning_tokens") or 0
+        visible_tokens = (
+            output_tokens - reasoning_tokens if isinstance(output_tokens, int) else 0
+        )
+        # The message did arrive, and there is no text in it.
+        self.empty_message = (
+            bool((metadata or {}).get("empty_message"))
+            and visible_tokens <= _EMPTY_MESSAGE_MAX_TOKENS
+        )
         self.lost_output = (
-            not received_output
-            and isinstance(output_tokens, int)
-            and output_tokens - reasoning_tokens > 0
+            not received_output and not self.empty_message and visible_tokens > 0
         )
         detail = f" (usage: {usage})" if usage else ""
         if self.native_finish_reason:
@@ -120,12 +129,16 @@ class RecoveryBudget:
     The deadline bounds starting retries/waits. SDK adapters also cap network
     phase timeouts to the remaining allowance; this is not a wall-clock watchdog
     for a continuously progressing response.
+
+    ``request_timeout`` is a user's ``LLM_API_TIMEOUT`` longer than the default
+    allowance. A request admitted before the deadline may take that long.
     """
 
     max_attempts: int
     deadline: float
     attempts: int = 0
     requests: int = 0
+    request_timeout: float | None = None
 
 
 class RecoveryBudgetExceeded(RuntimeError):
@@ -258,6 +271,18 @@ def recovery_active() -> bool:
     return get_recovery_budget() is not None
 
 
+def _long_request_timeout() -> float | None:
+    """The configured ``LLM_API_TIMEOUT`` if it exceeds the default allowance."""
+    from ..config import get_config
+
+    try:
+        timeout = parse_api_timeout(get_config().get_env("LLM_API_TIMEOUT"), None)
+    except ValueError:
+        # Providers that use the setting reject it at startup.
+        return None
+    return timeout if timeout and timeout > DEFAULT_RECOVERY_SECONDS else None
+
+
 @contextmanager
 def recovery_scope() -> Iterator[RecoveryBudget]:
     """Share one allowance across reply retries and context-overflow fallbacks.
@@ -282,9 +307,13 @@ def recovery_scope() -> Iterator[RecoveryBudget]:
             if parsed >= 1:
                 attempts = min(attempts, parsed)
     deadline = time.monotonic() + DEFAULT_RECOVERY_SECONDS
+    request_timeout = None
     if (cap := _deadline_cap.get()) is not None:
+        # An auxiliary reply must end within the enclosing request's deadline.
         deadline = min(deadline, cap)
-    budget = RecoveryBudget(attempts, deadline)
+    else:
+        request_timeout = _long_request_timeout()
+    budget = RecoveryBudget(attempts, deadline, request_timeout=request_timeout)
     token = _budget.set(budget)
     try:
         yield budget
@@ -293,7 +322,7 @@ def recovery_scope() -> Iterator[RecoveryBudget]:
 
 
 @contextmanager
-def independent_recovery_scope() -> Iterator[None]:
+def independent_recovery_scope(*, inherit_deadline: bool = True) -> Iterator[None]:
     """Give an auxiliary reply its own allowance instead of the enclosing one.
 
     A GENERATION_PRE hook that makes its own LLM call (the context selector)
@@ -304,11 +333,13 @@ def independent_recovery_scope() -> Iterator[None]:
     auxiliary reply's own deadline. Its retries are not reported to the bound
     consumer, which would show them as failures of the main reply. SDK network phase timeouts use the remaining
     allowance, but the selector can still consume all of that allowance.
+
+    Set ``inherit_deadline=False`` for a separately submitted request, such as
+    /btw during a long stream, that can outlive the enclosing reply's deadline.
     """
     enclosing = get_recovery_budget()
-    cap_token = _deadline_cap.set(
-        enclosing.deadline if enclosing is not None else _deadline_cap.get()
-    )
+    cap = enclosing.deadline if enclosing is not None else _deadline_cap.get()
+    cap_token = _deadline_cap.set(cap if inherit_deadline else None)
     budget_token = _budget.set(None)
     recovering_token = _recovering.set(False)
     notification_token = _notification.set(None)
@@ -322,9 +353,15 @@ def independent_recovery_scope() -> Iterator[None]:
 
 
 def recovery_remaining_seconds() -> float | None:
-    """Remaining monotonic allowance for adapters to cap their network timeout."""
+    """Allowance for adapters to cap one request's network timeout.
+
+    This is what is left until the deadline, or a longer ``LLM_API_TIMEOUT``.
+    ``reserve_recovery_request`` still refuses a send after the deadline.
+    """
     budget = get_recovery_budget()
-    return max(0.0, budget.deadline - time.monotonic()) if budget else None
+    if budget is None:
+        return None
+    return max(0.0, budget.deadline - time.monotonic(), budget.request_timeout or 0.0)
 
 
 def recovery_request_available() -> bool:
@@ -676,12 +713,13 @@ def is_transient_provider_error(error: BaseException) -> bool:
         return False
     if (
         isinstance(error, EmptyStreamError)
-        and _empty_reply_ends_turn.get()
+        and (_empty_reply_ends_turn.get() or error.empty_message)
         and error.normal_finish
     ):
         # The caller accepts an empty reply as the model ending its turn (e.g.
         # gpt-6.1-sol after its last tool result, with no `complete` tool):
         # replaying it repeats the same empty answer up to the attempt limit.
+        # So does replaying a message that arrived and is empty, for any caller.
         return False
     if isinstance(
         error,
@@ -760,6 +798,7 @@ def recover_generation(generate: Callable[[], T]) -> T:
 
 
 def _recover_with_budget(generate: Callable[[], T], budget: RecoveryBudget) -> T:
+    from .request_cancel import RequestAborted, request_aborted
     from .request_limits import bounded_attempts, request_budget_exhausted
 
     # Stop at the strict send ceiling without replacing the last provider error
@@ -785,6 +824,11 @@ def _recover_with_budget(generate: Callable[[], T], budget: RecoveryBudget) -> T
             try:
                 return generate()
             except Exception as error:
+                if request_aborted():
+                    # The cancel itself may have cut the connection.
+                    raise RequestAborted(
+                        "Subagent cancelled during provider request"
+                    ) from error
                 if (
                     not _replay_enabled.get()
                     or not is_transient_provider_error(error)
@@ -835,14 +879,19 @@ def _recover_with_budget(generate: Callable[[], T], budget: RecoveryBudget) -> T
                 if delay >= budget.deadline - time.monotonic():
                     raise
                 # The third argument (abort predicate) makes the wait end as
-                # soon as Stop arrives instead of sleeping out the delay.
+                # soon as Stop or a subagent cancel arrives instead of
+                # sleeping out the delay.
                 if (
-                    backoff_wait(delay, generation, generation_gate_aborted)
+                    backoff_wait(delay, generation, retry_wait_aborted)
                     or time.monotonic() >= budget.deadline
                 ):
                     # If the wait ended because of Stop, surface that signal
                     # instead of the provider error so the caller cancels.
                     check_generation_gate()
+                    if request_aborted():
+                        raise RequestAborted(
+                            "Subagent cancelled during provider retry"
+                        ) from error
                     raise
     finally:
         _recovering.reset(token)

@@ -132,6 +132,7 @@ def execute_with_confirmation(
         confirmation_workspace: Effective cwd passed to confirmation hooks
     """
     from ..hooks import ConfirmAction, get_confirmation
+    from ..hooks.confirm import declined_message
 
     try:
         # Get the path and content
@@ -154,10 +155,9 @@ def execute_with_confirmation(
         )
 
         if result.action == ConfirmAction.SKIP:
-            msg = result.message or "Operation aborted: user chose not to run."
             # Declined or blocked by a confirmation hook (e.g. a guardrail): the
             # call did not run, which clients read from the structured status.
-            yield Message("system", msg, metadata={"tool_status": "denied"})
+            yield declined_message(result)
             return
 
         # Handle edited content from confirmation result.  An edit is a new
@@ -193,11 +193,7 @@ def execute_with_confirmation(
                     default_confirm=True,
                 )
                 if edited_result.action != ConfirmAction.CONFIRM:
-                    msg = (
-                        edited_result.message
-                        or "Edited content was not confirmed; execution aborted."
-                    )
-                    yield Message("system", msg, metadata={"tool_status": "denied"})
+                    yield declined_message(edited_result)
                     return
 
         # Execute

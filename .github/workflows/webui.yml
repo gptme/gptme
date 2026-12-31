@@ -49,6 +49,8 @@ jobs:
 
     steps:
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
 
     - name: Use Node.js ${{ matrix.node-version }}
       uses: actions/setup-node@v7
@@ -63,8 +65,10 @@ jobs:
     - name: Type check
       run: npm run typecheck
 
+    # Type check just ran `tsc -p tsconfig.app.json --noEmit`; avoid repeating
+    # it inside `npm run lint` and `npm run build` (saves ~35s per WebUI run).
     - name: Lint
-      run: npm run lint
+      run: npx eslint .
 
     - name: Unused files and dependencies
       run: npm run knip
@@ -75,7 +79,7 @@ jobs:
 
     - name: Build
       if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-      run: npm run build
+      run: npx vite build
 
     - name: Install extension dependencies
       if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
@@ -125,6 +129,8 @@ jobs:
       url: https://chat.gptme.org
     steps:
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
 
     - name: Download dist artifact
       uses: actions/download-artifact@v8
@@ -156,6 +162,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
+        persist-credentials: false
         fetch-depth: 0
         filter: blob:none
 
@@ -357,11 +364,38 @@ jobs:
     if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
 
     steps:
+    # Screenshots run the webui in demo mode with no gptme server, so
+    # server-only PRs produce byte-identical snapshots. Fails open on error.
+    - uses: dorny/paths-filter@v4
+      id: webui
+      continue-on-error: true
+      with:
+        token: ${{ secrets.GITHUB_TOKEN }}
+        filters: |
+          webui:
+            - 'webui/**'
+            - 'media/chime.wav'
+            - '.github/workflows/webui.yml'
+            - '.github/workflows/webui-visual-diff.yml'
+            - '.github/scripts/diff-screenshots.sh'
+
+    - name: Skip screenshots for non-WebUI PRs
+      if: steps.webui.outputs.webui == 'false'
+      working-directory: .
+      run: echo "No WebUI visual inputs changed; skipping demo-mode screenshots."
+
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+      if: steps.webui.outputs.webui != 'false'
 
     - name: Use Node.js 20
+      if: steps.webui.outputs.webui != 'false'
       uses: actions/setup-node@v7
       with:
         node-version: 20
@@ -369,18 +403,22 @@ jobs:
         cache-dependency-path: webui/package-lock.json
 
     - name: Install dependencies
+      if: steps.webui.outputs.webui != 'false'
       run: npm ci
 
     - name: Install Playwright browsers
+      if: steps.webui.outputs.webui != 'false'
       run: npx playwright install --with-deps chromium
 
     - name: Take visual snapshots (PR branch — "after")
+      if: steps.webui.outputs.webui != 'false'
       working-directory: webui
       env:
         SCREENSHOTS_DIR: ${{ github.workspace }}/visual-snapshots
       run: npx playwright test e2e/visual-snapshots.spec.ts --reporter=dot
 
     - name: Upload visual snapshots
+      if: steps.webui.outputs.webui != 'false'
       uses: actions/upload-artifact@v7
       with:
         # Fixed name: the downstream workflow_run job scopes the download by

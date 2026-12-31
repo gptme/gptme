@@ -39,11 +39,13 @@ import requests
 
 from ..credentials import get_credentials_dir
 from ..util.file_write import fsync_directory, write_private_text
+from ..util.loopback_server import LoopbackHTTPServer
 from .oauth_signin import (
     CANCEL_POLL_S,
     CANCEL_READ_TIMEOUT_S,
     DeferSave,
     raise_if_cancelled,
+    refresh_file_lock,
 )
 
 logger = logging.getLogger(__name__)
@@ -90,6 +92,7 @@ class SubscriptionAuth:
 
 # Global auth state (in-memory cache)
 _auth: SubscriptionAuth | None = None
+_auth_lock = threading.Lock()
 
 
 def _parse_expires_at(expires_at_str: str) -> float:
@@ -433,7 +436,7 @@ def oauth_authenticate(
             self.wfile.write(body)
 
     try:
-        server = http.server.HTTPServer(("127.0.0.1", OAUTH_CALLBACK_PORT), _Handler)
+        server = LoopbackHTTPServer(("127.0.0.1", OAUTH_CALLBACK_PORT), _Handler)
     except OSError as e:
         raise RuntimeError(
             f"Could not start callback server on port {OAUTH_CALLBACK_PORT}: {e}"
@@ -539,11 +542,18 @@ def get_auth(timeout: float | tuple[float, float] = 30) -> SubscriptionAuth:
     2. grok CLI tokens (~/.grok/auth.json) — if valid or refreshable
     3. gptme-stored tokens (~/.config/gptme/oauth/grok_subscription.json)
     """
-    global _auth
+    with _auth_lock:
+        # In-memory cache still valid
+        if _auth is not None and time.time() < _auth.expires_at - 300:
+            return _auth
+        # gptme's own lock file: the write-back to the grok CLI takes auth.json.lock.
+        with refresh_file_lock(_get_token_storage_path()):
+            return _load_or_refresh_auth(timeout)
 
-    # In-memory cache still valid
-    if _auth is not None and time.time() < _auth.expires_at - 300:
-        return _auth
+
+def _load_or_refresh_auth(timeout: float | tuple[float, float]) -> SubscriptionAuth:
+    """Read the stored tokens and refresh if needed. Call with both locks held."""
+    global _auth
 
     # Gather candidates: grok CLI tokens take priority (managed by the CLI)
     sources = []
@@ -600,7 +610,9 @@ def get_auth(timeout: float | tuple[float, float] = 30) -> SubscriptionAuth:
             "  or: gptme auth grok-subscription"
         ) from last_error
 
-    raise ValueError(
+    from ..credentials import NotSignedInError
+
+    raise NotSignedInError(
         "Grok subscription not authenticated.\n"
         "Install and authenticate the grok CLI:\n"
         "  grok login\n"
@@ -616,6 +628,12 @@ def init(config: Any) -> bool:
     xAI's API using the subscription access token as the bearer credential.
     Returns True whether or not tokens are available (provider is always usable).
     """
+    with _auth_lock, refresh_file_lock(_get_token_storage_path()):
+        return _init_from_stored_tokens()
+
+
+def _init_from_stored_tokens() -> bool:
+    """The body of ``init``. Call with both locks held."""
     global _auth
 
     # Collect all token sources

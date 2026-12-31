@@ -12,7 +12,11 @@ import pytest
 import requests
 
 from gptme import llm
-from gptme.cli.fatal_error import _classify_fatal_error, _format_fatal_error
+from gptme.cli.fatal_error import (
+    _classify_fatal_error,
+    _format_fatal_error,
+    _is_users_to_fix,
+)
 from gptme.config import (
     ChatConfig,
     Config,
@@ -183,11 +187,31 @@ def test_custom_provider_key(
 
 
 def test_local_provider_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("OPENAI_API_BASE", raising=False)
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://llm.example/v1")
     text, _ = _message(monkeypatch, "local/m", _openai_401())
     assert "No key is set. Put the server's key in OPENAI_API_KEY" in text
     monkeypatch.setenv("OPENAI_API_KEY", SECRET)
     text, _ = _message(monkeypatch, "local/m", _openai_401())
     assert "the OPENAI_API_KEY environment variable" in text
+
+
+@pytest.mark.parametrize("own_key", [None, SECRET])
+def test_local_provider_without_address_names_the_address(
+    monkeypatch: pytest.MonkeyPatch, own_key: str | None
+) -> None:
+    """Without an address gptme sends a placeholder, not OPENAI_API_KEY."""
+    for name in ("OPENAI_BASE_URL", "OPENAI_API_BASE"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(f"GPTME_{name}", raising=False)
+    if own_key:
+        monkeypatch.setenv("OPENAI_API_KEY", own_key)
+    text, _ = _message(monkeypatch, "local/m", _openai_401())
+    assert "placeholder key 'ollama' to http://127.0.0.1:11434/v1" in text
+    assert "Set OPENAI_BASE_URL" in text
+    assert "The key comes from" not in text
+    assert "No key is set" not in text
+    assert SECRET not in text
 
 
 def test_stored_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -322,6 +346,90 @@ def test_other_statuses_keep_the_provider_text(monkeypatch: pytest.MonkeyPatch) 
     error = _openai_401(status=400)
     text, _ = _message(monkeypatch, "openai/gpt-5", error)
     assert text == str(error)
+
+
+# Status and body as the providers answered a made-up key on 30 December 2026.
+_REFUSALS_WITHOUT_401 = [
+    (
+        "gemini",
+        400,
+        [
+            {
+                "error": {
+                    "code": 400,
+                    "message": "Please pass a valid API key",
+                    "status": "INVALID_ARGUMENT",
+                }
+            }
+        ],
+    ),
+    (
+        "gemini",
+        400,
+        [
+            {
+                "error": {
+                    "code": 400,
+                    "message": "Invalid Auth key.",
+                    "status": "INVALID_ARGUMENT",
+                }
+            }
+        ],
+    ),
+    (
+        "xai",
+        400,
+        {
+            "code": "invalid-argument",
+            "error": "Incorrect API key provided. You can obtain an API key from "
+            "https://console.x.ai.",
+        },
+    ),
+    (
+        "requesty",
+        403,
+        {"error": {"origin": "router", "message": "Invalid authorization token"}},
+    ),
+]
+
+
+def _answer(status: int, body: object) -> openai.APIStatusError:
+    """The error the OpenAI SDK makes of a provider's answer."""
+    transport = httpx2.MockTransport(lambda _: httpx2.Response(status, json=body))
+    client = openai.OpenAI(
+        api_key=SECRET,
+        base_url="https://example.com/v1",
+        max_retries=0,
+        http_client=httpx2.Client(transport=transport),
+    )
+    with pytest.raises(openai.APIStatusError) as exc:
+        client.chat.completions.create(model="m", messages=[])
+    return exc.value
+
+
+@pytest.mark.parametrize(("provider", "status", "body"), _REFUSALS_WITHOUT_401)
+def test_a_key_refused_without_a_401(
+    monkeypatch: pytest.MonkeyPatch, provider: str, status: int, body: object
+) -> None:
+    env_var = PROVIDER_API_KEYS[provider]
+    monkeypatch.setenv(env_var, SECRET)
+    text, error = _message(monkeypatch, f"{provider}/m", _answer(status, body))
+    assert text.startswith(f"{provider} rejected the API key ({status}: ")
+    assert f"The key comes from the {env_var} environment variable." in text
+    assert _is_users_to_fix(error)
+    assert _classify_fatal_error(error) == ("auth_error", 76)
+
+
+@pytest.mark.parametrize(
+    ("provider", "status"), [("gemini", 400), ("xai", 400), ("requesty", 403)]
+)
+def test_the_same_status_for_another_reason_is_not_blamed_on_the_key(
+    monkeypatch: pytest.MonkeyPatch, provider: str, status: int
+) -> None:
+    monkeypatch.setenv(PROVIDER_API_KEYS[provider], SECRET)
+    answer = _answer(status, {"error": {"message": "The request is too large"}})
+    text, _ = _message(monkeypatch, f"{provider}/m", answer)
+    assert text == f"Error code: {status} - The request is too large"
 
 
 def _401_that_repeats(key: str) -> openai.APIStatusError:
@@ -610,11 +718,14 @@ def test_401_from_outside_a_reply_is_not_blamed_on_a_key() -> None:
     assert _format_fatal_error(error) == str(error)
 
 
+@pytest.mark.parametrize("status", [400, 401, 403])
 @pytest.mark.parametrize("credential", ["API key", "sign-in"])
-def test_the_server_log_still_calls_it_an_authentication_failure(credential):
+def test_the_server_log_still_calls_it_an_authentication_failure(credential, status):
     pytest.importorskip("flask", reason="the server extra is not installed")
     from gptme.server.session_step import classify_generation_error
 
-    message = f"openai rejected the {credential} (401: nope).\nThe key comes from X."
+    message = (
+        f"openai rejected the {credential} ({status}: nope).\nThe key comes from X."
+    )
 
     assert classify_generation_error(message) == f"Authentication failed — {message}"

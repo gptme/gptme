@@ -2,8 +2,13 @@
 
 import asyncio
 import copy
+import socket
+import threading
 import time
+from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+from typing import Any, NoReturn
 from unittest.mock import Mock
 
 import httpx
@@ -12,6 +17,7 @@ import pytest
 import requests
 
 from gptme import llm
+from gptme.config import get_config
 from gptme.hooks import HookType, clear_hooks, register_hook
 from gptme.llm import recovery
 from gptme.message import Message
@@ -30,6 +36,8 @@ def offline(monkeypatch):
     monkeypatch.delenv("GPTME_TEST_MAX_RETRIES", raising=False)
     monkeypatch.setattr(recovery, "get_max_retries", lambda: 3)
     monkeypatch.setattr(recovery, "backoff_wait", lambda *a: False)
+    # Neither the environment nor a developer's config.toml may set a timeout.
+    monkeypatch.setattr(get_config(), "env_overrides", {"LLM_API_TIMEOUT": "600"})
     yield
     clear_hooks()
 
@@ -656,3 +664,161 @@ def test_expired_subagent_deadline_reraises_original_error(monkeypatch):
     with recovery.recovery_scope(), pytest.raises(httpx.ReadError) as caught:
         recovery.recover_generation(generate)
     assert caught.value is error
+
+
+@pytest.mark.parametrize(
+    ("configured", "allowance"),
+    [("600", 1.0), ("300", 1.0), ("bad", 1.0), ("1800", 1800.0), ("inf", 2_000_000.0)],
+)
+def test_long_api_timeout_is_not_capped_by_the_recovery_deadline(
+    monkeypatch, configured, allowance
+):
+    """A request that starts in time may run for the whole LLM_API_TIMEOUT."""
+    now = [100.0]
+    monkeypatch.setattr(recovery.time, "monotonic", lambda: now[0])
+    monkeypatch.setitem(get_config().env_overrides, "LLM_API_TIMEOUT", configured)
+    with recovery.recovery_scope():
+        now[0] += 599
+        recovery.reserve_recovery_request()
+        assert recovery.recovery_remaining_seconds() == allowance
+        # An auxiliary reply still has to end within the main deadline.
+        with recovery.independent_recovery_scope(), recovery.recovery_scope():
+            assert recovery.recovery_remaining_seconds() == 1.0
+        # The longer timeout must not admit another request after the deadline.
+        now[0] += 2
+        with pytest.raises(recovery.RecoveryBudgetExceeded, match="deadline"):
+            recovery.reserve_recovery_request()
+
+
+def test_subagent_cancel_ends_the_replay_backoff(monkeypatch):
+    """A cancelled worker must not sleep out a long Retry-After."""
+    from gptme.llm.request_cancel import (
+        RequestAborted,
+        abort_thread,
+        bind_thread_request_cancel,
+        release_thread_request_cancel,
+    )
+    from gptme.llm.retry_abort import backoff_wait
+
+    monkeypatch.setattr(recovery, "backoff_wait", backoff_wait)
+    monkeypatch.setattr(recovery, "retry_delay_for_error", lambda *a: 30.0)
+    calls, _ = install_stream(monkeypatch, [[requests.ConnectionError("cut")]] * 2)
+    waiting = threading.Event()
+    caught: list[BaseException] = []
+
+    def run():
+        bind_thread_request_cancel()
+        try:
+            with recovery.recovery_notifications(lambda notice: waiting.set()):
+                llm.reply([Message("user", "hi")], MODEL, stream=True)
+        except BaseException as error:
+            caught.append(error)
+        finally:
+            release_thread_request_cancel()
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    assert waiting.wait(10)
+    abort_thread(worker)
+    worker.join(10)
+    assert not worker.is_alive()
+    assert [type(error) for error in caught] == [RequestAborted]
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("raw", ["inf", "1e12"])
+def test_huge_api_timeout_is_accepted_by_a_socket(raw):
+    """`inf` is documented as "no timeout", but a socket refuses it."""
+    from gptme.llm.constants import parse_api_timeout
+
+    ours, theirs = socket.socketpair()
+    with ours, theirs:
+        ours.settimeout(parse_api_timeout(raw, None))
+        theirs.send(b"x")
+        assert ours.recv(1) == b"x"
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["chat", "stream"])
+@pytest.mark.parametrize(
+    "guard",
+    ["last-attempt", "last-request", "strict-budget", "permanent", "replay-disabled"],
+)
+@pytest.mark.parametrize("cancel", [False, True], ids=["provider-error", "cancelled"])
+def test_inflight_cancel_wins_over_retry_eligibility(
+    monkeypatch: pytest.MonkeyPatch, stream: bool, guard: str, cancel: bool
+) -> None:
+    """reply() must surface cancellation even when the error cannot be retried."""
+    from gptme.llm import request_cancel, request_limits
+
+    if guard == "last-attempt":
+        monkeypatch.setattr(recovery, "get_max_retries", lambda: 1)
+    error = (
+        ValueError("not transient") if guard == "permanent" else httpx.ReadError("cut")
+    )
+    calls: list[int] = []
+    notices: list[recovery.RetryNotice] = []
+    wait = Mock(return_value=False)
+    monkeypatch.setattr(recovery, "backoff_wait", wait)
+
+    def generate(*args: Any, **kwargs: Any) -> NoReturn:
+        calls.append(1)
+        # Actual adapters reserve each send, including fallback sends sharing
+        # one generation attempt. Exhaust that ceiling inside the request.
+        for _ in range(3 if guard == "last-request" else 1):
+            recovery.reserve_recovery_request()
+        if guard == "strict-budget":
+            client = Mock(base_url="https://openrouter.ai/api/v1", max_retries=0)
+            client._client.follow_redirects = False
+            for _ in range(2):
+                request_limits.reserve_request(client, "openrouter", {})
+        if cancel:
+            request_cancel.abort_thread(threading.current_thread())
+        raise error
+
+    def generate_stream() -> Generator[str, None, None]:
+        generate()
+        yield ""  # The failure happens while consuming the provider stream.
+
+    monkeypatch.setattr(llm, "_chat_complete", generate)
+    monkeypatch.setattr(
+        llm,
+        "_stream",
+        lambda *a, **kw: llm._StreamWithMetadata(generate_stream(), MODEL),
+    )
+    request_cancel.bind_thread_request_cancel()
+    try:
+        with (
+            recovery.recovery_scope(),
+            recovery.recovery_notifications(notices.append),
+            request_limits.request_limits("openrouter/test", 1024, 2)
+            if guard == "strict-budget"
+            else nullcontext(),
+            recovery.recovery_disabled()
+            if guard == "replay-disabled"
+            else nullcontext(),
+        ):
+            expected = request_cancel.RequestAborted if cancel else type(error)
+            with pytest.raises(expected) as caught:
+                llm.reply([Message("user", "hi")], MODEL, stream=stream)
+            if not cancel:
+                assert caught.value is error
+    finally:
+        request_cancel.release_thread_request_cancel()
+    assert calls == [1] and notices == []
+    wait.assert_not_called()
+    assert not recovery.recovery_active()
+
+
+def test_subagent_cancel_during_the_request_is_not_reported_as_a_retry(monkeypatch):
+    """The cancel cuts the connection; that error is not the provider's."""
+    from gptme.llm import request_cancel
+
+    monkeypatch.setattr(request_cancel, "request_aborted", lambda: True)
+    calls, _ = install_stream(monkeypatch, [[requests.ConnectionError("cut")]] * 2)
+    notices: list[recovery.RetryNotice] = []
+    with (
+        recovery.recovery_notifications(notices.append),
+        pytest.raises(request_cancel.RequestAborted),
+    ):
+        llm.reply([Message("user", "hi")], MODEL, stream=True)
+    assert len(calls) == 1 and notices == []

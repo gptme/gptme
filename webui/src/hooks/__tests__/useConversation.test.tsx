@@ -2,6 +2,7 @@ import { observable } from '@legendapp/state';
 import { act, render, renderHook, screen, fireEvent, waitFor } from '@testing-library/react';
 import { InlineElicitation } from '@/components/InlineElicitation';
 import { useApi } from '@/contexts/ApiContext';
+import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
 import { getClientForServer } from '@/stores/serverClients';
 import { getActiveServer, serverRegistry$ } from '@/stores/servers';
 import {
@@ -2900,7 +2901,11 @@ describe('useConversation', () => {
       expect(conversations$.get('shared-id')!.data.name.get()).toBe('Server B chat')
     );
     expect(conversations$.get('shared-id')!.serverId.get()).toBe('server-b');
-    expect(primaryClient.getConversation).toHaveBeenCalledWith('shared-id', { limit: 50 });
+    expect(primaryClient.getConversation).toHaveBeenCalledWith(
+      'shared-id',
+      { limit: 50 },
+      { detached: true }
+    );
     expect(oldOwnerClose).toHaveBeenCalledWith('shared-id');
   });
 
@@ -3063,6 +3068,126 @@ describe('useConversation', () => {
     }
   );
 
+  describe('with a host that explains its own credit refusals', () => {
+    const outOfCredits = 'Error code: 402 - Your free daily allowance is used up.';
+    const renderInHost = () =>
+      renderHook(() => useConversation('chat-placeholder'), {
+        wrapper: ({ children }) => (
+          <EmbeddedContextProvider
+            getCreditPurchaseUrl={(error, serverUrl) =>
+              error === outOfCredits && serverUrl === getActiveServer()!.baseUrl
+                ? '/account/credits'
+                : undefined
+            }
+          >
+            {children}
+          </EmbeddedContextProvider>
+        ),
+      });
+    const prompts = () =>
+      conversations$
+        .get('chat-placeholder')!
+        .data.log.get()
+        .filter((message) => message.role === 'user');
+
+    it('raises no toast for a refusal kept on the message, and one for anything else', async () => {
+      conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+      const { result } = renderInHost();
+      await act(async () => {
+        await result.current.sendMessage({ message: 'Draw a chart' });
+      });
+      mockToast.mockClear();
+
+      act(() => eventHandlers!.onError!(outOfCredits));
+      expect(prompts().at(-1)).toMatchObject({ _status: 'failed', _error: outOfCredits });
+      expect(mockToast).not.toHaveBeenCalled();
+
+      await act(async () => {
+        await result.current.sendMessage({ message: 'Try another model' });
+      });
+      mockToast.mockClear();
+      act(() => eventHandlers!.onError!('Error code: 402 - Key limit exceeded'));
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Payment required' })
+      );
+    });
+
+    it('raises a toast when no message shows the refusal', async () => {
+      conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+      renderInHost();
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      act(() => eventHandlers!.onError!(outOfCredits));
+      expect(prompts().at(-1)?._error).toBeUndefined();
+      expect(mockToast).toHaveBeenCalledTimes(1);
+    });
+
+    it('raises no toast when the step request itself is refused', async () => {
+      conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+      const { result } = renderInHost();
+      step.mockImplementationOnce(async () => {
+        eventHandlers!.onError!(outOfCredits);
+        throw new ApiClientError(outOfCredits, 500);
+      });
+      await act(async () => {
+        await result.current.sendMessage({ message: 'Draw a chart' });
+      });
+      expect(prompts().at(-1)).toMatchObject({ _status: 'failed', _error: outOfCredits });
+      expect(mockToast).not.toHaveBeenCalled();
+    });
+
+    it('raises no toast when a regenerated reply is refused', async () => {
+      const conv$ = conversations$.get('chat-placeholder')!;
+      conv$.needsInitialStep.set(false);
+      const prompt: Message = { role: 'user', content: 'Draw a chart', timestamp: 'prompt' };
+      conv$.data.log.set([prompt, { role: 'assistant', content: 'Done', timestamp: 'reply' }]);
+      editMessageApi.mockResolvedValue({ log: [prompt], branches: {} });
+      step.mockRejectedValueOnce(new ApiClientError(outOfCredits, 500));
+      const { result } = renderInHost();
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      await act(async () => {
+        await result.current.regenerateMessage(1);
+      });
+      expect(prompts().at(-1)).toMatchObject({ _status: 'failed', _error: outOfCredits });
+      expect(mockToast).not.toHaveBeenCalled();
+    });
+
+    it('raises no toast when a step that waited for a busy server is refused', async () => {
+      conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+      const { result } = renderInHost();
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      jest.useFakeTimers();
+      try {
+        step.mockRejectedValue(new ApiClientError('Busy', 409));
+        await act(async () => {
+          const sent = result.current.sendMessage({ message: 'Draw a chart' });
+          await jest.advanceTimersByTimeAsync(10_000);
+          await sent;
+        });
+        step.mockReset();
+        step.mockRejectedValueOnce(new ApiClientError(outOfCredits, 500));
+        await act(async () => {
+          eventHandlers!.onStepComplete!();
+          await jest.advanceTimersByTimeAsync(0);
+        });
+      } finally {
+        jest.useRealTimers();
+      }
+      expect(step).toHaveBeenCalledTimes(1);
+      expect(prompts().at(-1)).toMatchObject({ _status: 'failed', _error: outOfCredits });
+      expect(mockToast).not.toHaveBeenCalled();
+    });
+
+    it('raises no toast when the first step of a new chat is refused', async () => {
+      step.mockRejectedValueOnce(new ApiClientError(outOfCredits, 500));
+      renderInHost();
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      await act(async () => eventHandlers!.onConnected!());
+      expect(prompts().at(-1)).toMatchObject({ _status: 'failed', _error: outOfCredits });
+      act(() => eventHandlers!.onError!(outOfCredits)); // its event can come after the response
+      expect(mockToast).not.toHaveBeenCalled();
+    });
+  });
+
   it('allows successive refusal diagnostics but does not blame a late upload', async () => {
     conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
     const { result } = renderHook(() => useConversation('chat-placeholder'));
@@ -3217,6 +3342,52 @@ describe('useConversation', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it('leaves no thinking bubble when a step ends without a reply', async () => {
+    const conv$ = conversations$.get('chat-placeholder')!;
+    conv$.needsInitialStep.set(false);
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    await act(async () => {
+      await result.current.sendMessage({ message: 'Run ls and nothing else' });
+    });
+    act(() => eventHandlers!.onMessageStart!());
+    expect(conv$.data.log.get().at(-1)).toMatchObject({ role: 'assistant', content: '' });
+
+    act(() => eventHandlers!.onStepComplete!());
+
+    expect(conv$.data.log.get().at(-1)?.content).toBe('Run ls and nothing else');
+    expect(conv$.isGenerating.get()).toBe(false);
+  });
+
+  it('leaves no thinking bubble when a steer follows an empty reply', async () => {
+    const conv$ = conversations$.get('chat-placeholder')!;
+    conv$.needsInitialStep.set(false);
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    await act(async () => {
+      await result.current.sendMessage({ message: 'Run ls and nothing else' });
+    });
+    const at = (second: number) => `2030-01-01T00:00:0${second}.000Z`;
+    act(() => {
+      eventHandlers!.onMessageStart!();
+      eventHandlers!.onMessageAdded!({
+        role: 'system',
+        content: 'Model ended the turn with an empty reply.',
+        timestamp: at(1),
+        hide: true,
+        metadata: { empty_reply: true },
+      });
+      // No step_complete: the queued steer goes on with a step of its own.
+      eventHandlers!.onMessageAdded!({ role: 'user', content: 'And pwd', timestamp: at(2) });
+      eventHandlers!.onMessageStart!();
+      eventHandlers!.onMessageComplete!({ role: 'assistant', content: 'Done', timestamp: at(3) });
+      eventHandlers!.onStepComplete!();
+    });
+
+    const replies = conv$.data.log.get().filter((message) => message.role === 'assistant');
+    expect(replies.map((message) => message.content)).toEqual(['Done']);
   });
 
   it('releases a skipped tool turn before its confirmation HTTP response', async () => {
