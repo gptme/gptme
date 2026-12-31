@@ -293,7 +293,7 @@ describe('renderThinkingBlocks', () => {
 
 describe('renderCodeBlocks', () => {
   it('should handle one python code block at start of text', () => {
-    const markdown = `\`\`\`python\nThis is a code block\n\`\`\` some other text`;
+    const markdown = `\`\`\`python\nThis is a code block\n\`\`\`\n\nsome other text`;
     const codeHtml = 'This <span class="hljs-keyword">is</span> a code block';
 
     let div = parse(markdown);
@@ -1138,6 +1138,13 @@ describe.each([false, true])('text around links and code (streaming: %s)', (stre
     expect(el.querySelector('strong')?.textContent).toBe('all');
   });
 
+  it.each(['x -> y', 'x >> y', 'cmd > out'])('keeps %j outside a quoted fence', (line) => {
+    const el = show('> ```\n> a\n' + line + '\n\n**after**');
+    expect(el.querySelector('blockquote')?.textContent).not.toContain(line);
+    expect(el.querySelector('p')?.textContent).toBe(line);
+    expect(el.querySelector('strong')?.textContent).toBe('after');
+  });
+
   it('ends a fence with its quote when a line has no marker', () => {
     const el = show('> > ```\n> > a\n> > > b\n> > e\n> c\n\n**d**');
     expect(code(el)).toEqual(['a\n> b\ne']);
@@ -1175,7 +1182,8 @@ describe.each([false, true])('text around links and code (streaming: %s)', (stre
   it.each([
     ['```md\n```js\nx\n```\n\nafter', '```js\nx'],
     ['```\n```js not a closer\n```\n\nafter', '```js not a closer'],
-    ['```\na\n``` after', 'a'],
+    ['```\na\n``` after\n```\n\nafter', 'a\n``` after'],
+    ['```md\n``` python\nx = 1\n```\n\nafter', '``` python\nx = 1'],
     ['````\n```\n````\n\nafter', '```'],
     ['```\na\n`````\n\nafter', 'a'],
     ['```\na\n```  \n\nafter', 'a'],

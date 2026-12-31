@@ -176,14 +176,16 @@ export function ast_or_strike(token) {
  * block and without the indentation of its opening fence.
  * @param   {import('./smd').Parser} p
  * @param   {string} line The line, or its start
- * @returns {string | null | undefined} null: the line is outside the quote, undefined: too short to tell */
+ * @returns {string | number | undefined} number: last matching quote index, undefined: too short to tell */
 export function fence_line_code(p, line) {
   let i = 0;
+  let matched = 0;
   for (let idx = 1; idx <= p.blockquote_idx; idx += 1) {
     if (p.tokens[idx] !== BLOCKQUOTE) continue;
     while (' ' === line[i] || '\t' === line[i]) i += 1;
-    if (i === line.length) return i < FENCE_LINE_HELD ? undefined : null;
-    if ('>' !== line[i]) return null;
+    if (i === line.length) return i < FENCE_LINE_HELD ? undefined : matched;
+    if ('>' !== line[i]) return matched;
+    matched = idx;
     i += 1;
     // The marker takes one space after it
     if (' ' === line[i] || '\t' === line[i]) i += 1;
@@ -198,13 +200,13 @@ export function fence_line_code(p, line) {
 
 /**
  * Whether a line of a code fence closes it: at least as many backticks as
- * opened it, then a space or the end of the line. "```js" opens an example
+ * opened it, then only optional spaces or tabs before the end of the line. "```js" opens an example
  * inside the block instead.
  * @param   {string} code Line so far, without quote markers and the fence's indentation
  * @param   {number} backticks_count Backticks of the opening fence
  * @returns {boolean | undefined} undefined while more characters can decide it */
 export function closes_fence(code, backticks_count) {
-  const run = /^[ \t]*(`*)([ \t\n]?)$/.exec(code);
+  const run = /^[ \t]*(`*)[ \t]*(\n?)$/.exec(code);
   if (!run) return false;
   if (run[2]) return run[1].length >= backticks_count;
   return code.length < FENCE_LINE_HELD ? undefined : false;

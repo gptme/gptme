@@ -949,17 +949,14 @@ export function parser_write(p, chunk) {
           const line_break = p.pending[0] === '\n' ? '\n' : '';
           const line = pending_with_char.slice(line_break.length);
           const code = fence_line_code(p, line);
-          if (code === null) {
+          if (typeof code === 'number') {
             // A line outside the quote ends the code block with it
             add_text(p);
             end_token(p);
             p.pending = '';
             p.backticks_count = 0;
             // Stay in the quotes whose marker the line has
-            p.blockquote_idx = 0;
-            for (let n = line.split('>').length; n > 1; n -= 1) {
-              p.blockquote_idx = idx_of_token(p, BLOCKQUOTE, p.blockquote_idx + 1);
-            }
+            p.blockquote_idx = code;
             parser_write(p, '\n' + line);
             continue;
           }
