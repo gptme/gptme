@@ -29,6 +29,8 @@ _ENV_MORE_VALUES = re.compile(r"-[i0v]*[uCaP]|--(?:un|ch|ar)[^=]*")
 
 def _word_end(args: list[str], index: int) -> int:
     """Index behind a word, whose unquoted ``$(cat a.txt)`` was split at its spaces."""
+    if index >= len(args):
+        return len(args)
     word = args[index]
     return min(index + (word.span if isinstance(word, SplitWord) else 1), len(args))
 
@@ -55,7 +57,8 @@ def env_command_index(args: list[str]) -> int:
     expanded = None
     while index < len(args):
         end = _word_end(args, index)
-        if end > index + 1 and "=" in args[index] and args[index + 1].startswith("-"):
+        split = index + 1 < end < len(args)
+        if split and "=" in args[index] and args[index + 1].startswith("-"):
             # What `A=$(echo -n x printenv)` prints can name a program. Its second word
             # stays an option that isn't known, and that is refused.
             end = index + 1
@@ -63,7 +66,7 @@ def env_command_index(args: list[str]) -> int:
         if options and arg == "--":
             options = False
         elif options and arg in _ENV_VALUE_OPTIONS:
-            end += 1
+            end = _word_end(args, end)
         elif options and arg.startswith("-"):
             attached = arg.startswith(("--unset=", "--chdir=", "-u", "-C"))
             if arg not in _ENV_FLAGS and not attached:
@@ -72,7 +75,7 @@ def env_command_index(args: list[str]) -> int:
                 if _ENV_SPLIT.fullmatch(arg):
                     return index
                 if _ENV_MORE_VALUES.fullmatch(arg):
-                    end += 1
+                    end = _word_end(args, end)
                 elif not _ENV_MORE_FLAGS.fullmatch(arg):
                     break
         elif arg != "[" and set("=*?[") & set(arg):
@@ -125,9 +128,13 @@ def sudo_command_index(
             return index
 
 
-def is_only_a_setting(word: str) -> bool:
-    """Whether a last word like `A=$x` is a setting, whose value may name a program.
+def is_only_a_setting(args: list[str], index: int) -> bool:
+    """Whether the last word, at `index`, is a setting whose value may name a program.
 
-    Without a command sudo has no use for it, but `$x` can be `1 printenv`.
+    Without a command sudo has no use for `A=$x`, but `$x` can be `1 printenv`. In
+    `${x:-A=1 tool}` the setting and the program are both in the expansion.
     """
+    word = " ".join(args[index : _word_end(args, index)])
+    if re.match(r"\$\{\w+:?[-+=]\s*\w[^/=$`]*=.*\s", word, re.DOTALL):
+        return True
     return re.match(r"\w[^/=$`]*=", word) is not None and _is_only_expanded(word)

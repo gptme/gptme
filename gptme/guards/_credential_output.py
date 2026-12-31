@@ -939,7 +939,7 @@ def _unwrap(
             start = sudo_command_index(args, _wrapper_command_index)
             if start is None:
                 return words
-            if is_only_a_setting(args[start]):
+            if is_only_a_setting(args, start):
                 return ["env"]  # as for env: what it expands to can be a dump
             words = args[start:]
         elif name in _WRAPPER_VALUE_OPTIONS:

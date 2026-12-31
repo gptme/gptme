@@ -145,7 +145,7 @@ def _redirect_has_secret_identifier(node: "Node") -> bool:
 
 class SplitWord(str):
     """The first of the `span` words into which shlex splits a word at the spaces of
-    an unquoted substitution: `A=$(date -d now)`.
+    an unquoted substitution or expansion: `A=$(date -d now)`, `${x:-a b}`.
 
     The text alone doesn't show it: the quoted `'$('` is a word of its own.
     """
@@ -155,19 +155,25 @@ class SplitWord(str):
 
 # Around such a substitution while shlex splits. Bash source can't have a NUL.
 _OPEN, _CLOSE = "\0<", "\0>"
+_EXPANSIONS = {
+    "command_substitution",
+    "process_substitution",
+    "arithmetic_expansion",
+    "expansion",
+}
 
 
 def _substitution_marks(
     node: "Node", removed: list[tuple[int, int]], start: int
 ) -> list[tuple[int, int, bytes]]:
-    """Edits that mark the outermost unquoted substitutions inside `node`."""
+    """Edits that mark the outermost unquoted `_EXPANSIONS` inside `node`."""
     edits = []
     pending = [node]
     while pending:
         cur = pending.pop()
         if cur.type in {"string", "raw_string", "ansi_c_string", "heredoc_body"}:
             continue
-        if cur.type == "command_substitution":
+        if cur.type in _EXPANSIONS:
             if _in_scope(cur, start, removed):
                 edits.append((cur.start_byte, cur.start_byte, _OPEN.encode()))
                 edits.append((cur.end_byte, cur.end_byte, _CLOSE.encode()))

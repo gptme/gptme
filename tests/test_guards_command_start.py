@@ -12,6 +12,8 @@ from gptme.guards.secret_path import detect, reads_secret
 from gptme.tools.shell_validation import is_allowlisted
 
 SECRET = "zq7VALUE"
+# What would change the commands in the lists below, if it came from outside.
+UNSET = {"PAGER", "LESSOPEN", "x", "y", "D", "POSIXLY_CORRECT", "GREP_OPTIONS"}
 SUDO = [
     "sudo A=1 grep -r KEY nd",
     "sudo -u root A=1 grep -r KEY nd",
@@ -42,6 +44,8 @@ SUDO = [
     "sudo -- $x grep -r KEY nd",
     "sudo $(true a) grep -r KEY nd",
     "sudo A='$(' grep -r KEY nd ')' y",
+    "sudo ${x:-A=1 B=2} grep -r KEY nd",
+    "sudo A=$((1 + 2)) grep -r KEY nd",
 ]
 # Each prints the secret with x unset.
 ENV = [
@@ -77,6 +81,11 @@ ENV = [
     "x=POSIXLY_CORRECT; env $x=1 <<< a grep -r KEY nd --include=*.py",
     'x=A=1; env "$x" grep -r KEY nd',
     "x==1; env A$x grep -r KEY nd",
+    "env ${x:-A=1 B=2} grep -r KEY nd",
+    "env A=${x:-1 B=2} grep -r KEY nd",
+    "env A=$((1 + 2)) grep -r KEY nd",
+    "env A=<(true a b) grep -r KEY nd",
+    "env -u ${x:-A B=1} grep -r KEY nd",
 ]
 PLAIN_FILES = [
     *(
@@ -130,6 +139,13 @@ HARMLESS = [
     "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y a=1.0 b*",
     "env A='$(' make ')' y",
     "sudo sed -i 's/a=`/b/' a.txt",
+    "env A=${x:-1 2} make",
+    "env A=$((1 + 2)) make",
+    "sudo A=$((1 + 2)) make",
+    "sudo A=${x:-1 2} make",
+    "env ${PYTHON:-uv run python} a.py",
+    "sudo ${PYTHON:-uv run python} a.py",
+    "sudo ${x:=my tool}",
     "zgrep KEY nd/*.txt",
     "zgrep -l KEY nd/.e*",
     "zcat nd/*.txt",
@@ -177,6 +193,18 @@ def test_is_not_refused(folder: Path, command: str) -> None:
         "sudo A=$(echo -n x printenv)",
         "sudo A=$(echo x printenv)",
         "sudo -E A=$x",
+        "env ${x:-A=1 printenv}",
+        "env ${x:-A=1 -i printenv}",
+        'env ${x:-"A=1" printenv}',
+        "env ${x:+A=1 printenv}",
+        "env A=${x:-1 printenv}",
+        "env -u ${x:-A printenv}",
+        "env A=$((1 + 2)) printenv",
+        "env A=<(true a b) printenv",
+        "env A=$(echo -i printenv)",
+        "sudo ${x:-A=1 printenv}",
+        "sudo A=${x:-1 printenv}",
+        "sudo ${x:-A=1 -u root printenv}",
         "sudo A${x}=b/c printenv",
         "env ${D}/printenv API_KEY",
         "env A=1 $HOME/bin/printenv API_KEY",
@@ -203,7 +231,7 @@ def test_the_lists_are_true(folder: Path, command: str) -> None:
     result = subprocess.run(
         ["bash", "-c", command],
         cwd=folder,
-        env={k: v for k, v in os.environ.items() if k not in {"PAGER", "LESSOPEN"}},
+        env={k: v for k, v in os.environ.items() if k not in UNSET},
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
