@@ -667,6 +667,7 @@ class TestClosestModelMatch:
             ("openai/gpt-5.5-pro", "openai/gpt-5.4-pro"),
             # Here -pro is the main model, not a dearer variant.
             ("deepseek/deepseek-v5", "deepseek/deepseek-v4-pro"),
+            ("moonshot/kimi-k3.2-flash", "moonshot/kimi-k3.1-pro"),
         ],
     )
     def test_unlisted_model_gets_the_price_of_its_own_tier(self, unlisted, borrowed):

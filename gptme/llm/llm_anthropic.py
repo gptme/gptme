@@ -562,10 +562,10 @@ def _is_server_tool_block(block: object) -> bool:
 def _thinking_can_be_disabled(model: str) -> bool:
     """Whether ``model`` needs, and accepts, an explicit ``disabled``.
 
-    Only an eight-digit date counts as a release suffix here: _matches_model
+    Only ``-0`` and an eight-digit date count as a release suffix: _matches_model
     would take ``claude-opus-5-5``, which always thinks, for ``claude-opus-5``.
     """
-    base = re.sub(r"-\d{8}$", "", model.rsplit("/", 1)[-1])
+    base = re.sub(r"-(0|\d{8})$", "", model.rsplit("/", 1)[-1])
     return base in _THINKING_CAN_BE_DISABLED_MODELS
 
 

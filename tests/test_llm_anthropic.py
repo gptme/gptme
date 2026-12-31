@@ -2310,7 +2310,9 @@ def test_haiku_reasoning_off_is_explicit(monkeypatch: pytest.MonkeyPatch) -> Non
     }
 
 
-@pytest.mark.parametrize("model", ["claude-opus-5", "claude-sonnet-5"])
+@pytest.mark.parametrize(
+    "model", ["claude-opus-5", "claude-sonnet-5", "claude-sonnet-5-0"]
+)
 @pytest.mark.parametrize(
     ("reasoning", "thinking"),
     [

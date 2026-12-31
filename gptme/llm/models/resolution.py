@@ -205,17 +205,20 @@ def _with_matching_tier(
 
     Variants the name doesn't ask for go too, unless nothing else is left:
     flash-lite is not flash, and gpt-5.4-pro costs twelve times as much as
-    gpt-5.4. A name without any tier word says nothing about variants, except
-    at OpenAI, where it is the standard model; Kimi's and DeepSeek's ``-pro``
-    are their main models.
+    gpt-5.4. A name whose tier word no candidate has, or that has none, says
+    nothing about variants, except at OpenAI, where the plain name is the
+    standard model; Kimi's and DeepSeek's ``-pro`` are their main models.
     """
     wanted = _tier_tokens(model_name)
-    if not candidates or not (wanted or model_name.startswith("gpt-")):
+    openai = model_name.startswith("gpt-")
+    if not candidates or not (wanted or openai):
         return candidates
     scored = [
         (len(wanted & _tier_tokens(name)), name, props) for name, props in candidates
     ]
     best = max(score for score, _, _ in scored)
+    if not best and not openai:
+        return candidates
     matching = [(name, props) for score, name, props in scored if score == best]
     unwanted = _VARIANT_WORDS - wanted
     plain = [(name, p) for name, p in matching if not _tier_tokens(name) & unwanted]
