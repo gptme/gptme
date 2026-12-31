@@ -16,6 +16,7 @@ import queue
 import re
 import select
 import shlex
+import shutil
 import subprocess
 import threading
 import time
@@ -23,6 +24,7 @@ from collections import deque
 from collections.abc import Generator
 from contextvars import copy_context
 from dataclasses import dataclass, field
+from functools import lru_cache
 from itertools import groupby
 from pathlib import Path
 from typing import cast
@@ -1126,6 +1128,48 @@ def _join_command(positional: list[str]) -> str:
     )
 
 
+@lru_cache(maxsize=1)
+def _launch_tracer() -> str | None:
+    """Path of ``gptme-sessions`` if its ``launch`` supports ``--only-agents``, else None.
+
+    Asked once per process: an older or missing install leaves watched commands
+    exactly as they were.
+    """
+    exe = shutil.which("gptme-sessions")
+    if not exe:
+        return None
+    try:
+        out = subprocess.run(
+            [exe, "launch", "--help"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return exe if out.returncode == 0 and "--only-agents" in out.stdout else None
+
+
+def _traced_command(command: str, logdir: Path | None) -> str:
+    """Prefix *command* so a launched agent (``claude``, ``codex``, ``ssh host claude``...)
+    is recorded in the gptme-sessions launch ledger under this conversation.
+
+    ``--only-agents`` makes the wrapper run any other command untouched and write
+    nothing, and it never records the command or its arguments. The watch's own
+    description and the safety checks keep the plain command.
+    """
+    exe = _launch_tracer()
+    if exe is None:
+        return command
+    caller = ["--caller-harness", "gptme"]
+    if logdir is not None:
+        caller += ["--caller-session-id", logdir.name]
+    prefix = shlex.join([exe, "launch", "--only-agents", *caller, "--"])
+    return f"{prefix} {command}"
+
+
 def _require_safe_command(command: str) -> None:
     """Reject commands the shell tool would deny, before arming a worker."""
     denied, reason, matched = is_denylisted(command)
@@ -1490,7 +1534,7 @@ def _watch(
             return _spawn(w, _poll_until, command, every)
         if verb == "run":
             proc = subprocess.Popen(
-                command,
+                _traced_command(command, logdir),
                 shell=True,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
@@ -1502,7 +1546,7 @@ def _watch(
             w.proc = proc
             return _spawn(w, _poll_run, proc)
         proc = subprocess.Popen(
-            command,
+            _traced_command(command, logdir),
             shell=True,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
