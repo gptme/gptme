@@ -145,6 +145,32 @@ def test_leftovers_of_a_closed_gptme_go_and_a_running_download_stays(
     assert {p.name for p in root.iterdir()} == {win_bash._VERSION, "unpack-running"}
 
 
+def test_a_download_that_a_scanner_holds_open_goes_with_a_later_attempt(
+    root, web, monkeypatch
+):
+    real_rmtree = win_bash.shutil.rmtree
+
+    def held(path, ignore_errors=False):  # deletes all but the file held open
+        real_rmtree(path / "git", ignore_errors=ignore_errors)
+        (path / win_bash._IN_USE).unlink(missing_ok=True)
+
+    def fail(archive, target):
+        target.mkdir()
+        raise RuntimeError("the unpacked bash does not run")
+
+    monkeypatch.setattr(win_bash, "_unpack", fail)
+    monkeypatch.setattr(win_bash.shutil, "rmtree", held)
+    for left in (1, 2):  # still held at the second attempt
+        with pytest.raises(RuntimeError, match="does not run"):
+            win_bash.install_bash(DOWNLOAD)
+        assert len(list(root.iterdir())) == left
+
+    monkeypatch.setattr(win_bash.shutil, "rmtree", real_rmtree)
+    with pytest.raises(RuntimeError, match="does not run"):
+        win_bash.install_bash(DOWNLOAD)
+    assert list(root.iterdir()) == []
+
+
 def test_a_full_disk_is_said_before_the_download(root, monkeypatch):
     _answer(monkeypatch, YES)
     monkeypatch.setattr(

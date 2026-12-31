@@ -13,6 +13,7 @@ has ``ash`` instead of bash. It is downloaded from the Git for Windows project
 rather than shipped in the installer, which it would double in size.
 """
 
+import contextlib
 import hashlib
 import logging
 import os
@@ -122,6 +123,14 @@ def _move_into_place(source: Path, target: Path) -> None:
             time.sleep(0.5)
 
 
+def _discard(work: Path) -> None:
+    """Remove a download directory, or mark what is left for the next attempt."""
+    shutil.rmtree(work, ignore_errors=True)
+    if work.exists():  # a virus scanner holds a file open; see _move_into_place
+        with contextlib.suppress(OSError):
+            (work / _IN_USE).touch()
+
+
 def _remove_leftovers(root: Path) -> None:
     """Remove what a gptme that was closed during the download left behind."""
     for in_use in root.glob(f"unpack-*/{_IN_USE}"):
@@ -130,11 +139,14 @@ def _remove_leftovers(root: Path) -> None:
             in_use.unlink()
         except OSError:
             continue
-        shutil.rmtree(in_use.parent, ignore_errors=True)
+        _discard(in_use.parent)
 
 
 def install_bash(download: _Download) -> None:
-    """Download, check and unpack bash. Leaves nothing behind when it fails."""
+    """Download, check and unpack bash.
+
+    What a failed attempt cannot remove yet goes with the next one.
+    """
     root = _install_root()
     with _install_lock:
         if installed_bash():
@@ -153,7 +165,7 @@ def install_bash(download: _Download) -> None:
                 _unpack(archive, work / "git")
                 _move_into_place(work / "git", root / _VERSION)
         finally:
-            shutil.rmtree(work, ignore_errors=True)
+            _discard(work)
 
 
 def offer_bash() -> str | None:
