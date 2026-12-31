@@ -363,7 +363,7 @@ class TestCostAwarenessIntegration:
         CostTracker.record(
             CostEntry(
                 timestamp=time.time() - 600,
-                model="claude-sonnet-4-6",
+                model="anthropic/claude-sonnet-4-6",
                 input_tokens=100,
                 output_tokens=50,
                 cache_read_tokens=0,
