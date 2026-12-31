@@ -1,4 +1,4 @@
-import { useCallback, useRef, type MutableRefObject } from 'react';
+import { useCallback, useMemo, useRef, type MutableRefObject } from 'react';
 import type { Virtualizer } from '@tanstack/react-virtual';
 
 /** A character in the transcript and where it sat relative to the viewport top. */
@@ -7,6 +7,28 @@ interface Anchor {
   offset: number;
   top: number;
 }
+
+/** A message in view when the log was replaced, and where its row began. */
+interface MessageAnchor {
+  message: number;
+  top: number;
+}
+
+/** The virtual row that shows a message (absolute index), -1 if none does. */
+type RowOfMessage = (message: number) => number;
+
+export interface ReadingAnchor {
+  /** Ref for the virtual list element, a direct child of the scroll container. */
+  listRef: (list: HTMLElement | null) => void;
+  /** Call before a replaced log is rendered, while the old rows are still there. */
+  beforeReplace: () => void;
+  /** Call once the replaced log is in the document. */
+  afterReplace: (rowOf: RowOfMessage) => void;
+  /** The app moves the view itself: stop holding the reader's place. */
+  release: () => void;
+}
+
+type Controls = Omit<ReadingAnchor, 'listRef'>;
 
 // Frames without movement before the layout counts as settled, and the most
 // frames to wait for that after the last width change.
@@ -103,23 +125,28 @@ function findAnchorChar(list: Element, top: number): Line | null {
  * character is kept until the reader scrolls, so closing the panel again lands
  * exactly where it started. A reader at the bottom stays at the bottom.
  *
- * Returns a ref for the virtual list element, a direct child of the scroll
- * container. Jumps aimed at another conversation's pane are ignored, so split
+ * A replaced log (e.g. the whole history after a reconnect) mounts new rows, so
+ * no character survives it. There the message at the top of the viewport is held
+ * instead, by its index in the conversation.
+ *
+ * Jumps aimed at another conversation's pane are ignored, so split
  * panes keep their own held place.
  */
 export function useReadingAnchor<TScroll extends Element, TItem extends Element>(
   virtualizerRef: MutableRefObject<Virtualizer<TScroll, TItem>>,
   conversationId: string,
   isStreaming: () => boolean
-): (list: HTMLElement | null) => void {
+): ReadingAnchor {
+  const controlsRef = useRef<Controls | null>(null);
   const cleanupRef = useRef<(() => void) | null>(null);
   const isStreamingRef = useRef(isStreaming);
   isStreamingRef.current = isStreaming;
 
-  return useCallback(
+  const listRef = useCallback(
     (list: HTMLElement | null) => {
       cleanupRef.current?.();
       cleanupRef.current = null;
+      controlsRef.current = null;
       const container = list?.parentElement;
       if (!list || !container || typeof ResizeObserver === 'undefined') return;
       // The minimap and scroll-to-bottom button sit beside the viewport.
@@ -132,6 +159,10 @@ export function useReadingAnchor<TScroll extends Element, TItem extends Element>
       // scrolled to a restored position.
       let atBottom = container.scrollHeight - container.scrollTop - container.clientHeight <= 1;
       let anchor: Anchor | null = null;
+      // Messages in view before the log was replaced, top one first. Set only
+      // from then until the hold that follows it ends.
+      let messages: MessageAnchor[] = [];
+      let rowOf: RowOfMessage | null = null;
       let holdFrame: number | null = null;
       let stableFrames = 0;
       let frames = 0;
@@ -180,7 +211,37 @@ export function useReadingAnchor<TScroll extends Element, TItem extends Element>
         anchor = found && top !== null ? { node: found.node, offset: found.offset, top } : null;
       };
 
+      const visibleMessages = () => {
+        const { top, bottom } = container.getBoundingClientRect();
+        return [...list.querySelectorAll<HTMLElement>('[data-message-index]')].flatMap((row) => {
+          const rect = row.getBoundingClientRect();
+          return rect.height > 0 && rect.bottom > top && rect.top < bottom
+            ? [{ message: Number(row.dataset.messageIndex), top: rect.top - top }]
+            : [];
+        });
+      };
+
+      // The first of those messages that the new log still shows.
+      const heldMessage = () => messages.find(({ message }) => rowOf && rowOf(message) >= 0);
+
+      const restoreMessage = (held: MessageAnchor) => {
+        const row = list.querySelector(`[data-message-index="${held.message}"]`);
+        const before = container.scrollTop;
+        if (row) {
+          const top = row.getBoundingClientRect().top - container.getBoundingClientRect().top;
+          if (Math.abs(top - held.top) < 1) return false;
+          container.scrollTop += top - held.top;
+        } else {
+          // Not rendered yet: go to about where it is. The next frame corrects it.
+          const start = virtualizerRef.current.getOffsetForIndex(rowOf!(held.message), 'start');
+          if (start) container.scrollTop = start[0] - held.top;
+        }
+        return container.scrollTop !== before;
+      };
+
       const restore = () => {
+        const held = heldMessage();
+        if (held) return restoreMessage(held);
         if (atBottom) {
           const bottom = container.scrollHeight - container.clientHeight;
           if (Math.abs(bottom - container.scrollTop) < 1) return false;
@@ -203,9 +264,15 @@ export function useReadingAnchor<TScroll extends Element, TItem extends Element>
       // found. Holding anyway would switch off the browser's and the
       // virtualizer's own corrections for nothing.
       const anchorLost = () =>
-        !atBottom && (!anchor || anchorTop(anchor.node, anchor.offset) === null);
+        !atBottom && !heldMessage() && (!anchor || anchorTop(anchor.node, anchor.offset) === null);
 
       const release = () => {
+        if (rowOf) {
+          // From here on a character of the new rows can be held again.
+          messages = [];
+          rowOf = null;
+          anchor = null;
+        }
         if (holdFrame === null) return;
         cancelAnimationFrame(holdFrame);
         holdFrame = null;
@@ -213,6 +280,21 @@ export function useReadingAnchor<TScroll extends Element, TItem extends Element>
         virtualizerRef.current.shouldAdjustScrollPositionOnItemSizeChange = undefined;
         scrollTop = container.scrollTop;
         scrollHeight = container.scrollHeight;
+        if (!anchor) remember();
+      };
+
+      controlsRef.current = {
+        beforeReplace: () => {
+          // A second replacement before the first has settled: the place is known.
+          if (!rowOf) messages = visibleMessages();
+        },
+        afterReplace: (find) => {
+          if (messages.length === 0) return;
+          rowOf = find;
+          atBottom = false;
+          hold();
+        },
+        release,
       };
 
       // The app is about to move the view itself, and may change the width in the
@@ -331,5 +413,15 @@ export function useReadingAnchor<TScroll extends Element, TItem extends Element>
       };
     },
     [virtualizerRef, conversationId]
+  );
+
+  return useMemo(
+    () => ({
+      listRef,
+      beforeReplace: () => controlsRef.current?.beforeReplace(),
+      afterReplace: (rowOf) => controlsRef.current?.afterReplace(rowOf),
+      release: () => controlsRef.current?.release(),
+    }),
+    [listRef]
   );
 }

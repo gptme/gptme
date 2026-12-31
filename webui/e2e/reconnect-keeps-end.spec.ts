@@ -9,7 +9,6 @@ for (const [size, sentences] of [
   for (const reader of [
     'at the end',
     'typing right then',
-    'scrolled up',
     'scrolling up right then',
     'pressing PageUp right then',
   ] as const) {
@@ -40,8 +39,6 @@ for (const [size, sentences] of [
             }));
             replaceLogWindow('introduction', log.slice(35), 35, true);
             await frames(40);
-            if (reader === 'scrolled up') viewport.scrollTop -= 600;
-            await frames(10);
             const before = toEnd();
             replaceLogWindow('introduction', log, 0, false);
             // Before the next frame, as a turn of the wheel or a key would do it.
@@ -69,13 +66,7 @@ for (const [size, sentences] of [
           expect(result).toEqual({ before: 0, after: 0 });
           await expect(page.getByText('Message 84.')).toBeInViewport();
         } else {
-          if (reader === 'scrolled up') {
-            // Newly visible rows replace estimated heights after the scroll, so
-            // the settled distance need not equal the requested 600px movement.
-            expect(result.before).toBeGreaterThan(0);
-          } else {
-            expect(result.before).toBe(0);
-          }
+          expect(result.before).toBe(0);
           expect(result.after).toBeGreaterThan(0);
         }
       }

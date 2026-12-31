@@ -77,7 +77,7 @@ function setup(options: { height?: number; streaming?: boolean } = {}) {
   const { result } = renderHook(() =>
     useReadingAnchor({ current: virtualizer }, 'c', () => options.streaming ?? true)
   );
-  result.current(list);
+  result.current.listRef(list);
 
   const scrollTo = (top: number) => {
     layout.scrollTop = top;
@@ -90,7 +90,7 @@ function setup(options: { height?: number; streaming?: boolean } = {}) {
     resizeCallback();
   };
 
-  return { layout, container, row, virtualizer, scrollTo, resize, ref: result.current };
+  return { layout, container, row, virtualizer, scrollTo, resize, ref: result.current.listRef };
 }
 
 let resizeCallback: () => void;
@@ -345,7 +345,7 @@ describe('useReadingAnchor', () => {
     const { result } = renderHook(() =>
       useReadingAnchor({ current: {} as Virtualizer<Element, Element> }, 'c', () => false)
     );
-    result.current(container.firstElementChild as HTMLElement);
+    result.current.listRef(container.firstElementChild as HTMLElement);
     scrollTo(300);
     resize(600, 70);
     expect(container.style.overflowAnchor).toBe('none');
@@ -367,7 +367,7 @@ describe('useReadingAnchor', () => {
     const { result } = renderHook(() =>
       useReadingAnchor({ current: {} as Virtualizer<Element, Element> }, 'c', () => false)
     );
-    result.current(container.firstElementChild as HTMLElement);
+    result.current.listRef(container.firstElementChild as HTMLElement);
     scrollTo(300);
     resize(600, 70);
 
