@@ -133,6 +133,32 @@ def test_another_process_with_the_number_of_an_old_job_is_left_alone(
 
 
 @pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="needs /proc")
+def test_a_command_cannot_name_a_process_of_somebody_else(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CDPATH", raising=False)
+    register = MagicMock()
+    monkeypatch.setattr(shell_tool, "register_background_job", register)
+    other = subprocess.Popen(["sleep", "60"])
+    shell = shell_tool.ShellSession(cwd=str(tmp_path))
+    try:
+        ticks = shell_tool._proc_start_ticks(other.pid)
+        shell.run(
+            f"__gptme_prior_jobs=' /5 1/2/3 7/ / {other.pid}/{ticks}'", output=False
+        )
+        shell_tool._finish_worker_shell(shell)
+        # No job, so nothing to wait for, and the malformed words did no harm.
+        register.assert_not_called()
+        assert not shell._prior_jobs
+        assert shell._closed
+        assert other.poll() is None
+    finally:
+        shell.close()
+        other.kill()
+        other.wait()
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="needs /proc")
 def test_numbers_of_old_jobs_are_not_exported(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

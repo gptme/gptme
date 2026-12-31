@@ -3075,13 +3075,21 @@ class ShellSession:
             logger.warning(f"Error terminating process: {e}")
 
     def adopt_prior_jobs(self, jobs: Iterable[str]) -> None:
-        """Track jobs, as PID/START_TICKS, of a bash that another one replaced."""
+        """Track jobs, as PID/START_TICKS, of a bash that another one replaced.
+
+        The numbers come from a shell variable, which any command can set, and close()
+        kills these jobs. `exec` keeps the process, so real ones are still its children.
+        """
         with self._lifecycle_lock:
+            children = set(_child_pids(_command_parent_pid(self.process.pid)))
             for job in jobs:
-                pid, _, ticks = job.partition("/")
+                match = re.fullmatch(r"([0-9]{1,18})/([0-9]{1,18})", job)
+                if match is None:
+                    continue
+                pid, ticks = int(match[1]), int(match[2])
                 # A finished job's number may belong to another process by now.
-                if ticks and _proc_start_ticks(int(pid)) == int(ticks):
-                    self._prior_jobs[int(pid)] = int(ticks)
+                if pid in children and _proc_start_ticks(pid) == ticks:
+                    self._prior_jobs[pid] = ticks
 
     def _live_prior_jobs(self) -> list[int]:
         """Check identity and ignore zombies reparented to a slow reaper."""
