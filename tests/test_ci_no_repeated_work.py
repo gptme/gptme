@@ -303,8 +303,9 @@ def test_webui_master_changes_gate_behavior(tmp_path: Path) -> None:
     repo_dir = tmp_path / "repo"
     repo_dir.mkdir()
 
+    clean_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     git_env = {
-        **os.environ,
+        **clean_env,
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": "/dev/null",
         "GIT_AUTHOR_NAME": "CI",
@@ -349,7 +350,9 @@ def test_webui_master_changes_gate_behavior(tmp_path: Path) -> None:
         gh_out = case_dir / "github_output.txt"
         gh_out.write_text("")
         env = {
-            **os.environ,
+            **clean_env,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
             "PATH": f"{bin_dir}:{os.environ['PATH']}",
             "HEAD_SHA": head_sha,
             "CURRENT_RUN_ID": "9999",
