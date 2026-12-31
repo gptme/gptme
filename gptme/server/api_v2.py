@@ -2972,7 +2972,7 @@ class _ConversationCreate(NamedTuple):
     messages: list[
         tuple[Literal["system", "user", "assistant"], str, datetime, list[str]]
     ]
-    prompt: str
+    prompt: str | None
     # The request asked for the default "@log" workspace, which is resolved
     # under the conversation lock (see _create_conversation).
     workspace_is_log: bool = False
@@ -3066,8 +3066,8 @@ def _parse_conversation_create(
     config_raw = req_json.get("config", {})
     if not isinstance(config_raw, dict):
         return flask.jsonify({"error": "'config' must be an object"}), 400
-    prompt = req_json.get("prompt", "full")
-    if not isinstance(prompt, str):
+    prompt = req_json.get("prompt")
+    if "prompt" in req_json and not isinstance(prompt, str):
         return flask.jsonify({"error": "'prompt' must be a string"}), 400
 
     # Load or create the chat config, overriding values from request config if provided
@@ -3210,6 +3210,9 @@ def _create_conversation(
         # Unknown tool names were rejected before the lock, in _parse_conversation_create.
         try:
             chat_config = ChatConfig.load_or_create(logdir, request_config)
+            if prompt is None:
+                project = get_project_config(chat_config.workspace)
+                prompt = (project.system if project else None) or "full"
             # Default tools before building the prompt so it only advertises tools the
             # conversation will actually have.
             if _tools_unset(chat_config.tools):

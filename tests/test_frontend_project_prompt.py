@@ -1,0 +1,113 @@
+"""New frontend sessions use the workspace's system prompt selection."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import TYPE_CHECKING
+from unittest.mock import patch
+from uuid import uuid4
+
+import pytest
+from click.testing import CliRunner
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from flask.testing import FlaskClient
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    (tmp_path / "gptme.toml").write_text(
+        '[prompt]\nsystem = "short"\n', encoding="utf-8"
+    )
+    return tmp_path
+
+
+def _create(client: FlaskClient, project: Path, **options) -> list[dict]:
+    cid = f"project-prompt-{uuid4().hex}"
+    response = client.put(
+        f"/api/v2/conversations/{cid}",
+        json={
+            "config": {"chat": {"workspace": str(project), "tools": []}},
+            **options,
+        },
+    )
+    assert response.status_code == 200, response.get_json()
+    return client.get(f"/api/v2/conversations/{cid}").get_json()["log"]
+
+
+def test_server_defaults_to_project_prompt(client: FlaskClient, project: Path) -> None:
+    default = _create(client, project)
+    explicit = _create(client, project, prompt="short")
+    assert default[0]["content"] == explicit[0]["content"]
+
+
+@pytest.mark.parametrize("prompt", ["full", "Custom system instructions", "none"])
+def test_server_explicit_prompt_wins(
+    client: FlaskClient, project: Path, prompt: str
+) -> None:
+    from gptme.prompts import get_prompt
+
+    with patch("gptme.server.api_v2.get_prompt", wraps=get_prompt) as build_prompt:
+        _create(client, project, prompt=prompt)
+    assert build_prompt.call_args.kwargs["prompt"] == prompt
+
+
+def test_server_prompt_default_is_scoped_to_workspace(
+    client: FlaskClient, project: Path
+) -> None:
+    from gptme.prompts import get_prompt
+
+    other = project / "other"
+    other.mkdir()
+    with patch("gptme.server.api_v2.get_prompt", wraps=get_prompt) as build_prompt:
+        _create(client, project)
+        _create(client, other)
+    assert [call.kwargs["prompt"] for call in build_prompt.call_args_list] == [
+        "short",
+        "full",
+    ]
+
+
+@pytest.mark.parametrize("prompt", [None, 42, True, {}])
+def test_server_rejects_explicit_non_string_prompt(
+    client: FlaskClient, prompt: object
+) -> None:
+    response = client.put(
+        f"/api/v2/conversations/bad-prompt-{uuid4().hex}", json={"prompt": prompt}
+    )
+    assert response.status_code == 400
+    assert response.get_json()["error"] == "'prompt' must be a string"
+
+
+def test_tui_new_conversation_uses_project_prompt(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("textual")
+    from gptme.tui import main as tui_main
+    from gptme.tui.app import GptmeApp
+
+    monkeypatch.setattr(tui_main, "init", lambda *args, **kwargs: None)
+    monkeypatch.setattr(GptmeApp, "run", lambda self: None)
+    with patch.object(tui_main, "get_prompt", return_value=[]) as build_prompt:
+        result = CliRunner().invoke(
+            tui_main.main,
+            ["--name", f"project-prompt-{uuid4().hex}", "--workspace", str(project)],
+        )
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert build_prompt.call_args.kwargs["prompt"] == "short"
+
+
+def test_acp_new_session_uses_project_prompt(project: Path) -> None:
+    pytest.importorskip("acp")
+    from gptme.acp.agent import GptmeAgent
+
+    agent = GptmeAgent()
+    agent._tools = []
+    with patch("gptme.acp.agent.get_prompt", return_value=[]) as build_prompt:
+        result = asyncio.run(agent.new_session(cwd=str(project), mcp_servers=[]))
+    try:
+        assert build_prompt.call_args.kwargs["prompt"] == "short"
+    finally:
+        agent._cleanup_session(result.session_id)
