@@ -45,7 +45,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._send("Blåbärssylt".encode("latin-1"), "text/plain; charset=latin-1")
         elif path == "/json":
             self._send(b'{"version": "1.2"}', "application/json")
-        elif path == "/pdf":
+        elif path in ("/pdf", "/file.pdf"):
             self._send(b"%PDF-1.4", "application/pdf")
         elif path == "/binary":
             self._send(b"\x00\x01", "application/zip")
@@ -67,10 +67,11 @@ class _Handler(BaseHTTPRequestHandler):
             other = "localhost/json" if host == "127.0.0.1" else "127.0.0.1/bounce"
             name, to = other.split("/")
             self._send(b"", "text/plain", 302, Location=f"http://{name}:{port}/{to}")
-        elif path in ("/endless", "/endless-pdf"):
-            self.send_response(200)
+        elif path.startswith("/endless"):
+            self.send_response(302 if path == "/endless-redirect" else 200)
             kind = "application/pdf" if path.endswith("pdf") else "text/plain"
             self.send_header("Content-Type", kind)
+            self.send_header("Location", "/json")  # counts for a redirect only
             self.end_headers()
             try:
                 while True:
@@ -174,6 +175,12 @@ def test_page_that_never_ends_stops_at_the_deadline(site, monkeypatch):
     assert "cut off after 1 seconds" in text
 
 
+def test_the_body_of_a_redirect_is_not_read(site):
+    start = time.monotonic()
+    assert browser.read_url(site + "/endless-redirect").endswith('{"version": "1.2"}')
+    assert time.monotonic() - start < 5
+
+
 def test_redirect_is_followed_and_named(site):
     text = browser.read_url(site + "/redirect")
 
@@ -181,13 +188,7 @@ def test_redirect_is_followed_and_named(site):
     assert '{"version": "1.2"}' in text
 
 
-@pytest.fixture
-def get_only(monkeypatch):
-    """Skip the HEAD check for PDFs, so that the reader's own request is tested."""
-    monkeypatch.setattr(browser, "_is_pdf_url", lambda url: False)
-
-
-def test_redirect_to_a_host_that_is_not_allowed_is_not_followed(site, get_only):
+def test_redirect_to_a_host_that_is_not_allowed_is_not_followed(site):
     set_session_allow_hosts(["localhost"])
     try:
         with pytest.raises(ValueError, match="allowed-hosts"):
@@ -196,7 +197,7 @@ def test_redirect_to_a_host_that_is_not_allowed_is_not_followed(site, get_only):
         set_session_allow_hosts(None)
 
 
-def test_the_requested_url_itself_is_checked(site, get_only):
+def test_the_requested_url_itself_is_checked(site):
     set_session_allow_hosts(["example.com"])
     try:
         with pytest.raises(ValueError, match="allowed-hosts"):
@@ -205,9 +206,7 @@ def test_the_requested_url_itself_is_checked(site, get_only):
         set_session_allow_hosts(None)
 
 
-def test_local_start_does_not_open_the_network_to_a_later_public_hop(
-    site, monkeypatch, get_only
-):
+def test_local_start_does_not_open_the_network_to_a_later_public_hop(site, monkeypatch):
     # localhost (inside) redirects to 127.0.0.1 playing a public host, which
     # redirects back inside. The second hop comes from outside and is refused.
     monkeypatch.setattr(
@@ -226,9 +225,7 @@ def test_blank_lines_go_but_code_keeps_them():
     assert "a\n\n\n\nb" in text
 
 
-def test_public_page_cannot_redirect_into_the_local_network(
-    site, monkeypatch, get_only
-):
+def test_public_page_cannot_redirect_into_the_local_network(site, monkeypatch):
     # The test server stands in for both sides: "localhost" plays the public host.
     monkeypatch.setattr(
         plain, "_addresses_are_public", lambda url: ["127.0.0.1" not in url]
@@ -268,9 +265,8 @@ def test_only_a_wholly_local_start_may_redirect_inside(monkeypatch, start, follo
             plain.refuse_redirect_into_local_network("http://start/", "http://inside/")
 
 
-def test_max_pages_reaches_a_pdf_the_head_check_missed(site, monkeypatch):
+def test_max_pages_reaches_a_pdf_that_only_the_response_names(site, monkeypatch):
     seen = []
-    monkeypatch.setattr(browser, "_is_pdf_url", lambda url: False)
     monkeypatch.setattr(
         browser,
         "_read_pdf_url",
@@ -284,20 +280,21 @@ def test_max_pages_reaches_a_pdf_the_head_check_missed(site, monkeypatch):
     assert seen == [(0, b"%PDF-1.4")]
 
 
-@pytest.mark.parametrize("head_check", [True, False])
-def test_a_pdf_has_size_and_time_limits(site, monkeypatch, head_check):
-    # Both ways in: the URL or HEAD says PDF, or only the GET's response does.
-    if not head_check:
-        monkeypatch.setattr(browser, "_is_pdf_url", lambda url: False)
+@pytest.mark.parametrize(
+    ("short", "endless"),
+    [("/file.pdf", "/endless.pdf"), ("/pdf", "/endless-pdf")],
+)
+def test_a_pdf_has_size_and_time_limits(site, monkeypatch, short, endless):
+    # Both ways in: the URL says PDF, or only the response does.
     monkeypatch.setattr(browser, "has_pypdf", True)
     monkeypatch.setattr(plain, "MAX_PDF_BYTES", 4)
-    assert browser.read_url(site + "/pdf").startswith(
+    assert browser.read_url(site + short).startswith(
         "Error reading PDF: it stopped after 0 MB"
     )
     monkeypatch.setattr(plain, "MAX_PDF_BYTES", 50 * 2**20)
     monkeypatch.setattr(plain, "MAX_PDF_SECONDS", 1)
     started = time.monotonic()
-    result = browser.read_url(site + "/endless-pdf")
+    result = browser.read_url(site + endless)
     assert result == "Error reading PDF: it stopped after 1 seconds"
     assert time.monotonic() - started < 10
 
@@ -346,7 +343,7 @@ def test_version_and_date_from_metadata_and_no_xml_noise():
     assert "A time tracker." in text
 
 
-def test_redirects_count_against_the_time_limit(site, monkeypatch, get_only):
+def test_redirects_count_against_the_time_limit(site, monkeypatch):
     monkeypatch.setattr(plain, "MAX_SECONDS", -1)
 
     with pytest.raises(RuntimeError, match="took too long"):

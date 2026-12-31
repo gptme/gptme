@@ -174,6 +174,9 @@ def _request_allowlisted(
     """
     method = method.upper()
     session = requests.Session()
+    # We follow redirects ourselves. Even with allow_redirects=False, requests reads
+    # a redirect's whole body, however long, to prepare the next request.
+    session.get_redirect_target = lambda resp: None  # type: ignore[method-assign]
 
     try:
         response: requests.Response = session.request(
