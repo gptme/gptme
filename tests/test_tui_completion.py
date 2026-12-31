@@ -406,7 +406,7 @@ async def test_real_confirmation_defers_completion(tmp_path, monkeypatch):
     def model(log, **kwargs):
         calls.append(1)
         if len(calls) == 1:
-            app._tui_confirm_hook(ToolUse("shell", [], "touch confirmed"))
+            app._tui_confirm_hook(ToolUse("shell", [], "echo confirmed"))
         yield Message("assistant", "done")
 
     monkeypatch.setattr("gptme.tui.app.step", model)

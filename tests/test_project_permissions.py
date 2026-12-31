@@ -572,6 +572,24 @@ def terminal(ws, monkeypatch):
     return cli_confirm.cli_confirm_hook, asked, answers
 
 
+@pytest.mark.parametrize("remembered", [False, True])
+@pytest.mark.parametrize(
+    "command",
+    ["cat a.py", "grep -rn x .", "find . -name a.py", "echo hi", "cat a.py | head -1"],
+)
+def test_terminal_reads_keep_their_normal_confirmation(
+    terminal, ws, command, remembered
+):
+    hook, asked, answers = terminal
+    if remembered:
+        allow(ws, ("pytest",))
+    answers.append("n")
+    result = hook(ToolUse("shell", [], command))
+    assert result.action == "skip"
+    assert len(asked) == 1
+    assert "/p/" not in asked[0]
+
+
 def test_terminal_asks_once_and_the_list_removes_it(terminal, ws, capsys):
     from gptme.commands.base import CommandContext
     from gptme.commands.meta import cmd_permissions
@@ -662,6 +680,15 @@ def test_server_follows_the_same_answers(ws):
     assert assess_tool_risk(ToolUse("save", ["a.py"], "y"), ws) is not None
     assert assess_tool_risk(ToolUse("shell", [], "ls -R"), ws) is None
     assert assess_tool_risk(ToolUse("shell", [], "ls -RL"), ws) is None
+
+
+def test_forget_schema_requires_an_explicit_rule():
+    from gptme.server.project_permissions_api import ForgetRequest
+
+    schema = ForgetRequest.model_json_schema()
+    assert set(schema["required"]) == {"project", "rule"}
+    assert ForgetRequest(project="/project", rule=None).rule is None
+    assert ForgetRequest(project="/project", rule=["pytest"]).rule == ["pytest"]
 
 
 def test_web_keeps_only_what_was_shown_lists_and_removes_it(ws, monkeypatch):

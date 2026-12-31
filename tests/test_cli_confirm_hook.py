@@ -80,7 +80,7 @@ def test_get_lang_for_append_plus_only_diff() -> None:
     assert _get_lang_for_tool("append", content) == "diff"
 
 
-@pytest.mark.parametrize("command", ["rm old.txt", "make build"])
+@pytest.mark.parametrize("command", ["echo hi", "rm old.txt", "make build"])
 def test_ctrl_d_at_the_question_declines(monkeypatch, tmp_path, command) -> None:
     """gptme/gptme#7675: Ctrl-D was logged as a tool error without a reason."""
     from gptme.hooks import cli_confirm

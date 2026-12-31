@@ -52,7 +52,7 @@ class ProjectPermissionsResponse(BaseModel):
 
 class ForgetRequest(BaseModel):
     project: str
-    rule: list[str] | None = Field(None, description="Null stands for file changes")
+    rule: list[str] | None = Field(..., description="Null stands for file changes")
 
 
 @project_permissions_api.route(

@@ -443,7 +443,9 @@ def _assess_command(command: str, root: Path, cwd: Path) -> Verdict:
     if used:
         names = " and ".join(f"`{shlex.join(rule)}`" for rule in dict.fromkeys(used))
         return Verdict(reason=f"you allowed {names} in this project")
-    return Verdict(reason="only reads the project")
+    # With no remembered program involved, keep the caller's normal read-only
+    # policy; the server's classifier must not silently enable it in the CLI/TUI.
+    return Verdict()
 
 
 def rule_for(words: list[str], root: Path, cwd: Path) -> Rule | None:
