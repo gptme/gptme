@@ -7,6 +7,7 @@ import {
   detectPlatform,
   highlightPlatform,
   isComplete,
+  macFallback,
   pickReleases,
   refreshReleases,
   renderReleases,
@@ -82,6 +83,65 @@ test("a stable release still uploading any platform's installers is incomplete",
     assert.equal(isComplete(releases), false, String(missing));
   }
   assert.equal(isComplete([]), false);
+});
+
+// A release goes out without waiting for the Mac app, which is built and
+// notarized last. Mac visitors keep getting the previous version's disk image.
+function withoutMac(): Release[] {
+  const releases = fixture();
+  const { stable } = pickReleases(releases);
+  // v0.39.0 becomes the newest stable without a .dmg; the older one has it.
+  stable!.tag_name = "v0.41.2";
+  stable!.published_at = "2026-12-31T00:00:00Z";
+  stable!.assets = stable!.assets.filter((a) => !/\.dmg$/i.test(a.name));
+  const previous: Release = {
+    tag_name: "v0.41.1",
+    prerelease: false,
+    draft: false,
+    published_at: "2026-12-20T00:00:00Z",
+    assets: [{ name: "gptme_0.41.1_aarch64.dmg", size: 5e7, browser_download_url: "https://example.invalid/v0.41.1/gptme_0.41.1_aarch64.dmg" }],
+  };
+  return [...releases, previous];
+}
+
+const macCard = (html: string) => /data-platform="macOS".*?<ul[^>]*>(.*?)<\/ul>/.exec(html)![0];
+
+test("a stable release without a Mac app offers the previous version's, labelled with it", () => {
+  const html = renderReleases(withoutMac());
+  assert.deepEqual(tags(html).slice(0, 1), ["v0.41.2"]);
+  const mac = macCard(html);
+  assert.deepEqual(links(mac), [
+    "https://example.invalid/v0.41.1/gptme_0.41.1_aarch64.dmg",
+    ...links(mac).slice(1), // the server-only tarball of the new release
+  ]);
+  assert.match(mac, /data-recommended[^>]*>Disk image \(\.dmg\), 0\.41\.1</);
+  assert.match(mac, /v0\.41\.2 Mac app is still being built; this is v0\.41\.1/);
+});
+
+test("the previous version's Mac file goes away once the release has its own", () => {
+  const releases = withoutMac();
+  const { stable } = pickReleases(releases);
+  stable!.assets.push({ name: "gptme_0.41.2_aarch64.dmg", size: 6e7, browser_download_url: "https://example.invalid/v0.41.2/gptme_0.41.2_aarch64.dmg" });
+  assert.equal(macFallback(releases), undefined);
+  const mac = macCard(renderReleases(releases));
+  assert.ok(links(mac).includes("https://example.invalid/v0.41.2/gptme_0.41.2_aarch64.dmg"));
+  assert.ok(!mac.includes("v0.41.1"));
+});
+
+test("no Mac fallback from a prerelease, a draft, a newer release, or when there is nothing older", () => {
+  assert.equal(macFallback(withoutMac())?.release.tag_name, "v0.41.1");
+  for (const [field, value] of [
+    ["prerelease", true],
+    ["draft", true],
+    ["published_at", "2027-01-01T00:00:00Z"],
+    ["assets", []],
+  ] as const) {
+    const releases = withoutMac();
+    Object.assign(releases.at(-1)!, { [field]: value });
+    // The other releases have no stable .dmg to fall back to (the dev builds' don't count).
+    assert.equal(macFallback(releases), undefined, field);
+    assert.ok(!macCard(renderReleases(releases)).includes(".dmg"), field);
+  }
 });
 
 test("no releases renders nothing, so the page keeps its link to GitHub", () => {
