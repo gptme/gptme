@@ -36,6 +36,40 @@ PRINTS = [
     "n=POS; n=${n}IXLY_CORRECT; set -a; : ${!n:=1}; grep -r . -l nd",
     "a=POS b=IXLY_CORRECT bash -ac 'read $a$b <<< 1; grep -r . -l nd'",
 ]
+# After `set -a`, each of these exports a name that is put together.
+ARITHMETIC = [
+    "let $a$b=1",
+    "(( $a$b=1 ))",
+    ": $(( $a$b=1 ))",
+    "(( $a$b++ ))",
+    ": $[ $a$b=1 ]",
+    "for (( $a$b=1; 0; )); do :; done",
+    "x[$a$b=1]=1",
+    "[[ $a$b=1 -eq 1 ]]",
+    "x=abc; : ${x:$a$b=1}",
+    "n=$a$b=1; (( n ))",
+    "n=$a$b=1; let n",
+    "n=$a$b=1; : $((n))",
+    "n=$a$b=1; x[n]=1",
+    "n=$a$b=1; [[ n -eq 1 ]]",
+    "n=$a$b=1; : ${a:n:1}",
+    "declare -i i; i=$a$b=1",
+    "n=POS; n+=IXLY_CORRECT=1; let n",
+    "n=(POS); n+=IXLY_CORRECT=1; [[ n -eq 1 ]]",
+    "printf -v n %s POS IXLY_CORRECT=1; let n",
+    "read n < <(echo POS-IXLY_CORRECT=1 | tr -d -); let n",
+    "let {POSI,A}XLY_CORRECT=1",
+]
+PRINTS += [
+    f"a=POS b=IXLY_CORRECT; set -a; {setup}; grep -r . -l nd" for setup in ARITHMETIC
+]
+PRINTS += [
+    "bash -c 'a=POS b=IXLY_CORRECT; set -a; let $a$b=1; grep -r . -l nd'",
+    "a=POS b=IXLY_CORRECT; shopt -so allexport; let $a$b=1; grep -r . -l nd",
+    "export {POSI,A}XLY_CORRECT=1; grep -r . -l nd",
+    "declare -x {POSI,A}XLY_CORRECT=1; grep -r . -l nd",
+    "set -k; grep -r . -l nd POSIXLY_CORRECT=1",
+]
 # Needs bash 4.3, which a Mac doesn't have.
 NAME_REFERENCE = (
     "a=POS b=IXLY_CORRECT; declare -n r=$a$b; r=1; export r; grep -r . -l nd"
@@ -62,6 +96,8 @@ HARMLESS = [
     "x=1; set -- $x; grep -r = nd --include=*.txt",
     'echo "$HOME"; grep -r = nd --include=*.txt',
     "set -a; . ./nd/a.txt; set +a; grep -r = nd --include=*.txt",
+    "set -a; [ -f x ] && { . ./x; }; set +a; grep -r = nd --include=*.txt",
+    'set -a; . ./nd/a.txt; set +a; cd "$PWD"; grep -r --include=*.txt = nd',
     "set -euo pipefail; grep -r . -l nd",
 ]
 

@@ -37,13 +37,16 @@ GREP_DIRECTORY_ACTIONS = frozenset({"read", "recurse", "skip"})
 GREP_SAME_OPTION = {"--fixed-regexp": "--fixed-strings", "--colour": "--color"}
 
 # Commands that set variables or options of the shell by a name in their arguments.
-_SETTERS = frozenset("declare env eval export local readonly set typeset".split())
-# These set a variable without exporting it, which matters after `set -a`.
-_ASSIGNERS = frozenset("getopts printf read wait".split())
+_SETTERS = frozenset("declare env eval export local readonly set shopt typeset".split())
 _SHELLS = frozenset("bash dash ksh sh zsh".split())
 _ALL_EXPORTED = re.compile(r"-[A-Za-z]*a[A-Za-z]*|allexport")
 # With `declare -n`, the name that is set stands in the value of another variable.
 _NAME_REFERENCE = re.compile(r"-[A-Za-z]*n[A-Za-z]*")
+# What can put a name together. After `set -a` any arithmetic can assign to it (`((`,
+# `let`, a subscript, `[[ n -eq 1 ]]`, also through the value of n), as can `read`.
+_PUTS_TOGETHER = re.compile(rb"[$`]|\+=|\{[^\s}]|<\(|printf")
+# After `set -k`, `grep x NAME=value` sets the variable instead of reading a file.
+_KEYWORD = re.compile(rb"\b(?:set|shopt)\b[^;\n]*?(?:\s-[A-Za-z]*k|keyword)")
 _ANSI_C_STRING = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.DOTALL)
 _EXPANSION = re.compile(r"\$\{[^{}]*\}|\$\([^()]*\)|`[^`]*`|\$\w+|\$[@*#?!$-]")
 
@@ -112,6 +115,8 @@ def _outside_searches(root: Any, readers: Iterable[str]) -> str:
     `grep -r GREP_OPTIONS .` searches for the name, it doesn't set the variable.
     """
     source = root.text or b""
+    if _KEYWORD.search(re.sub(rb"[\"'\\]", b"", source)):
+        readers = ()
     cuts: list[tuple[int, int]] = []
     for node in _commands(root):
         name = node.child_by_field_name("name")
@@ -143,7 +148,6 @@ def _outside_searches(root: Any, readers: Iterable[str]) -> str:
 def _exports_a_computed_name(root: Any) -> bool:
     """Whether a command may export something whose name the shell has yet to fill in."""
     exports_all = False
-    assigns = b"${!" in (root.text or b"")  # `${!name:=value}`
     for node in _commands(root):
         words = [
             re.sub(r"[\"'\\]", "", os.fsdecode(child.text or b""))
@@ -151,23 +155,22 @@ def _exports_a_computed_name(root: Any) -> bool:
         ]
         for index, word in enumerate(words):
             name, following = Path(word).name, words[index + 1 :]
-            if name == "set" or name in _SHELLS:
+            if name in {"set", "shopt"} or name in _SHELLS:
                 exports_all |= any(_ALL_EXPORTED.fullmatch(w) for w in following)
                 if exports_all and name in _SHELLS:
                     return True  # its script is read on its own, without this option
-            elif name in _ASSIGNERS:
-                assigns |= any(set("$`") & set(w) for w in following)
             if name not in _SETTERS:
                 continue
             if word == "set" and following[:1] == ["--"]:
                 break  # `set -- $words` sets the positional parameters only
-            if any(set("$`") & set(w.partition("=")[0]) for w in following):
+            names = [w.partition("=")[0].replace("{}", "") for w in following]
+            if any(set("$`{") & set(w) for w in names):
                 return True
             if name in {"declare", "local", "typeset"} and any(
                 _NAME_REFERENCE.fullmatch(w) for w in following
             ):
                 return True
-    return exports_all and assigns
+    return exports_all and bool(_PUTS_TOGETHER.search(root.text or b""))
 
 
 def grep_environment(roots: Iterable[Any], readers: Iterable[str]) -> tuple[bool, bool]:
