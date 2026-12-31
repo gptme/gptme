@@ -12,6 +12,7 @@ from gptme.lessons.installer import (
     check_dependencies,
     dependency_graph,
     get_manifest,
+    get_manifest_path,
     get_skills_dir,
     init_skill,
     install_skill,
@@ -295,6 +296,48 @@ class TestUninstallSkill:
         assert (staging / "old" / "SKILL.md").read_bytes() == (
             skill_dir / "SKILL.md"
         ).read_bytes()
+
+    @pytest.mark.parametrize(
+        "recorded",
+        [".", "test-skill/..", "other", "other/test-skill", "../test-skill", "missing"],
+    )
+    def test_uninstall_refuses_entry_that_is_not_its_own_directory(
+        self, skill_dir: Path, recorded: str
+    ):
+        install_skill(str(skill_dir))
+        skills_dir = get_skills_dir()
+        for path in ("other", "other/test-skill", "../test-skill"):
+            (skills_dir / path).mkdir()
+            (skills_dir / path / "SKILL.md").write_text("# Keep")
+        before = sorted(skills_dir.parent.rglob("*"))
+        manifest = get_manifest()
+        manifest.skills["test-skill"].install_path = f"{skills_dir}/{recorded}"
+        manifest.save(get_manifest_path())
+
+        success, msg = uninstall_skill("test-skill")
+
+        assert not success
+        assert "Refusing to delete" in msg
+        assert sorted(skills_dir.parent.rglob("*")) == before
+        assert "test-skill" in get_manifest().skills
+
+    @pytest.mark.usefixtures("requires_symlinks")
+    def test_uninstall_through_a_symlinked_skills_dir(
+        self, skill_dir: Path, tmp_path: Path
+    ):
+        real = tmp_path / "real-skills"
+        real.mkdir()
+        get_skills_dir().symlink_to(real, target_is_directory=True)
+        install_skill(str(skill_dir))
+        # Recorded under the real path, looked up through the link.
+        manifest = get_manifest()
+        manifest.skills["test-skill"].install_path = str(real / "test-skill")
+        manifest.save(get_manifest_path())
+
+        success, msg = uninstall_skill("test-skill")
+
+        assert success, msg
+        assert list(real.iterdir()) == []
 
     def test_uninstall_nonexistent(self):
         success, msg = uninstall_skill("nonexistent")

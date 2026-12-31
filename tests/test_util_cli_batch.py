@@ -323,6 +323,7 @@ def test_run_one_prompt_invokes_child_process(monkeypatch):
     cmd, kwargs = calls[0]
     assert cmd == [
         "/usr/bin/python-test",
+        "-P",
         "-m",
         "gptme",
         "--non-interactive",

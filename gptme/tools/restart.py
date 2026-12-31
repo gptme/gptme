@@ -152,7 +152,7 @@ def _program_argv(target: Interface) -> list[str]:
         candidate = bindir / name
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return [str(candidate)]
-    return [sys.executable, "-m", module]
+    return [sys.executable, "-P", "-m", module]
 
 
 def _carried_flags(argv: list[str], source: Interface) -> list[str]:

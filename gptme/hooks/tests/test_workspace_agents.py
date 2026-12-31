@@ -88,6 +88,7 @@ class TestDetectRuntime:
             (["/usr/bin/env", "python3", "/home/bob/.local/bin/gptme"], "gptme"),
             (["bash", "/home/bob/.local/bin/claude"], "claude-code"),
             (["/usr/bin/python3", "-m", "gptme", "hello"], "gptme"),
+            (["/usr/bin/python3", "-P", "-m", "gptme", "-n"], "gptme"),
             (["/usr/bin/python3", "-m", "pytest", "/x/gptme"], None),
             (["/usr/bin/python3", "-mpytest", "/x/gptme"], None),
             (["/usr/bin/python3", "-Impytest", "/x/gptme"], None),
