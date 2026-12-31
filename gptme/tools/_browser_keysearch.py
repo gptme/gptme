@@ -62,6 +62,12 @@ def _anthropic_answer(data: dict[str, Any]) -> str:
         return "Error: the search did not finish"
     blocks = data.get("content") or []
     # What Claude says before its first search only announces the search.
+    results = [
+        b.get("content") for b in blocks if b.get("type") == "web_search_tool_result"
+    ]
+    if results and not any(isinstance(r, list) for r in results):
+        # The text is then an apology; an error lets the next engine try.
+        return "Error: the search itself failed"
     kinds = [b.get("type") for b in blocks]
     if "server_tool_use" in kinds:
         blocks = blocks[kinds.index("server_tool_use") :]

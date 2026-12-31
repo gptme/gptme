@@ -32,7 +32,8 @@ def machine(monkeypatch):
             "The browser needs system libraries that are not installed (libnss3.so)",
         )
 
-    monkeypatch.delenv("GPTME_BROWSER_ENGINE", raising=False)
+    for name in ("ENGINE", "EXECUTABLE_PATH", "CDP_URL"):
+        monkeypatch.delenv(f"GPTME_BROWSER_{name}", raising=False)
     # Only the environment counts here, not the config files of this computer.
     config = SimpleNamespace(get_env=lambda key: os.environ.get(f"GPTME_{key}"))
     monkeypatch.setattr("gptme.config.get_config", lambda: config)
@@ -149,6 +150,17 @@ def test_the_configured_engine_is_downloaded(machine, monkeypatch):
     monkeypatch.setenv("GPTME_BROWSER_ENGINE", "firefox")
     assert install.setup_browser()
     assert machine["shell"][0].endswith("-m playwright install firefox")
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [("EXECUTABLE_PATH", "/usr/bin/chromium"), ("CDP_URL", "http://127.0.0.1:9222")],
+)
+def test_a_browser_of_your_own_needs_no_download(machine, monkeypatch, name, value):
+    monkeypatch.setenv(f"GPTME_BROWSER_{name}", value)
+    assert install.setup_browser()
+    assert machine["shell"] == []
+    assert machine["checks"] == 1
 
 
 def test_custom_firefox_executable_skips_download_and_uses_firefox_deps(

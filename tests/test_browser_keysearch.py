@@ -125,7 +125,7 @@ def test_anthropic_answer_without_citations_lists_search_results():
     assert keysearch._anthropic_answer(data).endswith("[1] A - https://a.example")
 
 
-def test_anthropic_search_error_object_is_not_a_source():
+def test_a_failed_anthropic_search_is_an_error_so_search_moves_on():
     data = {
         "content": [
             {
@@ -135,7 +135,14 @@ def test_anthropic_search_error_object_is_not_a_source():
             {"type": "text", "text": "I could not search."},
         ]
     }
-    assert keysearch._anthropic_answer(data) == "I could not search."
+    assert keysearch._anthropic_answer(data).startswith("Error:")
+    # One that failed after another worked, as at the limit of searches, is fine.
+    worked = {
+        "type": "web_search_tool_result",
+        "content": [{"url": "https://a.example", "title": "A"}],
+    }
+    data["content"].insert(0, worked)
+    assert keysearch._anthropic_answer(data).endswith("[1] A - https://a.example")
 
 
 def test_openai_answer_lists_url_citations():

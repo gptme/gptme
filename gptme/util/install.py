@@ -431,7 +431,8 @@ def setup_browser(dry_run: bool = False) -> bool:
     """
     from ..config import get_config
 
-    raw_engine = (get_config().get_env("BROWSER_ENGINE") or "").strip()
+    config = get_config()
+    raw_engine = (config.get_env("BROWSER_ENGINE") or "").strip()
     engine, executable_path = (
         _parse_engine_env(raw_engine) if raw_engine else ("chromium", None)
     )
@@ -455,9 +456,12 @@ def setup_browser(dry_run: bool = False) -> bool:
         )
     ):
         return False
-    if executable_path is None and not _run(
-        get_browser_install_command(browser), dry_run
-    ):
+    own_browser = (
+        executable_path
+        or config.get_env("BROWSER_EXECUTABLE_PATH")
+        or config.get_env("BROWSER_CDP_URL")
+    )
+    if not own_browser and not _run(get_browser_install_command(browser), dry_run):
         return False
     if dry_run:
         return True

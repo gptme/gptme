@@ -51,6 +51,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(b"\x00\x01", "application/zip")
         elif path == "/untyped-pdf":
             self._send(b"%PDF-1.4 text only", "")
+        elif path == "/untyped-utf16":
+            self._send("Blåbär".encode("utf-16"), "")
         elif path == "/missing":
             self._send(b"no such page", "text/plain", 404)
         elif path == "/large":
@@ -124,6 +126,10 @@ def test_binary_is_refused_with_a_way_on(site):
 def test_a_pdf_without_a_content_type_is_not_read_as_text(site):
     with pytest.raises(RuntimeError, match="is a binary file"):
         browser.read_url(site + "/untyped-pdf")
+
+
+def test_utf16_without_a_content_type_is_text(site):
+    assert browser.read_url(site + "/untyped-utf16") == "Blåbär"
 
 
 def test_error_status_is_named(site):

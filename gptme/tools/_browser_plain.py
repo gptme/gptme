@@ -219,7 +219,11 @@ def fetch(response: requests.Response, url: str, deadline: float) -> str:
         )
 
     body, cut = _read_body(response, deadline)
-    if not content_type and (b"\0" in body[:1024] or body.startswith(b"%PDF-")):
+    if (
+        not content_type
+        and not body.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
+        and (b"\0" in body[:1024] or body.startswith(b"%PDF-"))
+    ):
         raise RuntimeError(f"{response.url} is a binary file, not a page of text.")
 
     is_html = content_type in _HTML_TYPES or (
