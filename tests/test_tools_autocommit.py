@@ -224,6 +224,20 @@ class TestAutocommit:
 
         assert f"```git diff HEAD\n+{line}\n" in result.content
 
+    def test_before_the_first_commit(self, _inspect_prefix, tmp_path, monkeypatch):
+        """A new repository has no HEAD to compare with."""
+        _inspect_prefix.return_value = ["git"]
+        monkeypatch.chdir(tmp_path)
+        subprocess.run(["git", "init", "-q", "."], check=True)
+        (tmp_path / "a.py").write_text("x = 1\n")
+        subprocess.run(["git", "add", "-A"], check=True)
+        (tmp_path / "a.py").write_text("x = 2\n")
+
+        content = autocommit().content
+
+        assert "new file:   a.py" in content
+        assert "+x = 2" in content
+
 
 # ── handle_commit_command() ──────────────────────────────────────────────
 

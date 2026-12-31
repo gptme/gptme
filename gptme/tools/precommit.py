@@ -151,6 +151,8 @@ def _run_runner(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
+        errors="replace",  # hooks print lines of files in any encoding
     )
     try:
         stdout, stderr = process.communicate(timeout=timeout)
@@ -627,6 +629,8 @@ def run_full_precommit_checks(
             hide=True,
             metadata={"modification_check": True},
         )
+        # Autocommit would say that the checks have passed
+        yield StopPropagation()
 
 
 # Tool specification
