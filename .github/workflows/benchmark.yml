@@ -36,16 +36,23 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
-  pull-requests: write
+  contents: read
+  actions: read  # last master run's measurements, for the comparison
 
 jobs:
   benchmark:
     name: Startup Benchmark
+    permissions:
+      pull-requests: write  # the comparison comment, on this job only
+      contents: read
+      actions: read
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
 
     - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
@@ -198,6 +205,21 @@ jobs:
           exit 1
         fi
 
+    - name: Get the last master run's measurements
+      # Also after a failed threshold: that is when the side-by-side helps most.
+      if: ${{ !cancelled() && steps.cold.outcome != 'skipped' }}
+      # Only for the comparison table; a missing or unreadable artifact (first
+      # run, expired after 90 days, a fork PR's read-only token) is not a failure.
+      continue-on-error: true
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        run_id=$(gh run list --workflow benchmark.yml --branch master --event push \
+          --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+        if [ -n "$run_id" ]; then
+          gh run download "$run_id" --name benchmark-results --dir last-master || true
+        fi
+
     - name: Benchmark headless tool turn
       # Runs even if a startup threshold failed, so both signals are visible,
       # but not after a setup failure (the cold step never started).
@@ -207,11 +229,24 @@ jobs:
       # plus a tool-less control. Request counts, tool results and zero egress
       # are hard assertions; timings are reported as medians with no
       # thresholds until runner variance is understood (#6315).
+      #
+      # The process's CPU seconds and peak memory (from wait4, per child) are
+      # reported the same way, next to the last master run's. Peak memory has a
+      # limit: it was 135-145 MB in every scenario on one Linux machine on
+      # 2026-12-30 (5 samples each, medians within 6 MB of each other), so 250 MB (+75%) fails a real jump (an eager
+      # import of a heavy dependency, a buffer kept per turn) and not noise.
+      # CPU stays unlimited: it varies with the runner.
       run: |
         VENV_PATH=$(uv run python -c "import sys, os; print(os.path.dirname(os.path.dirname(sys.executable)))")
+        compare=()
+        if [ -f last-master/headless.json ]; then
+          compare=(--compare-to last-master/headless.json)
+        fi
         "$VENV_PATH/bin/python" scripts/bench_headless_tool_turn.py \
           --samples 5 \
           --timeout 30 \
+          --max-peak-rss-mb 250 \
+          "${compare[@]}" \
           --output headless.json \
           --markdown "$GITHUB_STEP_SUMMARY"
 
@@ -226,4 +261,64 @@ jobs:
           help.json
           cycle.json
           headless.json
+        if-no-files-found: ignore
+
+  tui-typing:
+    name: TUI Typing Benchmark (${{ matrix.os }})
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # Linux on every pull request; the Mac half only on master pushes (and
+        # manual runs): macOS runners are the scarce ones.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest"]') }}
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        version: latest-known
+        prune-cache: true
+        python-version: '3.12'
+
+    - name: Install dependencies
+      run: uv sync --frozen --extra tui
+
+    - name: Get the last master run's measurements
+      # Only for the comparison table; none (first run, expired) is not a failure.
+      continue-on-error: true
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        run_id=$(gh run list --workflow benchmark.yml --branch master --event push \
+          --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+        if [ -n "$run_id" ]; then
+          gh run download "$run_id" --name "tui-typing-${{ matrix.os }}" --dir last-master || true
+        fi
+
+    - name: Measure typing in a real terminal
+      # Twelve successful paired master runs: worst max 296 ms Linux / 471 ms
+      # macOS. Fail only a repeat-confirmed 2s typing freeze (#7857), with >4x
+      # headroom. New scroll workloads report only until their variance is known.
+      run: |
+        compare=()
+        if [ -f last-master/tui-typing.json ]; then
+          compare=(--compare-to last-master/tui-typing.json)
+        fi
+        uv run --no-sync python scripts/bench_tui_typing.py \
+          --max-delay-ms 2000 \
+          ${compare[@]+"${compare[@]}"} \
+          --output tui-typing.json \
+          --markdown "$GITHUB_STEP_SUMMARY"
+
+    - name: Upload measurements
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: tui-typing-${{ matrix.os }}
+        path: tui-typing.json
         if-no-files-found: ignore

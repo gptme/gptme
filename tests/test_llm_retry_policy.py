@@ -6,6 +6,7 @@ became sdk_retries * max_retries requests), and the backoff window was too
 short to outlast a brief upstream rate-limit.
 """
 
+import json
 from email.utils import format_datetime
 from types import SimpleNamespace
 
@@ -473,7 +474,7 @@ def test_is_quota_exhausted_reads_requests_response_body():
         )
     )
     assert is_quota_exhausted(http_error('{"error": {"type": "usage_limit_reached"}}'))
-    # Imminent reset within MAX_RETRY_DELAY is retryable and honored as Retry-After.
+    # Imminent reset within MAX_QUOTA_WAIT is retryable and honored as Retry-After.
     imminent = http_error(
         '{"error": {"type": "usage_limit_reached", "resets_in_seconds": 15}}'
     )
@@ -481,12 +482,12 @@ def test_is_quota_exhausted_reads_requests_response_body():
     assert retry_delay_for_error(imminent, attempt=0) == 15
     assert not is_quota_exhausted(
         http_error(
-            '{"error": {"type": "usage_limit_reached", "resets_in_seconds": 60}}'
+            '{"error": {"type": "usage_limit_reached", "resets_in_seconds": 300}}'
         )
     )
     assert is_quota_exhausted(
         http_error(
-            '{"error": {"type": "usage_limit_reached", "resets_in_seconds": 61}}'
+            '{"error": {"type": "usage_limit_reached", "resets_in_seconds": 301}}'
         )
     )
     # Invalid resets_in_seconds (bool, negative, string) stays permanent.
@@ -545,3 +546,49 @@ def test_limit_attempts_only_lowers(monkeypatch):
     with limit_attempts(5):
         assert get_max_retries() == 3
     assert get_max_retries() == 3
+
+
+@pytest.mark.parametrize(("resets_in", "delays"), [(90, [60, 30]), (250, [])])
+def test_subscription_waits_out_a_plan_limit_within_its_retries(
+    monkeypatch, resets_in, delays
+):
+    """90 seconds fit in the 3 retries of 60 seconds each; 250 seconds do not."""
+    import requests
+
+    from gptme.llm import llm_openai_subscription as subscription
+    from gptme.message import Message
+
+    waited: list[float] = []
+
+    def post(*_args, **_kwargs):
+        response = requests.Response()
+        response._content_consumed = True
+        left = resets_in - sum(waited)
+        if left <= 0:
+            response.status_code = 200
+            response._content = b'data: {"type": "response.done"}\n'
+        else:
+            error = {"type": "usage_limit_reached", "resets_in_seconds": left}
+            response.status_code = 429
+            response._content = json.dumps({"error": error}).encode()
+        return response
+
+    def wait(delay, *_args):
+        waited.append(delay)
+        return False
+
+    auth = SimpleNamespace(access_token="test-token", account_id="test-account")
+    monkeypatch.delenv("GPTME_SUBSCRIPTION_STREAM_RETRIES", raising=False)
+    monkeypatch.setattr(subscription, "get_auth", lambda *_a, **_k: auth)
+    monkeypatch.setattr(subscription._http_session, "post", post)
+    monkeypatch.setattr(subscription, "backoff_wait", wait)
+
+    def run():
+        list(subscription.stream([Message("user", "hello")], "gpt-5.6-sol"))
+
+    if delays:
+        run()
+    else:
+        with pytest.raises(requests.HTTPError, match="usage_limit_reached"):
+            run()
+    assert waited == delays

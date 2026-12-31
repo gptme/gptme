@@ -60,6 +60,11 @@ These are the current merge criteria in practice:
 - **Clear scope**. Small, surgical PRs move faster than mixed refactor +
   feature bundles.
 
+- **A problem someone can run into**. A bug fix should name the command, config
+  value, file, server response or model output that sets the problem off. We
+  close fixes for values that an earlier check already refuses, or that only
+  our own tests pass in.
+
 - **Enough verification**. Add or update tests when the change affects behavior.
 
 - **Context**. Link the issue when there is one, and explain the user-facing or
@@ -71,7 +76,12 @@ These are the current merge criteria in practice:
 How to make your PR easy to merge
 ---------------------------------
 
-- Keep the diff focused on one problem.
+- Keep the diff focused on one problem. Several small fixes of the same kind,
+  such as the same missing check in different places, count as one: put them in
+  one pull request, because each pull request needs its own review and CI run.
+
+- For a bug, show how to set it off from outside: the command or input, what
+  happened, and what happens now.
 
 - Run the relevant tests locally before you push.
 
@@ -89,7 +99,7 @@ What slows review down
 
 - A PR that mixes unrelated fixes
 
-- No explanation of why the change exists
+- No explanation of why the change exists, or of how anyone would hit the bug
 
 - Large diffs that require reconstructing design intent from code alone
 

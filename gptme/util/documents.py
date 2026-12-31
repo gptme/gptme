@@ -1021,11 +1021,13 @@ _DATE_FMT_IDS = {*range(14, 23), *range(27, 37), 45, 47, *range(50, 59)}
 
 def _date_kind(code: str) -> str:
     """ "date" for dates and times of day, "duration" for elapsed time ([h]:mm)."""
-    if re.search(r"\[(h+|m+|s+)\]", code, re.IGNORECASE):
-        return "duration"
+    # A quoted "[m]" can be a unit label, e.g. for metres.
     # "_x" is a gap as wide as x and "*x" fills the cell with it. An amount can have
     # its currency in such gaps: "#,##0.00\ _D_M_-".
-    code = re.sub(r'"[^"]*"|\[[^\]]*\]|[\\_*].', "", code).lower()
+    code = re.sub(r'"[^"]*"|[\\_*].', "", code).lower()
+    if re.search(r"\[(h+|m+|s+)\]", code):
+        return "duration"
+    code = re.sub(r"\[[^\]]*\]", "", code)
     return "date" if re.search(r"[dmyhs]", code) and "general" not in code else ""
 
 
@@ -1039,8 +1041,8 @@ def _xlsx(r: _ZipReader, *, formulas: bool) -> DocumentText:
     if r.has("xl/_rels/workbook.xml.rels"):
         for rel in r.xml("xl/_rels/workbook.xml.rels"):
             target = rel.get("Target", "")
-            target = target.lstrip("/") if target.startswith("/") else "xl/" + target
-            rels[rel.get("Id", "")] = target
+            target = posixpath.join("xl", target)
+            rels[rel.get("Id", "")] = posixpath.normpath(target).lstrip("/")
     sheets = [
         (s.get("name", "?"), rels.get(_attr(s, "id") or "", ""))
         for s in wb.iter()

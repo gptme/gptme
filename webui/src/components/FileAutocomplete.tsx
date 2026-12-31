@@ -54,6 +54,8 @@ export const FileAutocomplete: FC<FileAutocompleteProps> = ({
               'flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm',
               index === selectedIndex ? 'bg-accent text-accent-foreground' : 'hover:bg-muted'
             )}
+            // Pressing the mouse here would take the focus out of the message box
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => onSelect(file)}
             onMouseEnter={() => onHover(index)}
           >

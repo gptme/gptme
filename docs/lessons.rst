@@ -201,7 +201,10 @@ Best Practices
 **Keywords**:
 
   - Use specific, relevant terms
-  - Include variations (e.g., "commit", "commits", "committing")
+  - A keyword matches at the start of a word: "commit" also matches "commits" and
+    "committing", but "kill" does not match "skill"
+  - Use a leading ``*`` to match inside words too: ``*error`` matches "TypeError",
+    which ``error`` does not
   - 3-7 keywords per lesson is typical
 
 **Tools**:

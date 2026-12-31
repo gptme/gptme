@@ -113,7 +113,14 @@ class PermissionOption:
 def gptme_tool_to_acp_kind(tool_name: str) -> ToolKind:
     """Map gptme tool names to ACP tool kinds."""
     read_tools = {"read", "cat"}
-    edit_tools = {"save", "append", "patch"}
+    edit_tools = {
+        "save",
+        "append",
+        "patch",
+        "patch_many",
+        "morph",
+        "hashline_edit",
+    }
     execute_tools = {"shell", "python", "ipython", "tmux"}
     search_tools = {"browser", "rag"}
 

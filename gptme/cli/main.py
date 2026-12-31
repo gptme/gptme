@@ -36,6 +36,7 @@ from .fatal_error import (
     _format_fatal_error,
     _log_fatal_error,
     _write_terminal_error_to_log,
+    is_setup_error,
 )
 from .fatal_error import (
     _is_conversation_lock_error as _is_conversation_lock_error,
@@ -61,6 +62,7 @@ if TYPE_CHECKING:
 
     from click.shell_completion import CompletionItem
 
+    from ..logmanager import LogManager
     from ..profiles import Profile
     from ..tools import ToolFormat
 
@@ -1510,13 +1512,23 @@ def main(
         )
 
     show_resume_hint_on_exit = False
+    opened: LogManager | None = None
+
+    def on_open(manager: LogManager) -> None:
+        nonlocal opened
+        opened = manager
+
+    def current_logdir() -> Path:
+        """The conversation in use now: /fork moves on to another one."""
+        return opened.logdir if opened is not None else logdir
 
     # Register atexit handler to show conversation ID on exit
     def goodbye_handler():
         if show_resume_hint_on_exit and _should_print_resume_hint(
-            logdir, output_format
+            current_logdir(), output_format
         ):
-            print(f"\nGoodbye! (resume with: {_format_resume_hint(logdir.name)})")
+            hint = _format_resume_hint(current_logdir().name)
+            print(f"\nGoodbye! (resume with: {hint})")
 
     atexit.register(goodbye_handler)
 
@@ -1787,6 +1799,7 @@ def main(
             resume_msgs=resume_msgs,
             stop_on_answer=stop_on_answer,
             piped_input=piped_input,
+            on_open=on_open,
         )
         show_resume_hint_on_exit = True
         if interrupted:
@@ -1800,17 +1813,21 @@ def main(
     except (RuntimeError, Exception) as e:
         _log_fatal_error(e, verbose=verbose)
         lock_error = _is_conversation_lock_error(e)
-        from ..init import NoProviderError
-
-        # A missing provider stops a new conversation before the prompt is
-        # saved. Unless the caller named it, leave nothing behind.
-        if isinstance(e, NoProviderError) and name == "random":
+        # A missing provider or API key stops a new conversation before the
+        # prompt is saved. Unless the caller named it, leave nothing behind.
+        # A key can also turn out to be missing later on, in a saved chat.
+        never_started = (
+            is_setup_error(e)
+            and not logdir_preexisting
+            and not _has_conversation_turn(logdir / "conversation.jsonl")
+        )
+        if never_started and name == "random":
             _cleanup_aborted_new_logdir(logdir, preexisting=logdir_preexisting)
         if not config.chat.interactive:
             error_class, exit_code = _classify_fatal_error(e)
             if not lock_error:
                 _write_terminal_error_to_log(
-                    logdir, error_class, exit_code, _format_fatal_error(e)
+                    current_logdir(), error_class, exit_code, _format_fatal_error(e)
                 )
         else:
             exit_code = 1
@@ -1818,11 +1835,8 @@ def main(
         # cause is fixed (printed at exit if the log is nonempty).
         # A live lock is the exception: resume is the same failing command
         # (gptme#2607).
-        # So is a missing provider in a new conversation: it stops before the
-        # prompt is saved, so there is nothing to resume.
-        if not lock_error and (
-            logdir_preexisting or not isinstance(e, NoProviderError)
-        ):
+        # So is a conversation that never started: there is nothing to resume.
+        if not lock_error and not never_started:
             show_resume_hint_on_exit = True
         sys.exit(exit_code)
     finally:

@@ -910,6 +910,8 @@ def _spawn_subagent(
                     f"Auto-detected profile '{profile}' from agent_id alias '{agent_id}'"
                 )
 
+    # Planner children resolve their own roles, not the planner's role defaults.
+    planner_isolated = isolated
     # Role-based defaults: explicit caller args > role defaults > agent_id auto-detection
     if role is not None:
         use_sub, use_iso, role_profile = resolve_role_defaults(
@@ -960,13 +962,8 @@ def _spawn_subagent(
         if not workdir_path.is_dir():
             raise ValueError(f"workdir is not a directory: {workdir_path}")
 
-    # Clear any stale cached result for this agent_id before starting a new run.
-    # Without this, a reused deterministic id (e.g. "<item>-s0" in a pipeline) can
-    # return the previous run's terminal result from the shared cache, hiding the
-    # current run entirely.
-    with _subagent_results_lock:
-        _subagent_results.pop(agent_id, None)
-
+    # Each path below drops the ID's cached result when it registers the new run, so
+    # that a reused ID doesn't return the old one. A refused call must keep it.
     if mode == "planner":
         if context_turns is not None:
             logger.warning(
@@ -982,15 +979,24 @@ def _spawn_subagent(
         if not subtasks:
             raise ValueError("Planner mode requires subtasks parameter")
 
-        # Register the planner as a subagent and launch the watchdog timer.
-        # The planner runs synchronously in the parent thread, so the timer
-        # logs and marks the result as "timeout" on expiry — same pattern as
-        # thread-mode watchdog.
-        logdir = get_logdir(f"subagent-{agent_id}")
+        # Dispatch stays in the parent's context. A monitor tracks the exact
+        # executor runs so the planner ID remains waitable until they finish.
+        from .planner import finish_planner, monitor_planner
+        from .stop import STOPPED_BY_USER
+
+        dispatched = threading.Event()
+        children: list[Subagent] = []
+        monitor = threading.Thread(
+            target=lambda: monitor_planner(sa, dispatched, children, _timer),
+            daemon=True,
+        )
+        # Agent IDs are only unique within a conversation, so the ID alone would
+        # let two conversations overwrite each other's saved planner.
+        logdir = get_logdir(f"subagent-{agent_id}-{uuid.uuid4().hex[:4]}")
         sa = Subagent(
             agent_id=agent_id,
             prompt=prompt,
-            thread=None,
+            thread=monitor,
             logdir=logdir,
             model=model_name,
             context_mode=context_mode,
@@ -1005,11 +1011,8 @@ def _spawn_subagent(
             parent_logdir=parent_logdir,
             parent_branch=parent_branch,
         )
-        with _subagents_lock:
-            _subagents.append(sa)
-            with _subagent_results_lock:
-                _subagent_results.pop(agent_id, None)
-        persist_subagent_meta(sa)
+        # A planner has no chat loop to consume steering messages.
+        sa.prompt_queue_closed.set()
 
         _timer = None
         if max_time is not None:
@@ -1017,9 +1020,17 @@ def _spawn_subagent(
                 max_time, _timeout_subagent, args=(agent_id, max_time, sa)
             )
             _timer.daemon = True
-            _timer.start()
 
         try:
+            with _subagents_lock:
+                _subagents.append(sa)
+                with _subagent_results_lock:
+                    _subagent_results.pop(agent_id, None)
+                # Readers cannot observe a registered planner without a live monitor.
+                monitor.start()
+            persist_subagent_meta(sa)
+            if _timer is not None:
+                _timer.start()
             play_tool_sound("dispatch")
             _exec._run_planner(
                 agent_id,
@@ -1036,11 +1047,28 @@ def _spawn_subagent(
                 parent_logdir=parent_logdir,
                 parent_branch=parent_branch,
                 reasoning_effort=reasoning_effort,
+                children=children,
+                planner=sa,
+                isolated=planner_isolated,
+                isolation=isolation,
+                retain_worktree=retain_worktree,
+                retention_deadline=retention_deadline,
             )
             return None
+        except KeyboardInterrupt:
+            _cancel_run(sa, reason=STOPPED_BY_USER)
+            raise
+        except Exception as error:
+            finish_planner(sa, "failure", str(error))
+            raise
         finally:
-            if _timer is not None:
-                _timer.cancel()
+            dispatched.set()
+            if execution_mode == "sequential":
+                try:
+                    _exec._wait_while_alive(monitor)
+                except KeyboardInterrupt:
+                    _cancel_run(sa, reason=STOPPED_BY_USER)
+                    raise
 
     # Validate context_mode parameters
     if context_mode == "selective" and not context_include:
@@ -1083,6 +1111,10 @@ def _spawn_subagent(
     if use_acp and parent_tool_allowlist is not None:
         raise ValueError(
             "ACP cannot enforce the parent tool allowlist; use thread or subprocess mode."
+        )
+    if use_acp and parent_allow_hosts is not None:
+        raise ValueError(
+            "ACP cannot enforce the parent host allowlist; use thread or subprocess mode."
         )
     tools_arg = (
         _exec._capture_subprocess_tools(profile, parent_tool_allowlist)
@@ -1752,8 +1784,16 @@ def _timeout_subagent(
     if not set_subagent_result_if_absent(agent_id, timeout_result, attempt=sa):
         return  # Another result was set concurrently (subagent finished at the same time)
 
-    if sa.execution_mode == "subprocess" and sa.process:
-        _exec._terminate_subprocess(sa.process, sa.logdir / _exec._SHELL_PGIDS_FILENAME)
+    process = None
+    if sa.execution_mode == "subprocess":
+        # Same handshake as a cancel: without a process yet, the launcher sees the
+        # event and doesn't start one, or ends the one it is starting.
+        with sa._cancel_lock:
+            process = sa.process
+            if process is None:
+                sa.cancel_event.set()
+    if process is not None:
+        _exec._terminate_subprocess(process, sa.logdir / _exec._SHELL_PGIDS_FILENAME)
         logger.info(
             f"Subagent '{agent_id}' subprocess killed after {max_time}s (max_time)."
         )
@@ -2036,7 +2076,9 @@ def subagent_release(agent_id: str, *, force: bool = False) -> dict:
     # a concurrent subagent_continue() in this process that could start a new
     # writer between the is_running() check and the directory removal.
     with _subagents_lock:
-        current = next((s for s in _subagents if s.agent_id == agent_id), None)
+        current = next(
+            (s for s in reversed(_subagents) if s.agent_id == agent_id), None
+        )
         if current is not sa:
             raise ValueError(
                 f"Subagent '{agent_id}' changed while release was starting "
@@ -2220,12 +2262,10 @@ def subagent_steer(
         set by the parent launcher after the process exits — a second-level
         catch here too.
 
-        Stale-sentinel guard: planner-mode subagents reuse the same logdir
-        across runs (same ``agent_id`` → same ``subagent-{agent_id}``
-        directory).  A sentinel written by a *previous* run persists on
-        disk.  We ignore it by requiring the file's mtime to be no earlier
-        than ``sa.started_at`` (seconds since epoch, set when the Subagent
-        object is created at spawn time).
+        Stale-sentinel guard: a resumed run reuses its logdir.  A sentinel
+        written by a *previous* run persists on disk.  We ignore it by requiring
+        the file's mtime to be no earlier than ``sa.started_at`` (seconds since
+        epoch, set when the Subagent object is created at spawn time).
         """
         sentinel = sa.logdir / "prompt-queue-closed"
         sentinel_is_current = (
@@ -2426,6 +2466,10 @@ def subagent_continue(
     if sa.use_acp and parent_tool_allowlist is not None:
         raise ValueError(
             "ACP cannot enforce the parent tool allowlist; use thread or subprocess mode."
+        )
+    if sa.use_acp and parent_allow_hosts is not None:
+        raise ValueError(
+            "ACP cannot enforce the parent host allowlist; use thread or subprocess mode."
         )
     # Tool selection may raise; do it before taking ownership of the writer lease.
     tools_arg = (
@@ -3102,7 +3146,8 @@ def subagent_wait(
         timeout: Maximum seconds to wait (default 60)
         max_result_chars: Truncate result text to this many characters (default 2000).
             Long subagent outputs are truncated to keep the parent's context clean.
-            Call subagent_read_log(agent_id) to read the full output.
+            Call subagent_read_log(agent_id) to read the full logged messages,
+            or set max_result_chars=0 to return the full result here.
 
     Returns:
         Status dict with 'status' and 'result' keys
@@ -3186,7 +3231,8 @@ def _wait_subagent(
 
     # Compact result: truncate long outputs so they don't flood the parent's context.
     # The complete block is meant to be a brief summary; if it's longer than
-    # max_result_chars the parent agent can call subagent_read_log() to get details.
+    # max_result_chars the parent can repeat the wait with no truncation. This
+    # also works for planners, which have a saved result but no conversation log.
     result_text = result_dict.get("result")
     if (
         isinstance(result_text, str)
@@ -3195,7 +3241,7 @@ def _wait_subagent(
     ):
         result_dict["result"] = (
             result_text[:max_result_chars]
-            + f"\n... [truncated — call subagent_read_log('{agent_id}') for full output]"
+            + f"\n... [truncated — call subagent_wait('{agent_id}', max_result_chars=0) for full output]"
         )
 
     return result_dict
@@ -3264,7 +3310,8 @@ def subagent_read_log(
         message_filter: Filter messages by role (user/assistant/system) or None for all
 
     Returns:
-        Formatted log output showing the conversation
+        Formatted log output with full content for each selected message.
+        Use max_messages and message_filter to limit the returned transcript.
     """
     # Use the most recently spawned entry — _subagents is append-only, so
     # reversed() finds the newest match when the same agent_id is reused.
@@ -3294,10 +3341,7 @@ def subagent_read_log(
 
         for msg in messages:
             timestamp = msg.timestamp.strftime("%H:%M:%S") if msg.timestamp else "N/A"
-            content_preview = (
-                msg.content[:500] + "..." if len(msg.content) > 500 else msg.content
-            )
-            output += f"[{timestamp}] {msg.role}:\n{content_preview}\n\n"
+            output += f"[{timestamp}] {msg.role}:\n{msg.content}\n\n"
 
         return output
     except Exception as e:

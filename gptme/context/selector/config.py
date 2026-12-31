@@ -6,6 +6,14 @@ from typing import Any, Literal
 
 logger = logging.getLogger(__name__)
 
+# Settings that never did anything and are gone. From 0.35 to 0.39, gptme's first start wrote
+# them into the user's config with these values.
+_REMOVED_DEFAULTS = {
+    "cost_limit_daily": 0.3,
+    "file_mention_weight": 2.0,
+    "file_recency_weight": 1.0,
+}
+
 
 @dataclass
 class ContextSelectorConfig:
@@ -86,7 +94,17 @@ class ContextSelectorConfig:
     @classmethod
     def from_dict(cls, config_dict: dict[str, Any]) -> "ContextSelectorConfig":
         """Create config from dictionary (typically from gptme.toml)."""
+        if not isinstance(config_dict, dict):
+            raise ValueError(
+                'context.selector must be a table, e.g. [context.selector] with strategy = "hybrid"'
+            )
         known = {k: v for k, v in config_dict.items() if k in cls.__dataclass_fields__}
-        if unknown := sorted(config_dict.keys() - known.keys()):
+        # Only a value of the user's own is worth a warning, not one gptme wrote itself.
+        if unknown := sorted(
+            key
+            for key in config_dict.keys() - known.keys()
+            if key not in _REMOVED_DEFAULTS
+            or config_dict[key] != _REMOVED_DEFAULTS[key]
+        ):
             logger.warning(f"Unknown keys in context.selector: {unknown} (ignored)")
         return cls(**known)

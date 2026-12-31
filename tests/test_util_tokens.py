@@ -571,3 +571,83 @@ def test_a_very_long_run_of_blanks_is_counted(blank):
         pytest.skip("tokenizer data not available")
     text = "start" + blank * 1_500_000 + "end"
     assert 1_500_000 / 128 <= len_tokens(text, "gpt-4o") < 1_500_000
+
+
+def test_len_tokens_concurrent_full_cache_eviction(monkeypatch):
+    """Concurrent len_tokens calls on a full cache never race on eviction or lookup."""
+    import sys
+    import threading
+
+    import gptme.util.tokens as tokens_mod
+
+    cache_max = tokens_mod._TOKEN_CACHE_MAX
+    prefilled = {(f"seed-{i}", "gpt-4"): i for i in range(cache_max)}
+    monkeypatch.setattr(tokens_mod, "_token_cache", prefilled)
+    monkeypatch.setattr(tokens_mod, "get_tokenizer", lambda _model: object())
+    monkeypatch.setattr(tokens_mod, "encode_text", lambda _tok, text: [0] * len(text))
+
+    num_threads = 4
+    iterations = 500
+    barrier = threading.Barrier(num_threads)
+    errors: list[BaseException] = []
+    errors_lock = threading.Lock()
+
+    def _worker(tid: int) -> None:
+        try:
+            barrier.wait()
+            for i in range(iterations):
+                unique_text = f"thread-{tid}-msg-{i}"
+                assert tokens_mod.len_tokens(unique_text, "gpt-4") == len(unique_text)
+                # Also exercise concurrent cache reads while other threads evict.
+                shared_text = f"shared-{i % 16}"
+                assert tokens_mod.len_tokens(shared_text, "gpt-4") == len(shared_text)
+        except BaseException as exc:
+            with errors_lock:
+                errors.append(exc)
+
+    orig_interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-5)
+    try:
+        threads = [
+            threading.Thread(target=_worker, args=(t,)) for t in range(num_threads)
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        sys.setswitchinterval(orig_interval)
+
+    assert not errors, f"Concurrent len_tokens raised: {errors[0]!r}"
+    assert len(tokens_mod._token_cache) <= cache_max
+
+
+def test_a_long_conversation_is_not_counted_again(monkeypatch):
+    """With more messages than cache entries, every lookup missed."""
+    from gptme.message import Message
+    from gptme.util import tokens as tokens_mod
+
+    encoded: list[str] = []
+
+    def encode(_tokenizer, text):
+        encoded.append(text)
+        return [0]
+
+    monkeypatch.setattr(tokens_mod, "_token_cache", {})
+    monkeypatch.setattr(tokens_mod, "get_tokenizer", lambda _model: object())
+    monkeypatch.setattr(tokens_mod, "encode_text", encode)
+    log = [Message("user", f"message {i}") for i in range(5000)]
+
+    assert tokens_mod.len_tokens(log, "gpt-4") == 5000
+    assert tokens_mod.len_tokens(log, "gpt-4") == 5000
+    assert len(encoded) == 5000
+
+
+def test_hash_content_and_len_tokens_handle_lone_surrogates():
+    """Truncated emojis or raw byte escapes must not crash token counting."""
+    from gptme.util.tokens import _hash_content, len_tokens
+
+    first = "truncated emoji \ud83d"
+    second = "other surrogate \udc80"
+    assert _hash_content(first) != _hash_content(second)
+    assert isinstance(len_tokens(first, "gpt-4"), int)

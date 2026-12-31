@@ -71,6 +71,40 @@ def test_todowrite_add():
     assert "2" in _get_todos()
 
 
+@pytest.mark.parametrize(
+    ("written", "state"),
+    [
+        ("done", "completed"),
+        ("complete", "completed"),
+        ("Completed", "completed"),
+        ("in-progress", "in_progress"),
+        ("in progress", "in_progress"),
+    ],
+)
+def test_update_accepts_common_state_spellings(written, state):
+    """A state in another spelling must not replace the todo's text."""
+    from gptme.tools.todo import execute_todo, has_incomplete_todos
+
+    list(execute_todo('add "Write tests"', ["write"], None))
+    msgs = list(execute_todo(f"update 1 {written}", ["write"], None))
+
+    assert msgs[0].content == f"Updated todo 1 state to: {state}"
+    assert _get_todos()["1"]["text"] == "Write tests"
+    assert _get_todos()["1"]["state"] == state
+    assert has_incomplete_todos() is (state != "completed")
+
+
+def test_update_text_that_contains_a_state_word():
+    """Only a value that is nothing but a state changes the state."""
+    from gptme.tools.todo import execute_todo
+
+    list(execute_todo('add "Write tests"', ["write"], None))
+    list(execute_todo('update 1 "Get the login page done"', ["write"], None))
+
+    assert _get_todos()["1"]["text"] == "Get the login page done"
+    assert _get_todos()["1"]["state"] == "pending"
+
+
 def test_todowrite_add_with_quotes():
     """Syntax quotes are removed once, by tokenization in the real handler."""
     from gptme.tools.todo import execute_todo
@@ -171,6 +205,92 @@ def test_todowrite_clear_all():
     result = _todowrite("clear")
     assert "Cleared 2 todos" in result
     assert len(_get_todos()) == 0
+
+
+@pytest.mark.parametrize("word", ["done", "Completed", "complete"])
+def test_todowrite_clear_reads_the_word_like_update(word):
+    for name in ("alpha", "beta"):
+        _todowrite("add", name)
+    _todowrite("update", "1", word)
+
+    assert _todowrite("clear", word) == "Cleared 1 completed todos"
+    assert [t["text"] for t in _get_todos().values()] == ["beta"]
+
+
+@pytest.mark.parametrize("words", [("finished",), ("all", "done"), ("2",)])
+def test_todowrite_clear_refuses_an_unknown_word(words):
+    _todowrite("add", "alpha")
+
+    assert "nothing was cleared" in _todowrite("clear", *words)
+    assert len(_get_todos()) == 1
+    assert _todowrite("clear", "all") == "Cleared 1 todos"
+
+
+@pytest.mark.parametrize(
+    ("output", "left"),
+    [
+        # Older versions cleared everything for a word they did not know
+        ("Cleared 2 todos", ["gamma"]),
+        ("Cleared 1 completed todos", ["beta", "gamma"]),
+    ],
+)
+def test_replay_clear_done_follows_what_it_did(output, left):
+    from gptme.message import Message
+
+    def call(body: str) -> Message:
+        return Message("assistant", f"```todo write\n{body}\n```")
+
+    log = [
+        Message("user", "hi"),
+        call('add "alpha"\nadd "beta"\nupdate 1 done'),
+        Message("system", "Added todo 1: alpha\nAdded todo 2: beta"),
+        call("clear done"),
+        Message("system", output),
+        call('add "gamma"'),
+    ]
+    list(replay_todos(log))
+    assert [t["text"] for t in _get_todos().values()] == left
+
+
+@pytest.mark.parametrize(
+    "refused", [['write add "gamma"'], ["write clear", 'write add "gamma"']]
+)
+def test_replay_old_clear_done_before_a_refused_write(refused):
+    from gptme.message import Message
+
+    def call(body: str) -> Message:
+        return Message("assistant", f"```todo write\n{body}\n```")
+
+    error = "Error: Unknown operation 'write'. Use: add, update, remove, clear"
+    log = [
+        Message("user", "hi"),
+        call('add "alpha"\nadd "beta"\nupdate 1 done'),
+        Message("system", "Added todo 1: alpha\nAdded todo 2: beta"),
+        call("\n".join(["clear done", *refused])),
+        Message("system", "\n".join(["Cleared 2 todos", *[error] * len(refused)])),
+        call('add "delta"'),
+    ]
+    list(replay_todos(log))
+    assert {k: t["text"] for k, t in _get_todos().items()} == {"1": "delta"}
+
+
+def test_replay_old_clear_done_before_a_line_it_could_not_read():
+    from gptme.message import Message
+
+    def call(body: str) -> Message:
+        return Message("assistant", f"```todo write\n{body}\n```")
+
+    log = [
+        Message("user", "hi"),
+        call('add "alpha"\nadd "beta"\nupdate 1 done'),
+        Message("system", "Added todo 1: alpha\nAdded todo 2: beta"),
+        call("clear done\nadd Fix the user's login"),
+        # Older versions gave only the error, not what the lines before it did
+        Message("system", "Error executing tool 'todo': No closing quotation"),
+        call('add "delta"'),
+    ]
+    list(replay_todos(log))
+    assert {k: t["text"] for k, t in _get_todos().items()} == {"1": "delta"}
 
 
 def test_todowrite_clear_completed():
@@ -314,6 +434,29 @@ def test_execute_todo_write():
     msgs = list(execute_todo("update 1 in_progress", ["write"], None))
     assert "Updated todo 1 state to: in_progress" in msgs[0].content
     assert _get_todos()["1"]["state"] == "in_progress"
+
+
+def test_execute_todo_write_reports_saved_lines_before_an_unreadable_one():
+    """The caller must know which lines ran, or it repeats them as duplicates."""
+    from gptme.tools.todo import execute_todo
+
+    body = 'add "Set up the project"\nadd Fix the user\'s login\nadd "Write tests"'
+    (result,) = execute_todo(body, ["write"], None)
+
+    assert "Added todo 1: Set up the project" in result.content
+    assert "line 2 of 3: add Fix the user's login" in result.content
+    assert "results above are saved" in result.content
+    assert (result.metadata or {}).get("tool_status") == "failed"
+    assert [todo["text"] for todo in _get_todos().values()] == ["Set up the project"]
+
+
+def test_execute_todo_write_says_when_an_unreadable_line_saved_nothing():
+    from gptme.tools.todo import execute_todo
+
+    (result,) = execute_todo("add Fix the user's login", ["write"], None)
+
+    assert "Nothing was saved" in result.content
+    assert not _get_todos()
 
 
 def test_execute_todo_default_read():

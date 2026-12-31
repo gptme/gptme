@@ -191,13 +191,15 @@ __all__ = [
 
 def _get_provider_api_key(config: Config, provider: Provider, env_var: str) -> str:
     """Resolve a provider key from env/config first, then credentials.toml."""
-    from ..credentials import get_stored_api_key
+    from ..credentials import get_stored_api_key, missing_key_error
 
     api_key = config.get_env(env_var) or get_stored_api_key(str(provider))
     if api_key:
         return api_key
-    raise KeyError(
-        f"Environment variable {env_var} not set in env/config or credentials.toml"
+    raise missing_key_error(
+        env_var,
+        f"Environment variable {env_var} not set in env/config or credentials.toml",
+        str(provider),
     )
 
 
@@ -1054,9 +1056,12 @@ def init(provider: Provider, config: Config):
                 if plugin.api_key_env:
                     api_key = config.get_env(plugin.api_key_env) or ""
                     if not api_key:
-                        raise KeyError(
+                        from ..credentials import missing_key_error
+
+                        raise missing_key_error(
+                            plugin.api_key_env,
                             f"Missing environment variable {plugin.api_key_env} "
-                            f"required by provider plugin {plugin.name!r}"
+                            f"required by provider plugin {plugin.name!r}",
                         )
                 else:
                     # Provider uses no API key (e.g. per-request payment)
@@ -1207,6 +1212,17 @@ def _describe_non_json_reply(provider: str, client: OpenAI, http_response) -> st
     return text
 
 
+def is_tool_calls_unsupported(e: BaseException) -> bool:
+    """Whether the server refused the request because it can't do native tool calls."""
+    if getattr(e, "status_code", None) != 400:
+        return False
+    text = f"{e} {getattr(e, 'body', None)}".lower()
+    return (
+        "does not support tools" in text  # Ollama
+        or "tool choice requires" in text  # vLLM
+    )
+
+
 def _handle_openai_transient_error(
     e, attempt, max_retries, base_delay, generation=None
 ):
@@ -1322,24 +1338,32 @@ def _handle_openai_transient_error(
                 # diagnostic when the body identifies a credits/budget cause.
                 # A generic 402 (e.g. "Unauthorized") gets no diagnostic so we
                 # don't mislabel auth failures as out-of-credits.
+                # The diagnostic is advice only: the error raised below carries the
+                # provider's reason, and quoting it here showed it twice.
+                from .recovery import restore_provider_reason  # fmt: skip
+
+                restore_provider_reason(e)  # str(e) can be just the code
                 if any(
                     hint in combined_error
-                    for hint in ("affordable", "more credits", "fewer max_tokens")
+                    for hint in (
+                        "affordable",
+                        # not just "more credits": gptme.ai says "Please add
+                        # more credits" when the account has none left
+                        "requires more credits",
+                        "fewer max_tokens",
+                    )
                 ):
                     # OpenRouter reserves model.max_output + reasoning_budget
                     # worth of credits when max_tokens is omitted. A partially-
                     # spent key then rejects requests as 402 even with plenty of
-                    # room for the actual response. Eval callers silently swallow
-                    # the resulting APIStatusError as gen_stderr and write empty
-                    # conversation.jsonl, so surface guidance before re-raising.
+                    # room for the actual response. Say how to lower the
+                    # reservation; the raised error names the affordable size.
                     # See: https://github.com/gptme/gptme/issues/2383
                     logger.warning(
                         "OpenAI/OpenRouter 402 insufficient credits — the request "
                         "reservation exceeds available key budget. Lower the "
                         "reservation by setting --max-tokens (or GPTME_MAX_TOKENS), "
-                        "or top up / switch the key. "
-                        "Detail: %s",
-                        combined_error[:500],
+                        "or top up / switch the key."
                     )
                 elif any(
                     hint in combined_error
@@ -1357,19 +1381,12 @@ def _handle_openai_transient_error(
                     # or gateway (e.g. the gptme.ai LLM gateway). Non-transient:
                     # the account/key needs a top-up or switch, retrying will not
                     # help. See: https://github.com/gptme/gptme-cloud/issues/61
-                    from .recovery import restore_provider_reason  # fmt: skip
-
-                    restore_provider_reason(e)  # str(e) can be just the code
                     logger.warning(
                         "402 payment required — the provider or gateway reports "
                         "the account is out of credits. Top up or switch the API "
-                        "key / account; gptme will not retry. Detail: %s",
-                        str(e)[:500],
+                        "key / account; gptme will not retry."
                     )
-            elif e.status_code == 400 and (
-                "does not support tools" in combined_error  # Ollama
-                or "tool choice requires" in combined_error  # vLLM
-            ):
+            elif is_tool_calls_unsupported(e):
                 logger.warning(
                     "The server does not accept native tool calls for this model. "
                     "Start gptme with --tool-format markdown to use tools without them."
@@ -2896,7 +2913,8 @@ def _stream_with_client(
         _degen_emitted = False
         # Native syntax must not reach early tool consumers before the provider
         # confirms completion. Buffer everything after the first call for order.
-        native_pending: list[str] | None = None
+        native_pending: list[str | list[str]] | None = None
+        native_arguments: dict[int, list[str]] = {}
 
         def _emit(
             text: str,
@@ -3063,12 +3081,21 @@ def _stream_with_client(
                         ):
                             func = tool_call.function
                             if isinstance(func, ChoiceDeltaToolCallFunction):
+                                parts = native_arguments.get(tool_call.index)
                                 if func.name:
                                     yield from _emit(
                                         f"\n@{canonical_tool_name(func.name)}({tool_call.id}): "
                                     )
+                                    # Reserve a slot after the header. Parallel calls
+                                    # can finish in a different order than they start.
+                                    parts = []
+                                    native_arguments[tool_call.index] = parts
+                                    native_pending.append(parts)
                                 if func.arguments:
-                                    yield from _emit(func.arguments)
+                                    if parts is None:
+                                        yield from _emit(func.arguments)
+                                    else:
+                                        parts.append(func.arguments)
 
                 # TODO: figure out how to get reasoning summary from OpenAI using Chat Completions API
                 # if delta.type == "response.reasoning_summary.delta":
@@ -3112,7 +3139,10 @@ def _stream_with_client(
                 )
 
         if not _degen_detected and native_pending is not None:
-            completed_native = "".join(native_pending)
+            completed_native = "".join(
+                part if isinstance(part, str) else "".join(part)
+                for part in native_pending
+            )
             native_pending = None
             yield from _emit(completed_native)
 
@@ -4050,6 +4080,12 @@ def _openai_compatible_model_to_modelmeta(
 
     max_output = _positive_int(model_data.get("max_completion_tokens"))
 
+    from .models.resolution import _get_custom_provider_config  # fmt: skip
+
+    custom_provider = _get_custom_provider_config(provider_name)
+    default_tool_format: Any = "tool"  # pre-existing listing default
+    if custom_provider is not None and custom_provider.tool_format:
+        default_tool_format = custom_provider.tool_format
     return ModelMeta(
         provider=provider,
         model=model_id,
@@ -4061,12 +4097,17 @@ def _openai_compatible_model_to_modelmeta(
         supports_mid_system=infer_supports_mid_system(model_id),
         price_input=0,  # pricing unknown for dynamically discovered models
         price_output=0,
-        default_tool_format="tool",  # custom providers are openai-compat
+        default_tool_format=default_tool_format,  # custom providers are openai-compat
     )
 
 
 def _per_million(price_per_token: object) -> float:
     """Convert an OpenRouter per-token price to a price per million tokens.
+
+    A negative price is OpenRouter's marker for a variable-priced router model
+    (``openrouter/auto`` has ``-1``). Report it as 0 (pricing unknown, like an
+    unpriced model) instead of a negative rate that would reach cost
+    accounting and the model listing.
 
     Raises ``ValueError`` for a price that is not a finite number (``NaN``,
     ``1e999``, or one that only overflows after scaling), so the caller skips
@@ -4076,6 +4117,8 @@ def _per_million(price_per_token: object) -> float:
     price = float(price_per_token) * 1_000_000  # type: ignore[arg-type]
     if not math.isfinite(price):
         raise ValueError(f"non-finite OpenRouter price: {price_per_token!r}")
+    if price < 0:
+        return 0.0
     return price
 
 

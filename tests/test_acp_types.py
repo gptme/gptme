@@ -202,6 +202,12 @@ class TestGptmeToolToAcpKind:
         assert gptme_tool_to_acp_kind("append") == ToolKind.EDIT
         assert gptme_tool_to_acp_kind("patch") == ToolKind.EDIT
 
+    def test_every_tool_that_changes_files_is_an_edit(self):
+        from gptme.util.file_history import _FILE_TOOLS
+
+        kinds = {tool: gptme_tool_to_acp_kind(tool) for tool in _FILE_TOOLS}
+        assert kinds == dict.fromkeys(_FILE_TOOLS, ToolKind.EDIT)
+
     def test_execute_tools(self):
         assert gptme_tool_to_acp_kind("shell") == ToolKind.EXECUTE
         assert gptme_tool_to_acp_kind("python") == ToolKind.EXECUTE

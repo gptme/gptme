@@ -277,6 +277,18 @@ describe('useReadingAnchor', () => {
     expect(layout.scrollTop).toBe(0);
   });
 
+  it('lets a loaded chat scroll to its end when a scrollbar appears', () => {
+    const { layout, scrollTo, resize, virtualizer } = setup({ height: 100, streaming: false });
+
+    layout.forcedHeight = 900;
+    resize(785, 0);
+    expect(virtualizer.shouldAdjustScrollPositionOnItemSizeChange).toBeUndefined();
+    scrollTo(800);
+    runFrames();
+
+    expect(layout.scrollTop).toBe(800);
+  });
+
   it('keeps following a first streaming reply when a scrollbar appears', () => {
     // The same growth while a reply streams is a reader following it down.
     const { layout, resize } = setup({ height: 100, streaming: true });

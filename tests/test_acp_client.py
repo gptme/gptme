@@ -29,7 +29,7 @@ def _run(coro):
 
 def _skip_if_no_acp():
     try:
-        import acp  # noqa: F401  # type: ignore[import-not-found]
+        import acp  # noqa: F401
     except ImportError:
         pytest.skip("acp package not installed")
 

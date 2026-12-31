@@ -633,6 +633,62 @@ def test_kernel_shows_every_message_of_a_cell(backend):
     assert [m.content for m in backend._bridge.messages] == ["picture a", "picture b"]
 
 
+@pytest.mark.parametrize("many", [False, True])
+def test_kernel_shows_a_helper_message_once(backend, many):
+    from gptme.message import Message
+
+    def look():
+        message = Message("system", "line one\nline two")
+        return [message] if many else message
+
+    backend.register_bridge_function(look)
+    result = backend.execute("look()")
+    assert result.error is None
+    assert result.result_text is None
+    assert len(backend._bridge.messages) == 1
+
+    # Kept in a variable, it is still shown when a later cell asks for it.
+    backend.execute("kept = look()")
+    result = backend.execute("kept")
+    assert result.error is None
+    assert result.result_text is None
+    assert [m.content for m in backend._bridge.messages] == ["line one\nline two"]
+    assert all(isinstance(m, Message) for m in backend._bridge.messages)
+
+    # Beside a new one, only the kept one still has to be delivered.
+    if not many:
+        assert backend.execute("[kept, look()]").result_text is None
+        assert len(backend._bridge.messages) == 2
+
+
+def test_kernel_helper_message_can_be_passed_to_another_helper(backend):
+    from gptme.message import Message
+
+    def look():
+        return Message("system", "line one")
+
+    def shout(message):
+        return message.content.upper()
+
+    backend.register_bridge_function(look)
+    backend.register_bridge_function(shout)
+    result = backend.execute("shout(look())")
+    assert result.error is None
+    assert result.result_text == "'LINE ONE'"
+
+
+def test_kernel_prints_the_content_of_a_helper_message(backend):
+    from gptme.message import Message
+
+    def look():
+        return Message("system", "line one\nline two")
+
+    backend.register_bridge_function(look)
+    result = backend.execute("print(look())")
+    assert result.error is None
+    assert result.stdout.strip() == "line one\nline two"
+
+
 @pytest.mark.slow
 def test_kernel_helpers_survive_restart(backend):
     def helper():

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
+import textwrap
+from pathlib import Path
 
 import pytest
 
@@ -112,3 +115,30 @@ def test_policy_analysis_stays_linear() -> None:
     # A claim in each pipeline must not re-scan all later pipelines.
     command = "claim-work | tail; " * 2000 + "echo done"
     assert guard.evaluate(command, policy=policy()) == guard.MASKED_REASON
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "claim-work | tail; echo RAN",
+        "FOO=1 claim-work | tail; echo RAN",
+        "env claim-work | tail; echo RAN",
+        "timeout 60 claim-work | tail; echo RAN",
+        "./bin/claim-work | tail; echo RAN",
+        "pytest | tail; timeout 60 ./bin/publish-result",
+    ],
+)
+def test_documented_policy_sees_wrapped_commands(command: str) -> None:
+    docs = Path(__file__).parent.parent / "docs" / "guards.rst"
+    section = docs.read_text(encoding="utf-8").split("Verification policy plugins", 1)[
+        1
+    ]
+    example = section.split(".. code-block:: python\n", 1)[1]
+    code = re.match(r"(?:   .*\n|\n)+", example)
+    assert code is not None
+    namespace: dict = {}
+    exec(textwrap.dedent(code[0]), namespace)
+
+    decision = namespace["verification_policy"](command, None, {})
+    assert decision is not None
+    assert decision.reason == guard.MASKED_REASON

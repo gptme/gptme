@@ -1432,6 +1432,7 @@ def llm_generate(
     prev_quiet = console.quiet
     try:
         with redirect_stderr(stderr_capture):
+            from ..credentials import MissingKeyError  # fmt: skip
             from ..init import init  # fmt: skip
             from ..llm import (  # fmt: skip
                 _chat_complete,
@@ -1439,6 +1440,7 @@ def llm_generate(
                 get_provider_from_model,
                 init_llm,
             )
+            from ..llm.llm_gptme import GptmeAuthError  # fmt: skip
             from ..llm.models import get_default_model  # fmt: skip
             from ..message import Message  # fmt: skip
 
@@ -1449,7 +1451,7 @@ def llm_generate(
                 init(
                     model, interactive=False, tool_allowlist=[], tool_format="markdown"
                 )
-            except ValueError as e:
+            except (ValueError, MissingKeyError, GptmeAuthError) as e:
                 raise click.UsageError(str(e)) from e
 
             # Get model or use default
@@ -1465,7 +1467,7 @@ def llm_generate(
             try:
                 provider = get_provider_from_model(model)
                 init_llm(provider)
-            except ValueError as e:
+            except (ValueError, MissingKeyError, GptmeAuthError) as e:
                 raise click.UsageError(str(e)) from e
     finally:
         console.quiet = prev_quiet
@@ -1662,6 +1664,19 @@ def tools_info(
     )
 
 
+def _annotations(fn: Callable[..., Any]) -> dict[str, Any]:
+    """The annotations of ``fn``, where a name that is not defined does no harm.
+
+    Python 3.14 evaluates annotations on first access, all of them at once: one
+    type that is only imported for type checking makes the plain attribute raise.
+    """
+    if sys.version_info >= (3, 14):
+        import annotationlib  # fmt: skip
+
+        return annotationlib.get_annotations(fn, format=annotationlib.Format.FORWARDREF)
+    return getattr(fn, "__annotations__", {})
+
+
 def _parse_call_arg(fn: Callable[..., Any], key: str, value: str) -> Any:
     """Convert a ``key=value`` string to the type ``fn`` declares for ``key``.
 
@@ -1675,10 +1690,10 @@ def _parse_call_arg(fn: Callable[..., Any], key: str, value: str) -> Any:
     from pydantic.errors import PydanticUserError  # fmt: skip
 
     fn = inspect.unwrap(fn)
-    annotation = getattr(fn, "__annotations__", {}).get(key)
-    if annotation is None:
-        return value
     try:
+        annotation = _annotations(fn).get(key)
+        if annotation is None:
+            return value
         # One parameter at a time: another annotation may name a type that is
         # only imported for type checking.
         hint = get_type_hints(
@@ -1686,7 +1701,7 @@ def _parse_call_arg(fn: Callable[..., Any], key: str, value: str) -> Any:
             globalns=getattr(fn, "__globals__", {}),
         )[key]
         adapter = TypeAdapter(hint)
-    except (NameError, TypeError, PydanticUserError):
+    except (AttributeError, NameError, TypeError, PydanticUserError):
         return value
 
     try:

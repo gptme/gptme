@@ -38,7 +38,9 @@ def _tool(
     return ToolUse(tool=name, args=args, content=content, kwargs=kwargs)
 
 
-@pytest.mark.parametrize("tool_name", ["save", "append", "patch", "morph"])
+@pytest.mark.parametrize(
+    "tool_name", ["save", "append", "patch", "morph", "hashline_edit"]
+)
 def test_first_class_code_writes_arm_discovery(tool_name: str) -> None:
     assert classify_authoring_tool_use(
         _tool(tool_name, args=["src/example.py"], kwargs={"path": "src/example.py"})
@@ -49,6 +51,34 @@ def test_first_class_code_writes_arm_discovery(tool_name: str) -> None:
 def test_known_documentation_only_writes_do_not_arm(path: str) -> None:
     assert not classify_authoring_tool_use(
         _tool("save", args=[path], kwargs={"path": path})
+    )
+
+
+_HUNK = "<<<<<<< ORIGINAL\nold\n=======\nnew\n>>>>>>> UPDATED"
+
+
+@pytest.mark.parametrize(
+    ("second_path", "arms"), [("src/example.py", True), ("docs/guide.rst", False)]
+)
+@pytest.mark.parametrize("shape", ["args", "headers", "kwargs"])
+def test_patch_many_checks_every_target(
+    shape: str, second_path: str, arms: bool
+) -> None:
+    paths = ["README.md", second_path]
+    if shape == "args":
+        tool_use = _tool("patch_many", args=paths, content=f"{_HUNK}\n{_HUNK}")
+    elif shape == "headers":
+        content = "\n".join(f"=== PATH: {path} ===\n{_HUNK}" for path in paths)
+        tool_use = _tool("patch_many", args=[], content=content)
+    else:
+        patches = json.dumps([{"path": path, "patch": _HUNK} for path in paths])
+        tool_use = _tool("patch_many", kwargs={"patches": patches})
+    assert classify_authoring_tool_use(tool_use) is arms
+
+
+def test_hashline_edit_of_documentation_does_not_arm() -> None:
+    assert not classify_authoring_tool_use(
+        _tool("hashline_edit", args=["README.md"], content="[README.md#A1B2C3D4]")
     )
 
 

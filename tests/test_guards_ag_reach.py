@@ -13,6 +13,12 @@ from gptme.tools.shell_validation import is_allowlisted
 
 
 @pytest.fixture
+def gnu_grep(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The rules of GNU grep, also when the tests run on a Mac."""
+    monkeypatch.setattr(_secret_reach, "_MAY_BE_BSD_GREP", False)
+
+
+@pytest.fixture
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".env").write_text("# API note\nAPI_KEY=synthetic\n")
@@ -559,6 +565,7 @@ def test_repeated_glob_is_expanded_once(
     assert 0 < calls.count("a[*]") < 10
 
 
+@pytest.mark.usefixtures("gnu_grep")
 def test_a_recursive_search_compares_an_include_with_the_file_name(
     tmp_path: Path,
 ) -> None:
@@ -592,6 +599,7 @@ def test_exclude_dir_glob_does_not_skip_a_folder_with_a_slash(
     assert not is_allowlisted(command, cwd=tmp_path)
 
 
+@pytest.mark.usefixtures("gnu_grep")
 def test_exclude_dir_glob_with_a_slash_excludes_one_folder(tmp_path: Path) -> None:
     for name in ("src", "sub"):
         (tmp_path / name).mkdir()
@@ -609,3 +617,113 @@ def test_the_same_command_after_cd_is_judged_again(tmp_path: Path) -> None:
     search = "grep -r --exclude-dir n* client_secret ."
     assert not reads_secret(search, tmp_path)
     assert reads_secret(f"{search} | bash -c 'cd sub; {search}'", tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("command", "names"),
+    [
+        # Before bash 5.2, `.*` is `. .. .a .b`.
+        ("grep -r client_secret --exclude .*", (".a", ".b", "sub/prod.env")),
+        ("grep -r --exclude .* -e client_secret", (".a", ".b", "sub/prod.env")),
+        ("grep -r client_secret --exclude-dir .*", (".a", ".b", "sub/prod.env")),
+        ("grep -r client_secret . --exclude .*", (".env",)),
+        ("grep -r client_secret sub --exclude .*", (".env", "sub/x")),
+        ("grep -r client_secret .*", ("sub/prod.env",)),
+        ("grep -r client_secret .?", (".a", "sub/prod.env")),
+        ("grep -r client_secret --exclude .[!x]", (".a", "sub/prod.env")),
+        # With nocaseglob, dotglob and globstar.
+        (
+            "grep -r client_secret --exclude n*",
+            ("n1", "n2", "N3/prod.env", "N4/prod.env"),
+        ),
+        ("grep -r client_secret --exclude *d", ("ad", "bd", ".d/prod.env")),
+        ("grep -r client_secret --exclude **/a*", ("x/a1", "x/a2", "a/prod.env")),
+    ],
+)
+def test_current_folder_is_searched_if_a_glob_can_match_more(
+    tmp_path: Path, command: str, names: tuple[str, ...]
+) -> None:
+    for name in names:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("client_secret=synthetic\n")
+    for name in names:
+        if not name.endswith(".env"):
+            (tmp_path / name).write_text("x\n")
+    assert reads_secret(command, tmp_path)
+    assert not is_allowlisted(command, cwd=tmp_path)
+
+
+def test_current_folder_is_not_searched_if_the_glob_is_clear(tmp_path: Path) -> None:
+    for name in ("a.py", "b.py", ".va", ".vb"):
+        (tmp_path / name).write_text("x\n")
+    (tmp_path / "prod.env").write_text("client_secret=synthetic\n")
+    # `.v*` can't match `.` or `..`.
+    for command in ("rg -g *.py client_secret", "grep -r client_secret --exclude .v*"):
+        assert not reads_secret(command, tmp_path)
+
+
+@pytest.mark.parametrize("reader", ["cat", "grep TODO", "grep -r TODO --exclude"])
+def test_repeated_dot_globs_do_not_multiply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reader: str
+) -> None:
+    given = 0
+    dot_folders = _secret_reach._dot_folders
+
+    def counted(component: str) -> list[str]:
+        nonlocal given
+        given += 1
+        # Stop here: without a limit, 40 steps never end.
+        assert given < 5_000
+        return dot_folders(component)
+
+    monkeypatch.setattr(_secret_reach, "_dot_folders", counted)
+    (tmp_path / ".a").write_text("x\n")
+    # What was not looked at can hold a secret, so this asks.
+    assert reads_secret(f"{reader} {'/'.join(['.*'] * 40)}", tmp_path)
+
+
+def test_dot_glob_below_many_files_is_not_cut_short(tmp_path: Path) -> None:
+    # Only a folder has `.` and `..`, so files don't count against the limit.
+    for number in range(200):
+        (tmp_path / f"f{number}").write_text("x\n")
+    assert not reads_secret("grep client_secret */.*", tmp_path)
+
+
+@pytest.mark.parametrize("reader", ["cat", "grep -r TODO"])
+def test_the_dot_folder_limit_is_each_folder_counted_twice(
+    tmp_path: Path, reader: str
+) -> None:
+    # `.*` gives `.` and `..` per folder. 128 folders use the limit exactly, so
+    # there is nothing cut short; the 129th folder does, and the answer asks.
+    for number in range(128):
+        (tmp_path / f"d{number}").mkdir()
+    assert not reads_secret(f"{reader} */.*", tmp_path)
+    (tmp_path / "d128").mkdir()
+    assert reads_secret(f"{reader} */.*", tmp_path)
+
+
+def test_a_file_parent_offers_no_dot_folders(tmp_path: Path) -> None:
+    # A file has no children, so the shell leaves `f/.*` as it is: neither `.`
+    # nor `..` can be reached through it.
+    (tmp_path / "f").write_text("x\n")
+    (tmp_path / ".env").write_text("API_KEY=synthetic\n")
+    assert not reads_secret("cat f/.*", tmp_path)
+    # A folder still has both, and `link/..` is the folder above it, so the
+    # secret below is found through a folder and through a symlink to one.
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "link").symlink_to("sub")
+    assert reads_secret("cat sub/.*/.env", tmp_path)
+    assert reads_secret("cat link/.*/.env", tmp_path)
+
+
+@pytest.mark.parametrize("reader", ["cat", "grep TODO"])
+def test_a_cut_short_dot_glob_still_asks_for_a_later_operand(
+    tmp_path: Path, reader: str
+) -> None:
+    # The first glob spends the whole dot-folder budget, so the second one adds
+    # no `.` at all. What it would have matched is unknown, and the answer asks
+    # instead of dropping the secret the `.` would reach.
+    for number in range(200):
+        (tmp_path / f"d{number}").mkdir()
+    (tmp_path / ".env").write_text("API_KEY=synthetic\n")
+    assert reads_secret(f"{reader} */.* .*/.env", tmp_path)

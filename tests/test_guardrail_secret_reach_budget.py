@@ -2,6 +2,7 @@
 
 import os
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -391,3 +392,134 @@ def test_many_redirects_and_repeated_words_are_checked_in_linear_time(
 
     assert time.perf_counter() - start < 5
     assert (found is not None) == (secret_at is not None)
+
+
+def _sort_listings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """List folders by name, so a result depends on the share and not on the order."""
+    from gptme.hooks import _secret_reach
+
+    real_scandir = os.scandir
+
+    class OrderedScan:
+        def __init__(self, path):
+            with real_scandir(path) as entries:
+                self.entries = iter(sorted(entries, key=lambda entry: entry.name))
+
+        def __enter__(self):
+            return self.entries
+
+        def __exit__(self, *_args):
+            pass
+
+    monkeypatch.setattr(
+        _secret_reach, "os", SimpleNamespace(**{**vars(os), "scandir": OrderedScan})
+    )
+
+
+def test_dot_folders_do_not_starve_a_named_match(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    # `grep -r TOKEN .*` stands for `. .. .secrets`. `.` and `..` are the
+    # folder the hidden names were listed from and its parent, so as peer
+    # shares they spend the entry budget on the same tree twice and leave the
+    # named folder unscanned: the secret went unreported.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "home").mkdir()
+    for index in range(10):
+        (tmp_path / "home" / f"p{index:02d}.txt").write_text("no match\n")
+    work = tmp_path / "home" / "work"
+    work.mkdir()
+    for index in range(10):
+        (work / f"a{index:02d}.txt").write_text("no match\n")
+    hidden = work / ".secrets"
+    hidden.mkdir()
+    for index in range(5):
+        (hidden / f"junk{index:02d}.txt").write_text("no match\n")
+    (hidden / "zz.pem").write_text("TOKEN=synthetic\n")
+    monkeypatch.chdir(work)
+    monkeypatch.setattr(_secret_reach, "_LIMIT", 12)
+
+    _sort_listings(monkeypatch)
+    found = _find_secret_path_in_cmd("grep -r TOKEN .*")
+    assert found is not None and found.endswith("zz.pem")
+
+
+@pytest.mark.parametrize("named_count", [1, 3])
+def test_named_matches_and_dot_folders_have_separate_scan_budgets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named_count: int
+) -> None:
+    from gptme.guards._secret_reach import _Budget
+    from gptme.hooks import _secret_reach
+
+    monkeypatch.chdir(tmp_path)
+    named = [f".folder{index}" for index in range(named_count)]
+    for name in named:
+        (tmp_path / name).mkdir()
+    monkeypatch.setattr(_secret_reach, "_LIMIT", 120)
+    allocations: dict[str, int] = {}
+
+    def expand(*_args: object, **_kwargs: object) -> Iterator[str]:
+        return iter(f"./{name}" for name in [".", "..", *named])
+
+    def consume(path: str, *, budget: _Budget, **_kwargs: object) -> None:
+        # Exercise only allocation, with no file reads or secret material.
+        allocations[path] = budget.remaining
+        budget.remaining = 0
+
+    monkeypatch.setattr(_secret_reach, "_expand", expand)
+    monkeypatch.setattr(_secret_reach, "_check_reader_path", consume)
+    assert _find_secret_path_in_cmd("grep -r TODO .*") is None
+    # Every scan uses all it gets, and still neither side takes from the other.
+    assert allocations == {
+        "./.": 60,
+        "./..": 60,
+        **{f"./{name}": 120 // named_count for name in named},
+    }
+
+
+def test_paths_through_dot_folders_do_not_starve_a_named_match(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `.*/*` also gives every folder here (`./a0`) and beside it (`../b0`).
+    work = tmp_path / "work"
+    deep = work / ".hidden" / "keys"
+    deep.mkdir(parents=True)
+    for index in range(4):
+        for folder in (work / f"a{index}", tmp_path / f"b{index}"):
+            folder.mkdir()
+            for number in range(10):
+                (folder / f"f{number}").write_text("no match\n")
+    for number in range(8):
+        (deep / f"f{number}").write_text("no match\n")
+    (deep / "zz.pem").write_text("TOKEN=synthetic\n")
+    monkeypatch.chdir(work)
+    from gptme.hooks import _secret_reach
+
+    monkeypatch.setattr(_secret_reach, "_LIMIT", 24)
+    _sort_listings(monkeypatch)
+    found = _find_secret_path_in_cmd("grep -r TOKEN .*/*")
+    assert found is not None and found.endswith("zz.pem")
+
+
+def test_named_matches_do_not_starve_the_dot_folders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    # The other way round: crowded hidden folders (`.git`, `.venv`) must not use
+    # up the entries for `.`, the only match that reaches the files beside them.
+    work = tmp_path / "work"
+    work.mkdir()
+    for folder in (".git", ".venv"):
+        (work / folder).mkdir()
+        for index in range(40):
+            (work / folder / f"o{index:02d}").write_text("no match\n")
+    (work / "zz.pem").write_text("TOKEN=synthetic\n")
+    monkeypatch.chdir(work)
+    # `.` gets half: enough for its three entries, not for a quarter of a share.
+    monkeypatch.setattr(_secret_reach, "_LIMIT", 12)
+    _sort_listings(monkeypatch)
+    found = _find_secret_path_in_cmd("grep -r TOKEN .*")
+    assert found is not None and found.endswith("zz.pem")

@@ -3,7 +3,7 @@ import re
 import threading
 from contextvars import ContextVar
 from dataclasses import replace
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from .data import MODELS, OPENAI_COMPAT_PROVIDERS
 from .recommended import get_recommended_model, get_summary_model
@@ -18,6 +18,9 @@ from .types import (
     _ModelDictMeta,
     infer_supports_mid_system,
 )
+
+if TYPE_CHECKING:
+    from ...tools.base import ToolFormat
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +82,8 @@ _TIER_WORDS = (
     "sol",
     "pro",
 )
+# The tier words that name a cheaper or dearer variant of a model.
+_VARIANT_WORDS = frozenset({"pro", "mini", "nano", "lite", "fast"})
 _TIER_TOKEN = re.compile(r"(?:^|[^a-z])(" + "|".join(_TIER_WORDS) + r")(?=[^a-z]|$)")
 
 
@@ -197,17 +202,27 @@ def _with_matching_tier(
 
     Version distance ignores ``astra`` / ``sol`` / ``haiku``, and the shorter
     name then lands on the flagship rate card.
+
+    Variants the name doesn't ask for go too, unless nothing else is left:
+    flash-lite is not flash, and gpt-5.4-pro costs twelve times as much as
+    gpt-5.4. A name whose tier word no candidate has, or that has none, says
+    nothing about variants, except at OpenAI, where the plain name is the
+    standard model; Kimi's and DeepSeek's ``-pro`` are their main models.
     """
     wanted = _tier_tokens(model_name)
-    if not wanted or not candidates:
+    openai = model_name.startswith("gpt-")
+    if not candidates or not (wanted or openai):
         return candidates
     scored = [
         (len(wanted & _tier_tokens(name)), name, props) for name, props in candidates
     ]
     best = max(score for score, _, _ in scored)
-    if best == 0:
+    if not best and not openai:
         return candidates
-    return [(name, props) for score, name, props in scored if score == best]
+    matching = [(name, props) for score, name, props in scored if score == best]
+    unwanted = _VARIANT_WORDS - wanted
+    plain = [(name, p) for name, p in matching if not _tier_tokens(name) & unwanted]
+    return plain or matching
 
 
 # default model - using ContextVar for thread safety
@@ -485,7 +500,17 @@ def _resolve_model(model: str) -> ModelMeta:
         if custom_provider:
             # Custom provider - store full model path, use "unknown" as provider type
             # The routing logic in __init__.py handles custom providers via is_custom_provider()
-            return ModelMeta(provider="unknown", model=model, context=128_000)
+            # Preserve the existing default (markdown) for providers without an
+            # explicit override: arbitrary OpenAI-compatible servers may reject
+            # a tools array. Set tool_format on the provider to opt in.
+            return ModelMeta(
+                provider="unknown",
+                model=model,
+                context=128_000,
+                default_tool_format=cast(
+                    "ToolFormat | None", custom_provider.tool_format
+                ),
+            )
 
         # Check if model starts with a plugin provider prefix
         from ..provider_plugins import get_provider_plugin  # fmt: skip

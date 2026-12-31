@@ -67,8 +67,10 @@ from ..util.cost_tracker import CostTracker, session_id_for_logdir
 from ..util.reduce import ContextLimitError
 from ..util.turn_state import has_pending_tooluse, mid_turn_hook_msg
 from ..util.unrun_results import (
+    REMOVED_MARKER,
     correction_after_step,
     cut_invented_result,
+    cut_marker,
     cut_while_streaming,
 )
 from ..util.workspace import current_workspace, start_workspace_context
@@ -1178,7 +1180,7 @@ def classify_generation_error(error_message: str) -> str:
             "Add credits or switch models, then retry."
         )
     # describe_rejected_credentials' text already says what to do: only label it
-    if re.match(r"^\S+ rejected the (?:api key|sign-in) \(401:", lowered):
+    if re.match(r"^\S+ rejected the (?:api key|sign-in) \(\d{3}:", lowered):
         return f"Authentication failed — {error_message}"
     if (
         status_code == "401"
@@ -2174,6 +2176,7 @@ def _start_acp_step_thread(
                 return False
             session.generating = True
             session.generating_since = datetime.now(tz=timezone.utc)
+            session.woken_at = session.generating_since.timestamp()
             if step_seq is None:
                 # A stale in-process worker must not release this ACP step's
                 # reservation after its own step() released and re-raised.
@@ -2841,7 +2844,7 @@ def step(
                 **(metadata or {}),
                 "tool_format": tool_format,
             }
-            if invented:
+            if invented and cut_marker(output) == REMOVED_MARKER:
                 replay_metadata["invented_result_removed"] = True
             msg = Message("assistant", output, metadata=replay_metadata)
             anchor_context_usage(msg, input_count, input_digest, model_meta.full)
@@ -2944,7 +2947,7 @@ def step(
             )
         ):
             for generation_post_msg in generation_post_msgs:
-                logger.debug(f"Generation post hook yielded: {generation_post_msg}")
+                logger.debug(f"Generation post hook yielded: {generation_post_msg!r}")
 
         stopped = not tooluses and _reply_step_stopped(
             conversation_id, session, my_step_seq, branch, manager
@@ -3817,6 +3820,15 @@ def start_tool_execution(
                     raise
 
                 claimed_tool_id = current_tool_id
+                approval_metadata: MessageMetadata = (
+                    {
+                        "approval_source": SOURCE_RISK_CLASS,
+                        "risk_class": tool_exec.risk_class or "",
+                        "approval_reason": tool_exec.approval_reason or "",
+                    }
+                    if tool_exec.approval_source == SOURCE_RISK_CLASS
+                    else {}
+                )
                 try:
                     # Execute the tool
                     try:
@@ -3877,6 +3889,7 @@ def start_tool_execution(
                         if stopped:
                             tool_exec.status = ToolStatus.FAILED
                         duration_ms = (time.monotonic() - tool_exec.started_at) * 1000
+                        timing_stamped = False
                         for i in range(len(tool_outputs) - 1, -1, -1):
                             output = tool_outputs[i]
                             if (
@@ -3886,10 +3899,24 @@ def start_tool_execution(
                                 and (output.metadata or {}).get("tool_call")
                                 == call_index
                             ):
-                                tool_outputs[i] = stamp_tool_result_timing(
-                                    output, duration_ms
-                                )
-                                break
+                                if not timing_stamped:
+                                    tool_outputs[i] = stamp_tool_result_timing(
+                                        output, duration_ms
+                                    )
+                                    timing_stamped = True
+                                if (
+                                    approval_metadata
+                                    and (output.metadata or {}).get("tool_status")
+                                    != "denied"
+                                ):
+                                    tool_outputs[i] = replace(
+                                        tool_outputs[i],
+                                        metadata={
+                                            **(tool_outputs[i].metadata or {}),
+                                            "tool": tooluse.tool,
+                                            **approval_metadata,
+                                        },
+                                    )
                         if tool_exec.status not in (
                             ToolStatus.DENIED,
                             ToolStatus.FAILED,
@@ -3947,6 +3974,7 @@ def start_tool_execution(
                                         metadata={
                                             "tool": tooluse.tool,
                                             "tool_status": "failed",
+                                            **approval_metadata,
                                             **(
                                                 {"tool_call": call_index}
                                                 if call_index is not None
@@ -4297,12 +4325,44 @@ def start_tool_execution(
                     and tool_id not in session._executing_tools
                 ):
                     session.handled_tools.pop(tool_id, None)
+                # This worker would have run the rest of its batch. Left queued,
+                # those calls refuse every later /step, so ask for them instead.
+                released = [
+                    tool
+                    for queued_id, tool in session.pending_tools.items()
+                    if tool.auto_confirm
+                    and queued_id not in session._executing_tools
+                    and (tool.step_seq is None or tool.step_seq <= my_seq)
+                ]
+                for tool in released:
+                    tool.auto_confirm = False
+                    tool.approval_source = None
+                    tool.risk_class = None
+                    tool.approval_reason = None
+                if released:
+                    from .api_v2_sessions import _publish_tool_state  # fmt: skip
+
+                    try:
+                        _publish_tool_state(conversation_id)
+                    except Exception:
+                        logger.exception(
+                            "Failed to publish the waiting calls of %s", conversation_id
+                        )
             with session.step_lock:
                 if session.step_seq == my_seq:
                     session.finish_skill_turn("failed", error_type=type(e).__name__)
             logger.exception(
                 f"Unhandled error in tool execution thread for {conversation_id}"
             )
+            if released:
+                # Queued calls carry no diff, and their warnings predate the calls
+                # before them. The cards are out already; this only completes them.
+                try:
+                    refresh_guardrail_warnings(conversation_id, session, branch)
+                except Exception:
+                    logger.exception(
+                        "Failed to refresh the waiting calls of %s", conversation_id
+                    )
             if reserved:
                 with session.step_lock:
                     # If the election block advanced step_seq (setting
@@ -4517,6 +4577,8 @@ def _start_step_thread(
                 from .api_v2_sessions import _publish_tool_state
 
                 _publish_tool_state(conversation_id)
+    if new_user_turn or not session.woken_at:
+        session.woken_at = time.time()
     session.last_error = None
 
     def step_thread() -> None:

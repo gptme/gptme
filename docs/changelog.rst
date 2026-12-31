@@ -8,6 +8,7 @@ The changelog is also available in the repository releases <https://github.com/g
 .. toctree::
    :maxdepth: 1
 
+   releases/v0.41.2.md
    releases/v0.41.1.md
    releases/v0.41.0.md
    releases/v0.40.2.md

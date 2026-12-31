@@ -3,6 +3,11 @@ name: gptme-bot
 # Label-triggered only: add the `bot:resolve` label to an issue and gptme tries
 # to fix it, opening a draft PR.
 #
+# The agent and the step that publishes its work are separate jobs. `generate`
+# runs the agent in a sandbox without a GitHub token and hands over a patch;
+# `publish` checks the patch and opens the PR. The tools and the design are in
+# gptme-contrib, scripts/github_isolated_resolver, checked out at a pinned commit.
+#
 # There are no comment triggers here: GitHub can't filter `issue_comment`
 # events by content, so an `@gptme` or `/gptme-resolve` trigger started (and
 # skipped) a run for every comment in the repo, ~150/day of noise. The reusable
@@ -13,32 +18,137 @@ on:
   issues:
     types: [labeled]
 
-permissions:
-  contents: write
-  issues: write
-  pull-requests: write
+permissions: {}
 
 jobs:
-  resolve:
-    if: github.event.label.name == 'bot:resolve'
-    # One resolver run per issue at a time. Job-level, so events for other
-    # labels (whose job is skipped) never enter the group and can't replace a
-    # pending resolver run.
+  generate:
+    # `labeled` carries no author_association, so name who may start a run.
+    if: >-
+      !github.event.issue.pull_request
+      && github.event.label.name == 'bot:resolve'
+      && github.event.sender.login == 'ErikBjare'
+    runs-on: ubuntu-24.04
+    # Job-level, so only runs that pass the `if:` join the group: an unrelated
+    # label cannot cancel a pending authorized run.
     concurrency:
-      group: gptme-bot-${{ github.event.issue.number }}
+      group: gptme-bot-resolve-generate-${{ github.event.issue.number }}
       cancel-in-progress: false
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    permissions:
+      contents: read
+    timeout-minutes: 45
     steps:
-      # needed to run the action in the same repo
-      - name: Checkout code
-        uses: actions/checkout@v7
-
-      - name: Run gptme-bot (resolve mode)
-        uses: ./.github/actions/bot
+      - name: Check out the target at the trigger commit
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
         with:
-          model: 'anthropic/claude-sonnet-4-6'
-          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          allowlist: "ErikBjare"
-          mode: resolve
+          ref: ${{ github.sha }}
+          path: target
+          persist-credentials: false
+      - name: Check out the trusted tools (outside the target)
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
+        with:
+          repository: gptme/gptme-contrib
+          ref: 7ef286b3da25fa66a0a5cc7cabcc6e790ace2a79
+          path: contrib
+          persist-credentials: false
+      - name: Install bubblewrap and the agent under /usr (visible read-only in the sandbox)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q bubblewrap
+          # A venv under /usr/local/lib: visible read-only in the sandbox, and no
+          # conflict with Debian-managed packages (pip --prefix hit both).
+          sudo python3 -m venv /usr/local/lib/isolated-resolver-agent
+          # Hash-locked, wheels only, no resolution: the trusted contrib checkout
+          # carries agent-requirements.txt (uv pip compile --generate-hashes,
+          # py3.12 manylinux_2_39, 7-day --exclude-newer cooldown).
+          sudo /usr/local/lib/isolated-resolver-agent/bin/pip install -q --require-hashes \
+            --no-deps --only-binary :all: -r contrib/scripts/github_isolated_resolver/agent-requirements.txt
+      # Measured 2026-12-09 on GitHub-hosted runners: ubuntu-24.04
+      # ships kernel.apparmor_restrict_unprivileged_userns=1, and bwrap then
+      # fails ("loopback: Failed RTM_NEWADDR: Operation not permitted"). Relax it
+      # on this ephemeral VM only. jobs.py adds --disable-userns, so the agent
+      # still cannot create nested user namespaces. The preflight refuses to start
+      # the agent if the sandbox does not work. Never add an unsandboxed fallback.
+      - name: Allow bwrap user namespaces on this runner VM
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Generate (sandboxed agent, no GitHub token)
+        env:
+          ISOLATED_RESOLVER_UPSTREAM_KEY: ${{ secrets.ISOLATED_RESOLVER_SCOPED_INFERENCE_KEY }}
+          # Example upstream: OpenRouter serves the Anthropic Messages API under /api.
+          # The live smoke used deepseek/deepseek-v4-flash. Use a dedicated key with a
+          # provider-side spend limit; the proxy injects it, the sandbox never sees it.
+          ISOLATED_RESOLVER_UPSTREAM_HOST: openrouter.ai
+          ISOLATED_RESOLVER_UPSTREAM_PATH_PREFIX: /api
+          ISOLATED_RESOLVER_MODELS: deepseek/deepseek-v4-flash
+        run: >-
+          python3 -E -s contrib/scripts/github_isolated_resolver/jobs.py generate
+          --checkout target --base-sha "$GITHUB_SHA" --out artifact
+          --budget 50 --issue-prompt
+          -- /usr/local/lib/isolated-resolver-agent/bin/gptme --non-interactive --no-stream --model "anthropic/$ISOLATED_RESOLVER_MODELS"
+      - name: Upload the artifact (patch and status only)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: isolated-resolver-generation
+          path: |
+            artifact/patch.diff
+            artifact/status.json
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: generate
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: gptme-bot-resolve-publish-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+    timeout-minutes: 10
+    steps:
+      - name: Check out the target at the trigger commit
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
+        with:
+          ref: ${{ github.sha }}
+          path: target
+          persist-credentials: false
+      - name: Check out the trusted tools (outside the target)
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
+        with:
+          repository: gptme/gptme-contrib
+          ref: 7ef286b3da25fa66a0a5cc7cabcc6e790ace2a79
+          path: contrib
+          persist-credentials: false
+      - name: Download the artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: isolated-resolver-generation
+          path: artifact
+      - name: Publish the bot branch (trigger-derived names only)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -E -s contrib/scripts/github_isolated_resolver/jobs.py publish --checkout target --artifact artifact > publish.json
+      - name: Open or update the PR (trigger-derived title and body)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          case "$(jq -r .status publish.json)" in
+            published) ;;
+            no-change)
+              echo "::notice::The agent changed nothing, so there is no PR."
+              exit 0 ;;
+            *)
+              echo "::error::unexpected publish status"
+              exit 1 ;;
+          esac
+          branch=$(jq -r .branch publish.json)
+          jq -r .pr_body publish.json > pr-body.md
+          # --head matches the branch name only, so a fork PR from a branch of the
+          # same name would hide ours. Count only PRs whose head repository is
+          # owned by this repository's owner.
+          existing=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --json number,headRepositoryOwner \
+            | jq --arg owner "$GITHUB_REPOSITORY_OWNER" '[.[] | select(.headRepositoryOwner.login == $owner)] | length')
+          if [ "$existing" = 0 ]; then
+            gh pr create --draft --repo "$GITHUB_REPOSITORY" --head "$branch" \
+              --title "$(jq -r .pr_title publish.json)" --body-file pr-body.md
+          fi

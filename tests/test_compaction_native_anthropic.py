@@ -6,7 +6,7 @@ import pytest
 from anthropic.types.beta import BetaCompactionBlock
 
 from gptme.llm.llm_anthropic import _compaction_betas_kwargs, _prepare_messages_for_api
-from gptme.message import Message
+from gptme.message import Message, MessageMetadata
 from gptme.tools.autocompact import _resume_via_llm
 from gptme.tools.autocompact import native_anthropic as native
 from gptme.tools.autocompact.resume import _apply_native_compaction
@@ -788,3 +788,110 @@ def test_native_compact_records_iteration_usage(monkeypatch):
             "total_tokens": 152_150,
         }
     ]
+
+
+def _compaction_client() -> MagicMock:
+    client = MagicMock()
+    client.beta.messages.create.return_value = MagicMock(
+        content=[
+            BetaCompactionBlock(
+                type="compaction",
+                content="summary",
+                encrypted_content="enc",
+                signature="sig",
+            )
+        ],
+        stop_reason="compaction",
+        usage=None,
+    )
+    return client
+
+
+@pytest.mark.parametrize("model", ["claude-opus-4-8", "claude-sonnet-5-5"])
+def test_native_compact_request_matches_a_normal_turn(monkeypatch, model):
+    """Tools, system prompt and thinking are what the prompt cache is keyed on.
+
+    A compaction request that differs in one of them pays for the whole
+    conversation again, and models with preserved thinking may refuse it.
+    """
+    from gptme.llm import llm_anthropic
+    from gptme.tools.save import tool_append, tool_save
+
+    monkeypatch.setenv("GPTME_THINKING_EFFORT", "medium")
+    monkeypatch.setenv("GPTME_REASONING", "1")
+    monkeypatch.delenv(llm_anthropic.ENV_FAST_MODE, raising=False)
+    # The specs themselves: loading tools would change them for later tests.
+    tools = [tool_save, tool_append]
+    msgs = [
+        Message("system", "You are a helper."),
+        Message("user", "save a note"),
+        Message("assistant", '@save(call-1): {"path": "a.txt", "content": "hi"}'),
+        Message("system", "Saved to a.txt", call_id="call-1"),
+        Message("assistant", "Saved it."),
+    ]
+    client = _compaction_client()
+    monkeypatch.setattr(native, "_client", lambda: client)
+
+    class Sent(Exception):
+        pass
+
+    client.messages.stream.side_effect = Sent
+    with pytest.raises(Sent):
+        list(llm_anthropic._stream_with_client(client, msgs, model, tools))
+    turn = client.messages.stream.call_args.kwargs
+
+    assert native.anthropic_native_compact(msgs, model, tools=tools)
+    compact = client.beta.messages.create.call_args.kwargs
+    assert [t["name"] for t in compact["tools"]] == [t["name"] for t in turn["tools"]]
+    assert "tool_use" in str(compact["messages"])
+    for key in ("tools", "system", "messages", "thinking", "output_config"):
+        assert compact[key] == turn[key], key
+
+
+def test_native_compact_without_native_tools_sends_none(monkeypatch):
+    from anthropic._types import Omit
+
+    client = _compaction_client()
+    monkeypatch.setattr(native, "_client", lambda: client)
+    msgs = [Message("system", "You are a helper."), Message("user", "hi")]
+    assert native.anthropic_native_compact(msgs, "claude-opus-4-8")
+    assert isinstance(client.beta.messages.create.call_args.kwargs["tools"], Omit)
+
+
+def test_native_compact_instructions_are_a_complete_prompt(monkeypatch):
+    """``instructions`` replaces the provider's prompt instead of adding to it."""
+    client = _compaction_client()
+    monkeypatch.setattr(native, "_client", lambda: client)
+    msgs = [Message("system", "You are a helper."), Message("user", "hi")]
+    assert native.anthropic_native_compact(
+        msgs, "claude-opus-4-8", instructions="Note the task ID."
+    )
+    sent = client.beta.messages.create.call_args.kwargs["compaction"]["instructions"]
+    assert "## Open Items" in sent
+    assert "Note the task ID." in sent
+    assert "Do not call tools" in sent
+
+
+@pytest.mark.parametrize(
+    ("context_format", "reply_format", "native_tools"),
+    [
+        ("tool", None, True),
+        ("markdown", None, False),
+        # The server keeps the format per conversation, not in the context.
+        ("markdown", "tool", True),
+        ("tool", "markdown", False),
+    ],
+)
+def test_conversation_native_tools(
+    monkeypatch, context_format, reply_format, native_tools
+):
+    from gptme.tools.autocompact import resume
+
+    monkeypatch.setattr(resume, "get_tool_format", lambda: context_format)
+    monkeypatch.setattr(resume, "get_native_tools", lambda: ["a tool"])
+    metadata: MessageMetadata | None = (
+        {"tool_format": reply_format} if reply_format else None
+    )
+    msgs = [Message("user", "hi"), Message("assistant", "hello", metadata=metadata)]
+    expected = ["a tool"] if native_tools else None
+    assert resume._conversation_native_tools(msgs) == expected

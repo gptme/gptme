@@ -1307,6 +1307,8 @@ class TestSensitiveArgs:
             "cd ~ && cat .ssh/id_rsa",
             "cd ~/.config/gptme && cat config.toml",
             "cd && cat .ssh/id_rsa",
+            "cd .ssh && cat id_rsa",
+            "cd src/../.. && cat .ssh/id_rsa",
             "cd ~ ; cat .ssh/id_rsa",
             "cd ~\ncat .ssh/id_rsa",
             "(cd ~ && cat .ssh/id_rsa)",
@@ -1356,6 +1358,10 @@ class TestSensitiveArgs:
         "command",
         [
             "cd ./src && cat main.py",
+            "cd src && cat main.py",
+            "cd src/deep; ls",
+            "cd src && cd deep && cat main.py",
+            "cd . && ls",
             "cd /tmp && ls",
             "grep -r token .",
             "grep -r 'end$' src",
@@ -1436,7 +1442,27 @@ class TestSensitiveArgs:
     def test_relative_cd_ignored_when_cdpath_set(self, fake_home: Path, monkeypatch):
         """CDPATH can send a relative ``cd`` anywhere, so it is unknown."""
         monkeypatch.setenv("CDPATH", str(fake_home))
-        assert not is_allowlisted("cd .ssh && cat id_rsa", cwd=fake_home / "project")
+        assert not is_allowlisted("cd src && cat a.py", cwd=fake_home / "project")
+        assert is_allowlisted("cd ./src && cat a.py", cwd=fake_home / "project")
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "CDPATH=~; cd src && cat a.py",
+            "export CDPATH=~ && cd src && cat a.py",
+            "export CDPATH=~\ncd src && cat a.py",
+            "CDPATH=~\ncd src\ncat a.py",
+            "shopt -s cdable_vars\ncd src && cat a.py",
+            "CDPATH=~ cd src && cat a.py",
+            "echo ${CDPATH:=~}; cd src && cat a.py",
+            "echo $((CDPATH=1)); cd src && cat a.py",
+            "shopt -s cdable_vars; cd src && cat a.py",
+        ],
+    )
+    def test_cd_after_a_change_of_cdpath_not_allowlisted(
+        self, fake_home: Path, command: str
+    ):
+        assert not is_allowlisted(command, cwd=fake_home / "project")
 
     @pytest.mark.parametrize(
         "separator", ["'()'", '"()"', r"\(\)", "';'", "'|'", "'&'"]
@@ -1478,9 +1504,6 @@ class TestSensitiveArgs:
             "cd ~/.config && cd ./gptme && cat config.toml",
             cwd=fake_home / "project",
         )
-
-    def test_cdpath_may_exist_only_in_persistent_shell(self, fake_home):
-        assert not is_allowlisted("cd .ssh && cat id_rsa", cwd=fake_home / "project")
 
     @pytest.mark.parametrize(
         "command",

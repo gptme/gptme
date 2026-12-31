@@ -36,7 +36,10 @@ from pathlib import Path
 from typing import Any
 
 from ..config import get_config
+from ..config.env_table import env_table_get
+from ..config.project import get_project_config
 from ..hooks.guardrails import _is_secret_path, _tool_block_reason
+from ..prompts import AGENT_FILES
 from ..tools import get_tool
 from ..tools.base import ToolUse, get_path
 from ..tools.save import preview_pending_save
@@ -57,8 +60,15 @@ _WRITE_TOOLS = ("save", "append", "patch")
 # Files that configure gptme or instruct later sessions. Hidden files and
 # directories (.git/hooks, .env, .pre-commit-config.yaml) are refused as well.
 _PROTECTED_NAMES = frozenset(
-    {"gptme.toml", "gptme.local.toml", "agents.md", "claude.md", "gemini.md"}
+    {
+        "gptme.toml",
+        "gptme.local.toml",
+        *(Path(name).name.lower() for name in AGENT_FILES),
+    }
 )
+# Markdown below these directories reaches later sessions as memory, skills or lessons.
+_INSTRUCTION_DIRS = frozenset({"lessons", "memory", "skills"})
+_INSTRUCTION_SUFFIXES = (".md", ".mdc")
 # Options that follow symlinks out of the workspace, or take the list of paths
 # to open from a file.
 _UNCONFINED_LONG_OPTIONS = (
@@ -105,7 +115,9 @@ def approval_fields(
 
 
 def auto_approve_mode() -> str:
-    value = os.environ.get(f"GPTME_{SETTING}") or get_config().user.env.get(SETTING)
+    value = os.environ.get(f"GPTME_{SETTING}") or env_table_get(
+        get_config().user.env, SETTING
+    )
     if not value:
         return MODE_READ_ONLY
     if value not in MODES:
@@ -325,6 +337,32 @@ def _assess_shell(tool_use: ToolUse, root: Path, cwd: Path) -> RiskAssessment | 
     return RiskAssessment(RISK_READ_ONLY, "allowlisted command within the workspace")
 
 
+def _instructs_later_sessions(parts: tuple[str, ...], root: Path) -> bool:
+    """Whether the file at ``parts`` below ``root`` is loaded as memory, skill or lesson."""
+    if not parts[-1].lower().endswith(_INSTRUCTION_SUFFIXES):
+        return False
+    # At any depth: a later session can have a subdirectory as its workspace.
+    if _INSTRUCTION_DIRS & {part.lower() for part in parts[:-1]}:
+        return True
+    project = get_project_config(root, quiet=True)
+    user_lessons = get_config().user.lessons
+    configured = [
+        *(project.lessons.dirs if project else []),
+        *(user_lessons.dirs if user_lessons else []),
+    ]
+    # Compare without case on every filesystem, including macOS where
+    # normcase() is a no-op. Resolve the original spelling before folding.
+    path = Path(str(root.joinpath(*parts)).casefold())
+    return any(
+        path.is_relative_to(Path(str(base).casefold()))
+        for name in configured
+        for base in (
+            Path(os.path.normpath(root / Path(name).expanduser())),
+            (root / Path(name).expanduser()).resolve(),
+        )
+    )
+
+
 def _assess_write(tool_use: ToolUse, root: Path, cwd: Path) -> RiskAssessment | None:
     # Resolve the target exactly as the tools do.
     content = tool_use.content
@@ -342,6 +380,8 @@ def _assess_write(tool_use: ToolUse, root: Path, cwd: Path) -> RiskAssessment | 
         if any(part.startswith(".") for part in parts):
             return None
         if parts[-1].lower() in _PROTECTED_NAMES:
+            return None
+        if _instructs_later_sessions(parts, root):
             return None
     # A hard link can share its content with a file outside the workspace.
     if target.exists() and (not target.is_file() or target.stat().st_nlink > 1):

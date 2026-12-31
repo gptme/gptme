@@ -322,6 +322,10 @@ class TestPromptGptme:
             0
         ].content
         assert "leave files unchanged" in content
+        # The next-step rule used to push for a patch nobody asked for (#6543).
+        assert "I can give you a patch" not in content
+        assert "name the fix" in content
+        assert ("without editing files" in content) is not interactive
         assert "existing defaults" in content
         assert "real implementation" in content
         assert "skipped" in content and "&&" in content

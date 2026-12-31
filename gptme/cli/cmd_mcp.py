@@ -281,7 +281,7 @@ def mcp_list(as_json: bool) -> None:
 
             # Show first few tools
             if tools.tools:
-                tool_names = [tool.name for tool in tools.tools[:3]]
+                tool_names = [_readable(tool.name) for tool in tools.tools[:3]]
                 more = (
                     f" (+{len(tools.tools) - 3} more)" if len(tools.tools) > 3 else ""
                 )
@@ -385,8 +385,6 @@ def _connection_test(
 ) -> bool:
     """Connect to ``server_name``, print its tools, and say whether it worked."""
     client: MCPClient | None = None
-    from ..config.trust import sanitize_for_prompt
-    from ..mcp.description_lint import visible
 
     try:
         client = MCPClient(config, cwd=cwd) if cwd else MCPClient(config)
@@ -398,8 +396,8 @@ def _connection_test(
             # Tool names/descriptions are server-controlled; escape terminal
             # control and invisible characters before printing them.
             click.echo(
-                f"   • {visible(sanitize_for_prompt(tool.name))}: "
-                f"{visible(sanitize_for_prompt(tool.description, allow_newlines=True)) if tool.description else 'No description'}"
+                f"   • {_readable(tool.name)}: "
+                f"{_readable(tool.description, allow_newlines=True) if tool.description else 'No description'}"
             )
 
         _echo_description_lint(tools.tools)
@@ -416,6 +414,14 @@ def _connection_test(
 _SERVER_OUTPUT_LINES = 12
 
 
+def _readable(text: object, *, allow_newlines: bool = False) -> str:
+    """Text from a server or registry, with control and invisible characters escaped."""
+    from ..config.trust import sanitize_for_prompt
+    from ..mcp.description_lint import visible
+
+    return visible(sanitize_for_prompt(str(text), allow_newlines=allow_newlines))
+
+
 def _echo_connection_failed(
     client: "MCPClient | None", server_name: str, error: Exception, label: str = ""
 ) -> None:
@@ -424,10 +430,8 @@ def _echo_connection_failed(
     A server that crashes at startup only leaves "Connection closed" as the
     error; the reason is in its own output.
     """
-    from ..config.trust import sanitize_for_prompt
-    from ..mcp.description_lint import visible
-
     reason = scrub_error(error, server_name) or type(error).__name__
+    reason = _readable(reason, allow_newlines=True)
     click.echo(f"{label}❌ Connection failed: {reason}")
     output = client.failed_server_output if client is not None else ""
     # Scrub before cutting: a credential can span several lines.
@@ -437,7 +441,7 @@ def _echo_connection_failed(
         return
     click.echo("   The server's last output:")
     for line in lines[-_SERVER_OUTPUT_LINES:]:
-        click.echo(f"     {visible(sanitize_for_prompt(line))}")
+        click.echo(f"     {_readable(line)}")
     if client is not None and client.failed_server_log is not None:
         click.echo(f"   Full log: {path_with_tilde(client.failed_server_log)}")
 
@@ -767,7 +771,9 @@ def mcp_info(server_name: str):
                 click.echo("\nTry searching: gptme-util mcp search <query>")
                 sys.exit(1)
         except Exception as e:
-            click.echo(f"❌ Registry search failed: {e}")
+            click.echo(
+                f"❌ Registry search failed: {_readable(e, allow_newlines=True)}"
+            )
             sys.exit(1)
 
 
@@ -944,7 +950,7 @@ def mcp_search(query: str, registry: str, limit: int):
         else:
             click.echo("No servers found.")
     except Exception as e:
-        click.echo(f"❌ Search failed: {e}")
+        click.echo(f"❌ Search failed: {_readable(e, allow_newlines=True)}")
         sys.exit(1)
 
 

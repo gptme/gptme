@@ -6,7 +6,6 @@ import codecs
 import os
 import re
 import stat as stat_module
-import time
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from functools import partial
@@ -19,6 +18,7 @@ from ..message import Message
 from ..util import file_history, path_with_tilde
 from ..util.ask_execute import execute_with_confirmation
 from ..util.file_write import write_text_preserving_original
+from ..util.text_encoding import keep_bom
 from ..util.workspace import (
     check_not_conversation_config,
     current_workspace,
@@ -126,18 +126,10 @@ _WIDE_ENCODINGS = (
 )
 
 
-# FAT counts time in steps of two seconds, and some network drives do too. A file
-# changed this recently can change again and keep its times.
-_SETTLED_SECONDS = 3
-
-
 @dataclass(frozen=True)
 class _AppendTarget:
     """What append has to know about a file before it adds to it."""
 
-    # Device, inode, size and times: tells whether the file changed since.
-    # None if they can't tell, because the file is new or was changed just now.
-    stamp: tuple[int, ...] | None = None
     # As ``detect_newline`` on the whole content; "" for a new or empty file.
     newline: str = ""
     last_line_ended: bool = True
@@ -146,34 +138,20 @@ class _AppendTarget:
     is_utf8: bool = True
 
     @classmethod
-    def inspect(
-        cls, path: Path, seen: "_AppendTarget | None" = None
-    ) -> "_AppendTarget":
-        """Read the file once, in chunks, or not at all if it is still as ``seen``."""
+    def inspect(cls, path: Path) -> "_AppendTarget":
+        """Read the whole file once, in chunks."""
         try:
             f = os.fdopen(_open_without_waiting(path), "rb")
         except FileNotFoundError:
             return cls()
         with f:
-            stat = os.fstat(f.fileno())
-            if not stat_module.S_ISREG(stat.st_mode):
+            if not stat_module.S_ISREG(os.fstat(f.fileno()).st_mode):
                 raise OSError("not a regular file")
-            stamp: tuple[int, ...] | None = (
-                stat.st_dev,
-                stat.st_ino,
-                stat.st_size,
-                stat.st_mtime_ns,
-                stat.st_ctime_ns,
-            )
-            if time.time() - max(stat.st_mtime, stat.st_ctime) < _SETTLED_SECONDS:
-                stamp = None
-            if seen and stamp and seen.stamp == stamp:
-                return seen
 
             start = f.read(4)
             for bom, codec in _WIDE_ENCODINGS:
                 if start.startswith(bom):
-                    return cls(stamp, wide_codec=codec)
+                    return cls(wide_codec=codec)
             f.seek(0)
 
             crlf = lf = 0
@@ -190,9 +168,9 @@ class _AppendTarget:
                     is_utf8 = _decodes(decoder, chunk)
             is_utf8 = is_utf8 and _decodes(decoder, b"", final=True)
         if not last:
-            return cls(stamp)
+            return cls()
         newline = "\r\n" if crlf and crlf >= lf - crlf else "\n"
-        return cls(stamp, newline, last == b"\n", is_utf8=is_utf8)
+        return cls(newline, last == b"\n", is_utf8=is_utf8)
 
     def encoding_conflict(self, content: str) -> str | None:
         """Why ``content``, written as UTF-8, would garble the end of this file.
@@ -228,9 +206,12 @@ def _decodes(
 def _inspect_for_append(
     path: Path, path_display: Path, content: str, seen: _AppendTarget | None = None
 ) -> _AppendTarget | Message:
-    """Inspect the file at ``path``, or say why ``content`` can't be added to it."""
+    """Inspect the file at ``path``, or say why ``content`` can't be added to it.
+
+    With ``seen``, what an earlier look found, the file is not read again.
+    """
     try:
-        target = _AppendTarget.inspect(path, seen)
+        target = seen or _AppendTarget.inspect(path)
     except OSError as err:
         return Message(
             "system",
@@ -355,7 +336,7 @@ class _SaveBaseline:
         except UnicodeDecodeError:
             return content
         current = current.replace("\r\n", "\n").replace("\r", "\n")
-        diff = Patch(current, content).diff_minimal()
+        diff = Patch(current, keep_bom(current, content)).diff_minimal()
         return diff if diff.strip() else None
 
 
@@ -367,7 +348,7 @@ def preview_save(content: str, path: Path | None) -> str | None:
         current = _read_text_safe(path)
         if current is None:
             return content  # can't diff binary files, show full content
-        p = Patch(current, content)
+        p = Patch(current, keep_bom(current, content))
         diff_str = p.diff_minimal()
         return diff_str if diff_str.strip() else None
     return content
@@ -497,7 +478,7 @@ def execute_save_impl(
     # Preserve an existing text file's line endings before truncating it.
     newline = file_newline(path) if original_content else ""
     if original_content:
-        content = content.replace("\r\n", "\n")
+        content = keep_bom(original_content, content.replace("\r\n", "\n"))
     # Validate UTF-8 before staging the replacement.
     try:
         content.encode("utf-8")
@@ -595,7 +576,8 @@ def execute_append_impl(
             )
             return
 
-    # Refuse before a hook acts on an append that won't happen.
+    # Refuse before a hook acts on an append that won't happen. What was seen before
+    # the approval is enough for that: the file is read again before the write.
     target = _inspect_for_append(path, path_display, content, seen)
     if isinstance(target, Message):
         yield target
@@ -620,10 +602,11 @@ def execute_append_impl(
     if not content.endswith("\n"):
         content += "\n"
 
-    # Again, because a hook may have changed the file. The separator and line ending
+    # Always read again: the file may have changed during the approval or in a hook,
+    # and its size and times don't reliably tell. The separator and line ending
     # come from raw bytes: a non-UTF-8 file is not empty, and a CRLF file must not
     # get LF lines appended.
-    target = _inspect_for_append(path, path_display, content, target)
+    target = _inspect_for_append(path, path_display, content)
     if isinstance(target, Message):
         yield target
         return

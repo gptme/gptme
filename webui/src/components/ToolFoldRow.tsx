@@ -1,5 +1,6 @@
 import type { FC } from 'react';
 import type { ToolFold } from '@/utils/inlineToolFolds';
+import { ToolApprovalBadge } from './ToolApprovalBadge';
 
 interface ToolFoldRowProps {
   fold: ToolFold;
@@ -15,7 +16,7 @@ export const ToolFoldRow: FC<ToolFoldRowProps> = ({ fold, open, onToggle }) => (
       aria-expanded={open}
       data-tool-fold={fold.kind}
       data-tool-fold-tool={fold.tool}
-      className="my-1 flex w-full min-w-0 cursor-pointer select-none items-center gap-1 rounded border border-border/40 px-2 py-1 text-left text-xs text-muted-foreground md:ml-4 md:w-[calc(100%-1rem)]"
+      className="my-1 flex w-full min-w-0 cursor-pointer select-none flex-wrap items-center gap-1 rounded border border-border/40 px-2 py-1 text-left text-xs text-muted-foreground md:ml-4 md:w-[calc(100%-1rem)]"
       onClick={() => onToggle(fold.key, open)}
     >
       <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-medium">{fold.tool}</code>
@@ -32,6 +33,7 @@ export const ToolFoldRow: FC<ToolFoldRowProps> = ({ fold, open, onToggle }) => (
             {fold.failed ? 'failed · ' : fold.denied ? 'not run · ' : '→ '}
             {fold.lines} line{fold.lines === 1 ? '' : 's'}
           </span>
+          <ToolApprovalBadge approval={fold.approval} />
         </>
       )}
     </button>

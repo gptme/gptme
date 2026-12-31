@@ -385,6 +385,7 @@ def check_lessons(workspace: Path, report: DoctorReport) -> None:
     no_keywords = 0
     oversized = []
     parse_errors = []
+    unreadable = []
     seen_files: set[Path] = set()
 
     for lesson_dir in lesson_dirs:
@@ -402,7 +403,7 @@ def check_lessons(workspace: Path, report: DoctorReport) -> None:
                     continue
                 seen_files.add(key)
                 total += 1
-                parse_errors.append(md_file.name)
+                unreadable.append(md_file.name)
                 continue
             if resolved in seen_files:
                 continue
@@ -412,7 +413,7 @@ def check_lessons(workspace: Path, report: DoctorReport) -> None:
             try:
                 content = md_file.read_text(encoding="utf-8")
             except (UnicodeDecodeError, OSError):
-                parse_errors.append(md_file.name)
+                unreadable.append(md_file.name)
                 continue
 
             line_count = len(content.splitlines())
@@ -469,6 +470,12 @@ def check_lessons(workspace: Path, report: DoctorReport) -> None:
         "Lessons", f"{total} lessons across {len(lesson_dirs)} dir(s) ({dirs_desc})"
     )
 
+    if unreadable:
+        report.warn(
+            "Lesson files",
+            f"{len(unreadable)} file(s) could not be read (broken link, no access, or not UTF-8): {', '.join(unreadable[:3])}",
+        )
+
     if parse_errors:
         report.warn(
             "Lesson parse errors",
@@ -494,7 +501,7 @@ def check_lessons(workspace: Path, report: DoctorReport) -> None:
             f"{len(oversized)}/{total} lessons exceed 100 lines (target: <=100 for primaries)",
         )
 
-    if not parse_errors and not no_frontmatter and not no_keywords and not oversized:
+    if not (unreadable or parse_errors or no_frontmatter or no_keywords or oversized):
         report.passed(
             "Lesson quality", "all lessons have valid frontmatter and matching config"
         )

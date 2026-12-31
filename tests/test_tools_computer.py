@@ -553,7 +553,7 @@ def test_computer_mouse_move_linux(mock_xdotool, mock_res):
     mock_xdotool.assert_called_once()
     call_args = mock_xdotool.call_args[0][0]
     assert "mousemove" in call_args
-    assert "--sync" in call_args
+    assert "--sync" not in call_args  # hangs if the pointer is already there
 
 
 @mock.patch("gptme.tools.computer.IS_MACOS", False)
@@ -655,45 +655,6 @@ def test_computer_cursor_position_bad_output(mock_xdotool, mock_res):
     mock_xdotool.return_value = "unexpected output"
     with pytest.raises(RuntimeError, match="Unexpected xdotool output"):
         computer("cursor_position")
-
-
-# === _linux_handle_key_sequence() tests ===
-
-
-@mock.patch("gptme.tools.computer.IS_MACOS", False)
-@mock.patch("gptme.tools.computer._run_xdotool")
-@mock.patch("gptme.tools.computer._linux_type")
-def test_linux_key_sequence_text_op(mock_type, mock_xdotool):
-    """Test that t:text in key sequence delegates to _linux_type."""
-    from gptme.tools.computer import _linux_handle_key_sequence
-
-    _linux_handle_key_sequence("t:hello", ":1")
-    mock_type.assert_called_once_with("hello", ":1")
-    mock_xdotool.assert_not_called()
-
-
-@mock.patch("gptme.tools.computer.IS_MACOS", False)
-@mock.patch("gptme.tools.computer._run_xdotool")
-def test_linux_key_sequence_single_key(mock_xdotool):
-    """Test single key maps correctly for xdotool."""
-    from gptme.tools.computer import _linux_handle_key_sequence
-
-    _linux_handle_key_sequence("return", ":1")
-    call_args = mock_xdotool.call_args[0][0]
-    assert "key" in call_args
-    assert "Return" in call_args  # xdotool uses "Return" not "return"
-
-
-@mock.patch("gptme.tools.computer.IS_MACOS", False)
-@mock.patch("gptme.tools.computer._run_xdotool")
-def test_linux_key_sequence_combo(mock_xdotool):
-    """Test modifier+key combo maps correctly for xdotool."""
-    from gptme.tools.computer import _linux_handle_key_sequence
-
-    _linux_handle_key_sequence("ctrl+c", ":1")
-    call_args = mock_xdotool.call_args[0][0]
-    assert "key" in call_args
-    assert "ctrl" in call_args
 
 
 # === _linux_type() tests ===

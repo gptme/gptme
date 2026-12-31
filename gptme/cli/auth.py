@@ -261,6 +261,14 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
         status = e.response.status_code if e.response is not None else "unknown"
         console.print(f"[red]✗ Authorization request failed: {status}[/red]")
         sys.exit(1)
+    except requests.exceptions.RequestException as e:
+        # MissingSchema, InvalidURL, and other bad-argument faults the
+        # specific catches above don't cover: a clean exit, not a traceback (#7731)
+        console.print(
+            f"[red]✗ Could not reach {escape(auth_base)}: {escape(str(e))}[/red]"
+        )
+        console.print("  Check your --auth-url argument.")
+        sys.exit(1)
 
     try:
         data = resp.json()
@@ -351,7 +359,7 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
     if sub:
         console.print(f"  Logged in as: {escape(str(sub))}")
     console.print(f"  Token saved for {escape(base_url)}")
-    console.print("\n  You can now use: [cyan]gptme -m gptme/claude-sonnet-4-6[/cyan]")
+    console.print("\n  You can now use: [cyan]gptme -m gptme[/cyan]")
 
 
 @main.command("logout")
@@ -399,19 +407,28 @@ def auth_logout(url: str):
 )
 def auth_status(url: str):
     """Show current login status for gptme cloud."""
-    from ..llm.llm_gptme import DEFAULT_SERVICE_URL, _load_token
+    from ..llm.llm_gptme import DEFAULT_SERVICE_URL, _load_token, sign_in_expired
 
     base_url = url.rstrip("/")
-    token_data = _load_token(base_url)
-    # Migration fallback: when checking the default Supabase URL and no new
-    # token exists, _load_token() (no args) also searches legacy paths like
-    # fleet.gptme.ai tokens saved before the Supabase URL migration.
-    if not token_data and base_url == DEFAULT_SERVICE_URL:
-        token_data = _load_token()
+    # Without a URL the lookup also finds tokens saved under a legacy service URL.
+    service_url = None if base_url == DEFAULT_SERVICE_URL else base_url
+    # `login` stores the token under its own --url (default: DEFAULT_SERVICE_URL),
+    # so a custom status URL needs the same --url to fix the right sign-in.
+    login_cmd = "gptme-auth login"
+    if base_url != DEFAULT_SERVICE_URL:
+        login_cmd += f" --url {base_url}"
+    if sign_in_expired(service_url):
+        console.print(
+            f"[yellow]Your sign-in to {escape(base_url)} has expired[/yellow]"
+        )
+        console.print(f"  Run: [cyan]{escape(login_cmd)}[/cyan]")
+        return
+
+    token_data = _load_token(service_url)
 
     if not token_data:
         console.print(f"[yellow]Not logged in to {escape(base_url)}[/yellow]")
-        console.print("  Run: [cyan]gptme-auth login[/cyan]")
+        console.print(f"  Run: [cyan]{escape(login_cmd)}[/cyan]")
         return
 
     sub = token_data.get("sub", "unknown")
@@ -824,7 +841,44 @@ def auth_openrouter(no_browser: bool):
     # Persist to config
     from ..config import set_config_value
 
-    set_config_value("env.OPENROUTER_API_KEY", api_key, local=True)
+    try:
+        set_config_value("env.OPENROUTER_API_KEY", api_key, local=True, reload=False)
+    except Exception as exc:
+        # The OAuth exchange already minted a permanent key on the user's
+        # OpenRouter account; the only copy is in memory. Show it only to a
+        # person at a terminal: when an agent runs this in a shell tool, or the
+        # output goes to a file or pipe, the key would land in the conversation
+        # (and at the model provider) or in a log.
+        console.print(
+            f"\n[red bold]✗ Could not save the API key to your gptme config:"
+            f" {escape(str(exc))}[/red bold]"
+        )
+        if sys.stdout.isatty():
+            console.print(
+                "\nYour new OpenRouter API key was created but not saved. Keep it"
+                " safe, then either fix the config file and add it manually as"
+                " [cyan]env.OPENROUTER_API_KEY[/cyan] (e.g. in"
+                " [cyan]config.local.toml[/cyan]), or export it:"
+            )
+            # soft_wrap: a real key is longer than 80 columns with the prefix,
+            # and a hard wrap would split it across lines (and past redaction).
+            console.print(
+                f"\n  OPENROUTER_API_KEY={api_key}\n",
+                markup=False,
+                highlight=False,
+                soft_wrap=True,
+            )
+        else:
+            console.print(
+                "\nYour new OpenRouter API key was created but not saved. It is not"
+                " printed because stdout is not a terminal; run `gptme-auth"
+                " openrouter` again from a terminal after fixing the config file."
+            )
+        console.print(
+            "You can revoke the key at https://openrouter.ai/settings/keys"
+            " if you do not need it."
+        )
+        sys.exit(1)
 
     console.print("\n[green bold]✓ Authentication successful![/green bold]")
     console.print(f"  API key saved to config (key: {escape(str(api_key[:16]))}…)")
