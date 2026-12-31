@@ -158,7 +158,9 @@ def test_stderr_just_after_return_is_still_captured(command: str, tmp_path: Path
         shell.close()
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs a Linux /proc")
+@pytest.mark.skipif(
+    not sys.platform.startswith(("linux", "darwin")), reason="needs /proc or libproc"
+)
 def test_foreground_command_skips_the_timed_drain(monkeypatch: pytest.MonkeyPatch):
     """No 0.1s stderr polls when only the shell holds the pipe."""
     import gptme.tools.shell as shell_module
@@ -223,7 +225,9 @@ def test_user_function_does_not_break_restored_state(tmp_path: Path, name: str):
         shell.close()
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs a Linux /proc")
+@pytest.mark.skipif(
+    not sys.platform.startswith(("linux", "darwin")), reason="needs /proc or libproc"
+)
 def test_reused_pid_is_looked_at_again():
     """A pid remembered as harmless can come back as a job holding the pipe."""
     from gptme.tools.shell import _pipe_has_other_holder, _running_processes
@@ -242,7 +246,9 @@ def test_reused_pid_is_looked_at_again():
         shell.close()
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs a Linux /proc")
+@pytest.mark.skipif(
+    not sys.platform.startswith(("linux", "darwin")), reason="needs /proc or libproc"
+)
 def test_gptme_itself_is_not_a_holder(monkeypatch: pytest.MonkeyPatch):
     """gptme reads the pipe, so it holds it too, cleared or not."""
     from gptme.tools.shell import _pipe_has_other_holder, _running_processes

@@ -1,0 +1,73 @@
+"""The kernel's answers about processes and pipes on macOS."""
+
+import os
+import subprocess
+import sys
+import time
+
+import pytest
+
+from gptme.util import macos_proc
+
+pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="needs macOS")
+
+
+def _pids() -> set[int]:
+    return {pid for pid, _start in macos_proc.running_processes()}
+
+
+def test_running_processes_lists_the_living_with_a_steady_start_time():
+    before = macos_proc.running_processes()
+    child = subprocess.Popen(["sleep", "30"])
+    try:
+        now = macos_proc.running_processes()
+        ((_pid, start),) = {p for p in now if p[0] == child.pid}
+        assert abs(start / 1_000_000 - time.time()) < 10
+        assert {p for p in before if p[0] == os.getpid()} <= now
+        child.kill()
+        # Not waited for, so it stays as a zombie, which has no descriptors.
+        deadline = time.monotonic() + 5
+        while child.pid in _pids() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert child.pid not in _pids()
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_a_child_that_inherited_the_pipe_shows_the_same_ends():
+    read_end, write_end = os.pipe()
+    child = subprocess.Popen(["sleep", "30"], stderr=write_end)
+    try:
+        ours = macos_proc.pipe_ends(os.getpid(), read_end)
+        assert all(ours)
+        assert macos_proc.pipe_ends(child.pid, 2) == ours[::-1]
+        assert 2 in macos_proc.pipe_descriptors(child.pid)
+    finally:
+        child.kill()
+        child.wait()
+        os.close(read_end)
+        os.close(write_end)
+
+
+def test_pipe_descriptors_finds_them_all(monkeypatch: pytest.MonkeyPatch):
+    pipes = [os.pipe() for _ in range(60)]
+    try:
+        ends = {fd for pipe in pipes for fd in pipe}
+        assert ends <= set(macos_proc.pipe_descriptors(os.getpid()))
+        # More descriptors than the first request has room for.
+        monkeypatch.setattr(macos_proc, "_FIRST_ROOM", 16)
+        assert ends <= set(macos_proc.pipe_descriptors(os.getpid()))
+    finally:
+        for pipe in pipes:
+            for fd in pipe:
+                os.close(fd)
+
+
+def test_failures_are_the_same_errors_as_from_proc():
+    child = subprocess.Popen(["true"])
+    child.wait()
+    with pytest.raises(ProcessLookupError):
+        macos_proc.pipe_descriptors(child.pid)
+    with pytest.raises(PermissionError):
+        macos_proc.pipe_descriptors(1)
