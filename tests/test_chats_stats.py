@@ -357,7 +357,7 @@ def test_session_stats_json(mock_get_conv, mock_log_manager, capsys):
         last_message_preview="Done.",
     )
     mock_log_manager.load.return_value = SimpleNamespace(
-        log=[
+        full_log=[
             Message(
                 "system",
                 "system prompt",
@@ -407,7 +407,7 @@ def test_cli_chats_stats_single_conversation(mock_get_conv, mock_log_manager):
         output_tokens=200,
     )
     mock_log_manager.load.return_value = SimpleNamespace(
-        log=[
+        full_log=[
             Message(
                 "user",
                 "hello",

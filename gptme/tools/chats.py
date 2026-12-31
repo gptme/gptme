@@ -863,7 +863,8 @@ def _conversation_detail(conversation_id: str) -> dict:
         raise ValueError(f"Conversation '{conversation_id}' not found.")
 
     log_manager = LogManager.load(Path(conv.path), lock=False)
-    messages = list(log_manager.log)
+    # Not .log: after a compaction, that is a summary and what came after it.
+    messages = list(log_manager.full_log)
 
     role_counts: Counter[str] = Counter()
     tool_counts: Counter[str] = Counter()

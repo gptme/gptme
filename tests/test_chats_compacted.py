@@ -1,6 +1,7 @@
 """Commands about past chats see what was said before a compaction."""
 
 import json
+from datetime import timezone
 from pathlib import Path
 
 import pytest
@@ -72,3 +73,10 @@ def test_export_command_has_the_whole_chat(compacted, tmp_path, mocker):
     out = tmp_path / "out.html"
     cmd_export(CommandContext([str(out)], str(out), compacted))
     assert "zebracode-42" in out.read_text(encoding="utf-8")
+
+
+def test_stats_count_the_whole_chat(compacted):
+    stats = json.loads(_run("stats", "demo", "--json"))
+    assert stats["messages"] == {"total": 4, "by_role": {"system": 1, "user": 3}}
+    started = compacted.full_log[0].timestamp.astimezone(timezone.utc)
+    assert stats["started"] == started.isoformat()
