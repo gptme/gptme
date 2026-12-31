@@ -74,6 +74,8 @@ def test_the_empty_directory_is_kept_not_replaced(tmp_path: Path):
         'mkdir "$1" && cp gptme.toml "$1/"',
         'cp -r . "$1"',
         'git clone . "$1"',
+        'mkdir "$1" && cp gptme.toml "$1/" && mkdir "$1/data" '
+        '&& ln -s data "$1/link" && ln -s ../gptme.toml "$1/data/config"',
     ],
 )
 def test_create_workspace_with_fork_script(tmp_path: Path, existing: bool, setup: str):
@@ -84,6 +86,12 @@ def test_create_workspace_with_fork_script(tmp_path: Path, existing: bool, setup
     # The script gets an absent destination with an existing parent in both modes.
     _create(tpl, dest, fork_command="./scripts/fork.sh {path} {name}")
     assert (dest / "gptme.toml").exists()
+    if "ln -s" in setup:
+        assert (dest / "link").is_symlink()
+        assert (dest / "link" / "config").read_text() == (
+            dest / "gptme.toml"
+        ).read_text()
+        assert (dest / "data" / "config").is_symlink()
 
 
 @pytest.mark.slow
@@ -209,3 +217,48 @@ def test_failed_cross_device_copy_is_removed_and_create_can_retry(
     assert not list(tmp_path.glob(".agent.*"))
     _create(tpl, dest, fork_command=fork_command)
     assert (dest / payload).exists()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("collision", ["file", "directory", "symlink"])
+def test_entry_created_after_empty_check_is_not_overwritten(
+    tmp_path: Path, monkeypatch, collision: str
+):
+    import gptme.agent.workspace as workspace
+
+    tpl = _template(tmp_path)
+    dest = tmp_path / "agent"
+    dest.mkdir()
+    target = dest / "gptme.toml"
+    other = tmp_path / "other"
+    other.write_text("theirs")
+    checks = 0
+    real_is_empty_dir = workspace._is_empty_dir
+
+    def is_empty_then_write(path):
+        nonlocal checks
+        empty = real_is_empty_dir(path)
+        if path == dest:
+            checks += 1
+            # Pre-clone, post-claim, then the final publication check.
+            if checks == 3:
+                if collision == "directory":
+                    target.mkdir()
+                    (target / "theirs").write_text("theirs")
+                elif collision == "symlink":
+                    target.symlink_to(other)
+                else:
+                    target.write_text("theirs")
+        return empty
+
+    monkeypatch.setattr(workspace, "_is_empty_dir", is_empty_then_write)
+    with pytest.raises(WorkspaceError, match="Failed to move the workspace"):
+        _create(tpl, dest)
+    assert checks == 3
+    assert list(dest.iterdir()) == [target]
+    if collision == "directory":
+        assert (target / "theirs").read_text() == "theirs"
+    else:
+        assert target.read_text() == "theirs"
+    assert target.is_symlink() == (collision == "symlink")
+    assert other.read_text() == "theirs"

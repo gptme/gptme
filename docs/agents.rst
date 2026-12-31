@@ -57,6 +57,13 @@ An agent workspace needs ``git``, ``python3``, `pipx <https://pipx.pypa.io/>`_,
     cd ~/ada
     gptme 'explore the workspace, read my identity files, and tell me what I am'
 
+You can also run ``gptme-agent create .`` from an empty directory you have
+already created. The directory itself is preserved. With a custom
+``--template-repo``, this mode builds the workspace in a temporary location
+first, so the template's fork script must produce relocatable files and relative
+internal symlinks. If your script writes its absolute destination into config
+files or symlinks, use a new, nonexistent destination instead.
+
 To let it run on a schedule through systemd or launchd:
 
 .. code-block:: bash

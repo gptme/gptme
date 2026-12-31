@@ -143,7 +143,11 @@ def create_workspace_from_template(
     to customize it for the new agent.
 
     Args:
-        path: Destination path for the workspace
+        path: Destination path for the workspace. An existing empty directory
+            keeps its inode and receives a staged workspace. In that mode fork
+            scripts must produce relocatable output: their destination argument
+            is temporary, so absolute references to it will not survive. Use a
+            nonexistent destination for scripts that embed their absolute path.
         agent_name: Name of the agent
         template_repo: Git URL of the template repository
         template_branch: Branch to clone
@@ -307,9 +311,24 @@ def _move_contents_into(src: Path, dest: Path) -> None:
     try:
         for entry in sorted(src.iterdir()):
             target = dest / entry.name
-            # Cross-filesystem moves copy first and can leave a partial target.
-            moved.append(target)
-            shutil.move(str(entry), str(target))
+            # Reserve each top-level entry exclusively. A move could overwrite
+            # something created after the emptiness check, even on one device.
+            if entry.is_symlink():
+                target.symlink_to(
+                    os.readlink(entry), target_is_directory=entry.is_dir()
+                )
+                moved.append(target)
+                shutil.copystat(entry, target, follow_symlinks=False)
+            elif entry.is_dir():
+                target.mkdir()
+                moved.append(target)
+                shutil.copytree(entry, target, symlinks=True, dirs_exist_ok=True)
+            else:
+                with target.open("xb"):
+                    pass
+                moved.append(target)
+                shutil.copy2(entry, target)
+        shutil.rmtree(src)
     except OSError as e:
         for target in moved:
             if target.is_dir() and not target.is_symlink():
