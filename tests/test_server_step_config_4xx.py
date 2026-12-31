@@ -201,6 +201,66 @@ def test_step_tool_file_reading_saved_env_at_import_passes_precheck(tmp_path):
 
 
 @pytest.mark.parametrize(
+    ("selector", "interactive", "valid"),
+    [
+        ("+finisher", False, True),
+        ("+finisher", True, False),
+        ("-complete,+finisher", False, False),
+    ],
+)
+def test_step_relative_tools_match_initialization_companions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    selector: str,
+    interactive: bool,
+    valid: bool,
+) -> None:
+    """Autonomous defaults include complete before companion validation."""
+    from gptme.config import Config, set_config
+    from gptme.server.api_v2_common import _step_config_error
+    from gptme.tools import UnknownToolError, clear_tools, init_tools
+    from gptme.tools.base import ToolSpec
+
+    available = [
+        ToolSpec(name="read", desc="read"),
+        ToolSpec(name="complete", desc="complete", disabled_by_default=True),
+        ToolSpec(
+            name="finisher",
+            desc="finish",
+            disabled_by_default=True,
+            requires_tools=["complete"],
+        ),
+    ]
+    monkeypatch.setattr("gptme.tools.get_available_tools", lambda **kw: available)
+    cfg = ChatConfig(workspace=tmp_path, tools=[selector], interactive=interactive)
+    config = Config.from_workspace(workspace=tmp_path)
+    config.chat = cfg
+    set_config(config)
+    clear_tools()
+    try:
+        if valid:
+            assert {t.name for t in init_tools(cfg.tools, include_mcp=False)} == {
+                "read",
+                "complete",
+                "finisher",
+            }
+        else:
+            with pytest.raises(UnknownToolError, match="requires 'complete'"):
+                init_tools(cfg.tools, include_mcp=False)
+        with flask.Flask(__name__).app_context():
+            error = _step_config_error(cfg)
+            if valid:
+                assert error is None
+            else:
+                assert error is not None
+                assert error[1] == 400
+                assert "requires 'complete'" in error[0].get_json()["error"]
+        assert cfg.tools == [selector]
+    finally:
+        clear_tools()
+
+
+@pytest.mark.parametrize(
     "toml_body",
     [
         "[broken\nfoo = !!!",

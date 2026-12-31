@@ -313,6 +313,12 @@ class ChatConfig:
     # What that spec expanded to. Once ``tools`` differs, a caller replaced it
     # and save() writes the replacement instead of the spec.
     _relative_tools: tuple[str, ...] = field(default=(), repr=False, compare=False)
+    # The live selection before CLI setup adds run-mode tools such as complete.
+    # Paired with _relative_tools so an intentional replacement wins. None
+    # means this object did not pass through CLI setup. Never persisted.
+    _tools_before_mode_adjustment: tuple[str, ...] | None = field(
+        default=None, repr=False, compare=False
+    )
     # A resumed conversation whose tools this run's environment limited keeps
     # its own saved value here, so a later save() writes that back instead of
     # this run's expansion. The baseline records the live tools it was captured
@@ -570,6 +576,7 @@ class ChatConfig:
             "_degraded",
             "_relative_tool_spec",
             "_relative_tools",
+            "_tools_before_mode_adjustment",
             "_saved_tools_to_persist",
             "_saved_tools_baseline",
             "_tools_for_this_run",
