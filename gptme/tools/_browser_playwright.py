@@ -443,14 +443,14 @@ def _extract_main_content(page: Page) -> str:
     noise_selectors = [
         "nav",
         "header:not(article header)",
-        "footer:not(article footer)",
+        "footer",
         "aside",
         ".sidebar",
         ".navigation",
         ".nav",
         ".menu",
         ".header",
-        ".footer:not(article .footer)",
+        ".footer",
         ".toc",
         ".table-of-contents",
         "script",
@@ -520,12 +520,20 @@ def _extract_main_content(page: Page) -> str:
     if found_content_selector:
         return main_content.inner_html()
 
-    # Fell back to body: strip noise elements first
+    # Fell back to body: strip noise outside the candidate content containers.
+    # Keep their descendants, as with a unique match, and their ancestors.
     for selector in noise_selectors:
         try:
             page.evaluate(
-                "(selector) => document.querySelectorAll(selector).forEach((el) => el.remove())",
-                selector,
+                """([selector, candidates]) => {
+                    document.querySelectorAll(selector).forEach((el) => {
+                        if (!candidates.some(candidate =>
+                            candidate.contains(el) || el.contains(candidate))) {
+                            el.remove();
+                        }
+                    });
+                }""",
+                [selector, required_content],
             )
         except Exception:
             pass

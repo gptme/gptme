@@ -203,3 +203,28 @@ def test_body_fallback_preserves_article_footers(page: Page, footer_class: str) 
         assert f"Read more {i}" in content
     assert "Navigation noise" not in content
     assert "Site footer noise" not in content
+
+
+@pytest.mark.parametrize("tag", ["article", 'div class="content-body"'])
+@pytest.mark.parametrize("noise_ancestor", [False, True])
+def test_fallback_cleanup_preserves_content_candidates(
+    page: Page, tag: str, noise_ancestor: bool
+) -> None:
+    closing_tag = tag.split()[0]
+    posts = "".join(
+        f'<{tag}><header class="header">Title {i}</header><p>{i}</p>'
+        f'<footer class="footer">Author {i}</footer></{closing_tag}>'
+        for i in ("A", "B")
+    )
+    if noise_ancestor:
+        posts = f'<div class="header">{posts}</div>'
+    page.set_content(
+        f"<body><header>Site title noise</header>{posts}"
+        '<footer class="footer">Site footer noise</footer></body>'
+    )
+    content = _extract_main_content(page)
+    for i in ("A", "B"):
+        assert f"Title {i}" in content
+        assert f"Author {i}" in content
+    assert "Site title noise" not in content
+    assert "Site footer noise" not in content
