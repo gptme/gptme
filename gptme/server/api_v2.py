@@ -1581,9 +1581,11 @@ def api_sessions_list():
 
     Returns a snapshot of all in-memory sessions with basic metadata useful
     for the admin panel (session ID, conversation ID, model, message count,
-    generating status, elapsed time).
+    generating status, elapsed time). ``running_job_since`` is the start of the
+    newest shell command still running in the background, or null.
     """
     from ..dirs import get_logs_dir
+    from ..tools.shell_background import running_job_since
     from .api_v2_sessions import SessionManager
 
     now = datetime.now(tz=timezone.utc)
@@ -1608,6 +1610,8 @@ def api_sessions_list():
         if session.generating and session.generating_since:
             elapsed_seconds = (now - session.generating_since).total_seconds()
 
+        job_since = running_job_since(conversation_id) if conversation_id else None
+
         result.append(
             {
                 "id": session_id,
@@ -1618,6 +1622,11 @@ def api_sessions_list():
                 "elapsed_seconds": elapsed_seconds,
                 "created_at": session.created_at.isoformat(),
                 "last_activity": session.last_activity.isoformat(),
+                "running_job_since": (
+                    datetime.fromtimestamp(job_since, tz=timezone.utc).isoformat()
+                    if job_since is not None
+                    else None
+                ),
             }
         )
 

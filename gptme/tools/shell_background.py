@@ -2117,6 +2117,13 @@ def list_background_jobs() -> list[BackgroundJob]:
         return list(_jobs_for(_current_conversation_id()).values())
 
 
+def running_job_since(conversation_id: str) -> float | None:
+    """Start time of the newest job still running in a conversation, if any."""
+    with _job_lock:
+        jobs = list(_background_jobs.get(conversation_id, {}).values())
+    return max((job.start_time for job in jobs if job.is_running()), default=None)
+
+
 def cleanup_finished_jobs() -> None:
     """Compatibility no-op: completed jobs remain available until session end."""
     return
