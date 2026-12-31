@@ -247,19 +247,25 @@ def test_running_sessions_never_reuse_a_spent_refresh_token(server, session):
     asyncio.run(run())
 
 
-def test_running_session_tries_the_access_token_saved_elsewhere(server, session):
+@pytest.mark.parametrize("access_only", [True, False])
+def test_running_session_tries_the_access_token_saved_elsewhere(
+    server, session, access_only
+):
     async def run() -> None:
         a, b = session(), session(can_prompt=False)
         assert await a.call() == 200
         assert await b.call() == 200
         server.access.clear()
+        if access_only:
+            server.refresh.clear()
+            server.return_refresh_token = False
         assert await a.call() == 200
         assert server.sent_refresh == ["r1"]
 
         assert await b.call() == 200
         assert await b.call() == 200
         assert server.sent_refresh == ["r1"]
-        assert server.browser == 1
+        assert server.browser == (2 if access_only else 1)
 
     asyncio.run(run())
 
@@ -336,6 +342,7 @@ asyncio.run(main())
         text=True,
     ) as child:
         assert child.stdout is not None and child.stdin is not None
+        stdin = child.stdin
         try:
             assert child.stdout.readline() == "locked\n"
 
@@ -349,12 +356,12 @@ asyncio.run(main())
                 pending = asyncio.create_task(session(can_prompt=False).call())
                 await asyncio.sleep(0.1)
                 assert not pending.done()  # cancelling did not unlock the child
-                child.stdin.close()
+                stdin.close()
                 assert await asyncio.wait_for(pending, timeout=10) == 200
 
             asyncio.run(run())
         finally:
-            child.stdin.close()
+            stdin.close()
         assert child.wait(timeout=10) == 0
     assert server.sent_refresh == ["r1"]
 
