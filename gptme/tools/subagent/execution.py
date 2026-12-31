@@ -2233,12 +2233,14 @@ def _run_planner(
     parent_logdir: Path | None = None,
     parent_branch: str | None = None,
     reasoning_effort: str | None = None,
+    children: "list[Subagent] | None" = None,
+    planner: "Subagent | None" = None,
     isolated: bool | None = None,
     isolation: Literal["worktree"] | None = None,
     retain_worktree: bool = False,
     retention_deadline: float | None = None,
 ) -> None:
-    """Run a planner that delegates work to multiple executor subagents.
+    """Run a planner, recording its exact executor runs as they launch.
 
     Args:
         agent_id: Identifier for the planner
@@ -2256,6 +2258,9 @@ def _run_planner(
             None = no limit; 0 = minimal context (no workspace files); N > 0 = at most N.
         workdir: Pre-resolved working directory for all executor subagents. When
             None, each executor falls back to current_workspace() at spawn time.
+        children: Optional shared list that retains launched runs even if a later
+            dispatch fails.
+        planner: Owning aggregate run; stop dispatching if its outcome is terminal.
         isolated: Explicit executor isolation, overriding per-subtask role defaults.
         isolation: String isolation mode to retain on isolated executors.
         retain_worktree: Keep executor worktrees until explicitly released.
@@ -2295,7 +2300,11 @@ def _run_planner(
         s = string.ascii_lowercase + string.digits
         return "".join(random.choice(s) for _ in range(n))
 
+    if children is None:
+        children = []
     for subtask in subtasks:
+        if planner is not None and planner.status(_exact=True).status != "running":
+            break
         executor_id = f"{agent_id}-{subtask['id']}"
         executor_prompt = f"Context: {prompt}\n\nSubtask: {subtask['description']}"
         name = f"subagent-{executor_id}"
@@ -2514,6 +2523,7 @@ def _run_planner(
                 with _subagent_results_lock:
                     _subagent_results.pop(executor_id, None)
             persist_subagent_meta(sa)
+            children.append(sa)
             monitor_t.start()
 
             # Sequential mode: wait for this executor before starting the next
@@ -2682,6 +2692,7 @@ def _run_planner(
                 with _subagent_results_lock:
                     _subagent_results.pop(executor_id, None)
             persist_subagent_meta(sa)
+            children.append(sa)
             t.start()
 
             # Sequential mode: wait for each task to complete before starting next
