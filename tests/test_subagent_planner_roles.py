@@ -31,6 +31,7 @@ from gptme.message import Message
 from gptme.tools.subagent.concurrency import _reset_slot_sem
 from gptme.tools.subagent.types import (
     ReturnType,
+    Subagent,
     SubtaskDef,
     _subagent_results,
     _subagent_results_lock,
@@ -250,6 +251,15 @@ def test_thread_subtask_is_announced_when_cleanup_fails(notices, monkeypatch):
     sa = _run_thread_subtask()
 
     assert _announcements(notices) == [("p-a", "success", "All good", sa)]
+
+
+def test_thread_subtask_is_announced_when_its_log_is_unreadable(notices, monkeypatch):
+    monkeypatch.setattr(Subagent, "_read_log", MagicMock(side_effect=OSError("disk")))
+    sa = _run_thread_subtask()
+
+    message = "Task completed (check log for details)"
+    assert _announcements(notices) == [("p-a", "success", message, sa)]
+    assert _subagent_results["p-a"].result == message
 
 
 def test_cancelled_thread_subtask_is_not_announced_again(

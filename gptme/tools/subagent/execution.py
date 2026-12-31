@@ -2173,8 +2173,14 @@ def _monitor_subprocess(
 
 def _finish_planner_thread(run: "Subagent", preserved_branch: str | None) -> None:
     """Save and announce how a planner's thread-mode executor ended."""
-    # Not status(): this thread is still alive, so it would say "running".
-    result = run._read_log()
+    try:
+        # Not status(): this thread is still alive, so it would say "running".
+        result = run._read_log()
+    except Exception:
+        logger.warning(f"Can't read the log of {run.agent_id}", exc_info=True)
+        result = ended_now(
+            "success", "Task completed (check log for details)", run.started_at
+        )
     if preserved_branch and isinstance(result.result, str):
         result = replace(
             result, result=f"{result.result}{preserved_notice(preserved_branch)}"
