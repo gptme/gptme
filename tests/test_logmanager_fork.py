@@ -1,11 +1,17 @@
 """LogManager.fork() must carry the whole conversation directory."""
 
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
+from gptme.commands import execute_cmd
+from gptme.config import ChatConfig
 from gptme.logmanager import LogManager
 from gptme.message import Message
+from gptme.tools.shell import ShellSession
+from gptme.util.workspace import _shell_var
 
 
 @pytest.mark.parametrize("branch", ["main", "feature"])
@@ -43,3 +49,125 @@ def test_fork_keeps_compaction_artifacts(tmp_path: Path, monkeypatch, branch: st
     missing = [p for p in expected if not (new / p).exists()]
     assert not missing, f"fork from branch {branch!r} lost: {missing}"
     assert not (new / ".lock").exists()
+
+
+@pytest.fixture
+def logs(tmp_path: Path, monkeypatch) -> Path:
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(logs))
+    return logs
+
+
+def _chat(logs: Path) -> LogManager:
+    manager = LogManager.load(logs / "orig", create=True)
+    manager.append(Message("user", "hi", quiet=True))
+    return manager
+
+
+def _own_workspace(logs: Path) -> Path:
+    workspace = logs / "orig" / "workspace"
+    workspace.mkdir(parents=True)
+    ChatConfig(_logdir=logs / "orig", workspace=workspace).save()
+    return workspace
+
+
+def _opens(logdir: Path) -> bool:
+    """Whether another process can open the conversation."""
+    code = "import sys; from gptme.logmanager import LogManager; LogManager.load(sys.argv[1])"
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(logdir)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0 or "ConversationLockedError" in result.stderr
+    return result.returncode == 0
+
+
+@pytest.mark.parametrize("files", [True, False])
+def test_fork_gets_its_own_workspace(logs: Path, files: bool):
+    workspace = _own_workspace(logs)
+    if files:
+        (workspace / "notes.txt").write_text("work")
+        (workspace / "link").symlink_to(workspace / "notes.txt")
+    _chat(logs).fork("copy")
+
+    own = (logs / "copy" / "workspace").resolve()
+    config = ChatConfig.from_logdir(logs / "copy")
+    assert config.workspace == own
+    config.save()  # what opening the fork does; it refused a foreign workspace
+    assert ChatConfig.from_logdir(logs / "orig").workspace == workspace.resolve()
+    if files:
+        assert (own / "notes.txt").read_text() == "work"
+        assert (own / "link").readlink() == own / "notes.txt"
+
+
+def test_fork_shares_a_workspace_outside_the_conversation(logs: Path, tmp_path: Path):
+    project = tmp_path / "project"
+    project.mkdir()
+    ChatConfig(_logdir=logs / "orig", workspace=project).save()
+    _chat(logs).fork("copy")
+    assert ChatConfig.from_logdir(logs / "copy").workspace == project.resolve()
+
+
+def test_fork_moves_the_lock_to_the_new_conversation(logs: Path, monkeypatch):
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")  # gptme takes no locks under pytest
+    with _chat(logs) as manager:
+        assert not _opens(logs / "orig")
+        manager.fork("copy")
+        assert _opens(logs / "orig")
+        assert not _opens(logs / "copy")
+    assert _opens(logs / "copy")
+
+
+def test_failed_fork_leaves_the_original_open_and_locked(logs: Path, monkeypatch):
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")
+    with _chat(logs) as manager:
+        open_lock = manager._open_lock
+
+        def fail() -> None:
+            open_lock()
+            manager._release_lock()
+            raise OSError("disk full")
+
+        monkeypatch.setattr(manager, "_open_lock", fail)
+        with pytest.raises(OSError, match="disk full"):
+            manager.fork("copy")
+        assert manager.logdir == (logs / "orig").resolve()
+        assert not (logs / "copy").exists()
+        assert not _opens(logs / "orig")
+
+
+def test_fork_does_not_touch_an_existing_conversation(logs: Path, capsys):
+    (logs / "copy").mkdir()
+    (logs / "copy" / "keep").write_text("mine")
+    manager = _chat(logs)
+    with pytest.raises(FileExistsError):
+        manager.fork("copy")
+    execute_cmd(Message("user", "/fork copy"), manager)
+    assert "already a conversation named 'copy'" in capsys.readouterr().out
+    assert manager.logdir == logs / "orig"
+    assert (logs / "copy" / "keep").read_text() == "mine"
+
+
+@pytest.mark.parametrize("with_shell", [True, False])
+def test_fork_command_continues_in_the_copied_workspace(
+    logs: Path, monkeypatch, with_shell: bool
+):
+    workspace = _own_workspace(logs)
+    (workspace / "sub").mkdir()
+    monkeypatch.chdir(workspace / "sub")
+    shell = ShellSession() if with_shell else None
+    token = _shell_var.set(shell)
+    try:
+        manager = _chat(logs)
+        execute_cmd(Message("user", "/fork copy"), manager)
+        own = (logs / "copy" / "workspace" / "sub").resolve()
+        assert Path.cwd() == own
+        if shell:
+            assert shell.run("pwd", output=False)[1].strip() == str(own)
+    finally:
+        _shell_var.reset(token)
+        if shell:
+            shell.close()
