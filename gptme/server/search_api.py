@@ -32,7 +32,10 @@ class TextHitOut(BaseModel):
     id: str = Field(..., description="Conversation ID")
     name: str = Field(..., description="Conversation name")
     modified: float = Field(..., description="Unix time of the last change")
-    message_index: int = Field(..., description="0-based position in the log")
+    message_index: int = Field(
+        ...,
+        description="0-based position in the log that the conversation endpoint returns",
+    )
     role: str = Field(..., description="Who said it")
     before: str = Field(..., description="The line up to the match")
     match: str = Field(..., description="The match as written")
@@ -80,6 +83,10 @@ def api_search_messages():
     Newest conversations first. Stops after a short time or at ``limit`` hits
     and then returns ``next_cursor``, with which the search goes on. A
     conversation that changed in between can be returned again.
+
+    Searches what the conversation endpoint returns. After a compaction that is
+    the summary and what came after it: words said before it are not found here,
+    only by ``gptme-util chats search``.
     """
     query = flask.request.args.get("q", "").strip()
     if not query:

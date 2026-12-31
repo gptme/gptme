@@ -238,7 +238,6 @@ jest.mock('@/hooks/useConversation', () => ({
     interruptGeneration: jest.fn(),
     isLoadingOlderMessages: false,
     loadOlderMessages: jest.fn(),
-    loadNewerMessages: jest.fn(),
   }),
 }));
 

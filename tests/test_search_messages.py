@@ -7,9 +7,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from gptme.logmanager import LogManager
 from gptme.logmanager import search as search_module
 from gptme.logmanager.conversations import get_user_conversations
 from gptme.logmanager.search import search_text
+from gptme.message import Message
 
 
 @pytest.fixture
@@ -113,6 +115,24 @@ def test_hidden_messages_and_other_conversations_do_not_match(logs):
     _conv(logs, "other", ("user", "nothing here"), ("system", "lantern"))
     result = _search("lantern")
     assert (result.hits, result.searched, result.stopped_at) == ([], 2, None)
+
+
+def test_after_a_compaction_a_hit_is_a_place_on_the_page(logs):
+    path = _conv(
+        logs, "long", ("user", "The boiler broke."), ("user", "It leaks oil too.")
+    )
+    manager = LogManager.load(path.parent, lock=False)
+    manager.create_view(
+        "compacted-001",
+        [Message("system", "Summary."), Message("user", "Now the radiator leaks.")],
+    )
+    manager.switch_view("compacted-001")
+
+    (hit,) = _search("radiator").hits
+    shown = LogManager.load(path.parent, lock=False).log
+    assert shown[hit.message_index].content == "Now the radiator leaks."
+    # The page has no place for what the summary replaced.
+    assert not _search("boiler").hits
 
 
 @pytest.mark.parametrize("name", ["OPENAI_API_KEY=", ""])

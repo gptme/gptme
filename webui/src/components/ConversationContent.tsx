@@ -102,7 +102,6 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     interruptGeneration,
     isLoadingOlderMessages,
     loadOlderMessages,
-    loadNewerMessages,
   } = useConversation(conversationId, serverId);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -1214,7 +1213,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     messageCount,
     logOffset: logOffsetValue,
     loadOlder: loadOlderMessages,
-    loadNewer: loadNewerMessages,
+    loadNewer: () => serverClient.resyncLogAfterReconnect(conversationId),
     open: ({ messageIndex, query }) => {
       // The steps of a turn are folded into one row: open the one that holds it.
       const role = stepRoles$[messageIndex].peek();

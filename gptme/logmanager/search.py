@@ -130,6 +130,8 @@ def _first_hit(conv: ConversationMeta, query: str) -> TextHit | None:
     path = Path(conv.path)
     if not _may_contain(path, query.lower()):
         return None
+    # Not .full_log, which `chats search` reads: after a compaction the page shows
+    # the summary and what came after it, and message_index is a place on the page.
     log = LogManager.load(path, lock=False).log
     for index, msg in matching_messages(log, query):
         if msg.hide:

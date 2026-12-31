@@ -1995,6 +1995,5 @@ export function useConversation(conversationId: string, serverId?: string) {
     interruptGeneration,
     isLoadingOlderMessages,
     loadOlderMessages,
-    loadNewerMessages: () => api.resyncLogAfterReconnect(conversationId),
   };
 }
