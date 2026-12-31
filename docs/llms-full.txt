@@ -23821,7 +23821,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 411,270 source lines · 646,954 test lines · generated 2026-12-31T04:55:49+00:00
+Profile: **monorepo** · 411,300 source lines · 647,025 test lines · generated 2026-12-31T06:52:15+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23831,7 +23831,7 @@ Counts exclude prose and configuration files.
 |---:|---|---|---:|
 | 7,079 | `gptme/server/api_v2.py` | Server | 95 |
 | 6,732 | `gptme/tui/app.py` | Core | 85 |
-| 5,074 | `gptme/tools/shell.py` | Tools | 54 |
+| 5,074 | `gptme/tools/shell.py` | Tools | 53 |
 | 4,717 | `gptme/server/session_step.py` | Server | 100 |
 | 4,247 | `gptme/llm/llm_openai.py` | LLM | 76 |
 | 4,039 | `webui/src/utils/api.ts` | Web UI | 40 |
@@ -23857,7 +23857,7 @@ Counts exclude prose and configuration files.
 | 69360 | 7,079 | 95 | `gptme/server/api_v2.py` |
 | 62430 | 6,732 | 85 | `gptme/tui/app.py` |
 | 47405 | 4,717 | 100 | `gptme/server/session_step.py` |
-| 37630 | 5,074 | 54 | `gptme/tools/shell.py` |
+| 37286 | 5,074 | 53 | `gptme/tools/shell.py` |
 | 37267 | 4,247 | 76 | `gptme/llm/llm_openai.py` |
 | 32745 | 3,859 | 71 | `gptme/logmanager/manager.py` |
 | 25862 | 4,039 | 40 | `webui/src/utils/api.ts` |
@@ -23876,7 +23876,7 @@ Counts exclude prose and configuration files.
 |---|---:|---:|---:|---|
 | Core | 157,486 | 12,069 | 7% | 2026-12-31 |
 | Tools | 72,651 | 0 | 0% | 2026-12-31 |
-| Web UI | 69,736 | 81,623 | 54% | 2026-12-30 |
+| Web UI | 69,766 | 81,694 | 54% | 2026-12-31 |
 | Server | 34,587 | 0 | 0% | 2026-12-30 |
 | Eval | 33,728 | 153 | 0% | 2026-12-31 |
 | LLM | 21,418 | 0 | 0% | 2026-12-31 |
@@ -23898,7 +23898,7 @@ Counts exclude prose and configuration files.
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
 | 2026-W52 | 38b893ea56 | 401,373 | 622,740 | `gptme/server/api_v2.py` (6,983) |
-| 2026-W53 | 574d64c6cc | 411,270 | 646,954 | `gptme/server/api_v2.py` (7,079) |
+| 2026-W53 | 85823d1c79 | 411,300 | 647,025 | `gptme/server/api_v2.py` (7,079) |
 
 
    :parser: myst_parser.parsers.docutils_
