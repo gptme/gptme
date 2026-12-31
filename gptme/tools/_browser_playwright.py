@@ -443,14 +443,14 @@ def _extract_main_content(page: Page) -> str:
     noise_selectors = [
         "nav",
         "header:not(article header)",
-        "footer",
+        "footer:not(article footer)",
         "aside",
         ".sidebar",
         ".navigation",
         ".nav",
         ".menu",
         ".header",
-        ".footer",
+        ".footer:not(article .footer)",
         ".toc",
         ".table-of-contents",
         "script",
@@ -491,12 +491,13 @@ def _extract_main_content(page: Page) -> str:
                     required_content.extend(matches)
                     continue
                 elem = matches[0]
-                # A later wrapper must contain every earlier ambiguous match,
+                # A later wrapper must contain every earlier unselected match,
                 # rather than narrowing the page to just one sibling.
                 if required_content and not elem.evaluate(
                     "(el, others) => others.every(other => el.contains(other))",
                     required_content,
                 ):
+                    required_content.append(elem)
                     continue
                 main_content = elem
                 found_content_selector = True

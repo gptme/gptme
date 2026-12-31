@@ -160,3 +160,46 @@ def test_multiple_articles_after_spa_wait_are_all_returned(page: Page) -> None:
     content = _extract_main_content(page)
     assert "First post" in content
     assert "Last post" in content
+
+
+@pytest.mark.parametrize("delayed", [False, True])
+def test_rejected_unique_container_remains_required(page: Page, delayed: bool) -> None:
+    posts = (
+        '<div class="main-content"><article>A</article><article>B</article></div>'
+        '<div class="content-body">Intro C</div>'
+    )
+    if delayed:
+        page.set_content(
+            "<body><script>setTimeout(() => {"
+            f"document.body.insertAdjacentHTML('beforeend', `{posts}`)"
+            "}, 100)</script></body>"
+        )
+    else:
+        page.set_content(f"<body>{posts}</body>")
+    content = _extract_main_content(page)
+    assert "<article>A</article>" in content
+    assert "<article>B</article>" in content
+    assert "Intro C" in content
+
+
+@pytest.mark.parametrize("footer_class", ["", ' class="footer"'])
+def test_body_fallback_preserves_article_footers(page: Page, footer_class: str) -> None:
+    posts = "".join(
+        f"<article><header>Post {i}</header><p>Body {i}</p>"
+        f"<footer{footer_class}>Posted by Author {i} · tags · "
+        f'<a href="/post-{i}">Read more {i}</a></footer></article>'
+        for i in (1, 2)
+    )
+    page.set_content(
+        f"<body><nav>Navigation noise</nav>{posts}"
+        f"<footer{footer_class}>Site footer noise</footer></body>"
+    )
+    content = _extract_main_content(page)
+    for i in (1, 2):
+        assert f"Post {i}" in content
+        assert f"Body {i}" in content
+        assert f"Posted by Author {i}" in content
+        assert f'href="/post-{i}"' in content
+        assert f"Read more {i}" in content
+    assert "Navigation noise" not in content
+    assert "Site footer noise" not in content
