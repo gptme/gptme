@@ -341,7 +341,12 @@ def test_invalid_scroll_workload_reports_the_error_and_keeps_its_trace(
     def failed_measurement(*args):
         if error_type:
             raise error_type("unavailable scroll workload")
-        return {"pending_no_progress_ms_max": 10, "viewport_moves": 50}
+        return {
+            "pending_no_progress_ms_max": 10,
+            "viewport_moves": 50,
+            "pending_at_end": True,
+            "scroll_events": 50,
+        }
 
     monkeypatch.setattr(bench, "measure_scroll", failed_measurement)
     args = argparse.Namespace(typed=50, messages=200, chars=400, stall=0)
@@ -353,6 +358,8 @@ def test_invalid_scroll_workload_reports_the_error_and_keeps_its_trace(
     assert result["timeline"][0]["gap_ms"] == 10
     assert "pending_no_progress_ms_max" not in result
     assert "viewport_moves" not in result
+    assert "pending_at_end" not in result
+    assert "scroll_events" not in result
     if error_type:
         assert result["measurement_error"].startswith(error_type.__name__)
     else:
@@ -367,3 +374,4 @@ def test_invalid_scroll_workload_reports_the_error_and_keeps_its_trace(
     summary = bench.markdown(report, None)
     assert "measurement unavailable" in summary
     assert "| scroll-idle | unavailable |" in summary
+    assert "lower bound" not in summary

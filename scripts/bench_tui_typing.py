@@ -543,6 +543,8 @@ def run(scenario: Scenario, args: argparse.Namespace) -> dict:
                 "over_250_ms",
                 "pending_no_progress_ms_max",
                 "viewport_moves",
+                "pending_at_end",
+                "scroll_events",
             ):
                 metrics.pop(key, None)
         metrics.update(
