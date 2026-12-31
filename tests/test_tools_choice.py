@@ -95,6 +95,38 @@ def test_parse_content_numbered_options():
     assert options == ["1. Option one", "2. Option two", "3. Option three"]
 
 
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize(
+    ("question", "options"),
+    [
+        ("Pick a database:", ["Postgres", "SQLite"]),
+        ("**Which database?**", ["Postgres", "SQLite"]),
+        ("使用哪个数据库？", ["Postgres", "SQLite"]),
+        ("请选择数据库：", ["Postgres", "SQLite"]),
+        ("Pick a license", ["1. MIT", "2. GPL"]),
+        ("Which one? (pick one)", ["- MIT", "- GPL"]),
+        # Nothing marks the first line as a question.
+        (None, ["Postgres", "SQLite"]),
+        (None, ["1. MIT", "2. GPL"]),
+        (None, ["MIT", "GPL", "3.12 stable"]),
+        (None, ["MIT", "1. GPL", "Other"]),
+        (None, ["C:", "D:"]),
+        (None, ["Only option"]),
+    ],
+)
+def test_parse_question_line(
+    question: str | None, options: list[str], native: bool
+) -> None:
+    """The question must not be offered as an answer."""
+    text = "\n".join([question, *options] if question else options)
+    parsed = (
+        parse_options_from_kwargs({"options": text})
+        if native
+        else parse_options_from_content(text)
+    )
+    assert parsed == (question, options)
+
+
 # --- parse_options_from_kwargs ---
 
 
