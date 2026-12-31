@@ -1267,6 +1267,7 @@ class ShellSession:
         res_stdout, res_stderr = "", ""
         self._restart_failed = False
         self._skipped_notice = None
+        reset_errexit = True
         for i, cmd in enumerate(commands):
             res_cur = self._run(
                 cmd,
@@ -1274,7 +1275,11 @@ class ShellSession:
                 timeout=timeout,
                 # A replacement shell cannot have any of the original jobs.
                 protected_pids=protected_pids if self.process is process else None,
+                reset_errexit=reset_errexit,
             )
+            # A TTY command uses a separate Bash; wait for this call's first
+            # persistent-shell command before consuming the reset.
+            reset_errexit = reset_errexit and self._command_needs_tty(cmd)
             res_code = res_cur[0]
             res_stdout += res_cur[1]
             res_stderr += res_cur[2]
@@ -1598,6 +1603,7 @@ class ShellSession:
         timeout: float | None = None,
         *,
         protected_pids: dict[int, int | None] | None = None,
+        reset_errexit: bool = True,
     ) -> tuple[int | None, str, str]:
         # Use TTY-based execution for interactive sudo commands
         tty = self._command_needs_tty(command)
@@ -1616,6 +1622,7 @@ class ShellSession:
             tries=tries,
             timeout=timeout,
             protected_pids=protected_pids,
+            reset_errexit=reset_errexit,
         )
         # Idle again: a Ctrl+C before the next statement must not kill Bash, unless
         # this was the setup of a restart inside `outer`. An interrupt skips this.
@@ -1630,6 +1637,7 @@ class ShellSession:
         timeout: float | None = None,
         *,
         protected_pids: dict[int, int | None] | None = None,
+        reset_errexit: bool = True,
     ) -> tuple[int | None, str, str]:
         assert self.process.stdin
         # Diagnostic logging for Issue #408: Log command start
@@ -1708,12 +1716,11 @@ class ShellSession:
         start_marker_pattern = f"{self.start_marker}_{cmd_id}"
         delimiter_pattern = f"{self.delimiter}_{cmd_id}"
 
-        # Reset errexit after each block so that `set -e` set by the user does
-        # not persist to later blocks. 41% of shell timeouts involve errexit
-        # left on from a prior command. When errexit causes a failure the shell
-        # process dies and is restarted, so we only need to clear it on the
-        # success path.
-        full_command = f"echo {start_marker_pattern}\n"  # Start marker first
+        # Scope errexit to one run(), not one top-level line. Reset before the
+        # next call, even if the previous one stopped before its last command
+        # (e.g. `set -e; false && true`, which fails without killing Bash).
+        full_command = "builtin set +e\n" if reset_errexit else ""
+        full_command += f"echo {start_marker_pattern}\n"
         # The guards judge one command at a time, so none may leave these variables set
         # for a later grep. A reset could be undone (a DEBUG trap, a function named
         # `builtin`), readonly can't. The first command of the shell is gptme's own;
@@ -1765,7 +1772,6 @@ class ShellSession:
             f'"ReturnCode:%s PWDHEX:%s {delimiter_pattern}\\n" '
             '"$__gptme_rc" "$__gptme_pwd"\n'
         )
-        full_command += "builtin set +e\n"
         # Write via os.write so a BrokenPipeError reports how many bytes the
         # kernel accepted. TextIOWrapper.write() can buffer, then flush() raise,
         # which would look like "never received" after a partial delivery.
@@ -1837,7 +1843,11 @@ class ShellSession:
             if tries == 0 and sent == 0:
                 self._restart_after_death(status, "before this command was received")
                 return self._run_pipe(
-                    command, output=output, tries=tries + 1, timeout=timeout
+                    command,
+                    output=output,
+                    tries=tries + 1,
+                    timeout=timeout,
+                    reset_errexit=reset_errexit,
                 )
             if tries == 0:
                 self._restart_after_death(

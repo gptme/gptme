@@ -833,12 +833,19 @@ def test_shell_run_shares_prior_job_snapshot_across_lines(
     assert shell.run("first\nsecond", output=False, timeout=1) == (0, "", "")
     snapshot.assert_called_once_with(100)
     assert run.call_args_list == [
-        call("first", output=False, timeout=1, protected_pids={200: None}),
+        call(
+            "first",
+            output=False,
+            timeout=1,
+            protected_pids={200: None},
+            reset_errexit=True,
+        ),
         call(
             "second",
             output=False,
             timeout=1,
             protected_pids=None if replaced else {200: None},
+            reset_errexit=False,
         ),
     ]
 
