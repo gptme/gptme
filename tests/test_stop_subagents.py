@@ -720,9 +720,13 @@ def test_max_time_ends_a_process_that_was_still_launching(tmp_path, monkeypatch)
         lambda name: tmp_path / name,
     )
     monkeypatch.setattr(execution, "_run_subagent_subprocess", slow_launch)
-    monkeypatch.setattr(
-        api, "notify_completion", lambda _id, status, *a, **kw: notices.append(status)
-    )
+
+    def notice(_id, status, *args, **kwargs):
+        notices.append(status)
+
+    # The watchdog uses the name in api, the process monitor the one in execution.
+    monkeypatch.setattr(api, "notify_completion", notice)
+    monkeypatch.setattr(execution, "notify_completion", notice)
     child = api._spawn_subagent(
         "late", "p", model="mock/echo", use_subprocess=True, max_time=0.2
     )
