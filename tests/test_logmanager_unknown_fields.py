@@ -138,3 +138,15 @@ def test_editing_a_row_drops_its_unknown_fields(tmp_path):
         edited = restore(toml.replace("u1", "edited"))[0].to_dict()
         assert edited["content"] == "edited"
         assert "future_field" not in edited
+
+
+@pytest.mark.parametrize("line", ["", 'unknown_fields = "{"', 'unknown_fields = "[1]"'])
+def test_a_broken_line_of_unknown_fields_is_left_out(line):
+    msg = Message(
+        "user", "u1", unknown_fields={"future_field": 1}, _unknown_fields_content="u1"
+    )
+    toml = msgs_to_toml([msg])
+    [written] = [x for x in toml.splitlines() if x.startswith("unknown_fields = ")]
+    [restored] = toml_to_msgs(toml.replace(written, line))
+    assert restored.content == "u1"
+    assert "future_field" not in restored.to_dict()

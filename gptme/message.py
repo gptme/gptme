@@ -1388,14 +1388,20 @@ def _content_digest(content: str) -> str:
 
 
 def _unknown_fields_from_toml(msg: dict) -> dict[str, Any]:
-    """Message arguments for the unknown fields, none if the content was edited."""
+    """Message arguments for the unknown fields, none if the content was edited.
+
+    Their line can be edited too: without a JSON object in it there are none.
+    """
     content = _fix_toml_content(msg["content"])
     if msg.get("unknown_fields_for") != _content_digest(content):
         return {}
-    return {
-        "unknown_fields": json.loads(msg["unknown_fields"]),
-        "_unknown_fields_content": content,
-    }
+    try:
+        fields = json.loads(msg["unknown_fields"])
+    except (KeyError, TypeError, ValueError):
+        return {}
+    if not isinstance(fields, dict):
+        return {}
+    return {"unknown_fields": fields, "_unknown_fields_content": content}
 
 
 def toml_to_msgs(toml: str) -> list[Message]:
