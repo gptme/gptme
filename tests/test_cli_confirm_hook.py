@@ -7,6 +7,7 @@ from gptme.hooks.cli_confirm import (
     _looks_like_diff,
     cli_confirm_hook,
     confirmation_question,
+    reset_auto_confirm,
 )
 from gptme.tools import ToolUse
 
@@ -157,5 +158,7 @@ def test_terminal_asks_with_the_file_name(monkeypatch) -> None:
         return "n"
 
     monkeypatch.setattr("gptme.hooks.cli_confirm.prompt_alert", answer)
+    monkeypatch.setattr("gptme.hooks.cli_confirm.flush_stdin", lambda: None)
+    reset_auto_confirm()
     cli_confirm_hook(ToolUse("save", ["album.py"], "print()\n" * 80))
     assert prompts == ["Execute save on album.py? [Y/n/c/e/a/?]"]
