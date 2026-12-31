@@ -244,6 +244,7 @@ class TerminalTUI:
         self.output = b""
         self.frames: list[dict] = []
         self._marker_tail = b""
+        self._resume_timer: threading.Timer | None = None
 
     def read_until(self, deadline: float) -> bool:
         """Collect output that is ready before the deadline; False when it passed."""
@@ -304,8 +305,19 @@ class TerminalTUI:
                     return message["content"]
         raise AssertionError(f"no saved {role} message contains {text[:20]!r}")
 
+    def stall_for(self, seconds: float) -> None:
+        """Suspend the child, retaining ownership of its scheduled resume."""
+        self.process.send_signal(signal.SIGSTOP)
+        self._resume_timer = threading.Timer(
+            seconds, self.process.send_signal, [signal.SIGCONT]
+        )
+        self._resume_timer.start()
+
     def close(self) -> tuple[float, float]:
         """Stop the TUI; its CPU seconds and peak memory in MB."""
+        if self._resume_timer is not None:
+            self._resume_timer.cancel()
+            self._resume_timer.join()
         try:
             os.killpg(self.process.pid, signal.SIGKILL)
         except ProcessLookupError:
@@ -352,10 +364,7 @@ def measure_typing(
                 )
                 os.write(tui.master, char.encode())
                 if stall and len(sent) == len(chars) // 2:
-                    tui.process.send_signal(signal.SIGSTOP)
-                    threading.Timer(
-                        stall, tui.process.send_signal, [signal.SIGCONT]
-                    ).start()
+                    tui.stall_for(stall)
                 continue
         else:
             due = give_up
@@ -396,7 +405,7 @@ def trace_events(tui: TerminalTUI) -> list[dict]:
 
 
 def measure_scroll(tui: TerminalTUI, count: int, stall: float = 0) -> dict:
-    """External wheel events; progress is a displayed viewport offset change.
+    """External wheel events; progress is a displayed frame applying those inputs.
 
     Alternating ten-event runs keep the viewport away from either boundary.
     Timing ends at a frame marker received through the PTY, not key dispatch or FPS.
@@ -417,10 +426,7 @@ def measure_scroll(tui: TerminalTUI, count: int, stall: float = 0) -> dict:
             button = 64 if ((len(sent) - 1) // 10) % 2 == 0 else 65
             os.write(tui.master, f"\x1b[<{button};40;12M".encode())
             if stall and len(sent) == count // 2:
-                tui.process.send_signal(signal.SIGSTOP)
-                threading.Timer(
-                    stall, tui.process.send_signal, [signal.SIGCONT]
-                ).start()
+                tui.stall_for(stall)
             continue
         tui.read_until(
             min(
@@ -438,9 +444,6 @@ def measure_scroll(tui: TerminalTUI, count: int, stall: float = 0) -> dict:
             )
             moves.append(frame["at"])
             baseline = frame["scroll_y"]
-    assert len(moves) >= count // 3, (
-        "wheel events produced too little viewport movement"
-    )
     pending: float | None = None
     longest = 0.0
     sent_count = visible_count = 0

@@ -165,7 +165,7 @@ def test_scroll_reports_a_freeze_with_a_loop_gap_and_flushed_frames(tmp_path):
     scroll = report["scenarios"]["scroll-idle"]
     assert scroll["pending_no_progress_ms_max"] >= 1400
     assert scroll["loop_gap_ms_max"] >= 1200
-    assert scroll["viewport_moves"] >= 50 // 3
+    assert scroll["viewport_moves"] > 0
     inputs = [e for e in scroll["timeline"] if e["event"] == "scroll_input"]
     assert len(inputs) == 50
     # No key or message text: only numeric metadata and known event names.
@@ -202,7 +202,7 @@ def test_scroll_reports_a_heartbeat_gap_still_pending_at_the_deadline(tmp_path):
             "--typed",
             "50",
             "--stall",
-            "10",
+            "600",
             "--output",
             str(output),
             "--markdown",
@@ -211,7 +211,7 @@ def test_scroll_reports_a_heartbeat_gap_still_pending_at_the_deadline(tmp_path):
         check=False,
         capture_output=True,
         text=True,
-        timeout=110,
+        timeout=30,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     scroll = json.loads(output.read_text(encoding="utf-8"))["scenarios"]["scroll-idle"]
@@ -223,6 +223,62 @@ def test_scroll_reports_a_heartbeat_gap_still_pending_at_the_deadline(tmp_path):
     assert len(pending) == 1
     assert pending[0]["gap_ms"] >= 3000
     assert "heartbeat remained overdue" in summary.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("frame_count", [0, 10])
+def test_scroll_accepts_coalesced_frames_and_keeps_missing_frames_pending(
+    monkeypatch, frame_count
+):
+    clock = [0.0]
+    monkeypatch.setattr(bench.time, "monotonic", lambda: clock[0])
+    written: list[bytes] = []
+
+    def write(fd: int, data: bytes) -> int:
+        written.append(data)
+        return len(data)
+
+    monkeypatch.setattr(bench.os, "write", write)
+    tui = bench.TerminalTUI.__new__(bench.TerminalTUI)
+    tui.master, tui.output, tui._marker_tail = 42, b"", b""
+    tui.frames = [
+        {
+            "event": "visible_frame",
+            "at": -1,
+            "frame": 0,
+            "scroll_y": 100,
+            "max_scroll_y": 500,
+            "scroll_inputs": 0,
+        }
+    ]
+    pending = [
+        (
+            (i * 5 - 1) * bench.PACE + 0.02,
+            (
+                f"\x1b]777;gptme-bench;{i};"
+                f"{100 - 15 * (1, 2, 1, 0)[(i - 1) % 4]};500;{i * 5}\x07"
+            ).encode(),
+        )
+        for i in range(1, frame_count + 1)
+    ]
+
+    def read_until(deadline: float) -> bool:
+        clock[0] = deadline
+        while pending and pending[0][0] <= deadline:
+            _, marker = pending.pop(0)
+            tui._collect_frames(marker)
+        return True
+
+    monkeypatch.setattr(tui, "read_until", read_until)
+    result = bench.measure_scroll(tui, 50)
+    assert written == [
+        f"\x1b[<{64 if (i // 10) % 2 == 0 else 65};40;12M".encode() for i in range(50)
+    ]
+    assert result["viewport_moves"] == frame_count
+    assert result["pending_at_end"] is (frame_count == 0)
+    if frame_count == 0:
+        assert result["pending_no_progress_ms_max"] >= 6900
+    else:
+        assert result["pending_no_progress_ms_max"] < 500
 
 
 @pytest.mark.slow
