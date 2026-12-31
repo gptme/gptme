@@ -2,6 +2,8 @@
 
 import asyncio
 import copy
+import socket
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock
@@ -656,3 +658,78 @@ def test_expired_subagent_deadline_reraises_original_error(monkeypatch):
     with recovery.recovery_scope(), pytest.raises(httpx.ReadError) as caught:
         recovery.recover_generation(generate)
     assert caught.value is error
+
+
+@pytest.mark.parametrize(
+    ("configured", "allowance"),
+    [(None, 1.0), ("300", 1.0), ("bad", 1.0), ("1800", 1800.0), ("inf", 2_000_000.0)],
+)
+def test_long_api_timeout_is_not_capped_by_the_recovery_deadline(
+    monkeypatch, configured, allowance
+):
+    """A request that starts in time may run for the whole LLM_API_TIMEOUT."""
+    now = [100.0]
+    monkeypatch.setattr(recovery.time, "monotonic", lambda: now[0])
+    if configured is None:
+        monkeypatch.delenv("LLM_API_TIMEOUT", raising=False)
+    else:
+        monkeypatch.setenv("LLM_API_TIMEOUT", configured)
+    with recovery.recovery_scope():
+        now[0] += 599
+        recovery.reserve_recovery_request()
+        assert recovery.recovery_remaining_seconds() == allowance
+        # An auxiliary reply still has to end within the main deadline.
+        with recovery.independent_recovery_scope(), recovery.recovery_scope():
+            assert recovery.recovery_remaining_seconds() == 1.0
+        # The longer timeout must not admit another request after the deadline.
+        now[0] += 2
+        with pytest.raises(recovery.RecoveryBudgetExceeded, match="deadline"):
+            recovery.reserve_recovery_request()
+
+
+def test_subagent_cancel_ends_the_replay_backoff(monkeypatch):
+    """A cancelled worker must not sleep out a long Retry-After."""
+    from gptme.llm.request_cancel import (
+        RequestAborted,
+        abort_thread,
+        bind_thread_request_cancel,
+        release_thread_request_cancel,
+    )
+    from gptme.llm.retry_abort import backoff_wait
+
+    monkeypatch.setattr(recovery, "backoff_wait", backoff_wait)
+    monkeypatch.setattr(recovery, "retry_delay_for_error", lambda *a: 30.0)
+    calls, _ = install_stream(monkeypatch, [[requests.ConnectionError("cut")]] * 2)
+    waiting = threading.Event()
+    caught: list[BaseException] = []
+
+    def run():
+        bind_thread_request_cancel()
+        try:
+            with recovery.recovery_notifications(lambda notice: waiting.set()):
+                llm.reply([Message("user", "hi")], MODEL, stream=True)
+        except BaseException as error:
+            caught.append(error)
+        finally:
+            release_thread_request_cancel()
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    assert waiting.wait(10)
+    abort_thread(worker)
+    worker.join(10)
+    assert not worker.is_alive()
+    assert [type(error) for error in caught] == [RequestAborted]
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("raw", ["inf", "1e12"])
+def test_huge_api_timeout_is_accepted_by_a_socket(raw):
+    """`inf` is documented as "no timeout", but a socket refuses it."""
+    from gptme.llm.constants import parse_api_timeout
+
+    ours, theirs = socket.socketpair()
+    with ours, theirs:
+        ours.settimeout(parse_api_timeout(raw, None))
+        theirs.send(b"x")
+        assert ours.recv(1) == b"x"

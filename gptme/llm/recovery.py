@@ -24,7 +24,7 @@ from urllib.request import getproxies, proxy_bypass
 
 import httpx
 
-from .constants import OLLAMA_DEFAULT_BASE_URL
+from .constants import OLLAMA_DEFAULT_BASE_URL, parse_api_timeout
 from .retry_abort import backoff_wait, current_generation
 from .retry_policy import (
     _retry_after_seconds,
@@ -129,12 +129,16 @@ class RecoveryBudget:
     The deadline bounds starting retries/waits. SDK adapters also cap network
     phase timeouts to the remaining allowance; this is not a wall-clock watchdog
     for a continuously progressing response.
+
+    ``request_timeout`` is a user's ``LLM_API_TIMEOUT`` longer than the default
+    allowance. A request admitted before the deadline may take that long.
     """
 
     max_attempts: int
     deadline: float
     attempts: int = 0
     requests: int = 0
+    request_timeout: float | None = None
 
 
 class RecoveryBudgetExceeded(RuntimeError):
@@ -267,6 +271,18 @@ def recovery_active() -> bool:
     return get_recovery_budget() is not None
 
 
+def _long_request_timeout() -> float | None:
+    """The configured ``LLM_API_TIMEOUT`` if it exceeds the default allowance."""
+    from ..config import get_config
+
+    try:
+        timeout = parse_api_timeout(get_config().get_env("LLM_API_TIMEOUT"), None)
+    except ValueError:
+        # Providers that use the setting reject it at startup.
+        return None
+    return timeout if timeout and timeout > DEFAULT_RECOVERY_SECONDS else None
+
+
 @contextmanager
 def recovery_scope() -> Iterator[RecoveryBudget]:
     """Share one allowance across reply retries and context-overflow fallbacks.
@@ -291,9 +307,13 @@ def recovery_scope() -> Iterator[RecoveryBudget]:
             if parsed >= 1:
                 attempts = min(attempts, parsed)
     deadline = time.monotonic() + DEFAULT_RECOVERY_SECONDS
+    request_timeout = None
     if (cap := _deadline_cap.get()) is not None:
+        # An auxiliary reply must end within the enclosing request's deadline.
         deadline = min(deadline, cap)
-    budget = RecoveryBudget(attempts, deadline)
+    else:
+        request_timeout = _long_request_timeout()
+    budget = RecoveryBudget(attempts, deadline, request_timeout=request_timeout)
     token = _budget.set(budget)
     try:
         yield budget
@@ -331,9 +351,15 @@ def independent_recovery_scope() -> Iterator[None]:
 
 
 def recovery_remaining_seconds() -> float | None:
-    """Remaining monotonic allowance for adapters to cap their network timeout."""
+    """Allowance for adapters to cap one request's network timeout.
+
+    This is what is left until the deadline, or a longer ``LLM_API_TIMEOUT``.
+    ``reserve_recovery_request`` still refuses a send after the deadline.
+    """
     budget = get_recovery_budget()
-    return max(0.0, budget.deadline - time.monotonic()) if budget else None
+    if budget is None:
+        return None
+    return max(0.0, budget.deadline - time.monotonic(), budget.request_timeout or 0.0)
 
 
 def recovery_request_available() -> bool:
@@ -770,6 +796,7 @@ def recover_generation(generate: Callable[[], T]) -> T:
 
 
 def _recover_with_budget(generate: Callable[[], T], budget: RecoveryBudget) -> T:
+    from .request_cancel import RequestAborted, request_aborted
     from .request_limits import bounded_attempts, request_budget_exhausted
 
     # Stop at the strict send ceiling without replacing the last provider error
@@ -845,14 +872,19 @@ def _recover_with_budget(generate: Callable[[], T], budget: RecoveryBudget) -> T
                 if delay >= budget.deadline - time.monotonic():
                     raise
                 # The third argument (abort predicate) makes the wait end as
-                # soon as Stop arrives instead of sleeping out the delay.
+                # soon as Stop or a subagent cancel arrives instead of
+                # sleeping out the delay.
                 if (
-                    backoff_wait(delay, generation, generation_gate_aborted)
+                    backoff_wait(delay, generation, retry_wait_aborted)
                     or time.monotonic() >= budget.deadline
                 ):
                     # If the wait ended because of Stop, surface that signal
                     # instead of the provider error so the caller cancels.
                     check_generation_gate()
+                    if request_aborted():
+                        raise RequestAborted(
+                            "Subagent cancelled during provider retry"
+                        ) from error
                     raise
     finally:
         _recovering.reset(token)
