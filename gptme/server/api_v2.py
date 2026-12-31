@@ -92,6 +92,7 @@ from ..config.models import (
     mcp_servers_by_name,
 )
 from ..config.user import (
+    InvalidConfigError,
     _back_up_before_reencoding,
     _parse_mcp_config,
     _read_config_text,
@@ -5485,7 +5486,11 @@ def _serve_agent_avatar(agent_path_str: str):
     from pathlib import Path
 
     agent_path = Path(agent_path_str)
-    project_config = get_project_config(agent_path, quiet=True)
+    try:
+        project_config = get_project_config(agent_path, quiet=True)
+    except InvalidConfigError as exc:
+        logger.warning("No avatar for %s: %s", agent_path, exc)
+        project_config = None
     if not project_config or not project_config.agent:
         return flask.jsonify({"error": "Agent not found"}), 404
 
