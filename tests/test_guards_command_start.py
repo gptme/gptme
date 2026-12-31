@@ -139,10 +139,14 @@ HARMLESS = [
     "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y a=1.0 b*",
     "env A='$(' make ')' y",
     "sudo sed -i 's/a=`/b/' a.txt",
-    "env A=${x:-1 2} make",
+    "env A=${x:-1 B=2} make",
     "env A=$((1 + 2)) make",
     "sudo A=$((1 + 2)) make",
-    "sudo A=${x:-1 2} make",
+    "sudo A=${x:-1 B=2} make",
+    "env ${x:-A=1 B=2} make all",
+    "sudo ${x:-A=1 -u root} make all",
+    "env $y ${x:-A=1 B=2} make",
+    "env A=1 ${PYTHON:-uv run python} a.py",
     "env ${PYTHON:-uv run python} a.py",
     "sudo ${PYTHON:-uv run python} a.py",
     "sudo ${x:=my tool}",
@@ -153,7 +157,9 @@ HARMLESS = [
 
 
 @pytest.fixture
-def folder(tmp_path: Path) -> Path:
+def folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    for name in UNSET:
+        monkeypatch.delenv(name, raising=False)
     (tmp_path / "nd").mkdir()
     (tmp_path / "nd" / ".env").write_text(f"KEY={SECRET}\n", encoding="utf-8")
     (tmp_path / "nd" / "a.txt").write_text("KEY none\n", encoding="utf-8")
@@ -206,6 +212,17 @@ def test_is_not_refused(folder: Path, command: str) -> None:
         "sudo A=${x:-1 printenv}",
         "sudo ${x:-A=1 -u root printenv}",
         "sudo A${x}=b/c printenv",
+        "env ${x:-A=1 printenv} API_KEY",
+        "env ${x:-A=1 cat} nd/.env",
+        "env ${x:-A=1 grep -r} KEY nd",
+        "env ${x-A=1 cat} nd/.env",
+        "env $y ${x:-A=1 cat} nd/.env",
+        "env A=${x:-1 cat} nd/.env",
+        "env -u ${x:-A cat} nd/.env",
+        "sudo ${x:-A=1 printenv} API_KEY",
+        "sudo ${x:-A=1 -u root cat} nd/.env",
+        "sudo A=${x:-1 cat} nd/.env",
+        "sudo -u ${x:-root cat} nd/.env",
         "env ${D}/printenv API_KEY",
         "env A=1 $HOME/bin/printenv API_KEY",
     ],

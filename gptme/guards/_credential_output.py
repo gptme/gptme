@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 from ._command_start import (
     env_command_index,
     is_only_a_setting,
+    starts_in_expansion,
     sudo_command_index,
 )
 from ._credential_budget import budgeted_reading
@@ -939,7 +940,9 @@ def _unwrap(
             start = sudo_command_index(args, _wrapper_command_index)
             if start is None:
                 return words
-            if is_only_a_setting(args, start):
+            if is_only_a_setting(args, start) or starts_in_expansion(
+                args, start, lambda a: sudo_command_index(a, _wrapper_command_index)
+            ):
                 return ["env"]  # as for env: what it expands to can be a dump
             words = args[start:]
         elif name in _WRAPPER_VALUE_OPTIONS:
@@ -949,8 +952,8 @@ def _unwrap(
             words = inner
         elif name == "env":
             i = env_command_index(args)
-            if not args[i:]:
-                return ["env"]  # no utility: environment dump
+            if not args[i:] or starts_in_expansion(args, i, env_command_index):
+                return ["env"]  # no utility: environment dump, or it is unclear
             if args[i].startswith("-"):
                 return words  # unsupported env option; do not guess operands
             words = args[i:]

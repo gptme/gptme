@@ -26,6 +26,9 @@ _ENV_MORE_FLAGS = re.compile(
 )
 _ENV_MORE_VALUES = re.compile(r"-[i0v]*[uCaP]|--(?:un|ch|ar)[^=]*")
 
+# `A=${x:-1 tool}`: what stands before, inside and behind such an expansion.
+_DEFAULT_WORDS = re.compile(r"([^$`]*)\$\{[^-+=:}]+:?[-+=]\s*(.*)\}([^}]*)", re.DOTALL)
+
 
 def _word_end(args: list[str], index: int) -> int:
     """Index behind a word, whose unquoted ``$(cat a.txt)`` was split at its spaces."""
@@ -138,3 +141,26 @@ def is_only_a_setting(args: list[str], index: int) -> bool:
     if re.match(r"\$\{\w+:?[-+=]\s*\w[^/=$`]*=.*\s", word, re.DOTALL):
         return True
     return re.match(r"\w[^/=$`]*=", word) is not None and _is_only_expanded(word)
+
+
+def starts_in_expansion(
+    args: list[str], index: int, command_index: Callable[[list[str]], int | None]
+) -> bool:
+    """Whether a word before the program at `index` can name another program itself.
+
+    In `env ${x:-A=1 tool} file` the expansion holds a setting and the program, and
+    `file` is only its operand. `command_index` finds the program among given words.
+    """
+    at = 0
+    while at < min(index, len(args)):
+        end = _word_end(args, at)
+        match = _DEFAULT_WORDS.fullmatch(" ".join(args[at:end]))
+        if end > at + 1 and match:
+            before, inner, after = match.groups()
+            words = [*args[:at], *(before + inner + after).split()]
+            found = command_index(words)
+            # `${PYTHON:-uv run python}` starts with the program: that is no setting.
+            if found is not None and at < found < len(words):
+                return True
+        at = end
+    return False
