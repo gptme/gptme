@@ -1300,8 +1300,12 @@ def _unwrap_reference(word: str) -> str | None:
     # No file reference is longer, and each step below asks the file system.
     if not ref.startswith("@") or "://" in ref or len(ref) > 1024:
         return None
+    prefix = word[: len(word) - len(ref)]
+    # A quoted mapping key is structured data, not an attachment request.
+    if ref.endswith(('":', "':")) and prefix.endswith(ref[-2]):
+        return None
     # "*" and "_" close only what they opened: "@src/*" is not "@src/"
-    emphasis = word[: len(word) - len(ref)]
+    emphasis = prefix
     while True:
         if ref.endswith(("'s", "’s")):
             shorter = ref[:-2]

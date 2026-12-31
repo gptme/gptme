@@ -105,6 +105,22 @@ def test_prose_is_not_a_reference(ws, prompt):
     assert _added(prompt) == ""
 
 
+@pytest.mark.parametrize("auto_include", [False, True])
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        '{"@main.py": true}',
+        '{"first": false, "@main.py": true}',
+        '{\n  "@main.py": true\n}',
+        '{"nested": {"@main.py": true}}',
+        "{'@main.py': True}",
+    ],
+)
+def test_quoted_mapping_keys_are_not_references(ws, monkeypatch, prompt, auto_include):
+    monkeypatch.setenv("GPTME_AUTO_INCLUDE_PATHS", "1" if auto_include else "0")
+    assert _added(prompt) == ""
+
+
 def test_model_is_told_about_every_skipped_file(ws):
     for name in ("jan", "feb"):
         (ws / f"{name}.csv").write_text("1,2,3\n" * 20_000)
