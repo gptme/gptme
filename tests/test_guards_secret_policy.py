@@ -894,12 +894,27 @@ def test_ordinary_reads_after_a_directory_change_stay_allowed(
         "cd clean; CDPATH=../sub cd nested; cat up",
         "(CDPATH='sub'; cd nested; cat up)",
         "for i in 1 2; do cd nested; cat up; CDPATH=sub; done",
+        "CDPATH='with space' cd nested; cat up",
+        "CDPATH=clean:with\\ space; cd nested; cat up",
+        '(CDPATH="with space"; cd nested; cat up)',
     ],
 )
 def test_cd_can_find_a_folder_through_cdpath(command: str, workspace: Path) -> None:
-    (workspace / "sub" / "nested" / "up").symlink_to("../../.env")
+    for folder in ("sub", "with space"):
+        (workspace / folder / "nested").mkdir(parents=True, exist_ok=True)
+        (workspace / folder / "nested" / "up").symlink_to("../../.env")
     assert judge(command, workspace) == "deny"
     assert judge(command.replace("cat up", "cat file.txt"), workspace) == "allow"
+
+
+def test_a_folder_exclusion_that_depends_on_the_locale_proves_nothing(
+    workspace: Path,
+) -> None:
+    # "?" is one byte for grep in the C locale, and "é" has two.
+    (workspace / "top" / "é").mkdir(parents=True)
+    (workspace / "top" / "é" / ".env").write_text("FIRST=synthetic\n")
+    assert judge("grep -r --exclude-dir='?' KEY top", workspace) == "deny"
+    assert judge("grep -r --exclude-dir='é' KEY top", workspace) == "allow"
 
 
 def test_an_inherited_cdpath_counts_too(

@@ -8,7 +8,6 @@ engine; no command is executed and refusal messages contain no file values.
 
 from __future__ import annotations
 
-import fnmatch
 import itertools
 import os
 import re
@@ -21,7 +20,9 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
+from ._glob_reading import filter_matches
 from ._secret_reach import (
+    _MAY_BE_BSD_GREP,
     _Budget,
     _expand,
     _glob_patterns,
@@ -244,7 +245,10 @@ def _walk_reaches(root: str, search: _Grep, budget: _Budget) -> bool:
             d
             for d in dirs
             if d not in _WALK_SKIP
-            and not any(fnmatch.fnmatchcase(d, p) for p in search.exclude_dirs)
+            and not any(
+                filter_matches(d, p, include=False, bsd=_MAY_BE_BSD_GREP)
+                for p in search.exclude_dirs
+            )
             and (hidden or not d.startswith("."))
         ]
         if search.dereference and any(
@@ -312,13 +316,15 @@ def _changed_directories(commands: list[tuple[Word, ...]]) -> list[Word]:
     return targets
 
 
-_CDPATH_RE = re.compile(r"\bCDPATH\+?=([^\s;&|()]*)")
+_CDPATH_RE = re.compile(r"CDPATH\+?=(.*)", re.DOTALL)
+_TEXT_CDPATH_RE = re.compile(
+    r"\bCDPATH\+?=((?:\\.|\"[^\"]*\"|'[^']*'|[^\s;&|()`<>\"'])*)"
+)
 
 
-def _cd_path(texts: Iterable[str], env: Mapping[str, str]) -> list[str]:
+def _cd_path(values: Iterable[str], env: Mapping[str, str]) -> list[str]:
     """Where else ``cd`` may look for a folder: every CDPATH, set anywhere."""
-    values = [env.get("CDPATH", "")]
-    values += (value for text in texts for value in _CDPATH_RE.findall(text))
+    values = (env.get("CDPATH", ""), *values)
     entries = (entry for value in values for entry in value.split(":") if entry)
     return list(dict.fromkeys(os.path.expanduser(entry) for entry in entries))
 
@@ -677,7 +683,8 @@ def detect(command: str, cwd: Path | None, env: Mapping[str, str]) -> str | None
         folders: list[str | None] = [here]
         if re.search(r"\b(?:cd|pushd|popd)\b", command):
             try:
-                cd_path = _cd_path([stripped.translate(_QUOTE_CHARS)], env)
+                values = _TEXT_CDPATH_RE.findall(stripped)
+                cd_path = _cd_path((v.translate(_QUOTE_CHARS) for v in values), env)
                 targets = _text_directories(stripped)
                 folders = [None, *_possible_folders(targets, here, cd_path)]
             except (ValueError, OSError):
@@ -691,7 +698,8 @@ def detect(command: str, cwd: Path | None, env: Mapping[str, str]) -> str | None
     widest = _changes_globs(commands, env)
     moves = any(map(_changes_directory, commands))
     try:
-        cd_path = _cd_path((word.value for words in commands for word in words), env)
+        found = (_CDPATH_RE.match(word.value) for words in commands for word in words)
+        cd_path = _cd_path((match[1] for match in found if match), env)
         known = _possible_folders(_changed_directories(commands), here, cd_path)
         for words in commands:
             # A loop can change the folder after the reader.
