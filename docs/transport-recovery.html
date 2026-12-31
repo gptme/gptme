@@ -703,7 +703,9 @@ POST outside the allowance; direct calls outside recovery retain their policy.</
 <li><p><code class="docutils literal notranslate"><span class="pre">GPTME_LLM_MAX_RETRIES</span></code> supplies the allowance (default 11, including initial
 attempt). The <strong>600-second monotonic deadline bounds admission and backoff,
 not an already-blocking provider request</strong>. It is not a hard in-flight timeout;
-adapter network timeouts remain relevant.</p></li>
+adapter network timeouts remain relevant. They are capped to the time left, or
+to <code class="docutils literal notranslate"><span class="pre">LLM_API_TIMEOUT</span></code> if that is set to more than 600 seconds: a request that
+starts before the deadline may take that long, and none starts after it.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">chat._reply_with_overflow_recovery()</span></code> establishes the scope outside
 <code class="docutils literal notranslate"><span class="pre">tools/autocompact/recovery.py::recover_reply</span></code>: smaller context views must not
 reset the send allowance or deadline. Overflow recovery remains a separate

@@ -2293,7 +2293,8 @@ parsed/validated object rather than a raw JSON string.</p>
 </ul>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
-<dd class="field-even"><p>Formatted log output showing the conversation</p>
+<dd class="field-even"><p>Formatted log output with full content for each selected message.
+Use max_messages and message_filter to limit the returned transcript.</p>
 </dd>
 </dl>
 </dd></dl>
@@ -2442,7 +2443,8 @@ boundary precisely.  The parent-side <code class="docutils literal notranslate">
 <li><p><strong>timeout</strong> – Maximum seconds to wait (default 60)</p></li>
 <li><p><strong>max_result_chars</strong> – Truncate result text to this many characters (default 2000).
 Long subagent outputs are truncated to keep the parent’s context clean.
-Call subagent_read_log(agent_id) to read the full output.</p></li>
+Call subagent_read_log(agent_id) to read the full logged messages,
+or set max_result_chars=0 to return the full result here.</p></li>
 </ul>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
@@ -2615,7 +2617,8 @@ conversation as context.</p></li>
 is queued back to the parent via the <code class="docutils literal notranslate"><span class="pre">LOOP_CONTINUE</span></code> hook. A final plain-text
 answer without a tool call counts too, unless <code class="docutils literal notranslate"><span class="pre">output_schema</span></code> is set.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">subagent_read_log(agent_id)</span></code> — retrieve the full child transcript from the parent
-after the subagent completes.</p></li>
+after the subagent completes. Each selected message is returned in full; use
+<code class="docutils literal notranslate"><span class="pre">max_messages</span></code> (default 50) and <code class="docutils literal notranslate"><span class="pre">message_filter</span></code> to select fewer messages.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">subagent_status(agent_id)</span></code> — poll completion/error state without waiting.</p></li>
 </ul>
 </section>
