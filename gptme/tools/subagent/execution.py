@@ -2171,6 +2171,31 @@ def _monitor_subprocess(
         logger.warning(f"Failed to notify subagent completion: {e}")
 
 
+def _finish_planner_thread(run: "Subagent", preserved_branch: str | None) -> None:
+    """Save and announce how a planner's thread-mode executor ended."""
+    # Not status(): this thread is still alive, so it would say "running".
+    result = run._read_log()
+    if preserved_branch and isinstance(result.result, str):
+        result = replace(
+            result, result=f"{result.result}{preserved_notice(preserved_branch)}"
+        )
+    if not set_subagent_result_if_absent(run.agent_id, result, attempt=run):
+        # A timeout or cancel came first and has been announced.
+        if preserved_branch:
+            update_subagent_result_with_branch(
+                run.agent_id, preserved_branch, attempt=run
+            )
+        return
+    notify_completion(
+        run.agent_id,
+        result.status,
+        _summarize_result(result, max_chars=2000),
+        parent_logdir=run.parent_logdir,
+        parent_branch=run.parent_branch,
+        run=run,
+    )
+
+
 def _lean_context_window(
     profile: str | None, context_window: int | None, context_mode: str
 ) -> int | None:
@@ -2518,6 +2543,7 @@ def _run_planner(
                 bind_thread_request_cancel()
                 _sem = get_slot_sem()
                 _sem.acquire()
+                returned = False
                 try:
                     with _subagent_results_lock:
                         if executor_agent_id in _subagent_results:
@@ -2545,6 +2571,7 @@ def _run_planner(
                             context_window=subtask_context_window,
                             reasoning_effort=reasoning_effort,
                         )
+                        returned = True
                     except RequestAborted:
                         return
                 except Exception as e:
@@ -2570,12 +2597,20 @@ def _run_planner(
                 finally:
                     release_thread_request_cancel()
                     release_thread()
+                    preserved_branch = None
                     try:
-                        _cleanup_isolation(cleanup_subagent)
+                        preserved_branch = _cleanup_isolation(cleanup_subagent)
                     except Exception:
                         logger.exception(
                             "Failed to clean up isolated planner thread executor "
                             f"{executor_agent_id}"
+                        )
+                    try:
+                        if returned:
+                            _finish_planner_thread(own_run[0], preserved_branch)
+                    except Exception:
+                        logger.exception(
+                            f"Failed to announce planner executor {executor_agent_id}"
                         )
                     finally:
                         _sem.release()
