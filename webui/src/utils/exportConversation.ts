@@ -412,9 +412,12 @@ export function getExportableMessages(
   options?: Pick<ExportMarkdownOptions, 'includeSystem' | 'includeTools'>
 ): Message[] {
   const { includeSystem = false, includeTools = true } = options ?? {};
+  const firstNonSystem = messages.findIndex((msg) => msg.role !== 'system');
+  const start = firstNonSystem === -1 ? messages.length : firstNonSystem;
   return messages.filter(
-    (msg) =>
+    (msg, i) =>
       !msg.hide &&
+      (i >= start || includeSystem) &&
       (msg.role !== 'system' || includeSystem || includeTools) &&
       (msg.role !== 'tool' || includeTools)
   );

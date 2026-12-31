@@ -69,6 +69,15 @@ describe('getExportableMessages', () => {
     ]);
   });
 
+  it('leaves out an unhidden system prompt before the first message', () => {
+    const log = [{ ...prompt, hide: false }, ...conversation.slice(1)];
+    expect(getExportableMessages(log).map((msg) => msg.content)).toEqual([
+      'List the files',
+      'README.md',
+    ]);
+    expect(getExportableMessages(log, { includeSystem: true })).toHaveLength(3);
+  });
+
   it('excludes tool results when includeTools is false', () => {
     expect(
       getExportableMessages(conversation, { includeTools: false }).map((msg) => msg.content)
