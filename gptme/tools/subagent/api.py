@@ -640,6 +640,8 @@ def _spawn_subagent(
             Legacy subprocess values like "files", "cmd", and "all" are still accepted.
         use_subprocess: If True, run subagent in subprocess for output isolation.
             Subprocess mode captures stdout/stderr separately from the parent.
+            In planner mode an explicit True/False applies to every subtask and
+            overrides its role default; None keeps each role's default.
         use_acp: If True, run subagent via ACP (Agent Client Protocol).
             This enables multi-harness support — the subagent can be any
             ACP-compatible agent (gptme, Claude Code, Cursor, etc.).
@@ -912,6 +914,7 @@ def _spawn_subagent(
 
     # Planner children resolve their own roles, not the planner's role defaults.
     planner_isolated = isolated
+    planner_use_subprocess = use_subprocess
     # Role-based defaults: explicit caller args > role defaults > agent_id auto-detection
     if role is not None:
         use_sub, use_iso, role_profile = resolve_role_defaults(
@@ -975,6 +978,11 @@ def _spawn_subagent(
             logger.warning(
                 "context_mode='fork' set but planner mode does not forward parent "
                 "context; parameter is ignored"
+            )
+        if output_schema is not None:
+            logger.warning(
+                "output_schema set but planner mode does not check subtask or "
+                "planner results against it; parameter is ignored"
             )
         if not subtasks:
             raise ValueError("Planner mode requires subtasks parameter")
@@ -1050,6 +1058,7 @@ def _spawn_subagent(
                 children=children,
                 planner=sa,
                 isolated=planner_isolated,
+                use_subprocess=planner_use_subprocess,
                 isolation=isolation,
                 retain_worktree=retain_worktree,
                 retention_deadline=retention_deadline,

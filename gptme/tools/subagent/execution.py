@@ -2239,6 +2239,7 @@ def _run_planner(
     isolation: Literal["worktree"] | None = None,
     retain_worktree: bool = False,
     retention_deadline: float | None = None,
+    use_subprocess: bool | None = None,
 ) -> None:
     """Run a planner, recording its exact executor runs as they launch.
 
@@ -2265,6 +2266,8 @@ def _run_planner(
         isolation: String isolation mode to retain on isolated executors.
         retain_worktree: Keep executor worktrees until explicitly released.
         retention_deadline: Unix timestamp after which retained executors cannot resume.
+        use_subprocess: Explicit executor backend, overriding per-subtask role
+            defaults. None keeps each role's default (subprocess for verify only).
     """
     # Executors run in threads that start with an empty tool context; capture
     # the operator allowlist here so they cannot widen it (#3974, #5192).
@@ -2317,12 +2320,12 @@ def _run_planner(
         # for sandboxed validation; role="explore"/"implement" use thread mode (default).
         subtask_role = subtask.get("role")
         resolved_profile = profile_name
-        resolved_use_subprocess = False
+        resolved_use_subprocess = bool(use_subprocess)
         explicit_isolated = True if isolation == "worktree" else isolated
         resolved_isolated = bool(explicit_isolated)
         if subtask_role:
             role_use_sub, role_isolated, role_profile = resolve_role_defaults(
-                subtask_role, None, explicit_isolated
+                subtask_role, use_subprocess, explicit_isolated
             )
             if role_profile is not None:
                 resolved_profile = role_profile

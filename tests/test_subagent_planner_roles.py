@@ -344,6 +344,53 @@ def test_explicit_planner_isolation_overrides_subtask_role(
     assert sa.execution_mode == ("subprocess" if role == "verify" else "thread")
 
 
+@pytest.mark.parametrize("planner_role", [None, "explore", "verify"])
+@pytest.mark.parametrize("parent_use_subprocess", [None, False, True])
+@pytest.mark.parametrize("role", [None, "general", "explore", "implement", "verify"])
+def test_explicit_planner_use_subprocess_overrides_subtask_role(
+    planner_env, role, parent_use_subprocess, planner_role
+) -> None:
+    """Explicit use_subprocess wins; omitted use_subprocess keeps role defaults."""
+    subagent(
+        "planner-role-subprocess",
+        "ctx",
+        mode="planner",
+        subtasks=[_subtask("t1", role=role)],
+        execution_mode="sequential",
+        use_subprocess=parent_use_subprocess,
+        role=planner_role,
+    )
+
+    sa = next(s for s in _registered() if s.agent_id == "planner-role-subprocess-t1")
+    expected_subprocess = (
+        role == "verify" if parent_use_subprocess is None else parent_use_subprocess
+    )
+    assert sa.execution_mode == ("subprocess" if expected_subprocess else "thread")
+    assert planner_env["subprocess_spawn"].call_count == int(expected_subprocess)
+    assert planner_env["create_thread"].call_count == int(not expected_subprocess)
+    # Isolation still follows only the role when the caller leaves it unset.
+    assert sa.isolated is (role == "verify")
+
+
+@pytest.mark.parametrize("output_schema", [None, {"answer": str}])
+def test_planner_warns_that_output_schema_is_ignored(
+    planner_env, caplog, output_schema
+) -> None:
+    """Planner mode does not check results against output_schema, so it says so."""
+    with caplog.at_level("WARNING", logger="gptme.tools.subagent.api"):
+        subagent(
+            "planner-schema",
+            "ctx",
+            mode="planner",
+            subtasks=[_subtask("t1")],
+            execution_mode="sequential",
+            output_schema=output_schema,
+        )
+
+    warned = [r for r in caplog.records if "output_schema" in r.getMessage()]
+    assert len(warned) == (0 if output_schema is None else 1)
+
+
 @pytest.mark.parametrize("role", [None, "verify"])
 @pytest.mark.parametrize("status", ["success", "failure", "timeout", "cancelled"])
 def test_new_planner_child_drops_prior_attempt_result(
