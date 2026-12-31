@@ -254,7 +254,7 @@ def test_planner_stops_children_during_dispatch(
         assert planner.thread is not None
         planner.thread.join(2)
         assert not planner.thread.is_alive()
-        assert launched == (
+        assert sorted(launched) == (
             ["dispatch-a", "dispatch-b"] if scenario == "poll_error" else ["dispatch-a"]
         )
         assert subagent_status("dispatch-a")["status"] == "cancelled"
@@ -688,6 +688,100 @@ def test_same_planner_id_in_two_conversations_keeps_both_outcomes(
         for run in runs:
             if run.thread:
                 run.thread.join(6)
+        with _subagents_lock:
+            _subagents[:] = [sa for sa in _subagents if sa not in runs]
+        with _subagent_results_lock:
+            for run in runs:
+                _subagent_results.pop(run.agent_id, None)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("timed_out", [False, True])
+def test_planner_waits_for_subprocess_outcome_publication(
+    monkeypatch, tmp_path, timed_out
+):
+    """An exited process is not final until its monitor publishes cleanup/timeout."""
+    import subprocess
+    import sys
+
+    from gptme.logmanager import Log
+    from gptme.message import Message
+
+    execution = importlib.import_module("gptme.tools.subagent.execution")
+    for module, name, value in [
+        ("gptme.cli.main", "get_logdir", lambda name: tmp_path / name),
+        ("gptme.llm.models", "get_default_model", lambda: None),
+        ("gptme.profiles", "get_profile", lambda _: None),
+    ]:
+        monkeypatch.setattr(importlib.import_module(module), name, value)
+    cleanup_entered = threading.Event()
+    release_cleanup = threading.Event()
+    processes = []
+    agent_id = "planner-publication"
+
+    def launch_process(**kwargs):
+        logdir = kwargs["logdir"]
+        Log(
+            [
+                Message("user", "task"),
+                Message("assistant", "transcript answer"),
+                Message("system", "Task complete"),
+            ]
+        ).write_jsonl(logdir / "conversation.jsonl")
+        with _subagents_lock:
+            child = next(sa for sa in _subagents if sa.agent_id == f"{agent_id}-a")
+        object.__setattr__(child, "timeout", 0.1 if timed_out else 5)
+        process = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "import time; time.sleep(60)" if timed_out else "pass",
+            ],
+            cwd=kwargs["workspace"],
+            start_new_session=True,
+        )
+        processes.append(process)
+        return process
+
+    def cleanup(sa):
+        assert sa.process is not None and sa.process.poll() is not None
+        cleanup_entered.set()
+        assert release_cleanup.wait(5)
+        return "preserved-executor-branch"
+
+    monkeypatch.setattr(execution, "_run_subagent_subprocess", launch_process)
+    monkeypatch.setattr(execution, "_cleanup_isolation", cleanup)
+    try:
+        subagent(
+            agent_id,
+            "context",
+            mode="planner",
+            workdir=tmp_path,
+            subtasks=[{"id": "a", "description": "verify", "role": "verify"}],
+        )
+        assert cleanup_entered.wait(3)
+        # Poll through several monitor ticks with an exited process but no outcome.
+        assert subagent_wait(agent_id, timeout=0.25)["status"] == "running"
+        release_cleanup.set()
+        result = subagent_wait(agent_id, timeout=5, max_result_chars=0)
+        assert result["status"] == ("failure" if timed_out else "success")
+        assert (
+            f"{agent_id}-a: {'timeout' if timed_out else 'success'}" in result["result"]
+        )
+        assert "preserved-executor-branch" in result["result"]
+        if timed_out:
+            assert "Process killed after" in result["result"]
+    finally:
+        release_cleanup.set()
+        for process in processes:
+            if process.poll() is None:
+                process.terminate()
+            process.wait(timeout=5)
+        with _subagents_lock:
+            runs = [sa for sa in _subagents if sa.agent_id.startswith(agent_id)]
+        for run in runs:
+            if run.thread:
+                run.thread.join(5)
         with _subagents_lock:
             _subagents[:] = [sa for sa in _subagents if sa not in runs]
         with _subagent_results_lock:

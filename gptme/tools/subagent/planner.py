@@ -28,6 +28,7 @@ def monitor_planner(
     timer: threading.Timer | None,
 ) -> None:
     """Publish the aggregate outcome of the exact runs launched by this planner."""
+    from .api import _wait_for_subprocess_outcome
     from .stop import _cancel_all
 
     def stop_children() -> None:
@@ -44,7 +45,12 @@ def monitor_planner(
                 stop_children()
                 return
             if dispatched.is_set():
-                results = [child.status(_exact=True) for child in children]
+                results = [
+                    _wait_for_subprocess_outcome(child, child.thread, 0, exact=True)
+                    if child.execution_mode == "subprocess" and child.thread
+                    else child.status(_exact=True)
+                    for child in children
+                ]
                 if all(result.status != "running" for result in results):
                     break
             time.sleep(0.05)
