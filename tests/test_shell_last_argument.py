@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from gptme.tools import ToolUse, init_tools
+from gptme.tools.shell import ShellSession
 
 pytestmark = pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
 
@@ -42,9 +43,22 @@ def test_last_argument_keeps_quotes_dollars_and_newlines():
     assert "<x\ny>" in out
 
 
+def test_new_or_restarted_shell_has_no_last_argument():
+    """gptme's own setup command must not leave its argument there."""
+    shell = ShellSession()
+    try:
+        assert shell.run('echo "<$_>"', output=False)[1].strip() == "<>"
+        shell.run("true abc", output=False)
+        shell.restart()
+        assert shell.run('echo "<$_>"', output=False)[1].strip() == "<>"
+    finally:
+        shell.close()
+
+
 def test_status_is_unchanged():
-    assert "rc=1" in _run('false; echo "rc=$?"')
     assert "rc=3" in _run('(exit 3) || echo "rc=$?"')
+    assert "Return code: 3" in _run("(exit 3)")
+    assert "Return code: 1" in _run("mkdir -p d && ls -d $_ && false")
 
 
 def test_tracing_does_not_show_the_restore():

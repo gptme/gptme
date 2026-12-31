@@ -990,11 +990,12 @@ class ShellSession:
                     output=False,
                 )
 
-            # suppress pagers, prevent editors from opening, unbuffer Python output
+            # suppress pagers, prevent editors from opening, unbuffer Python output.
+            # `: ''` leaves `$_` empty, not naming gptme's own last argument.
             self._run(
                 "export PAGER= GH_PAGER= GIT_PAGER=cat"
                 " EDITOR=true GIT_EDITOR=true VISUAL=true"
-                " PYTHONUNBUFFERED=1"
+                " PYTHONUNBUFFERED=1; : ''"
             )
         finally:
             self._starting = False
@@ -3433,7 +3434,7 @@ def _apply_promoted_state(shell: ShellSession) -> None:
             output=False,
         )
         if live_cwd:
-            shell.run(f"cd -- {shlex.quote(live_cwd)}", output=False)
+            shell.run(f"cd -- {shlex.quote(live_cwd)} && : ''", output=False)
     finally:
         if fd >= 0:
             os.close(fd)
