@@ -26,6 +26,10 @@ class MissingKeyError(KeyError):
         return str(self.args[0]) if self.args else ""
 
 
+class NotSignedInError(ValueError):
+    """A subscription was chosen, but nobody has signed in to it yet."""
+
+
 def missing_key_error(
     env_var: str, reason: str, provider: str | None = None
 ) -> MissingKeyError:

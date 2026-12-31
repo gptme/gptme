@@ -47,11 +47,14 @@ def _is_conversation_lock_error(e: BaseException) -> bool:
 
 
 def is_setup_error(e: BaseException) -> bool:
-    """No provider is set up, or the chosen one has no API key yet."""
-    from ..credentials import MissingKeyError
+    """No provider is set up, or the chosen one has no API key or sign-in yet."""
+    from ..credentials import MissingKeyError, NotSignedInError
     from ..init import NoProviderError
+    from ..llm.llm_gptme import GptmeAuthError
 
-    return isinstance(e, NoProviderError | MissingKeyError)
+    return isinstance(
+        e, NoProviderError | MissingKeyError | NotSignedInError | GptmeAuthError
+    )
 
 
 def _is_bare_socks_proxy(name: str, value: str) -> bool:

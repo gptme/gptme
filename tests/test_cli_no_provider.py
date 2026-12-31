@@ -111,6 +111,28 @@ def test_missing_key_says_what_to_set_not_a_crash(
     assert conversations(tmp_path) == []
 
 
+@pytest.mark.parametrize(
+    ("model", "command", "code"),
+    [
+        ("gptme/claude-sonnet-4-6", "gptme-auth login", 76),
+        ("openai-subscription/gpt-6.1-sol", "gptme auth openai-subscription", 1),
+        ("grok-subscription/grok-4.6", "gptme auth grok-subscription", 1),
+    ],
+)
+def test_missing_sign_in_says_how_to_sign_in_not_a_crash(
+    tmp_path: Path, model: str, command: str, code: int
+):
+    result = run_without_provider(tmp_path, "--non-interactive", "-m", model)
+    output = result.stdout + result.stderr
+
+    assert result.returncode == code, output
+    assert command in output
+    assert "Fatal error occurred" not in output
+    assert ".py:" not in output
+    # ChatGPT finds out at the first request, when the prompt is saved already.
+    assert ("resume with" in output) == bool(conversations(tmp_path))
+
+
 def test_missing_key_in_a_saved_chat_keeps_it_and_says_how_to_resume(tmp_path: Path):
     chat = tmp_path / "home" / "logs" / "old"
     chat.mkdir(parents=True)

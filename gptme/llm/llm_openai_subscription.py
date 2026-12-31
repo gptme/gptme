@@ -818,7 +818,9 @@ def get_auth(timeout: float | tuple[float, float] = 30) -> SubscriptionAuth:
             "If persistent, re-authenticate with: gptme auth openai-subscription"
         ) from last_refresh_error
 
-    raise ValueError(
+    from ..credentials import NotSignedInError
+
+    raise NotSignedInError(
         "OpenAI subscription not authenticated.\n"
         "Please run: gptme auth openai-subscription"
     )
