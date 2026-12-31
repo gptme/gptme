@@ -4,8 +4,9 @@ from pathlib import Path
 
 import pytest
 
+from gptme.tools._hashline_blocks import resolve_block_end
 from gptme.tools._hashline_snapshot import store_snapshot
-from gptme.tools.hashline_edit import _resolve_block_end, execute_hashline_edit
+from gptme.tools.hashline_edit import execute_hashline_edit
 
 
 @pytest.mark.parametrize(
@@ -151,7 +152,7 @@ from gptme.tools.hashline_edit import _resolve_block_end, execute_hashline_edit
 )
 def test_quotes_and_comments_of_brace_languages(block: str, after: str):
     lines = f"{block}\n\n{after}\n".splitlines()
-    assert _resolve_block_end(lines, 1) == len(block.splitlines())
+    assert resolve_block_end(lines, 1) == len(block.splitlines())
 
 
 @pytest.mark.parametrize(
@@ -162,21 +163,21 @@ def test_shebang_of_a_c_style_language_is_not_a_hash_comment(shebang: str) -> No
     """A Node script reads `//` as a comment even though it has a shebang."""
     block = "function first() {\n    // done }\nreturn 1;\n}"
     lines = f"{shebang}\n{block}\n\nfunction second() {{}}\n".splitlines()
-    assert _resolve_block_end(lines, 2) == len(block.splitlines()) + 1
+    assert resolve_block_end(lines, 2) == len(block.splitlines()) + 1
 
 
 def test_shell_shebang_still_marks_hash_comments() -> None:
     """A shell shebang keeps `//` as code, so a jq object does not end the block."""
     block = "#!/bin/bash\nget() {\n  jq '[.[] | (.a // {}\n    | .b)]' <<< \"$1\"\n}"
     lines = f"{block}\n\nput() {{\n".splitlines()
-    assert _resolve_block_end(lines, 2) == len(block.splitlines())
+    assert resolve_block_end(lines, 2) == len(block.splitlines())
 
 
 def test_rust_item_header_wins_over_a_hash_comment_line() -> None:
     """A `# ` line inside a Rust raw string does not turn off the Rust scanner."""
     block = 'fn first() {\n    let doc = r##"\n# heading }\n"##;\n    g();\n}'
     lines = f"{block}\n\nfn second() {{}}\n".splitlines()
-    assert _resolve_block_end(lines, 1) == len(block.splitlines())
+    assert resolve_block_end(lines, 1) == len(block.splitlines())
 
 
 @pytest.mark.parametrize(
@@ -271,4 +272,4 @@ def test_put_rust_item_with_array_signature_or_inline_loop_label(
 
 def test_rust_signature_without_end_is_rejected():
     with pytest.raises(ValueError, match="unterminated"):
-        _resolve_block_end(["fn first<'a>(x: &'a str)", "where", "    T: 'a,"], 1)
+        resolve_block_end(["fn first<'a>(x: &'a str)", "where", "    T: 'a,"], 1)
