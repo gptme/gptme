@@ -99,6 +99,32 @@ def test_nested_content_keeps_outer_container(
     assert "Outside noise" not in content
 
 
+@pytest.mark.parametrize("delayed", [False, True])
+@pytest.mark.parametrize("shared_wrapper", [False, True])
+def test_later_selector_cannot_drop_another_article(
+    page: Page, delayed: bool, shared_wrapper: bool
+) -> None:
+    posts = (
+        '<article class="article-content">First post</article>'
+        "<article>Last post</article>"
+    )
+    if shared_wrapper:
+        posts = f'<div class="article-content">{posts}</div>'
+    if delayed:
+        page.set_content(
+            "<body><p>Outside noise</p><script>setTimeout(() => {"
+            f"document.body.insertAdjacentHTML('beforeend', `{posts}`)"
+            "}, 100)</script></body>"
+        )
+    else:
+        page.set_content(f"<body><p>Outside noise</p>{posts}</body>")
+    content = _extract_main_content(page)
+    assert "First post" in content
+    assert "Last post" in content
+    if shared_wrapper:
+        assert "Outside noise" not in content
+
+
 def test_multiple_articles_after_spa_wait_are_all_returned(page: Page) -> None:
     page.set_content(
         "<body><script>setTimeout(() => {document.body.innerHTML = "
