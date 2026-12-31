@@ -1,6 +1,6 @@
 [project]
 name = "gptme-acp"
-version = "0.41.2"
+version = "0.41.4.dev20261231"
 description = "ACP (Agent Client Protocol) entry point for gptme — lets editors like Zed and JetBrains launch gptme via uvx"
 authors = [
     { name = "Erik Bjäreholt", email = "erik@bjareho.lt" },
