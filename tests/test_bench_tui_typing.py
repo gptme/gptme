@@ -50,6 +50,15 @@ def test_a_freeze_is_measured_and_fails_the_limit(tmp_path, monkeypatch):
 
     report = json.loads(output.read_text(encoding="utf-8"))
     assert report["scenarios"]["idle"]["delay_ms_max"] >= 1400
+    scenario = report["scenarios"]["idle"]
+    assert scenario["pending_no_progress_ms_max"] >= 1400
+    assert scenario["loop_gap_ms_max"] >= 1200
+    inputs = [e for e in scenario["timeline"] if e["event"] == "input"]
+    visible = [e for e in scenario["timeline"] if e["event"] == "visible"]
+    assert (
+        {e["index"] for e in inputs} == {e["index"] for e in visible} == set(range(20))
+    )
+    assert all(set(e) == {"event", "at", "sent_at", "index"} for e in inputs)
     assert "in both tries" in report["failures"][0]
     assert report["failures"][0] in summary.read_text(encoding="utf-8")
 
@@ -89,3 +98,210 @@ def test_only_new_output_is_searched(monkeypatch):
     chars = "".join(chr(bench.FIRST_CHAR + i) for i in range(20))
     assert len(bench.measure_typing(tui, chars)) == 20
     assert max(tui.scanned) == 0
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(120)
+def test_scroll_reports_a_freeze_with_a_loop_gap_and_flushed_frames(tmp_path):
+    """The external wheel continues while the child cannot process any input."""
+    output = tmp_path / "scroll.json"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(_BENCH_PATH),
+            "--scenario",
+            "scroll-idle",
+            "--messages",
+            "200",
+            "--chars",
+            "400",
+            "--typed",
+            "50",
+            "--stall",
+            "1.5",
+            "--max-delay-ms",
+            "1000",
+            "--output",
+            str(output),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=110,
+    )
+    # Scroll times have no gate until their own runner variance is measured.
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads(output.read_text(encoding="utf-8"))
+    scroll = report["scenarios"]["scroll-idle"]
+    assert scroll["pending_no_progress_ms_max"] >= 1400
+    assert scroll["loop_gap_ms_max"] >= 1200
+    assert scroll["viewport_moves"] >= 50 // 3
+    inputs = [e for e in scroll["timeline"] if e["event"] == "scroll_input"]
+    assert len(inputs) == 50
+    # No key or message text: only numeric metadata and known event names.
+    assert all(
+        set(e)
+        <= {"event", "at", "gap_ms", "scroll_y", "max_scroll_y", "count", "frame"}
+        for e in scroll["timeline"]
+    )
+    frames = [e for e in scroll["timeline"] if e["event"] == "visible_frame"]
+    assert all(0 < e["scroll_y"] < e["max_scroll_y"] for e in frames)
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(120)
+def test_slow_statusline_has_worker_and_callback_timings(tmp_path):
+    output = tmp_path / "statusline.json"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(_BENCH_PATH),
+            "--scenario",
+            "statusline-slow",
+            "--messages",
+            "4",
+            "--typed",
+            "120",
+            "--output",
+            str(output),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=110,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    scenario = json.loads(output.read_text(encoding="utf-8"))["scenarios"][
+        "statusline-slow"
+    ]
+    events = scenario["timeline"]
+    by_event: dict[str, list[float]] = {}
+    for event in events:
+        by_event.setdefault(event["event"], []).append(event["at"])
+    started = by_event["statusline_command:start"][0]
+    ended = next(t for t in by_event["statusline_command:end"] if t > started)
+    assert ended - started >= 0.9
+    assert by_event["_update_status:start"]
+    assert by_event["_request_statusline:start"]
+    assert by_event["_show_statusline:end"]
+    assert any(started < t < ended for t in by_event["visible"])
+    assert any(started < t < ended for t in by_event["redraw"])
+
+
+def test_frame_markers_survive_split_reads_without_counting_twice(monkeypatch):
+    tui = bench.TerminalTUI.__new__(bench.TerminalTUI)
+    tui.frames, tui._marker_tail = [], b""
+    monkeypatch.setattr(bench.time, "monotonic", lambda: 5.0)
+    marker = b"\x1b]777;gptme-bench;7;100.5;500\x07"
+    for byte in marker:
+        tui._collect_frames(bytes([byte]))
+    tui._collect_frames(b"unrelated output")
+    assert tui.frames == [
+        {
+            "event": "visible_frame",
+            "at": 5.0,
+            "frame": 7,
+            "scroll_y": 100.5,
+            "max_scroll_y": 500.0,
+        }
+    ]
+
+
+@pytest.mark.parametrize("withhold_tail", [False, True])
+def test_scroll_waits_for_pty_receipt_even_when_child_redraws_are_healthy(
+    tmp_path, monkeypatch, withhold_tail
+):
+    """A blocked writer must not look healthy just because layout keeps running."""
+    clock = [0.0]
+    monkeypatch.setattr(bench.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(bench.os, "write", lambda fd, data: len(data))
+    tui = bench.TerminalTUI.__new__(bench.TerminalTUI)
+    tui.master, tui.output, tui._marker_tail = 42, b"", b""
+    tui.frames = [
+        {
+            "event": "visible_frame",
+            "at": -1,
+            "frame": 0,
+            "scroll_y": 100,
+            "max_scroll_y": 500,
+        }
+    ]
+    tui.trace = tmp_path / "timings.jsonl"
+    # The UI submitted frames and had healthy heartbeat gaps all along.
+    tui.trace.write_text(
+        "\n".join(
+            json.dumps(
+                {
+                    "event": "redraw",
+                    "at": i / 10,
+                    "scroll_y": 101 + i,
+                    "max_scroll_y": 500,
+                }
+            )
+            for i in range(50)
+        ),
+        encoding="utf-8",
+    )
+    pending = [
+        (
+            max(i / 10 + 0.02, 2.0) if 5 <= i <= 19 else i / 10 + 0.02,
+            f"\x1b]777;gptme-bench;{i + 1};{101 + i};500\x07".encode(),
+        )
+        for i in range(50)
+    ]
+
+    if withhold_tail:
+        pending = pending[:30]
+
+    def read_until(deadline):
+        clock[0] = deadline
+        while pending and pending[0][0] <= deadline:
+            _, marker = pending.pop(0)
+            tui._collect_frames(marker)
+        return True
+
+    monkeypatch.setattr(tui, "read_until", read_until)
+    result = bench.measure_scroll(tui, 50)
+    assert result["pending_at_end"] is withhold_tail
+    if withhold_tail:
+        assert 3990 <= result["pending_no_progress_ms_max"] <= 4020
+        assert result["viewport_moves"] == 30
+    else:
+        assert 1490 <= result["pending_no_progress_ms_max"] <= 1520
+        assert result["viewport_moves"] == 50
+
+
+@pytest.mark.parametrize(("second_delay", "expected_exit"), [(20, 0), (2500, 1)])
+def test_retry_preserves_the_first_stalled_trace(
+    tmp_path, monkeypatch, second_delay, expected_exit
+):
+    output = tmp_path / "report.json"
+    attempts = iter(
+        [
+            {"delay_ms_max": 3000, "timeline": [{"event": "loop", "gap_ms": 2990}]},
+            {
+                "delay_ms_max": second_delay,
+                "timeline": [{"event": "loop", "gap_ms": 10}],
+            },
+        ]
+    )
+    monkeypatch.setattr(bench, "run", lambda *args: next(attempts))
+    monkeypatch.setattr(bench, "get_tokenizer", lambda *args: None)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "bench",
+            "--scenario",
+            "idle",
+            "--max-delay-ms",
+            "2000",
+            "--output",
+            str(output),
+        ],
+    )
+    assert bench.main() == expected_exit
+    result = json.loads(output.read_text(encoding="utf-8"))["scenarios"]["idle"]
+    assert result["first_try"]["timeline"][0]["gap_ms"] == 2990
+    assert result["first_try_delay_ms_max"] == 3000
+    assert result["timeline"][0]["gap_ms"] == 10

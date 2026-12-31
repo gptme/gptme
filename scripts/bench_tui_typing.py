@@ -15,6 +15,8 @@ Scenarios, each a fresh process with temporary state and no credentials:
     statusline-timeout  one that never answers
     busy                typing during tool output, then during a streamed answer
                         from a local stub
+    scroll-*            externally paced wheel events in expanded tool-heavy
+                        history, idle/streaming with statusline off/on (report-only)
 
 The delay includes the terminal round trip. ``--max-delay-ms`` fails a scenario only
 when a second try is over the limit too. ``--stall`` stops the TUI process while
@@ -33,6 +35,7 @@ import os
 import platform
 import pty
 import random
+import re
 import select
 import signal
 import statistics
@@ -56,6 +59,7 @@ FIRST_CHAR = 0x4E00
 PACE = 0.1
 STREAM_PACE = 0.02
 LOAD_PROMPT = "start the load"
+FRAME_MARKER = re.compile(rb"\x1b\]777;gptme-bench;(\d+);([0-9.]+);([0-9.]+)\x07")
 TOOL_TICK = "tool-tick"
 
 
@@ -63,6 +67,7 @@ TOOL_TICK = "tool-tick"
 class Scenario:
     statusline: str | None = None
     busy: bool = False
+    scroll: bool = False
 
 
 SCENARIOS = {
@@ -71,10 +76,18 @@ SCENARIOS = {
     "statusline-slow": Scenario("cat >/dev/null; sleep 1; echo ok"),
     "statusline-timeout": Scenario("sleep 600"),
     "busy": Scenario("cat >/dev/null; echo ok", busy=True),
+    "scroll-idle": Scenario(scroll=True),
+    "scroll-statusline": Scenario("cat >/dev/null; echo ok", scroll=True),
+    "scroll-busy": Scenario(busy=True, scroll=True),
+    "scroll-busy-statusline": Scenario(
+        "cat >/dev/null; echo ok", busy=True, scroll=True
+    ),
 }
 
 
-def seed_history(logdir: Path, messages: int, chars: int) -> None:
+def seed_history(
+    logdir: Path, messages: int, chars: int, *, tools: bool = False
+) -> None:
     rng = random.Random(0)
     words = [
         "".join(rng.choices("abcdefghijklmnopqrstuvwxyz", k=rng.randint(2, 10)))
@@ -88,6 +101,10 @@ def seed_history(logdir: Path, messages: int, chars: int) -> None:
         )
         for i in range(messages)
     ]
+    if tools:
+        # Under 1,000 messages, with long expanded tool results to scroll within.
+        for i in range(2, len(log), 3):
+            log[i] = Message("system", f"Output from shell: row {i}\n" + log[i].content)
     logdir.mkdir(parents=True)
     Log(log).write_jsonl(logdir / "conversation.jsonl")
 
@@ -171,7 +188,14 @@ def _choices(choice: dict) -> dict:
 
 
 class TerminalTUI:
-    def __init__(self, root: Path, statusline: str | None, stub: Stub | None):
+    def __init__(
+        self,
+        root: Path,
+        statusline: str | None,
+        stub: Stub | None,
+        *,
+        scroll: bool = False,
+    ):
         home = root / "home"
         config = home / ".config" / "gptme"
         config.mkdir(parents=True)
@@ -195,10 +219,18 @@ class TerminalTUI:
             model = "local/bench"
             env["OPENAI_BASE_URL"] = f"http://127.0.0.1:{stub.server_port}/v1"
         self.log = root / "logs" / "bench" / "conversation.jsonl"
+        self.trace = root / "timings.jsonl"
         self.master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
         self.process = subprocess.Popen(
-            [sys.executable, "-m", "gptme.tui.main", "-m", model, "--no-confirm"]
+            [
+                sys.executable,
+                str(Path(__file__).with_name("bench_tui_diagnostics.py")),
+                "--trace",
+                str(self.trace),
+            ]
+            + (["--scroll"] if scroll else [])
+            + ["-m", model, "--no-confirm"]
             + ["-t", "shell", "--tool-format", "markdown"]
             + ["-w", str(root), "--name", "bench"],
             stdin=slave,
@@ -210,6 +242,8 @@ class TerminalTUI:
         )
         os.close(slave)
         self.output = b""
+        self.frames: list[dict] = []
+        self._marker_tail = b""
 
     def read_until(self, deadline: float) -> bool:
         """Collect output that is ready before the deadline; False when it passed."""
@@ -217,8 +251,30 @@ class TerminalTUI:
             [self.master], [], [], max(0.0, deadline - time.monotonic())
         )
         if ready:
-            self.output += os.read(self.master, 1 << 16)
+            chunk = os.read(self.master, 1 << 16)
+            self.output += chunk
+            self._collect_frames(chunk)
+
         return bool(ready)
+
+    def _collect_frames(self, chunk: bytes) -> None:
+        data = self._marker_tail + chunk
+        now = time.monotonic()
+        end = 0
+        for marker in FRAME_MARKER.finditer(data):
+            self.frames.append(
+                {
+                    "event": "visible_frame",
+                    "at": now,
+                    "frame": int(marker[1]),
+                    "scroll_y": float(marker[2]),
+                    "max_scroll_y": float(marker[3]),
+                }
+            )
+            end = marker.end()
+        # Bounded carry for a marker split across PTY reads. Never scan an
+        # already consumed marker twice, even if the last chunk was tiny.
+        self._marker_tail = data[max(end, len(data) - 128) :]
 
     def wait_until_quiet(self, seconds: float, timeout: float) -> None:
         end = time.monotonic() + timeout
@@ -261,15 +317,20 @@ class TerminalTUI:
         return usage.ru_utime + usage.ru_stime, usage.ru_maxrss / unit
 
 
-def measure_typing(tui: TerminalTUI, chars: str, stall: float = 0) -> list[float]:
+def measure_typing(
+    tui: TerminalTUI, chars: str, stall: float = 0, metrics: dict | None = None
+) -> list[float]:
     """Type at a steady pace; seconds until each character was shown."""
     start = time.monotonic()
     sent: dict[str, float] = {}
+    timeline: list[dict] = []
     shown: dict[str, float] = {}
     tui.output = b""
     # Look at new output only: searching all of it again and again would take
     # ever longer, and that time would count as the TUI's delay.
     decoder = codecs.getincrementaldecoder("utf-8")("ignore")
+    pending_since: float | None = None
+    longest_pending = 0.0
     give_up = start + len(chars) * PACE + 30
     while len(shown) < len(chars) and time.monotonic() < give_up:
         if len(sent) < len(chars):
@@ -277,7 +338,17 @@ def measure_typing(tui: TerminalTUI, chars: str, stall: float = 0) -> list[float
             if time.monotonic() >= due:
                 char = chars[len(sent)]
                 # When it was due: a late send must not hide waiting time.
+                if pending_since is None:
+                    pending_since = due
                 sent[char] = due
+                timeline.append(
+                    {
+                        "event": "input",
+                        "at": due,
+                        "sent_at": time.monotonic(),
+                        "index": len(sent) - 1,
+                    }
+                )
                 os.write(tui.master, char.encode())
                 if stall and len(sent) == len(chars) // 2:
                     tui.process.send_signal(signal.SIGSTOP)
@@ -291,34 +362,147 @@ def measure_typing(tui: TerminalTUI, chars: str, stall: float = 0) -> list[float
             now = time.monotonic()
             text = decoder.decode(tui.output)
             tui.output = b""
+            before = len(shown)
             for char in sent.keys() - shown.keys():
                 if char in text:
                     shown[char] = now
+                    timeline.append(
+                        {"event": "visible", "at": now, "index": chars.index(char)}
+                    )
+            if pending_since is not None:
+                longest_pending = max(longest_pending, now - pending_since)
+                if len(shown) != before:
+                    pending_since = now if sent.keys() - shown.keys() else None
+    if metrics is not None:
+        metrics["input_timeline"] = timeline
+        metrics["pending_no_progress_ms_max"] = round(longest_pending * 1000, 1)
     if missing := [c for c in chars if c not in shown]:
         raise AssertionError(f"{len(missing)} of {len(chars)} characters never showed")
     return [shown[c] - sent[c] for c in chars]
 
 
+def trace_events(tui: TerminalTUI) -> list[dict]:
+    """The child is killed before final collection, but live tails may be partial."""
+    if not tui.trace.exists():
+        return []
+    events = []
+    for line in tui.trace.read_text(encoding="utf-8").splitlines():
+        try:
+            events.append(json.loads(line))
+        except ValueError:
+            continue
+    return events
+
+
+def measure_scroll(tui: TerminalTUI, count: int, stall: float = 0) -> dict:
+    """External wheel events; progress is a displayed viewport offset change.
+
+    Alternating ten-event runs keep the viewport away from either boundary.
+    Timing ends at a frame marker received through the PTY, not key dispatch or FPS.
+    """
+    frames = tui.frames
+    assert frames and 40 < frames[-1]["scroll_y"] < frames[-1]["max_scroll_y"] - 40, (
+        frames[-3:]
+    )
+    baseline = frames[-1]["scroll_y"]
+    start = time.monotonic()
+    sent: list[float] = []
+    # The driver drains PTY output as it sends. It never waits for the UI loop
+    # to acknowledge an event before sending the next one.
+    while time.monotonic() < start + count * PACE + 2:
+        now = time.monotonic()
+        if len(sent) < count and now >= start + len(sent) * PACE:
+            sent.append(start + len(sent) * PACE)
+            button = 64 if ((len(sent) - 1) // 10) % 2 == 0 else 65
+            os.write(tui.master, f"\x1b[<{button};40;12M".encode())
+            if stall and len(sent) == count // 2:
+                tui.process.send_signal(signal.SIGSTOP)
+                threading.Timer(
+                    stall, tui.process.send_signal, [signal.SIGCONT]
+                ).start()
+            continue
+        tui.read_until(
+            min(
+                start + len(sent) * PACE if len(sent) < count else now + 0.01,
+                now + 0.01,
+            )
+        )
+        tui.output = b""
+    frames = [e for e in tui.frames if e["at"] >= start]
+    moves = []
+    for frame in frames:
+        if frame["scroll_y"] != baseline:
+            assert 0 < frame["scroll_y"] < frame["max_scroll_y"], (
+                "scroll hit a boundary"
+            )
+            moves.append(frame["at"])
+            baseline = frame["scroll_y"]
+    assert len(moves) >= count // 3, (
+        "wheel events produced too little viewport movement"
+    )
+    pending: float | None = None
+    longest = 0.0
+    for at, is_move in sorted([(t, False) for t in sent] + [(t, True) for t in moves]):
+        if is_move:
+            if pending is not None:
+                longest = max(longest, at - pending)
+                pending = None
+        elif pending is None:
+            pending = at
+    if pending is not None:
+        longest = max(longest, time.monotonic() - pending)
+    return {
+        "pending_no_progress_ms_max": round(longest * 1000, 1),
+        "scroll_events": count,
+        "viewport_moves": len(moves),
+        "pending_at_end": pending is not None,
+        "input_timeline": [
+            {"event": "scroll_input", "at": t, "count": i + 1}
+            for i, t in enumerate(sent)
+        ],
+    }
+
+
 def run(scenario: Scenario, args: argparse.Namespace) -> dict:
     typed = "".join(chr(FIRST_CHAR + i) for i in range(args.typed))
     stub = Stub(args.typed * PACE) if scenario.busy else None
+    metrics: dict = {}
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         root = Path(tmp)
-        seed_history(root / "logs" / "bench", args.messages, args.chars)
-        tui = TerminalTUI(root, scenario.statusline, stub)
+        messages = min(args.messages, 600) if scenario.scroll else args.messages
+        seed_history(
+            root / "logs" / "bench", messages, args.chars, tools=scenario.scroll
+        )
+        tui = TerminalTUI(root, scenario.statusline, stub, scroll=scenario.scroll)
         try:
-            # A statusline repaints every 10 seconds, so 2 quiet seconds do come.
             tui.wait_until_quiet(2, 60)
             if stub:
                 os.write(tui.master, LOAD_PROMPT.encode())
                 tui.wait_until_quiet(0.5, 10)
                 os.write(tui.master, b"\r")
-            delays = sorted(1000 * d for d in measure_typing(tui, typed, args.stall))
-            # So the typing did go on into the streamed answer.
-            assert stub is None or stub.streams == 2, "typed during another load"
-            os.write(tui.master, b"\r")
-            saved = tui.wait_for_message("user", typed[:5], 30)
-            assert saved == typed, "the submitted text is not what was typed"
+            started = time.monotonic()
+            if scenario.scroll:
+                metrics.update(measure_scroll(tui, args.typed, args.stall))
+            else:
+                delays = sorted(
+                    1000 * d for d in measure_typing(tui, typed, args.stall, metrics)
+                )
+                metrics.update(
+                    {
+                        "delay_ms_median": round(statistics.median(delays), 1),
+                        "delay_ms_p95": round(delays[int(0.95 * (len(delays) - 1))], 1),
+                        "delay_ms_max": round(delays[-1], 1),
+                        "over_250_ms": sum(d > 250 for d in delays),
+                    }
+                )
+            finished = time.monotonic()
+            assert stub is None or stub.streams == 2, (
+                "input occurred during another load"
+            )
+            if not scenario.scroll:
+                os.write(tui.master, b"\r")
+                saved = tui.wait_for_message("user", typed[:5], 30)
+                assert saved == typed, "the submitted text is not what was typed"
             if stub:
                 tui.wait_for_message("system", TOOL_TICK, 30)
                 tui.wait_for_message("assistant", "word1 ", 30)
@@ -327,13 +511,26 @@ def run(scenario: Scenario, args: argparse.Namespace) -> dict:
             if stub:
                 stub.shutdown()
                 stub.server_close()
-    return {
-        "delay_ms_median": round(statistics.median(delays), 1),
-        "delay_ms_p95": round(delays[int(0.95 * (len(delays) - 1))], 1),
-        "delay_ms_max": round(delays[-1], 1),
-        "over_250_ms": sum(d > 250 for d in delays),
+        events = [e for e in trace_events(tui) if started <= e["at"] <= finished]
+        loops = [e["gap_ms"] for e in events if e["event"] == "loop"]
+        assert loops, "the event-loop timing hook did not run"
+        metrics.update(
+            {
+                "loop_gap_ms_max": round(max(loops), 1),
+                "redraws": sum(e["event"] == "redraw" for e in events),
+                "timeline": sorted(
+                    events
+                    + [e for e in tui.frames if started <= e["at"] <= finished]
+                    + metrics.pop("input_timeline", []),
+                    key=lambda e: e["at"],
+                ),
+            }
+        )
+    return metrics | {
         "cpu_s": round(cpu, 2),
         "peak_rss_mb": round(rss, 1),
+        "messages": messages,
+        "workload": "scroll" if scenario.scroll else "typing",
     }
 
 
@@ -342,6 +539,9 @@ COLUMNS = {
     "delay_ms_p95": "p95 ms",
     "delay_ms_max": "max ms",
     "over_250_ms": "over 250 ms",
+    "pending_no_progress_ms_max": "pending/no progress ms",
+    "loop_gap_ms_max": "loop gap ms",
+    "viewport_moves": "viewport moves",
     "cpu_s": "CPU s",
     "peak_rss_mb": "peak MB",
 }
@@ -362,11 +562,20 @@ def markdown(report: dict, earlier: dict | None) -> str:
     lines = [
         f"### Typing in gptme-tui ({report['platform']})",
         "",
-        f"Time until a typed character shows: {report['typed']} characters, "
-        f"{report['messages']} messages in the conversation.",
+        f"{report['typed']} paced inputs per scenario; typing uses "
+        f"{report['messages']} messages, scrolling uses up to 600 messages "
+        "with expanded tool results. Scroll progress is received viewport frames, "
+        "not average FPS. Scroll timings are report-only.",
         "",
         *table(report["scenarios"]),
     ]
+    for name, result in report["scenarios"].items():
+        if result.get("pending_at_end"):
+            lines += [
+                "",
+                f"{name}: pending input remained at the observation deadline; "
+                "the no-progress duration is a lower bound.",
+            ]
     if earlier:
         lines += ["", f"Last master run ({str(earlier.get('commit'))[:10]}):", ""]
         lines += table(earlier["scenarios"])
@@ -411,17 +620,30 @@ def main() -> int:
         for name in args.scenario or SCENARIOS:
             limit = args.max_delay_ms
             result = run(SCENARIOS[name], args)
-            if limit and result["delay_ms_max"] > limit:
+            # Scroll is report-only until its own runner variance is measured.
+            if limit and result.get("delay_ms_max", 0) > limit:
                 first = result
                 result = run(SCENARIOS[name], args)
                 result["first_try_delay_ms_max"] = first["delay_ms_max"]
+                result["first_try"] = first
                 if result["delay_ms_max"] > limit:
                     failures.append(
                         f"{name}: typing took up to {result['delay_ms_max']:.0f} ms to "
                         f"show in both tries, over the limit of {limit:.0f} ms"
                     )
             results[name] = result
-            print(name, json.dumps(result), file=sys.stderr, flush=True)
+            print(
+                name,
+                json.dumps(
+                    {
+                        k: v
+                        for k, v in result.items()
+                        if k not in {"timeline", "first_try"}
+                    }
+                ),
+                file=sys.stderr,
+                flush=True,
+            )
 
     report = {
         "commit": os.environ.get("GITHUB_SHA"),
