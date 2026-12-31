@@ -1186,8 +1186,22 @@ def _traced_command(command: str, logdir: Path | None) -> str:
     caller = ["--caller-harness", "gptme"]
     if logdir is not None:
         caller += ["--caller-session-id", logdir.name]
-    prefix = shlex.join([exe, "launch", "--only-agents", *caller, "--"])
-    return f"GPTME_SESSIONS_LAUNCH_GRACE_S={_TRACE_KILL_GRACE_S} {prefix} {command}"
+    # `exec`: dash keeps `sh -c CMD` alive as the parent, so `_kill_proc` would signal
+    # the shell and orphan the wrapper. `env` rather than a `VAR=x` prefix keeps the
+    # string a plain command that `exec` can take.
+    prefix = shlex.join(
+        [
+            "exec",
+            "env",
+            f"GPTME_SESSIONS_LAUNCH_GRACE_S={_TRACE_KILL_GRACE_S}",
+            exe,
+            "launch",
+            "--only-agents",
+            *caller,
+            "--",
+        ]
+    )
+    return f"{prefix} {command}"
 
 
 def _require_safe_command(command: str) -> None:

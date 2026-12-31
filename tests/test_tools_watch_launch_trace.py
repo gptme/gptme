@@ -125,10 +125,8 @@ def test_prefix_quotes_the_session_id_and_keeps_the_command_verbatim(
 def test_wrapper_grace_is_shorter_than_the_cancel_wait(tmp_path: Path, monkeypatch):
     """_kill_proc SIGKILLs the wrapper 2 s after SIGTERM; its child must go first."""
     _install_stub(tmp_path, monkeypatch)
-    assert (
-        shlex.split(_traced_command("echo hi", None))[0]
-        == "GPTME_SESSIONS_LAUNCH_GRACE_S=1"
-    )
+    words = shlex.split(_traced_command("echo hi", None))
+    assert words[:3] == ["exec", "env", "GPTME_SESSIONS_LAUNCH_GRACE_S=1"]
     assert float(watch_mod._TRACE_KILL_GRACE_S) < 2
 
 
