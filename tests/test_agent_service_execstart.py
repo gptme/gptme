@@ -50,7 +50,7 @@ def test_working_directory_escapes_specifiers(
     workspace = tmp_path / folder / "bob"
     content = _install(manager, workspace)
     escaped = str(workspace).replace("%", "%%")
-    assert f"WorkingDirectory={escaped}\n" in content
+    assert f"WorkingDirectory={escaped}/\n" in content
 
 
 @pytest.mark.parametrize(
@@ -69,7 +69,9 @@ def test_systemd_exec_path_escapes_what_systemd_reads(word: str, expected: str):
 
 @pytest.mark.slow
 @pytest.mark.skipif(not shutil.which("systemd-analyze"), reason="needs systemd")
-@pytest.mark.parametrize("folder", ["My Projects", "100%", "100%u", "a$b"])
+@pytest.mark.parametrize(
+    "folder", ["My Projects", "100%", "100%u", "a$b", "bob ", "bob\\"]
+)
 def test_systemd_accepts_the_generated_unit(
     manager: SystemdManager,
     tmp_path: Path,
@@ -79,7 +81,7 @@ def test_systemd_accepts_the_generated_unit(
     runtime = tmp_path / "runtime"
     runtime.mkdir(mode=0o700)
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
-    workspace = tmp_path / folder / "bob"
+    workspace = tmp_path / folder
     content = _install(manager, workspace)
     script = workspace / "scripts/runs/autonomous/autonomous-run.sh"
     script.parent.mkdir(parents=True)
@@ -92,9 +94,24 @@ def test_systemd_accepts_the_generated_unit(
         text=True,
         check=False,
     )
-    assert result.returncode == 0, (result.stderr, content)
-    # Invalid settings can be ignored with only a warning and exit status zero.
-    assert not result.stderr, (result.stderr, content)
+    if folder.endswith("\\"):
+        # systemd forbids backslashes in executable names, even when escaped.
+        # Isolate WorkingDirectory with a script outside that workspace; this
+        # does not claim the original unit can execute a backslash-named path.
+        assert result.returncode != 0
+        assert "Executable name contains special characters" in result.stderr
+        executable = tmp_path / "run.sh"
+        executable.write_text("#!/bin/sh\n")
+        executable.chmod(0o755)
+        content = content.replace(
+            f"ExecStart={systemd_exec_path(str(script))}",
+            f"ExecStart={systemd_exec_path(str(executable))}",
+        )
+        unit.write_text(content)
+    else:
+        assert result.returncode == 0, (result.stderr, content)
+        # Invalid settings can be ignored with only a warning and exit status zero.
+        assert not result.stderr, (result.stderr, content)
 
     # Valid specifiers (e.g. %u) expand silently: syntax checks alone miss them.
     parsed = subprocess.run(
