@@ -207,7 +207,7 @@ def early_complete_pushback(
     if budget is None or _in_subagent():
         return None
     now = now or clock.now()
-    remaining = clock.to_local(anchor) + budget - now
+    remaining = budget - (now - clock.to_local(anchor))
     if remaining <= timedelta(0):
         return None
 
