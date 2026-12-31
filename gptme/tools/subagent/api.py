@@ -1050,6 +1050,11 @@ def _spawn_subagent(
                 retention_deadline=retention_deadline,
             )
             return None
+        except Exception as e:
+            set_subagent_result_if_absent(
+                agent_id, ended_now("failure", str(e), sa.started_at), attempt=sa
+            )
+            raise
         finally:
             if _timer is not None:
                 _timer.cancel()
