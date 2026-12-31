@@ -30,3 +30,11 @@ def test_expand_tilde_with_space_in_home(monkeypatch):
         "10s",
     ]
     assert out == "until '/tmp/watch home/probe.py' --every 10s"
+
+
+def test_expand_tilde_not_for_escaped_prefixes_or_other_verbs():
+    from gptme.tools.watch import _command_from_watch_content, _expand_unquoted_tilde
+
+    assert _expand_unquoted_tilde("run ls ~my\\ dir") == "run ls ~my\\ dir"
+    assert _expand_unquoted_tilde("run ls ~\\/x") == "run ls ~\\/x"
+    assert _command_from_watch_content("tmux s --pattern ~") is None

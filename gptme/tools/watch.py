@@ -1048,12 +1048,19 @@ def _expand_unquoted_tilde(raw: str) -> str:
             i += 1
             continue
         if at_word_start and ch == "~":
-            match = re.match(r"~[^/\s\"']*", raw[i:])
+            match = re.match(r"~[^/\\\s\"']*", raw[i:])
             assert match is not None
             prefix = match.group(0)
+            end = i + len(prefix)
+            if end < len(raw) and raw[end] == "\\":
+                # Escaped characters in the prefix: shell would not expand it.
+                out.append(ch)
+                i += 1
+                at_word_start = False
+                continue
             expanded = os.path.expanduser(prefix)
             out.append(shlex.quote(expanded))
-            i += len(prefix)
+            i = end
             at_word_start = False
             continue
         out.append(ch)
@@ -1076,11 +1083,16 @@ def _require_safe_command(command: str) -> None:
 
 def _command_from_watch_content(content: str) -> str | None:
     """Return the inner shell command for ``run``/``until``/``stream``, else None."""
+    raw = content or ""
     try:
-        tokens = shlex.split(_expand_unquoted_tilde(content or ""))
+        tokens = shlex.split(raw)
     except ValueError:
         return None
     if not tokens or tokens[0] not in ("run", "until", "stream"):
+        return None
+    try:
+        tokens = shlex.split(_expand_unquoted_tilde(raw))
+    except ValueError:
         return None
     _, positional = _parse_opts(tokens[1:], _watch_opt_names_for(tokens[0]))
     try:
@@ -1350,7 +1362,10 @@ def _watch(
     manager = LogManager.get_current_log()
     logdir = getattr(manager, "logdir", None) if manager else None
     branch = getattr(manager, "current_branch", "main")
-    tokens = shlex.split(_expand_unquoted_tilde(code or ""))
+    raw = code or ""
+    tokens = shlex.split(raw)
+    if tokens and tokens[0] in ("run", "until", "stream"):
+        tokens = shlex.split(_expand_unquoted_tilde(raw))
     if not tokens:
         raise ValueError(
             "usage: watch <run|until|stream|timer|tmux|list|cancel|wait> ..."
