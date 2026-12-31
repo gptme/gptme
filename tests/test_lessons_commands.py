@@ -593,6 +593,7 @@ class TestSkillsReadFunction:
             assert "not found" in _skills_read("skill")
             assert "Body of shell\n" in _lesson_show("Shell") + "\n"
             assert "Body of shell-quoting" in _lesson_show("quoting")
+            assert "not found" in _lesson_show("skill")
 
     def test_skills_read_lesson_by_title(self, mock_skill_index):
         """Read finds lesson by title when no skill match."""

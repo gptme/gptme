@@ -172,7 +172,11 @@ def _lesson_show(lesson_name: str) -> str:
             return "No lessons found."
 
         lesson = _find_by_name(
-            index.lessons, lesson_name, lambda x: x.title, lambda x: x.path.stem
+            index.lessons,
+            lesson_name,
+            lambda x: x.title,
+            # A skill's file is always called SKILL.md.
+            lambda x: None if x.metadata.name else x.path.stem,
         )
         if lesson is None:
             return f"Lesson not found: {lesson_name}"
