@@ -892,3 +892,193 @@ def test_grok_client_rebuilt_when_token_changes():
     assert builds == 2, (
         f"Expected exactly 2 rebuilds (initial + rotation), got {builds}"
     )
+
+
+def test_get_auth_concurrent_threads_refresh_stored_token_once(tmp_path):
+    """Concurrent get_auth() calls at expiry must only spend the refresh token once."""
+    import threading
+
+    import gptme.llm.llm_grok_subscription as mod
+
+    token_path = tmp_path / "grok_subscription.json"
+    mod._auth = None
+    refresh_calls = 0
+    call_lock = threading.Lock()
+    barrier = threading.Barrier(4)
+
+    with (
+        patch(
+            "gptme.llm.llm_grok_subscription._get_grok_cli_auth_path",
+            return_value=tmp_path / "nonexistent.json",
+        ),
+        patch(
+            "gptme.llm.llm_grok_subscription._get_token_storage_path",
+            return_value=token_path,
+        ),
+    ):
+        mod._save_tokens(
+            SubscriptionAuth(
+                access_token="old",
+                refresh_token="R0",
+                expires_at=time.time() - 10,
+            )
+        )
+
+        def fake_post(url, data=None, headers=None, timeout=30):
+            nonlocal refresh_calls
+            time.sleep(0.05)
+            with call_lock:
+                refresh_calls += 1
+                rt = data["refresh_token"]
+                assert rt == "R0", f"reused refresh token {rt!r}"
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.json.return_value = {
+                "access_token": "fresh-access",
+                "refresh_token": "R1",
+                "expires_in": 3600,
+            }
+            return resp
+
+        results: list[str] = []
+
+        def worker():
+            barrier.wait()
+            results.append(get_auth().access_token)
+
+        try:
+            with patch(
+                "gptme.llm.llm_grok_subscription.requests.post",
+                side_effect=fake_post,
+            ):
+                threads = [threading.Thread(target=worker) for _ in range(4)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join(timeout=5)
+        finally:
+            mod._auth = None
+
+    assert refresh_calls == 1
+    assert results == ["fresh-access"] * 4
+
+
+def test_get_auth_concurrent_threads_refresh_cli_token_once_without_deadlock(
+    tmp_path,
+):
+    """Concurrent get_auth() calls on expired grok CLI tokens refresh once and update auth.json."""
+    import threading
+
+    import gptme.llm.llm_grok_subscription as mod
+
+    auth_file = tmp_path / "auth.json"
+    auth_file.write_text(json.dumps(_grok_cli_auth_file(tmp_path, expired=True)))
+    token_path = tmp_path / "grok_subscription.json"
+    mod._auth = None
+    refresh_calls = 0
+    call_lock = threading.Lock()
+    barrier = threading.Barrier(4)
+
+    def fake_post(url, data=None, headers=None, timeout=30):
+        nonlocal refresh_calls
+        time.sleep(0.05)
+        with call_lock:
+            refresh_calls += 1
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = {
+            "access_token": "cli-fresh",
+            "refresh_token": "cli-R1",
+            "expires_in": 3600,
+        }
+        return resp
+
+    results: list[str] = []
+
+    def worker():
+        barrier.wait()
+        results.append(get_auth().access_token)
+
+    try:
+        with (
+            patch(
+                "gptme.llm.llm_grok_subscription._get_grok_cli_auth_path",
+                return_value=auth_file,
+            ),
+            patch(
+                "gptme.llm.llm_grok_subscription._get_token_storage_path",
+                return_value=token_path,
+            ),
+            patch(
+                "gptme.llm.llm_grok_subscription.requests.post",
+                side_effect=fake_post,
+            ),
+        ):
+            threads = [threading.Thread(target=worker) for _ in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=5)
+    finally:
+        mod._auth = None
+
+    assert refresh_calls == 1
+    assert results == ["cli-fresh"] * 4
+    updated = json.loads(auth_file.read_text(encoding="utf-8"))
+    key = next(iter(updated))
+    assert updated[key]["key"] == "cli-fresh"
+    assert updated[key]["refresh_token"] == "cli-R1"
+
+
+def test_get_auth_reloads_fresh_tokens_under_file_lock(tmp_path):
+    """If another process refreshes tokens before we acquire the lock, reload instead of refreshing."""
+    import contextlib
+
+    import gptme.llm.llm_grok_subscription as mod
+
+    token_path = tmp_path / "grok_subscription.json"
+    mod._auth = None
+
+    with (
+        patch(
+            "gptme.llm.llm_grok_subscription._get_grok_cli_auth_path",
+            return_value=tmp_path / "nonexistent.json",
+        ),
+        patch(
+            "gptme.llm.llm_grok_subscription._get_token_storage_path",
+            return_value=token_path,
+        ),
+    ):
+        mod._save_tokens(
+            SubscriptionAuth(
+                access_token="stale",
+                refresh_token="R0",
+                expires_at=time.time() - 10,
+            )
+        )
+
+        @contextlib.contextmanager
+        def simulate_peer_refresh(_path):
+            mod._save_tokens(
+                SubscriptionAuth(
+                    access_token="peer-fresh",
+                    refresh_token="R1",
+                    expires_at=time.time() + 3600,
+                )
+            )
+            yield
+
+        try:
+            with (
+                patch(
+                    "gptme.llm.llm_grok_subscription._refresh_file_lock",
+                    side_effect=simulate_peer_refresh,
+                ),
+                patch("gptme.llm.llm_grok_subscription.requests.post") as mock_post,
+            ):
+                result = get_auth()
+        finally:
+            mod._auth = None
+
+    assert result.access_token == "peer-fresh"
+    mock_post.assert_not_called()

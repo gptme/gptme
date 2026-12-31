@@ -24,13 +24,14 @@ provider) with an API key from console.x.ai.
 Endpoint: https://cli-chat-proxy.grok.com/v1 (subscription proxy, OpenAI-compatible)
 """
 
+import contextlib
 import json
 import logging
 import os
 import stat
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -91,6 +92,24 @@ class SubscriptionAuth:
 
 # Global auth state (in-memory cache)
 _auth: SubscriptionAuth | None = None
+_auth_lock = threading.Lock()
+
+
+@contextlib.contextmanager
+def _refresh_file_lock(path: Path) -> Iterator[None]:
+    """Serialize token reload+refresh+writeback across processes via a sidecar lock file."""
+    import fcntl
+
+    lock_path = path.parent / (path.name + ".lock")
+    lock_fd = open(lock_path, "a", encoding="utf-8")
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        finally:
+            lock_fd.close()
 
 
 def _parse_expires_at(expires_at_str: str) -> float:
@@ -213,6 +232,7 @@ def _update_grok_cli_tokens(
     *,
     source_key: str | None = None,
     expected_refresh_token: str | None = None,
+    _locked: bool = False,
 ) -> None:
     """Write refreshed tokens back to grok CLI auth file to keep them in sync.
 
@@ -226,19 +246,16 @@ def _update_grok_cli_tokens(
     constant across os.replace() calls (locking auth.json directly is unsafe
     because os.replace() swaps the inode, releasing concurrent flocks).
     """
-    import fcntl
     import tempfile
 
     grok_path = _get_grok_cli_auth_path()
     if not grok_path.exists():
         return
 
-    lock_path = grok_path.parent / (grok_path.name + ".lock")
     tmp_path: Path | None = None
+    lock_ctx = contextlib.nullcontext() if _locked else _refresh_file_lock(grok_path)
     try:
-        lock_fd = open(lock_path, "a", encoding="utf-8")
-        try:
-            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        with lock_ctx:
             if not grok_path.exists():
                 return
             data = json.loads(grok_path.read_text(encoding="utf-8"))
@@ -294,9 +311,6 @@ def _update_grok_cli_tokens(
             # restore the spent refresh token (gptme/gptme#6084).
             fsync_directory(grok_path.parent)
             logger.debug("Updated grok CLI auth file with refreshed tokens")
-        finally:
-            fcntl.flock(lock_fd, fcntl.LOCK_UN)
-            lock_fd.close()
     except Exception as e:
         logger.debug(f"Failed to update grok CLI auth file: {e}")
         if tmp_path is not None:
@@ -546,52 +560,101 @@ def get_auth(timeout: float | tuple[float, float] = 30) -> SubscriptionAuth:
     if _auth is not None and time.time() < _auth.expires_at - 300:
         return _auth
 
-    # Gather candidates: grok CLI tokens take priority (managed by the CLI)
-    sources = []
-    cli_loaded = _load_grok_cli_tokens_with_key()
-    cli_key, cli_auth = cli_loaded if cli_loaded is not None else (None, None)
-    if cli_auth is not None:
-        sources.append(("grok CLI", cli_auth, True))
-
-    stored_auth = _load_stored_tokens()
-    if stored_auth is not None:
-        sources.append(("gptme storage", stored_auth, False))
-
-    last_error: Exception | None = None
-
-    for source_name, source_auth, is_cli in sources:
-        # Still valid?
-        if time.time() < source_auth.expires_at - 300:
-            _auth = source_auth
+    with _auth_lock:
+        # Re-check after acquiring lock in case another thread just refreshed
+        if _auth is not None and time.time() < _auth.expires_at - 300:
             return _auth
 
-        # Try refresh
-        if source_auth.refresh_token:
-            try:
-                new_auth = _refresh_access_token(source_auth.refresh_token, timeout)
-                if is_cli:
-                    _update_grok_cli_tokens(
-                        new_auth,
-                        source_key=cli_key,
-                        expected_refresh_token=source_auth.refresh_token,
-                    )
-                _auth = new_auth
-                # Re-initialize the cached OpenAI client so it uses the new token
-                try:
-                    from .llm_openai import _init_openai_client
+        # Gather candidates: grok CLI tokens take priority (managed by the CLI)
+        sources: list[tuple[str, SubscriptionAuth, bool, str | None]] = []
+        cli_loaded = _load_grok_cli_tokens_with_key()
+        cli_key, cli_auth = cli_loaded if cli_loaded is not None else (None, None)
+        if cli_auth is not None:
+            sources.append(("grok CLI", cli_auth, True, cli_key))
 
-                    _init_openai_client(
-                        "grok-subscription",
-                        api_key=_auth.access_token,
-                        base_url=GROK_PROXY_URL,
-                        default_headers={"x-grok-client-version": GROK_CLIENT_VERSION},
-                    )
-                except Exception:
-                    pass  # client may not be set up yet; init() will handle it
+        stored_auth = _load_stored_tokens()
+        if stored_auth is not None:
+            sources.append(("gptme storage", stored_auth, False, None))
+
+        last_error: Exception | None = None
+
+        for source_name, source_auth, is_cli, source_key in sources:
+            # Still valid?
+            if time.time() < source_auth.expires_at - 300:
+                _auth = source_auth
                 return _auth
-            except Exception as e:
-                logger.warning(f"Token refresh failed ({source_name}): {e}")
-                last_error = e
+
+            # Try refresh under file lock so concurrent processes reload any
+            # tokens already refreshed by another caller before spending the
+            # single-use refresh token.
+            if source_auth.refresh_token:
+                try:
+                    if is_cli:
+                        grok_path = _get_grok_cli_auth_path()
+                        lock_ctx = (
+                            _refresh_file_lock(grok_path)
+                            if grok_path.exists()
+                            else contextlib.nullcontext()
+                        )
+                        with lock_ctx:
+                            if grok_path.exists():
+                                reloaded = _load_grok_cli_tokens_with_key()
+                                if reloaded is not None:
+                                    source_key, source_auth = reloaded
+                                    if time.time() < source_auth.expires_at - 300:
+                                        _auth = source_auth
+                                        return _auth
+                            if not source_auth.refresh_token:
+                                continue
+                            new_auth = _refresh_access_token(
+                                source_auth.refresh_token, timeout
+                            )
+                            _update_grok_cli_tokens(
+                                new_auth,
+                                source_key=source_key,
+                                expected_refresh_token=source_auth.refresh_token,
+                                _locked=grok_path.exists(),
+                            )
+                    else:
+                        token_path = _get_token_storage_path()
+                        lock_ctx = (
+                            _refresh_file_lock(token_path)
+                            if token_path.exists()
+                            else contextlib.nullcontext()
+                        )
+                        with lock_ctx:
+                            if token_path.exists():
+                                reloaded_stored = _load_stored_tokens()
+                                if reloaded_stored is not None:
+                                    source_auth = reloaded_stored
+                                    if time.time() < source_auth.expires_at - 300:
+                                        _auth = source_auth
+                                        return _auth
+                            if not source_auth.refresh_token:
+                                continue
+                            new_auth = _refresh_access_token(
+                                source_auth.refresh_token, timeout
+                            )
+
+                    _auth = new_auth
+                    # Re-initialize the cached OpenAI client so it uses the new token
+                    try:
+                        from .llm_openai import _init_openai_client
+
+                        _init_openai_client(
+                            "grok-subscription",
+                            api_key=_auth.access_token,
+                            base_url=GROK_PROXY_URL,
+                            default_headers={
+                                "x-grok-client-version": GROK_CLIENT_VERSION
+                            },
+                        )
+                    except Exception:
+                        pass  # client may not be set up yet; init() will handle it
+                    return _auth
+                except Exception as e:
+                    logger.warning(f"Token refresh failed ({source_name}): {e}")
+                    last_error = e
 
     if last_error is not None:
         raise ValueError(
