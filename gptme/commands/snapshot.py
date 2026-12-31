@@ -176,7 +176,7 @@ def cmd_snapshot(ctx: CommandContext) -> None:
     args = ctx.args[1:]
 
     if subcommand == "create":
-        label = args[0] if args else "manual"
+        label = " ".join(args) or "manual"
         workspace = _workspace_path(ctx)
         if workspace is None:
             return
