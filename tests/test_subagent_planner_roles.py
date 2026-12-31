@@ -15,8 +15,8 @@ The role->defaults resolution itself is unit-tested in
 ``resolve_role_defaults`` coverage alone does not exercise.
 
 The executor backends (subprocess spawn, thread run, worktree creation,
-subprocess monitor) are mocked so no real process/thread/worktree is created;
-sequential mode is used so every executor joins before ``_run_planner`` returns.
+subprocess monitor) are mocked so no real process/worktree is created. Executor
+wrapper threads are real; sequential tests join them inside ``_run_planner``.
 """
 
 from unittest.mock import MagicMock
@@ -26,8 +26,10 @@ import pytest
 import gptme.cli.main as cli_main
 import gptme.tools.subagent.execution as execution
 import gptme.util.git_worktree as git_worktree
+from gptme.tools.subagent import subagent, subagent_wait
 from gptme.tools.subagent.concurrency import _reset_slot_sem
 from gptme.tools.subagent.types import (
+    ReturnType,
     SubtaskDef,
     _subagent_results,
     _subagent_results_lock,
@@ -76,6 +78,10 @@ def planner_env(monkeypatch, tmp_path):
         "monitor": monitor,
     }
 
+    for sa in _registered():
+        if sa.thread:
+            sa.thread.join(timeout=5)
+            assert not sa.thread.is_alive()
     with _subagents_lock:
         _subagents.clear()
     with _subagent_results_lock:
@@ -93,6 +99,78 @@ def _registered():
     """Snapshot of currently-registered subagents."""
     with _subagents_lock:
         return list(_subagents)
+
+
+@pytest.mark.parametrize("execution_mode", ["parallel", "sequential"])
+@pytest.mark.parametrize("role", ["explore", "verify"])
+@pytest.mark.parametrize("old_status", ["success", "failure", "cancelled", "timeout"])
+def test_planner_rerun_replaces_previous_executor_result(
+    planner_env, execution_mode, role, old_status
+):
+    """The public planner/wait path must execute BUILD-2, not return BUILD-1."""
+
+    def finish(agent_id: str, prompt: str) -> None:
+        attempt = next(s for s in reversed(_registered()) if s.agent_id == agent_id)
+        execution.set_subagent_result_if_absent(
+            agent_id,
+            ReturnType(old_status if "BUILD-1" in prompt else "success", prompt),
+            attempt=attempt,
+        )
+
+    planner_env["create_thread"].side_effect = lambda **kw: finish(
+        kw["agent_id"], kw["prompt"]
+    )
+    planner_env["monitor"].side_effect = lambda sa: finish(sa.agent_id, sa.prompt)
+
+    for build in ("BUILD-1", "BUILD-2"):
+        subagent(
+            "chk",
+            build,
+            mode="planner",
+            subtasks=[_subtask("v", role)],
+            execution_mode=execution_mode,
+        )
+        result = subagent_wait("chk-v")
+        for sa in _registered():
+            if sa.thread:
+                sa.thread.join(timeout=5)
+                assert not sa.thread.is_alive()
+        assert result["status"] == (old_status if build == "BUILD-1" else "success")
+        assert build in result["result"]
+
+    backend = "subprocess_spawn" if role == "verify" else "create_thread"
+    assert planner_env[backend].call_count == 2
+
+
+@pytest.mark.parametrize("role", ["explore", "verify"])
+def test_planner_keeps_cancellation_received_while_queued(
+    planner_env, monkeypatch, role
+):
+    """Clearing a previous result must not clear this attempt's cancellation."""
+
+    def cancel_queued() -> None:
+        attempt = _registered()[-1]
+        execution.set_subagent_result_if_absent(
+            attempt.agent_id,
+            ReturnType("cancelled", "cancelled in queue"),
+            attempt=attempt,
+        )
+
+    slot = MagicMock()
+    slot.acquire.side_effect = cancel_queued
+    monkeypatch.setattr(execution, "get_slot_sem", lambda: slot)
+    subagent("chk", "BUILD-2", mode="planner", subtasks=[_subtask("v", role)])
+
+    result = subagent_wait("chk-v")
+    for sa in _registered():
+        if sa.thread:
+            sa.thread.join(timeout=5)
+            assert not sa.thread.is_alive()
+    assert result["status"] == "cancelled"
+    assert result["result"] == "cancelled in queue"
+    planner_env["create_thread"].assert_not_called()
+    planner_env["subprocess_spawn"].assert_not_called()
+    slot.release.assert_called_once()
 
 
 def test_verify_role_dispatches_subprocess_isolated(planner_env):

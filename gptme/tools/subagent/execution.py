@@ -2468,7 +2468,9 @@ def _run_planner(
 
             monitor_t = threading.Thread(target=_run_executor_subprocess, daemon=True)
             object.__setattr__(sa, "thread", monitor_t)
-            with _subagents_lock:
+            # Clear only the old run, before this attempt can be cancelled.
+            with _subagents_lock, _subagent_results_lock:
+                _subagent_results.pop(executor_id, None)
                 _subagents.append(sa)
             persist_subagent_meta(sa)
             monitor_t.start()
@@ -2604,7 +2606,9 @@ def _run_planner(
             # (matches pattern in api.py — thread closure may look up _subagents)
             own_run.append(sa)
             register_thread_request_cancel(t)
-            with _subagents_lock:
+            # Do not clear in run_executor: a queued cancellation is current.
+            with _subagents_lock, _subagent_results_lock:
+                _subagent_results.pop(executor_id, None)
                 _subagents.append(sa)
             persist_subagent_meta(sa)
             t.start()
