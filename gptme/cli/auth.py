@@ -322,12 +322,12 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
         try:
             error_data = poll_resp.json()
         except json.JSONDecodeError:
+            error_data = None
+        if not isinstance(error_data, dict):
             if not rate_limited:
                 raise _DeviceAuthError(
                     f"Unexpected server response (HTTP {poll_resp.status_code})"
-                ) from None
-            error_data = {}
-        if rate_limited and not isinstance(error_data, dict):
+                )
             error_data = {}
         error = error_data.get("error", "unknown_error")
 
