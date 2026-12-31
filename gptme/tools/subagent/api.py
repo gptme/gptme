@@ -977,10 +977,8 @@ def _spawn_subagent(
         if not subtasks:
             raise ValueError("Planner mode requires subtasks parameter")
 
-        # Register the planner as a subagent and launch the watchdog timer.
-        # The planner runs synchronously in the parent thread, so the timer
-        # logs and marks the result as "timeout" on expiry — same pattern as
-        # thread-mode watchdog.
+        # Dispatch stays in the parent's context. A monitor tracks the exact
+        # executor runs so the planner ID remains waitable until they finish.
         logdir = get_logdir(f"subagent-{agent_id}")
         sa = Subagent(
             agent_id=agent_id,
@@ -1012,11 +1010,21 @@ def _spawn_subagent(
                 max_time, _timeout_subagent, args=(agent_id, max_time, sa)
             )
             _timer.daemon = True
-            _timer.start()
 
+        from .planner import monitor_planner
+
+        dispatched = threading.Event()
+        children: list[Subagent] = []
+        monitor = threading.Thread(
+            target=monitor_planner, args=(sa, dispatched, children, _timer), daemon=True
+        )
+        object.__setattr__(sa, "thread", monitor)
+        monitor.start()
+        if _timer is not None:
+            _timer.start()
         try:
             play_tool_sound("dispatch")
-            _exec._run_planner(
+            launched = _exec._run_planner(
                 agent_id,
                 prompt,
                 subtasks,
@@ -1032,10 +1040,17 @@ def _spawn_subagent(
                 parent_branch=parent_branch,
                 reasoning_effort=reasoning_effort,
             )
+            children.extend(launched)
             return None
+        except BaseException as error:
+            set_subagent_result_if_absent(
+                agent_id, ended_now("failure", str(error), sa.started_at), attempt=sa
+            )
+            raise
         finally:
-            if _timer is not None:
-                _timer.cancel()
+            dispatched.set()
+            if execution_mode == "sequential":
+                monitor.join()
 
     # Validate context_mode parameters
     if context_mode == "selective" and not context_include:

@@ -2205,8 +2205,8 @@ def _run_planner(
     parent_logdir: Path | None = None,
     parent_branch: str | None = None,
     reasoning_effort: str | None = None,
-) -> None:
-    """Run a planner that delegates work to multiple executor subagents.
+) -> "list[Subagent]":
+    """Run a planner and return the exact executor runs it launched.
 
     Args:
         agent_id: Identifier for the planner
@@ -2260,6 +2260,7 @@ def _run_planner(
         s = string.ascii_lowercase + string.digits
         return "".join(random.choice(s) for _ in range(n))
 
+    children: list[Subagent] = []
     for subtask in subtasks:
         executor_id = f"{agent_id}-{subtask['id']}"
         executor_prompt = f"Context: {prompt}\n\nSubtask: {subtask['description']}"
@@ -2472,6 +2473,7 @@ def _run_planner(
                 _subagents.append(sa)
             persist_subagent_meta(sa)
             monitor_t.start()
+            children.append(sa)
 
             # Sequential mode: wait for this executor before starting the next
             if execution_mode == "sequential":
@@ -2608,6 +2610,7 @@ def _run_planner(
                 _subagents.append(sa)
             persist_subagent_meta(sa)
             t.start()
+            children.append(sa)
 
             # Sequential mode: wait for each task to complete before starting next
             if execution_mode == "sequential":
@@ -2622,3 +2625,4 @@ def _run_planner(
         logger.info(
             f"Planner {agent_id} completed {len(subtasks)} subtasks sequentially"
         )
+    return children
