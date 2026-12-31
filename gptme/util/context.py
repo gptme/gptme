@@ -1004,6 +1004,7 @@ def _include_paths(
                         blocks = [
                             (token, contents)
                             for token in word.split()
+                            if _exists(token)
                             if (
                                 contents := _resource_to_codeblock(
                                     token, literal_path=True
