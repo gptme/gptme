@@ -1141,6 +1141,7 @@ def api_conversation_tool_confirm(conversation_id: str):
                     max_tokens=tool_exec.max_tokens,
                     temperature=tool_exec.temperature,
                     top_p=tool_exec.top_p,
+                    stream=tool_exec.stream,
                 )
             except Exception:
                 # Dispatch failed before the worker could claim the pending call.
@@ -1301,6 +1302,7 @@ def api_conversation_tool_confirm(conversation_id: str):
                 max_tokens=current_tool.max_tokens,
                 temperature=current_tool.temperature,
                 top_p=current_tool.top_p,
+                stream=current_tool.stream,
             )
         finally:
             if not continuation_dispatched:
@@ -1497,6 +1499,7 @@ def api_conversation_rerun(conversation_id: str):
                     else guardrail_warning(tooluse),
                     branch=branch,
                     assistant_msg_timestamp=last_assistant.timestamp,
+                    stream=chat_config.stream,
                     step_seq=session.step_seq,
                 )
                 session.pending_tools[tool_id] = tool_exec
@@ -1534,6 +1537,7 @@ def api_conversation_rerun(conversation_id: str):
                 chat_config,
                 reserved=True,
                 branch=branch,
+                stream=chat_config.stream,
             )
         # Other viewers may still show a card from the replaced batch.
         if superseded:

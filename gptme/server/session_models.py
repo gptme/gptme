@@ -106,6 +106,8 @@ class ToolExecution:
     max_tokens: int | None = None
     temperature: float | None = None
     top_p: float | None = None
+    # Whether that step asked the model for a stream
+    stream: bool = True
     workspace: Path | None = None
     # Generation epoch this tool belongs to. The continuation election only
     # waits for outstanding tools from its own epoch: a tool queued before a
@@ -186,6 +188,7 @@ class PendingToolContinuation:
     max_tokens: int | None = None
     temperature: float | None = None
     top_p: float | None = None
+    stream: bool = True
 
 
 @dataclass

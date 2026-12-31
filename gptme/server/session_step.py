@@ -3081,6 +3081,7 @@ def step(
                     max_tokens=max_tokens,
                     temperature=temperature,
                     top_p=top_p,
+                    stream=stream,
                     step_seq=my_step_seq,
                 )
                 session.pending_tools[tool_id] = tool_exec
@@ -3158,6 +3159,7 @@ def step(
                         max_tokens=max_tokens,
                         temperature=temperature,
                         top_p=top_p,
+                        stream=stream,
                         model_is_default=True,
                     )
         if first_auto_id is None and not session.pending_tools:
@@ -3488,6 +3490,7 @@ def _dispatch_pending_tool_continuation(conversation_id: str) -> bool | None:
             max_tokens=selected.max_tokens,
             temperature=selected.temperature,
             top_p=selected.top_p,
+            stream=selected.stream,
         )
     except Exception:
         with selected.session.step_lock:
@@ -3582,6 +3585,7 @@ def start_tool_execution(
     max_tokens: int | None = None,
     temperature: float | None = None,
     top_p: float | None = None,
+    stream: bool = True,
     model_is_default: bool = False,
 ) -> threading.Thread:
     """Execute a tool and handle its output.
@@ -4245,6 +4249,7 @@ def start_tool_execution(
                                 max_tokens=max_tokens,
                                 temperature=temperature,
                                 top_p=top_p,
+                                stream=stream,
                             ),
                         )
                         queued_continuation = True
@@ -4270,6 +4275,7 @@ def start_tool_execution(
                         max_tokens=max_tokens,
                         temperature=temperature,
                         top_p=top_p,
+                        stream=stream,
                     )
                 except Exception:
                     # Dispatch failed after ownership transfer. Release that new
