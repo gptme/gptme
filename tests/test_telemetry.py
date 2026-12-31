@@ -443,6 +443,37 @@ def test_calculate_llm_cost_default_cache_prices(
     ) == pytest.approx(expected)
 
 
+@pytest.mark.parametrize(
+    ("provider", "model", "usage", "expected"),
+    [
+        ("deepseek", "deepseek-flash", {"cache_read_tokens": 100_000}, 0.0003),
+        ("deepseek", "deepseek-v4-flash", {"cache_read_tokens": 100_000}, 0.0003),
+        ("deepseek", "deepseek-v4-pro", {"cache_read_tokens": 100_000}, 0.0022),
+        ("openai", "gpt-5.5", {"cache_read_tokens": 100_000}, 0.05),
+        ("openai-subscription", "gpt-5.5", {"cache_read_tokens": 100_000}, 0.0),
+        ("xai", "grok-4.6", {"cache_read_tokens": 199_999}, 0.0999995),
+        # From 200K prompt tokens the higher rates apply to the whole request.
+        ("xai", "grok-4.6", {"cache_read_tokens": 200_000}, 0.2),
+        (
+            "xai",
+            "grok-4.6",
+            {
+                "input_tokens": 50_000,
+                "cache_read_tokens": 200_000,
+                "output_tokens": 1_000,
+            },
+            0.412,
+        ),
+    ],
+)
+def test_calculate_llm_cost_published_cache_and_tier_prices(
+    provider: str, model: str, usage: dict[str, int], expected: float
+) -> None:
+    from gptme.telemetry import _calculate_llm_cost
+
+    assert _calculate_llm_cost(provider, model, **usage) == pytest.approx(expected)
+
+
 @pytest.mark.parametrize("provider", ["sample", "myllm"])
 @pytest.mark.parametrize(
     ("price_input", "price_cache_read", "expected"),

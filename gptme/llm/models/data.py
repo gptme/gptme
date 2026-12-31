@@ -564,9 +564,8 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
     # still accepted but their models are retired: requests are served by
     # V4.1 Flash and billed at the Flash price. ``deepseek-v4-pro`` ->
     # V4-Pro-0813 until 2026-09-14 12:00 Beijing, after which it is also
-    # routed to V4.1 Flash (until V4.1 Pro ships). Prices are off-peak
-    # cache-miss; cache hits are ~50x cheaper ($0.003 / $0.022) and peak
-    # hours (01-04 and 06-10 UTC, Mon-Fri) are 2x.
+    # routed to V4.1 Flash (until V4.1 Pro ships). Prices are off-peak;
+    # peak hours (01-04 and 06-10 UTC, Mon-Fri) are 2x.
     "deepseek": {
         # DeepSeek V4.1 Flash (2026-09-10). 552B total / 8B active prefill /
         # 16B active decode, MIT, 1M context, thinking on by default, vision.
@@ -576,6 +575,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "max_output": 384_000,
             "price_input": 0.15,
             "price_output": 0.6,
+            "price_cache_read": 0.003,
             "supports_vision": True,
             "supports_reasoning": True,
             "supports_parallel_tool_calls": True,
@@ -587,6 +587,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "max_output": 384_000,
             "price_input": 0.15,
             "price_output": 0.6,
+            "price_cache_read": 0.003,
             "supports_vision": True,
             "supports_reasoning": True,
             "supports_parallel_tool_calls": True,
@@ -597,6 +598,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "max_output": 384_000,
             "price_input": 0.66,
             "price_output": 1.98,
+            "price_cache_read": 0.022,
             "supports_reasoning": True,
             "supports_parallel_tool_calls": True,
             "preferred_edit_format": "diff",
@@ -608,6 +610,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "max_output": 384_000,
             "price_input": 0.15,
             "price_output": 0.6,
+            "price_cache_read": 0.003,
             "supports_vision": True,
             "supports_reasoning": True,
             "supports_parallel_tool_calls": True,
@@ -721,12 +724,21 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
     ),
     "xai": {
         # https://docs.x.ai/developers/models/grok-4.6 — 500K context, vision,
-        # reasoning; $2/$6 per 1M below 200K prompt tokens ($0.50 cached).
+        # reasoning; the whole request costs more from 200K prompt tokens.
         "grok-4.6": {
             "context": 500_000,
             "max_output": 128_000,
             "price_input": 2,
             "price_output": 6,
+            "price_cache_read": 0.5,
+            "price_tiers": (
+                PriceTier(
+                    min_prompt_tokens=200_000,
+                    price_input=4,
+                    price_output=12,
+                    price_cache_read=1,
+                ),
+            ),
             "supports_vision": True,
             "supports_reasoning": True,
             "preferred_edit_format": "diff",
