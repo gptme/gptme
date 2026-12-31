@@ -2176,6 +2176,7 @@ def _start_acp_step_thread(
                 return False
             session.generating = True
             session.generating_since = datetime.now(tz=timezone.utc)
+            session.woken_at = session.generating_since.timestamp()
             if step_seq is None:
                 # A stale in-process worker must not release this ACP step's
                 # reservation after its own step() released and re-raised.
@@ -4519,6 +4520,8 @@ def _start_step_thread(
                 from .api_v2_sessions import _publish_tool_state
 
                 _publish_tool_state(conversation_id)
+    if new_user_turn or not session.woken_at:
+        session.woken_at = time.time()
     session.last_error = None
 
     def step_thread() -> None:

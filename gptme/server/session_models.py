@@ -747,6 +747,24 @@ class SessionManager:
             return list(cls._conversation_sessions.keys())
 
     @classmethod
+    def latest_step_session(cls, conversation_id: str) -> ConversationSession | None:
+        """The running or most recently started step, rather than its viewers.
+
+        Events touch every observer's last_activity. Turn admission's woken_at
+        survives completion and identifies the session whose last_error applies.
+        Before any turn, retain the most recently active session as a fallback.
+        """
+        return max(
+            cls.get_sessions_for_conversation(conversation_id),
+            key=lambda session: (
+                session.generating,
+                session.woken_at,
+                session.last_activity,
+            ),
+            default=None,
+        )
+
+    @classmethod
     def conversation_generating(cls, conversation_id: str) -> bool:
         """Return whether any session for the conversation is generating.
 
