@@ -6,7 +6,13 @@ for (const [size, sentences] of [
   ['long', 20],
   ['short', 0],
 ] as const) {
-  for (const reader of ['at the end', 'scrolled up', 'scrolling up right then'] as const) {
+  for (const reader of [
+    'at the end',
+    'typing right then',
+    'scrolled up',
+    'scrolling up right then',
+    'pressing PageUp right then',
+  ] as const) {
     test(
       `the whole history replaces the last page: ${size} messages, reader ${reader}`,
       { tag: '@dev-only' },
@@ -17,7 +23,7 @@ for (const [size, sentences] of [
         await expect(page.locator('[data-message-index]').first()).toBeVisible();
 
         const result = await page.evaluate(
-          async ({ sentences, scrolledUp, scrollsThen }) => {
+          async ({ sentences, reader }) => {
             const { replaceLogWindow } = await import('/src/stores/conversations.ts');
             const viewport = document.querySelector('[data-testid="message-scroll-viewport"]')!;
             const frames = async (count: number) => {
@@ -34,26 +40,32 @@ for (const [size, sentences] of [
             }));
             replaceLogWindow('introduction', log.slice(35), 35, true);
             await frames(40);
-            if (scrolledUp) viewport.scrollTop -= 600;
+            if (reader === 'scrolled up') viewport.scrollTop -= 600;
             await frames(10);
             const before = toEnd();
             replaceLogWindow('introduction', log, 0, false);
-            if (scrollsThen) {
-              // Before the next frame, as a turn of the wheel would do it.
+            // Before the next frame, as a turn of the wheel or a key would do it.
+            if (reader === 'scrolling up right then') {
               viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -300, bubbles: true }));
               viewport.scrollTop -= 300;
+            } else if (reader === 'pressing PageUp right then') {
+              // With nothing focused, the browser sends keys to the body.
+              document.body.dispatchEvent(
+                new KeyboardEvent('keydown', { key: 'PageUp', bubbles: true })
+              );
+              viewport.scrollTop -= 300;
+            } else if (reader === 'typing right then') {
+              document
+                .querySelector('textarea')!
+                .dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
             }
             await frames(40);
             return { before, after: toEnd() };
           },
-          {
-            sentences,
-            scrolledUp: reader === 'scrolled up',
-            scrollsThen: reader === 'scrolling up right then',
-          }
+          { sentences, reader }
         );
 
-        if (reader === 'at the end') {
+        if (reader === 'at the end' || reader === 'typing right then') {
           expect(result).toEqual({ before: 0, after: 0 });
           await expect(page.getByText('Message 84.')).toBeInViewport();
         } else {

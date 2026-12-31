@@ -682,6 +682,25 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     followsReplacedLogRef.current = false;
   };
 
+  // Clicking a message leaves the focus on the page's body, so a key that scrolls the
+  // chat never reaches the scroll container. Listen on the window instead, but not to
+  // keys typed into the composer: those don't scroll the chat.
+  useEffect(() => {
+    const handleScrollKey = (e: KeyboardEvent) => {
+      if (!isActivePane()) return;
+      const scrollsUp =
+        ['PageUp', 'ArrowUp', 'Home'].includes(e.key) || (e.key === ' ' && e.shiftKey);
+      const target = e.target;
+      const typing =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        (target instanceof HTMLElement && target.isContentEditable);
+      if (scrollsUp && !typing) followsReplacedLogRef.current = false;
+    };
+    window.addEventListener('keydown', handleScrollKey);
+    return () => window.removeEventListener('keydown', handleScrollKey);
+  }, [isActivePane]);
+
   // Monotonically-increasing counter: each scrollToBottom call increments it.
   // The inner rAF checks that its captured gen still matches before clearing
   // isAutoScrolling$, so an older cycle cannot kill a newer one mid-flight.
@@ -1439,7 +1458,6 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         }}
         onTouchMove={heedReaderScroll}
         onPointerDown={heedReaderScroll}
-        onKeyDown={heedReaderScroll}
         onScroll={() => {
           if (!scrollContainerRef.current || isAutoScrolling$.get()) return;
           if (scrollRAFRef.current !== null && followsReplacedLogRef.current) return;
