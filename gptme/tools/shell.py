@@ -1727,9 +1727,12 @@ class ShellSession:
         full_command += (
             'test -z "${__gptme_trace:-}" || builtin set "-$__gptme_trace"\n'
         )
+        if "PIPESTATUS" in command:
+            full_command += _RESTORE_PIPESTATUS
         full_command += f"{command}\n"
         full_command += (
-            "{ __gptme_rc=$?; __gptme_trace=${-//[!vx]/}; builtin set +vx; } "
+            '{ __gptme_rc=$? __gptme_pipe=("${PIPESTATUS[@]}"); '
+            "__gptme_trace=${-//[!vx]/}; builtin set +vx; } "
             "2>/dev/null; "
             f"{restore_trap}"
             f"{snapshot}"
@@ -3359,6 +3362,21 @@ _FAST_BASH_BUILTINS = (
     "ulimit",
     "umask",
     "getopts",
+)
+
+
+# gptme's own commands run between two lines of a script and overwrite PIPESTATUS.
+# Bash ignores assignments to it, so only a pipeline of the same length, with the
+# saved exit codes, brings it back.
+_RESTORE_PIPESTATUS = (
+    "{ case ${#__gptme_pipe[@]} in "
+    + " ".join(
+        f"{n}) "
+        + " | ".join(f"(exit ${{__gptme_pipe[{i}]}})" for i in range(n))
+        + " ;;"
+        for n in range(1, 17)
+    )
+    + " esac; } 2>/dev/null\n"
 )
 
 
