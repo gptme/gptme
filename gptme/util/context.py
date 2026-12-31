@@ -960,6 +960,16 @@ def _include_paths(
     total_content_size = 0
     skipped_paths: list[str] = []
 
+    def skip_local(word: str) -> None:
+        # Discovery also returns missing names and legacy command phrases.
+        # Name the actual resources, never command arguments or nonexistent paths.
+        if _exists(word):
+            skipped_paths.append(word)
+        elif (
+            auto_include and word not in explicit_paths and _legacy_command_phrase(word)
+        ):
+            skipped_paths.extend(token for token in word.split() if _exists(token))
+
     # Process file paths
     for word in file_paths:
         logger.debug(f"potential path: {word=}")
@@ -967,7 +977,7 @@ def _include_paths(
         if not use_fresh_context():
             if total_content_size >= INCLUDE_PATHS_MAX_CONTENT:
                 # Budget exhausted: skip entirely (text and binary alike)
-                skipped_paths.append(word)
+                skip_local(word)
                 continue
             try:
                 f = _prompt_file_path(word)
@@ -990,7 +1000,7 @@ def _include_paths(
                                     total_content_size + content_size
                                     > INCLUDE_PATHS_MAX_CONTENT
                                 ):
-                                    skipped_paths.append(word)
+                                    skip_local(word)
                                     continue
                                 total_content_size += content_size
                                 append_msg += "\n\n" + stripped

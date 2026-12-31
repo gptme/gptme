@@ -101,6 +101,55 @@ def test_model_is_told_about_every_skipped_file(ws):
     )
 
 
+@pytest.mark.parametrize("auto_include", [False, True])
+def test_exhausted_budget_only_names_existing_resources(
+    ws, monkeypatch, caplog, auto_include
+):
+    from gptme.util.context import _resource_to_codeblock
+
+    if auto_include:
+        monkeypatch.setenv("GPTME_AUTO_INCLUDE_PATHS", "1")
+    (ws / "second.txt").write_text("SECOND\n")
+    first = _resource_to_codeblock("main.py", literal_path=True)
+    assert first is not None
+    monkeypatch.setattr("gptme.util.context.INCLUDE_PATHS_MAX_CONTENT", len(first))
+
+    added = _added("read @main.py @src/gone.py and/or @second.txt")
+    assert "MAIN-TEXT" in added
+    assert (
+        "Not included, because this message is over its size limit: second.txt."
+        in added
+    )
+    assert "src/gone.py" not in added
+    assert "and/or" not in added
+    assert "no such file: @src/gone.py" in caplog.text
+
+
+@pytest.mark.parametrize("exhausted", [False, True])
+@pytest.mark.parametrize("extra", ["", " ./other.sh"])
+def test_skipped_legacy_phrase_names_its_resources(ws, monkeypatch, exhausted, extra):
+    from gptme.util.context import _resource_to_codeblock
+
+    monkeypatch.setenv("GPTME_AUTO_INCLUDE_PATHS", "1")
+    (ws / "build.sh").write_text("BUILD\n" * 20)
+    (ws / "other.sh").write_text("OTHER\n" * 20)
+    first = _resource_to_codeblock("main.py", literal_path=True)
+    assert first is not None
+    monkeypatch.setattr(
+        "gptme.util.context.INCLUDE_PATHS_MAX_CONTENT", len(first) if exhausted else 10
+    )
+
+    prefix = "`@main.py` " if exhausted else ""
+    added = _added(f"read {prefix}`./build.sh{extra} --target x`")
+    names = "./build.sh, ./other.sh" if extra else "./build.sh"
+    assert (
+        f"Not included, because this message is over its size limit: {names}." in added
+    )
+    assert "--target" not in added
+    assert "BUILD" not in added
+    assert "OTHER" not in added
+
+
 def test_strip_xml_elements_matches_the_plain_regex():
     plain = re.compile(r"<([a-zA-Z_][a-zA-Z0-9_-]*)(?:\s[^>]*)?>[\s\S]*?</\1>")
     parts = ["<a>", "<a x='1'>", "<a\n", "<a", "<ab>", "</a>", "</ab>", "</a >", "<b >"]
