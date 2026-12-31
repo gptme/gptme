@@ -156,6 +156,21 @@ def test_openrouter_account_sign_in(port):
     assert post.call_args.kwargs["json"]["code"] == "real"
 
 
+@pytest.mark.slow  # real callback server
+@pytest.mark.parametrize("extra", ["", "&code=other"])
+def test_openrouter_account_reports_a_refusal_without_state(port, extra):
+    from gptme.oauth import openrouter
+
+    refusal = "error=access_denied&error_description=No+thanks" + extra
+    browser, _ = _browser(port, [refusal], approve=False)
+    with (
+        patch("requests.post") as post,
+        pytest.raises(openrouter.OAuthError, match="No thanks"),
+    ):
+        openrouter.authenticate(timeout=5, open_browser=browser, callback_port=port)
+    post.assert_not_called()
+
+
 @pytest.mark.parametrize("status", [429, 500, 502, 503])
 def test_gptme_device_sign_in_survives_a_server_hiccup(status):
     from gptme.llm.llm_gptme import device_flow_authenticate

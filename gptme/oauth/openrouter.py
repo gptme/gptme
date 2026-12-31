@@ -96,9 +96,12 @@ def _make_callback_handler(state_holder: dict) -> type:
             params = parse_qs(parsed.query)
 
             # CSRF: validate state parameter when one was issued
+            refused = False
             if state_holder["expected_state"] is not None:
                 received_state = params.get("state", [None])[0]
-                if received_state != state_holder["expected_state"]:
+                # OpenRouter may leave the state out of a refusal: report it below.
+                refused = received_state is None and "error" in params
+                if received_state != state_holder["expected_state"] and not refused:
                     # Another attempt's tab or a stray request doesn't end the
                     # flow. A code without any state does: OpenRouter would not
                     # be sending ours back, so waiting on is pointless.
@@ -109,7 +112,7 @@ def _make_callback_handler(state_holder: dict) -> type:
                     self._respond_html(400, "Security error: invalid state parameter")
                     return
 
-            if "code" in params:
+            if "code" in params and not refused:
                 state_holder["authorization_code"] = params["code"][0]
                 self._respond_html(
                     200, "Authentication successful. You can close this window."
