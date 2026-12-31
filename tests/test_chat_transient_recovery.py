@@ -13,6 +13,7 @@ import requests
 
 from gptme import llm
 from gptme.llm import recovery
+from gptme.llm.openai_responses import ResponsesStreamError
 from gptme.message import Message
 from gptme.tools import init_tools
 
@@ -49,9 +50,9 @@ def test_prior_tool_result_retained_new_tool_runs_once(offline, monkeypatch):
 
         def gen():
             if index == 1:
-                yield "```shell\necho failed-attempt\n```\n\n"
+                yield "```shell\necho failed-attempt\n"
                 raise requests.exceptions.ChunkedEncodingError(
-                    "fixture cut during drain"
+                    "fixture cut inside the call"
                 )
             yield "```shell\necho new-action\n```\n\n"
             return {"model": model}
@@ -75,6 +76,33 @@ def test_prior_tool_result_retained_new_tool_runs_once(offline, monkeypatch):
     assert any(message.content == "new-action result" for message in result)
 
 
+def test_call_kept_after_a_lost_stream_tail_runs_once(offline, monkeypatch):
+    chat = offline
+    calls = []
+    executions = []
+
+    def stream(messages, model, tools, **kwargs):
+        calls.append(1)
+
+        def gen():
+            yield "```shell\necho finished-call\n```\n\n"
+            raise requests.exceptions.ChunkedEncodingError("fixture cut during drain")
+
+        return llm._StreamWithMetadata(gen(), model)
+
+    def execute(message, **kwargs):
+        executions.append(message.content)
+        yield Message("system", "finished-call result")
+
+    monkeypatch.setattr(llm, "_stream", stream)
+    monkeypatch.setattr(chat, "execute_msg", execute)
+    prior = [Message("user", "hello")]
+    result = list(chat.step(prior, stream=True, model="openai/gpt-4o"))
+    assert len(calls) == 1
+    assert len(executions) == 1 and "finished-call" in executions[0]
+    assert [m.role for m in result] == ["assistant", "system"]
+
+
 def test_exhausted_generation_executes_no_tools(offline, monkeypatch):
     chat = offline
     calls = []
@@ -85,13 +113,16 @@ def test_exhausted_generation_executes_no_tools(offline, monkeypatch):
 
         def gen():
             yield "```shell\necho do-not-run\n```\n\n"
-            raise httpx.RemoteProtocolError("fixture truncated")
+            # The provider reports the failure itself: not just a lost tail.
+            raise ResponsesStreamError.from_error(
+                "response.failed", {"code": "server_error"}
+            )
 
         return llm._StreamWithMetadata(gen(), model)
 
     monkeypatch.setattr(llm, "_stream", stream)
     monkeypatch.setattr(chat, "execute_msg", lambda *a, **kw: executions.append(a))
-    with pytest.raises(httpx.RemoteProtocolError):
+    with pytest.raises(ResponsesStreamError):
         list(chat.step([Message("user", "hello")], stream=True, model="openai/gpt-4o"))
     assert len(calls) == 3
     assert executions == []

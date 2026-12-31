@@ -80,7 +80,11 @@ def _drain_toolbreak_stream(stream: "_StreamWithMetadata") -> None:
 
     This is safe because after the tool-use break, we discard the drained
     content — it's only the side-effects (metadata capture) we care about.
+    For the same reason a connection lost here doesn't cost the reply: nothing
+    in the lost part could have changed it (gptme/gptme#8018).
     """
+    from .recovery import stream_tail_lost
+
     discarded = 0
     try:
         while True:
@@ -94,6 +98,14 @@ def _drain_toolbreak_stream(stream: "_StreamWithMetadata") -> None:
         # breakdown shows accurate output tokens and cost.
         if e.value:
             stream.metadata = e.value
+    except Exception as e:
+        if not stream_tail_lost(e):
+            raise
+        logger.warning(
+            "Connection lost after the reply's tool call (%s); keeping the tool call."
+            " The token count of this reply may be incomplete.",
+            type(e).__name__,
+        )
     if discarded:
         logger.debug("Drained %d chunks after tool-use break", discarded)
 
