@@ -13,6 +13,7 @@ from pathlib import Path
 import tomlkit
 
 from ..config.user import _read_config_text
+from ..lessons.parser import extract_frontmatter
 from ..util import resolve_path
 from ..util.git_cmd import GIT_CMD, git_inspect_cmd, git_inspect_env
 
@@ -418,20 +419,14 @@ def check_lessons(workspace: Path, report: DoctorReport) -> None:
 
             line_count = len(content.splitlines())
 
-            # Check frontmatter presence
-            if not content.startswith("---"):
-                no_frontmatter += 1
-                continue
-
-            # Check frontmatter validity
-            parts = content.split("---", 2)
-            if len(parts) < 3:
+            frontmatter = extract_frontmatter(content)
+            if frontmatter is None:
                 no_frontmatter += 1
                 continue
 
             if HAS_YAML:
                 try:
-                    fm = yaml.safe_load(parts[1])
+                    fm = yaml.safe_load(frontmatter)
                 except (yaml.YAMLError, ValueError):
                     parse_errors.append(md_file.name)
                     continue
