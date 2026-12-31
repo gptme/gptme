@@ -1725,11 +1725,16 @@ class ShellSession:
         # _FAST_BASH_BUILTINS pass the DEBUG trap without a new snapshot, and one
         # here would overwrite the state that a restart is about to restore.
         full_command += (
-            'test -z "${__gptme_trace:-}" || builtin set "-$__gptme_trace"\n'
+            'test -z "${__gptme_trace:-}" || builtin set "-$__gptme_trace"; '
         )
+        # The wrapper's own commands changed `$_`: give the user's command the last
+        # argument of the user's previous one. On the same line as the above, because
+        # `set -v` prints every line that is read after it.
+        full_command += '{ builtin : "${__gptme_last_arg:-}"; } 2>/dev/null\n'
         full_command += f"{command}\n"
         full_command += (
-            "{ __gptme_rc=$?; __gptme_trace=${-//[!vx]/}; builtin set +vx; } "
+            "{ __gptme_rc=$? __gptme_last_arg=$_; "
+            "__gptme_trace=${-//[!vx]/}; builtin set +vx; } "
             "2>/dev/null; "
             f"{restore_trap}"
             f"{snapshot}"
@@ -3378,13 +3383,17 @@ def _inflight_state_trap(state_path: str) -> str:
     DEBUG runs *before* each simple command. Snapshotting then captures prefix
     side effects of a still-running compound list (``export X=1; sleep 180``)
     without waiting for the post-command snapshot that only runs at completion.
+
+    The trap puts ``$_`` back. The snapshot's ``mv`` would otherwise leave the
+    state file there, and ``mkdir d && mv f $_`` would move ``f`` onto it.
     """
     skip = "|".join(_FAST_BASH_BUILTINS)
     body = (
         # Under `set -x` the trap body would be traced before every command.
-        f"{{ case ${{BASH_COMMAND%% *}} in {skip}) ;; "
+        "{ __gptme_trap_arg=$_; "
+        f"case ${{BASH_COMMAND%% *}} in {skip}) ;; "
         f"*) {_shell_state_snapshot_cmd(state_path)} ;; "
-        "esac; } 2>/dev/null"
+        'esac; builtin : "$__gptme_trap_arg"; } 2>/dev/null'
     )
     return (
         "__gptme_old_debug=$(trap -p DEBUG 2>/dev/null || true)\n"
