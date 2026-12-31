@@ -261,11 +261,13 @@ def test_lint_failure_in_merge_group_cancels_matching_sha_test_run(
     ]
 
 
-def test_webui_master_changes_pathspecs_match_pull_request_paths() -> None:
-    """Master change-detection pathspecs must stay in sync with pull_request.paths."""
+def test_webui_master_changes_pathspecs_cover_pull_request_paths() -> None:
+    """Master change detection covers pull_request.paths, plus all of gptme/."""
     wf = yaml.safe_load((ROOT / ".github/workflows/webui.yml").read_text())
     pr_paths = wf[True]["pull_request"]["paths"]
     expected_pathspecs = [p[:-2] if p.endswith("/**") else p for p in pr_paths]
+    # e2e runs the whole package, but PRs outside gptme/server/ don't start it.
+    expected_pathspecs[expected_pathspecs.index("gptme/server/")] = "gptme/"
 
     changes = wf["jobs"]["changes"]
     assert changes["if"] == "github.event_name == 'push'"
@@ -277,6 +279,17 @@ def test_webui_master_changes_pathspecs_match_pull_request_paths() -> None:
         build["if"]
         == "${{ !cancelled() && needs.changes.result != 'failure' && needs.changes.outputs.run != 'false' }}"
     )
+
+    # Without a status function, GitHub adds success(), which is false whenever
+    # `changes` was skipped, so e2e would silently never run on PRs.
+    e2e = wf["jobs"]["e2e"]
+    assert e2e["needs"] == "build"
+    assert (
+        e2e["if"]
+        == "${{ !cancelled() && needs.build.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}"
+    )
+    # deploy keeps the implicit success(): `changes` always runs on push.
+    assert "github.event_name == 'push'" in wf["jobs"]["deploy"]["if"]
 
     step = next(s for s in changes["steps"] if s.get("id") == "check")
     assert step["working-directory"] == "."
@@ -335,9 +348,9 @@ def test_webui_master_changes_gate_behavior(tmp_path: Path) -> None:
         return git("rev-parse", "HEAD")
 
     c1 = commit_file("webui/src/App.tsx", "v1\n", "initial webui")
-    c2 = commit_file("gptme/tools/shell.py", "v1\n", "unrelated python change")
-    c3 = commit_file("gptme/server/api_v2.py", "v1\n", "server change")
-    c4 = commit_file("docs/index.rst", "v1\n", "docs only after server change")
+    c2 = commit_file("tests/test_shell.py", "v1\n", "unrelated test change")
+    c3 = commit_file("gptme/tools/shell.py", "v1\n", "package change outside server")
+    c4 = commit_file("docs/index.rst", "v1\n", "docs only after package change")
 
     def run_gate(
         case_name: str, head_sha: str, runs: list[dict[str, object]] | None
@@ -375,7 +388,7 @@ def test_webui_master_changes_gate_behavior(tmp_path: Path) -> None:
         )
         return lines["run"]
 
-    # 1. Unchanged WebUI/server inputs since last green run (ignoring cancelled intermediate) -> skip.
+    # 1. Unchanged WebUI/gptme inputs since last green run (ignoring cancelled intermediate) -> skip.
     assert (
         run_gate(
             "skip_unchanged",
@@ -389,7 +402,7 @@ def test_webui_master_changes_gate_behavior(tmp_path: Path) -> None:
         == "false"
     )
 
-    # 2. Intermediate server change across a cancelled run -> must run even on docs-only HEAD.
+    # 2. Intermediate package change across a cancelled run -> must run even on docs-only HEAD.
     assert (
         run_gate(
             "detect_across_cancelled",

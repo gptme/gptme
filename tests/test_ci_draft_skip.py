@@ -208,7 +208,8 @@ def test_webui_drafts_run_only_the_lint_steps() -> None:
         "Unused files and dependencies",
         "Upload dist artifact",  # master only
     ]
-    assert workflow["jobs"]["e2e"]["if"] == DRAFT_GUARD
+    # test_ci_no_repeated_work.py pins the status check in front of the guard.
+    assert workflow["jobs"]["e2e"]["if"].endswith(f"&& {DRAFT_GUARD} }}}}")
     assert "draft == false" in workflow["jobs"]["screenshots"]["if"]
 
 

@@ -43,7 +43,7 @@ defaults:
 
 jobs:
   changes:
-    name: Detect WebUI and server changes on master
+    name: Detect WebUI and gptme changes on master
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -97,14 +97,16 @@ jobs:
           echo "Baseline commit $base_sha is not a known ancestor of $HEAD_SHA; failing open."
           exit 0
         fi
-        # Keep this pathspec list in sync with on.pull_request.paths above
-        # (enforced by tests/test_ci_no_repeated_work.py).
+        # Covers on.pull_request.paths above (enforced by
+        # tests/test_ci_no_repeated_work.py), with all of gptme/ instead of
+        # gptme/server/: e2e runs the whole package, and a PR that changes it
+        # outside the server gets no e2e before merge.
         # No pipe: `git diff | grep -q` can SIGPIPE git, which under pipefail
         # reads as unchanged. `--quiet` exits 0 only when nothing changed.
         if git diff --quiet "$base_sha" "$HEAD_SHA" -- \
           webui/ \
           media/chime.wav \
-          gptme/server/ \
+          gptme/ \
           pyproject.toml \
           uv.lock \
           Makefile \
@@ -114,10 +116,10 @@ jobs:
           .github/scripts/diff-screenshots.sh
         then
           echo "run=false" >> "$GITHUB_OUTPUT"
-          echo "Skipping WebUI build/e2e/deploy: no WebUI/server inputs changed since green run at $base_sha."
+          echo "Skipping WebUI build/e2e/deploy: no WebUI or gptme inputs changed since green run at $base_sha."
         else
           echo "run=true" >> "$GITHUB_OUTPUT"
-          echo "WebUI/server inputs changed since $base_sha; running full WebUI."
+          echo "WebUI or gptme inputs changed since $base_sha; running full WebUI."
         fi
 
   build:
@@ -240,7 +242,9 @@ jobs:
     # 35m leaves room without letting a hung stable pass cancel the job.
     timeout-minutes: 35
     needs: build
-    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    # `changes` is skipped on PRs, and the implicit success() is false when any
+    # ancestor was skipped, so e2e needs its own status check.
+    if: ${{ !cancelled() && needs.build.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     steps:
     - uses: actions/checkout@v7
       with:
