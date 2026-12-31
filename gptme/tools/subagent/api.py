@@ -927,6 +927,8 @@ def _spawn_subagent(
             f"Role '{role}' resolved: profile={profile}, use_subprocess={use_subprocess}, isolated={isolated}"
         )
 
+    # Planner children need to distinguish omitted isolation from explicit False.
+    planner_isolated = isolated
     # Normalize to bool after role resolution (None = "not set" → False default)
     use_subprocess = bool(use_subprocess)
     isolated = bool(isolated)
@@ -1031,7 +1033,7 @@ def _spawn_subagent(
                 parent_logdir=parent_logdir,
                 parent_branch=parent_branch,
                 reasoning_effort=reasoning_effort,
-                isolated=isolated,
+                isolated=planner_isolated,
                 isolation=isolation,
             )
             return None

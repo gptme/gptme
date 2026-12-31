@@ -2205,7 +2205,7 @@ def _run_planner(
     parent_logdir: Path | None = None,
     parent_branch: str | None = None,
     reasoning_effort: str | None = None,
-    isolated: bool = False,
+    isolated: bool | None = None,
     isolation: Literal["worktree"] | None = None,
 ) -> None:
     """Run a planner that delegates work to multiple executor subagents.
@@ -2226,7 +2226,7 @@ def _run_planner(
             None = no limit; 0 = minimal context (no workspace files); N > 0 = at most N.
         workdir: Pre-resolved working directory for all executor subagents. When
             None, each executor falls back to current_workspace() at spawn time.
-        isolated: Default isolation for executors without a per-subtask role.
+        isolated: Explicit executor isolation, overriding per-subtask role defaults.
         isolation: String isolation mode to retain on isolated executors.
     """
     # Executors run in threads that start with an empty tool context; capture
@@ -2278,10 +2278,11 @@ def _run_planner(
         subtask_role = subtask.get("role")
         resolved_profile = profile_name
         resolved_use_subprocess = False
-        resolved_isolated = isolated or isolation == "worktree"
+        explicit_isolated = True if isolation == "worktree" else isolated
+        resolved_isolated = bool(explicit_isolated)
         if subtask_role:
             role_use_sub, role_isolated, role_profile = resolve_role_defaults(
-                subtask_role, None, None
+                subtask_role, None, explicit_isolated
             )
             if role_profile is not None:
                 resolved_profile = role_profile
@@ -2576,7 +2577,15 @@ def _run_planner(
                     release_thread_request_cancel()
                     release_thread()
                     try:
-                        _cleanup_isolation(cleanup_subagent)
+                        preserved = _cleanup_isolation(cleanup_subagent)
+                        if preserved:
+                            run = own_run[0]
+                            set_subagent_result_if_absent(
+                                executor_agent_id, run._read_log(), attempt=run
+                            )
+                            update_subagent_result_with_branch(
+                                executor_agent_id, preserved, attempt=run
+                            )
                     except Exception:
                         logger.exception(
                             "Failed to clean up isolated planner thread executor "

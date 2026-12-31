@@ -109,7 +109,13 @@ def test_planner_inherits_isolation(
     git_repo: Path,
     string_mode: bool,
 ) -> None:
-    """Planner children write to separate worktrees, preserving the parent tree."""
+    """Planner children preserve the parent tree and report their output branches."""
+    import re
+
+    from gptme.logmanager import Log
+    from gptme.message import Message
+    from gptme.tools.subagent.api import subagent_status, subagent_wait
+
     # Test-repository commits must not depend on the operator's global Git hooks.
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
     _patch_subagent_env(monkeypatch, tmp_path)
@@ -122,6 +128,11 @@ def test_planner_inherits_isolation(
         subprocess.run(["git", "add", "child.txt"], cwd=workspace, check=True)
         subprocess.run(
             ["git", "commit", "-qm", "save child output"], cwd=workspace, check=True
+        )
+        logdir = Path(str(kwargs["logdir"]))
+        logdir.mkdir(parents=True, exist_ok=True)
+        Log([Message("assistant", "```complete\nchild output saved\n```")]).write_jsonl(
+            logdir / "conversation.jsonl"
         )
 
     monkeypatch.setattr(subagent_execution, "_create_subagent_thread", write_output)
@@ -160,13 +171,74 @@ def test_planner_inherits_isolation(
         text=True,
     ).splitlines()
     assert len(branches) == 2
-    for branch in branches:
+    reported_branches = set()
+    for child in children:
+        for result in (subagent_wait(child.agent_id), subagent_status(child.agent_id)):
+            assert result["status"] == "success"
+            assert "child output saved" in result["result"]
+            match = re.search(r"git merge (subagent-\S+)", result["result"])
+            assert match is not None, result["result"]
+            assert match[1].startswith(f"subagent-{child.agent_id}-")
+            reported_branches.add(match[1])
+    assert reported_branches == set(branches)
+    for branch in reported_branches:
         assert (
             subprocess.check_output(
                 ["git", "show", f"{branch}:child.txt"], cwd=git_repo, text=True
             )
             == "child output\n"
         )
+
+
+@pytest.mark.parametrize("outcome", ["success", "failure", "timeout"])
+def test_planner_reports_non_git_output(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, outcome: str
+) -> None:
+    """Preserved fallback paths reach wait/status, including cached error outcomes."""
+    from gptme.logmanager import Log
+    from gptme.message import Message
+    from gptme.tools.subagent.api import subagent_status, subagent_wait
+
+    workspace = tmp_path / "not-git"
+    workspace.mkdir()
+    _patch_subagent_env(monkeypatch, tmp_path)
+
+    def write_output(**kwargs: object) -> None:
+        child_workspace = Path(str(kwargs["workspace"]))
+        (child_workspace / "output.txt").write_text("recover this work")
+        if outcome == "failure":
+            raise RuntimeError("executor failed after writing")
+        if outcome == "timeout":
+            with _subagent_results_lock:
+                _subagent_results["fallback-t1"] = ReturnType("timeout", "timed out")
+            return
+        logdir = Path(str(kwargs["logdir"]))
+        logdir.mkdir(parents=True, exist_ok=True)
+        Log([Message("assistant", "```complete\nsaved\n```")]).write_jsonl(
+            logdir / "conversation.jsonl"
+        )
+
+    monkeypatch.setattr(subagent_execution, "_create_subagent_thread", write_output)
+    subagent(
+        "fallback",
+        "preserve output",
+        mode="planner",
+        subtasks=[{"id": "t1", "description": "write output"}],
+        isolated=True,
+        workdir=workspace,
+    )
+    child = next(s for s in _subagents if s.agent_id == "fallback-t1")
+    assert child.worktree_path is not None
+    for result in (subagent_wait(child.agent_id), subagent_status(child.agent_id)):
+        assert result["status"] == outcome
+        assert f"isolated workspace {str(child.worktree_path)!r}" in result["result"]
+        assert {
+            "success": "saved",
+            "failure": "executor failed",
+            "timeout": "timed out",
+        }[outcome] in result["result"]
+    assert (child.worktree_path / "output.txt").read_text() == "recover this work"
+    assert not (workspace / "output.txt").exists()
 
 
 # ---------------------------------------------------------------------------

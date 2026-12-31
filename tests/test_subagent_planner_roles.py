@@ -191,24 +191,27 @@ def test_mixed_roles_routed_independently(planner_env):
     assert by_id["planner-m-explore-step"].isolated is False
 
 
-@pytest.mark.parametrize("parent_isolated", [False, True])
+@pytest.mark.parametrize("parent_isolated", [None, False, True, "worktree"])
 @pytest.mark.parametrize("role", [None, "general", "explore", "implement", "verify"])
-def test_subtask_role_overrides_planner_isolation(
+def test_explicit_planner_isolation_overrides_subtask_role(
     planner_env, tmp_path, role, parent_isolated
 ) -> None:
-    """Only unroled children inherit isolation; explicit roles keep their defaults."""
+    """Explicit isolation wins; omitted isolation retains per-role defaults."""
     subagent(
         "planner-role-isolation",
         "ctx",
         mode="planner",
         subtasks=[_subtask("t1", role=role)],
         execution_mode="sequential",
-        isolated=parent_isolated,
+        isolated=None if parent_isolated == "worktree" else parent_isolated,
+        isolation="worktree" if parent_isolated == "worktree" else None,
         workdir=tmp_path,
     )
 
     sa = next(s for s in _registered() if s.agent_id == "planner-role-isolation-t1")
-    expected_isolated = parent_isolated if role is None else role == "verify"
+    expected_isolated = (
+        role == "verify" if parent_isolated is None else bool(parent_isolated)
+    )
     assert sa.isolated is expected_isolated
     assert sa.workdir != tmp_path if expected_isolated else sa.workdir == tmp_path
     assert sa.execution_mode == ("subprocess" if role == "verify" else "thread")
