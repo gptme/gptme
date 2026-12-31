@@ -980,6 +980,10 @@ class ShellSession:
         # A shell that dies here cannot be fixed by restarting it.
         self._starting = True
         try:
+            if not self._restarting:
+                # Asked before any command can change $BASH, and of bash itself, since a
+                # sandbox may have another one than Python finds.
+                self._bash_path = self._run('builtin echo "$BASH"', output=False)[1]
             # After a restart, restore cwd and exported variables from the snapshot
             # taken after the last command the previous shell completed. Must run
             # first: the setup command below rewrites the snapshot with the new state.
@@ -1149,6 +1153,7 @@ class ShellSession:
 
     # Whether the next command is the first that this call sends to the shell.
     _cdpath_reset_due = True
+    _bash_path = "bash"  # until bash has said where it is
 
     def run(
         self,
@@ -1758,6 +1763,7 @@ class ShellSession:
         # Only once per call: its lines are one script, and one may set CDPATH for the next.
         # Someone who starts gptme with a CDPATH keeps it: `cd src` is not trusted then.
         if reset_cdpath and "CDPATH" not in os.environ:
+            bash = shlex.quote(self._bash_path.strip()).encode(encoding, errors)
             payload = (
                 # `unset -v` follows a name reference: `declare -n CDPATH=PATH`. And with
                 # `declare -n OLDPWD=CDPATH`, each `cd` sets CDPATH.
@@ -1780,7 +1786,9 @@ class ShellSession:
                 b'__gptme_prior_jobs+=" $__gptme_pid/${__gptme_stat[19]}"; '
                 b'done <<<"$__gptme_jobs"; '
                 # Not through `env`, which the command's PATH may not have.
-                b'builtin export __gptme_prior_jobs; exec "$BASH"; }\n'
+                b"builtin export __gptme_prior_jobs; "
+                # If no bash can take over, this shell must not go on.
+                b"builtin exec " + bash + b"; builtin exit 1; }\n"
                 # The new bash got an exported CDPATH along, but can unset it.
                 b"builtin unset -v CDPATH 2>/dev/null; "
                 b"builtin export -n __gptme_prior_jobs\n"

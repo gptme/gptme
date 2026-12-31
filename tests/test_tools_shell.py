@@ -4012,6 +4012,9 @@ def two_folders(tmp_path: Path, monkeypatch) -> Generator[ShellSession, None, No
         "set -e; readonly CDPATH=$ELSEWHERE",
         "declare -n CDPATH=place; readonly place=$ELSEWHERE",
         "declare -rx CDPATH=$ELSEWHERE; export PATH=/nowhere",
+        "shopt -s execfail; unset BASH; readonly CDPATH=$ELSEWHERE",
+        "BASH=/nonexistent; readonly CDPATH=$ELSEWHERE",
+        "exec() { :; }; readonly CDPATH=$ELSEWHERE",
         "declare -n CDPATH=OLDPWD",
         "declare -rn CDPATH=OLDPWD",
         "declare -n CDPATH=place; declare -n place=OLDPWD",
@@ -4034,6 +4037,16 @@ def test_no_command_changes_where_a_later_cd_goes(
         assert ("a new bash took over" in err) == (replaced and attempt == 0)
         assert "background jobs" not in err  # there are none
         assert out.split() == [str((tmp_path / "work" / "src").resolve()), "yes"]
+
+
+def test_no_command_runs_if_no_bash_can_take_over(
+    two_folders: ShellSession, tmp_path: Path
+):
+    two_folders._bash_path = str(tmp_path / "gone")
+    two_folders.run("shopt -s execfail; readonly CDPATH=$ELSEWHERE", output=False)
+    code, out, _ = two_folders.run("cd src; pwd -P; touch ran", output=False)
+    assert code != 0 and not out
+    assert not list(tmp_path.rglob("ran"))
 
 
 def test_a_name_reference_loses_no_other_variable(two_folders: ShellSession):
