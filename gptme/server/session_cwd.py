@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import threading
+from contextvars import copy_context
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
 from ..util.workspace import _shell_var, start_workspace_context
@@ -112,6 +114,35 @@ def _publish_current(
         state.revision += 1
         return state, state.revision, cwd
     return snapshot
+
+
+def run_command_at_cwd(
+    conversation: str, branch: str, workspace: Path, run: Callable[[], None]
+) -> None:
+    """Run a slash command where the model's next call would start.
+
+    As in the terminal, a ``cd`` in it also holds for what comes next. It runs in
+    a copied context: request threads are reused for other conversations. The
+    caller has reserved the conversation, so no step runs meanwhile.
+    """
+    from ..tools.shell import independent_shell_context  # fmt: skip
+
+    def _run() -> None:
+        state, revision, initial = start_cwd(conversation, branch, workspace)
+        with independent_shell_context():
+            try:
+                run()
+            finally:
+                shell = _shell_var.get()
+                if shell is not None and shell._cwd:
+                    cwd = shell.get_cwd()
+                    if cwd != initial.resolve() and cwd.is_dir():
+                        with _states_lock:
+                            if state.revision == revision:
+                                state.cwd = cwd
+                                state.revision += 1
+
+    copy_context().run(_run)
 
 
 def clear_cwd(conversation: str) -> None:
