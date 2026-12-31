@@ -671,6 +671,72 @@ def test_undo_asks_in_a_terminal_but_never_on_the_servers(
     assert file.read_text() == ("after\n" if server else "before\n")
 
 
+def test_undo_shows_the_differences_before_it_asks_again(
+    manager, tmp_path, monkeypatch, capsys
+):
+    from gptme.commands import session
+
+    file, new, binary = (tmp_path / n for n in ("a.txt", "new.txt", "b.bin"))
+    file.write_text("keep\nbefore\n")
+    binary.write_bytes(b"\0old")
+    write_text_preserving_original(
+        file, "keep\nafter \x1b[31mred\n" + "x" * 9000, newline="\n"
+    )
+    write_text_preserving_original(
+        new, "".join(f"line {n}\n" for n in range(500)), newline="\n"
+    )
+    write_text_preserving_original(binary, "text\n", newline="\n")
+    answers = iter(["d", "n"])
+    monkeypatch.setattr("gptme.util.prompt.prompt_alert", lambda q: next(answers))
+    monkeypatch.setattr("gptme.config.trust.can_prompt", lambda: True)
+
+    session._offer_take_back(manager.logdir, current_turn(manager))
+
+    out = capsys.readouterr().out
+    assert "-before" in out and "+after" in out
+    assert "\x1b" not in out  # the file's own escape sequences don't reach the terminal
+    assert "+line 0" in out and "+line 499" not in out and "more line(s)" in out
+    assert "cannot be shown" in out
+    assert "+xxx" in out and "x" * 600 not in out  # e.g. a minified file
+    assert next(answers, None) is None  # asked again after showing them
+    assert file.read_text().startswith("keep\nafter")  # "n": nothing taken back
+
+
+def test_undo_differences_keep_tabs_readable_and_can_be_stopped(
+    manager, tmp_path, monkeypatch, capsys
+):
+    from gptme.commands import session
+    from gptme.util import interrupt
+
+    interrupt.clear_interruptible()  # an earlier test in this worker may leave it on
+    file, empty = tmp_path / "Makefile", tmp_path / "empty.txt"
+    file.write_text("all:\n")
+    write_text_preserving_original(file, "all:\n\tmake x\n", newline="\n")
+    write_text_preserving_original(empty, "", newline="\n")
+    answers = iter(["d", "d", "n"])
+    monkeypatch.setattr("gptme.util.prompt.prompt_alert", lambda q: next(answers))
+    monkeypatch.setattr("gptme.config.trust.can_prompt", lambda: True)
+    real, calls = file_history.diff_lines, []
+
+    def diff_lines(*args):
+        calls.append(interrupt._interruptible_var.get())
+        if len(calls) == 3:  # Ctrl-C while the second "d" compares the files
+            raise KeyboardInterrupt
+        return real(*args)
+
+    monkeypatch.setattr(file_history, "diff_lines", diff_lines)
+    session._offer_take_back(manager.logdir, current_turn(manager))
+
+    out = capsys.readouterr().out
+    assert "+    make x" in out and "x09" not in out
+    assert "an empty file" in out
+    assert "Stopped showing" in out
+    assert calls == [True] * 3  # Ctrl-C is only heard while this is set
+    assert not interrupt._interruptible_var.get()
+    assert next(answers, None) is None  # asked again after the stop
+    assert file.read_text() == "all:\n\tmake x\n"
+
+
 def test_undoing_several_turns_offers_each_despite_the_age_limit(
     manager, tmp_path, monkeypatch
 ):
