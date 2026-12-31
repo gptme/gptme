@@ -182,7 +182,11 @@ _auth_lock = threading.Lock()
 
 @contextmanager
 def _refresh_file_lock() -> Generator[None, None, None]:
-    """Serialize token refreshes across processes sharing the token file."""
+    """Serialize token refreshes across processes sharing the token file.
+
+    Best effort: a token in a folder we can't write to (a read-only secret mount)
+    must stay usable, so without a lock file the caller goes on unlocked.
+    """
     try:
         import fcntl
     except ImportError:
@@ -191,15 +195,21 @@ def _refresh_file_lock() -> Generator[None, None, None]:
 
     token_path = _get_token_storage_path()
     lock_path = token_path.parent / (token_path.name + ".lock")
-    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    fd = None
+    locked = False
     try:
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
         fcntl.flock(fd, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+        locked = True
+    except OSError as e:
+        logger.debug(f"No lock for token refresh ({lock_path}): {e}")
+    try:
+        yield
     finally:
-        os.close(fd)
+        if fd is not None:
+            if locked:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
 
 
 def _generate_pkce() -> tuple[str, str]:

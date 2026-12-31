@@ -28,6 +28,9 @@ def test_concurrent_get_auth_rotates_refresh_token_once(
     token_path = tmp_path / "openai_subscription.json"
     monkeypatch.setattr(o, "_get_token_storage_path", lambda: token_path)
     monkeypatch.setattr(o, "_auth", None)
+    # requests would send even a loopback URL to a configured proxy.
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
 
     state: dict[str, Any] = {"valid": {"R0"}, "seq": 0, "log": []}
     server_lock = threading.Lock()
@@ -138,3 +141,64 @@ def test_get_auth_reloads_fresh_token_from_disk_when_memory_is_stale(
     got = o.get_auth()
     assert got.access_token == fresh.access_token
     assert got.refresh_token == "R1"
+
+
+def _auth(expires_in: float, refresh_token: str) -> o.SubscriptionAuth:
+    expires_at = time.time() + expires_in
+    return o.SubscriptionAuth(
+        access_token=_make_jwt(expires_at),
+        refresh_token=refresh_token,
+        account_id="acct",
+        expires_at=expires_at,
+    )
+
+
+@pytest.mark.parametrize("load", [lambda: o.init(None), o.get_auth])
+def test_valid_token_loads_when_the_lock_file_cannot_be_created(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, load: Any
+) -> None:
+    """A token in a read-only folder needs no refresh and must keep working."""
+    token_path = tmp_path / "openai_subscription.json"
+    monkeypatch.setattr(o, "_get_token_storage_path", lambda: token_path)
+    monkeypatch.setattr(o, "_auth", None)
+    stored = _auth(3600, "R0")
+    o._save_tokens(stored)
+    # A folder in its place fails for root too, unlike a read-only mode.
+    (tmp_path / "openai_subscription.json.lock").mkdir()
+
+    load()
+
+    assert o._auth is not None
+    assert o._auth.access_token == stored.access_token
+
+
+def test_get_auth_waits_for_a_refresh_in_another_process(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The file lock held elsewhere delays the refresh, which is then not needed."""
+    fcntl = pytest.importorskip("fcntl")
+    token_path = tmp_path / "openai_subscription.json"
+    monkeypatch.setattr(o, "_get_token_storage_path", lambda: token_path)
+    monkeypatch.setattr(o, "_auth", None)
+    refreshed: list[str] = []
+
+    def _refresh(refresh_token: str, **_kwargs: object) -> o.SubscriptionAuth:
+        refreshed.append(refresh_token)
+        return _auth(3600, "wrong")
+
+    monkeypatch.setattr(o, "_refresh_access_token", _refresh)
+    o._save_tokens(_auth(-10, "R0"))
+    got: list[o.SubscriptionAuth] = []
+
+    # flock belongs to the open file, so a second open acts as another process.
+    with open(tmp_path / "openai_subscription.json.lock", "wb") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        thread = threading.Thread(target=lambda: got.append(o.get_auth()))
+        thread.start()
+        thread.join(timeout=0.3)
+        assert thread.is_alive()
+        o._save_tokens(_auth(3600, "R1"))
+    thread.join(timeout=10)
+
+    assert [auth.refresh_token for auth in got] == ["R1"]
+    assert refreshed == []
