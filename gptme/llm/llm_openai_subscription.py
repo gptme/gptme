@@ -769,7 +769,10 @@ def _refresh_access_token(
 
 def needs_renewal() -> bool:
     """Whether get_auth() would have to ask OpenAI for a new access token."""
-    auth = _auth or _load_tokens()
+    if _auth is not None and time.time() < _auth.expires_at - 300:
+        return False
+    # Another process may have renewed the login on disk; get_auth() takes that.
+    auth = _load_tokens() or _auth
     return auth is not None and time.time() >= auth.expires_at - 300
 
 

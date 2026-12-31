@@ -277,6 +277,21 @@ def test_the_login_is_renewed_with_enough_time_or_not_at_all(
     post.assert_not_called()
 
 
+def test_a_login_renewed_by_another_process_needs_no_extra_time(post, monkeypatch):
+    old, renewed = (
+        subscription.SubscriptionAuth(
+            access_token="t", refresh_token="r", account_id="a", expires_at=expires
+        )
+        for expires in (0, time.time() + 3600)
+    )
+    monkeypatch.setattr(subscription, "_auth", old)
+    monkeypatch.setattr(subscription, "_load_tokens", lambda: renewed)
+    monkeypatch.setattr(subscription, "_subagent_time_left", lambda: 60.0)
+    set_default_model("openai-subscription/gpt-6-astra")
+    post.return_value = stream(SEARCHED, message("Found."))
+    assert browser.search("query") == "Found."
+
+
 @pytest.mark.parametrize("model", [None, "openai/gpt-6-luna", "local/llama3.2:3b"])
 def test_other_conversations_never_use_the_login(post, model):
     if model:
