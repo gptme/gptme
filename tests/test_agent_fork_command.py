@@ -316,43 +316,54 @@ def test_create_workspace_fills_an_empty_directory(
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs a #!/bin/sh script")
 @pytest.mark.parametrize("fork_command", [DEFAULT_FORK_SCRIPT, None])
-def test_a_failed_create_leaves_an_empty_directory_empty(
-    tmp_path: Path, template: Path, fork_command: str | None
+def test_a_failed_create_deletes_nothing_in_the_users_directory(
+    tmp_path: Path, template: Path, fork_command: str | None, caplog
 ):
     dest = tmp_path / "new-agent"
     dest.mkdir()
-    inode = dest.stat().st_ino
     (template / "fail").touch()
+    script = template / "scripts" / "fork.sh"
+    # the user saves a file while the script runs
+    script.write_text(
+        script.read_text().replace("[ ! -e fail ]", 'echo mine > "$1/notes"; exit 1')
+    )
+
+    def fail(path, _name):
+        (path / "notes").write_text("mine\n")
+        raise WorkspaceError("no git")
 
     with (
-        patch(
-            "gptme.agent.workspace._reset_git_history",
-            side_effect=WorkspaceError("no git"),
-        ),
+        patch("gptme.agent.workspace._reset_git_history", side_effect=fail),
         pytest.raises(WorkspaceError, match="Fork command failed|no git"),
     ):
         _create_in(dest, template, fork_command)
 
-    assert dest.stat().st_ino == inode
-    assert list(dest.iterdir()) == [], "a retry would be refused"
+    assert (dest / "notes").read_text() == "mine\n"
+    assert "Empty it before you try again" in caplog.text
+    assert not list(tmp_path.glob(".*")), "the claim would block every retry"
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="runs a #!/bin/sh script")
-def test_a_failed_cleanup_keeps_the_error_and_frees_the_claim(
-    tmp_path: Path, template: Path
+def test_a_failed_clone_leaves_an_empty_directory_ready_for_a_retry(
+    tmp_path: Path, caplog
 ):
     dest = tmp_path / "new-agent"
     dest.mkdir()
-    (template / "fail").touch()
+    with pytest.raises(WorkspaceError, match="Failed to clone"):
+        create_workspace_from_template(
+            dest, "test-agent", template_repo=str(tmp_path / "missing")
+        )
+    assert list(dest.iterdir()) == []
+    assert "try again" not in caplog.text
 
+
+def test_create_workspace_refuses_a_directory_it_cannot_list(tmp_path: Path):
+    dest = tmp_path / "new-agent"
+    dest.mkdir()
     with (
-        patch.object(Path, "unlink", side_effect=PermissionError("read-only")),
-        pytest.raises(WorkspaceError, match="Fork command failed"),
+        patch.object(Path, "iterdir", side_effect=PermissionError("denied")),
+        pytest.raises(WorkspaceError, match="already exists"),
     ):
-        _create_in(dest, template, DEFAULT_FORK_SCRIPT)
-
-    assert (dest / "NAME").exists(), "the cleanup didn't fail"
-    assert not list(tmp_path.glob(".*")), "the claim would block every retry"
+        create_workspace_from_template(dest, "test-agent")
 
 
 def test_create_workspace_refuses_a_file_or_a_filled_directory(tmp_path: Path):

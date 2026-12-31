@@ -12,7 +12,6 @@ Key functions:
 - init_conversation: Initialize first conversation for agent
 """
 
-import contextlib
 import logging
 import os
 import re
@@ -129,21 +128,10 @@ def _fork_script_argv(
 
 def _is_missing_or_empty(path: Path) -> bool:
     """Whether an agent can be created at *path* without touching user files."""
-    return not path.exists() or (path.is_dir() and not any(path.iterdir()))
-
-
-def _remove_contents(directory: Path) -> None:
-    """Empty *directory* as far as possible, but keep the directory itself.
-
-    Never raises an ``OSError``: that would hide the error being cleaned up after.
-    """
-    with contextlib.suppress(OSError):
-        for entry in list(directory.iterdir()):
-            with contextlib.suppress(OSError):
-                if entry.is_dir() and not entry.is_symlink():
-                    shutil.rmtree(entry, ignore_errors=True)
-                else:
-                    entry.unlink(missing_ok=True)
+    try:
+        return not path.exists() or (path.is_dir() and not any(path.iterdir()))
+    except OSError:  # can't be listed, so it may hold something
+        return False
 
 
 def create_workspace_from_template(
@@ -165,7 +153,7 @@ def create_workspace_from_template(
     Args:
         path: Destination path for the workspace. It may be an existing empty
             directory, which is then filled in place: the fork script gets it as
-            it is, and a failed create empties it again but doesn't remove it.
+            it is, and a failed create deletes nothing in it.
         agent_name: Name of the agent
         template_repo: Git URL of the template repository
         template_branch: Branch to clone
@@ -205,7 +193,7 @@ def create_workspace_from_template(
     claim = path.with_name(f".{path.name}.creating")
     claimed = False
     owns_path = False
-    keep_dir = False  # the user made the directory, so it isn't ours to remove
+    keep_dir = False  # the user made the directory, and may be working in it
     try:
         # Clone template repository
         clone_cmd = [GIT_CMD, "clone"]
@@ -299,14 +287,18 @@ def create_workspace_from_template(
         # The fork script copies out of the clone, so the clone is left over
         # after a successful run too.
         shutil.rmtree(temp_root, ignore_errors=True)
-        if owns_path and not _success and path.exists():
+        if keep_dir and not _success:
+            # The user may have put files there meanwhile, so delete nothing.
+            if not _is_missing_or_empty(path):
+                logger.warning(
+                    f"{path} has files from the failed create. "
+                    "Empty it before you try again."
+                )
+        elif owns_path and not _success and path.exists():
             # If a step failed after something was written to the destination,
             # clean up the partially-created workspace so callers can retry
             # without hitting "Destination path already exists".
-            if keep_dir:
-                _remove_contents(path)
-            else:
-                shutil.rmtree(path, ignore_errors=True)
+            shutil.rmtree(path, ignore_errors=True)
         if claimed:  # last, so that nobody else starts before the cleanup is done
             shutil.rmtree(claim, ignore_errors=True)
 
