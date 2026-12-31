@@ -1243,14 +1243,71 @@ def test_early_plugin_discovery_sees_the_workspace_in_use(tmp_path, monkeypatch)
     assert seen == [other]
 
 
-def test_excluded_mcp_tool_does_not_warn_without_mcp_discovery(caplog):
-    """The server's check before each step skips MCP discovery: it cannot tell
-    whether an excluded MCP tool exists, so it must not say it doesn't."""
-    spec = "-github.create_issue"
-    resolve_tool_allowlist_spec(spec, interactive=True, include_mcp=False)
+@pytest.mark.parametrize("include_mcp", [False, True])
+@pytest.mark.parametrize("connected", [False, True])
+def test_excluded_mcp_tool_does_not_warn(caplog, monkeypatch, include_mcp, connected):
+    """An offline MCP server does not turn its saved exclusions into typos."""
+    from gptme.tools import get_available_tools
+
+    available = get_available_tools(include_mcp=False)
+    mcp = ToolSpec(name="github.create_issue", desc="create issue", is_mcp=True)
+    monkeypatch.setattr(
+        "gptme.tools.get_available_tools",
+        lambda include_mcp=True: (
+            available + ([mcp] if include_mcp and connected else [])
+        ),
+    )
+    names, _ = resolve_tool_allowlist_spec(
+        "-github.create_issue", interactive=True, include_mcp=include_mcp
+    )
+    assert mcp.name not in names
     assert "cannot be excluded" not in caplog.text
-    resolve_tool_allowlist_spec(spec, interactive=True)
+
+
+@pytest.mark.parametrize("include_mcp", [False, True])
+def test_invalid_local_exclusion_still_warns(caplog, include_mcp):
+    resolve_tool_allowlist_spec(
+        "-not_a_local_tool", interactive=True, include_mcp=include_mcp
+    )
+    assert "not_a_local_tool" in caplog.text
     assert "cannot be excluded" in caplog.text
+
+
+@pytest.mark.parametrize("mcp_state", ["disabled", "offline", "connected"])
+def test_saved_mcp_exclusion_survives_resume_and_load(
+    tmp_path, monkeypatch, caplog, mcp_state
+):
+    from gptme.tools import get_available_tools
+
+    available = get_available_tools(include_mcp=False)
+    mcp = ToolSpec(name="github.create_issue", desc="create issue", is_mcp=True)
+    monkeypatch.setattr(
+        "gptme.tools.get_available_tools",
+        lambda include_mcp=True: (
+            available + ([mcp] if include_mcp and mcp_state == "connected" else [])
+        ),
+    )
+    _setup(tmp_path, "-github.create_issue", True)
+    clear_tools()
+    caplog.clear()
+    resumed = _setup(tmp_path, None, True)
+    assert resumed.chat
+    init_tools(resumed.chat.tools, include_mcp=mcp_state != "disabled")
+    monkeypatch.setattr("gptme.commands.llm._replacement_prompt", lambda *a, **k: [])
+    monkeypatch.setattr(
+        "gptme.llm.models.get_default_model", lambda: MagicMock(full="mock/test")
+    )
+    manager = MagicMock(logdir=tmp_path / "logs")
+    list(
+        cmd_tools(
+            CommandContext(
+                manager=manager, args=["load", "clarify"], full_args="load clarify"
+            )
+        )
+    )
+    assert mcp.name not in {t.name for t in get_tools()}
+    assert mcp.name not in (ChatConfig.from_logdir(tmp_path / "logs").tools or [])
+    assert "cannot be excluded" not in caplog.text
 
 
 def test_tools_load_of_a_tool_requiring_watch_saves_watch_as_explicit(tmp_path):

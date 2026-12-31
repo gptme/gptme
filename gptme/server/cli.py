@@ -117,9 +117,8 @@ def _parse_tools_allowlist(tools: str | None) -> list[str] | None:
     An exclusion that names no tool is an error: the tool it was meant for would
     stay allowed.
     """
-    from ..config.cli_setup import _resolve_relative_allowlist, parse_tool_specs
-    from ..tools import get_available_tools
-    from ..tools._allowlist import expand_tool_allowlist_presets
+    from ..tools import get_available_tools, resolve_tool_allowlist_spec
+    from ..tools._allowlist import expand_tool_allowlist_presets, parse_tool_specs
 
     if tools is None:
         return None
@@ -140,7 +139,9 @@ def _parse_tools_allowlist(tools: str | None) -> list[str] | None:
                         f"cannot exclude {', '.join(unknown)}: no such tool "
                         "(patterns and tool files cannot be excluded)"
                     )
-            names, _ = _resolve_relative_allowlist(spec, defaults, interactive=False)
+            names, _ = resolve_tool_allowlist_spec(
+                spec, default_tools=defaults, interactive=False, include_mcp=False
+            )
         expand_tool_allowlist_presets(names)  # rejects a preset mixed with tools
     except ValueError as e:
         raise click.UsageError(f"Invalid --tools {tools!r}: {e}") from e
