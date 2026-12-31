@@ -569,7 +569,7 @@ export const ConversationList: FC<Props> = ({
     <div
       ref={scrollContainerRef}
       data-testid="conversation-list"
-      className="h-full space-y-1 overflow-y-auto overflow-x-hidden"
+      className="relative h-full space-y-1 overflow-y-auto overflow-x-hidden"
     >
       {(searchVisible || (!isLoading && !isError && conversations.length > 0)) && (
         <div className="sticky top-0 z-20 bg-background/95 px-2 pb-1 pt-2 backdrop-blur supports-[backdrop-filter]:bg-background/60">
