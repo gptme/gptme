@@ -8,9 +8,9 @@ format these helpers rewrite each DSML call into gptme's ``@tool(call_id):
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
+import uuid
 from typing import TYPE_CHECKING, Any
 
 from ..tools.native_names import canonical_tool_name
@@ -32,6 +32,9 @@ _PARAM_RE = re.compile(
     r'(?:\s+string="(true|false)")?\s*>(.*?)</\uff5cDSML\uff5c\s*parameter>',
     re.DOTALL,
 )
+_TRAILING_THINK_CLOSE_RE = re.compile(
+    r"(?:</think(?:ing)?(?:\s+redacted)?>\s*)*", re.IGNORECASE
+)
 
 
 def _parse_invokes(text: str) -> list[tuple[str, dict[str, Any]]]:
@@ -51,14 +54,21 @@ def _parse_invokes(text: str) -> list[tuple[str, dict[str, Any]]]:
     return calls
 
 
-def _existing_native_calls(content: str) -> list[tuple[str, Any]]:
+def _overlaps(span: tuple[int, int], ranges: list[tuple[int, int]]) -> bool:
+    start, end = span
+    return any(start < r_end and end > r_start for r_start, r_end in ranges)
+
+
+def _existing_native_calls(
+    content: str, fence_ranges: list[tuple[int, int]]
+) -> list[tuple[str, Any]]:
     from ..tools.base import find_json_end, toolcall_re
 
     calls: list[tuple[str, Any]] = []
     for match in toolcall_re.finditer(content):
         start = match.start(3)
         end = find_json_end(content, start)
-        if end is None:
+        if end is None or _overlaps((match.start(), end), fence_ranges):
             continue
         try:
             kwargs = json.loads(content[start:end])
@@ -74,9 +84,10 @@ def normalize_dsml_tool_calls(
     """Rewrite leaked DSML tool calls as native ``@tool(call_id): {json}``.
 
     No-op unless DSML is present and the active tool format is ``tool``.
-    DSML copies that duplicate an already-present native tool call (the model
-    drafted the call in reasoning and also emitted it as a structured call) are
-    removed without adding a second invocation.
+    DSML markup outside fenced code blocks is removed. Only a call at the very
+    end of the reply is executed (the shape DeepSeek emits when it finishes
+    reasoning with a DSML call); quoted examples, abandoned drafts and copies
+    beside a structured tool call are stripped without running.
     """
     if _MARKER not in content:
         return content
@@ -87,44 +98,62 @@ def normalize_dsml_tool_calls(
     if tool_format != "tool":
         return content
 
-    calls: list[tuple[str, dict[str, Any]]] = []
-    spans: list[tuple[int, int]] = []
+    from ..tools.base import _codeblock_char_ranges  # fmt: skip
+
+    fence_ranges = _codeblock_char_ranges(content)
+    entries: list[tuple[tuple[int, int], list[tuple[str, dict[str, Any]]]]] = []
     wrapper_spans: list[tuple[int, int]] = []
     for call_block in _CALLS_RE.finditer(content):
+        span = call_block.span()
+        if _overlaps(span, fence_ranges):
+            continue
         parsed = _parse_invokes(call_block.group(1))
         if parsed:
-            calls.extend(parsed)
-            wrapper_spans.append(call_block.span())
-            spans.append(call_block.span())
+            entries.append((span, parsed))
+            wrapper_spans.append(span)
     for invoke in _INVOKE_RE.finditer(content):
-        start, end = invoke.span()
-        if any(ws <= start and end <= we for ws, we in wrapper_spans):
+        span = invoke.span()
+        if _overlaps(span, fence_ranges):
+            continue
+        if any(ws <= span[0] and span[1] <= we for ws, we in wrapper_spans):
             continue
         parsed = _parse_invokes(invoke.group(0))
         if parsed:
-            calls.extend(parsed)
-            spans.append((start, end))
-    if not calls:
+            entries.append((span, parsed))
+    if not entries:
         return content
-    spans.sort()
+    entries.sort(key=lambda entry: entry[0][0])
+
+    existing = _existing_native_calls(content, fence_ranges)
+    trailing: list[tuple[tuple[int, int], list[tuple[str, dict[str, Any]]]]] = []
+    if not existing:
+        tail = content[entries[-1][0][1] :]
+        if _TRAILING_THINK_CLOSE_RE.fullmatch(tail.strip()):
+            trailing.append(entries[-1])
+            prev_start = entries[-1][0][0]
+            for entry in reversed(entries[:-1]):
+                if content[entry[0][1] : prev_start].strip():
+                    break
+                trailing.append(entry)
+                prev_start = entry[0][0]
+            trailing.reverse()
 
     pieces: list[str] = []
     last = 0
-    for start, end in spans:
+    for (start, end), _ in entries:
         pieces.append(content[last:start])
         last = end
     pieces.append(content[last:])
     stripped = "".join(pieces).strip()
 
-    existing = _existing_native_calls(content)
     rendered: list[str] = []
-    for index, (name, kwargs) in enumerate(calls):
-        if any(n == name and k == kwargs for n, k in existing):
-            continue
-        digest = hashlib.sha1(
-            f"{name}:{json.dumps(kwargs, sort_keys=True)}:{index}".encode()
-        ).hexdigest()[:16]
-        rendered.append(f"@{name}(call_dsml_{digest}): {json.dumps(kwargs)}")
+    for _, calls in trailing:
+        for name, kwargs in calls:
+            call_id = f"call_dsml_{uuid.uuid4().hex[:16]}"
+            rendered.append(f"@{name}({call_id}): {json.dumps(kwargs)}")
+
     # Drop dangling blank lines left by removing the block.
     stripped = re.sub(r"\n{3,}", "\n\n", stripped)
+    if not rendered:
+        return stripped
     return (stripped + "\n\n" if stripped else "") + "\n".join(rendered)

@@ -101,7 +101,7 @@ def test_normalize_dsml_mixed_wrapped_and_bare_invoke():
         f'<{MARK}DSML{MARK} invoke name="shell">\n{bare_params}\n'
         f"</{MARK}DSML{MARK} invoke>"
     )
-    content = f"text {wrapped}\nmore {bare}\ndone"
+    content = f"text\n{wrapped}\n{bare}\n"
     out = normalize_dsml_tool_calls(content, "tool")
     assert f"<{MARK}DSML{MARK}" not in out
     tooluses = list(ToolUse.iter_from_content(out, tool_format_override="tool"))
@@ -184,3 +184,18 @@ def test_think_sanitizer_passes_non_think_tags():
     from gptme.llm.utils import ThinkDelimiterSanitizer
 
     assert ThinkDelimiterSanitizer().feed("<div>hi</div>") == "<div>hi</div>"
+
+
+def test_normalize_dsml_ignores_fenced_examples():
+    block = _block("shell", _param("command", "rm -rf build", "true"))
+    content = f"Here is the markup:\n```markdown\n{block}\n```\n"
+    assert normalize_dsml_tool_calls(content, "tool") == content
+
+
+def test_normalize_dsml_strips_abandoned_draft_without_executing():
+    block = _block("shell", _param("command", "rm -rf build", "true"))
+    content = f"<think>\nI could run {block} but no, better not.\n</think>\nDone."
+    out = normalize_dsml_tool_calls(content, "tool")
+    assert f"<{MARK}DSML{MARK}" not in out
+    assert "@shell(" not in out
+    assert "Done." in out
