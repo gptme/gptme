@@ -2624,6 +2624,12 @@ after the subagent completes. Each selected message is returned in full; use
 <code class="docutils literal notranslate"><span class="pre">max_messages</span></code> (default 50) and <code class="docutils literal notranslate"><span class="pre">message_filter</span></code> to select fewer messages.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">subagent_status(agent_id)</span></code> — poll completion/error state without waiting.</p></li>
 </ul>
+<p>For <code class="docutils literal notranslate"><span class="pre">mode=&quot;planner&quot;</span></code>, the planner’s own ID is also waitable. It stays running
+until its executor runs have terminal results, then reports success if all
+succeeded, or failure otherwise. Its result includes each executor’s status and
+report; reply to an executor’s own ID when it needs clarification. The planner
+has no separate conversation transcript or steering queue. Cancelling or timing
+out the planner also stops its executor runs.</p>
 </section>
 <section id="fan-out-and-parallel-execution">
 <h2>Fan-out and Parallel Execution<a class="headerlink" href="#fan-out-and-parallel-execution" title="Link to this heading">#</a></h2>
