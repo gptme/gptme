@@ -150,6 +150,56 @@ def test_skipped_legacy_phrase_names_its_resources(ws, monkeypatch, exhausted, e
     assert "OTHER" not in added
 
 
+@pytest.mark.parametrize("remaining", [0, 1])
+@pytest.mark.parametrize("phrase_first", [False, True])
+def test_skipped_note_excludes_already_included_aliases(
+    ws, monkeypatch, remaining, phrase_first
+):
+    from gptme.util.context import _resource_to_codeblock
+
+    monkeypatch.setenv("GPTME_AUTO_INCLUDE_PATHS", "1")
+    first_name = "./main.py" if phrase_first else "main.py"
+    first = _resource_to_codeblock(first_name, literal_path=True)
+    assert first is not None
+    monkeypatch.setattr(
+        "gptme.util.context.INCLUDE_PATHS_MAX_CONTENT", len(first) + remaining
+    )
+    prompt = (
+        "run `./main.py --help`, then read @main.py"
+        if phrase_first
+        else "read @main.py, then run `./main.py --help`"
+    )
+    added = _added(prompt)
+    assert added.count("MAIN-TEXT") == 1
+    assert "Not included" not in added
+
+
+@pytest.mark.parametrize("remaining", [0, 1])
+def test_skipped_note_deduplicates_resources_in_command_phrases(
+    ws, monkeypatch, remaining
+):
+    from gptme.util.context import _resource_to_codeblock
+
+    monkeypatch.setenv("GPTME_AUTO_INCLUDE_PATHS", "1")
+    (ws / "build.sh").write_text("BUILD\n" * 20)
+    first = _resource_to_codeblock("main.py", literal_path=True)
+    assert first is not None
+    monkeypatch.setattr(
+        "gptme.util.context.INCLUDE_PATHS_MAX_CONTENT", len(first) + remaining
+    )
+    added = _added(
+        "read @main.py, run `./main.py ./build.sh --help` "
+        "and `./build.sh --target x`, then read @build.sh"
+    )
+    assert added.count("MAIN-TEXT") == 1
+    assert "BUILD" not in added
+    assert added.split("Not included", 1)[1] == (
+        ", because this message is over its size limit: ./build.sh. "
+        "Read them with a tool if you can. Otherwise say that they were "
+        "left out instead of answering as if you had read them."
+    )
+
+
 def test_strip_xml_elements_matches_the_plain_regex():
     plain = re.compile(r"<([a-zA-Z_][a-zA-Z0-9_-]*)(?:\s[^>]*)?>[\s\S]*?</\1>")
     parts = ["<a>", "<a x='1'>", "<a\n", "<a", "<ab>", "</a>", "</ab>", "</a >", "<b >"]

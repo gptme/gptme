@@ -959,6 +959,7 @@ def _include_paths(
     files = []
     total_content_size = 0
     skipped_paths: list[str] = []
+    included_paths: set[Path] = set()
 
     def skip_local(word: str) -> None:
         # Discovery also returns missing names and legacy command phrases.
@@ -990,10 +991,17 @@ def _include_paths(
                         and word not in explicit_paths
                         and _legacy_command_phrase(word)
                     ):
-                        if contents := _resource_to_codeblock(
-                            word, confirmed_urls=[], literal_path=False
-                        ):
-                            stripped = contents.strip("\n")
+                        blocks = [
+                            (token, contents)
+                            for token in word.split()
+                            if (
+                                contents := _resource_to_codeblock(
+                                    token, literal_path=True
+                                )
+                            )
+                        ]
+                        if blocks:
+                            stripped = "".join(text for _, text in blocks).strip("\n")
                             if stripped:
                                 content_size = len(stripped)
                                 if (
@@ -1004,6 +1012,10 @@ def _include_paths(
                                     continue
                                 total_content_size += content_size
                                 append_msg += "\n\n" + stripped
+                                included_paths.update(
+                                    _prompt_file_path(token).resolve()
+                                    for token, _ in blocks
+                                )
                     continue
                 from .documents import is_document  # fmt: skip
 
@@ -1057,6 +1069,7 @@ def _include_paths(
                     continue  # text file: skip binary handling
                 total_content_size += content_size
                 append_msg += "\n\n" + contents
+                included_paths.add(f.resolve())
                 continue  # processed as text: skip binary handling
         # Binary/image attachment: runs when use_fresh_context() or
         # _resource_to_codeblock returned None (binary file unrepresentable as text)
@@ -1066,6 +1079,7 @@ def _include_paths(
             # Keep that absolute path for readers outside the originating session.
             logger.debug(f"auto-attaching file: {file}")
             files.append(file)
+            included_paths.add(file.resolve())
 
     # Process URLs (only confirmed ones in interactive mode)
     # Report working before the fetch, but only inside a chat session scope
@@ -1101,6 +1115,14 @@ def _include_paths(
     if missing:
         _warn_about_missing_files(list(dict.fromkeys(missing)))
 
+    # Compare local resources by identity, not by their spelling in the prompt.
+    # Keep URL strings intact and preserve the first spelling of omitted paths.
+    omitted: dict[Path | str, str] = {}
+    for path in skipped_paths:
+        key = path if _looks_like_url(path) else _prompt_file_path(path).resolve()
+        if key not in included_paths:
+            omitted.setdefault(key, path)
+    skipped_paths = list(omitted.values())
     if skipped_paths:
         logger.warning(
             f"include_paths: per-message content budget reached "
