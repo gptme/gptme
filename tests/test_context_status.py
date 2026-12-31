@@ -69,7 +69,9 @@ def test_measure_context_tokens_ignores_invalid_provider_usage(count: object) ->
             {"usage": {"input_tokens": count}},
         ),
     )
-    anchor_context_usage(response, len(prefix), input_log_digest(prefix), "openai/gpt-4")
+    anchor_context_usage(
+        response, len(prefix), input_log_digest(prefix), "openai/gpt-4"
+    )
     messages = [*prefix, response]
     assert measure_context_tokens(messages, "openai/gpt-4") == len_tokens(
         messages, "openai/gpt-4"
