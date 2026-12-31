@@ -979,11 +979,20 @@ def _spawn_subagent(
 
         # Dispatch stays in the parent's context. A monitor tracks the exact
         # executor runs so the planner ID remains waitable until they finish.
+        from .planner import finish_planner, monitor_planner
+        from .stop import STOPPED_BY_USER
+
+        dispatched = threading.Event()
+        children: list[Subagent] = []
+        monitor = threading.Thread(
+            target=lambda: monitor_planner(sa, dispatched, children, _timer),
+            daemon=True,
+        )
         logdir = get_logdir(f"subagent-{agent_id}")
         sa = Subagent(
             agent_id=agent_id,
             prompt=prompt,
-            thread=None,
+            thread=monitor,
             logdir=logdir,
             model=model_name,
             context_mode=context_mode,
@@ -998,13 +1007,8 @@ def _spawn_subagent(
             parent_logdir=parent_logdir,
             parent_branch=parent_branch,
         )
-        with _subagents_lock:
-            _subagents.append(sa)
-            with _subagent_results_lock:
-                _subagent_results.pop(agent_id, None)
         # A planner has no chat loop to consume steering messages.
         sa.prompt_queue_closed.set()
-        persist_subagent_meta(sa)
 
         _timer = None
         if max_time is not None:
@@ -1013,18 +1017,16 @@ def _spawn_subagent(
             )
             _timer.daemon = True
 
-        from .planner import finish_planner, monitor_planner
-
-        dispatched = threading.Event()
-        children: list[Subagent] = []
-        monitor = threading.Thread(
-            target=monitor_planner, args=(sa, dispatched, children, _timer), daemon=True
-        )
-        object.__setattr__(sa, "thread", monitor)
-        monitor.start()
-        if _timer is not None:
-            _timer.start()
+        with _subagents_lock:
+            _subagents.append(sa)
+            with _subagent_results_lock:
+                _subagent_results.pop(agent_id, None)
+            # Readers cannot observe a registered planner without a live monitor.
+            monitor.start()
         try:
+            persist_subagent_meta(sa)
+            if _timer is not None:
+                _timer.start()
             play_tool_sound("dispatch")
             _exec._run_planner(
                 agent_id,
@@ -1045,13 +1047,20 @@ def _spawn_subagent(
                 planner=sa,
             )
             return None
-        except BaseException as error:
+        except KeyboardInterrupt:
+            _cancel_run(sa, reason=STOPPED_BY_USER)
+            raise
+        except Exception as error:
             finish_planner(sa, "failure", str(error))
             raise
         finally:
             dispatched.set()
             if execution_mode == "sequential":
-                _exec._wait_while_alive(monitor)
+                try:
+                    _exec._wait_while_alive(monitor)
+                except KeyboardInterrupt:
+                    _cancel_run(sa, reason=STOPPED_BY_USER)
+                    raise
 
     # Validate context_mode parameters
     if context_mode == "selective" and not context_include:

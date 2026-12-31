@@ -273,3 +273,157 @@ def test_planner_stops_children_during_dispatch(
         with _subagent_results_lock:
             for run in runs:
                 _subagent_results.pop(run.agent_id, None)
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+def test_planner_is_running_when_published(monkeypatch, tmp_path: Path, parallel):
+    """UI/status polling during metadata persistence must not see a dead run."""
+    cli = importlib.import_module("gptme.cli.main")
+    api = importlib.import_module("gptme.tools.subagent.api")
+    execution = importlib.import_module("gptme.tools.subagent.execution")
+    models = importlib.import_module("gptme.llm.models")
+    profiles = importlib.import_module("gptme.profiles")
+    monkeypatch.setattr(cli, "get_logdir", lambda name: tmp_path / name)
+    monkeypatch.setattr(models, "get_default_model", lambda: None)
+    monkeypatch.setattr(profiles, "get_profile", lambda _: None)
+    from gptme.logmanager import LogManager
+
+    monkeypatch.setattr(
+        LogManager,
+        "get_current_log",
+        lambda: MagicMock(logdir=tmp_path / "parent", current_branch="main"),
+    )
+    agent_id = f"planner-published-{parallel}"
+    observed = []
+    executed = threading.Event()
+    persist = api.persist_subagent_meta
+
+    def poll_while_persisting(sa):
+        if sa.agent_id == agent_id:
+            observed.append(subagent_status(agent_id)["status"])
+            observed.append(
+                next(row for row in subagent_list() if row["agent_id"] == agent_id)[
+                    "status"
+                ]
+            )
+            observed.append(
+                next(
+                    row
+                    for row in api.subagent_snapshots(sa.parent_logdir)
+                    if row.agent_id == agent_id
+                ).status
+            )
+        persist(sa)
+
+    def executor(**kwargs):
+        executed.set()
+        set_subagent_result_if_absent(
+            kwargs["agent_id"], ReturnType("success", "executed")
+        )
+
+    monkeypatch.setattr(api, "persist_subagent_meta", poll_while_persisting)
+    monkeypatch.setattr(execution, "_create_subagent_thread", executor)
+    try:
+        subagent(
+            agent_id,
+            "context",
+            mode="planner",
+            execution_mode="parallel" if parallel else "sequential",
+            subtasks=[{"id": "a", "description": "do A"}],
+        )
+        assert observed == ["running", "running", "running"]
+        assert executed.wait(2)
+        assert subagent_wait(agent_id, timeout=3)["status"] == "success"
+    finally:
+        with _subagents_lock:
+            runs = [sa for sa in _subagents if sa.agent_id.startswith(agent_id)]
+        for run in runs:
+            if run.thread:
+                run.thread.join(3)
+        with _subagents_lock:
+            _subagents[:] = [sa for sa in _subagents if sa not in runs]
+        with _subagent_results_lock:
+            for run in runs:
+                _subagent_results.pop(run.agent_id, None)
+
+
+def test_planner_keyboard_interrupt_cancels_launched_child(monkeypatch, tmp_path: Path):
+    """Ctrl+C in sequential dispatch retains the public Stop contract."""
+    from gptme.tools.complete import SessionCompleteException
+    from gptme.tools.subagent.hooks import _subagent_control_hook
+    from gptme.tools.subagent.stop import STOPPED_BY_USER, stop_turn_subagents
+
+    cli = importlib.import_module("gptme.cli.main")
+    execution = importlib.import_module("gptme.tools.subagent.execution")
+    models = importlib.import_module("gptme.llm.models")
+    profiles = importlib.import_module("gptme.profiles")
+    monkeypatch.setattr(cli, "get_logdir", lambda name: tmp_path / name)
+    monkeypatch.setattr(models, "get_default_model", lambda: None)
+    monkeypatch.setattr(profiles, "get_profile", lambda _: None)
+    from gptme.logmanager import LogManager
+
+    monkeypatch.setattr(
+        LogManager,
+        "get_current_log",
+        lambda: MagicMock(logdir=tmp_path / "parent", current_branch="main"),
+    )
+    agent_id = "planner-interrupted"
+    started = threading.Event()
+    stopped = threading.Event()
+    release = threading.Event()
+
+    def executor(**kwargs):
+        manager = MagicMock(logdir=kwargs["logdir"])
+        started.set()
+        while not release.wait(0.01):
+            try:
+                list(_subagent_control_hook(manager))
+            except SessionCompleteException:
+                stopped.set()
+                return
+
+    def interrupt_wait(thread):
+        assert started.wait(2)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(execution, "_create_subagent_thread", executor)
+    monkeypatch.setattr(execution, "_wait_while_alive", interrupt_wait)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            subagent(
+                agent_id,
+                "context",
+                mode="planner",
+                execution_mode="sequential",
+                subtasks=[
+                    {"id": "a", "description": "do A"},
+                    {"id": "b", "description": "must not launch"},
+                ],
+            )
+        stop_turn_subagents(
+            MagicMock(logdir=tmp_path / "parent", current_branch="main"), 0
+        )
+        result = subagent_status(agent_id)
+        assert result["status"] == "cancelled"
+        assert result["result"] == STOPPED_BY_USER
+        assert stopped.wait(2)
+        assert subagent_status(f"{agent_id}-a")["status"] == "cancelled"
+        with _subagents_lock:
+            planner = next(sa for sa in _subagents if sa.agent_id == agent_id)
+            assert not any(sa.agent_id == f"{agent_id}-b" for sa in _subagents)
+        assert planner.thread is not None
+        planner.thread.join(3)
+        assert not planner.thread.is_alive()
+        assert planner.queued_notice is None
+    finally:
+        release.set()
+        with _subagents_lock:
+            runs = [sa for sa in _subagents if sa.agent_id.startswith(agent_id)]
+        for run in runs:
+            if run.thread:
+                run.thread.join(3)
+        with _subagents_lock:
+            _subagents[:] = [sa for sa in _subagents if sa not in runs]
+        with _subagent_results_lock:
+            for run in runs:
+                _subagent_results.pop(run.agent_id, None)
