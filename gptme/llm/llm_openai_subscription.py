@@ -62,6 +62,7 @@ from .oauth_signin import (
     CANCEL_READ_TIMEOUT_S,
     DeferSave,
     raise_if_cancelled,
+    refresh_file_lock,
 )
 from .openai_responses import (
     _extract_usage_token_counts,
@@ -178,38 +179,6 @@ class SubscriptionAuth:
 # Global auth state
 _auth: SubscriptionAuth | None = None
 _auth_lock = threading.Lock()
-
-
-@contextmanager
-def _refresh_file_lock() -> Generator[None, None, None]:
-    """Serialize token refreshes across processes sharing the token file.
-
-    Best effort: a token in a folder we can't write to (a read-only secret mount)
-    must stay usable, so without a lock file the caller goes on unlocked.
-    """
-    try:
-        import fcntl
-    except ImportError:
-        yield
-        return
-
-    token_path = _get_token_storage_path()
-    lock_path = token_path.parent / (token_path.name + ".lock")
-    fd = None
-    locked = False
-    try:
-        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        locked = True
-    except OSError as e:
-        logger.debug(f"No lock for token refresh ({lock_path}): {e}")
-    try:
-        yield
-    finally:
-        if fd is not None:
-            if locked:
-                fcntl.flock(fd, fcntl.LOCK_UN)
-            os.close(fd)
 
 
 def _generate_pkce() -> tuple[str, str]:
@@ -807,7 +776,7 @@ def get_auth(timeout: float | tuple[float, float] = 30) -> SubscriptionAuth:
         if _auth is not None and time.time() < _auth.expires_at - 300:
             return _auth
 
-        with _refresh_file_lock():
+        with refresh_file_lock(_get_token_storage_path()):
             # Re-check disk under the file lock in case another process
             # refreshed the token while we were waiting.
             stored_auth = _load_tokens()
@@ -1467,7 +1436,7 @@ def init(config: Any) -> bool:
     """Initialize the OpenAI subscription provider."""
     global _auth
 
-    with _auth_lock, _refresh_file_lock():
+    with _auth_lock, refresh_file_lock(_get_token_storage_path()):
         stored_auth = _load_tokens()
         if stored_auth is not None:
             if time.time() < stored_auth.expires_at - 300:

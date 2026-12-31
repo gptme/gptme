@@ -1,4 +1,4 @@
-"""Regression tests for concurrent OpenAI subscription token refresh (#8004)."""
+"""Regression tests for concurrent subscription token refresh (#8004, #8086)."""
 
 import base64
 import http.server
@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+import gptme.llm.llm_grok_subscription as g
 import gptme.llm.llm_openai_subscription as o
 
 
@@ -202,3 +203,65 @@ def test_get_auth_waits_for_a_refresh_in_another_process(
 
     assert [auth.refresh_token for auth in got] == ["R1"]
     assert refreshed == []
+
+
+@pytest.fixture
+def grok(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
+    """Grok with an expired token in the grok CLI's file; returns the refreshes."""
+    cli_path = tmp_path / "auth.json"
+    monkeypatch.setattr(g, "_get_grok_cli_auth_path", lambda: cli_path)
+    monkeypatch.setattr(g, "_get_token_storage_path", lambda: tmp_path / "grok.json")
+    monkeypatch.setattr(g, "_auth", None)
+    monkeypatch.setattr(
+        "gptme.llm.llm_openai._init_openai_client", lambda *a, **k: None
+    )
+    entry = {"key": "old", "refresh_token": "R0", "expires_at": "2020-01-01T00:00:00Z"}
+    cli_path.write_text(json.dumps({g.GROK_AUTH_KEY: entry}), encoding="utf-8")
+    spent: list[str] = []
+
+    def _refresh(refresh_token: str, *_args: object) -> g.SubscriptionAuth:
+        spent.append(refresh_token)
+        if spent.count(refresh_token) > 1:
+            raise ValueError("refresh_token_reused")
+        time.sleep(0.1)
+        auth = g.SubscriptionAuth("new", f"R{len(spent)}", time.time() + 3600)
+        g._save_tokens(auth)
+        return auth
+
+    monkeypatch.setattr(g, "_refresh_access_token", _refresh)
+    return spent
+
+
+def test_grok_concurrent_callers_refresh_once(grok: list[str], tmp_path: Path) -> None:
+    got: list[str] = []
+    calls = [lambda: got.append(g.get_auth().access_token)] * 3
+    threads = [threading.Thread(target=c) for c in [*calls, lambda: g.init(None)]]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+
+    assert got == ["new"] * 3
+    assert grok == ["R0"]
+    # The write-back to the grok CLI has a lock of its own and still happens.
+    assert "R1" in (tmp_path / "auth.json").read_text(encoding="utf-8")
+
+
+def test_grok_waits_for_a_refresh_in_another_process(
+    grok: list[str], tmp_path: Path
+) -> None:
+    fcntl = pytest.importorskip("fcntl")
+    got: list[str] = []
+    with open(tmp_path / "grok.json.lock", "wb") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        thread = threading.Thread(target=lambda: got.append(g.get_auth().access_token))
+        thread.start()
+        thread.join(timeout=0.3)
+        assert thread.is_alive()
+        theirs = g.SubscriptionAuth("theirs", "R9", time.time() + 3600)
+        g._save_tokens(theirs)
+        g._update_grok_cli_tokens(theirs)
+    thread.join(timeout=10)
+
+    assert got == ["theirs"]
+    assert grok == []
