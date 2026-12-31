@@ -508,12 +508,12 @@ def run(scenario: Scenario, args: argparse.Namespace) -> dict:
             if stub:
                 tui.wait_for_message("system", TOOL_TICK, 30)
                 tui.wait_for_message("assistant", "word1 ", 30)
-        except (AssertionError, TimeoutError) as error:
+        except Exception as error:
             if not scenario.scroll:
                 raise
             # New scroll workloads are report-only, including unusable runs.
             # Keep their traces and continue so macOS can establish a baseline.
-            metrics["measurement_error"] = str(error)
+            metrics["measurement_error"] = f"{type(error).__name__}: {error}"
             finished = time.monotonic()
         finally:
             cpu, rss = tui.close()
@@ -533,10 +533,29 @@ def run(scenario: Scenario, args: argparse.Namespace) -> dict:
             metrics.setdefault(
                 "measurement_error", "the event-loop timing hook did not run"
             )
+            unavailable = True
+            events = trace_events(tui)
+        if unavailable:
+            for key in (
+                "delay_ms_median",
+                "delay_ms_p95",
+                "delay_ms_max",
+                "over_250_ms",
+                "pending_no_progress_ms_max",
+                "viewport_moves",
+            ):
+                metrics.pop(key, None)
         metrics.update(
             {
-                "loop_gap_ms_max": round(max(loops), 1) if loops else None,
-                "redraws": sum(e["event"] == "redraw" for e in events),
+                # Full startup traces remain useful when setup fails, but are
+                # not measurements of scrolling. Leave their summary null.
+                "loop_gap_ms_max": round(max(loops), 1)
+                if loops and not unavailable
+                else None,
+                "redraws": sum(e["event"] == "redraw" for e in events)
+                if not unavailable
+                else None,
+                "timeline_scope": "process" if unavailable else "measurement",
                 "timeline": sorted(
                     events
                     + [
@@ -579,6 +598,8 @@ def table(scenarios: dict[str, dict]) -> list[str]:
         cells = [
             str(result[key]) if result.get(key) is not None else "–" for key in COLUMNS
         ]
+        if result.get("measurement_error"):
+            cells = ["unavailable"] + ["–"] * (len(COLUMNS) - 1)
         lines.append(f"| {name} | " + " | ".join(cells) + " |")
     return lines
 
