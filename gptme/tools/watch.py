@@ -1013,7 +1013,14 @@ def _reject_unquoted_operators(raw: str) -> None:
 
 def _join_command(positional: list[str]) -> str:
     """Join command tokens into the command string run by the worker."""
-    return shlex.join(positional)
+    # shlex.join quotes ``~/...``, which stops the shell from expanding it.
+    # The content was parsed with shlex.split, so expand a leading tilde here
+    # like the shell would for an unquoted word.
+    expanded = [
+        os.path.expanduser(token) if token == "~" or token.startswith("~/") else token
+        for token in positional
+    ]
+    return shlex.join(expanded)
 
 
 def _require_safe_command(command: str) -> None:
