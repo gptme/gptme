@@ -125,6 +125,19 @@ def test_later_selector_cannot_drop_another_article(
         assert "Outside noise" not in content
 
 
+@pytest.mark.parametrize("tag", ["main", "div class='content-body'"])
+def test_empty_sibling_does_not_disqualify_content(page: Page, tag: str) -> None:
+    closing_tag = tag.split()[0]
+    page.set_content(
+        f"<body><p>Outside noise</p><{tag}><header><h1>The title</h1></header>"
+        f"<p>Post body</p></{closing_tag}><{tag}></{closing_tag}></body>"
+    )
+    content = _extract_main_content(page)
+    assert "The title" in content
+    assert "Post body" in content
+    assert "Outside noise" not in content
+
+
 def test_multiple_articles_after_spa_wait_are_all_returned(page: Page) -> None:
     page.set_content(
         "<body><script>setTimeout(() => {document.body.innerHTML = "

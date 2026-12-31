@@ -486,12 +486,11 @@ def _extract_main_content(page: Page) -> str:
                 matches = page.query_selector_all(
                     f"{selector}:not({selector} {selector})"
                 )
+                matches = [match for match in matches if match.inner_text().strip()]
                 if len(matches) != 1:
                     required_content.extend(matches)
                     continue
                 elem = matches[0]
-                if not elem.inner_text().strip():
-                    continue
                 # A later wrapper must contain every earlier ambiguous match,
                 # rather than narrowing the page to just one sibling.
                 if required_content and not elem.evaluate(
