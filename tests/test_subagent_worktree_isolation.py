@@ -603,6 +603,9 @@ def test_subagent_parallel_isolation_worktree_creates_per_agent_worktree(
 
     tasks = [("agent-x", "task x"), ("agent-y", "task y")]
     subagent_parallel(tasks, isolation="worktree", workdir=git_repo)
+    # The mocked wait above returns before the real workers finish persisting.
+    for agent_id, _ in tasks:
+        _wait_for_agent(agent_id)
 
     assert len(created) == len(tasks), (
         f"Expected {len(tasks)} worktrees created, got {len(created)}"
