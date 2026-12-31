@@ -326,11 +326,14 @@ class ProviderConfig:
         for key in ("name", "base_url"):
             if not isinstance(getattr(self, key), str):
                 raise TypeError(f"provider {key} must be a string")
-        for key in ("api_key", "api_key_env", "default_model", "tool_format"):
+        for key in ("api_key", "api_key_env", "default_model"):
             val = getattr(self, key)
             if val is not None and not isinstance(val, str):
                 raise TypeError(f"provider {key} must be a string")
-        if self.tool_format not in (None, "markdown", "xml", "tool"):
+        if self.tool_format is not None and (
+            not isinstance(self.tool_format, str)
+            or self.tool_format not in ("markdown", "xml", "tool")
+        ):
             logger.warning(
                 "Ignoring invalid tool_format %r for provider %r "
                 "(expected 'markdown', 'xml', or 'tool')",

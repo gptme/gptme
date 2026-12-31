@@ -4060,7 +4060,9 @@ def _openai_compatible_model_to_modelmeta(
 
     custom_provider = _get_custom_provider_config(provider_name)
     default_tool_format: Any = (
-        custom_provider.tool_format if custom_provider is not None else "tool"
+        custom_provider.tool_format
+        if custom_provider is not None and custom_provider.tool_format is not None
+        else "tool"
     )
     return ModelMeta(
         provider=provider,
