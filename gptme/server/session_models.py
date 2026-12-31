@@ -1447,6 +1447,8 @@ class SessionManager:
         disconnected (``clients`` empty) are evicted once idle past the cutoff,
         including any tool still awaiting confirmation: its owned skill
         invocation is marked abandoned rather than pinning the session forever.
+        While another client has the conversation open, a session with waiting
+        tools stays, since that client shows their approval cards.
         Registered A2A peer workers awaiting approval are retained so the owner
         can approve them without orphaning their durable reservation.
 
@@ -1497,6 +1499,16 @@ class SessionManager:
                     session.last_activity < cutoff
                     and not session.generating
                     and not session.clients
+                    # A reloaded page shows this session's approval cards from
+                    # its own session. Keep them answerable while it is open.
+                    and not (
+                        session.pending_tools
+                        and any(
+                            sibling.clients
+                            for sibling in cls._sessions.values()
+                            if sibling.conversation_id == session.conversation_id
+                        )
+                    )
                 ):
                     to_remove.append(session_id)
                 elif (
