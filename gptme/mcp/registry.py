@@ -778,6 +778,13 @@ class MCPRegistry:
         return None
 
 
+def _printable(text: str) -> str:
+    """Anyone can publish a registry entry, so escape terminal control characters."""
+    from ..config.trust import sanitize_for_prompt
+
+    return sanitize_for_prompt(text, allow_newlines=True)
+
+
 def format_server_list(servers: list[MCPServerInfo]) -> str:
     """
     Format a list of servers for display.
@@ -803,7 +810,7 @@ def format_server_list(servers: list[MCPServerInfo]) -> str:
             output.append(f"   Install: `{server.install_command}`")
         output.append("")
 
-    return "\n".join(output)
+    return _printable("\n".join(output))
 
 
 def format_server_details(server: MCPServerInfo) -> str:
@@ -908,4 +915,4 @@ def format_server_details(server: MCPServerInfo) -> str:
             + ". Load this server with an explicit `url`/`headers` override."
         )
 
-    return "\n".join(output)
+    return _printable("\n".join(output))

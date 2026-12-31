@@ -74,6 +74,7 @@ from ..chat import (
     step,
 )
 from ..commands import execute_cmd, get_command_completer, get_user_commands
+from ..commands.side import SIDE_COMMANDS, run_side_command
 from ..config import ChatConfig, get_config
 from ..constants import (
     DECLINED_CONTENT,
@@ -3195,6 +3196,17 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
         self.dismiss(ElicitationResponse.cancel())
 
 
+def _plain_output(printed: str) -> str:
+    """What a command printed, as plain text.
+
+    The shared rich console chose its colours when stdout was the terminal and
+    keeps using them: `/tokens` showed their codes as text. It also pads its
+    lines to the width of the terminal, which wrapped each of them.
+    """
+    plain = Text.from_ansi(printed).plain
+    return "\n".join(line.rstrip() for line in plain.splitlines()).strip("\n")
+
+
 @dataclass
 class _CommandResult:
     """Outcome of a registry command, handed back to the UI thread."""
@@ -3965,6 +3977,9 @@ class GptmeApp(App):
         self._pending_parent_confirm: (
             tuple[DialogScreen[Any], Callable[[Any], None]] | None
         ) = None
+        # Threads of commands that run beside the turn; they open no dialogs.
+        self._side_threads: set[int] = set()
+        self._side_output_shown = False  # since the agent's last step
         self._parent_visibility: list[tuple[Widget, bool]] = []
         self._parent_scroll: tuple[float, float, bool, bool] | None = None
         # Opened transcripts belong to this TUI, not the model delivery queues.
@@ -4785,6 +4800,8 @@ class GptmeApp(App):
         prev, self._flow_prev = self._flow_prev, kind
         if kind == "step":
             self._turn_step = widget
+            if self._side_output_shown:  # it is above: show the agent's name again
+                self._side_output_shown, prev = False, "other"
         if not self.group_turns or prev not in ("step", "result"):
             if kind == "result":
                 # shown on its own (e.g. after hook output): the block is
@@ -4794,13 +4811,18 @@ class GptmeApp(App):
         if kind == "step":
             widget.add_class("turn-step")
         elif kind == "result":
-            widget.add_class("turn-result")
             step = self._turn_step
             if isinstance(step, AssistantMessage) and msg is not None:
                 call, call_id = _call_index(msg), msg.call_id
                 if slot := step.call_slot(call, call_id, self.tool_format):
+                    widget.add_class("turn-result")
                     step.results.append((step.result_slots.index(slot), msg))
                     return slot
+            if self._side_output_shown:
+                # This line mounts below the side answer, away from its step.
+                # Matched results above still go under their own tool calls.
+                return None
+            widget.add_class("turn-result")
             # e.g. the running tool's line: under the step
             if color := _role_color_hex("assistant"):
                 widget.styles.border_left = ("thick", color)
@@ -5374,8 +5396,13 @@ class GptmeApp(App):
             )
             return
         if self.generating:
+            if cmd in SIDE_COMMANDS:
+                self._start_side_command(text, cmd)
+                return
+            allowed = ", ".join(f"/{c}" for c in sorted(SIDE_COMMANDS))
             self._show_info(
-                "Commands can't run while the agent is working; retry when idle."
+                f"/{cmd} can't run while the agent is working; retry when idle. "
+                f"These can: {allowed}, /display, /log, /quit."
             )
             return
         if cmd == "exit":
@@ -5425,6 +5452,45 @@ class GptmeApp(App):
             thread=True,
             group="command",
         )
+
+    def _show_beside_turn(self, text: str, error: bool) -> None:
+        """Show a side command's output. A tool's result still goes under its
+        call; the agent's next step starts a new block, with its name."""
+        flow = self._flow_prev
+        self._show_info(text, error)
+        self._flow_prev = flow
+        self._side_output_shown = True
+
+    def _start_side_command(self, text: str, cmd: str) -> None:
+        """Run a read-only command beside the running turn, and show its output."""
+        if cmd == "btw":
+            self.notify("Answering your side question…")
+
+        def work() -> None:
+            self._side_threads.add(threading.get_ident())
+            try:
+                output, error = run_side_command(text, self.manager), False
+            except Exception as e:
+                logger.exception("Side command failed")
+                output, error = f"Command failed: {e}", True
+            finally:
+                self._side_threads.discard(threading.get_ident())
+            if self._quitting:
+                return
+            # It appears amid the agent's output: say what it answers.
+            shown = f"{text}\n\n{_plain_output(output)}"
+            # The app can close between the check above and this call.
+            with contextlib.suppress(RuntimeError):
+                self.call_from_thread(self._show_beside_turn, shown, error)
+
+        # A copy of the chat context: the turn is inside the context itself.
+        # A daemon thread, so that quitting does not wait for the model.
+        threading.Thread(
+            target=self._chat_ctx.copy().run,
+            args=(work,),
+            name=f"side-{cmd}",
+            daemon=True,
+        ).start()
 
     def _command_worker(
         self,
@@ -5518,12 +5584,7 @@ class GptmeApp(App):
             return _CommandResult(error=f"Command failed: {e}")
         finally:
             sys.stdin = real_stdin
-        # The shared rich console chose its colours when stdout was the terminal
-        # and keeps using them here: `/tokens` showed their codes as text. It also
-        # pads its lines to the width of the terminal, which wrapped each of them.
-        plain = Text.from_ansi(buf.getvalue()).plain
-        output = "\n".join(line.rstrip() for line in plain.splitlines())
-        return _CommandResult(handled=handled, output=output.strip("\n"))
+        return _CommandResult(handled=handled, output=_plain_output(buf.getvalue()))
 
     def _finish_command(
         self, cmd: str, before: list[Message], result: _CommandResult
@@ -6524,6 +6585,11 @@ class GptmeApp(App):
 
     def _tui_elicit_hook(self, request: ElicitationRequest) -> ElicitationResponse:
         """ELICIT hook; called from the worker thread, blocks on the dialog."""
+        if threading.get_ident() in self._side_threads:
+            # The turn owns the dialogs: one of a command beside it could cover
+            # an approval, or outlive the turn. /feedback then sends nothing and
+            # gives a link instead.
+            return ElicitationResponse(cancelled=True, unavailable=True)
         if request.type == "form":
             asked = False
             secret_form = any(f.type == "secret" for f in request.fields or [])

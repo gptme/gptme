@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..guards._secret_reach import AG_NUMBER
+from ..guards._shell_heredoc import _BASH_BLANKS
 from ..guards.denylist import (
     _HINT_EXPANDED_PATH as _HINT_EXPANDED_PATH,
 )
@@ -1300,6 +1301,11 @@ def is_allowlisted(cmd: str, cwd: Path | None = None) -> bool:
     the command — it falls through to the normal confirmation prompt. See
     ``gptme/tools/shell_flags.py`` for the tables and the rationale.
     """
+    # Bash keeps ``\r``, ``\v``, ``\f`` and the Unicode spaces inside a word, while
+    # ``isspace()``, ``\s`` and ``split()`` below would end the word there.
+    if any(char.isspace() and char not in _BASH_BLANKS for char in cmd):
+        return False
+
     # A command line with more than one heredoc is not modelled by the region
     # finder: a later body can stay unmasked and hide a substitution behind a
     # leading ``#``. Refuse auto-approval rather than risk a bypass.
