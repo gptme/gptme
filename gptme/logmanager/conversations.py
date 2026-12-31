@@ -29,6 +29,7 @@ from ..config.chat import chat_config_lock
 from ..config.user import _back_up_before_reencoding, _read_config_text
 from ..dirs import get_logs_dir
 from ..util.generate_name import display_name_from_id
+from . import conv_index
 from .metadata import METADATA_READ_ERRORS, ConversationMetadata, read_metadata
 
 logger = logging.getLogger(__name__)
@@ -59,23 +60,47 @@ def _format_duration(seconds: float) -> str:
     return f"{secs}s"
 
 
+def _scan_conversation_files(
+    *, include_test: bool = True, logs_dir: Path | None = None
+) -> list[tuple[Path, os.stat_result]]:
+    """Scan conversation directories with ``os.scandir`` (newest first, then by id).
+
+    Avoids ``Path.glob("*/conversation.jsonl")``'s extra stats, skips test/eval
+    directory names before statting, and returns each ``stat_result`` so
+    metadata building does not stat the file again.
+    """
+    logsdir = get_logs_dir() if logs_dir is None else logs_dir
+    entries: list[tuple[float, str, str, os.stat_result]] = []
+    try:
+        with os.scandir(logsdir) as it:
+            for de in it:
+                if not include_test and is_test_conversation_id(de.name):
+                    continue
+                try:
+                    if not de.is_dir(follow_symlinks=True):
+                        continue
+                    conv_path = os.path.join(de.path, "conversation.jsonl")
+                    st = os.stat(conv_path)
+                except OSError:
+                    continue
+                if stat.S_ISREG(st.st_mode):
+                    entries.append((st.st_mtime, de.name, conv_path, st))
+    except OSError:
+        return []
+    entries.sort(key=lambda item: item[:2], reverse=True)
+    return [(Path(conv_path), st) for _, _, conv_path, st in entries]
+
+
 def _conversation_files() -> list[Path]:
     # NOTE: only returns the main conversation, not branches (to avoid duplicates)
     # returns the conversation files sorted by modified time (newest first),
     # then by id, so that the order is the one the server's cursors rely on
-    logsdir = get_logs_dir()
+    return [conv_fn for conv_fn, _ in _scan_conversation_files(include_test=True)]
 
-    def _mtime(f: Path) -> float:
-        try:
-            return f.stat().st_mtime
-        except FileNotFoundError:
-            return 0.0
 
-    return sorted(
-        logsdir.glob("*/conversation.jsonl"),
-        key=lambda f: (_mtime(f), f.parent.name),
-        reverse=True,
-    )
+# Callers (and tests) may monkeypatch these; the cached scan is used only when
+# they are the originals.
+_default_conversation_files = _conversation_files
 
 
 def is_test_conversation_id(conv_id: str) -> bool:
@@ -631,15 +656,30 @@ def _fast_meta(
         return e.value
 
 
-def _meta_from_file(conv_fn: Path, *, detail: bool = True) -> ConversationMeta:
+def _agent_fields(agent_path: Path | None) -> dict[str, Any]:
+    """The ``ConversationMeta`` fields that come from the agent's own config."""
+    config = get_project_config(agent_path, quiet=True) if agent_path else None
+    agent = config.agent if config else None
+    return {
+        "agent_name": agent.name if agent else None,
+        "agent_avatar": agent.avatar if agent else None,
+        "agent_urls": agent.urls if agent else None,
+    }
+
+
+def _meta_from_file(
+    conv_fn: Path, *, detail: bool = True, conv_stat: os.stat_result | None = None
+) -> ConversationMeta:
     """Build ConversationMeta from a single conversation file path.
 
     Reads only that one file — no glob scan over other conversations.
     Used by get_conversations() and get_conversation_meta_direct().
     """
     conv_id = conv_fn.parent.name
-    conv_stat = conv_fn.stat()
+    if conv_stat is None:
+        conv_stat = conv_fn.stat()
     modified = conv_stat.st_mtime
+    read_failed = False
 
     if not detail:
         conv_dir = conv_fn.parent
@@ -649,6 +689,17 @@ def _meta_from_file(conv_fn: Path, *, detail: bool = True) -> ConversationMeta:
             conv_stat.st_ino,
             conv_stat.st_mode,
         )
+        try:
+            fast_result = _fast_meta_cached(
+                str(conv_fn),
+                conv_key,
+                _stat_key(conv_dir / "config.toml"),
+                _stat_key(conv_dir / "metadata.toml"),
+                _workspace_link_key(conv_dir),
+            )
+        except _UncacheableMeta as e:
+            fast_result = e.value
+            read_failed = True
         (
             first_timestamp_opt,
             len_msgs,
@@ -667,13 +718,7 @@ def _meta_from_file(conv_fn: Path, *, detail: bool = True) -> ConversationMeta:
             description,
             tags_tuple,
             pinned_order,
-        ) = _fast_meta(
-            str(conv_fn),
-            conv_key,
-            _stat_key(conv_dir / "config.toml"),
-            _stat_key(conv_dir / "metadata.toml"),
-            _workspace_link_key(conv_dir),
-        )
+        ) = fast_result
         first_timestamp = (
             first_timestamp_opt if first_timestamp_opt is not None else modified
         )
@@ -699,6 +744,7 @@ def _meta_from_file(conv_fn: Path, *, detail: bool = True) -> ConversationMeta:
         )
         assert len(log) <= 1
         first_timestamp = log[0].timestamp.timestamp() if log else modified
+        cfg_exists = _stat_key(conv_fn.parent / "config.toml") is not None
         # Try to get display name from ChatConfig, fallback to folder name
         try:
             chat_config = ChatConfig.from_logdir(conv_fn.parent, create_workspace=False)
@@ -707,36 +753,24 @@ def _meta_from_file(conv_fn: Path, *, detail: bool = True) -> ConversationMeta:
             # every other conversation from listings.
             logger.warning(f"Using default chat config for {conv_id}: {e}")
             chat_config = ChatConfig(workspace=conv_fn.parent.resolve())
+            read_failed = True
+        if cfg_exists and chat_config._logdir is None:
+            read_failed = True
         display_name = chat_config.name or display_name_from_id(conv_id)
         workspace = str(chat_config.workspace)
         agent_path = chat_config.agent
         n_branches = 1 + len(list(conv_fn.parent.glob("branches/*.jsonl")))
-        user_meta = read_metadata(conv_fn.parent)
+        try:
+            user_meta = read_metadata(conv_fn.parent, strict=True)
+        except METADATA_READ_ERRORS:
+            user_meta = ConversationMetadata()
+            read_failed = True
         starred = user_meta.starred
         description = user_meta.description
         tags = user_meta.tags
         pinned_order = user_meta.pinned_order
 
-    agent_project_config = (
-        get_project_config(agent_path, quiet=True) if agent_path else None
-    )
-    agent_name = (
-        agent_project_config.agent.name
-        if agent_project_config and agent_project_config.agent
-        else None
-    )
-    agent_avatar = (
-        agent_project_config.agent.avatar
-        if agent_project_config and agent_project_config.agent
-        else None
-    )
-    agent_urls = (
-        agent_project_config.agent.urls
-        if agent_project_config and agent_project_config.agent
-        else None
-    )
-
-    return ConversationMeta(
+    meta = ConversationMeta(
         id=conv_id,
         name=display_name,
         path=str(conv_fn),
@@ -745,10 +779,8 @@ def _meta_from_file(conv_fn: Path, *, detail: bool = True) -> ConversationMeta:
         messages=len_msgs,
         branches=n_branches,
         workspace=workspace,
-        agent_name=agent_name,
         agent_path=str(agent_path) if agent_path else None,
-        agent_avatar=agent_avatar,
-        agent_urls=agent_urls,
+        **_agent_fields(agent_path),
         model=conv_model,
         total_cost=conv_cost,
         total_input_tokens=conv_input_tokens,
@@ -762,6 +794,10 @@ def _meta_from_file(conv_fn: Path, *, detail: bool = True) -> ConversationMeta:
         tags=tags,
         pinned_order=pinned_order,
     )
+    if read_failed:
+        # Signal to persistent-index callers not to pin a degraded fallback row.
+        object.__setattr__(meta, "_uncacheable", True)
+    return meta
 
 
 def _conversation_dir(logs_dir: PurePath, conv_id: str) -> PurePath | None:
@@ -856,21 +892,75 @@ def get_conversations(
             If False, skips them before scanning any files or loading
             per-conversation config.
     """
+    if _conversation_files is _default_conversation_files:
+        logs_dir = get_logs_dir()
+        scanned = _scan_conversation_files(include_test=include_test, logs_dir=logs_dir)
+        yield from _iter_metas_with_cache(logs_dir, scanned, detail=detail)
+        return
+
     for conv_fn in _conversation_files():
-        conv_id = conv_fn.parent.name
-        if not include_test and is_test_conversation_id(conv_id):
+        if not include_test and is_test_conversation_id(conv_fn.parent.name):
             continue
-        try:
-            meta = _meta_from_file(conv_fn, detail=detail)
-        except FileNotFoundError:
-            # Deleted by another process after the directory scan.
-            continue
-        except OSError as e:
-            # One unreadable entry (mode 000, root-owned 0600, or a directory
-            # named conversation.jsonl) must not take the whole listing down.
-            logger.warning("Skipping unreadable conversation %s: %s", conv_fn, e)
-            continue
-        yield meta
+        meta = _read_meta_or_skip(conv_fn, detail=detail)
+        if meta is not None:
+            yield meta
+
+
+def _read_meta_or_skip(
+    conv_fn: Path, *, detail: bool, conv_stat: os.stat_result | None = None
+) -> ConversationMeta | None:
+    try:
+        return _meta_from_file(conv_fn, detail=detail, conv_stat=conv_stat)
+    except FileNotFoundError:
+        # Deleted by another process after the directory scan.
+        return None
+    except OSError as e:
+        # One unreadable entry (mode 000, root-owned 0600, or a directory
+        # named conversation.jsonl) must not take the whole listing down.
+        logger.warning("Skipping unreadable conversation %s: %s", conv_fn, e)
+        return None
+
+
+def _iter_metas_with_cache(
+    logs_dir: Path,
+    scanned: list[tuple[Path, os.stat_result]],
+    *,
+    detail: bool,
+) -> Generator[ConversationMeta, None, None]:
+    """Yield ConversationMeta for ``scanned``, batching persistent-index reads.
+
+    Lazy: a caller that stops early (``list_conversations``) only builds the
+    metadata it consumed. Unreadable entries are skipped, never cut the page.
+    """
+    conv_index.clean_up_once(logs_dir)
+    batch_size = 64
+    pending: list[tuple[str, ConversationMeta]] = []
+    try:
+        idx = 0
+        while idx < len(scanned):
+            batch = scanned[idx : idx + batch_size]
+            idx += len(batch)
+            batch_size = 256
+            cached = conv_index.get_cached_metas(logs_dir, batch, detail=detail)
+            for conv_fn, st in batch:
+                meta = cached.get(conv_fn.parent.name)
+                if meta is None:
+                    sig = conv_index.meta_signature(conv_fn.parent, st, detail=detail)
+                    meta = _read_meta_or_skip(conv_fn, detail=detail, conv_stat=st)
+                    if meta is None:
+                        continue
+                    if not getattr(meta, "_uncacheable", False):
+                        pending.append((sig, meta))
+                yield meta
+            if len(pending) >= 256:
+                conv_index.put_cached_metas(logs_dir, pending, detail=detail)
+                pending = []
+    finally:
+        if pending:
+            conv_index.put_cached_metas(logs_dir, pending, detail=detail)
+
+
+_default_get_conversations = get_conversations
 
 
 def get_user_conversations(
@@ -878,6 +968,9 @@ def get_user_conversations(
 ) -> Generator[ConversationMeta, None, None]:
     """Returns all user conversations, excluding ones used for testing, evals, etc."""
     yield from get_conversations(detail=detail, include_test=False)
+
+
+_default_get_user_conversations = get_user_conversations
 
 
 def list_conversations(
@@ -1031,6 +1124,7 @@ def remove_conversation_dir(conv_dir: Path) -> None:
         conv_dir.unlink()
     else:
         shutil.rmtree(conv_dir)
+    conv_index.forget_conversation(conv_dir)
 
 
 def delete_conversation(conv_id: str) -> bool:
