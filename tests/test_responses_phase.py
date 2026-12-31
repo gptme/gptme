@@ -1153,3 +1153,22 @@ def test_review_attachments_decline_text_only_replay(
                 assert json.loads(calls[0]["arguments"]) == {"command": "pwd"}
         # Preparation must not mutate the original message's attachments.
         assert attached.files == ([image] if attachment == "files" else [])
+
+
+@pytest.mark.parametrize("provider", ["sdk", "subscription"])
+@pytest.mark.parametrize("source", ["both", "terminal"])
+def test_stream_message_boundaries_match_chat(
+    monkeypatch: pytest.MonkeyPatch, provider: str, source: str
+) -> None:
+    first = _message("I will check ", "commentary")
+    first["content"].append(
+        {"type": "output_text", "text": "the files.", "annotations": []}
+    )
+    items = [first, _message("## Results", "final_answer", 1)]
+    chat = _generate(monkeypatch, "sdk_nonstream", items, "terminal")
+    streamed = _generate(monkeypatch, provider, items, source)
+
+    assert streamed.content == chat.content == "I will check the files.\n## Results"
+    assert _prepare(streamed, provider, with_call=False) == _prepare(
+        chat, provider, with_call=False
+    )
