@@ -5,7 +5,10 @@ import copy
 import socket
 import threading
 import time
+from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+from typing import Any, NoReturn
 from unittest.mock import Mock
 
 import httpx
@@ -733,6 +736,77 @@ def test_huge_api_timeout_is_accepted_by_a_socket(raw):
         ours.settimeout(parse_api_timeout(raw, None))
         theirs.send(b"x")
         assert ours.recv(1) == b"x"
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["chat", "stream"])
+@pytest.mark.parametrize(
+    "guard",
+    ["last-attempt", "last-request", "strict-budget", "permanent", "replay-disabled"],
+)
+@pytest.mark.parametrize("cancel", [False, True], ids=["provider-error", "cancelled"])
+def test_inflight_cancel_wins_over_retry_eligibility(
+    monkeypatch: pytest.MonkeyPatch, stream: bool, guard: str, cancel: bool
+) -> None:
+    """reply() must surface cancellation even when the error cannot be retried."""
+    from gptme.llm import request_cancel, request_limits
+
+    if guard == "last-attempt":
+        monkeypatch.setattr(recovery, "get_max_retries", lambda: 1)
+    error = (
+        ValueError("not transient") if guard == "permanent" else httpx.ReadError("cut")
+    )
+    calls: list[int] = []
+    notices: list[recovery.RetryNotice] = []
+    wait = Mock(return_value=False)
+    monkeypatch.setattr(recovery, "backoff_wait", wait)
+
+    def generate(*args: Any, **kwargs: Any) -> NoReturn:
+        calls.append(1)
+        # Actual adapters reserve each send, including fallback sends sharing
+        # one generation attempt. Exhaust that ceiling inside the request.
+        for _ in range(3 if guard == "last-request" else 1):
+            recovery.reserve_recovery_request()
+        if guard == "strict-budget":
+            client = Mock(base_url="https://openrouter.ai/api/v1", max_retries=0)
+            client._client.follow_redirects = False
+            for _ in range(2):
+                request_limits.reserve_request(client, "openrouter", {})
+        if cancel:
+            request_cancel.abort_thread(threading.current_thread())
+        raise error
+
+    def generate_stream() -> Generator[str, None, None]:
+        generate()
+        yield ""  # The failure happens while consuming the provider stream.
+
+    monkeypatch.setattr(llm, "_chat_complete", generate)
+    monkeypatch.setattr(
+        llm,
+        "_stream",
+        lambda *a, **kw: llm._StreamWithMetadata(generate_stream(), MODEL),
+    )
+    request_cancel.bind_thread_request_cancel()
+    try:
+        with (
+            recovery.recovery_scope(),
+            recovery.recovery_notifications(notices.append),
+            request_limits.request_limits("openrouter/test", 1024, 2)
+            if guard == "strict-budget"
+            else nullcontext(),
+            recovery.recovery_disabled()
+            if guard == "replay-disabled"
+            else nullcontext(),
+        ):
+            expected = request_cancel.RequestAborted if cancel else type(error)
+            with pytest.raises(expected) as caught:
+                llm.reply([Message("user", "hi")], MODEL, stream=stream)
+            if not cancel:
+                assert caught.value is error
+    finally:
+        request_cancel.release_thread_request_cancel()
+    assert calls == [1] and notices == []
+    wait.assert_not_called()
+    assert not recovery.recovery_active()
 
 
 def test_subagent_cancel_during_the_request_is_not_reported_as_a_retry(monkeypatch):
