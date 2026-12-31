@@ -242,6 +242,7 @@ def _run_one_prompt(
 
     cmd = [
         sys.executable,
+        "-P",  # Never import from the directory it starts in.
         "-m",
         "gptme",
         "--non-interactive",
