@@ -296,8 +296,8 @@ def cmd_undo(ctx: CommandContext) -> None:
     # The chat loop waits for the user instead of answering what is last now.
     ctx.manager.undone_to = turn_messages(ctx.manager.log)
     # Making room for one take-back must not drop the others, nor the rest of a
-    # partly undone turn, which is offered below.
-    offered = (*turns, partial[0]) if partial else tuple(turns)
+    # partly undone turn, which is named below.
+    offered = (*turns, part[1]) if part else tuple(turns)
     for turn in turns:
         for command_line in file_history.commands_in_turn(
             messages, turn, from_index=cut

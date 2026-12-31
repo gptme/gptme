@@ -103,13 +103,18 @@ def turn_compacted_away(history, removed) -> tuple[str, int] | None:
     """
     from .content import is_message_command
 
-    keys = {(m.role, m.timestamp) for m in removed}
-    turn = None
-    for i, m in enumerate(history):
+    # Matched from the end: messages from before gptme stored timestamps share one.
+    start = len(history)
+    for m in reversed(removed):
+        for i in range(start - 1, -1, -1):
+            if (history[i].role, history[i].timestamp) == (m.role, m.timestamp):
+                start = i
+                break
+    if start == len(history):
+        return None
+    for m in reversed(history[: start + 1]):
         if m.role == "user" and not is_message_command(m.content):
-            turn = m.timestamp.strftime("%Y%m%dT%H%M%S%f")
-        if (m.role, m.timestamp) in keys:
-            return (turn, i) if turn else None
+            return m.timestamp.strftime("%Y%m%dT%H%M%S%f"), start
     return None
 
 

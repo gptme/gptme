@@ -4,6 +4,7 @@ import errno
 import os
 import sys
 import time
+from datetime import datetime, timezone
 
 import pytest
 
@@ -379,7 +380,7 @@ def test_undo_names_what_stays_of_a_compacted_turn(
 
     monkeypatch.setattr("sys.stdin.isatty", lambda: False)
     early = tmp_path / "early.txt"
-    write_text_preserving_original(early, "new\n", newline="\n")
+    write(early, "new\n")
     manager.append(Message("assistant", "```shell\ntouch summarised.txt\n```"))
     # The view keeps neither the message that started the turn nor that command.
     manager.create_view("compacted-001", [Message("system", "Summary so far.")])
@@ -407,13 +408,65 @@ def test_undoing_a_whole_turn_after_compaction_names_no_earlier_one(
     from gptme.commands.session import cmd_undo
 
     monkeypatch.setattr("sys.stdin.isatty", lambda: False)
-    write_text_preserving_original(tmp_path / "early.txt", "new\n", newline="\n")
+    write(tmp_path / "early.txt", "new\n")
     manager.create_view("compacted-001", [Message("system", "Summary so far.")])
     manager.switch_view("compacted-001")
     manager.append(Message("user", "next"))
+    write(tmp_path / "late.txt", "new\n")
     manager.append(Message("assistant", "ok"))
     cmd_undo(CommandContext(args=["2"], full_args="2", manager=manager))
-    assert "early.txt" not in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "early.txt" not in out
+    assert out.count("late.txt") == 1 and "which stay as they are" not in out
+
+
+def test_taking_back_a_turn_keeps_the_files_of_a_compacted_one(
+    manager, tmp_path, monkeypatch, capsys
+):
+    """After two weeks, room for the newer turn must not come from the older."""
+    from gptme.commands.base import CommandContext
+    from gptme.commands.session import cmd_undo
+    from gptme.config import trust
+
+    a, b = tmp_path / "a.txt", tmp_path / "b.txt"
+    a.write_text("a0\n")
+    b.write_text("b0\n")
+    write(a, "a1\n")
+    first = current_turn(manager)
+    manager.create_view("compacted-001", [Message("system", "Summary so far.")])
+    manager.switch_view("compacted-001")
+    manager.append(Message("assistant", "done"))
+    manager.append(Message("user", "second"))
+    write(b, "b1\n")
+    old = time.time() - file_history.MAX_AGE_SECONDS - 10
+    for turn_dir in (manager.logdir / file_history.HISTORY_DIR).iterdir():
+        os.utime(turn_dir, (old, old))
+    monkeypatch.setattr("gptme.util.prompt.prompt_alert", lambda _: "y")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(trust, "_prompts_disabled", False)
+
+    cmd_undo(CommandContext(args=["2"], full_args="2", manager=manager))
+    assert (a.read_text(), b.read_text()) == ("a1\n", "b0\n")
+    assert str(a.resolve()) in capsys.readouterr().out
+    file_history.take_back(manager.logdir, first)
+    assert a.read_text() == "a0\n"
+
+
+def test_a_compacted_turn_with_equal_timestamps_starts_at_the_removed_part():
+    stamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    history = [
+        Message("user", "first", timestamp=stamp),
+        Message("assistant", "one", timestamp=stamp),
+        Message("user", "second", timestamp=stamp),
+        Message("assistant", "two", timestamp=stamp),
+        Message("assistant", "three", timestamp=stamp),
+    ]
+    notice = Message("system", "only in the view")
+    turn = stamp.strftime("%Y%m%dT%H%M%S%f")
+    find = file_history.turn_compacted_away
+    assert find(history, [notice, history[-1]]) == (turn, 4)
+    assert find(history, history[-2:]) == (turn, 3)
+    assert find(history, [notice]) is None
 
 
 def test_turns_of_tail_cuts_only_the_turn_it_enters():
