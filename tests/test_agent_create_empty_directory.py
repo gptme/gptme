@@ -282,7 +282,7 @@ def test_concurrent_descendants_survive_publication(
     inode = dest.stat().st_ino
     other = tmp_path / "other"
     other.write_text("theirs")
-    real_mkdir, real_copyfileobj = Path.mkdir, shutil.copyfileobj
+    real_mkdir, real_copyfileobj = os.mkdir, shutil.copyfileobj
     real_copystat = shutil.copystat
     inserted = False
     target = dest / "scripts" / ("theirs" if collision == "rollback" else "fork.sh")
@@ -290,7 +290,10 @@ def test_concurrent_descendants_survive_publication(
     def mkdir_then_add_descendant(path, *args, **kwargs):
         nonlocal inserted
         result = real_mkdir(path, *args, **kwargs)
-        if path == dest / "scripts" and not inserted:
+        if (
+            Path(path) == dest / "scripts"
+            or (path == "scripts" and kwargs.get("dir_fd") is not None)
+        ) and not inserted:
             inserted = True
             if collision == "directory":
                 target.mkdir()
@@ -313,7 +316,7 @@ def test_concurrent_descendants_survive_publication(
             raise OSError(errno.ENOSPC, "disk full after publishing scripts")
         return real_copystat(src, dst, follow_symlinks=follow_symlinks)
 
-    monkeypatch.setattr(Path, "mkdir", mkdir_then_add_descendant)
+    monkeypatch.setattr(os, "mkdir", mkdir_then_add_descendant)
     monkeypatch.setattr(shutil, "copyfileobj", fail_after_scripts)
     monkeypatch.setattr(shutil, "copystat", fail_old_copy_after_scripts)
     with pytest.raises(WorkspaceError, match="Failed to move the workspace"):
@@ -484,3 +487,111 @@ def test_readonly_fork_output_success_and_rollback(
         # Permit pytest to clean up even when demonstrating the original bug.
         for path in tmp_path.rglob("readonly"):
             path.chmod(0o755)
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory descriptors")
+@pytest.mark.parametrize("fork_command", [None, "./scripts/fork.sh {path} {name}"])
+@pytest.mark.parametrize("timing", ["listing", "opening"])
+def test_parent_replacement_does_not_redirect_descendant_publication(
+    tmp_path: Path, monkeypatch, fork_command: str | None, timing: str
+):
+    """Keep publication in the directory we opened, not a replacement link."""
+    import builtins
+    from pathlib import Path
+
+    tpl = _template(tmp_path, '#!/bin/sh\nset -e\ncp -r . "$1"\n')
+    private = tpl / "private"
+    private.mkdir(mode=0o700)
+    (private / "fixture").write_text("synthetic fixture")
+    subprocess.run(["git", "-C", str(tpl), "add", "."], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(tpl),
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@e.com",
+            "commit",
+            "-qm",
+            "fixture",
+        ],
+        check=True,
+    )
+    dest = tmp_path / "agent"
+    dest.mkdir()
+    target = dest / "private"
+    other = tmp_path / "unrelated"
+    other.mkdir()
+    original_iterdir = Path.iterdir
+    real_copy = shutil.copyfileobj
+    real_open = builtins.open
+    outside_writes = []
+    replaced = False
+
+    def observe_copy(src, dst, length=0):
+        if Path(dst.name) == target / "fixture":
+            outside_writes.append((other / "fixture").exists())
+        return real_copy(src, dst, length)
+
+    def replace_parent():
+        nonlocal replaced
+        replaced = True
+        target.rename(tmp_path / "original-directory")
+        target.symlink_to(other, target_is_directory=True)
+
+    def list_source_then_replace(path):
+        if (
+            timing == "listing"
+            and path.name == "private"
+            and path != target
+            and target.exists()
+            and not replaced
+        ):
+            replace_parent()
+        return original_iterdir(path)
+
+    def open_then_replace(path, *args, **kwargs):
+        if timing == "opening" and path == target / "fixture" and not replaced:
+            replace_parent()
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "iterdir", list_source_then_replace)
+    monkeypatch.setattr(builtins, "open", open_then_replace)
+    monkeypatch.setattr(shutil, "copyfileobj", observe_copy)
+    with pytest.raises(WorkspaceError, match="Failed to move the workspace"):
+        _create(tpl, dest, fork_command=fork_command)
+    assert replaced
+    assert not any(outside_writes)
+    assert list(other.iterdir()) == []
+    assert target.is_symlink()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("fork_command", [None, "./scripts/fork.sh {path} {name}"])
+def test_cancelled_publication_rolls_back_and_can_retry(
+    tmp_path: Path, monkeypatch, fork_command: str | None
+):
+    from pathlib import Path
+
+    tpl = _template(tmp_path, '#!/bin/sh\nset -e\ncp -r . "$1"\n')
+    dest = tmp_path / "agent"
+    dest.mkdir()
+    real_copy = shutil.copyfileobj
+
+    def cancel(src, dst, length=0):
+        if Path(dst.name) == dest / "gptme.toml":
+            dst.write(b"partial")
+            raise KeyboardInterrupt
+        return real_copy(src, dst, length)
+
+    with monkeypatch.context() as m:
+        m.setattr(shutil, "copyfileobj", cancel)
+        with pytest.raises(KeyboardInterrupt):
+            _create(tpl, dest, fork_command=fork_command)
+    assert list(dest.iterdir()) == []
+    assert not list(tmp_path.glob(".agent.*"))
+    _create(tpl, dest, fork_command=fork_command)
+    assert (dest / "gptme.toml").is_file()

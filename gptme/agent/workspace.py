@@ -319,7 +319,13 @@ def _move_contents_into(src: Path, dest: Path) -> None:
     """
     if not _is_empty_dir(dest):
         raise WorkspaceError(f"Destination path is no longer empty: {dest}")
-    created: list[tuple[Path, os.stat_result]] = []
+    created: dict[Path, os.stat_result] = {}
+    anchored = os.name != "nt" and os.open in os.supports_dir_fd
+    directory_flags = os.O_RDONLY
+    if anchored:
+        directory_flags |= os.O_DIRECTORY | os.O_NOFOLLOW
+    root_identity = dest.lstat()
+    root_fd = os.open(dest, directory_flags) if anchored else None
 
     def copy_metadata(entry: Path, descriptor: int) -> None:
         # Never chmod/utime a pathname after copying: it may now name someone
@@ -331,96 +337,143 @@ def _move_contents_into(src: Path, dest: Path) -> None:
         if os.utime in os.supports_fd:
             os.utime(descriptor, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
 
-    def check_identity(target: Path, original: os.stat_result) -> None:
-        current = target.lstat()
-        if (current.st_dev, current.st_ino) != (original.st_dev, original.st_ino):
+    def target_stat(target: Path, parent_fd: int | None) -> os.stat_result:
+        if parent_fd is None:
+            return target.lstat()
+        return os.stat(target.name, dir_fd=parent_fd, follow_symlinks=False)
+
+    def check_identity(
+        target: Path, original: os.stat_result, parent_fd: int | None = None
+    ) -> None:
+        if not os.path.samestat(original, target_stat(target, parent_fd)):
             raise FileExistsError(
                 errno.EEXIST, "Destination entry changed", str(target)
             )
 
-    def copy_entry(entry: Path, target: Path) -> None:
+    def copy_entry(entry: Path, target: Path, parent_fd: int | None) -> None:
+        # On POSIX, all destination operations are relative to the containing
+        # directory's open descriptor. A renamed/replaced ancestor cannot
+        # redirect creation, metadata changes, or rollback into another tree.
+        name = target if parent_fd is None else target.name
         if entry.is_symlink():
-            target.symlink_to(os.readlink(entry), target_is_directory=entry.is_dir())
-            created.append((target, target.lstat()))
+            os.symlink(
+                os.readlink(entry),
+                name,
+                target_is_directory=entry.is_dir(),
+                dir_fd=parent_fd,
+            )
+            created[target] = target_stat(target, parent_fd)
         elif entry.is_dir():
-            target.mkdir(mode=0o700)
-            original = target.lstat()
-            created.append((target, original))
-            for child in sorted(entry.iterdir()):
-                copy_entry(child, target / child.name)
-            if os.name != "nt":
-                # Windows cannot open directories this way; keep its defaults.
-                descriptor = os.open(
-                    target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-                )
-                try:
-                    check_identity(target, original)
-                    opened = os.fstat(descriptor)
-                    if (opened.st_dev, opened.st_ino) != (
-                        original.st_dev,
-                        original.st_ino,
-                    ):
-                        raise FileExistsError(
-                            errno.EEXIST, "Destination entry changed", str(target)
-                        )
+            os.mkdir(name, mode=0o700, dir_fd=parent_fd)
+            original = target_stat(target, parent_fd)
+            created[target] = original
+            descriptor = (
+                os.open(name, directory_flags, dir_fd=parent_fd) if anchored else None
+            )
+            try:
+                if descriptor is not None and not os.path.samestat(
+                    original, os.fstat(descriptor)
+                ):
+                    raise FileExistsError(
+                        errno.EEXIST, "Destination entry changed", str(target)
+                    )
+                for child in sorted(entry.iterdir()):
+                    check_identity(target, original, parent_fd)
+                    copy_entry(child, target / child.name, descriptor)
+                check_identity(target, original, parent_fd)
+                if descriptor is not None:
                     copy_metadata(entry, descriptor)
-                finally:
+            finally:
+                if descriptor is not None:
                     os.close(descriptor)
         else:
             # Keep the exclusive descriptor open for contents AND metadata.
             with open(
-                target, "xb", opener=lambda path, flags: os.open(path, flags, 0o600)
+                target,
+                "xb",
+                opener=lambda path, flags: os.open(
+                    name, flags, 0o600, dir_fd=parent_fd
+                ),
             ) as output:
                 original = os.fstat(output.fileno())
-                created.append((target, original))
+                created[target] = original
                 with entry.open("rb") as source:
                     shutil.copyfileobj(source, output)
                 output.flush()
                 copy_metadata(entry, output.fileno())
-                check_identity(target, original)
+                check_identity(target, original, parent_fd)
+
+    def open_owned_parent(target: Path) -> int:
+        """Reopen only our unchanged ancestors, with owner access for rollback."""
+        assert root_fd is not None
+        descriptor = os.dup(root_fd)
+        parent = dest
+        try:
+            for component in target.relative_to(dest).parts[:-1]:
+                parent = parent / component
+                child_fd = os.open(component, directory_flags, dir_fd=descriptor)
+                try:
+                    current = os.fstat(child_fd)
+                    if not os.path.samestat(created[parent], current):
+                        raise FileExistsError(
+                            errno.EEXIST, "Destination entry changed", str(parent)
+                        )
+                    if os.chmod in os.supports_fd:
+                        os.chmod(child_fd, stat.S_IMODE(current.st_mode) | 0o700)
+                except BaseException:
+                    os.close(child_fd)
+                    raise
+                os.close(descriptor)
+                descriptor = child_fd
+            return descriptor
+        except BaseException:
+            os.close(descriptor)
+            raise
 
     try:
+        if root_fd is not None and not os.path.samestat(
+            root_identity, os.fstat(root_fd)
+        ):
+            raise FileExistsError(
+                errno.EEXIST, "Destination directory changed", str(dest)
+            )
         for entry in sorted(src.iterdir()):
-            copy_entry(entry, dest / entry.name)
-    except OSError as e:
-        # Metadata may already have made an owned directory read-only. Restore
-        # owner access top-down before unlinking children, but never chmod a
-        # replacement (including a symlink) through its pathname.
-        if os.name != "nt" and os.chmod in os.supports_fd:
-            for target, original in created:
-                if not stat.S_ISDIR(original.st_mode):
-                    continue
-                try:
-                    descriptor = os.open(
-                        target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-                    )
-                    try:
-                        if os.path.samestat(original, os.fstat(descriptor)):
-                            os.chmod(descriptor, stat.S_IMODE(original.st_mode) | 0o700)
-                    finally:
-                        os.close(descriptor)
-                except OSError:
-                    pass  # The removal pass below reports cleanup failures.
-        for target, original in reversed(created):
+            copy_entry(entry, dest / entry.name, root_fd)
+        check_identity(dest, root_identity)
+    except BaseException as e:
+        # Roll back cancellations too, but preserve their original exception.
+        for target, original in reversed(created.items()):
+            parent_fd = None
             try:
-                current = target.lstat()
-                if (current.st_dev, current.st_ino) != (
-                    original.st_dev,
-                    original.st_ino,
-                ):
+                if anchored:
+                    parent_fd = open_owned_parent(target)
+                if not os.path.samestat(original, target_stat(target, parent_fd)):
                     continue  # An entry replacing ours is not ours to remove.
+                name = target if parent_fd is None else target.name
                 if stat.S_ISDIR(original.st_mode):
-                    target.rmdir()  # Never recursively remove unowned additions.
+                    os.rmdir(name, dir_fd=parent_fd)  # Keep unowned additions.
                 else:
-                    target.unlink()
+                    os.unlink(name, dir_fd=parent_fd)
             except OSError as cleanup_error:
                 if cleanup_error.errno not in (
                     errno.ENOENT,
                     errno.ENOTEMPTY,
                     errno.EEXIST,
+                    errno.ENOTDIR,
+                    errno.ELOOP,
                 ):
                     logger.warning("Could not clean up %s: %s", target, cleanup_error)
-        raise WorkspaceError(f"Failed to move the workspace into {dest}: {e}") from e
+            finally:
+                if parent_fd is not None:
+                    os.close(parent_fd)
+        if isinstance(e, OSError):
+            raise WorkspaceError(
+                f"Failed to move the workspace into {dest}: {e}"
+            ) from e
+        raise
+    finally:
+        if root_fd is not None:
+            os.close(root_fd)
 
 
 def create_workspace_structure(path: Path, agent_name: str) -> Path:
