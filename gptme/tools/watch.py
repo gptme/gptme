@@ -189,6 +189,9 @@ def _start(
 
     The terminal sends Ctrl-C to gptme's whole process group. Interrupting an
     answer must not end a command that was started to run in the background.
+
+    Call it on the watch's own thread: a Ctrl-C lands on the thread that arms
+    the watch, and could leave a command running that nothing knows about.
     """
     from .shell import _record_shell_pgid
 
@@ -690,6 +693,12 @@ class _StreamLines:
             self.buffer.clear()
 
 
+def _start_stream(watch: Watch, command: str) -> None:
+    proc = _start(watch, command, stderr=subprocess.DEVNULL, bufsize=1)
+    if proc is not None:
+        _poll_stream(watch, proc)
+
+
 def _poll_stream(watch: Watch, proc: subprocess.Popen[str]) -> None:
     """Each stdout line is an event; process exit ends the watch.
 
@@ -810,6 +819,12 @@ def _poll_stream(watch: Watch, proc: subprocess.Popen[str]) -> None:
         _kill_proc(proc)
     _stop_reader()
     _fire(watch, f"stream ended (rc={proc.returncode})")
+
+
+def _start_run(watch: Watch, command: str) -> None:
+    proc = _start(watch, command)
+    if proc is not None:
+        _poll_run(watch, proc)
 
 
 def _poll_run(watch: Watch, proc: subprocess.Popen[str]) -> None:
@@ -1003,13 +1018,17 @@ def _poll_tmux(
 
 
 def _spawn(watch: Watch, target, *args) -> "Message":
-    _register(watch)
     context = copy_context()
     t = threading.Thread(
         target=context.run, args=(_watch_thread, watch, target, *args), daemon=True
     )
     watch.thread = t
-    t.start()
+    try:
+        _register(watch)
+        t.start()
+    except BaseException:  # Ctrl-C while arming: leave nothing half started
+        _cancel(watch)
+        raise
     return Message(
         "system",
         (
@@ -1578,13 +1597,7 @@ def _watch(
         if verb == "until":
             every = _parse_duration(opts.get("every", "30s"))
             return _spawn(w, _poll_until, command, every)
-        if verb == "run":
-            proc = _start(w, command)
-            assert proc is not None  # nobody can cancel it yet
-            return _spawn(w, _poll_run, proc)
-        proc = _start(w, command, stderr=subprocess.DEVNULL, bufsize=1)
-        assert proc is not None
-        return _spawn(w, _poll_stream, proc)
+        return _spawn(w, _start_run if verb == "run" else _start_stream, command)
 
     if verb == "tmux":
         opts, positional = _parse_opts(rest, _watch_opt_names_for(verb))

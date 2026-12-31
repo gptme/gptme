@@ -1,9 +1,12 @@
 """What a watch starts: Ctrl-C leaves it alone, cancel and exit stop all of it."""
 
+import contextlib
 import os
 import shlex
+import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Generator
 from pathlib import Path
@@ -46,7 +49,14 @@ def _gone(pid: int) -> bool:
         os.kill(pid, 0)
     except ProcessLookupError:
         return True
-    return False
+    # In a container nothing may reap an orphan: ended, but still in the list.
+    state = subprocess.run(
+        ["ps", "-o", "stat=", "-p", str(pid)],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+    return state.startswith("Z")
 
 
 def _child_command(pidfile: Path, *, ignore_term: bool = False) -> str:
@@ -89,6 +99,52 @@ def test_cancel_stops_a_child_that_ignores_sigterm(tmp_path: Path):
     child = int(pidfile.read_text())
     _watch(f"cancel {out.content.split()[2]}")
     assert _wait_until(lambda: _gone(child)), "cancelled, but still running"
+
+
+@pytest.mark.parametrize("verb", ["run", "stream", "until"])
+def test_ctrl_c_while_arming_leaves_no_unknown_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verb: str
+):
+    """Ctrl-C lands on the arming thread, even right after the command started."""
+    arming = threading.current_thread()
+    started: list[subprocess.Popen] = []
+    popen = subprocess.Popen
+
+    def interrupted_popen(*args, **kwargs):
+        proc = popen(*args, **kwargs)
+        started.append(proc)
+        if threading.current_thread() is arming:
+            raise KeyboardInterrupt
+        return proc
+
+    monkeypatch.setattr(watch.subprocess, "Popen", interrupted_popen)
+    try:
+        with contextlib.suppress(KeyboardInterrupt):
+            _watch(f"{verb} sleep 60")
+        assert _wait_until(lambda: bool(started))
+        watch._stop_watches()
+        assert _wait_until(lambda: started[0].poll() is not None), "still running"
+    finally:
+        for proc in started:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+
+
+def test_ctrl_c_before_the_thread_starts_leaves_no_armed_watch(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    def interrupted_start(self):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setattr(threading.Thread, "start", interrupted_start)
+        with pytest.raises(KeyboardInterrupt):
+            _watch("run sleep 60")
+    (w,) = watch._watches.values()
+    assert w.status == "cancelled"
+    assert w.proc is None
+    w.thread = None  # never started, so the fixture can't join it
 
 
 def _leaving_command(pidfile: Path, code: int = 0) -> str:
