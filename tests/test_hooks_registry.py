@@ -1120,14 +1120,21 @@ def test_async_hook_does_not_swallow_typeerror(caplog):
         func=buggy_async_hook,
         async_mode=True,
     )
+
+    def hook_error_logged() -> bool:
+        return any(
+            "buggy-async" in r.getMessage() and "Error in async hook" in r.getMessage()
+            for r in caplog.records
+        )
+
     with caplog.at_level(logging.ERROR, logger="gptme.hooks.registry"):
         list(reg.trigger(HookType.SESSION_START))
-        # The hook runs in a background thread: wait for its log, not a fixed time
+        # The hook runs in a background thread: wait for its own message, since
+        # another thread may log something first
         deadline = time.monotonic() + 5
-        while not caplog.records and time.monotonic() < deadline:
+        while not hook_error_logged() and time.monotonic() < deadline:
             time.sleep(0.01)
 
-    assert any(
-        "buggy-async" in r.message and "Error in async hook" in r.message
-        for r in caplog.records
-    ), f"Expected error log for buggy-async, got: {[r.message for r in caplog.records]}"
+    assert hook_error_logged(), (
+        f"Expected error log for buggy-async, got: {[r.message for r in caplog.records]}"
+    )
