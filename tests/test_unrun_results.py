@@ -291,6 +291,55 @@ def ran(command, output="", code=0):
 
 
 @pytest.mark.parametrize(
+    "reply",
+    [
+        "<shell>cat queue.py</shell>",
+        "I look.\n\n<shell>\nls\ncat queue.py\n</shell>\n",
+        '<save path="a.py">\nprint(1)\n</save>',
+        "<think>\nI read it.\n</think>\n\n<shell>\nls\n</shell>",
+        "```text\na\n```\n\n<shell>ls</shell>",
+        "<shell cat queue.py>\n<shell cat cues.txt>",
+    ],
+)
+def test_a_call_written_as_a_tag_is_asked_for_again(reply):
+    note = correction_after_step(chat(reply, tool_format="markdown"))
+    assert note is not None
+    assert (note.metadata or {}).get("unrun_correction") == "tag"
+    assert "nothing ran" in note.content
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Use the `<shell>` tag, and close it with </shell>",
+        "```html\n<shell>ls</shell>\n```",
+        "<section>\nHello\n</section>",
+        "Usage:\n<shell>",
+        "It is written <shell ls>",
+        "a.sh <shell script>",
+        "<shell>ls</shell> is how the page marks a command.",
+        "Done.\n<think>\n<shell>ls</shell>",
+        f"{CALL}\n\n<shell>ls</shell>",
+    ],
+)
+def test_a_tag_that_is_no_attempted_call_is_left_alone(reply):
+    assert correction_after_step(chat(reply, tool_format="markdown")) is None
+
+
+def test_a_tag_is_not_judged_in_another_tool_format():
+    assert correction_after_step(chat("<shell>ls</shell>", tool_format="tool")) is None
+
+
+def test_a_model_that_keeps_writing_tags_ends_its_turn():
+    log = chat("<shell>ls</shell>", tool_format="markdown")
+    for _ in range(2):
+        note = correction_after_step(log)
+        assert note is not None
+        log += [note, log[-1]]
+    assert correction_after_step(log) is None
+
+
+@pytest.mark.parametrize(
     "history",
     [
         [],
