@@ -1674,7 +1674,7 @@ class ToolUse:
             after = 0
             for tooluse in tool_use_nodes:
                 after = cls._find_tag(content, "tool-use", after) or after
-                for child in tooluse:
+                for child in tooluse.iterchildren(_lxml_etree.Element):  # no comments
                     tool_name = child.tag
                     args = list(child.attrib.values())
                     # Use itertext() to capture text across child elements
