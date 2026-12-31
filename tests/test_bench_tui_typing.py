@@ -227,7 +227,7 @@ def test_scroll_waits_for_pty_receipt_even_when_child_redraws_are_healthy(
         }
     ]
     tui.trace = tmp_path / "timings.jsonl"
-    # The UI submitted frames and had healthy heartbeat gaps all along.
+    # Child redraws continue on schedule, but their delivery is delayed.
     tui.trace.write_text(
         "\n".join(
             json.dumps(
@@ -276,6 +276,7 @@ def test_retry_preserves_the_first_stalled_trace(
     tmp_path, monkeypatch, second_delay, expected_exit
 ):
     output = tmp_path / "report.json"
+    monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(tmp_path / "tokenizer"))
     attempts = iter(
         [
             {"delay_ms_max": 3000, "timeline": [{"event": "loop", "gap_ms": 2990}]},
@@ -305,3 +306,40 @@ def test_retry_preserves_the_first_stalled_trace(
     assert result["first_try"]["timeline"][0]["gap_ms"] == 2990
     assert result["first_try_delay_ms_max"] == 3000
     assert result["timeline"][0]["gap_ms"] == 10
+
+
+def test_invalid_scroll_workload_reports_the_error_and_keeps_its_trace(monkeypatch):
+    import argparse
+
+    class UncentredTUI:
+        def __init__(self, root, *args, **kwargs):
+            self.trace = root / "timings.jsonl"
+            self.frames = []
+
+        def wait_until_quiet(self, *args):
+            self.trace.write_text(
+                json.dumps(
+                    {"event": "loop", "gap_ms": 10, "at": bench.time.monotonic()}
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+        def close(self):
+            return 0, 0
+
+    monkeypatch.setattr(bench, "TerminalTUI", UncentredTUI)
+    monkeypatch.setattr(bench, "seed_history", lambda *args, **kwargs: None)
+    args = argparse.Namespace(typed=50, messages=200, chars=400, stall=0)
+    result = bench.run(bench.SCENARIOS["scroll-idle"], args)
+    assert "measurement_error" in result
+    assert result["loop_gap_ms_max"] == 10
+    assert result["timeline"][0]["event"] == "loop"
+    report = {
+        "platform": "test",
+        "typed": 50,
+        "messages": 200,
+        "scenarios": {"scroll-idle": result},
+        "failures": [],
+    }
+    assert "measurement unavailable" in bench.markdown(report, None)

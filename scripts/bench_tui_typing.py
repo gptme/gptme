@@ -402,7 +402,7 @@ def measure_scroll(tui: TerminalTUI, count: int, stall: float = 0) -> dict:
     """
     frames = tui.frames
     assert frames and 40 < frames[-1]["scroll_y"] < frames[-1]["max_scroll_y"] - 40, (
-        frames[-3:]
+        f"scroll viewport did not settle away from its boundaries: {frames[-3:]}"
     )
     baseline = frames[-1]["scroll_y"]
     start = time.monotonic()
@@ -474,6 +474,8 @@ def run(scenario: Scenario, args: argparse.Namespace) -> dict:
             root / "logs" / "bench", messages, args.chars, tools=scenario.scroll
         )
         tui = TerminalTUI(root, scenario.statusline, stub, scroll=scenario.scroll)
+        started = time.monotonic()
+        finished = started
         try:
             tui.wait_until_quiet(2, 60)
             if stub:
@@ -506,21 +508,42 @@ def run(scenario: Scenario, args: argparse.Namespace) -> dict:
             if stub:
                 tui.wait_for_message("system", TOOL_TICK, 30)
                 tui.wait_for_message("assistant", "word1 ", 30)
+        except (AssertionError, TimeoutError) as error:
+            if not scenario.scroll:
+                raise
+            # New scroll workloads are report-only, including unusable runs.
+            # Keep their traces and continue so macOS can establish a baseline.
+            metrics["measurement_error"] = str(error)
+            finished = time.monotonic()
         finally:
             cpu, rss = tui.close()
             if stub:
                 stub.shutdown()
                 stub.server_close()
-        events = [e for e in trace_events(tui) if started <= e["at"] <= finished]
+        unavailable = "measurement_error" in metrics
+        events = [
+            e
+            for e in trace_events(tui)
+            if unavailable or started <= e["at"] <= finished
+        ]
         loops = [e["gap_ms"] for e in events if e["event"] == "loop"]
-        assert loops, "the event-loop timing hook did not run"
+        if not loops:
+            if not scenario.scroll:
+                raise AssertionError("the event-loop timing hook did not run")
+            metrics.setdefault(
+                "measurement_error", "the event-loop timing hook did not run"
+            )
         metrics.update(
             {
-                "loop_gap_ms_max": round(max(loops), 1),
+                "loop_gap_ms_max": round(max(loops), 1) if loops else None,
                 "redraws": sum(e["event"] == "redraw" for e in events),
                 "timeline": sorted(
                     events
-                    + [e for e in tui.frames if started <= e["at"] <= finished]
+                    + [
+                        e
+                        for e in tui.frames
+                        if unavailable or started <= e["at"] <= finished
+                    ]
                     + metrics.pop("input_timeline", []),
                     key=lambda e: e["at"],
                 ),
@@ -553,7 +576,9 @@ def table(scenarios: dict[str, dict]) -> list[str]:
         "|---" * (len(COLUMNS) + 1) + "|",
     ]
     for name, result in scenarios.items():
-        cells = [str(result.get(key, "–")) for key in COLUMNS]
+        cells = [
+            str(result[key]) if result.get(key) is not None else "–" for key in COLUMNS
+        ]
         lines.append(f"| {name} | " + " | ".join(cells) + " |")
     return lines
 
@@ -570,6 +595,11 @@ def markdown(report: dict, earlier: dict | None) -> str:
         *table(report["scenarios"]),
     ]
     for name, result in report["scenarios"].items():
+        if result.get("measurement_error"):
+            lines += [
+                "",
+                f"**{name}: measurement unavailable:** {result['measurement_error']}",
+            ]
         if result.get("pending_at_end"):
             lines += [
                 "",
