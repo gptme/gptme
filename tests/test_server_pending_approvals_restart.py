@@ -961,3 +961,55 @@ def test_rest_of_an_auto_approved_batch_asks_after_a_failed_save(client):
         assert (response.status_code, len(ran)) == (200, 1)
     finally:
         page.response.close()
+
+
+@pytest.mark.parametrize("reserved", [False, True])
+def test_failed_card_publish_does_not_skip_worker_cleanup(client, reserved):
+    """A second failure must neither hide the disk error nor keep the chat busy."""
+    from gptme.server import session_step
+
+    conversation_id = _waiting(client)
+    (session,) = SessionManager.get_sessions_for_conversation(conversation_id)
+    first, second = session.pending_tools.values()
+    second.auto_confirm = True
+    session.generating = reserved
+    config = ChatConfig.from_logdir(LogManager.load(conversation_id, lock=False).logdir)
+    disk_full = OSError(28, "No space left on device")
+
+    def execute(self, *args, **kwargs):
+        yield Message("system", "ran", call_id=self.call_id)
+
+    with (
+        patch("gptme.server.session_step.prepare_execution_environment"),
+        patch.object(ToolUse, "execute", execute),
+        patch.object(LogManager, "append", side_effect=disk_full),
+        patch(
+            "gptme.server.api_v2_sessions._publish_tool_state",
+            side_effect=RuntimeError("event publication failed"),
+        ) as publish,
+        patch.object(threading, "excepthook") as uncaught,
+    ):
+        thread = session_step.start_tool_execution(
+            conversation_id,
+            session,
+            first.tool_id,
+            None,
+            "anthropic/claude-sonnet-4-5",
+            config,
+            reserved=reserved,
+        )
+        thread.join(10)
+        assert not thread.is_alive()
+
+    publish.assert_called()
+    uncaught.assert_called_once()
+    assert uncaught.call_args.args[0].exc_value is disk_full
+    assert not session.generating
+    assert not session._executing_tools
+    assert not second.auto_confirm
+    # Reconnect sees an answerable card despite the failed live event.
+    connected = _connect(client, conversation_id)
+    assert [t["tool_id"] for t in connected["pending_tools"]] == [second.tool_id]
+    response, ran = _run(client, conversation_id, connected, second.tool_id)
+    assert response.status_code == 200, response.json
+    assert [command.strip() for command in ran] == ["echo b"]

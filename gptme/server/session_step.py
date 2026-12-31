@@ -4316,7 +4316,12 @@ def start_tool_execution(
                 if released:
                     from .api_v2_sessions import _publish_tool_state  # fmt: skip
 
-                    _publish_tool_state(conversation_id)
+                    try:
+                        _publish_tool_state(conversation_id)
+                    except Exception:
+                        logger.exception(
+                            "Failed to publish the waiting calls of %s", conversation_id
+                        )
             with session.step_lock:
                 if session.step_seq == my_seq:
                     session.finish_skill_turn("failed", error_type=type(e).__name__)
