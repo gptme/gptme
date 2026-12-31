@@ -563,6 +563,10 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         stored = await self.context.storage.get_tokens()
         info = await self.context.storage.get_client_info()
         if stored and stored.refresh_token and info:
+            current = self.context.current_tokens
+            if current is None or current.access_token != stored.access_token:
+                # The in-memory expiry belongs to the old access token.
+                self.context.token_expiry_time = None
             self.context.current_tokens = stored
             self.context.client_info = info
 
@@ -636,6 +640,7 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
     async def async_auth_flow(
         self, request: httpx.Request
     ) -> AsyncGenerator[httpx.Request, httpx.Response]:
+        scope_challenge: str | None = None
         for may_refresh in (True, False):
             holds_lock = refreshed = refused = False
             flow = super().async_auth_flow(request)
@@ -644,18 +649,63 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
                 holds_lock = True
                 while True:
                     response = yield next_request
-                    refused = response.status_code == 401
-                    if refused and may_refresh and not self._refreshing:
+                    if (
+                        scope_challenge
+                        and next_request is request
+                        and response.status_code == 401
+                    ):
+                        # Keep the scope from the preceding 403 through the
+                        # unauthenticated discovery/registration restart.
+                        response.headers["WWW-Authenticate"] = ", ".join(
+                            filter(
+                                None,
+                                [
+                                    response.headers.get("WWW-Authenticate"),
+                                    scope_challenge,
+                                ],
+                            )
+                        )
+                    if (
+                        response.status_code == 401
+                        and may_refresh
+                        and not self._refreshing
+                    ):
+                        sent_token = next_request.headers.get("Authorization")
                         await self._load_stored_sign_in()
-                        self._refresh_on_401 = self._can_refresh()
-                    if self._refresh_on_401:
-                        pass  # the refresh token belongs to this registration
-                    elif refused or (
+                        tokens = self.context.current_tokens
+                        if (
+                            next_request is request
+                            and tokens
+                            and f"Bearer {tokens.access_token}" != sent_token
+                        ):
+                            # Try another session's access token before rotating
+                            # its refresh token unnecessarily.
+                            self._add_auth_header(next_request)
+                            response = yield next_request
+                        self._refresh_on_401 = (
+                            response.status_code == 401 and self._can_refresh()
+                        )
+                    missing_scope = (
                         response.status_code == 403
                         and extract_field_from_www_auth(response, "error")
                         == "insufficient_scope"
-                    ):
+                    )
+                    refused = response.status_code == 401 or missing_scope
+                    if missing_scope:
+                        # Refresh cannot add scopes, even after a 401 refresh.
+                        self._refresh_on_401 = self._refreshing = False
+                    if self._refresh_on_401:
+                        pass  # the refresh token belongs to this registration
+                    elif refused:
                         self._drop_unusable_registration()
+                    if missing_scope and may_refresh:
+                        # Older SDKs cannot register a new redirect URI during
+                        # step-up. Restart without a token to take the full
+                        # authorization path, keeping the challenged scope.
+                        scope_challenge = response.headers.get("WWW-Authenticate")
+                        self.context.current_tokens = None
+                        request.headers.pop("Authorization", None)
+                        break
                     next_request = await flow.asend(response)
                     refreshed = refreshed or self._refreshing
             except StopAsyncIteration:

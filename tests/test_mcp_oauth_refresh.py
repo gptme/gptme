@@ -61,7 +61,6 @@ class FakeServer:
             if token not in self.access:
                 return httpx.Response(401)
             if self.scope_required:
-                self.scope_required = False
                 challenge = 'Bearer error="insufficient_scope", scope="write"'
                 return httpx.Response(403, headers={"WWW-Authenticate": challenge})
             return httpx.Response(200, json={})
@@ -108,6 +107,9 @@ class FakeServer:
 
         self.browser += 1
         query = parse_qs(urlsplit(url).query)
+        if self.scope_required:
+            assert "write" in query.get("scope", [""])[0].split()
+            self.scope_required = False
         registered = self.redirect_uris[query["client_id"][0]]
         assert query["redirect_uri"][0] in registered
         back = urlencode({"code": "c", "state": query["state"][0]})
@@ -239,6 +241,23 @@ def test_running_sessions_never_reuse_a_spent_refresh_token(server, session):
     asyncio.run(run())
 
 
+def test_running_session_tries_the_access_token_saved_elsewhere(server, session):
+    async def run() -> None:
+        a, b = session(), session(can_prompt=False)
+        assert await a.call() == 200
+        assert await b.call() == 200
+        server.access.clear()
+        assert await a.call() == 200
+        assert server.sent_refresh == ["r1"]
+
+        assert await b.call() == 200
+        assert await b.call() == 200
+        assert server.sent_refresh == ["r1"]
+        assert server.browser == 1
+
+    asyncio.run(run())
+
+
 def test_sessions_starting_together_share_one_renewed_sign_in(server, session):
     """The loser of the race takes over what the other session has saved."""
 
@@ -338,6 +357,7 @@ def test_refused_refresh_without_a_browser_says_so(server, session):
         headless = session(can_prompt=False)
         with pytest.raises(OAuthLoginUnavailable):
             await headless.call()
+        assert server.sent_refresh == ["r1"]
 
     asyncio.run(run())
 
@@ -372,6 +392,35 @@ def test_missing_scope_asks_for_a_new_sign_in(server, session):
         assert await s.call() == 200
         assert server.sent_refresh == []
         assert server.browser == 2
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("can_prompt", [True, False])
+@pytest.mark.parametrize("known_expiry", [True, False])
+def test_missing_scope_after_refresh_requires_authorization(
+    server, session, can_prompt, known_expiry
+):
+    async def run() -> None:
+        assert await session().call() == 200
+        late = session(can_prompt=can_prompt)
+        assert await late.call() == 200
+        if known_expiry:
+            # A real refresh records both the endpoint and the token's expiry.
+            server.access.clear()
+            assert await late.call() == 200
+            late.expire()
+        server.access.clear()
+        server.scope_required = True
+
+        if can_prompt:
+            assert await late.call() == 200
+            assert server.browser == 2
+        else:
+            with pytest.raises(OAuthLoginUnavailable):
+                await late.call()
+            assert server.browser == 1
+        assert server.sent_refresh == (["r1", "r2"] if known_expiry else ["r1"])
 
     asyncio.run(run())
 
