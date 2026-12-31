@@ -116,3 +116,71 @@ def test_think_sanitizer_does_not_hold_think_prefixed_words():
 
     sanitizer = ThinkDelimiterSanitizer()
     assert sanitizer.feed("a<thinkpad costs") == "a<thinkpad costs"
+
+
+def test_normalize_dsml_dedupes_existing_native_call():
+    block = _block("shell", _param("command", "echo hi", "true"))
+    content = (
+        f'<think>\n{block}\n</think>\n\n@shell(call_real): {{"command": "echo hi"}}\n'
+    )
+    out = normalize_dsml_tool_calls(content, "tool")
+    assert f"<{MARK}DSML{MARK}" not in out
+    assert out.count("@shell(") == 1
+    tooluses = list(ToolUse.iter_from_content(out, tool_format_override="tool"))
+    assert len(tooluses) == 1
+    assert tooluses[0].call_id == "call_real"
+
+
+def test_sanitize_does_not_eat_think_like_prose():
+    from gptme.llm.utils import sanitize_think_delimiters
+
+    text = "I <think the flow is a -> b and <thinking about it <x>"
+    assert sanitize_think_delimiters(text) == text
+
+
+def test_think_sanitizer_handles_redacted_tag_split():
+    from gptme.llm.utils import ThinkDelimiterSanitizer
+
+    sanitizer = ThinkDelimiterSanitizer()
+    out = "".join(
+        sanitizer.feed(chunk) for chunk in ["a</think red", "acted>b <think redacted>"]
+    )
+    assert out == "ab "
+
+
+def test_normalize_dsml_uses_active_format_when_omitted(monkeypatch):
+    import gptme.tools as tools_mod
+
+    block = _block("shell", _param("command", "echo hi", "true"))
+    monkeypatch.setattr(tools_mod, "get_tool_format", lambda: "tool")
+    out = normalize_dsml_tool_calls(block)
+    assert "@shell(call_dsml_" in out
+
+
+def test_normalize_dsml_edge_inputs():
+    assert normalize_dsml_tool_calls("\uff5cDSML\uff5c garbage", "tool") == (
+        "\uff5cDSML\uff5c garbage"
+    )
+    bad_param = _block("shell", _param("count", "not-json", "false"))
+    out = normalize_dsml_tool_calls(bad_param, "tool")
+    assert '"count": "not-json"' in out
+    malformed_native = "@shell(call_bad): {not json}\n" + _block(
+        "shell", _param("command", "echo hi", "true")
+    )
+    out = normalize_dsml_tool_calls(malformed_native, "tool")
+    assert "@shell(call_dsml_" in out
+
+
+def test_think_sanitizer_flush_returns_held_text():
+    from gptme.llm.utils import ThinkDelimiterSanitizer
+
+    sanitizer = ThinkDelimiterSanitizer()
+    assert sanitizer.feed("x<") == "x"
+    assert sanitizer.flush() == "<"
+    assert sanitizer.flush() == ""
+
+
+def test_think_sanitizer_passes_non_think_tags():
+    from gptme.llm.utils import ThinkDelimiterSanitizer
+
+    assert ThinkDelimiterSanitizer().feed("<div>hi</div>") == "<div>hi</div>"

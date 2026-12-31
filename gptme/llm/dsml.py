@@ -51,8 +51,21 @@ def _parse_invokes(text: str) -> list[tuple[str, dict[str, Any]]]:
     return calls
 
 
-def has_dsml(content: str) -> bool:
-    return _MARKER in content
+def _existing_native_calls(content: str) -> list[tuple[str, Any]]:
+    from ..tools.base import find_json_end, toolcall_re
+
+    calls: list[tuple[str, Any]] = []
+    for match in toolcall_re.finditer(content):
+        start = match.start(3)
+        end = find_json_end(content, start)
+        if end is None:
+            continue
+        try:
+            kwargs = json.loads(content[start:end])
+        except json.JSONDecodeError:
+            continue
+        calls.append((canonical_tool_name(match.group(1)), kwargs))
+    return calls
 
 
 def normalize_dsml_tool_calls(
@@ -61,6 +74,9 @@ def normalize_dsml_tool_calls(
     """Rewrite leaked DSML tool calls as native ``@tool(call_id): {json}``.
 
     No-op unless DSML is present and the active tool format is ``tool``.
+    DSML copies that duplicate an already-present native tool call (the model
+    drafted the call in reasoning and also emitted it as a structured call) are
+    removed without adding a second invocation.
     """
     if _MARKER not in content:
         return content
@@ -100,8 +116,11 @@ def normalize_dsml_tool_calls(
     pieces.append(content[last:])
     stripped = "".join(pieces).strip()
 
+    existing = _existing_native_calls(content)
     rendered: list[str] = []
     for index, (name, kwargs) in enumerate(calls):
+        if any(n == name and k == kwargs for n, k in existing):
+            continue
         digest = hashlib.sha1(
             f"{name}:{json.dumps(kwargs, sort_keys=True)}:{index}".encode()
         ).hexdigest()[:16]
