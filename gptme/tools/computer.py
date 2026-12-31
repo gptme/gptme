@@ -1307,6 +1307,8 @@ def _macos_click(button: int) -> None:
 
     if button not in (1, 2, 3):
         raise ValueError("Invalid button number")
+    if button == 2:
+        raise RuntimeError("Middle click is not supported on macOS: cliclick has none")
 
     # Get current position
     try:
@@ -1320,7 +1322,7 @@ def _macos_click(button: int) -> None:
         raise RuntimeError(f"Failed to get cursor position: {e.stderr}") from e
 
     # Map buttons to cliclick commands
-    button_map = {1: "c", 2: "m", 3: "rc"}
+    button_map = {1: "c", 3: "rc"}
     cmd = f"{button_map[button]}:{pos}"
 
     try:
