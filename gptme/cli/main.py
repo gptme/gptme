@@ -1768,14 +1768,21 @@ def main(
     set_interruptible()  # prepare, user should be able to Ctrl+C until user prompt ready
     signal.signal(signal.SIGINT, handle_keyboard_interrupt)
 
-    # Default SIGTERM skips Python cleanup, leaving detached shell jobs alive.
+    # By default SIGTERM, and SIGHUP when the terminal window is closed, skip
+    # Python cleanup, leaving detached shell jobs alive (and their ports taken).
     # Scope graceful termination to CLI chat; library/server hosts own signals.
-    def handle_sigterm(signum: int, frame: FrameType | None) -> None:
+    # A signal that is ignored, as SIGHUP is under nohup, stays ignored.
+    def handle_termination(signum: int, frame: FrameType | None) -> None:
         raise CliTermination(128 + signum)
 
-    previous_sigterm = signal.getsignal(signal.SIGTERM)
-    if previous_sigterm == signal.SIG_DFL:
-        signal.signal(signal.SIGTERM, handle_sigterm)
+    termination_signals = [
+        getattr(signal, name)
+        for name in ("SIGTERM", "SIGHUP")  # Windows has no SIGHUP
+        if hasattr(signal, name)
+        and signal.getsignal(getattr(signal, name)) == signal.SIG_DFL
+    ]
+    for termination_signal in termination_signals:
+        signal.signal(termination_signal, handle_termination)
 
     _freeze_startup_heap(interactive=config.chat.interactive)
 
@@ -1840,8 +1847,9 @@ def main(
             show_resume_hint_on_exit = True
         sys.exit(exit_code)
     finally:
-        if signal.getsignal(signal.SIGTERM) is handle_sigterm:
-            signal.signal(signal.SIGTERM, previous_sigterm)
+        for termination_signal in termination_signals:
+            if signal.getsignal(termination_signal) is handle_termination:
+                signal.signal(termination_signal, signal.SIG_DFL)
         shutdown_telemetry()
         if get_config().get_env_bool("GPTME_EXIT_STATS"):
             try:

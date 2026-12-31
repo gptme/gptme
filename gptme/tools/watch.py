@@ -8,6 +8,7 @@ server session exists, else queued and drained at STEP_PRE.
 Design: knowledge/design/2026-09-10-gptme-monitors-and-completion-events.md
 """
 
+import atexit
 import codecs
 import io
 import logging
@@ -16,6 +17,7 @@ import queue
 import re
 import select
 import shlex
+import signal
 import subprocess
 import threading
 import time
@@ -178,22 +180,94 @@ def _get(watch_id: str, logdir: Path | None = None) -> Watch:
     return watch
 
 
+def _start(
+    command: str, cwd: Path | None, *, stderr: int = subprocess.STDOUT, **kwargs
+) -> subprocess.Popen[str]:
+    """Start a watched command in a session of its own.
+
+    The terminal sends Ctrl-C to gptme's whole process group. Interrupting an
+    answer must not end a command that was started to run in the background.
+    """
+    from .shell import _record_shell_pgid
+
+    proc = subprocess.Popen(
+        command,
+        shell=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=stderr,
+        text=True,
+        errors="replace",
+        cwd=cwd,
+        start_new_session=os.name == "posix",
+        **kwargs,
+    )
+    _record_shell_pgid(proc.pid)
+    return proc
+
+
+def _signal_proc(proc: subprocess.Popen, *, force: bool = False) -> None:
+    """Signal a command and, if it leads its own process group, its children.
+
+    ``shell=True`` puts a shell in between; signalling only that one leaves the
+    command itself running.
+    """
+    if os.name == "posix" and os.getpgid(proc.pid) == proc.pid:
+        os.killpg(proc.pid, signal.SIGKILL if force else signal.SIGTERM)
+    elif force:
+        proc.kill()
+    else:
+        proc.terminate()
+
+
+def _group_left(proc: subprocess.Popen) -> bool:
+    """Whether the command, or anything in the group it led, still runs."""
+    if proc.poll() is None:
+        return True
+    if os.name != "posix":
+        return False
+    try:
+        os.killpg(proc.pid, 0)
+    except OSError:
+        return False
+    return True
+
+
 def _kill_proc(proc: subprocess.Popen | None) -> None:
-    """Best-effort terminate then kill a child, so no worker outlives cancel."""
+    """Best-effort terminate then kill a command, so no worker outlives cancel."""
     if proc is None or proc.poll() is not None:
         return
     try:
-        proc.terminate()
-        try:
-            proc.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        _signal_proc(proc)
+        end = time.monotonic() + 2
+        while _group_left(proc) and time.monotonic() < end:
+            time.sleep(0.02)
+        if proc.poll() is None:
+            _signal_proc(proc, force=True)
             try:
                 proc.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 pass
+        elif _group_left(proc):
+            # The shell is gone, a child of it ignored SIGTERM.
+            os.killpg(proc.pid, signal.SIGKILL)
     except Exception:
         logger.debug("failed to kill watched process", exc_info=True)
+
+
+def _stop_watches() -> None:
+    """Stop what the watches started, as gptme does with background shell jobs."""
+    with _watches_lock:
+        watches = list(_watches.values())
+    for w in watches:
+        with w.lock:
+            w.cancelled = True
+            w.cancel_event.set()
+    for w in watches:
+        _kill_proc(w.proc)
+
+
+atexit.register(_stop_watches)
 
 
 def _close_stdout(proc: subprocess.Popen | None) -> None:
@@ -490,16 +564,7 @@ def _poll_until(watch: Watch, command: str, every: float) -> None:
         if watch.deadline is not None and time.time() > watch.deadline:
             _expire(watch, f"expired without condition met ({watch.description})")
             return
-        proc = subprocess.Popen(
-            command,
-            shell=True,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            errors="replace",
-            cwd=watch.cwd,
-        )
+        proc = _start(command, watch.cwd)
         watch.proc = proc
         # Retain only the displayed prefix, but drain the pipe continuously so
         # verbose probes cannot block on stdout or accumulate in communicate().
@@ -1489,29 +1554,10 @@ def _watch(
             every = _parse_duration(opts.get("every", "30s"))
             return _spawn(w, _poll_until, command, every)
         if verb == "run":
-            proc = subprocess.Popen(
-                command,
-                shell=True,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                errors="replace",
-                cwd=w.cwd,
-            )
+            proc = _start(command, w.cwd)
             w.proc = proc
             return _spawn(w, _poll_run, proc)
-        proc = subprocess.Popen(
-            command,
-            shell=True,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            errors="replace",
-            bufsize=1,
-            cwd=w.cwd,
-        )
+        proc = _start(command, w.cwd, stderr=subprocess.DEVNULL, bufsize=1)
         w.proc = proc
         return _spawn(w, _poll_stream, proc)
 

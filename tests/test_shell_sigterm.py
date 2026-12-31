@@ -21,6 +21,8 @@ pytestmark = pytest.mark.skipif(
     "mode",
     [
         "terminate",
+        "hangup",
+        "hangup-ignored",
         "python-terminate",
         "python-exit",
         "subagent-timeout",
@@ -60,12 +62,16 @@ mode = sys.argv[2]
 # either would make the CLI skip its handler or never see SIGTERM. Start from
 # the default disposition, unblocked, regardless of the parent.
 signal.signal(signal.SIGTERM, signal.SIG_DFL)
-signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
+signal.signal(
+    signal.SIGHUP, signal.SIG_IGN if mode == "hangup-ignored" else signal.SIG_DFL
+)
+signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM, signal.SIGHUP})
 if mode == "ignore":
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 elif mode == "custom":
     signal.signal(signal.SIGTERM, lambda signum, frame: None)
 previous_handler = signal.getsignal(signal.SIGTERM)
+previous_hangup_handler = signal.getsignal(signal.SIGHUP)
 def fake_chat(*args, **kwargs):
     if mode == "subagent-timeout-shell":
         from gptme.tools.shell import ShellSession
@@ -92,8 +98,10 @@ def fake_chat(*args, **kwargs):
         return
     temporary.write_text(f"{child_pid} {os.getpgid(child_pid)}")
     temporary.replace(ready)
-    if mode == "terminate" or mode.startswith("subagent-timeout"):
+    if mode in {"terminate", "hangup"} or mode.startswith("subagent-timeout"):
         signal.pause()
+    elif mode == "hangup-ignored":  # as under nohup
+        os.kill(os.getpid(), signal.SIGHUP)
     elif mode == "default-return":
         assert callable(signal.getsignal(signal.SIGTERM))
     else:
@@ -106,6 +114,7 @@ main(
     standalone_mode=False,
 )
 assert signal.getsignal(signal.SIGTERM) == previous_handler
+assert signal.getsignal(signal.SIGHUP) == previous_hangup_handler
 """
     env = {
         key: value
@@ -143,6 +152,9 @@ assert signal.getsignal(signal.SIGTERM) == previous_handler
             if mode in {"terminate", "python-terminate"}:
                 os.kill(child_pid, 0)
                 process.send_signal(signal.SIGTERM)
+            elif mode == "hangup":  # the terminal window is closed
+                os.kill(child_pid, 0)
+                process.send_signal(signal.SIGHUP)
             elif mode.startswith("subagent-timeout"):
                 os.kill(child_pid, 0)
                 subagent = Subagent(
@@ -160,7 +172,9 @@ assert signal.getsignal(signal.SIGTERM) == previous_handler
             with pytest.raises(ProcessLookupError):
                 os.kill(child_pid, 0)
             expected_code = (
-                128 + signal.SIGTERM
+                128 + signal.SIGHUP
+                if mode == "hangup"
+                else 128 + signal.SIGTERM
                 if mode in {"terminate", "python-terminate"}
                 or mode.startswith("subagent-timeout")
                 else 0

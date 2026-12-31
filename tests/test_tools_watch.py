@@ -827,6 +827,94 @@ def test_cancel_kills_watched_process(tmp_path: Path):
     assert w.proc.poll() is not None
 
 
+def _wait_until(condition, timeout: float = 5) -> bool:
+    end = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() > end:
+            return False
+        time.sleep(0.02)
+    return True
+
+
+def _gone(pid: int) -> bool:
+    import os
+
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+def _child_command(pidfile: Path, *, ignore_term: bool = False) -> str:
+    """A command whose work is done by a child of the shell, as `make test`."""
+    script = pidfile.with_suffix(".sh")
+    trap = "trap '' TERM; " if ignore_term else ""
+    script.write_text(
+        f"({trap}exec sleep 60) &\necho $! > {pidfile}.tmp\n"
+        f"mv {pidfile}.tmp {pidfile}\nwait\n"
+    )
+    return f"bash {shlex.quote(str(script))}"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+@pytest.mark.parametrize("verb", ["run", "stream", "until"])
+def test_ctrl_c_does_not_reach_watched_process(tmp_path: Path, verb: str):
+    """The terminal sends Ctrl-C to gptme's whole process group."""
+    import os
+
+    pidfile = tmp_path / "pid"
+    _watch_cli(f"{verb} {_child_command(pidfile)}", tmp_path)
+    assert _wait_until(pidfile.exists)
+    child = int(pidfile.read_text())
+    assert os.getpgid(child) != os.getpgrp()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+@pytest.mark.parametrize("verb", ["run", "stream", "until"])
+def test_cancel_stops_the_command_below_the_shell(tmp_path: Path, verb: str):
+    pidfile = tmp_path / "pid"
+    out = _watch_cli(f"{verb} {_child_command(pidfile)}", tmp_path)
+    assert _wait_until(pidfile.exists)
+    child = int(pidfile.read_text())
+    assert not _gone(child)
+    _watch_cli(f"cancel {out.content.split()[2]}", tmp_path)
+    assert _wait_until(lambda: _gone(child)), "cancelled, but still running"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+def test_cancel_stops_a_child_that_ignores_sigterm(tmp_path: Path):
+    pidfile = tmp_path / "pid"
+    command = _child_command(pidfile, ignore_term=True)
+    out = _watch_cli(f"run {command}", tmp_path)
+    assert _wait_until(pidfile.exists)
+    child = int(pidfile.read_text())
+    _watch_cli(f"cancel {out.content.split()[2]}", tmp_path)
+    assert _wait_until(lambda: _gone(child)), "cancelled, but still running"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+def test_watched_process_stops_when_gptme_exits(tmp_path: Path):
+    import subprocess
+
+    pidfile = tmp_path / "pid"
+    script = (
+        "import sys, time; from pathlib import Path; "
+        "from gptme.tools.watch import _watch; "
+        "_watch('run ' + sys.argv[1], None, None); "
+        "p = Path(sys.argv[2])\n"
+        "while not p.exists(): time.sleep(0.02)"
+    )
+    subprocess.run(
+        [sys.executable, "-c", script, _child_command(pidfile), str(pidfile)],
+        check=True,
+        timeout=30,
+        stdout=subprocess.DEVNULL,
+    )
+    child = int(pidfile.read_text())
+    assert _wait_until(lambda: _gone(child)), "gptme is gone, its watch still runs"
+
+
 def test_watches_are_scoped_to_conversation(tmp_path: Path):
     logdir_a = tmp_path / "conv-a"
     logdir_b = tmp_path / "conv-b"
