@@ -656,18 +656,20 @@ def main(
         initial_prompts=group_prompt_args(prompts),
     )
     restore_termination_signals = handle_termination_signals()
-    if inline:
-        _print_history(manager)
-        # mouse=False leaves wheel scrolling to the terminal (native scrollback)
-        app.run(inline=True, inline_no_clear=True, mouse=False)
-    else:
-        app.run()
-    with _quiet_sigint_during_shutdown():
-        # SESSION_END before re-exec: _do_restart never returns
-        _finish_session(app, logdir.name)
-        print(f"Conversation saved: {logdir.name}")
-        print(f"Resume with: gptme-tui -n {logdir.name}  (or gptme -r in the CLI)")
-    restore_termination_signals()
+    try:
+        if inline:
+            _print_history(manager)
+            # mouse=False leaves wheel scrolling to the terminal (native scrollback)
+            app.run(inline=True, inline_no_clear=True, mouse=False)
+        else:
+            app.run()
+        with _quiet_sigint_during_shutdown():
+            # SESSION_END before re-exec: _do_restart never returns
+            _finish_session(app, logdir.name)
+            print(f"Conversation saved: {logdir.name}")
+            print(f"Resume with: gptme-tui -n {logdir.name}  (or gptme -r in the CLI)")
+    finally:
+        restore_termination_signals()
     sys.exit(0)
 
 

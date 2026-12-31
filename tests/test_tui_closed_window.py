@@ -39,5 +39,6 @@ def test_termination_unwinds_so_cleanup_runs(
             tui_main.main, ["--name", "closed-window", "--workspace", str(tmp_path)]
         )
         assert result.exit_code == 128 + signum, result.output
+        assert signal.getsignal(signum) == signal.SIG_DFL, "handler left behind"
     finally:
         signal.signal(signum, previous)

@@ -1,0 +1,172 @@
+"""What a watch starts: Ctrl-C leaves it alone, cancel and exit stop all of it."""
+
+import os
+import shlex
+import subprocess
+import sys
+import time
+from collections.abc import Generator
+from pathlib import Path
+
+import pytest
+
+from gptme.message import Message
+from gptme.tools import watch
+
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
+
+
+@pytest.fixture(autouse=True)
+def _stop_all() -> Generator[None, None, None]:
+    yield
+    watch._stop_watches()
+    for w in watch._watches.values():
+        if w.thread is not None:
+            w.thread.join(timeout=2)
+    watch._watches.clear()
+
+
+def _watch(args: str) -> Message:
+    out = watch._watch(args, None, None)
+    assert isinstance(out, Message)
+    return out
+
+
+def _wait_until(condition, timeout: float = 5) -> bool:
+    end = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() > end:
+            return False
+        time.sleep(0.02)
+    return True
+
+
+def _gone(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+def _child_command(pidfile: Path, *, ignore_term: bool = False) -> str:
+    """A command whose work is done by a child of the shell, as `make test`."""
+    script = pidfile.with_suffix(".sh")
+    trap = "trap '' TERM; " if ignore_term else ""
+    script.write_text(
+        f"({trap}exec sleep 60) &\necho $! > {pidfile}.tmp\n"
+        f"mv {pidfile}.tmp {pidfile}\nwait\n"
+    )
+    return f"bash {shlex.quote(str(script))}"
+
+
+@pytest.mark.parametrize("verb", ["run", "stream", "until"])
+def test_ctrl_c_does_not_reach_watched_process(tmp_path: Path, verb: str):
+    """The terminal sends Ctrl-C to gptme's whole process group."""
+    pidfile = tmp_path / "pid"
+    _watch(f"{verb} {_child_command(pidfile)}")
+    assert _wait_until(pidfile.exists)
+    child = int(pidfile.read_text())
+    assert os.getpgid(child) != os.getpgrp()
+
+
+@pytest.mark.parametrize("verb", ["run", "stream", "until"])
+def test_cancel_stops_the_command_below_the_shell(tmp_path: Path, verb: str):
+    pidfile = tmp_path / "pid"
+    out = _watch(f"{verb} {_child_command(pidfile)}")
+    assert _wait_until(pidfile.exists)
+    child = int(pidfile.read_text())
+    assert not _gone(child)
+    _watch(f"cancel {out.content.split()[2]}")
+    assert _wait_until(lambda: _gone(child)), "cancelled, but still running"
+
+
+def test_cancel_stops_a_child_that_ignores_sigterm(tmp_path: Path):
+    pidfile = tmp_path / "pid"
+    command = _child_command(pidfile, ignore_term=True)
+    out = _watch(f"run {command}")
+    assert _wait_until(pidfile.exists)
+    child = int(pidfile.read_text())
+    _watch(f"cancel {out.content.split()[2]}")
+    assert _wait_until(lambda: _gone(child)), "cancelled, but still running"
+
+
+def _leaving_command(pidfile: Path, code: int = 0) -> str:
+    """A command that starts something in the background and exits, as `./start.sh`."""
+    script = pidfile.with_suffix(".sh")
+    script.write_text(
+        f"sleep 60 >/dev/null 2>&1 &\necho $! >> {pidfile}\nexit {code}\n"
+    )
+    return f"bash {shlex.quote(str(script))}"
+
+
+@pytest.mark.parametrize("verb", ["run", "stream", "until"])
+def test_cancel_stops_what_a_finished_command_left(tmp_path: Path, verb: str):
+    pidfile = tmp_path / "pid"
+    out = _watch(f"{verb} {_leaving_command(pidfile)}")
+    watch_id = out.content.split()[2]
+    w = watch._watches[watch_id]
+    assert _wait_until(lambda: w.fired)
+    assert w.proc is not None and w.proc.poll() is not None
+    child = int(pidfile.read_text())
+    assert not _gone(child)
+    _watch(f"cancel {watch_id}")
+    assert _wait_until(lambda: _gone(child)), "cancelled, but still running"
+
+
+def test_cancel_stops_what_every_probe_left(tmp_path: Path):
+    pidfile = tmp_path / "pid"
+    command = _leaving_command(pidfile, code=1)
+    out = _watch(f"until {command} --every 0.1s")
+    assert _wait_until(
+        lambda: pidfile.exists() and len(pidfile.read_text().split()) >= 3
+    )
+    _watch(f"cancel {out.content.split()[2]}")
+    for pid in pidfile.read_text().split():
+        assert _wait_until(lambda pid=int(pid): _gone(pid)), (
+            "a probe's child still runs"
+        )
+
+
+def test_no_command_starts_after_cancel(tmp_path: Path):
+    """The poller may be just before its next probe when the watch is cancelled."""
+    w = watch.Watch(
+        id="w", kind="until", description="", created=time.time(), cwd=tmp_path
+    )
+    watch._cancel(w)
+    assert watch._start(w, "touch started") is None
+    assert w.proc is None
+
+
+def test_a_reused_pid_is_left_alone(tmp_path: Path):
+    """Long after a command ended, its PID can belong to an unrelated process."""
+    other = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    try:
+        ended = subprocess.Popen(["true"])
+        ended.wait()
+        ended.pid = other.pid
+        watch._kill_proc(ended)
+        time.sleep(0.1)
+        assert other.poll() is None
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_watched_process_stops_when_gptme_exits(tmp_path: Path):
+    pidfile = tmp_path / "pid"
+    script = (
+        "import sys, time; from pathlib import Path; "
+        "from gptme.tools.watch import _watch; "
+        "_watch('run ' + sys.argv[1], None, None); "
+        "p = Path(sys.argv[2])\n"
+        "while not p.exists(): time.sleep(0.02)"
+    )
+    subprocess.run(
+        [sys.executable, "-c", script, _child_command(pidfile), str(pidfile)],
+        check=True,
+        timeout=30,
+        stdout=subprocess.DEVNULL,
+    )
+    child = int(pidfile.read_text())
+    assert _wait_until(lambda: _gone(child)), "gptme is gone, its watch still runs"
