@@ -1755,10 +1755,12 @@ class ShellSession:
                 b"builtin shopt -u cdable_vars; builtin unset -v CDPATH 2>/dev/null || "
                 b"{ builtin echo '[gptme] CDPATH was readonly, so a new bash took over. "
                 b"Functions, aliases, unexported variables, shell options and traps are "
-                b"gone. Earlier background jobs still run, but this shell cannot list or "
-                b"wait for them.' >&2; "
+                b"gone.' >&2; __gptme_jobs=$(builtin jobs -pr); "
+                b'builtin test -z "$__gptme_jobs" || '
+                b"builtin echo '[gptme] Earlier background jobs still run, but this shell "
+                b"cannot list or wait for them.' >&2; "
                 # For _finish_worker_shell, which hands the jobs over.
-                b'__gptme_prior_jobs="${__gptme_prior_jobs:-} $(builtin jobs -pr)" '
+                b'__gptme_prior_jobs="${__gptme_prior_jobs:-} $__gptme_jobs" '
                 b'exec env -u CDPATH "$BASH"; }\n'
             ) + payload
         sent = 0

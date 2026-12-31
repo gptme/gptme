@@ -4026,6 +4026,7 @@ def test_no_command_changes_where_a_later_cd_goes(
         # The model is told once that a new bash took over.
         replaced = "readonly" in setup or "-rx" in setup
         assert ("a new bash took over" in err) == (replaced and attempt == 0)
+        assert "background jobs" not in err  # there are none
         assert out.split() == [str((tmp_path / "work" / "src").resolve()), "yes"]
 
 
