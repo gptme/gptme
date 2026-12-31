@@ -2,6 +2,8 @@
 
 import re
 import subprocess
+import threading
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -33,7 +35,7 @@ def test_worker_cleanup_reports_jobs_and_errors(
             marker = re.search(r"GPTME_JOBS_[0-9a-f]+", command)
             assert marker is not None
             pids = "" if mode in {"empty", "prior"} else "123 456"
-            frame = f"{marker[0]}:{pids}:{marker[0]}"
+            frame = f"{marker[0]}:{pids}::{marker[0]}"
             return (
                 1 if mode == "bad-status" else 0,
                 "noise" if mode == "bad-frame" else f"prefix\n{frame}\nsuffix",
@@ -80,6 +82,100 @@ def test_worker_cleanup_reports_jobs_and_errors(
     else:
         assert "prefix" in complete.call_args.args[1]
         assert "finished" in complete.call_args.args[1]
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="needs /proc")
+def test_job_from_before_a_readonly_cdpath_is_handed_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CDPATH", raising=False)
+    registered = MagicMock()
+    completed = threading.Event()
+    monkeypatch.setattr(shell_tool, "register_background_job", registered)
+    monkeypatch.setattr(
+        shell_tool, "complete_background_job", lambda *args: completed.set()
+    )
+    shell = shell_tool.ShellSession(cwd=str(tmp_path))
+    try:
+        shell.run("sleep 60 >/dev/null 2>&1 & echo $! > pid", output=False)
+        shell.run("readonly CDPATH=/", output=False)
+        _, _, err = shell.run("echo next", output=False)
+        assert "cannot list or wait" in err
+        pid = int((tmp_path / "pid").read_text(encoding="utf-8"))
+        shell_tool._finish_worker_shell(shell)
+        registered.assert_called_once()
+        assert shell._live_prior_jobs() == [pid]
+        assert not completed.is_set()
+    finally:
+        shell.close()
+    assert completed.wait(10)
+    assert not shell._live_prior_jobs()
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="needs /proc")
+def test_another_process_with_the_number_of_an_old_job_is_left_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CDPATH", raising=False)
+    shell = shell_tool.ShellSession(cwd=str(tmp_path))
+    try:
+        # Same process group, as every child of this bash.
+        _, out, _ = shell.run("sleep 60 >/dev/null 2>&1 & echo $!", output=False)
+        pid = int(out.split()[-1])
+        ticks = shell_tool._proc_start_ticks(pid)
+        assert ticks is not None
+        shell.adopt_prior_jobs([f"{pid}/{ticks - 1}", f"{pid}/"])
+        assert not shell._live_prior_jobs()
+        shell.adopt_prior_jobs([f"{pid}/{ticks}"])
+        assert shell._live_prior_jobs() == [pid]
+    finally:
+        shell.close()
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="needs /proc")
+def test_a_command_cannot_name_a_process_of_somebody_else(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CDPATH", raising=False)
+    register = MagicMock()
+    monkeypatch.setattr(shell_tool, "register_background_job", register)
+    other = subprocess.Popen(["sleep", "60"])
+    shell = shell_tool.ShellSession(cwd=str(tmp_path))
+    try:
+        ticks = shell_tool._proc_start_ticks(other.pid)
+        shell.run(
+            f"__gptme_prior_jobs=' /5 1/2/3 7/ / {other.pid}/{ticks}'", output=False
+        )
+        shell_tool._finish_worker_shell(shell)
+        # No job, so nothing to wait for, and the malformed words did no harm.
+        register.assert_not_called()
+        assert not shell._prior_jobs
+        assert shell._closed
+        assert other.poll() is None
+    finally:
+        shell.close()
+        other.kill()
+        other.wait()
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="needs /proc")
+def test_numbers_of_old_jobs_are_not_exported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CDPATH", raising=False)
+    shell = shell_tool.ShellSession(cwd=str(tmp_path))
+    try:
+        shell.run("IFS=,; set -eu; sleep 60 >/dev/null 2>&1 &", output=False)
+        shell.run("sleep 61 >/dev/null 2>&1 &", output=False)
+        shell.run("readonly CDPATH=/", output=False)
+        _, out, _ = shell.run("echo $__gptme_prior_jobs; env", output=False)
+        numbers, _, environment = out.partition("\n")
+        assert len(numbers.split()) == 2
+        assert "__gptme_prior_jobs" not in environment
+        shell.adopt_prior_jobs(numbers.split())
+        assert len(shell._live_prior_jobs()) == 2
+    finally:
+        shell.close()
 
 
 def test_shell_only_termination_escalates_without_killing_descendants(

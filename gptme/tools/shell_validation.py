@@ -488,8 +488,8 @@ def _cd_destinations(
     """Directories a ``cd`` with these arguments can move the shell to.
 
     Returns None when the destination cannot be determined statically
-    (``cd -``, ``cd $VAR``, ``cd ~user``, globs, or a relative target subject
-    to the persistent shell's unknown ``CDPATH``).
+    (``cd -``, ``cd $VAR``, ``cd ~user``, globs, or a plain folder name when
+    ``CDPATH`` may send it elsewhere).
     """
     operands = list(args)
     while operands and re.fullmatch(r"-[LPe@]+", operands[0]):
@@ -515,9 +515,9 @@ def _cd_destinations(
         return None
     if target.startswith("/"):
         return [Path(os.path.normpath(re.sub(r"^/+", "/", target)))]
-    # The persistent bash shell may have changed CDPATH without changing
-    # Python's environment. Only ./ and ../ spellings bypass CDPATH reliably.
-    if not target.startswith(("./", "../")):
+    # Only ./ and ../ spellings bypass CDPATH. ShellSession clears one that an earlier
+    # command set, but leaves alone the one gptme was started with.
+    if "CDPATH" in os.environ and not target.startswith(("./", "../")):
         return None
     destinations: list[Path | None] = []
     for cwd in cwds:
