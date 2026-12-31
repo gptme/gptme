@@ -80,8 +80,8 @@ Assistant: I'll use planner mode to delegate implementation and testing to separ
             "ipython",
             [],
             '''subtasks = [
-    {{"id": "implement", "description": "Write implementation for feature X"}},
-    {{"id": "test", "description": "Write comprehensive tests"}},
+    {"id": "implement", "description": "Write implementation for feature X"},
+    {"id": "test", "description": "Write comprehensive tests"},
 ]
 subagent("feature-planner", "Feature X adds new functionality", mode="planner", subtasks=subtasks)''',
         ).to_output(tool_format)
@@ -185,7 +185,7 @@ Assistant: I'll use subagent_parallel to fan out all tasks and wait for them tog
 ]
 results = subagent_parallel(tasks, timeout=300)
 for (agent_id, _), result in zip(tasks, results):
-    print(f"{{agent_id}}: {{result['status']}} — {{result['result'][:60]}}")''',
+    print(f"{agent_id}: {result['status']} — {result['result'][:60]}")''',
         ).to_output(tool_format)
     }
 System: impl: success — Authentication feature implemented in auth.py
