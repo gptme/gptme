@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -104,6 +105,26 @@ def test_fork_gets_its_own_workspace(logs: Path, files: bool):
         assert (own / "link").readlink() == own / "notes.txt"
 
 
+def test_fork_repoints_a_conversation_root_workspace(logs: Path):
+    manager = _chat(logs)
+    original = (logs / "orig").resolve()
+    ChatConfig(_logdir=original, workspace=original).save()
+    (original / "notes.txt").write_text("original")
+    manager.fork("copy")
+
+    copied = (logs / "copy").resolve()
+    config = ChatConfig.from_logdir(copied)
+    assert config.workspace == copied
+    config.save()
+    (config.workspace / "notes.txt").write_text("copy")
+    assert (original / "notes.txt").read_text() == "original"
+    shutil.rmtree(original)
+    reopened = LogManager.load(copied, lock=False)
+    assert reopened.log[-1].content == "hi"
+    assert ChatConfig.from_logdir(copied).workspace == copied
+    assert (copied / "notes.txt").read_text() == "copy"
+
+
 def test_fork_shares_a_workspace_outside_the_conversation(logs: Path, tmp_path: Path):
     project = tmp_path / "project"
     project.mkdir()
@@ -194,7 +215,7 @@ def test_fork_moves_process_before_shell_failure(logs: Path, monkeypatch):
         def get_cwd(self) -> Path:
             raise BrokenPipeError("shell exited")
 
-    token = _shell_var.set(BrokenShell())
+    token = _shell_var.set(cast(ShellSession, BrokenShell()))
     try:
         with pytest.raises(BrokenPipeError, match="shell exited"):
             execute_cmd(Message("user", "/fork copy"), manager)

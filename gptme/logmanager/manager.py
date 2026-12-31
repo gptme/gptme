@@ -3301,10 +3301,11 @@ class LogManager:
             return skipped
 
         shutil.copytree(source, dest, symlinks=True, ignore=ignore, dirs_exist_ok=True)
+        copy = dest if workspace == root else None
         if own:
             copy = copy_workspace_for_fork(own, source, dest)
-            if (dest / "config.toml").exists():
-                replace(config, _logdir=dest, workspace=copy).save()
+        if copy is not None and (dest / "config.toml").exists():
+            replace(config, _logdir=dest, workspace=copy).save()
         _retarget_links(dest, [source])
 
     def to_dict(self, branches=False) -> dict:
