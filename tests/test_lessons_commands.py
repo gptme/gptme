@@ -564,6 +564,36 @@ class TestSkillsReadFunction:
         result = _skills_read("python")
         assert "python-repl" in result
 
+    def test_skills_read_prefers_the_whole_name(self):
+        """The name "git" opens "git", not the first one with "git" in its name."""
+
+        def item(title: str, name: str | None = None) -> Lesson:
+            path = f"/skills/{name}/SKILL.md" if name else f"/lessons/{title}.md"
+            return Lesson(
+                title=title,
+                category="tools",
+                description="",
+                body=f"Body of {title}",
+                metadata=LessonMetadata(name=name),
+                path=Path(path),
+            )
+
+        with patch("gptme.lessons.commands.LessonIndex") as index:
+            index.return_value.lessons = [
+                item("git worktree", "git-worktree"),
+                item("tmux long", "tmux-long"),
+                item("Using Git", "git"),
+                item("shell-quoting"),
+                item("shell"),
+                item("tmux"),
+            ]
+            assert "Body of Using Git" in _skills_read("git")
+            assert "Body of tmux\n" in _skills_read("tmux") + "\n"
+            assert "Body of git worktree" in _skills_read("git-w")
+            assert "not found" in _skills_read("skill")
+            assert "Body of shell\n" in _lesson_show("Shell") + "\n"
+            assert "Body of shell-quoting" in _lesson_show("quoting")
+
     def test_skills_read_lesson_by_title(self, mock_skill_index):
         """Read finds lesson by title when no skill match."""
         result = _skills_read("Git Workflow")
