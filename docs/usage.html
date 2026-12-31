@@ -902,7 +902,9 @@ finish:</p>
 <p>Use <code class="docutils literal notranslate"><span class="pre">--tools</span></code> to control which tools are available.</p>
 <ul class="simple">
 <li><p><code class="docutils literal notranslate"><span class="pre">--tools</span> <span class="pre">read,append</span></code> replaces defaults with exactly those tools.</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">--tools</span> <span class="pre">+computer</span></code> adds the <code class="docutils literal notranslate"><span class="pre">computer</span></code> tool on top of defaults.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">--tools</span> <span class="pre">+computer</span></code> adds the <code class="docutils literal notranslate"><span class="pre">computer</span></code> tool on top of defaults.
+The <code class="docutils literal notranslate"><span class="pre">+</span></code>/<code class="docutils literal notranslate"><span class="pre">-</span></code> expression is what the conversation remembers; resume
+re-resolves it against the current defaults.</p></li>
 </ul>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Add computer use while keeping the standard default tools</span>
 gptme<span class="w"> </span>--tools<span class="w"> </span>+computer<span class="w"> </span><span class="s2">"take a screenshot and summarize what you see"</span>
