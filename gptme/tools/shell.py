@@ -1745,6 +1745,16 @@ class ShellSession:
         encoding = getattr(self.process.stdin, "encoding", None) or "utf-8"
         errors = getattr(self.process.stdin, "errors", None) or "strict"
         payload = self._encode_command_payload(full_command, encoding, errors)
+        # CDPATH and cdable_vars send `cd src` to another folder than ./src. They are only
+        # reset, because `CDPATH= cd -- "$dir"` is common and fails if it is readonly. If a
+        # command made it readonly, a new bash takes over, with the exports and the folder;
+        # hence a line of its own, before the block that is read as a whole.
+        # Someone who starts gptme with a CDPATH keeps it: `cd src` is not trusted then.
+        if "CDPATH" not in os.environ:
+            payload = (
+                b"builtin shopt -u cdable_vars; builtin unset -v CDPATH 2>/dev/null"
+                b' || exec env -u CDPATH "$BASH"\n'
+            ) + payload
         sent = 0
         fd = self.process.stdin.fileno()
         try:

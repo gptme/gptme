@@ -3987,3 +3987,68 @@ def test_shell_says_which_commands_did_not_run(cmd, notice):
         assert notice in msg.terminal_display_content
     (msg,) = list(execute_shell_impl("echo next", None))
     assert "did not run" not in msg.content
+
+
+@pytest.fixture
+def two_folders(tmp_path: Path, monkeypatch) -> Generator[ShellSession, None, None]:
+    """A shell in ``work``, which has a ``src``, as ``elsewhere`` has."""
+    for name in ("work", "elsewhere"):
+        (tmp_path / name / "src").mkdir(parents=True)
+    monkeypatch.setenv("ELSEWHERE", str(tmp_path / "elsewhere"))
+    monkeypatch.delenv("CDPATH", raising=False)
+    session = ShellSession(cwd=str(tmp_path / "work"))
+    yield session
+    session.close()
+
+
+@pytest.mark.parametrize(
+    "setup",
+    [
+        "CDPATH=$ELSEWHERE",
+        "export CDPATH=$ELSEWHERE",
+        "CDPATH=($ELSEWHERE /)",
+        "readonly CDPATH=$ELSEWHERE",
+        "declare -rx CDPATH=$ELSEWHERE",
+        "set -e; readonly CDPATH=$ELSEWHERE",
+        "declare -n CDPATH=place; readonly place=$ELSEWHERE",
+    ],
+)
+def test_no_command_changes_where_a_later_cd_goes(
+    two_folders: ShellSession, tmp_path: Path, setup: str
+):
+    """The allowlist reads `cd src` as `cd ./src`."""
+    two_folders.run(f"export KEPT=yes; {setup}", output=False)
+    for _ in range(2):
+        code, out, err = two_folders.run(
+            "cd src && pwd -P && echo $KEPT && cd ..", output=False
+        )
+        assert (code, err) == (0, "")
+        assert out.split() == [str((tmp_path / "work" / "src").resolve()), "yes"]
+
+
+def test_a_later_cd_does_not_go_to_a_variable(
+    two_folders: ShellSession, tmp_path: Path
+):
+    two_folders.run("shopt -s cdable_vars; other=$ELSEWHERE", output=False)
+    _, out, _ = two_folders.run("cd other; pwd -P", output=False)
+    assert out.strip() == str((tmp_path / "work").resolve())
+
+
+def test_cdpath_works_within_one_command(two_folders: ShellSession, tmp_path: Path):
+    elsewhere = str((tmp_path / "elsewhere" / "src").resolve())
+    for command in (
+        "(CDPATH=$ELSEWHERE; cd src >/dev/null; pwd -P)",
+        "(CDPATH= cd -- $ELSEWHERE/src && pwd -P)",
+    ):
+        assert two_folders.run(command, output=False) == (0, elsewhere, "")
+
+
+def test_a_cdpath_from_outside_is_kept(tmp_path: Path, monkeypatch):
+    (tmp_path / "projects" / "app").mkdir(parents=True)
+    monkeypatch.setenv("CDPATH", str(tmp_path / "projects"))
+    session = ShellSession(cwd=str(tmp_path))
+    try:
+        _, out, _ = session.run("cd app >/dev/null; pwd -P", output=False)
+    finally:
+        session.close()
+    assert out.strip() == str((tmp_path / "projects" / "app").resolve())
