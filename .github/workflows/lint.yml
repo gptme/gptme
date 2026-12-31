@@ -27,6 +27,8 @@ jobs:
     timeout-minutes: 15
     steps:
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
     - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         version: latest-known
@@ -95,6 +97,8 @@ jobs:
       if: steps.py.outputs.python == 'false'
       run: echo "No mypy or OpenAPI inputs changed; skipping typecheck."
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
       if: steps.py.outputs.python != 'false'
     - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       if: steps.py.outputs.python != 'false'

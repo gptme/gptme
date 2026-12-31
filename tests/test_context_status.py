@@ -6,8 +6,11 @@ import pytest
 
 from gptme.message import Message, MessageMetadata, len_tokens
 from gptme.util.context_measurement import (
+    anchor_context_usage,
     format_context_status,
+    input_log_digest,
     last_provider_input_tokens,
+    measure_context_tokens,
 )
 
 
@@ -53,6 +56,26 @@ def test_invalid_provider_usage_is_unknown(count: object) -> None:
         )
     ]
     assert last_provider_input_tokens(log, "openai/gpt-4") is None
+
+
+@pytest.mark.parametrize("count", [-1, True, "100"])
+def test_measure_context_tokens_ignores_invalid_provider_usage(count: object) -> None:
+    prefix = [Message("user", "Hello world, this is a longer prompt prefix")]
+    response = Message(
+        "assistant",
+        "Hi",
+        metadata=cast(
+            MessageMetadata,
+            {"usage": {"input_tokens": count}},
+        ),
+    )
+    anchor_context_usage(
+        response, len(prefix), input_log_digest(prefix), "openai/gpt-4"
+    )
+    messages = [*prefix, response]
+    assert measure_context_tokens(messages, "openai/gpt-4") == len_tokens(
+        messages, "openai/gpt-4"
+    )
 
 
 def test_unknown_usage_does_not_present_log_as_request() -> None:

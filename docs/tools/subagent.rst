@@ -145,7 +145,8 @@ message history by default. The result/transcript lifecycle:
   answer without a tool call counts too, unless ``output_schema`` is set.
 
 - ``subagent_read_log(agent_id)`` — retrieve the full child transcript from the parent
-  after the subagent completes.
+  after the subagent completes. Each selected message is returned in full; use
+  ``max_messages`` (default 50) and ``message_filter`` to select fewer messages.
 
 - ``subagent_status(agent_id)`` — poll completion/error state without waiting.
 

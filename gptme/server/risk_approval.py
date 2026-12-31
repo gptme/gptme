@@ -347,9 +347,11 @@ def _instructs_later_sessions(parts: tuple[str, ...], root: Path) -> bool:
         *(project.lessons.dirs if project else []),
         *(user_lessons.dirs if user_lessons else []),
     ]
-    path = root.joinpath(*parts)
+    # Compare without case on every filesystem, including macOS where
+    # normcase() is a no-op. Resolve the original spelling before folding.
+    path = Path(str(root.joinpath(*parts)).casefold())
     return any(
-        path.is_relative_to(base)
+        path.is_relative_to(Path(str(base).casefold()))
         for name in configured
         for base in (
             Path(os.path.normpath(root / Path(name).expanduser())),

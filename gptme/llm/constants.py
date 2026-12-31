@@ -23,6 +23,10 @@ _T = TypeVar("_T")
 OLLAMA_DEFAULT_BASE_URL = "http://127.0.0.1:11434/v1"
 
 
+# About 23 days. Sockets refuse inf and anything over 2**31 ms (OverflowError).
+_MAX_API_TIMEOUT = 2_000_000.0
+
+
 def parse_api_timeout(raw: str | None, default: _T) -> float | _T:
     """Parse LLM_API_TIMEOUT (seconds). Empty -> *default*; must be a number > 0 (inf = no timeout, still allowed).
 
@@ -42,4 +46,4 @@ def parse_api_timeout(raw: str | None, default: _T) -> float | _T:
         raise ValueError(
             f"Invalid LLM_API_TIMEOUT value: {raw!r}. Must be a positive number of seconds."
         )
-    return value
+    return min(value, _MAX_API_TIMEOUT)

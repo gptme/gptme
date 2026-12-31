@@ -990,11 +990,12 @@ class ShellSession:
                     output=False,
                 )
 
-            # suppress pagers, prevent editors from opening, unbuffer Python output
+            # suppress pagers, prevent editors from opening, unbuffer Python output.
+            # `: ''` leaves `$_` empty, not naming gptme's own last argument.
             self._run(
                 "export PAGER= GH_PAGER= GIT_PAGER=cat"
                 " EDITOR=true GIT_EDITOR=true VISUAL=true"
-                " PYTHONUNBUFFERED=1"
+                " PYTHONUNBUFFERED=1; : ''"
             )
         finally:
             self._starting = False
@@ -1586,6 +1587,10 @@ class ShellSession:
         tty = self._command_needs_tty(command)
         outer, self._statement_in_shell = self._statement_in_shell, not tty
         if tty:
+            # This statement runs in a separate bash, whose last argument cannot
+            # be recovered here. Clear the persistent value before running it,
+            # even if it fails or is interrupted, rather than reuse a stale path.
+            self._run_pipe("builtin : ''", output=False)
             return self._run_with_tty(
                 command, output=output, timeout=timeout, trim_output=False
             )
@@ -1725,11 +1730,16 @@ class ShellSession:
         # _FAST_BASH_BUILTINS pass the DEBUG trap without a new snapshot, and one
         # here would overwrite the state that a restart is about to restore.
         full_command += (
-            'test -z "${__gptme_trace:-}" || builtin set "-$__gptme_trace"\n'
+            'test -z "${__gptme_trace:-}" || builtin set "-$__gptme_trace"; '
         )
+        # The wrapper's own commands changed `$_`: give the user's command the last
+        # argument of the user's previous one. On the same line as the above, because
+        # `set -v` prints every line that is read after it.
+        full_command += '{ builtin : "${__gptme_last_arg:-}"; } 2>/dev/null\n'
         full_command += f"{command}\n"
         full_command += (
-            "{ __gptme_rc=$?; __gptme_trace=${-//[!vx]/}; builtin set +vx; } "
+            "{ __gptme_rc=$? __gptme_last_arg=$_; "
+            "__gptme_trace=${-//[!vx]/}; builtin set +vx; } "
             "2>/dev/null; "
             f"{restore_trap}"
             f"{snapshot}"
@@ -3378,13 +3388,17 @@ def _inflight_state_trap(state_path: str) -> str:
     DEBUG runs *before* each simple command. Snapshotting then captures prefix
     side effects of a still-running compound list (``export X=1; sleep 180``)
     without waiting for the post-command snapshot that only runs at completion.
+
+    The trap puts ``$_`` back. The snapshot's ``mv`` would otherwise leave the
+    state file there, and ``mkdir d && mv f $_`` would move ``f`` onto it.
     """
     skip = "|".join(_FAST_BASH_BUILTINS)
     body = (
         # Under `set -x` the trap body would be traced before every command.
-        f"{{ case ${{BASH_COMMAND%% *}} in {skip}) ;; "
+        "{ __gptme_trap_arg=$_; "
+        f"case ${{BASH_COMMAND%% *}} in {skip}) ;; "
         f"*) {_shell_state_snapshot_cmd(state_path)} ;; "
-        "esac; } 2>/dev/null"
+        'esac; builtin : "$__gptme_trap_arg"; } 2>/dev/null'
     )
     return (
         "__gptme_old_debug=$(trap -p DEBUG 2>/dev/null || true)\n"
@@ -3424,7 +3438,7 @@ def _apply_promoted_state(shell: ShellSession) -> None:
             output=False,
         )
         if live_cwd:
-            shell.run(f"cd -- {shlex.quote(live_cwd)}", output=False)
+            shell.run(f"cd -- {shlex.quote(live_cwd)} && : ''", output=False)
     finally:
         if fd >= 0:
             os.close(fd)

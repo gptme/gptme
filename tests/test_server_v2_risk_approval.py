@@ -257,6 +257,51 @@ def test_configured_lesson_dirs_prompt(workspace, monkeypatch):
     assert assess_tool_risk(ToolUse("save", ["docs/a.md"], "x"), workspace) is not None
 
 
+@pytest.mark.parametrize("source", ["project", "user"])
+@pytest.mark.parametrize("absolute", [False, True])
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("docs/rules/style.md", True),
+        ("Docs/Rules/style.md", True),
+        ("DOCS/RULES/nested/style.mdc", True),
+        ("LINKED/style.md", True),
+        ("Notes/style.md", True),
+        ("docs/rules-extra/style.md", False),
+        ("docs/rules.md", False),
+        ("docs/rules/style.py", False),
+        ("docs/guide.md", False),
+    ],
+)
+def test_configured_lesson_path_spelling(
+    workspace: Path, source: str, absolute: bool, name: str, expected: bool
+) -> None:
+    from dataclasses import replace
+
+    from gptme.config import get_config, set_config
+    from gptme.config.models import LessonsConfig
+    from gptme.server.risk_approval import _instructs_later_sessions
+
+    (workspace / "docs/other").mkdir(parents=True)
+    (workspace / "docs/rules").mkdir()
+    (workspace / "notes").mkdir()
+    (workspace / "linked").symlink_to(workspace / "notes")
+    dirs = ["docs/other/../rules", "linked"]
+    if absolute:
+        dirs = [str(workspace / directory) for directory in dirs]
+    if source == "project":
+        import json
+
+        (workspace / "gptme.toml").write_text(f"[lessons]\ndirs = {json.dumps(dirs)}\n")
+    else:
+        config = get_config()
+        set_config(
+            replace(config, user=replace(config.user, lessons=LessonsConfig(dirs)))
+        )
+
+    assert _instructs_later_sessions(Path(name).parts, workspace) is expected
+
+
 def test_invalid_project_config_prompts_for_markdown(workspace, monkeypatch):
     monkeypatch.setenv("GPTME_TOOL_AUTO_APPROVE", "workspace-write")
     (workspace / "gptme.toml").write_text("[lessons\n")

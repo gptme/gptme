@@ -86,6 +86,39 @@ def test_loading_a_tool_keeps_the_one_from_a_file(chat, tmp_path):
     assert {"mine_tool", "read", "todo"} <= chat.start()
 
 
+@pytest.mark.parametrize("selection", ["+read", "-watch"])
+def test_load_a_file_replaces_a_saved_relative_selection(chat, tmp_path, selection):
+    path = _write_tool(tmp_path / "two.py", "first_tool", "second_tool")
+    chat.start([selection])
+
+    chat.load("./two.py")
+    saved = chat.saved()
+    assert saved[0] == str(path.resolve())
+    assert selection not in saved
+    assert "first_tool" not in saved and "second_tool" not in saved
+    assert "complete" not in saved
+    assert {"first_tool", "second_tool", "read"} <= chat.start()
+    if selection == "-watch":
+        assert "watch" not in {t.name for t in get_tools()}
+
+
+@pytest.mark.parametrize("selection", ["+read", "-watch"])
+def test_relative_file_load_uses_the_session_workspace(chat, tmp_path, selection):
+    from gptme.util.workspace import workspace_scope
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    path = _write_tool(workspace / "mine.py", "workspace_tool")
+    chat.start([selection])
+
+    with workspace_scope(workspace):
+        chat.load("./mine.py")
+
+    assert "workspace_tool" in {t.name for t in get_tools()}
+    assert chat.saved()[0] == str(path.resolve())
+    assert "workspace_tool" in chat.start()
+
+
 def test_load_a_file(chat, tmp_path, capsys):
     two = _write_tool(tmp_path / "two.py", "first_tool", "second_tool")
     with two.open("a", encoding="utf-8") as f:

@@ -1,9 +1,11 @@
+import json
 import os
 import time
 from pathlib import Path
 
 import pytest
 
+from gptme.tools import ToolUse, init_tools
 from gptme.tools.patch import Patch, apply, execute_patch
 
 example_patch = """
@@ -458,6 +460,51 @@ Some gptme features require system packages.
     result = apply(codeblock, content)
     assert "system packages" in result
     assert "===================" in result  # RST underline preserved
+
+
+@pytest.mark.parametrize(
+    "invocation", ["patch", "patch_many", "patch_many_headers", "patch_many_kwargs"]
+)
+def test_patch_original_ending_in_a_seven_character_underline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, invocation: str
+) -> None:
+    """A seven-character underline in ORIGINAL must not leave dividers in the file.
+
+    Regression test for https://github.com/gptme/gptme/issues/7964
+    """
+    monkeypatch.chdir(tmp_path)
+    init_tools(["patch", "patch_many"])
+    f = tmp_path / "README.rst"
+    before = "Install\n=======\n\nRun pip.\n"
+    f.write_text(before)
+    patch = (
+        "<<<<<<< ORIGINAL\nInstall\n=======\n=======\n"
+        "Installation\n============\n>>>>>>> UPDATED"
+    )
+    if invocation == "patch_many_headers":
+        call = ToolUse("patch_many", [], f"=== PATH: README.rst ===\n{patch}")
+    elif invocation == "patch_many_kwargs":
+        call = ToolUse(
+            "patch_many",
+            None,
+            None,
+            kwargs={"patches": json.dumps([{"path": "README.rst", "patch": patch}])},
+        )
+    else:
+        call = ToolUse(invocation, ["README.rst"], patch)
+    messages = list(call.execute())
+    assert any("extra ======= marker found" in msg.content for msg in messages)
+    assert any("literal ======= line" in msg.content for msg in messages)
+    assert any("use `save`" in msg.content for msg in messages)
+    assert all("successfully" not in msg.content for msg in messages)
+    assert f.read_text() == before
+
+
+@pytest.mark.parametrize("updated", ["======= status", "heading\n======= status"])
+def test_apply_seven_equals_followed_by_text(updated: str) -> None:
+    """Seven equals signs followed by text are not a divider line."""
+    codeblock = f"<<<<<<< ORIGINAL\nold\n=======\n{updated}\n>>>>>>> UPDATED"
+    assert apply(codeblock, "old\n") == updated + "\n"
 
 
 def test_apply_rst_heading_in_updated_content():
