@@ -3,7 +3,8 @@
 The webui sends ``temperature: null`` / ``max_tokens: null`` / ``top_p: null``
 for an empty field ("Empty = model default"), ``env: {}`` after removing the
 last variable, and ``stream: true`` to re-enable streaming
-(gptme/gptme#6173).
+(gptme/gptme#6173). It sends ``name: null`` for an emptied name
+(gptme/gptme#7940).
 """
 
 from uuid import uuid4
@@ -46,6 +47,7 @@ def _get(client: FlaskClient, cid: str) -> dict:
         ("stream", False, True),
         ("interactive", False, True),
         ("tool_format", "xml", None),
+        ("name", "Wrong name", None),
     ],
 )
 def test_patch_can_reset_chat_field(
