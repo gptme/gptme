@@ -2142,16 +2142,12 @@ def _monitor_subprocess(
         # attempt). Patch the stored result with branch info (mirrors the
         # thread-mode fallback in api.py) so callers can still find preserved
         # work, unless the cached result now belongs to a resumed attempt.
-        with _subagents_lock:
-            current = next(
-                (s for s in _subagents if s.agent_id == subagent.agent_id), None
-            )
-            superseded = current is not None and current is not subagent
-        if preserved_branch and not superseded:
+        if preserved_branch:
             update_subagent_result_with_branch(
                 subagent.agent_id,
                 preserved_branch,
                 has_output_schema=bool(subagent.output_schema),
+                attempt=subagent,
             )
         return
 
@@ -2254,7 +2250,6 @@ def _run_planner(
         Subagent,
         _subagent_results,
         _subagent_results_lock,
-        _subagents,
         _subagents_lock,
         resolve_role_defaults,
     )
@@ -2385,6 +2380,7 @@ def _run_planner(
                 worktree_path=worktree_path,
                 repo_path=repo_path,
                 role=subtask_role,
+                reasoning_effort=reasoning_effort,
                 context_window=executor_context_window,
                 parent_logdir=parent_logdir,
                 parent_branch=parent_branch,
@@ -2624,6 +2620,7 @@ def _run_planner(
                 worktree_path=worktree_path,
                 repo_path=repo_path,
                 role=subtask_role,
+                reasoning_effort=reasoning_effort,
                 parent_logdir=parent_logdir,
                 parent_branch=parent_branch,
                 retain_worktree=retain_worktree,
