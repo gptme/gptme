@@ -419,7 +419,10 @@ class Patch:
                 if re.search(r"(?:^|\n)=======(?!=)", modified):
                     raise ValueError(
                         "invalid patch format: extra ======= marker found in updated content. "
-                        "Use only one ======= between original and updated content."
+                        "Use only one ======= between original and updated content. "
+                        "If the file contains a literal ======= line (such as an RST "
+                        "heading underline), leave that line out of both patch chunks "
+                        "when possible, or use `save` to rewrite the file."
                     )
 
             remainder = rest.replace("\r\n", "\n")
