@@ -289,3 +289,89 @@ def test_ran_nothing_tells_an_empty_run_from_a_failure(
 )
 def test_starts_gptme_fstring_any_interpreter(source: str, expected: bool) -> None:
     assert cat.starts_gptme(source) is expected
+
+
+def test_select_from_touch_map_hits_always_unmapped_and_listed() -> None:
+    touch_map = {
+        "version": 1,
+        "commit": "0" * 40,
+        "tests": {
+            "tests/test_a.py": {"touched": ["gptme/pkg/a.py"], "listed": []},
+            "tests/test_b.py": {"touched": ["gptme/pkg/b.py"], "listed": ["docs"]},
+            "tests/test_always.py": "always",
+            "tests/test_other.py": {"touched": ["gptme/other.py"], "listed": []},
+        },
+    }
+    tests = [
+        "tests/test_a.py",
+        "tests/test_b.py",
+        "tests/test_always.py",
+        "tests/test_new.py",
+        "tests/test_other.py",
+    ]
+    before = {"gptme/pkg/a.py", "gptme/pkg/b.py", "gptme/other.py"}
+    after = before | {"docs/new.md"}
+    res = cat.select_from_touch_map(
+        touch_map, ["gptme/pkg/a.py", "docs/new.md"], before, after, tests
+    )
+    assert res is not None
+    selected, reasons = res
+    assert selected == [
+        "tests/test_a.py",
+        "tests/test_always.py",
+        "tests/test_b.py",
+        "tests/test_new.py",
+    ]
+    assert "tests/test_a.py: touches gptme/pkg/a.py" in reasons
+    assert "tests/test_b.py: lists the directory of docs/new.md" in reasons
+    assert "tests/test_always.py: always runs" in reasons
+    assert "tests/test_new.py: not in the map" in reasons
+
+
+def test_select_from_touch_map_full_run_path_returns_all() -> None:
+    touch_map = {"version": 1, "commit": "0" * 40, "tests": {}}
+    res = cat.select_from_touch_map(
+        touch_map, ["tests/conftest.py"], set(), set(), ["tests/test_a.py"]
+    )
+    assert res is not None
+    selected, reasons = res
+    assert selected is None
+    assert "tests/conftest.py" in reasons[0]
+
+
+def test_select_from_touch_map_invalid_returns_none() -> None:
+    assert cat.select_from_touch_map({"version": 99}, [], set(), set(), []) is None
+    assert cat.select_from_touch_map("not-a-dict", [], set(), set(), []) is None
+
+
+def test_touch_map_too_old_uses_fallback_ref_in_shallow_clone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fake_ts(ref: str, _cwd: Path) -> int:
+        if ref == "HEAD":
+            return 1_000_000
+        if ref == "FETCH_HEAD":
+            return 1_000_000 - 3600
+        raise subprocess.CalledProcessError(128, ["git"])
+
+    monkeypatch.setattr(cat, "_commit_timestamp", fake_ts)
+    tmap = {"version": 1, "commit": "deadbeef" * 5}
+    assert cat.touch_map_too_old(tmap, "HEAD", tmp_path) is True
+    assert (
+        cat.touch_map_too_old(tmap, "HEAD", tmp_path, fallback_ref="FETCH_HEAD")
+        is False
+    )
+
+
+def test_cli_falls_back_to_static_when_touch_map_missing(
+    repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(cat, "changed_files", lambda _base: ["gptme/c.py"])
+    missing = tmp_path / "nope.json"
+    assert cat.main(["--base", "HEAD^1", "--touch-map", str(missing)]) == 0
+    out = capsys.readouterr()
+    assert out.out == "tests/test_c.py\n"
+    assert "falling back to static selection" in out.err
