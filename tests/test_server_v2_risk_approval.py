@@ -625,23 +625,40 @@ def test_waiting_call_gets_its_warning_after_a_cd(
 @pytest.mark.timeout(20)
 @pytest.mark.slow
 @pytest.mark.parametrize("mode", ["read-only", "off"])
-@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("outcome", ["success", "exception", "denied"])
 def test_rerun_of_auto_approved_call_does_not_deadlock(
-    client, monkeypatch, mode, fails
+    client, monkeypatch, mode, outcome
 ):
     """Dispatch takes step_lock, so rerun must not hold it while dispatching."""
     from gptme.logmanager import LogManager
+    from gptme.message import Message
     from gptme.server import api_v2_sessions, session_step
     from gptme.server.session_models import SessionManager
 
     monkeypatch.setenv("GPTME_TOOL_AUTO_APPROVE", mode)
     monkeypatch.setattr(session_step, "_start_step_thread", lambda *a, **kw: None)
-    if fails:
+    if outcome == "exception":
 
         def fail_execute(*args, **kwargs):
             raise RuntimeError("test execution failed")
 
         monkeypatch.setattr(ToolUse, "execute", fail_execute)
+    elif outcome == "denied":
+
+        def deny_execute(self, **kwargs):
+            message = Message(
+                "system",
+                "Blocked test call",
+                metadata={
+                    "tool": self.tool,
+                    "tool_status": "denied",
+                    "tool_call": kwargs["call_index"],
+                },
+            )
+            kwargs["on_result_message"](message)
+            yield message
+
+        monkeypatch.setattr(ToolUse, "execute", deny_execute)
     workers = []
 
     def dispatch(*args, **kwargs):
@@ -676,22 +693,22 @@ def test_rerun_of_auto_approved_call_does_not_deadlock(
     assert not workers[0].is_alive()
     # A new manager and the HTTP log both read the persisted result, not pending state.
     persisted = LogManager.load(conversation_id)
+    prefix = {
+        "exception": "Error: test execution failed",
+        "denied": "Blocked test call",
+        "success": "Ran allowlisted command",
+    }[outcome]
     results = [
         m
         for m in persisted.log.messages
-        if m.role == "system"
-        and (
-            m.content == "Error: test execution failed"
-            if fails
-            else m.content.startswith("Ran allowlisted command")
-        )
+        if m.role == "system" and m.content.startswith(prefix)
     ]
     assert results, [
         (m.role, m.metadata, m.content[:100]) for m in persisted.log.messages
     ]
     result = results[-1]
     metadata = result.metadata or {}
-    if mode == "read-only":
+    if mode == "read-only" and outcome != "denied":
         assert metadata["approval_source"] == "risk_class"
         assert metadata["risk_class"] == "read-only"
         assert metadata["approval_reason"]

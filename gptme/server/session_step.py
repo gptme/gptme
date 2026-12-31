@@ -3901,7 +3901,11 @@ def start_tool_execution(
                                 tool_outputs[i] = stamp_tool_result_timing(
                                     output, duration_ms
                                 )
-                                if approval_metadata:
+                                if (
+                                    approval_metadata
+                                    and (output.metadata or {}).get("tool_status")
+                                    != "denied"
+                                ):
                                     tool_outputs[i] = replace(
                                         tool_outputs[i],
                                         metadata={
