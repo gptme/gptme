@@ -1340,7 +1340,13 @@ def _handle_openai_transient_error(
                 restore_provider_reason(e)  # str(e) can be just the code
                 if any(
                     hint in combined_error
-                    for hint in ("affordable", "more credits", "fewer max_tokens")
+                    for hint in (
+                        "affordable",
+                        # not just "more credits": gptme.ai says "Please add
+                        # more credits" when the account has none left
+                        "requires more credits",
+                        "fewer max_tokens",
+                    )
                 ):
                     # OpenRouter reserves model.max_output + reasoning_budget
                     # worth of credits when max_tokens is omitted. A partially-
