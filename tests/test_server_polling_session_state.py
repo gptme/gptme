@@ -1,0 +1,95 @@
+"""Pollers read the running/last step, independent of observer tab activity."""
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+pytest.importorskip("flask")
+
+from test_server_a2a_followup_while_generating import (
+    _send,
+    blocked_model,  # noqa: F401
+)
+
+from gptme.server.session_models import SessionManager
+
+
+@pytest.mark.parametrize("tab", [False, True])
+def test_rest_poll_keeps_running_state(client, blocked_model, monkeypatch, tab):  # noqa: F811
+    monkeypatch.setenv("GPTME_A2A_BLOCKING_TIMEOUT", "0.5")
+    task = client.post("/api/a2a", json=_send("first question")).get_json()["result"][
+        "task"
+    ]
+    conversation_id = task["id"]
+    assert blocked_model.started.wait(timeout=10)
+    stream = None
+    if tab:
+        stream = client.get(f"/api/v2/conversations/{conversation_id}/events")
+        next(iter(stream.response))
+    try:
+        assert SessionManager.conversation_generating(conversation_id)
+        state = client.get(f"/api/v2/conversations/{conversation_id}").get_json()[
+            "session"
+        ]
+        assert state["generating"] is True
+        task = client.post(
+            "/api/a2a",
+            json={
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "GetTask",
+                "params": {"id": conversation_id},
+            },
+        ).get_json()["result"]["task"]
+        assert task["status"]["state"] == "TASK_STATE_WORKING"
+    finally:
+        blocked_model.release.set()
+        if stream is not None:
+            stream.close()
+
+
+def test_rest_poll_retains_last_step_error_after_tab_connects(client, monkeypatch):
+    import gptme.server.session_step as step
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("provider unavailable")
+
+    monkeypatch.setattr(step, "_chat_complete", fail)
+    result = client.post("/api/a2a", json=_send("first question")).get_json()
+    conversation_id = result["error"]["data"][0]["metadata"]["taskId"]
+    stream = client.get(f"/api/v2/conversations/{conversation_id}/events")
+    next(iter(stream.response))
+    try:
+        state = client.get(f"/api/v2/conversations/{conversation_id}").get_json()[
+            "session"
+        ]
+        assert state["generating"] is False
+        assert state["last_error"] == "provider unavailable"
+        task = client.post(
+            "/api/a2a",
+            json={
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "GetTask",
+                "params": {"id": conversation_id},
+            },
+        ).get_json()["result"]["task"]
+        assert task["status"]["state"] == "TASK_STATE_FAILED"
+    finally:
+        stream.close()
+
+
+def test_successful_later_step_supersedes_older_error():
+    from gptme.server.api_v2 import _latest_session_state
+
+    conversation_id = "poll-latest-step"
+    failed = SessionManager.create_session(conversation_id)
+    succeeded = SessionManager.create_session(conversation_id)
+    observer = SessionManager.create_session(conversation_id)
+    failed.woken_at = 1.0
+    failed.last_error = "old provider error"
+    succeeded.woken_at = 2.0
+    observer.last_activity = datetime.now(tz=timezone.utc) + timedelta(hours=1)
+
+    state = _latest_session_state(conversation_id)
+    assert state == {"id": succeeded.id, "generating": False, "last_error": None}

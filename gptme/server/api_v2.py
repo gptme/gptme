@@ -1495,20 +1495,19 @@ def _etag_conversations(conversations: "list[ConversationMeta]") -> str:
 
 
 def _latest_session_state(conversation_id: str) -> dict | None:
-    """State of the conversation's most recently active session, if any.
+    """State of the conversation's running or latest step, if any.
 
     Lets REST polling clients see generation status and the last step error
     without subscribing to SSE. Errors during /step propagate via SSE error
     events, but clients that only poll the conversation would otherwise see
     {"status": "ok"} from /step and never learn the LLM call failed.
     """
-    sessions = SessionManager.get_sessions_for_conversation(conversation_id)
-    if not sessions:
+    latest = SessionManager.latest_step_session(conversation_id)
+    if latest is None:
         return None
-    latest = max(sessions, key=lambda s: s.last_activity)
     return {
         "id": latest.id,
-        "generating": latest.generating,
+        "generating": SessionManager.conversation_generating(conversation_id),
         "last_error": latest.last_error,
     }
 
