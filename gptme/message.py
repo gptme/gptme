@@ -239,6 +239,18 @@ class SubagentCompletionMetadata(TypedDict):
     status: str
 
 
+class WatchEventMetadata(TypedDict):
+    """Identity and outcome of one delivered watch event, for UIs.
+
+    ``burst`` is shared by adjacent events of one watch that were delivered
+    together, so a UI can show them as one row; absent on a single event.
+    """
+
+    watch_id: str
+    status: str
+    burst: NotRequired[str]
+
+
 class MessageMetadata(TypedDict, total=False):
     """
     Metadata stored with each message.
@@ -285,10 +297,11 @@ class MessageMetadata(TypedDict, total=False):
     # infer executable syntax from examples in another tool format.
     tool_format: Literal["markdown", "xml", "tool"]
     # The reply was cut where the model wrote a tool result itself, and the
-    # correction that a step appended for that or for an unbacked claim
+    # correction that a step appended for that, for a call written as a tag, for a
+    # reply that was only thinking or for an unbacked claim
     # (gptme.util.unrun_results).
     invented_result_removed: bool
-    unrun_correction: Literal["invented", "claim", "picture"]
+    unrun_correction: Literal["invented", "tag", "thinking", "claim", "picture"]
     # The subprovider that actually served the request, in @provider suffix form
     # (e.g. "openrouter/deepseek/deepseek-v4-flash-0731@together"). Only set when
     # it differs from `model`, i.e. when OpenRouter auto-routed to a provider
@@ -377,6 +390,8 @@ class MessageMetadata(TypedDict, total=False):
     # Set on the system message announcing a subagent's result, so clients can
     # list subagents and their status without parsing the notice text.
     subagent_completion: SubagentCompletionMetadata
+    # Set on the system message of a watch event. Provenance for display only.
+    watch_event: WatchEventMetadata
     # Durable identity of a user prompt ("<timestamp isoformat>#<content
     # digest>#<ordinal among prompts sharing both>"). Assigned before the
     # prompt is first answered and kept on the message, so editing its text
@@ -649,6 +664,10 @@ class Message:
     def __repr__(self):
         content = textwrap.shorten(self.content, 20, placeholder="...")
         return f"<Message role={self.role} content={content}>"
+
+    def __str__(self):
+        """The full content, so ``print(job_output(1))`` shows the output."""
+        return self.content
 
     def __eq__(self, other):
         if not isinstance(other, Message):

@@ -1,12 +1,21 @@
 """Which files the silver searcher (``ag``) prints, as checked against ag 2.2.0."""
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from gptme.guards import _secret_reach
+from gptme.guards._secret_reach import find_secret_reach
 from gptme.guards.secret_path import reads_secret
 from gptme.tools.shell_flags import flags_permitted
 from gptme.tools.shell_validation import is_allowlisted
+
+
+@pytest.fixture
+def gnu_grep(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The rules of GNU grep, also when the tests run on a Mac."""
+    monkeypatch.setattr(_secret_reach, "_MAY_BE_BSD_GREP", False)
 
 
 @pytest.fixture
@@ -282,3 +291,439 @@ def test_ag_range_without_a_match_across_lines(project: Path) -> None:
     (project / "two.env").write_text("A=1\nclient_secret=synthetic\n")
     assert not reads_secret("ag '2[\t-\r]client' two.env", project)
     assert not reads_secret("ag '[Nn]ote' .env", project)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # The shell makes this `ag -g package.json prod.env`: prod.env is a file.
+        "ag -g p*",
+        "ag -ig p*",
+        "ag -m 1 -g 'p'*",
+        "ag -g p* .",
+        "timeout 5 ag -g p*",
+        "grep -v p*",
+        "grep -v -e p*",
+        "grep -v -m 1 p*",
+        # `ag -v -p notes.txt package.json .`: the dot is the folder to search.
+        "ag -v -p [np][oa]* .",
+        "grep -v --exclude p* *.txt *.env",
+        # The same word is an option's value and a file.
+        "grep -v --exclude p* TODO p*",
+        "grep -v --exclude p* 'p*' p*",
+        "grep -v --exclude p* -f p*",
+    ],
+)
+def test_glob_in_place_of_the_pattern_reads_the_other_matches(
+    project: Path, command: str
+) -> None:
+    (project / "package.json").write_text("{}\n")
+    assert reads_secret(command, project)
+    assert not is_allowlisted(command, cwd=project)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ag -g 'p*'",  # quoted: ag gets the glob itself
+        r"ag -g p\*",
+        "ag -g pa*",  # one match: it is the pattern
+        "ag -g zzz*",  # no match: the shell leaves the word as it is
+        "ag -g n*",  # two matches, neither is a secret
+        "grep -v n*",
+        "grep -l p*",  # prints names only
+        "rg --files p*",
+        "grep token n* n*",
+        "grep -v --exclude 'p*' TODO n*",
+        "grep -v --exclude pa* TODO pa*",  # one match: nothing moves
+    ],
+)
+def test_glob_in_place_of_the_pattern_that_prints_no_secret(
+    project: Path, command: str
+) -> None:
+    (project / "package.json").write_text("{}\n")
+    (project / "news.txt").write_text("nothing\n")
+    assert not reads_secret(command, project)
+    assert is_allowlisted(command, cwd=project)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "grep -F API_K* .env",
+        "grep [!x]PI_KEY .env",
+        "grep -F -e API_K* .env",
+        "grep -F -eAPI_K* .env",
+        "rg -F API_K* .env",
+        "ag -Q API_K* .env",
+    ],
+)
+def test_one_match_is_the_pattern(project: Path, command: str) -> None:
+    (project / ".env").write_text("API_KEY=synthetic\n")
+    assert not reads_secret(command, project)  # no file: the glob stays as it is
+    (project / "API_KEY").touch()
+    (project / "-eAPI_KEY").touch()
+    assert reads_secret(command, project)
+    assert not is_allowlisted(command, cwd=project)
+
+
+def test_one_match_in_two_places_keeps_the_filters(project: Path) -> None:
+    (project / "package.json").write_text("{}\n")
+    command = "grep -r --exclude='*.env' --exclude pa* TODO pa* ."
+    assert not reads_secret(command, project)
+    assert is_allowlisted(command, cwd=project)
+    # With a second match the words move, but the quoted filter still holds.
+    (project / "pages.txt").write_text("nothing\n")
+    assert not reads_secret(command, project)
+    assert reads_secret("grep -r --exclude pa* TODO pa* .", project)
+
+
+def test_include_with_a_slash_is_compared_with_the_path(tmp_path: Path) -> None:
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "prod.env").write_text("client_secret=synthetic\n")
+    (tmp_path / "sub" / "a.txt").write_text("x\n")
+    for command in (
+        "grep -v --include sub/* . sub/*",
+        "grep -v --include 'sub/*' x sub/prod.env",
+    ):
+        assert reads_secret(command, tmp_path)
+    assert not reads_secret("grep -v --include 'src/*' x sub/prod.env", tmp_path)
+
+
+def test_several_matches_keep_the_filters_the_shell_did_not_touch(
+    project: Path,
+) -> None:
+    for name in ("a.py", "b.py"):
+        (project / name).write_text("TODO\n")
+    # grep gets `--include a.py b.py TODO .` and reads files named a.py only.
+    assert not reads_secret("grep -r --include *.py TODO .", project)
+    assert not reads_secret("grep -r --exclude='*.env' --exclude *.py TODO .", project)
+    assert reads_secret("grep -r --exclude *.py TODO .", project)
+
+
+def test_a_word_that_moved_to_the_files_replaces_the_current_folder(
+    project: Path,
+) -> None:
+    for name in ("a.py", "b.py"):
+        (project / name).write_text("TODO\n")
+    # rg gets `-g a.py b.py TODO` and searches a path named TODO, nothing else.
+    commands = ("rg -g *.py TODO", "ag -G *.py TODO", "grep -r --exclude *.py TODO")
+    for command in commands:
+        assert not reads_secret(command, project)
+        assert reads_secret(f"{command} .", project)
+    # `--exclude a.py b.py`: the second match is the pattern, so no file is named.
+    assert reads_secret("grep -rv --exclude *.py", project)
+    # A match that is an option names no file either.
+    (project / "-i.py").write_text("x\n")
+    for command in commands:
+        assert reads_secret(command, project)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd ./sub && grep -r --exclude *.py client_secret",
+        "cd ./sub; ag --ignore *.py client_secret",
+        "cd ./sub\nrg -g *.py client_secret",
+        "(cd ./sub; grep -r --exclude *.py client_secret | head)",
+        "cd ./sub && bash -c 'grep -r --exclude *.py client_secret'",
+        "bash -c 'cd ./sub; grep -r --exclude *.py client_secret'",
+        "env -C ./sub grep -r --exclude *.py client_secret",
+        # Only here is prod.env the one match. There it can be another file.
+        "cd ./sub && grep -r --exclude prod* client_secret",
+    ],
+)
+def test_a_glob_after_cd_is_expanded_in_another_folder(
+    project: Path, command: str
+) -> None:
+    (project / "prod.env").rename(project / "sub" / "prod.env")
+    for name in ("a.py", "b.py", "prod.env"):
+        (project / name).write_text("x\n")
+    assert reads_secret(command, project)
+    assert not reads_secret("grep -r --exclude *.py client_secret | head", project)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "timeout 5 grep -r --exclude-dir su* client_secret",
+        "cd . && grep -r --exclude-dir su* client_secret",
+        "grep -r --exclude-dir s* client_secret .",
+    ],
+)
+def test_an_unknown_folder_name_excludes_nothing(
+    project: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    (project / "src2").mkdir()
+    monkeypatch.chdir(project)
+    # Without a workspace the searched folder is ".", which has an empty name.
+    assert find_secret_reach(command, lambda p: p.endswith("prod.env"), str)
+    assert reads_secret(command, project)
+
+
+def test_a_later_word_can_take_the_file_away_again(project: Path) -> None:
+    for name in ("a.py", "b.py", "-m"):
+        (project / name).write_text("x\n")
+    # `--exclude a.py b.py -m 3`: b.py is the pattern, 3 a value, no file is named.
+    assert reads_secret("grep -rv --exclude *.py -* 3", project)
+    assert reads_secret("grep -rv -* --exclude *.py 3", project)
+    # With nullglob, *.zz is no word at all and a.py takes its place.
+    assert reads_secret("rg -v -g *.zz *.py", project)
+    (project / "-m").unlink()
+    assert not reads_secret("grep -rv --exclude *.py 3", project)
+
+
+@pytest.mark.parametrize("folders", ["*/", "*/.", "./*/", "*//"])
+def test_a_slash_at_the_end_of_a_glob_leaves_only_folders(
+    tmp_path: Path, folders: str
+) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "README.md").write_text("x\n")
+    (tmp_path / ".env").write_text("API_KEY=synthetic\n")
+    # One folder, so nothing moves up: `--exclude-dir src/ API_KEY` searches here.
+    for command in (
+        f"grep -r --exclude-dir {folders} API_KEY",
+        f"grep -r -e API_KEY --exclude-dir {folders}",
+        f"grep -rv {folders}",
+    ):
+        assert reads_secret(command, tmp_path)
+        assert not is_allowlisted(command, cwd=tmp_path)
+    # With two, the second is the pattern and API_KEY a file.
+    (tmp_path / "lib").mkdir()
+    assert not reads_secret(f"grep -r --exclude-dir {folders} API_KEY", tmp_path)
+
+
+@pytest.mark.parametrize("word", ["$X", "${X}", '"$@"', "$(true)", "`true`", "{,}"])
+def test_a_word_that_may_vanish_names_no_file(
+    project: Path, monkeypatch: pytest.MonkeyPatch, word: str
+) -> None:
+    monkeypatch.delenv("X", raising=False)
+    for name in ("a.py", "b.py"):
+        (project / name).write_text("x\n")
+    # `--exclude a.py b.py`: without the word, b.py is the pattern.
+    assert reads_secret(f"grep -rv --exclude *.py {word}", project)
+    assert reads_secret(f"rg -v -r *.py {word}", project)
+    assert not reads_secret("grep -rv --exclude *.py '$X'", project)
+
+
+@pytest.mark.parametrize(
+    ("command", "secret"),
+    [
+        # The shell makes this `--exclude package.json`: sub/prod.env is searched.
+        ("grep -r --exclude p* secret .", True),
+        ("grep -r secret . --exclude p*", True),
+        ("grep -r --exclude 'n*' --exclude p* secret sub", True),
+        ('grep -r --exclude "p"* secret .', True),
+        ("grep -r --exclude-dir s[er]* secret a", True),
+        ("grep -r --exclude p* --exclude '*.env' secret .", False),
+        ("grep -r --exclude 'p*' secret .", False),
+        ("grep -r --exclude=p* secret .", False),  # no file has such a name
+        ("grep -r --exclude z* --exclude 'p*' secret .", False),
+        ("grep -r --exclude-dir 's*' secret a", False),
+    ],
+)
+def test_glob_as_a_filter_is_the_one_name_it_matches(
+    tmp_path: Path, command: str, secret: bool
+) -> None:
+    (tmp_path / "package.json").write_text("{}\n")
+    (tmp_path / "setup.cfg").write_text("x\n")
+    for folder in ("sub", "a/src"):
+        (tmp_path / folder).mkdir(parents=True)
+        (tmp_path / folder / "prod.env").write_text("client_secret=synthetic\n")
+    assert reads_secret(command, tmp_path) is secret
+    assert is_allowlisted(command, cwd=tmp_path) is not secret
+
+
+@pytest.mark.parametrize(
+    "option", ["--color-path", "--color-match", "--color-line-number"]
+)
+def test_ag_color_value_is_not_the_pattern(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, option: str
+) -> None:
+    # In the home folder a search of hidden files reaches ~/.config/gh.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "src").mkdir()
+    assert not is_allowlisted(f"ag --hidden {option} 30 oauth_token", cwd=tmp_path)
+    assert not is_allowlisted(f"ag --hidden {option}=30 oauth_token", cwd=tmp_path)
+    assert is_allowlisted(f"ag {option} 30 oauth_token src", cwd=tmp_path)
+
+
+def test_repeated_glob_is_expanded_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    expand = _secret_reach._expand
+
+    def counted(pattern: str, *args: Any, **kwargs: Any) -> Any:
+        calls.append(pattern)
+        return expand(pattern, *args, **kwargs)
+
+    monkeypatch.setattr(_secret_reach, "_expand", counted)
+    (tmp_path / "notes.txt").write_text("a\n")
+    assert not reads_secret("grep " + "-e 'a*' " * 200 + "notes.txt", tmp_path)
+    assert 0 < calls.count("a[*]") < 10
+
+
+@pytest.mark.usefixtures("gnu_grep")
+def test_a_recursive_search_compares_an_include_with_the_file_name(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "prod.env").write_text("client_secret=synthetic\n")
+    # No file name has a slash, so grep reads nothing here.
+    for command in (
+        "grep -r --include='sub/*' client",
+        "grep -r --include=sub/* client sub",
+    ):
+        assert not reads_secret(command, tmp_path)
+        assert is_allowlisted(command, cwd=tmp_path)
+    assert reads_secret("grep -r --include='*.env' client sub", tmp_path)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # The shell makes `sub` of it, and that is not the name `sub/`.
+        "grep -R client sub/ --exclude-dir s*",
+        "grep -r client sub/ --exclude-dir s*/",
+        "bash -c 'grep -r client sub/ --exclude-dir s*'",
+    ],
+)
+def test_exclude_dir_glob_does_not_skip_a_folder_with_a_slash(
+    tmp_path: Path, command: str
+) -> None:
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "prod.env").write_text("client_secret=synthetic\n")
+    assert reads_secret(command, tmp_path)
+    assert not is_allowlisted(command, cwd=tmp_path)
+
+
+@pytest.mark.usefixtures("gnu_grep")
+def test_exclude_dir_glob_with_a_slash_excludes_one_folder(tmp_path: Path) -> None:
+    for name in ("src", "sub"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "sub" / "prod.env").write_text("client_secret=synthetic\n")
+    # grep gets `--exclude-dir src/ sub/ zz .`: only src is left out.
+    assert reads_secret("grep -rv --exclude-dir s*/ zz .", tmp_path)
+    assert not reads_secret("grep -rv --exclude-dir su*/ zz .", tmp_path)
+
+
+def test_the_same_command_after_cd_is_judged_again(tmp_path: Path) -> None:
+    for name in ("sub", "sub/new", "sub/nib"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "nib").mkdir()
+    (tmp_path / "nib" / "prod.env").write_text("client_secret=synthetic\n")
+    search = "grep -r --exclude-dir n* client_secret ."
+    assert not reads_secret(search, tmp_path)
+    assert reads_secret(f"{search} | bash -c 'cd sub; {search}'", tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("command", "names"),
+    [
+        # Before bash 5.2, `.*` is `. .. .a .b`.
+        ("grep -r client_secret --exclude .*", (".a", ".b", "sub/prod.env")),
+        ("grep -r --exclude .* -e client_secret", (".a", ".b", "sub/prod.env")),
+        ("grep -r client_secret --exclude-dir .*", (".a", ".b", "sub/prod.env")),
+        ("grep -r client_secret . --exclude .*", (".env",)),
+        ("grep -r client_secret sub --exclude .*", (".env", "sub/x")),
+        ("grep -r client_secret .*", ("sub/prod.env",)),
+        ("grep -r client_secret .?", (".a", "sub/prod.env")),
+        ("grep -r client_secret --exclude .[!x]", (".a", "sub/prod.env")),
+        # With nocaseglob, dotglob and globstar.
+        (
+            "grep -r client_secret --exclude n*",
+            ("n1", "n2", "N3/prod.env", "N4/prod.env"),
+        ),
+        ("grep -r client_secret --exclude *d", ("ad", "bd", ".d/prod.env")),
+        ("grep -r client_secret --exclude **/a*", ("x/a1", "x/a2", "a/prod.env")),
+    ],
+)
+def test_current_folder_is_searched_if_a_glob_can_match_more(
+    tmp_path: Path, command: str, names: tuple[str, ...]
+) -> None:
+    for name in names:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("client_secret=synthetic\n")
+    for name in names:
+        if not name.endswith(".env"):
+            (tmp_path / name).write_text("x\n")
+    assert reads_secret(command, tmp_path)
+    assert not is_allowlisted(command, cwd=tmp_path)
+
+
+def test_current_folder_is_not_searched_if_the_glob_is_clear(tmp_path: Path) -> None:
+    for name in ("a.py", "b.py", ".va", ".vb"):
+        (tmp_path / name).write_text("x\n")
+    (tmp_path / "prod.env").write_text("client_secret=synthetic\n")
+    # `.v*` can't match `.` or `..`.
+    for command in ("rg -g *.py client_secret", "grep -r client_secret --exclude .v*"):
+        assert not reads_secret(command, tmp_path)
+
+
+@pytest.mark.parametrize("reader", ["cat", "grep TODO", "grep -r TODO --exclude"])
+def test_repeated_dot_globs_do_not_multiply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reader: str
+) -> None:
+    given = 0
+    dot_folders = _secret_reach._dot_folders
+
+    def counted(component: str) -> list[str]:
+        nonlocal given
+        given += 1
+        # Stop here: without a limit, 40 steps never end.
+        assert given < 5_000
+        return dot_folders(component)
+
+    monkeypatch.setattr(_secret_reach, "_dot_folders", counted)
+    (tmp_path / ".a").write_text("x\n")
+    # What was not looked at can hold a secret, so this asks.
+    assert reads_secret(f"{reader} {'/'.join(['.*'] * 40)}", tmp_path)
+
+
+def test_dot_glob_below_many_files_is_not_cut_short(tmp_path: Path) -> None:
+    # Only a folder has `.` and `..`, so files don't count against the limit.
+    for number in range(200):
+        (tmp_path / f"f{number}").write_text("x\n")
+    assert not reads_secret("grep client_secret */.*", tmp_path)
+
+
+@pytest.mark.parametrize("reader", ["cat", "grep -r TODO"])
+def test_the_dot_folder_limit_is_each_folder_counted_twice(
+    tmp_path: Path, reader: str
+) -> None:
+    # `.*` gives `.` and `..` per folder. 128 folders use the limit exactly, so
+    # there is nothing cut short; the 129th folder does, and the answer asks.
+    for number in range(128):
+        (tmp_path / f"d{number}").mkdir()
+    assert not reads_secret(f"{reader} */.*", tmp_path)
+    (tmp_path / "d128").mkdir()
+    assert reads_secret(f"{reader} */.*", tmp_path)
+
+
+def test_a_file_parent_offers_no_dot_folders(tmp_path: Path) -> None:
+    # A file has no children, so the shell leaves `f/.*` as it is: neither `.`
+    # nor `..` can be reached through it.
+    (tmp_path / "f").write_text("x\n")
+    (tmp_path / ".env").write_text("API_KEY=synthetic\n")
+    assert not reads_secret("cat f/.*", tmp_path)
+    # A folder still has both, and `link/..` is the folder above it, so the
+    # secret below is found through a folder and through a symlink to one.
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "link").symlink_to("sub")
+    assert reads_secret("cat sub/.*/.env", tmp_path)
+    assert reads_secret("cat link/.*/.env", tmp_path)
+
+
+@pytest.mark.parametrize("reader", ["cat", "grep TODO"])
+def test_a_cut_short_dot_glob_still_asks_for_a_later_operand(
+    tmp_path: Path, reader: str
+) -> None:
+    # The first glob spends the whole dot-folder budget, so the second one adds
+    # no `.` at all. What it would have matched is unknown, and the answer asks
+    # instead of dropping the secret the `.` would reach.
+    for number in range(200):
+        (tmp_path / f"d{number}").mkdir()
+    (tmp_path / ".env").write_text("API_KEY=synthetic\n")
+    assert reads_secret(f"{reader} */.* .*/.env", tmp_path)

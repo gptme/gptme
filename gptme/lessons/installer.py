@@ -53,7 +53,11 @@ class SkillManifest:
     skills: dict[str, InstalledSkill] = field(default_factory=dict)
 
     def save(self, path: Path) -> None:
-        """Save manifest to YAML file."""
+        """Save manifest to YAML file atomically.
+
+        Requires a writable parent and a replaceable target. For containers,
+        mount the config directory rather than the individual manifest file.
+        """
         data = {
             "version": "1",
             "skills": {
@@ -67,8 +71,29 @@ class SkillManifest:
                 for name, skill in self.skills.items()
             },
         }
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(yaml.dump(data, default_flow_style=False), encoding="utf-8")
+        target_path = Path(os.path.realpath(path))
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        content = yaml.dump(data, default_flow_style=False)
+        existing_mode = (
+            stat.S_IMODE(target_path.stat().st_mode) if target_path.exists() else None
+        )
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{target_path.name}.",
+            suffix=".tmp",
+            dir=target_path.parent,
+        )
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(content)
+                f.flush()
+                os.fsync(f.fileno())
+            if existing_mode is not None:
+                os.chmod(tmp_path, existing_mode)
+            os.replace(tmp_path, target_path)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
 
     @classmethod
     def load(cls, path: Path) -> "SkillManifest":
@@ -657,28 +682,62 @@ def uninstall_skill(name: str) -> tuple[bool, str]:
 
     # Check manifest first
     if safe_name in manifest.skills:
-        raw_path = Path(manifest.skills[safe_name].install_path)
+        recorded = Path(manifest.skills[safe_name].install_path)
+        # Installing always records skills_dir/<name>. Anything else is a changed
+        # manifest: the skills directory itself, another skill, or a path outside.
         if (
-            raw_path.is_symlink()
-            and raw_path.name != ".."
-            and raw_path.parent.resolve() == skills_dir.resolve()
+            recorded.name != safe_name
+            or recorded.parent.resolve() != skills_dir.resolve()
         ):
-            # A symlinked skill entry: remove the link, never its target.
-            raw_path.unlink()
-        else:
-            install_path = raw_path.resolve()
-            # Validate install_path is within skills_dir to prevent manifest-tampering attacks
-            try:
-                install_path.relative_to(skills_dir.resolve())
-            except ValueError:
-                return (
-                    False,
-                    f"Refusing to delete '{install_path}': not within skills directory",
+            return (
+                False,
+                f"Refusing to delete '{recorded}': not the directory of skill '{safe_name}'",
+            )
+        # Not resolved: for a symlinked skill, move the link, never its target.
+        install_path = skills_dir / safe_name
+        # Keep the entry recoverable until the atomic manifest write succeeds.
+        # In particular, a single-file bind mount cannot be replaced with rename.
+        staging: Path | None = None
+        backup: Path | None = None
+        try:
+            if install_path.exists() or install_path.is_symlink():
+                staging = Path(
+                    tempfile.mkdtemp(
+                        prefix=".skill-uninstall-", dir=install_path.parent
+                    )
                 )
-            if install_path.exists():
-                shutil.rmtree(install_path)
-        del manifest.skills[safe_name]
-        manifest.save(get_manifest_path())
+                backup = staging / "old"
+                install_path.rename(backup)
+            del manifest.skills[safe_name]
+            manifest.save(get_manifest_path())
+        except OSError as exc:
+            if backup is not None and (backup.exists() or backup.is_symlink()):
+                try:
+                    backup.rename(install_path)
+                except OSError as rollback_exc:
+                    return False, (
+                        f"Failed to uninstall skill: {exc}. Rollback failed: {rollback_exc}. "
+                        f"Recovery files retained at {staging}"
+                    )
+            if staging is not None:
+                try:
+                    staging.rmdir()
+                except OSError as cleanup_exc:
+                    logger.warning(
+                        "Could not remove empty uninstall staging at %s: %s",
+                        staging,
+                        cleanup_exc,
+                    )
+            return False, f"Failed to uninstall skill: {exc}"
+        if staging is not None:
+            try:
+                shutil.rmtree(staging)
+            except OSError as exc:
+                logger.warning(
+                    "Skill uninstalled, but could not remove backup at %s: %s",
+                    staging,
+                    exc,
+                )
         return True, f"Uninstalled '{safe_name}'"
 
     # Try direct directory match

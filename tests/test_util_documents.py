@@ -733,6 +733,92 @@ def test_docx_reads_content_controls_and_skips_deleted_text(tmp_path):
     assert "moved away" not in text
 
 
+def test_docx_check_boxes_and_drop_down_lists_of_an_older_form(tmp_path):
+    """Word draws them from settings: the file has no text for them."""
+
+    def field(settings: str) -> str:
+        return (
+            f'<w:r><w:fldChar w:fldCharType="begin"><w:ffData>{settings}</w:ffData>'
+            "</w:fldChar></w:r><w:r><w:instrText> FORM </w:instrText></w:r>"
+            '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+            '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+        )
+
+    def box(settings: str) -> str:
+        return field(f"<w:checkBox>{settings}</w:checkBox>")
+
+    def menu(settings: str) -> str:
+        items = "".join(f'<w:listEntry w:val="{i}"/>' for i in ("Oslo", "Lund", "Rome"))
+        return field(f"<w:ddList>{settings}{items}</w:ddList>")
+
+    path = _word(
+        tmp_path / "form.docx",
+        "<w:p>"
+        + box('<w:default w:val="0"/><w:checked/>')
+        + box('<w:default w:val="1"/><w:checked w:val="0"/>')
+        + box('<w:default w:val="1"/>')
+        + box("")
+        + "</w:p><w:p>"
+        + "<w:r><w:tab/></w:r>".join(
+            [
+                menu('<w:result w:val="2"/><w:default w:val="1"/>'),
+                menu('<w:default w:val="1"/>'),
+                menu(""),
+                menu('<w:result w:val="3"/>'),  # not in the list
+                field("<w:ddList/>"),
+            ]
+        )
+        + "</w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>Paid </w:t></w:r>"
+        + box("<w:checked/>")
+        + "</w:p></w:tc></w:tr></w:tbl>",
+    )
+    assert document_to_text(path).text == (
+        "☒☐☒☐\n\nRome\tLund\tOslo\tOslo\t\n\n| Paid ☒ |\n| --- |\n"
+    )
+
+
+def test_docx_form_field_with_its_result_as_text(tmp_path):
+    """The text is what is shown, so the setting must not repeat it."""
+
+    def menu(result: str) -> str:
+        return (
+            '<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:ddList>'
+            '<w:result w:val="1"/><w:listEntry w:val="Oslo"/><w:listEntry w:val="Lund"/>'
+            "</w:ddList></w:ffData></w:fldChar></w:r>"
+            "<w:r><w:instrText> FORMDROPDOWN </w:instrText></w:r>"
+            f'<w:r><w:fldChar w:fldCharType="separate"/></w:r>{result}'
+            '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+        )
+
+    def run(text: str) -> str:
+        return f'<w:r><w:t xml:space="preserve">{text}</w:t></w:r>'
+
+    saved = menu(run("Lu") + run("nd"))
+    deleted = menu(f"<w:del>{run('Oslo')}</w:del>")
+    path = _word(
+        tmp_path / "form.docx",
+        f"<w:p>{run('To ')}{saved}</w:p>"
+        f"<w:p>{saved}{run('/')}{menu('')}{run('/')}{menu(run(' '))}{run('/')}{deleted}</w:p>"
+        f"<w:tbl><w:tr><w:tc><w:p>{run('To ')}{saved}</w:p></w:tc></w:tr></w:tbl>",
+    )
+    assert document_to_text(path).text == (
+        "To Lund\n\nLund/Lund/Lund /Lund\n\n| To Lund |\n| --- |\n"
+    )
+
+
+@pytest.mark.timeout(20)
+def test_docx_many_open_form_fields(tmp_path):
+    """Fields without an end must not cost a look at all of them for every text."""
+    n = 60_000
+    begin = '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+    separate = '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+    path = _word(
+        tmp_path / "open.docx",
+        f"<w:p>{(begin + separate) * n}{'<w:r><w:t>a</w:t></w:r>' * n}</w:p>",
+    )
+    assert document_to_text(path).text == "a" * n + "\n"
+
+
 def test_docx_translated_heading_style(tmp_path):
     styles = f'<w:styles {W}><w:style w:styleId="berschrift1"><w:name w:val="heading 1"/></w:style></w:styles>'
     path = _word(
@@ -970,6 +1056,21 @@ def test_xlsx_durations_uncalculated_formulas_and_rounding(tmp_path):
     assert "(not calculated: =SUM(A1:B1))" in text
 
 
+def test_xlsx_quoted_units_are_not_durations(tmp_path: Path) -> None:
+    styles = (
+        f"<styleSheet {S}><numFmts>"
+        '<numFmt numFmtId="170" formatCode="0.0&quot; [m]&quot;"/>'
+        '<numFmt numFmtId="171" formatCode="[h]:mm&quot; [h]&quot;"/></numFmts>'
+        '<cellXfs><xf numFmtId="170"/><xf numFmtId="171"/></cellXfs></styleSheet>'
+    )
+    path = _one_sheet(
+        tmp_path / "units.xlsx",
+        '<row><c s="0"><v>2.5</v></c><c s="1"><v>2.5</v></c></row>',
+        styles,
+    )
+    assert "| 2.5 | 60:00:00 |" in document_to_text(path).text
+
+
 def test_xlsx_dates_and_amounts_of_other_countries(tmp_path):
     """Excel in Chinese has date formats of its own. A format for amounts can have
     the letters of a date, for a gap as wide as the currency."""
@@ -1043,6 +1144,30 @@ def test_odt_spaces_breaks_and_deleted_text(tmp_path):
         '<x:p>a<x:s x:c="2"/>b<x:tab/>c<x:line-break/>d</x:p>',
     )
     assert document_to_text(path).text == "a  b\tc\nd\n"
+
+
+def test_odt_form_fields_of_a_word_form(tmp_path):
+    """As LibreOffice saves the check boxes and drop-down lists of a Word form."""
+
+    def field(kind: str, *params: tuple[str, str]) -> str:
+        inner = "".join(f'<f:param f:name="{n}" f:value="{v}"/>' for n, v in params)
+        name = f"vnd.oasis.opendocument.field.{kind}"
+        return f'<f:fieldmark xmlns:f="f" f:type="{name}">{inner}</f:fieldmark>'
+
+    menu = [("Dropdown_ListEntry", "Oslo"), ("Dropdown_ListEntry", "Lund")]
+    path = _odf(
+        tmp_path / "form.odt",
+        "<x:p>"
+        + field("FORMCHECKBOX", ("Checkbox_Checked", "true"))
+        + " News"
+        + field("FORMCHECKBOX")
+        + "</x:p><x:p>To "
+        + field("FORMDROPDOWN", *menu, ("Dropdown_Selected", "1"))
+        + "/"
+        + field("FORMDROPDOWN", *menu)
+        + ".</x:p>",
+    )
+    assert document_to_text(path).text == "☒ News☐\nTo Lund/Oslo.\n"
 
 
 @pytest.mark.parametrize("starts_with_letter", ["", "own style", "shared style"])

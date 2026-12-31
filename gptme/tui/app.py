@@ -155,6 +155,7 @@ from .work import (
     is_unviewed,
     load_viewed,
     needs_attention,
+    running_background_jobs,
     save_viewed,
     viewed_stamp,
     work_key,
@@ -409,6 +410,31 @@ def _flow_kind(msg: Message) -> str:
     return "other"
 
 
+def _watch_burst(msg: Message) -> str | None:
+    """Which burst of one watch a message belongs to (take_queued_watch_messages)."""
+    event = (msg.metadata or {}).get("watch_event")
+    return event.get("burst") if event else None
+
+
+def _watch_event_text(msg: Message) -> str:
+    """The event itself, without the "Watch w1 fired:" the burst's title replaces."""
+    event = (msg.metadata or {}).get("watch_event")
+    content = msg.content.strip()
+    if not event:
+        return content
+    return content.removeprefix(f"Watch {event['watch_id']} {event['status']}: ")
+
+
+def _watch_burst_title(first: Message, count: int) -> str:
+    """One line for a burst: its watch, its size and the first event."""
+    event = (first.metadata or {})["watch_event"]
+    head = f"Watch {event['watch_id']} · {count} event{'s' if count != 1 else ''} · "
+    lines = _watch_event_text(first).splitlines() or [""]
+    room = SUMMARY_MAXLEN - len(head)
+    preview = lines[0] if len(lines[0]) <= room else lines[0][: room - 1] + "…"
+    return head + preview
+
+
 def _call_index(msg: Message) -> int | None:
     """Which tool call of its step a result came from (see execute_msg)."""
     call = (msg.metadata or {}).get("tool_call")
@@ -483,8 +509,27 @@ def _tool_call_renderable(call_text: str) -> tuple[str, str, str]:
         return _patch_many_renderable(args.get("patches"))
     path = args.get("path")
     text = args.get("content") or args.get("patch") or args.get("edit")
-    if isinstance(text, str) and path:
-        return _tool_renderable(tool_name, str(path), text)
+    # a text argument beside others that aren't shown: those come first, as JSON
+    other = {k: v for k, v in args.items() if k != "content"}
+    content = args.get("content")
+    titled_by_path = tool_name in (*_FILE_CONTENT_TOOLS, "patch")
+    if isinstance(text, str) and path and (titled_by_path or text != content):
+        title, body, lang = _tool_renderable(tool_name, str(path), text)
+        if titled_by_path:
+            other.pop("path")
+        if other and text == content:
+            body = f"{json.dumps(other, indent=2)}\n\n{body}"
+        return title, body, lang
+    if (
+        isinstance(content, str)
+        and content.strip()
+        and not {"patch", "edit"} & other.keys()
+    ):
+        # the same key as in the line while the call streams in
+        named_by = path or args.get("file") or content
+        title, _, _ = _tool_renderable(tool_name, None, str(named_by).strip())
+        prefix = f"{json.dumps(other, indent=2)}\n\n" if other else ""
+        return title, prefix + content, "text"
     # unknown shape: title by path if any, expand to all arguments
     title, _, _ = _tool_renderable(tool_name, None, str(path or json_body))
     return title, json.dumps(args, indent=2), "json"
@@ -706,6 +751,9 @@ def _streaming_tool_stub(tool_body: str) -> str:
             keys = ("command",)
         elif tool_name in ("ipython", "py"):
             keys = ("code",)
+        elif tool_name not in (*_FILE_CONTENT_TOOLS, "patch"):
+            # a file tool's text can arrive before the path that names the call
+            keys += ("content",)
         # the whole call, not its first line: the JSON can be spread over several
         # patch_many has a path per patch: the first stays, as in the finished line
         args: dict[str, str] = {}
@@ -810,7 +858,9 @@ def _split_streaming_xml_tool_calls(text: str) -> list[tuple[bool, str]]:
     return out
 
 
-_NATIVE_ARG_RE = re.compile(r'"(command|code|path|file)"\s*:\s*"((?:[^"\\]|\\.)*)')
+_NATIVE_ARG_RE = re.compile(
+    r'"(command|code|path|file|content)"\s*:\s*"((?:[^"\\]|\\.)*)'
+)
 
 
 def _xml_call_spans(
@@ -1241,16 +1291,18 @@ def _prose_gaps(kinds: list[str], index: int) -> list[str]:
     return gaps
 
 
-_SYSTEM_TAG_RE = re.compile(r"\A<(system_\w+)>(.*)</\1>\Z", re.DOTALL)
+_SYSTEM_TAG_RE = re.compile(r"\A<(system(?:_\w+)?)>(.*)</\1>\Z", re.DOTALL)
 
 
 def _system_display_text(content: str) -> str:
-    """System message text for display, without a wrapping <system_*> tag.
+    """System message text for display, without a wrapping <system> or <system_*> tag.
 
     Hooks wrap notices (cwd changes, warnings) in tags meant for the model.
     """
     content = content.strip()
-    if m := _SYSTEM_TAG_RE.match(content):
+    m = _SYSTEM_TAG_RE.match(content)
+    # a closer inside means siblings or nesting, not one wrapper: keep as written
+    if m and f"</{m.group(1)}>" not in m.group(2):
         return m.group(2).strip()
     return content
 
@@ -1681,6 +1733,35 @@ class BouncingError(Static):
                 "or retry the action."
             )
         )
+
+
+class WatchBurst(Vertical):
+    """Events one watch delivered together: one row, expanding to all of them."""
+
+    def __init__(
+        self, first: Message, highlight: bool = True, expanded: bool = False
+    ) -> None:
+        super().__init__(classes="message system")
+        self.events = [first]
+        self.highlight = highlight
+        self._body = Static(self._text())
+        self._row = Collapsible(self._body, title=self._title(), collapsed=not expanded)
+
+    def compose(self) -> ComposeResult:
+        yield self._row
+
+    def add_event(self, msg: Message) -> None:
+        self.events.append(msg)
+        self._row.title = self._title()
+        self._body.update(self._text())
+
+    def _title(self) -> str:
+        title = _watch_burst_title(self.events[0], len(self.events))
+        return _summary_title(title, self.highlight)  # type: ignore[return-value]
+
+    def _text(self) -> Text:
+        # plain text: event lines come from a command, not from the agent
+        return Text("\n".join(f"• {_watch_event_text(e)}" for e in self.events))
 
 
 def renderables_for_message(
@@ -3321,19 +3402,22 @@ class WorkOverviewScreen(ModalScreen):
         self._branch = branch
         self._children: list[SubagentSnapshot] = []
         self._watches: list = []
+        self._jobs: list = []
         self._cursor = 0
         self._reading = False
         self._loaded = False  # first read landed; before it, rows are placeholders
 
-    def _read_inputs(self) -> "tuple[list[SubagentSnapshot], list]":
+    def _read_inputs(self) -> "tuple[list[SubagentSnapshot], list, list]":
         """Read child and monitor snapshots from disk (blocking).
+
+        Also lists the running background shell jobs (in memory).
 
         Restored children can reload their whole history, so the periodic
         refresh runs this in a thread (see ``_refresh_off_loop``); only the
         explicit, one-shot refreshes call it on the UI loop.
         """
         if not self._logdir:
-            return [], []
+            return [], [], []
         try:
             from ..tools.subagent import subagent_snapshots
 
@@ -3346,10 +3430,14 @@ class WorkOverviewScreen(ModalScreen):
             watches = watch_snapshots(self._logdir, branch=self._branch)
         except Exception:
             watches = []
-        return children, watches
+        return (
+            children,
+            watches,
+            running_background_jobs(self._logdir, self._branch),
+        )
 
     def _snapshot_summary(
-        self, inputs: "tuple[list[SubagentSnapshot], list] | None" = None
+        self, inputs: "tuple[list[SubagentSnapshot], list, list] | None" = None
     ) -> tuple[str, str]:
         """Render the summary from ``inputs`` (read now when omitted)."""
         # Planner runs reuse their logdir, so run_id alone can repeat; the
@@ -3362,7 +3450,7 @@ class WorkOverviewScreen(ModalScreen):
             if self._children
             else None
         )
-        self._children, self._watches = inputs or self._read_inputs()
+        self._children, self._watches, self._jobs = inputs or self._read_inputs()
         self._loaded = True
 
         keys = [(c.run_id, c.started_at) for c in self._children]
@@ -3381,6 +3469,7 @@ class WorkOverviewScreen(ModalScreen):
             cursor=self._cursor,
             width=self._child_row_width(),
             watches=self._watches,
+            jobs=self._jobs,
             unread={
                 (c.run_id, c.started_at, c.status)
                 for c in self._children
@@ -3389,7 +3478,7 @@ class WorkOverviewScreen(ModalScreen):
             },
         )
         if not children and not monitors:
-            children = "(No children or monitors for this conversation)"
+            children = "(No children, monitors or jobs for this conversation)"
         return children, monitors
 
     def compose(self) -> ComposeResult:
@@ -3467,7 +3556,7 @@ class WorkOverviewScreen(ModalScreen):
 
     def _show_summary(
         self,
-        inputs: "tuple[list[SubagentSnapshot], list] | None" = None,
+        inputs: "tuple[list[SubagentSnapshot], list, list] | None" = None,
         *,
         scroll: bool = False,
     ) -> None:
@@ -3995,6 +4084,8 @@ class GptmeApp(App):
         self._flow_prev: str | None = None
         # the turn's latest step, whose tool calls take their results
         self._turn_step: Widget | None = None
+        # the last chat item if it is a watch burst: its next events join it
+        self._watch_burst: WatchBurst | None = None
         self._stdio_sink: IO[str] | None = None
         self._real_stdout: IO[str] | None = None
         self._real_stderr: IO[str] | None = None
@@ -4270,7 +4361,7 @@ class GptmeApp(App):
             take_queued_completions,
             take_queued_progress,
         )
-        from ..tools.watch import format_watch_event, take_queued_watch_events
+        from ..tools.watch import take_queued_watch_messages
 
         manager = self.manager
         branch = manager.current_branch
@@ -4284,12 +4375,7 @@ class GptmeApp(App):
                 manager.logdir, branch=branch
             )
         ]
-        terminal.extend(
-            Message("system", format_watch_event(watch_id, text, status))
-            for watch_id, text, status in take_queued_watch_events(
-                manager.logdir, branch=branch
-            )
-        )
+        terminal.extend(take_queued_watch_messages(manager.logdir, branch=branch))
         for msg in messages + terminal:
             manager.append(msg)
             self._on_step_message(msg)
@@ -4580,10 +4666,14 @@ class GptmeApp(App):
             msgs = msgs[-MAX_INITIAL_MESSAGES:]
         self._flow_prev = None
         self._turn_step = None
+        self._watch_burst = None
         for msg in msgs:
+            if self._join_watch_burst(msg):
+                continue
             widget = self._widget_for(msg)
             if not widget:
                 continue
+            self._watch_burst = widget if isinstance(widget, WatchBurst) else None
             slot = self._place_in_turn(widget, _flow_kind(msg), msg)
             if slot is None:
                 chat.mount(widget)
@@ -4610,12 +4700,24 @@ class GptmeApp(App):
             chat.anchor()
 
     def _widget_for(self, msg: Message) -> Widget | None:
+        if _watch_burst(msg):
+            return WatchBurst(
+                msg, highlight=self.highlight, expanded=self._outputs_expanded
+            )
         return message_widget(
             msg,
             show_thinking=self.show_thinking,
             highlight=self.highlight,
             expanded=self._outputs_expanded,
         )
+
+    def _join_watch_burst(self, msg: Message) -> bool:
+        """Add a watch event to the row of its burst, if that is the last item."""
+        row = self._watch_burst
+        if row is None or _watch_burst(msg) != _watch_burst(row.events[0]):
+            return False
+        row.add_event(msg)
+        return True
 
     def _print_above(self, *renderables) -> None:
         """Print rich renderables into the terminal's native scrollback,
@@ -4668,6 +4770,8 @@ class GptmeApp(App):
                 renderables.insert(-1, Text(cost_text, style="dim"))
             self._print_above(*renderables)
             return
+        if self._join_watch_burst(msg):
+            return
         widget = self._widget_for(msg)
         slot = self._place_in_turn(widget, _flow_kind(msg), msg) if widget else None
         delivered = self._delivered_widget if msg.role == "user" else None
@@ -4680,6 +4784,7 @@ class GptmeApp(App):
                 delivered.remove()
         elif widget:
             self._mount_in_chat(widget, into=slot)
+            self._watch_burst = widget if isinstance(widget, WatchBurst) else None
         if cost_text:
             self._mount_in_chat(CostMessage(cost_text))
 
@@ -4767,6 +4872,8 @@ class GptmeApp(App):
             into.pending.append(widget)  # shown with the message it is in
             return
         chat = self.query_one("#chat", VerticalScroll)
+        if not at_end:  # queued prompts wait below the conversation
+            self._watch_burst = None
         if before is None:
             before = replaces
         if before is None and not at_end and into is None:
@@ -4943,10 +5050,13 @@ class GptmeApp(App):
             for c in children
         )
         armed = sum(w.status == "armed" for w in watches)
+        jobs = len(running_background_jobs(logdir, branch))
         indicator = self.screen_stack[0].query_one("#work-indicator", Static)
         # one line that never wraps: a count change must not grow the bottom
         # area and push the composer around
-        line = format_work_indicator(running=running, armed=armed, attention=attention)
+        line = format_work_indicator(
+            running=running, armed=armed, attention=attention, jobs=jobs
+        )
         indicator.update(Text(line or "", no_wrap=True, overflow="ellipsis"))
         self._set_parent_display(indicator, line is not None)
 

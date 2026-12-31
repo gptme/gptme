@@ -13,7 +13,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from gptme.hooks import HookType
+from gptme.constants import DECLINED_CONTENT
+from gptme.hooks import ConfirmationResult, HookType
 from gptme.message import Message
 from gptme.tools.restart import (
     RestartError,
@@ -257,7 +258,7 @@ class TestExecuteRestart:
 
         token = current_session_id.set("server-session")
         try:
-            with patch("gptme.tools.restart.confirm") as confirmation:
+            with patch("gptme.tools.restart.get_confirmation") as confirmation:
                 msgs = _collect(execute_restart(None, None, None))
         finally:
             current_session_id.reset(token)
@@ -266,15 +267,20 @@ class TestExecuteRestart:
         assert "not supported" in msgs[0].content
 
     def test_cancelled(self):
-        with patch("gptme.tools.restart.confirm", return_value=False):
+        with patch(
+            "gptme.tools.restart.get_confirmation",
+            return_value=ConfirmationResult.skip(),
+        ):
             msgs = _collect(execute_restart(None, None, None))
-        assert len(msgs) == 1
-        assert "cancelled" in msgs[0].content.lower()
+        assert [m.content for m in msgs] == [DECLINED_CONTENT]
 
     def test_confirmed(self):
         import gptme.tools.restart as mod
 
-        with patch("gptme.tools.restart.confirm", return_value=True):
+        with patch(
+            "gptme.tools.restart.get_confirmation",
+            return_value=ConfirmationResult.confirm(),
+        ):
             msgs = _collect(execute_restart(None, None, None))
         assert len(msgs) == 1
         assert "Restarted" in msgs[0].content or "Restart" in msgs[0].content
@@ -284,7 +290,10 @@ class TestExecuteRestart:
         import gptme.tools.restart as mod
 
         assert mod._triggered_restart is False
-        with patch("gptme.tools.restart.confirm", return_value=True):
+        with patch(
+            "gptme.tools.restart.get_confirmation",
+            return_value=ConfirmationResult.confirm(),
+        ):
             _collect(execute_restart(None, None, None))
         assert mod._triggered_restart is True
 
@@ -524,13 +533,15 @@ class TestBuildRestartArgv:
         monkeypatch.setattr(mod, "check_interface_available", lambda t: None)
         assert build_restart_argv("tui", "cli", "c", ["gptme"]) == [
             str(tmp_path / "python"),
+            "-P",
             "-m",
             "gptme.tui.main",
             "--name",
             "c",
         ]
-        assert build_restart_argv("cli", "tui", "c", ["gptme-tui"])[:3] == [
+        assert build_restart_argv("cli", "tui", "c", ["gptme-tui"])[:4] == [
             str(tmp_path / "python"),
+            "-P",
             "-m",
             "gptme",
         ]

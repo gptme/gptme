@@ -12,6 +12,7 @@ from gptme.lessons.installer import (
     check_dependencies,
     dependency_graph,
     get_manifest,
+    get_manifest_path,
     get_skills_dir,
     init_skill,
     install_skill,
@@ -181,6 +182,163 @@ class TestUninstallSkill:
         manifest = get_manifest()
         assert "test-skill" not in manifest.skills
 
+    @pytest.mark.parametrize(
+        "entry_kind", ["directory", "symlink", "dangling", "missing"]
+    )
+    @pytest.mark.parametrize("failure", ["replace", "mkstemp"])
+    def test_uninstall_preserves_skill_when_manifest_save_fails(
+        self,
+        skill_dir: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        entry_kind: str,
+        failure: str,
+    ) -> None:
+        import errno
+        import os
+        import shutil
+        import tempfile
+
+        from gptme.lessons.installer import get_manifest_path
+
+        assert install_skill(str(skill_dir))[0]
+        installed = get_skills_dir() / "test-skill"
+        content = (installed / "SKILL.md").read_bytes()
+        if entry_kind != "directory":
+            shutil.rmtree(installed)
+            if entry_kind == "symlink":
+                installed.symlink_to(skill_dir, target_is_directory=True)
+            elif entry_kind == "dangling":
+                installed.symlink_to(skill_dir / "missing", target_is_directory=True)
+        manifest_path = get_manifest_path()
+        before = manifest_path.read_bytes()
+
+        def fail_replace(src: Path, dst: Path) -> None:
+            raise OSError(errno.EBUSY, "Device or resource busy", str(dst))
+
+        def fail_mkstemp(*args: object, **kwargs: object) -> None:
+            raise PermissionError(
+                errno.EACCES, "Permission denied", str(manifest_path.parent)
+            )
+
+        if failure == "replace":
+            monkeypatch.setattr(os, "replace", fail_replace)
+        else:
+            monkeypatch.setattr(tempfile, "mkstemp", fail_mkstemp)
+
+        success, message = uninstall_skill("test-skill")
+
+        assert not success
+        assert "Failed to uninstall" in message
+        assert manifest_path.read_bytes() == before
+        assert "test-skill" in get_manifest().skills
+        assert [p.name for p in get_skills_dir().iterdir()] == (
+            [] if entry_kind == "missing" else ["test-skill"]
+        )
+        if entry_kind in ("symlink", "dangling"):
+            assert installed.is_symlink()
+        if entry_kind in ("directory", "symlink"):
+            assert (installed / "SKILL.md").read_bytes() == content
+        assert (skill_dir / "SKILL.md").read_bytes() == content
+        assert not list(manifest_path.parent.glob(".installed-skills.yaml.*.tmp"))
+
+    def test_uninstall_with_readonly_manifest_directory(self, skill_dir: Path) -> None:
+        import os
+        import stat
+
+        from gptme.lessons.installer import get_manifest_path
+
+        if os.geteuid() == 0:
+            pytest.skip("root bypasses directory write permissions")
+        assert install_skill(str(skill_dir))[0]
+        manifest_path = get_manifest_path()
+        before = manifest_path.read_bytes()
+        original_mode = stat.S_IMODE(manifest_path.parent.stat().st_mode)
+        manifest_path.parent.chmod(0o500)
+        try:
+            success, message = uninstall_skill("test-skill")
+            assert not success
+            assert "Permission denied" in message
+            assert manifest_path.read_bytes() == before
+            assert (get_skills_dir() / "test-skill" / "SKILL.md").is_file()
+            assert [p.name for p in get_skills_dir().iterdir()] == ["test-skill"]
+        finally:
+            manifest_path.parent.chmod(original_mode)
+
+    def test_uninstall_retains_backup_when_rollback_fails(
+        self, skill_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import os
+
+        from gptme.lessons.installer import get_manifest_path
+
+        assert install_skill(str(skill_dir))[0]
+        manifest_path = get_manifest_path()
+        before = manifest_path.read_bytes()
+        original_rename = Path.rename
+
+        def fail_replace(src: Path, dst: Path) -> None:
+            raise OSError("manifest is busy")
+
+        def fail_restore(src: Path, dst: Path) -> Path:
+            if src.name == "old":
+                raise OSError("cannot restore")
+            return original_rename(src, dst)
+
+        monkeypatch.setattr(os, "replace", fail_replace)
+        monkeypatch.setattr(Path, "rename", fail_restore)
+        success, message = uninstall_skill("test-skill")
+
+        assert not success
+        assert "Rollback failed" in message
+        assert manifest_path.read_bytes() == before
+        (staging,) = get_skills_dir().glob(".skill-uninstall-*")
+        assert str(staging) in message
+        assert (staging / "old" / "SKILL.md").read_bytes() == (
+            skill_dir / "SKILL.md"
+        ).read_bytes()
+
+    @pytest.mark.parametrize(
+        "recorded",
+        [".", "test-skill/..", "other", "other/test-skill", "../test-skill", "missing"],
+    )
+    def test_uninstall_refuses_entry_that_is_not_its_own_directory(
+        self, skill_dir: Path, recorded: str
+    ):
+        install_skill(str(skill_dir))
+        skills_dir = get_skills_dir()
+        for path in ("other", "other/test-skill", "../test-skill"):
+            (skills_dir / path).mkdir()
+            (skills_dir / path / "SKILL.md").write_text("# Keep")
+        before = sorted(skills_dir.parent.rglob("*"))
+        manifest = get_manifest()
+        manifest.skills["test-skill"].install_path = f"{skills_dir}/{recorded}"
+        manifest.save(get_manifest_path())
+
+        success, msg = uninstall_skill("test-skill")
+
+        assert not success
+        assert "Refusing to delete" in msg
+        assert sorted(skills_dir.parent.rglob("*")) == before
+        assert "test-skill" in get_manifest().skills
+
+    @pytest.mark.usefixtures("requires_symlinks")
+    def test_uninstall_through_a_symlinked_skills_dir(
+        self, skill_dir: Path, tmp_path: Path
+    ):
+        real = tmp_path / "real-skills"
+        real.mkdir()
+        get_skills_dir().symlink_to(real, target_is_directory=True)
+        install_skill(str(skill_dir))
+        # Recorded under the real path, looked up through the link.
+        manifest = get_manifest()
+        manifest.skills["test-skill"].install_path = str(real / "test-skill")
+        manifest.save(get_manifest_path())
+
+        success, msg = uninstall_skill("test-skill")
+
+        assert success, msg
+        assert list(real.iterdir()) == []
+
     def test_uninstall_nonexistent(self):
         success, msg = uninstall_skill("nonexistent")
         assert not success
@@ -244,6 +402,75 @@ class TestSkillManifest:
         path.write_text("not: valid: yaml: {{}")
         manifest = SkillManifest.load(path)
         assert manifest.skills == {}
+
+    def test_save_is_atomic_on_failure(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        import os
+
+        manifest_dir = tmp_path / "manifests"
+        path = manifest_dir / "manifest.yaml"
+        original = SkillManifest(
+            skills={
+                "keep-me": InstalledSkill(
+                    name="keep-me",
+                    version="1.0.0",
+                    source="local",
+                    install_path=str(tmp_path / "keep-me"),
+                    installed_at="2026-01-01T00:00:00Z",
+                )
+            }
+        )
+        original.save(path)
+        original_content = path.read_text(encoding="utf-8")
+
+        def failing_replace(src, dst):
+            raise OSError("No space left on device")
+
+        monkeypatch.setattr(os, "replace", failing_replace)
+
+        updated = SkillManifest()
+        with pytest.raises(OSError, match="No space left on device"):
+            updated.save(path)
+
+        assert path.read_text(encoding="utf-8") == original_content
+        # No leftover temp files in parent directory
+        assert [p.name for p in manifest_dir.iterdir()] == ["manifest.yaml"]
+
+    def test_save_preserves_symlink_and_mode(self, tmp_path: Path):
+        import stat
+
+        target = tmp_path / "real-manifest.yaml"
+        link = tmp_path / "installed-skills.yaml"
+        manifest = SkillManifest(
+            skills={
+                "skill-a": InstalledSkill(
+                    name="skill-a",
+                    version="1.0.0",
+                    source="local",
+                    install_path=str(tmp_path / "skill-a"),
+                    installed_at="2026-01-01T00:00:00Z",
+                )
+            }
+        )
+        manifest.save(target)
+        target.chmod(0o640)
+        link.symlink_to(target)
+
+        manifest.skills["skill-b"] = InstalledSkill(
+            name="skill-b",
+            version="2.0.0",
+            source="local",
+            install_path=str(tmp_path / "skill-b"),
+            installed_at="2026-01-02T00:00:00Z",
+        )
+        manifest.save(link)
+
+        assert link.is_symlink()
+        assert link.resolve() == target.resolve()
+        assert stat.S_IMODE(target.stat().st_mode) == 0o640
+        loaded = SkillManifest.load(link)
+        assert set(loaded.skills.keys()) == {"skill-a", "skill-b"}
 
 
 class TestInitSkill:

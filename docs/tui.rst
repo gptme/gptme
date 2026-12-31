@@ -34,6 +34,9 @@ also resume an idle agent without another prompt. Progress updates are displayed
 without starting generation. Unsent text and its cursor position are preserved;
 results arriving during generation, a command or a confirmation wait for a safe
 boundary. Results for another branch wait until you return to that branch.
+In full-screen mode, lines that one ``watch stream`` delivers together share one
+row, such as ``▶ Watch w9 · 5 events · …``, which expands to all of them.
+Expired, failed and ended watches always keep a row of their own.
 
 Set ``watch_autowake = false`` under ``[chat]`` in the conversation's
 ``config.toml`` for notification-only delivery. Tool and URL confirmations still

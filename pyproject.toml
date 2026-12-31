@@ -1,6 +1,6 @@
 [project]
 name = "gptme"
-version = "0.41.1"
+version = "0.41.2"
 description = "Powerful AI agent for coding and general tasks. Terminal-first with shell, code execution, file editing, web browsing, vision, computer use. Unconstrained."
 authors = [
     { name = "Erik Bjäreholt", email = "erik@bjareho.lt" },
@@ -37,7 +37,7 @@ dependencies = [
     "json-repair>=0.61.7,<0.65",
     "mcp>=1.28.1,<2",  # MCP 2 requires a client/server API migration.
     "questionary>=2.1.1,<3",
-    "python-dateutil>=2.9.0.post0,<3",
+    "python-dateutil>=2.9.0.post0,<5",
     "pyyaml>=6.0.3,<7",
     "packaging",  # gptme-doctor compares versions with it to report an update.
     "tqdm",  # gptme.eval.run imports it unconditionally; openai 3 no longer brings it in.
@@ -73,7 +73,7 @@ server = [
     "prometheus-client>=0.26.0",
 ]
 browser = [
-    "playwright==1.65.1",  # version constrained due to annoying to have to run `playwright install` on every update
+    "playwright==1.66.1",  # version constrained due to annoying to have to run `playwright install` on every update
     "markdownify>=1.2,<2",  # pages as Markdown
 ]
 docs = [  # enhanced HTML/XML parsing + PDF extraction; not required for basic use
@@ -83,7 +83,7 @@ docs = [  # enhanced HTML/XML parsing + PDF extraction; not required for basic u
 minimal = []  # no native extensions beyond pydantic-core; works on ARM/musl/Termux/Lambda
 datascience = ["matplotlib", "pandas", "numpy"]  # pillow (non-opt)
 sandbox = [
-    "wasmtime>=47.0.1",  # Wasmtime WASI Python sandbox (GPTME_SANDBOX=wasmtime)
+    "wasmtime>=48,<52",  # GPTME_SANDBOX=wasmtime; majors change the API we use, tested up to 51
 ]
 kernel = [
     "jupyter_client>=8.0,<9",  # Jupyter kernel protocol (GPTME_IPYTHON_BACKEND=kernel)
@@ -95,7 +95,7 @@ pyinstaller = [
     "pyinstaller>=6.21,<7; python_version >= '3.10' and python_version < '3.15'",  # not yet compatible with Python 3.15+
 ]
 acp = [
-    "agent-client-protocol>=0.11.0,<2; python_version >= '3.10' and python_version < '3.15'",
+    "agent-client-protocol>=0.11.0,<2",
 ]
 tui = ["textual>=8,<9"]
 telemetry = [
@@ -105,8 +105,8 @@ telemetry = [
     "opentelemetry-exporter-prometheus>=0.66b1,<0.67",
     "opentelemetry-instrumentation-flask>=0.66b1,<0.67",
     "opentelemetry-instrumentation-requests>=0.66b1,<0.67",
-    "opentelemetry-instrumentation-anthropic>=0.62.4,<0.64",
-    "opentelemetry-instrumentation-openai>=0.62.4,<0.64",
+    "opentelemetry-instrumentation-anthropic>=0.62.4,<0.65",
+    "opentelemetry-instrumentation-openai>=0.62.4,<0.65",
     "opentelemetry-instrumentation-threading>=0.66b1,<0.67",
 ]
 dspy = [
@@ -129,9 +129,9 @@ all = [
     "flask-cors>=6.0.5,<7",
     "flask-compress>=1.14",
     "pydantic>=2.13.4,<3",
-    "agent-client-protocol>=0.11.0,<2; python_version >= '3.10' and python_version < '3.15'",
+    "agent-client-protocol>=0.11.0,<2",
     "textual>=8,<9",
-    "playwright==1.65.1",
+    "playwright==1.66.1",
     "markdownify>=1.2,<2",
     "lxml",
     "pypdf>=7.2.0",
@@ -148,8 +148,8 @@ all = [
     "opentelemetry-exporter-prometheus>=0.66b1,<0.67",
     "opentelemetry-instrumentation-flask>=0.66b1,<0.67",
     "opentelemetry-instrumentation-requests>=0.66b1,<0.67",
-    "opentelemetry-instrumentation-anthropic>=0.62.4,<0.64",
-    "opentelemetry-instrumentation-openai>=0.62.4,<0.64",
+    "opentelemetry-instrumentation-anthropic>=0.62.4,<0.65",
+    "opentelemetry-instrumentation-openai>=0.62.4,<0.65",
     "opentelemetry-instrumentation-threading>=0.66b1,<0.67",
 ]
 
@@ -229,7 +229,7 @@ dev = [
     "sphinx-book-theme>=1.1.4,<2",
     "sphinx-sitemap>=2.9,<3",
     "sphinx-autobuild>=2024.10.3,<2026",
-    "sphinx-llms-txt>=0.7.1,<0.8",
+    "sphinx-llms-txt>=0.7.1,<0.9",
     "sphinxext-opengraph>=0.13,<0.14",
     "sphinxcontrib-programoutput",
     "sphinxcontrib-asciinema",
@@ -288,7 +288,10 @@ ignore = ["E741", "E402", "E501", "B905", "PERF203"]  # PERF203: try-except-in-l
 # them and requires Python>=3.11, matching our own floor.
 # Soup Sieve <4 is vulnerable to GHSA-mmhr-3c5m-f64f (selector DoS).
 # Fixed releases require Python>=3.11.5, matching our patched Python floor.
-constraint-dependencies = ["filelock>=4.3.0", "soupsieve>=4"]
+# supabase comes in through terminal-bench only. Its stable 2.x needs httpx<0.29,
+# so pinning httpx 0.29 (as Dependabot does) resolved to the 3.0.0a1 alphas.
+# Remove when a stable supabase accepts httpx 0.29.
+constraint-dependencies = ["filelock>=4.3.0", "soupsieve>=4", "supabase<3"]
 # Sphinx 8 caps docutils below 0.22, but docutils <0.23.1 has GHSA-c3cf-rq9c-2hg9
 # and GHSA-v94f-35v7-v735. Sphinx 9.1+ accepts 0.23 but needs Python 3.12, so it
 # can't cover our 3.11 floor. Docs-only (dev group); `make docs` (-W) checks the

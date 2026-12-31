@@ -1240,16 +1240,14 @@ def execute_hashline_edit(
 
     # Ask for confirmation before writing (matches sibling tools' safety model)
     from ..hooks import ConfirmAction, get_confirmation
+    from ..hooks.confirm import declined_message
 
     confirm_result = get_confirmation(
         preview=updated,
         default_confirm=True,
     )
     if confirm_result.action == ConfirmAction.SKIP:
-        yield Message(
-            "system",
-            confirm_result.message or "hashline_edit: operation cancelled by user",
-        )
+        yield declined_message(confirm_result)
         return
 
     # Use content edited by the user during confirmation (if any)

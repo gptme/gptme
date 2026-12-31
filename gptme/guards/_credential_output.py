@@ -951,7 +951,9 @@ def _unwrap(
                     or (arg.startswith(("-u", "-C")) and len(arg) > 2)
                 ):
                     i += 1
-                elif _ASSIGNMENT.match(arg):
+                elif set("=*?[") & set(arg) and not (options and arg.startswith("-")):
+                    # env takes any word with a `=`, such as `a-b=1`, and a glob can
+                    # match a file with such a name.
                     i += 1
                 else:
                     break

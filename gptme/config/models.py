@@ -318,6 +318,7 @@ class ProviderConfig:
     api_key: str | None = None
     api_key_env: str | None = None
     default_model: str | None = None
+    tool_format: str | None = None
 
     def __post_init__(self) -> None:
         # Callers already turn TypeError into "skip this provider" (or a
@@ -329,6 +330,17 @@ class ProviderConfig:
             val = getattr(self, key)
             if val is not None and not isinstance(val, str):
                 raise TypeError(f"provider {key} must be a string")
+        if self.tool_format is not None and (
+            not isinstance(self.tool_format, str)
+            or self.tool_format not in ("markdown", "xml", "tool")
+        ):
+            logger.warning(
+                "Ignoring invalid tool_format %r for provider %r "
+                "(expected 'markdown', 'xml', or 'tool')",
+                self.tool_format,
+                self.name,
+            )
+            self.tool_format = None
 
     def get_api_key(self, config: "Config") -> str:
         """Get the API key from direct value or environment variable."""

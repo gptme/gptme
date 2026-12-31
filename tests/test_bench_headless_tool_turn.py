@@ -703,3 +703,296 @@ def test_run_sample_validates_stage_sequence(
     finally:
         trap.server.shutdown()
         trap.server.server_close()
+
+
+# --- CPU and memory of the gptme process ------------------------------------
+
+_posix_only = pytest.mark.skipif(
+    not hasattr(os, "wait4"), reason="needs os.wait4 (not on Windows)"
+)
+
+
+@_posix_only
+def test_run_measured_reads_the_childs_own_memory_and_cpu(tmp_path: Path) -> None:
+    """Each call reports its own child: a big one earlier must not leak into a
+    small one later (``RUSAGE_CHILDREN`` would keep the running maximum).
+
+    Measured from a fresh process, as the script does. On Linux a child's peak
+    starts at the size of the process that launched it, and a pytest worker that
+    has run a few thousand tests is several hundred MB.
+    """
+    driver = f"""
+import dataclasses, importlib.util, json, os, sys
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("bench", {str(bench.__file__)!r})
+bench = importlib.util.module_from_spec(spec)
+sys.modules["bench"] = bench
+spec.loader.exec_module(bench)
+
+big = "b = bytearray(300 * 1024 * 1024); b[::4096] = b'x' * len(b[::4096])"
+burn = "import time\\nwhile time.process_time() < 0.5: pass"
+results = []
+for code in (big + "; print('ok')", burn):
+    returncode, output, usage = bench.run_measured(
+        [sys.executable, "-c", code], cwd=Path.cwd(), env=dict(os.environ), timeout=60
+    )
+    results.append([returncode, output.strip(), usage.peak_rss_mb, usage.cpu_s])
+print(json.dumps(results))
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", driver],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=150,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    grew, small = json.loads(done.stdout)
+
+    assert grew[:2] == [0, "ok"]
+    assert grew[2] > 300
+    assert small[0] == 0
+    assert small[2] < 200
+    assert small[3] >= 0.3
+
+
+def test_compiling_bytecode_does_not_import_gptme_here() -> None:
+    """The benchmark's own size is the floor of every peak it measures on Linux."""
+    driver = f"""
+import importlib.util, subprocess, sys
+
+spec = importlib.util.spec_from_file_location("bench", {str(bench.__file__)!r})
+bench = importlib.util.module_from_spec(spec)
+sys.modules["bench"] = bench
+spec.loader.exec_module(bench)
+subprocess.run = lambda cmd, **kwargs: print(cmd[-2])
+bench.compile_bytecode()
+print("gptme" in sys.modules)
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", driver],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    compiled, imported = done.stdout.splitlines()
+    assert (Path(compiled) / "__init__.py").is_file()
+    assert imported == "False"
+
+
+@_posix_only
+def test_run_measured_stops_the_child_when_interrupted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ctrl-C during a sample must not leave gptme running in a deleted workspace."""
+    pid_file = tmp_path / "pid"
+    real_join = threading.Thread.join
+
+    def interrupted_join(self: threading.Thread, timeout: float | None = None) -> None:
+        if timeout is None:
+            return real_join(self)
+        deadline = time.monotonic() + 30
+        while not (pid_file.exists() and pid_file.read_text()):
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(threading.Thread, "join", interrupted_join)
+    code = (
+        "import os, pathlib, time; "
+        "pathlib.Path('pid').write_text(str(os.getpid())); time.sleep(60)"
+    )
+    with pytest.raises(KeyboardInterrupt):
+        bench.run_measured(
+            [sys.executable, "-c", code],
+            cwd=tmp_path,
+            env=dict(os.environ),
+            timeout=60,
+        )
+    pid = int(pid_file.read_text())
+    try:
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+    finally:
+        try:
+            os.kill(pid, 9)
+        except ProcessLookupError:
+            pass
+
+
+@_posix_only
+def test_run_measured_reports_exit_code_output_and_timeout(tmp_path: Path) -> None:
+    code, output, _ = bench.run_measured(
+        [
+            sys.executable,
+            "-c",
+            "import sys; print('out'); print('err', file=sys.stderr); sys.exit(3)",
+        ],
+        cwd=tmp_path,
+        env=dict(os.environ),
+        timeout=60,
+    )
+    assert code == 3
+    assert "out" in output and "err" in output
+
+    start = time.monotonic()
+    code, output, _ = bench.run_measured(
+        [
+            sys.executable,
+            "-c",
+            "import time; print('started', flush=True); time.sleep(60)",
+        ],
+        cwd=tmp_path,
+        env=dict(os.environ),
+        timeout=1,
+    )
+    assert code == -1
+    assert output.startswith("TIMEOUT after 1")
+    assert "started" in output
+    assert time.monotonic() - start < 30
+
+
+@_posix_only
+def test_run_measured_reaps_at_exit_without_polling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Polling wait4(WNOHANG) with a sleep adds 0-10 ms to every sample's wall time."""
+
+    def no_poll(_: float) -> None:
+        raise AssertionError("run_measured must block in wait4, not poll with sleep")
+
+    monkeypatch.setattr(bench.time, "sleep", no_poll)
+    code, _, usage = bench.run_measured(
+        [sys.executable, "-c", "import time; time.sleep(0.3)"],
+        cwd=tmp_path,
+        env=dict(os.environ),
+        timeout=60,
+    )
+    assert code == 0
+    assert usage.peak_rss_mb is not None
+
+
+def test_load_comparison_reads_a_good_report_and_skips_a_broken_one(
+    tmp_path: Path,
+) -> None:
+    good = tmp_path / "good.json"
+    good.write_text(
+        json.dumps({"commit": "abcdef0123456789", "scenarios": {"control": {}}})
+    )
+    loaded = bench.load_comparison(good)
+    assert loaded == {
+        "label": "the earlier run (abcdef0123)",
+        "scenarios": {"control": {}},
+    }
+    for text in (
+        "not json",
+        "[]",
+        json.dumps({"scenarios": []}),
+        json.dumps({"scenarios": {"control": 3}}),
+        json.dumps({"commit": "x"}),
+    ):
+        bad = tmp_path / "bad.json"
+        bad.write_text(text)
+        assert bench.load_comparison(bad) is None, text
+
+
+def test_markdown_survives_junk_metrics_in_the_comparison(tmp_path: Path) -> None:
+    earlier = tmp_path / "earlier.json"
+    earlier.write_text(
+        json.dumps(
+            {
+                "scenarios": {
+                    "control": {"cpu_s_median": "broken", "peak_rss_mb_median": []}
+                }
+            }
+        )
+    )
+    compared = bench.load_comparison(earlier)
+    assert compared is not None
+    report = {
+        "scenarios": {},
+        "cold_setup": {
+            "bytecode_compile_s": 0.0,
+            "tokenizer_warm_s": 0.0,
+            "encoding": "x",
+        },
+        "compared_to": compared,
+    }
+    assert "| control | – | – |" in bench.markdown(report)
+
+
+def test_rss_is_kib_on_linux_and_bytes_on_macos() -> None:
+    assert bench.rss_mb(143_360, "linux") == 140.0
+    assert bench.rss_mb(150_994_944, "darwin") == 144.0
+
+
+def _sample(scenario: str, rss: float | None) -> dict:
+    return {"scenario": scenario, "peak_rss_mb": rss}
+
+
+def test_memory_gate_fails_only_the_scenarios_over_the_limit() -> None:
+    samples = [
+        _sample("control", 140.0),
+        _sample("control", 251.0),  # one bad sample is enough
+        _sample("tools-answer", 200.0),
+        _sample("tools-default", None),  # no reading: neither pass nor fail
+    ]
+    failures = bench.memory_failures(samples, 250)
+    assert failures == ["control: peak memory 251.0 MB is over the 250 MB limit"]
+    assert bench.memory_failures(samples, 300) == []
+
+
+def test_summarize_and_markdown_report_cpu_and_memory() -> None:
+    def sample(cpu: float, rss: float):
+        return bench.Sample(
+            scenario="x",
+            returncode=0,
+            wall_s=1.0,
+            launch_to_first_inference_s=0.5,
+            first_response_to_next_request_s=None,
+            answer_to_completion_request_s=None,
+            time_to_final_answer_s=1.0,
+            shutdown_s=0.1,
+            inference_requests=1,
+            auxiliary_requests=0,
+            catalog_requests=1,
+            unexpected_requests=0,
+            egress_attempts=0,
+            egress_targets=[],
+            failures=[],
+            cpu_s=cpu,
+            peak_rss_mb=rss,
+        )
+
+    summary = bench.summarize(
+        [sample(1.0, 130.0), sample(2.0, 150.0), sample(3.0, 140.0)]
+    )
+    assert summary["cpu_s_median"] == 2.0
+    assert summary["peak_rss_mb_median"] == 140.0
+    assert summary["peak_rss_mb_max"] == 150.0
+
+    # a platform without wait4 reports no numbers rather than zeros
+    blank = bench.summarize(
+        [bench.Sample(**{**sample(1, 1).__dict__, "cpu_s": None, "peak_rss_mb": None})]
+    )
+    assert blank["cpu_s_median"] is None and blank["peak_rss_mb_max"] is None
+
+    report = {
+        "scenarios": {"control": summary},
+        "cold_setup": {
+            "bytecode_compile_s": 1.0,
+            "tokenizer_warm_s": 1.0,
+            "encoding": "e",
+        },
+        "max_peak_rss_mb": 250,
+        "compared_to": {
+            "label": "the earlier run (0264a94b10)",
+            "scenarios": {"control": summary},
+        },
+    }
+    md = bench.markdown(report)
+    assert "| control | 2.000 | 140.0 | 150.0 | 250 |" in md
+    assert "Same numbers on the earlier run (0264a94b10)" in md

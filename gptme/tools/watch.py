@@ -23,11 +23,13 @@ from collections import deque
 from collections.abc import Generator
 from contextvars import copy_context
 from dataclasses import dataclass, field
+from itertools import groupby
 from pathlib import Path
 from typing import cast
 from uuid import uuid4
 
-from ..message import Message
+from ..guards._shell_heredoc import _blank_heredoc_bodies
+from ..message import Message, WatchEventMetadata
 from ..util.ask_execute import execute_with_confirmation
 from ..util.workspace import current_workspace
 from .base import (
@@ -131,12 +133,14 @@ class WatchSnapshot:
 _watches: dict[str, Watch] = {}
 _watches_lock = threading.Lock()
 _watch_seq = 0
-# Offline fallback queue: (logdir, watch_id, text, branch, event outcome).
-# Three/four-field records from legacy callers default to main/fired.
+# Offline fallback queue: (logdir, watch_id, text, branch, event outcome,
+# whether the watch keeps running after the event). Shorter records default to
+# main/fired/False.
 _pending_deliveries: deque[
     tuple[Path | None, str, str]
     | tuple[Path | None, str, str, str]
     | tuple[Path | None, str, str, str, str]
+    | tuple[Path | None, str, str, str, str, bool]
 ] = deque()
 _pending_lock = threading.Lock()
 
@@ -347,7 +351,8 @@ def _deliver(watch: Watch, text: str, *, status: str = "fired") -> None:
             logger.debug("server delivery failed for %s", watch.id, exc_info=True)
     with _pending_lock:
         _pending_deliveries.append(
-            (watch.logdir, watch.id, screened, watch.branch, status)
+            # `fired` is set before the event that ends a watch is delivered
+            (watch.logdir, watch.id, screened, watch.branch, status, not watch.fired)
         )
     from ..util.notification_ready import signal
 
@@ -369,23 +374,59 @@ def take_queued_watch_events(
 def take_queued_watch_events_with_branches(
     logdir: Path | None, *, branch: str | None = None
 ) -> list[tuple[str, str, str, str]]:
-    """Pop (watch_id, text, branch, outcome) for lossless server retries."""
-    returned: list[tuple[str, str, str, str]] = []
+    """Pop (watch_id, text, branch, outcome) for consumers of any branch."""
+    return [record[:4] for record in take_queued_watch_records(logdir, branch=branch)]
+
+
+def take_queued_watch_messages(
+    logdir: Path | None, *, branch: str | None = None
+) -> list[Message]:
+    """Pop one delivery batch as system messages, one per event, in order.
+
+    Adjacent events of a still-running stream share a ``burst`` in their
+    metadata, so a UI can show them as one row. Outcomes that end a watch
+    (expiry, errors, exits) never join one: they must stay visible.
+    """
+    messages: list[Message] = []
+    for (watch_id, status, ongoing), group in groupby(
+        take_queued_watch_records(logdir, branch=branch),
+        key=lambda r: (r[0], r[3], r[4]),
+    ):
+        texts = [record[1] for record in group]
+        burst = uuid4().hex if ongoing and len(texts) > 1 else None
+        for text in texts:
+            event: WatchEventMetadata = {"watch_id": watch_id, "status": status}
+            if burst:
+                event["burst"] = burst
+            messages.append(
+                Message(
+                    "system",
+                    format_watch_event(watch_id, text, status),
+                    metadata={"watch_event": event},
+                )
+            )
+    return messages
+
+
+def take_queued_watch_records(
+    logdir: Path | None, *, branch: str | None = None
+) -> list[tuple[str, str, str, str, bool]]:
+    """Pop (watch_id, text, branch, outcome, ongoing) records in queue order.
+
+    ``requeue_watch_event`` takes the same fields, for lossless server retries.
+    """
+    returned: list[tuple[str, str, str, str, bool]] = []
     with _pending_lock:
         retained = type(_pending_deliveries)()
         for item in _pending_deliveries:
-            item_logdir, watch_id, text, *origin = item
+            item_logdir, watch_id, text, *rest = item
+            origin = str(rest[0]) if rest else "main"
             if (logdir is None or item_logdir == logdir) and (
-                branch is None or (origin[0] if origin else "main") == branch
+                branch is None or origin == branch
             ):
-                returned.append(
-                    (
-                        watch_id,
-                        text,
-                        origin[0] if origin else "main",
-                        origin[1] if len(origin) > 1 else "fired",
-                    )
-                )
+                status = str(rest[1]) if len(rest) > 1 else "fired"
+                ongoing = bool(rest[2]) if len(rest) > 2 else False
+                returned.append((watch_id, text, origin, status, ongoing))
             else:
                 retained.append(item)
         _pending_deliveries.clear()
@@ -400,10 +441,13 @@ def requeue_watch_event(
     *,
     branch: str = "main",
     status: str = "fired",
+    ongoing: bool = False,
 ) -> None:
     """Put an event back at the head of the offline queue after a failed retry."""
     with _pending_lock:
-        _pending_deliveries.appendleft((logdir, watch_id, text, branch, status))
+        _pending_deliveries.appendleft(
+            (logdir, watch_id, text, branch, status, ongoing)
+        )
 
 
 def _fire(watch: Watch, text: str, once: bool = True) -> None:
@@ -449,6 +493,7 @@ def _poll_until(watch: Watch, command: str, every: float) -> None:
         proc = subprocess.Popen(
             command,
             shell=True,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -830,6 +875,7 @@ def _poll_tmux(
         try:
             proc = subprocess.run(
                 ["tmux", "capture-pane", "-p", "-t", _exact_target(session)],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=10,
@@ -902,10 +948,9 @@ def _watch_drain_hook(manager, **kwargs) -> "Generator[Message, None, None]":
     """
 
     manager_logdir = getattr(manager, "logdir", None)
-    for watch_id, text, status in take_queued_watch_events(
+    yield from take_queued_watch_messages(
         manager_logdir, branch=kwargs.get("notification_branch")
-    ):
-        yield Message("system", format_watch_event(watch_id, text, status))
+    )
 
 
 # --- duration parsing ------------------------------------------------------
@@ -1131,8 +1176,11 @@ def _find_sleep_poll(command: str) -> tuple[float, str] | None:
     A chain is a sleep of at least ``_SLEEP_POLL_MIN_SECONDS`` combined with
     another command, in either order or inside a loop. A bare ``sleep`` is
     allowed: there is nothing to poll, so a watch has nothing to replace.
+
+    Here-document bodies are skipped: they are input for a command, such as a
+    script for ``ssh host bash``, and don't run in this shell.
     """
-    segments = _split_shell_commands(command)
+    segments = _split_shell_commands(_blank_heredoc_bodies(command))
     seconds = 0.0
     others: list[str] = []
     for seg in segments:
@@ -1159,33 +1207,6 @@ def _find_sleep_poll(command: str) -> tuple[float, str] | None:
         others[-1],
     )
     return seconds, check
-
-
-def _has_unquoted_pipe(s: str) -> bool:
-    """Return True if ``s`` contains a ``|`` outside quoted strings.
-
-    ``||`` (logical-OR) is not a pipe and is excluded.
-    Backslash-escaped ``\\|`` is also excluded (it is a literal character,
-    not a pipeline operator).
-    """
-    quote = ""
-    i = 0
-    while i < len(s):
-        ch = s[i]
-        if quote:
-            if ch == quote:
-                quote = ""
-        elif ch == "\\" and not quote:
-            i += 1  # skip the escaped character — it is a literal, not an operator
-        elif ch in ('"', "'"):
-            quote = ch
-        elif ch == "|":
-            if s[i : i + 2] == "||":
-                i += 1  # skip the second `|` so we don't re-examine it
-            else:
-                return True
-        i += 1
-    return False
 
 
 def sleep_poll_guard_hook(
@@ -1218,10 +1239,15 @@ def sleep_poll_guard_hook(
     # timeout must exceed every so the watch can retry at least once.
     timeout_s = max(int(seconds) * 2, 30 * 60)
     timeout = f"{timeout_s // 60}m" if timeout_s % 60 == 0 else f"{timeout_s}s"
-    # Watches cannot run piped commands; omit the specific suggestion when the
-    # check contains an unquoted pipe and fall back to the generic timer hint.
-    has_pipe = _has_unquoted_pipe(check)
-    if has_pipe:
+    # `until` refuses any unquoted operator (pipe, redirect, `$(...)`, and the
+    # `<<` of a here-document, whose body is not part of `check`); suggest the
+    # generic timer unless the check passes the same test `_watch` applies.
+    try:
+        _reject_unquoted_operators(check)
+        until_can_run = True
+    except ValueError:
+        until_can_run = False
+    if not until_can_run:
         watch_hint = f"`watch timer {every}`"
     else:
         # Native calls keep the block: their rendering drops the optional content.
@@ -1399,6 +1425,7 @@ def _watch(
             proc = subprocess.Popen(
                 command,
                 shell=True,
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
@@ -1410,6 +1437,7 @@ def _watch(
         proc = subprocess.Popen(
             command,
             shell=True,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             text=True,

@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
+from ._shell_heredoc import _BASH_BLANKS
+
 if TYPE_CHECKING:
     from tree_sitter import Node
 
@@ -184,7 +186,7 @@ def _split_lines(cmd: str) -> list[str]:
             and not in_single
             and not in_double
             and not prev_escaped
-            and (not buf or buf[-1].isspace() or buf[-1] in ";&|")
+            and (not buf or buf[-1] in _BASH_BLANKS + ";&|")
         ):
             # Comments are inert data. Drop their contents so tokens that look
             # like flags cannot force an unnecessary confirmation prompt.

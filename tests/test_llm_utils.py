@@ -1050,6 +1050,47 @@ def test_reply_stream_stops_before_invented_output(monkeypatch, chunks, expected
     assert tool_uses == [expected]
 
 
+def test_reply_stream_ends_before_a_change_that_needs_a_result(monkeypatch):
+    """Parallel calls are on, and the model patches a file it has yet to see (#6542)."""
+    from gptme.llm import _reply_stream, _StreamWithMetadata
+    from gptme.message import Message
+    from gptme.tools import init_tools
+    from gptme.tools.base import ToolUse
+    from gptme.util.unrun_results import WAIT_MARKER, correction_after_step
+
+    # The rule is off for someone who has set this to 0.
+    monkeypatch.setenv("GPTME_BREAK_ON_TOOLUSE", "1")
+    init_tools(["save", "shell", "ipython"])
+    chunks = [
+        "```shell\ncat a.py\n```\n\n```shell\ncat b.py\n```\n\n",
+        "```python\ndef guessed():\n    pass\n```\n\n",
+        "```save a.py\ndef rewritten():\n    pass\n```\n\nSaved.\n",
+    ]
+    monkeypatch.setattr(
+        "gptme.llm._stream",
+        lambda *args, **kwargs: _StreamWithMetadata((c for c in chunks), "test/model"),
+    )
+    collected: list[str] = []
+    asked = Message("user", "hi")
+    result = _reply_stream(
+        messages=[asked],
+        model="test/model",
+        tools=None,
+        on_token=collected.append,
+        break_on_tooluse=False,
+    )
+    calls = [
+        (tu.tool, (tu.content or "").strip())
+        for tu in ToolUse.iter_from_content(result.content, "markdown")
+    ]
+    assert calls == [("shell", "cat a.py"), ("shell", "cat b.py")]
+    assert "rewritten" not in "".join(collected)
+    assert "".join(collected).endswith(WAIT_MARKER)
+    # The model invented no result here, so it is not told that it did.
+    assert not (result.metadata or {}).get("invented_result_removed")
+    assert correction_after_step([asked, result]) is None
+
+
 def test_reply_stream_on_token_break_on_tooluse_tool_format_without_newline(
     monkeypatch,
 ):

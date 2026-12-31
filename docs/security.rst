@@ -98,8 +98,12 @@ The server runs some tool calls without asking.
   declared read-only, and allowlisted shell commands such as ``ls``, ``cat`` and
   ``grep`` that name only paths in the workspace.
 - ``workspace-write``: also ``save``, ``append`` and ``patch`` of files in the
-  workspace, except hidden files, ``gptme.toml`` and agent instruction files.
+  workspace, except hidden files, ``gptme.toml``, agent instruction files such as
+  ``AGENTS.md``, and Markdown in ``memory``, ``skills`` and lesson directories.
   Written files can be run later by hooks such as pre-commit without a prompt.
+  Files named under ``[prompt] files`` are not covered: you choose them, and they
+  are mostly ordinary documents, so do not rely on ``workspace-write`` to keep the
+  agent from editing them.
 - ``off``: ask about every call.
 
 Set it in the server's environment, or as ``TOOL_AUTO_APPROVE`` under ``[env]``

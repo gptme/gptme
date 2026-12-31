@@ -248,6 +248,12 @@ class _Out:
         return "\n".join(self.parts).strip() + "\n"
 
 
+def _chosen_item(items: list[str], *choices: str | None) -> str:
+    """What a drop-down list shows: the first choice that is in it, or the first item."""
+    by_number = {str(i): item for i, item in enumerate(items)}
+    return next((by_number[c] for c in choices if c in by_number), "".join(items[:1]))
+
+
 def _n(count: int, word: str) -> str:
     return f"{count} {word}{'' if count == 1 else 's'}"
 
@@ -622,6 +628,7 @@ def _docx_blocks(r: _ZipReader) -> Iterator[tuple[DocxParagraph | DocxTable, boo
 def _docx_content(
     el: ET.Element, styles: dict[str, str]
 ) -> Iterator[DocxParagraph | DocxTable]:
+    _docx_clear_fields_with_text(el)
     for child in _ooxml_children(el):
         tag = _local(child.tag)
         if tag == "p":
@@ -827,6 +834,8 @@ def _ooxml_text(el: ET.Element) -> str:
             parts.append("-")
         elif tag in ("footnoteReference", "endnoteReference"):
             parts.append(child.get(_DOCX_NOTE_MARK, ""))
+        elif tag == "fldChar":
+            parts.append(_docx_form_field(child))
         elif tag == "tbl":
             parts.append(
                 "\n"
@@ -879,6 +888,46 @@ def _docx_prop(el: ET.Element, parent: str, name: str) -> ET.Element | None:
                 if _local(prop.tag) == name:
                     return prop
     return None
+
+
+def _docx_form_field(field: ET.Element) -> str:
+    """What Word draws for a check box or drop-down list of an older form.
+
+    Word saves only the setting, no text for it as in a newer form.
+    """
+    box = _docx_prop(field, "ffData", "checkBox")
+    if box is not None:
+        settings = {_local(e.tag): e for e in box}
+        state = settings.get("checked", settings.get("default"))
+        return "☒" if state is not None and _docx_on(state) else "☐"
+    menu = _docx_prop(field, "ffData", "ddList")
+    if menu is not None:
+        items = [_attr(e, "val") or "" for e in menu if _local(e.tag) == "listEntry"]
+        choices = {_local(e.tag): _attr(e, "val") for e in menu}
+        return _chosen_item(items, choices.get("result"), choices.get("default"))
+    return ""
+
+
+def _docx_clear_fields_with_text(root: ET.Element) -> None:
+    """Empty the form fields that have a saved result, which is read as text."""
+    open_fields: list[ET.Element] = []
+    without_text: list[ET.Element] = []  # the open ones with an empty result so far
+    for e in _docx_live(root):
+        tag = _local(e.tag)
+        if tag == "fldChar":
+            kind = _attr(e, "fldCharType")
+            if kind == "begin":
+                open_fields.append(e)
+            elif open_fields and kind == "separate":
+                without_text.append(open_fields[-1])
+            elif open_fields and kind == "end":
+                field = open_fields.pop()
+                while without_text and without_text[-1] is field:
+                    without_text.pop()
+        elif without_text and tag == "t" and (e.text or "").strip():
+            for field in without_text:
+                field.clear()
+            without_text.clear()
 
 
 def _docx_int(el: ET.Element | None, cap: int = 64) -> int:
@@ -972,11 +1021,13 @@ _DATE_FMT_IDS = {*range(14, 23), *range(27, 37), 45, 47, *range(50, 59)}
 
 def _date_kind(code: str) -> str:
     """ "date" for dates and times of day, "duration" for elapsed time ([h]:mm)."""
-    if re.search(r"\[(h+|m+|s+)\]", code, re.IGNORECASE):
-        return "duration"
+    # A quoted "[m]" can be a unit label, e.g. for metres.
     # "_x" is a gap as wide as x and "*x" fills the cell with it. An amount can have
     # its currency in such gaps: "#,##0.00\ _D_M_-".
-    code = re.sub(r'"[^"]*"|\[[^\]]*\]|[\\_*].', "", code).lower()
+    code = re.sub(r'"[^"]*"|[\\_*].', "", code).lower()
+    if re.search(r"\[(h+|m+|s+)\]", code):
+        return "duration"
+    code = re.sub(r"\[[^\]]*\]", "", code)
     return "date" if re.search(r"[dmyhs]", code) and "general" not in code else ""
 
 
@@ -1285,12 +1336,26 @@ def _odf_text(el: ET.Element) -> str:
             parts.append("\t")
         elif tag == "line-break":
             parts.append("\n")
+        elif tag == "fieldmark":
+            parts.append(_odf_form_field(child))
         elif tag != "annotation":  # a comment is not part of the value
             text = _odf_text(child)
             # Paragraphs of a cell stay apart.
             parts.append("\n" + text if tag == "p" and any(parts) else text)
         parts.append(child.tail or "")
     return "".join(parts)
+
+
+def _odf_form_field(field: ET.Element) -> str:
+    """The same for LibreOffice, which keeps these fields when it saves a Word form."""
+    kind = (_attr(field, "type") or "").rpartition(".")[2]
+    params = [(_attr(p, "name"), _attr(p, "value") or "") for p in field]
+    if kind == "FORMCHECKBOX":
+        return "☒" if ("Checkbox_Checked", "true") in params else "☐"
+    if kind == "FORMDROPDOWN":
+        items = [value for name, value in params if name == "Dropdown_ListEntry"]
+        return _chosen_item(items, dict(params).get("Dropdown_Selected"))
+    return ""
 
 
 def _odf_int(el: ET.Element, name: str) -> int:

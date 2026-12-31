@@ -50,6 +50,14 @@ setupLogging()
 // Decide the default before mounting clients or the setup wizard. In particular,
 // do not briefly probe the viewer's loopback server when this page serves an API.
 async function mountApp() {
+  // A sign-in link pasted into a tab that is already open only changes the fragment,
+  // and the browser doesn't load the page again for that. The token is read at startup.
+  window.addEventListener('hashchange', () => {
+    if (new URLSearchParams(window.location.hash.slice(1)).has('userToken')) {
+      window.location.reload();
+    }
+  });
+
   if (!isTauriEnvironment() && !isDemoMode()) {
     await initializeSameOriginServer();
   }

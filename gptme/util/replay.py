@@ -191,7 +191,7 @@ def inject_relevant_evidence(
 
         est_tokens = max(1, len(content) // 4)
         if tokens_used + est_tokens > token_budget:
-            break
+            continue
 
         evidence_msg = Message(
             role="system",

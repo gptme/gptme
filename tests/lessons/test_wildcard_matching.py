@@ -80,7 +80,7 @@ class TestMatchKeyword:
         assert _match_keyword("timeout after *s", "timeout after 5s")
 
     def test_partial_match(self):
-        """Keywords should match as substrings."""
+        """Keywords may end inside a word."""
         assert _match_keyword("err", "error message")
 
 
@@ -430,18 +430,16 @@ class TestEdgeCases:
 class TestParserValidation:
     """Tests for parser validation of patterns and keywords."""
 
-    def test_parse_non_string_patterns_filtered(self, tmp_path):
-        """Non-string patterns should be filtered out during parsing."""
+    def test_parse_empty_patterns_filtered_and_numbers_kept(self, tmp_path):
+        """Empty patterns are left out; an unquoted number is a pattern too."""
         from gptme.lessons.parser import parse_lesson
 
-        # Create lesson with mixed patterns (including non-strings)
         lesson_file = tmp_path / "test.md"
-        # Note: In YAML, numbers are parsed as numbers, not strings
         lesson_content = """---
 match:
   patterns:
     - "valid_pattern"
-    - 123  # This is a number, not a string
+    - 123  # YAML reads a number, the author wrote text
     - ""   # Empty string
     - "another_valid"
 ---
@@ -453,13 +451,10 @@ Content here.
         lesson_file.write_text(lesson_content)
 
         lesson = parse_lesson(lesson_file)
-        # Only valid string patterns should remain
-        assert len(lesson.metadata.patterns) == 2
-        assert "valid_pattern" in lesson.metadata.patterns
-        assert "another_valid" in lesson.metadata.patterns
+        assert lesson.metadata.patterns == ["valid_pattern", "123", "another_valid"]
 
-    def test_parse_non_string_keywords_filtered(self, tmp_path):
-        """Non-string keywords should be filtered out during parsing."""
+    def test_parse_empty_keywords_filtered_and_numbers_kept(self, tmp_path):
+        """Empty keywords are left out; an unquoted number is a keyword too."""
         from gptme.lessons.parser import parse_lesson
 
         lesson_file = tmp_path / "test.md"
@@ -467,7 +462,7 @@ Content here.
 match:
   keywords:
     - "valid keyword"
-    - 456  # Number, not string
+    - 456  # YAML reads a number, the author wrote text
     - ""   # Empty
     - "  "  # Whitespace only
     - "another valid"
@@ -480,10 +475,7 @@ Content here.
         lesson_file.write_text(lesson_content)
 
         lesson = parse_lesson(lesson_file)
-        # Only valid non-empty string keywords should remain
-        assert len(lesson.metadata.keywords) == 2
-        assert "valid keyword" in lesson.metadata.keywords
-        assert "another valid" in lesson.metadata.keywords
+        assert lesson.metadata.keywords == ["valid keyword", "456", "another valid"]
 
     def test_parse_single_pattern_as_string(self, tmp_path):
         """Single pattern can be specified as a string instead of list."""

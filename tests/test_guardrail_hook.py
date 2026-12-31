@@ -1056,6 +1056,28 @@ class TestFileToolSecretPaths:
         assert "PRIVATE KEY" not in out
         assert "Secret path access blocked" in out
 
+    def test_read_without_a_path_denied_in_a_secret_directory(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        secret_dir = tmp_path / ".ssh"
+        secret_dir.mkdir()
+        (secret_dir / "id_work").write_text("PRIVATE KEY\n")
+        monkeypatch.chdir(secret_dir)
+        out = self._execute(monkeypatch, ToolUse("read", None, None, {}))
+        assert "id_work" not in out
+        assert "Secret path access blocked" in out
+
+        # A caller such as the MCP server shows the arguments as the preview.
+        from gptme.hooks.guardrails import guardrail_hook
+
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        for preview in (None, "", "{}", "# read", str(tmp_path / "notes.txt")):
+            call = ToolUse("read", None, None, {})
+            assert guardrail_hook(call, preview) is not None, preview
+        monkeypatch.chdir(tmp_path)
+        assert guardrail_hook(ToolUse("read", None, None, {}), "{}") is None
+
     def test_hashline_edit_secret_path_denied(self, tmp_path, monkeypatch):
         from gptme.tools import load_tool
 
@@ -1448,7 +1470,7 @@ class TestFileToolSecretPaths:
         credential_calls = [
             c
             for c in calls
-            if c.endswith(("claude/.credentials.json", "codex/auth.json"))
+            if c.endswith(("/claude/.credentials.json", "/codex/auth.json"))
         ]
         assert len(credential_calls) == 2  # one per variable, not one per word
 

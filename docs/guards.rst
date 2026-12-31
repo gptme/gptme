@@ -72,6 +72,27 @@ These rules are part of the :ref:`guardrail hook <guardrails-hook>`, so
 ``off``. Every rule above is part of ``gptme.guards``, so other harnesses get
 the same rules gptme does.
 
+.. _reading-tool-calls:
+
+Reading tool calls in your own code
+-----------------------------------
+
+For a guard, a transcript reader or a counter that looks for commands:
+
+- Look in the arguments as well as in the call's text. A native call has its text
+  in ``ToolUse.kwargs`` and ``ToolUse.content`` is empty; other harnesses send it
+  as ``tool_input``. A fenced call has it in ``ToolUse.content``.
+- The key depends on the tool: ``command`` for ``shell``, ``code`` for
+  ``ipython``, ``content`` for ``watch`` (``kwargs.content``,
+  ``tool_input.content``).
+- Decide by the tool, not by the text. ``watch`` with ``run gh pr checks 42``
+  runs a command. ``watch`` with ``list`` doesn't, and neither does a ``save`` or a
+  note whose text is ``run gh pr checks 42``.
+- Don't use the line shown in the chat. It is shortened, and looks the same for
+  both kinds.
+- Test both kinds. ``tests/fixtures/tool_content_previews.json`` has examples,
+  with the command each one runs in ``runs``.
+
 Other harnesses
 ---------------
 
@@ -171,6 +192,13 @@ a tuple of parsed ``Word`` objects. They add protections; built-in publications
 remain protected. A claim's failure gates any later command, even when that
 command does not publish. A standalone piped claim has no later work to gate.
 
+A stage holds every word of the command, including leading assignments and
+wrappers: ``FOO=1 claim-work``, ``timeout 60 claim-work`` and
+``./bin/claim-work`` all run ``claim-work``, but none has it as the first word.
+Compare the base name of every word, as the built-in rules do. This also matches
+a command that only mentions the name, such as
+``grep claim-work notes.txt | tail; ls``.
+
 The ``relevant(command)`` callback is a conservative text screen for the agent's
 names. When it matches unread syntax containing a pipe, evaluation denies and
 correction abstains. Keep literal data out of this screen where possible;
@@ -180,9 +208,12 @@ a broad screen can refuse harmless quoted text in unsupported syntax.
 
    from gptme.guards import Decision, verify_pipe
 
+   def names(stage, command):
+       return any(word.value.rsplit("/", 1)[-1] == command for word in stage)
+
    policy = verify_pipe.Policy(
-       publication=lambda stage: stage[0].value == "publish-result",
-       claim=lambda stage: stage[0].value == "claim-work",
+       publication=lambda stage: names(stage, "publish-result"),
+       claim=lambda stage: names(stage, "claim-work"),
        relevant=lambda text: "publish-result" in text or "claim-work" in text,
    )
 
