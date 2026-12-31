@@ -39,6 +39,8 @@ import logging
 import os
 import re
 from collections.abc import Generator, Iterable
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
@@ -70,6 +72,54 @@ _FOREIGN_PREFIX = "foreign-agent:"
 _FOREIGN_TAG = "agent-workspace-skipped"
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _Injected:
+    """Entries this hook added to ``files``, with the last message at that time."""
+
+    files: set[str]
+    entries: dict[str, Message | None] = field(default_factory=dict)
+
+
+_injected_var: ContextVar[_Injected | None] = ContextVar(
+    "agents_md_injected", default=None
+)
+
+
+def _last_message(log: Log) -> Message | None:
+    return log.messages[-1] if log.messages else None
+
+
+def _mark_injected(files: set[str], log: Log | None, *entries: str) -> None:
+    """Add entries whose message is about to be appended to the log."""
+    files.update(entries)
+    if log is None:
+        return
+    injected = _injected_var.get()
+    if injected is None or injected.files is not files:
+        injected = _Injected(files)
+        _injected_var.set(injected)
+    injected.entries.update(dict.fromkeys(entries, _last_message(log)))
+
+
+def _forget_dropped(files: set[str], log: Log) -> None:
+    """Forget injected entries that compaction or ``/undo`` removed from the log.
+
+    An entry added at the current end of the log is kept: its message is not in
+    this copy of the log yet. Entries from startup are never forgotten.
+    """
+    injected = _injected_var.get()
+    if injected is None or injected.files is not files:
+        return
+    # By identity: after /undo, the same request gives an equal message again.
+    last = _last_message(log)
+    settled = {entry for entry, at in injected.entries.items() if at is not last}
+    if not settled:
+        return
+    for entry in settled - _derive_loaded_files_from_log(log):
+        files.discard(entry)
+        del injected.entries[entry]
 
 
 def _derive_loaded_files_from_log(log: Log) -> set[str]:
@@ -146,11 +196,16 @@ def _get_loaded_files(log: Log | None = None) -> set[str]:
     across Flask request contexts). When the ContextVar is empty and a log is
     provided, falls back to scanning the log for already-injected files to avoid
     re-injection after CWD changes.
+
+    Files that this hook injected and that have left the log since, for example
+    through compaction, are no longer counted as loaded.
     """
     files = _loaded_agent_files_var.get()
     if files is None:
         files = _derive_loaded_files_from_log(log) if log is not None else set()
         _loaded_agent_files_var.set(files)
+    elif log is not None:
+        _forget_dropped(files, log)
     return files
 
 
@@ -438,7 +493,7 @@ def inject_agent_instruction_files(
         key = f"{_FOREIGN_PREFIX}{_foreign_root_id(root)}"
         if key in loaded:
             continue
-        loaded.add(key)
+        _mark_injected(loaded, log, key)
         yield _format_foreign_notice(root, name, files, session_name)
 
     for agent_file in allowed:
@@ -458,7 +513,7 @@ def inject_agent_instruction_files(
         content_key = f"{_HASH_PREFIX}{_content_hash(content)}"
         if content_key in loaded:
             logger.debug(f"Skipping {agent_file}: identical content already injected")
-            loaded.add(resolved)
+            _mark_injected(loaded, log, resolved)
             continue
 
         display_path = _format_display_path(agent_file)
@@ -492,8 +547,7 @@ def inject_agent_instruction_files(
             )
             continue
 
-        loaded.add(resolved)
-        loaded.add(content_key)
+        _mark_injected(loaded, log, resolved, content_key)
         injected += 1
         bytes_injected += content_bytes
 
