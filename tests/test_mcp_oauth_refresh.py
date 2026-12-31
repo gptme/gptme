@@ -803,3 +803,66 @@ def test_static_client_write_lock_failure_stops_before_browser_consent(
     finally:
         close_oauth_provider(handler)
         lock.chmod(0o600)
+
+
+@pytest.mark.parametrize("anonymous", [True, False])
+def test_changed_static_client_does_not_mutate_cache_without_sign_in_lock(
+    server, tmp_path: Path, anonymous
+):
+    from mcp.shared.auth import OAuthToken
+
+    path = token_storage_path("srv", URL, config_dir=tmp_path)
+    path = path.with_name(f"{path.stem}-static{path.suffix}")
+    storage = FileTokenStorage(path)
+    asyncio.run(
+        storage.set_client_info(StaticOAuthClient("old-client", 4321).client_info())
+    )
+    asyncio.run(
+        storage.set_tokens(
+            OAuthToken(
+                access_token="old-access",
+                token_type="Bearer",
+                refresh_token="old-refresh",
+            )
+        )
+    )
+    original = path.read_bytes()
+    lock = path.with_name(f".{path.name}.sign-in.lock")
+    lock.touch(mode=0o400)
+    handler = None
+    try:
+        if os.access(lock, os.W_OK):
+            pytest.skip("cannot drop write permission (running as root?)")
+        assert os.access(path.parent, os.W_OK)
+        handler = build_oauth_provider(
+            "srv",
+            URL,
+            config_dir=tmp_path,
+            can_prompt=False,
+            static_client=StaticOAuthClient("new-client", 4321),
+        )
+        assert handler is not None
+        server.anonymous = anonymous
+
+        async def call() -> int:
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(server), auth=handler.provider
+            ) as client:
+                return (await client.post(URL, json={})).status_code
+
+        if anonymous:
+            assert asyncio.run(call()) == 200
+        else:
+            with pytest.raises(PermissionError, match="must be created"):
+                asyncio.run(call())
+        assert path.read_bytes() == original
+        assert (server.browser, server.registered, server.sent_refresh) == (0, 0, [])
+
+        # The same provider may record its client once it can take the lock.
+        lock.chmod(0o600)
+        server.anonymous = True
+        assert asyncio.run(call()) == 200
+        assert json.loads(path.read_text())["client_info"]["client_id"] == "new-client"
+    finally:
+        close_oauth_provider(handler)
+        lock.chmod(0o600)

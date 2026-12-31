@@ -402,6 +402,9 @@ class StaticClientTokenStorage(FileTokenStorage):
     def __init__(self, path: Path, client: StaticOAuthClient) -> None:
         super().__init__(path)
         self._static = client
+        # The provider disables client-record writes when it cannot take the
+        # sign-in lock, even if the directory itself would permit a write.
+        self._record_client = True
 
     async def get_tokens(self) -> OAuthToken | None:
         # The SDK reads tokens before client info. Check both from one snapshot
@@ -430,7 +433,7 @@ class StaticClientTokenStorage(FileTokenStorage):
         stored = self._read().get("client_info")
         self._client_id = info.client_id
         self._client_info = dumped
-        if not isinstance(stored, dict) or stored != dumped:
+        if self._record_client and (not isinstance(stored, dict) or stored != dumped):
             try:
                 self._write("client_info", dumped)
             except OSError as e:
@@ -726,6 +729,8 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
                 self._read_only = await locks.enter_async_context(
                     _sign_in_lock(storage.path)
                 )
+                if isinstance(storage, StaticClientTokenStorage):
+                    storage._record_client = self._read_only is None
             # Refresh the snapshot before the SDK decides whether to refresh
             # preemptively: a newer sign-in may have no refresh token at all.
             await self._load_stored_sign_in()
@@ -750,6 +755,8 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
                             self._read_only = await locks.enter_async_context(
                                 _sign_in_lock(storage.path)
                             )
+                            if isinstance(storage, StaticClientTokenStorage):
+                                storage._record_client = self._read_only is None
                     next_request = await flow.asend(response)
             except StopAsyncIteration:
                 return
