@@ -1286,47 +1286,6 @@ def _strip_trailing_prose_punctuation(word: str) -> str:
     return word[:end]
 
 
-_REF_OPENERS = "([{<\"'*_“‘«„（「『"
-_REF_CLOSERS = ")]}>\"'”’»“）」』?.,!:;…。，、！？：；"
-_REF_LINES = re.compile(r"(?::\d+(?:[-:]\d+)*|#L\d+(?:-L?\d+)?)$")
-
-
-def _unwrap_reference(word: str) -> str | None:
-    """The bare ``@path`` in ``"@a.py"``, ``**@a.py**``, ``@a.py's`` or ``@a.py:10-20``.
-
-    None if ``word`` holds no such reference. Stops at the first form that exists,
-    so a file whose own name ends in one of these characters is still found.
-    """
-    ref = word.lstrip(_REF_OPENERS)
-    # No file reference is longer, and each step below asks the file system.
-    if not ref.startswith("@") or "://" in ref or len(ref) > 1024:
-        return None
-    prefix = word[: len(word) - len(ref)]
-    # "*" and "_" close only what they opened: "@src/*" is not "@src/"
-    emphasis = prefix
-    while True:
-        if ref.endswith(("'s", "’s")):
-            shorter = ref[:-2]
-        elif lines := _REF_LINES.search(ref):
-            shorter = ref[: lines.start()]
-        elif ref[-1] in _REF_CLOSERS:
-            # A basename made only of question marks is a wildcard, not prose.
-            # Never strip it down to a different resource (the parent directory).
-            if ref.endswith("?") and ref.rstrip("?").endswith("/"):
-                break
-            shorter = ref[:-1]
-        elif ref[-1] in "*_" and ref[-1] in emphasis:
-            emphasis = emphasis.replace(ref[-1], "", 1)
-            shorter = ref[:-1]
-        else:
-            break
-        if _exists(ref[1:]):
-            break
-        ref = shorter
-    # "@..." is an ellipsis, not the parent folder
-    return ref if ref[1:].strip("./") else None
-
-
 def _strip_xml_elements(text: str) -> str:
     """Remove each ``<name ...>`` up to the first ``</name>`` after it.
 
@@ -1511,16 +1470,8 @@ def _iter_discovered_paths(
         except (RuntimeError, ValueError):
             pass
 
-    # Quoted mapping keys are data, not attachment requests. Exclude them before
-    # splitting words: whitespace (including newlines) may precede the colon.
-    content_no_mapping_keys = re.sub(
-        r"""(?:"@(?:[^"\\\r\n]|\\.)*"|'@(?:[^'\\\r\n]|\\.)*')\s*:""",
-        " ",
-        content_no_xml,
-    )
-
     # First find backtick-wrapped content
-    for match in re.finditer(r"`([^`]+)`", content_no_mapping_keys):
+    for match in re.finditer(r"`([^`]+)`", content_no_xml):
         word = match.group(1).strip()
         # Backticks already mark where the reference ends; only trim the
         # sentence punctuation that was always trimmed here.
@@ -1538,7 +1489,7 @@ def _iter_discovered_paths(
 
     # Then find non-backtick-wrapped words
     # Remove backtick-wrapped content first to avoid double-processing
-    content_no_backticks = re.sub(r"`[^`]+`", "", content_no_mapping_keys)
+    content_no_backticks = re.sub(r"`[^`]+`", "", content_no_xml)
     for word in re.split(r"\s+", content_no_backticks):
         word = word.strip()
         trimmed = _strip_trailing_prose_punctuation(word)
@@ -1546,8 +1497,6 @@ def _iter_discovered_paths(
         # @reference that names an existing entry exactly keeps its punctuation.
         if trimmed != word and word.startswith("@") and _exists(word[1:]):
             trimmed = word
-        elif "@" in word:
-            trimmed = _unwrap_reference(word) or trimmed
         word = trimmed
         if not word:
             continue
