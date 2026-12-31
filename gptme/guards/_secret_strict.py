@@ -9,6 +9,7 @@ engine; no command is executed and refusal messages contain no file values.
 from __future__ import annotations
 
 import fnmatch
+import itertools
 import os
 import re
 import shlex
@@ -18,7 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
 
 from ._secret_reach import (
     _Budget,
@@ -32,10 +33,13 @@ from .shell import Fragment, Word, split_commands
 
 _CRED_NAME_RE = re.compile(
     r"^(?:\.env(?:\.(?!(?:.*\.)?(?:example|sample|template|dist)$)[\w.\-]+)?"
-    r"|config\.local\.toml)$"
+    r"|config\.local\.toml)$",
+    re.IGNORECASE,  # .ENV opens .env on the usual macOS and Windows volumes
 )
 # Substring screen for text the tokenizer cannot parse; deliberately loose.
-_CRED_MENTION_RE = re.compile(r"\.env(?:\.[\w.\-]*)?(?![\w\-])|config\.local\.toml")
+_CRED_MENTION_RE = re.compile(
+    r"\.env(?:\.[\w.\-]*)?(?![\w\-])|config\.local\.toml", re.IGNORECASE
+)
 _OVERRIDE_NAMES = {"AGENT_ALLOW_CREDENTIAL_READ", "BOB_ALLOW_CREDENTIAL_READ"}
 _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
@@ -308,7 +312,20 @@ def _changed_directories(commands: list[tuple[Word, ...]]) -> list[Word]:
     return targets
 
 
-def _possible_folders(targets: list[Word], start: str | None) -> list[str]:
+_CDPATH_RE = re.compile(r"\bCDPATH\+?=([^\s;&|()]*)")
+
+
+def _cd_path(texts: Iterable[str], env: Mapping[str, str]) -> list[str]:
+    """Where else ``cd`` may look for a folder: every CDPATH, set anywhere."""
+    values = [env.get("CDPATH", "")]
+    values += (value for text in texts for value in _CDPATH_RE.findall(text))
+    entries = (entry for value in values for entry in value.split(":") if entry)
+    return list(dict.fromkeys(os.path.expanduser(entry) for entry in entries))
+
+
+def _possible_folders(
+    targets: list[Word], start: str | None, cd_path: Iterable[str] = ()
+) -> list[str]:
     """Every folder these changes can lead to, in any order.
 
     A change can fail, be skipped or repeat in a loop, so each one starts from
@@ -319,9 +336,15 @@ def _possible_folders(targets: list[Word], start: str | None) -> list[str]:
     pending: list[str | None] = [start]
     while pending:
         base = pending.pop(0)
-        for target in targets:
+        bases = [base]
+        bases += [
+            os.path.join(base or "", entry)
+            for entry in cd_path
+            if base is not None or os.path.isabs(entry)
+        ]
+        for target, origin in itertools.product(targets, bases):
             try:
-                path = _resolve(target, base)
+                path = _resolve(target, origin)
             except _Unresolved:
                 continue
             # The shell drops ".." from the name it used; "cd -P" follows links.
@@ -340,6 +363,19 @@ def _possible_folders(targets: list[Word], start: str | None) -> list[str]:
 def _folder_key(folder: str) -> tuple[str, str]:
     # A link to an ancestor has endless names; ".." can only tell parents apart.
     return os.path.realpath(folder), os.path.realpath(os.path.dirname(folder))
+
+
+_READER_SETTINGS = {"POSIXLY_CORRECT", "GREP_OPTIONS", "RIPGREP_CONFIG_PATH"}
+
+
+def _inherited_settings(env: Mapping[str, str]) -> set[str]:
+    names = {name for name in _READER_SETTINGS if env.get(name)}
+    if "POSIXLY_CORRECT" in env:
+        names.add("POSIXLY_CORRECT")  # counts when it is empty, too
+    # An old habit in shell profiles, and harmless: don't refuse every grep for it.
+    if re.fullmatch(r"\s*--colou?r(?:=\w+)?\s*", env.get("GREP_OPTIONS", "")):
+        names.discard("GREP_OPTIONS")
+    return names
 
 
 def _reader_settings(commands: list[tuple[Word, ...]]) -> set[str]:
@@ -361,7 +397,7 @@ def _reader_settings(commands: list[tuple[Word, ...]]) -> set[str]:
                     if _ASSIGNMENT_RE.match(arg.value)
                 )
             break
-    return names & {"POSIXLY_CORRECT", "RIPGREP_CONFIG_PATH"}
+    return names & _READER_SETTINGS
 
 
 def _changes_globs(commands: list[tuple[Word, ...]], env: Mapping[str, str]) -> bool:
@@ -476,8 +512,8 @@ def _segment_reason(
         )
     if name not in _READERS:
         return None
-    if (name in _GREPS - {"rg"} and "POSIXLY_CORRECT" in reader_env) or (
-        name == "rg" and "RIPGREP_CONFIG_PATH" in reader_env
+    if name in _GREPS and reader_env & (
+        {"RIPGREP_CONFIG_PATH"} if name == "rg" else {"POSIXLY_CORRECT", "GREP_OPTIONS"}
     ):
         return UNRESOLVED_REASON
     if name in {"ag", "ack"}:
@@ -641,7 +677,9 @@ def detect(command: str, cwd: Path | None, env: Mapping[str, str]) -> str | None
         folders: list[str | None] = [here]
         if re.search(r"\b(?:cd|pushd|popd)\b", command):
             try:
-                folders = [None, *_possible_folders(_text_directories(stripped), here)]
+                cd_path = _cd_path([stripped.translate(_QUOTE_CHARS)], env)
+                targets = _text_directories(stripped)
+                folders = [None, *_possible_folders(targets, here, cd_path)]
             except (ValueError, OSError):
                 return UNRESOLVED_REASON
         if any(_unparseable_reader_risk(stripped, folder) for folder in folders):
@@ -649,15 +687,12 @@ def detect(command: str, cwd: Path | None, env: Mapping[str, str]) -> str | None
         return None
     if _reads_new_alias(commands):
         return READ_REASON  # deliberately extend the old snapshot-only boundary
-    reader_env = _reader_settings(commands) | {
-        key
-        for key in ("POSIXLY_CORRECT", "RIPGREP_CONFIG_PATH")
-        if key in env and (key == "POSIXLY_CORRECT" or env[key])
-    }
+    reader_env = _reader_settings(commands) | _inherited_settings(env)
     widest = _changes_globs(commands, env)
     moves = any(map(_changes_directory, commands))
     try:
-        known = _possible_folders(_changed_directories(commands), here)
+        cd_path = _cd_path((word.value for words in commands for word in words), env)
+        known = _possible_folders(_changed_directories(commands), here, cd_path)
         for words in commands:
             # A loop can change the folder after the reader.
             if moves and words and words[0].value in {"while", "until", "do"}:

@@ -25,6 +25,8 @@ def clean_reader_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("RIPGREP_CONFIG_PATH", raising=False)
     monkeypatch.delenv("GLOBIGNORE", raising=False)
     monkeypatch.delenv("BASHOPTS", raising=False)
+    monkeypatch.delenv("GREP_OPTIONS", raising=False)
+    monkeypatch.delenv("CDPATH", raising=False)
 
 
 @pytest.fixture
@@ -680,7 +682,12 @@ def test_last_override_assignment_is_effective(
 
 
 @pytest.mark.parametrize(
-    ("reader", "setting"), [("rg", "RIPGREP_CONFIG_PATH"), ("grep", "POSIXLY_CORRECT")]
+    ("reader", "setting"),
+    [
+        ("rg", "RIPGREP_CONFIG_PATH"),
+        ("grep", "POSIXLY_CORRECT"),
+        ("grep", "GREP_OPTIONS"),
+    ],
 )
 @pytest.mark.parametrize(
     "argument", ["{setting}", "prefix_{setting}", "note={setting}", "{setting}=fixture"]
@@ -698,7 +705,12 @@ def test_reader_setting_names_in_argument_data_are_not_assignments(
     ["", "export ", "declare -x ", "readonly ", "typeset -x ", "! export "],
 )
 @pytest.mark.parametrize(
-    ("reader", "setting"), [("rg", "RIPGREP_CONFIG_PATH"), ("grep", "POSIXLY_CORRECT")]
+    ("reader", "setting"),
+    [
+        ("rg", "RIPGREP_CONFIG_PATH"),
+        ("grep", "POSIXLY_CORRECT"),
+        ("grep", "GREP_OPTIONS"),
+    ],
 )
 def test_reader_environment_assignments_remain_distinct_from_argument_data(
     prefix: str, reader: str, setting: str, workspace: Path
@@ -870,6 +882,53 @@ def test_ordinary_reads_after_a_directory_change_stay_allowed(
     (workspace / "sub" / "up").symlink_to("../.env")
     (workspace / "loop").symlink_to(".")
     assert judge(command, workspace) == "allow"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "CDPATH=sub cd nested && cat up",
+        "export CDPATH=sub; cd nested; cat up",
+        "export CDPATH=/missing:sub; cd nested; cat up",
+        "CDPATH=clean; CDPATH+=:sub; cd nested; cat up",
+        "cd clean; CDPATH=../sub cd nested; cat up",
+        "(CDPATH='sub'; cd nested; cat up)",
+        "for i in 1 2; do cd nested; cat up; CDPATH=sub; done",
+    ],
+)
+def test_cd_can_find_a_folder_through_cdpath(command: str, workspace: Path) -> None:
+    (workspace / "sub" / "nested" / "up").symlink_to("../../.env")
+    assert judge(command, workspace) == "deny"
+    assert judge(command.replace("cat up", "cat file.txt"), workspace) == "allow"
+
+
+def test_an_inherited_cdpath_counts_too(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (workspace / "sub" / "nested" / "up").symlink_to("../../.env")
+    assert judge("cd nested; cat up", workspace) == "allow"
+    for value in ("sub", str(workspace / "sub")):
+        monkeypatch.setenv("CDPATH", value)
+        assert judge("cd nested; cat up", workspace) == "deny", value
+
+
+def test_inherited_grep_options_can_make_grep_recurse(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GREP_OPTIONS", "-r")
+    assert judge("grep KEY .", workspace) == "deny"
+    assert judge("rg KEY clean", workspace) == "allow"
+    monkeypatch.setenv("GREP_OPTIONS", "--color=auto")
+    assert judge("grep ordinary clean/file.txt", workspace) == "allow"
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["cat .ENV", "grep KEY .Env.Local", "cat CONFIG.LOCAL.TOML", "env cat .ENV"],
+)
+def test_credential_names_match_in_any_case(command: str, workspace: Path) -> None:
+    assert judge(command, workspace) == "deny"
+    assert judge("cat .ENV.EXAMPLE", workspace) == "allow"
 
 
 def test_too_many_folders_fail_closed(

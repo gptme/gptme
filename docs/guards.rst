@@ -181,8 +181,10 @@ symbolic link to a credential file is allowed, but not in one command with
 anything that could read it. This recognizes a plain
 ``ln`` that names the file; it does not cover every way to make a link.
 Reading an existing link is refused, also after ``cd`` or ``pushd`` to a folder
-that is spelled out. After a change to a folder held in a variable, only the
-starting folder and the spelled-out ones are checked.
+that is spelled out, directly or through a spelled-out ``CDPATH``. After a change
+to a folder held in a variable, only the starting folder and the spelled-out ones
+are checked. Credential file names match in any case. ``grep`` is refused while
+``GREP_OPTIONS`` is set to more than ``--color``.
 
 Exclusion matching is deliberately narrower than the readers' full syntax.
 Directory exclusions prune descendants, not an explicitly named search root.
