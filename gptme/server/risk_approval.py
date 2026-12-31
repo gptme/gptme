@@ -54,7 +54,7 @@ MODES = (MODE_OFF, MODE_READ_ONLY, MODE_WORKSPACE_WRITE)
 
 RISK_READ_ONLY = "read-only"
 RISK_WORKSPACE_WRITE = "workspace-write"
-# The user said "don't ask again" for this in the project, or it is a git read.
+# The user said "don't ask again" for this in the project.
 RISK_PROJECT = "project"
 
 _WRITE_TOOLS = ("save", "append", "patch")

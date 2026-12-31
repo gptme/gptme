@@ -127,10 +127,8 @@ A rule names one program and what it does: ``pytest``, ``npm run build``,
 ``python3 test_pages.py``. Each part of a chain has to be allowed by itself.
 Only test runners, linters, formatters and build tools gptme knows can be
 remembered, with options it knows to be harmless; everything else is asked about
-every time, as is whatever names a path outside the folder. Plain ``git status``,
-``git diff`` and ``git log`` don't ask unless the repository's own settings could
-start another program or a file with secrets would be shown, or the project is only
-a part of the repository. Programs that rewrite files, such as ``ruff`` and
+every time, as is whatever names a path outside the folder. Git commands keep
+their normal confirmation flow. Programs that rewrite files, such as ``ruff`` and
 ``prettier``, ask as long as a link in the project leads out of it. The hard links
 that uv and pnpm put into ``.venv`` and ``node_modules`` don't count for programs
 that skip these folders by default, even if the project configures them otherwise.

@@ -1,9 +1,7 @@
 """What the user no longer wants to be asked about in one project.
 
 Two answers can be remembered: "don't ask again for ``pytest`` in this project"
-and "don't ask again for changes to files in this folder". Plain ``git status``,
-``git diff`` and ``git log`` need no answer, as long as no repository setting can
-make them run something else.
+and "don't ask again for changes to files in this folder".
 
 Rules are kept per project in gptme's state directory, never in the project: a
 repository must not bring its own permissions. A rule names one program with the
@@ -425,10 +423,6 @@ def _assess_command(command: str, root: Path, cwd: Path) -> Verdict:
     used: list[Rule] = []
     missing: list[Rule] = []
     for _, words in parts:
-        if words[0] == "git":
-            if not _git_only_reads(words, root, cwd):
-                return Verdict()
-            continue
         if _assess_shell(ToolUse("shell", [], shlex.join(words)), root, cwd):
             continue
         rule = rule_for(words, root, cwd)
@@ -609,150 +603,3 @@ def _stays_inside(args: list[str], root: Path, cwd: Path) -> bool:
 def _climbs(path: str) -> bool:
     """``link/..`` is one folder to bash and pytest, and another to the system."""
     return ".." in re.split(r"[/\\]", path)
-
-
-# ----------------------------------------------------------------- git reads
-
-_GIT_FLAGS = r"""-- | --(?:stat|shortstat|numstat|name-only|name-status|no-color
-    | no-ext-diff|no-textconv|summary)"""
-_GIT_READS = {
-    "status": re.compile(
-        r"-[sbz] | -sb | --(?:short|branch|porcelain(?:=v?[12])?|no-color)", re.VERBOSE
-    ),
-    "diff": re.compile(
-        _GIT_FLAGS + r"| -[wb] | -U\d+ | --(?:cached|staged|word-diff|unified=\d+)",
-        re.VERBOSE,
-    ),
-    # Without patches: they would show secrets that were committed once.
-    "log": re.compile(
-        _GIT_FLAGS
-        + r"""| -\d+ | -n\d* | --(?:oneline|graph|decorate|all|reverse
-        | merges|no-merges|abbrev-commit|max-count=\d+)""",
-        re.VERBOSE,
-    ),
-}
-# Repository settings that cannot start a program or lead elsewhere. Everything
-# else (core.fsmonitor, core.pager, diff.*.textconv, filter.*, include.path,
-# core.worktree, alias.*, gpg.*, a promisor remote, …) means asking.
-_GIT_HARMLESS = re.compile(
-    r"""core\.(?:repositoryformatversion|filemode|bare|logallrefupdates|ignorecase
-    | precomposeunicode|symlinks|autocrlf|eol|quotepath|abbrev|untrackedcache)
-    | lfs\.repositoryformatversion | lfs\..+\.access | commit\.gpgsign
-    | user\.(?:name|email) | init\.defaultbranch | pull\.(?:rebase|ff)
-    | push\.(?:default|autosetupremote) | gc\.\w+
-    | remote\..+\.(?:url|fetch|pushurl|gh-resolved|tagopt|prune)
-    | branch\..+\.(?:remote|pushremote|merge|rebase|vscode-merge-base|gh-merge-base)""",
-    re.VERBOSE | re.IGNORECASE,
-)
-
-
-def _git_only_reads(words: list[str], root: Path, cwd: Path) -> bool:
-    args = words[1:]
-    if args[:1] == ["--no-pager"]:
-        args = args[1:]
-    if not args or args[0] not in _GIT_READS:
-        return False
-    operands = [arg for arg in args[1:] if not arg.startswith("-")]
-    if not all(
-        _GIT_READS[args[0]].fullmatch(arg) for arg in args[1:] if arg.startswith("-")
-    ):
-        return False
-    if any(":" in arg for arg in operands):  # ``HEAD:.env``
-        return False
-    try:
-        return _stays_inside(operands, root, cwd) and _git_runs_nothing_else(
-            args, root, cwd
-        )
-    except (OSError, ValueError, subprocess.SubprocessError) as e:
-        logger.debug("Not a repository gptme can read without asking: %s", e)
-        return False
-
-
-def _git_runs_nothing_else(args: list[str], root: Path, cwd: Path) -> bool:
-    """Whether this repository is the project's and can't make a read do more."""
-    from ..server.risk_approval import _may_hold_credentials
-
-    git = shutil.which("git")
-    if git is None or not Path(git).is_absolute():
-        return False
-    # With the project's own folder on PATH, ``git`` may be a file it brought.
-    theirs = [root, *(p for p in root.parents if (p / ".git").exists())]
-    for found in (Path(git).parent.resolve(), Path(git).resolve()):
-        if any(found.is_relative_to(folder) for folder in theirs):
-            return False
-    # cmd.exe looks in the current folder first.
-    if os.name == "nt" and any(p.stem.lower() == "git" for p in cwd.iterdir()):
-        return False
-
-    def ask(*args: str) -> str:
-        return subprocess.run(
-            [git, *args],
-            cwd=cwd,
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            stdin=subprocess.DEVNULL,
-            timeout=2,
-            check=True,  # an error means asking, see assess()
-        ).stdout
-
-    # None of these run hooks, pagers or filters.
-    config = ask("config", "--list", "--show-scope", "--name-only", "-z").split("\0")
-    for scope, key in zip(config[:-1:2], config[1::2], strict=True):
-        # The user's own settings are theirs; the project can't write them.
-        if scope not in ("system", "global") and not _GIT_HARMLESS.fullmatch(key):
-            return False
-    top, common, git_dir = (
-        Path(line)
-        for line in ask(
-            "rev-parse", "--path-format=absolute",
-            "--show-toplevel", "--git-common-dir", "--git-dir",
-        ).splitlines()
-    )  # fmt: skip
-    if not top.resolve().is_relative_to(root):
-        return False  # it would show files next to the project as well
-    # ``.git`` may be a link or a file that leads to somebody else's repository.
-    # A linked worktree is known to its repository: the record lies there, where
-    # the project can't put one, and points back.
-    dot_git = top / ".git"
-    if dot_git.is_symlink():
-        return False
-    if dot_git.is_file():
-        if git_dir.resolve().parent != (common / "worktrees").resolve():
-            return False
-        back = (git_dir / "gitdir").read_text(encoding="utf-8").strip()
-        if (git_dir / back).resolve() != dot_git.resolve():
-            return False
-    elif dot_git.resolve() != git_dir.resolve() or git_dir != common:
-        return False
-    for folder in (common, common / "objects", common / "objects" / "pack", git_dir):
-        if folder.is_dir() and any(entry.is_symlink() for entry in folder.iterdir()):
-            return False
-        # Reading refreshes the index, which runs this hook. Submodules have
-        # settings of their own.
-        if (folder / "hooks" / "post-index-change").exists():
-            return False
-        if (folder / "modules").exists():
-            return False
-    if _links_lead_out(common / "objects") or _links_lead_out(common / "refs"):
-        return False
-    if (common / "objects" / "info" / "alternates").exists():
-        return False
-    # The same for a repository inside this one that is recorded as a submodule.
-    index = ask("ls-files", "--stage", "--full-name", ":/")
-    if re.search(r"^160000 ", index, re.MULTILINE):
-        return False
-    if args[0] == "diff":
-        # The same comparison, with names for output.
-        what = [
-            arg
-            for arg in args[1:]
-            if arg in ("--", "--cached", "--staged") or not arg.startswith("-")
-        ]
-        # A file or folder named by its hash shows no name to judge it by.
-        for rev in ask("rev-parse", "--revs-only", *what).split():
-            ask("rev-parse", "--verify", rev.lstrip("^") + "^{commit}")
-        # A renamed file is listed under its new name only, unless told otherwise.
-        names = ask("diff", "--no-renames", "--name-only", "-z", *what).split("\0")
-        return not any(_may_hold_credentials(top / n, top) for n in names if n)
-    return True
