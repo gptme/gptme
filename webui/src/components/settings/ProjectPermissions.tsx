@@ -15,17 +15,20 @@ export function ProjectPermissions() {
   const [projects, setProjects] = useState<ProjectPermission[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const currentApi = useRef(api);
+  const latestLoad = useRef(0);
   currentApi.current = api;
 
   const load = useCallback(async () => {
     if (currentApi.current !== api) return;
+    const request = ++latestLoad.current;
     try {
       const projects = await api.getProjectPermissions();
-      if (currentApi.current !== api) return;
+      if (currentApi.current !== api || request !== latestLoad.current) return;
       setProjects(projects);
       setError(null);
     } catch {
-      if (currentApi.current === api) setError('Could not load what is allowed on this server.');
+      if (currentApi.current === api && request === latestLoad.current)
+        setError('Could not load what is allowed on this server.');
     }
   }, [api]);
 

@@ -40,6 +40,27 @@ it('says so when it could not be removed', async () => {
   expect(screen.getByText('run `pytest`')).toBeInTheDocument();
 });
 
+it('does not restore a removed entry when concurrent reloads finish out of order', async () => {
+  let finishOlder!: (value: typeof allowed) => void;
+  api.getProjectPermissions
+    .mockResolvedValueOnce(allowed)
+    .mockReturnValueOnce(
+      new Promise<typeof allowed>((resolve) => {
+        finishOlder = resolve;
+      })
+    )
+    .mockResolvedValueOnce([]);
+  api.removeProjectPermission.mockResolvedValue(undefined);
+  render(<ProjectPermissions />);
+  fireEvent.click(await screen.findByRole('button', { name: /remove: run/i }));
+  await waitFor(() => expect(api.getProjectPermissions).toHaveBeenCalledTimes(2));
+  fireEvent.click(screen.getByRole('button', { name: /remove: change files/i }));
+  await screen.findByText('Nothing yet.');
+  await act(async () => finishOlder([{ ...allowed[0], entries: [allowed[0].entries[1]] }]));
+  expect(screen.getByText('Nothing yet.')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /remove/i })).not.toBeInTheDocument();
+});
+
 it('ignores a permission response from the previous server', async () => {
   let finish!: (value: typeof allowed) => void;
   api.getProjectPermissions.mockReturnValue(
