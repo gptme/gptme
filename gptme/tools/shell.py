@@ -4755,6 +4755,11 @@ def execute_shell(
 
     timeout = _get_timeout()
 
+    # Before the checks below: some may start bash to ask for its directory.
+    if bash_missing() and (no_bash := offer_bash()) is not None:
+        yield Message("system", no_bash)
+        return
+
     # Check with shellcheck if available
     has_issues, should_block, shellcheck_msg = check_with_shellcheck(cmd)
     if has_issues:
@@ -4768,11 +4773,6 @@ def execute_shell(
         yield policy_block_message(
             "denylist", format_denylist_denial(matched_cmd, deny_reason)
         )
-        return
-
-    # Before get_shell() below, which starts bash.
-    if bash_missing() and (no_bash := offer_bash()) is not None:
-        yield Message("system", no_bash)
         return
 
     logger.debug("Routing shell command through hook chain: %s", cmd[:80])
