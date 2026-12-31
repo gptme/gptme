@@ -2575,7 +2575,10 @@ time. Built-in profiles: <code class="docutils literal notranslate"><span class=
 (full), <code class="docutils literal notranslate"><span class="pre">verifier</span></code> (read-only); see <a class="reference internal" href="../profiles.html"><span class="doc">Agent Profiles</span></a>. Note: <code class="docutils literal notranslate"><span class="pre">role=&quot;verify&quot;</span></code> forces
 <code class="docutils literal notranslate"><span class="pre">use_subprocess=True</span></code> and <code class="docutils literal notranslate"><span class="pre">isolated=True</span></code> in addition to the verifier profile.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">isolated=True</span></code> — runs the subagent in a git worktree so filesystem writes don’t
-affect the parent repo. The worktree is auto-cleaned after completion.</p></li>
+affect the parent repo. The worktree is auto-cleaned after completion.
+In planner mode, explicit <code class="docutils literal notranslate"><span class="pre">isolated=True</span></code> / <code class="docutils literal notranslate"><span class="pre">False</span></code> or
+<code class="docutils literal notranslate"><span class="pre">isolation=&quot;worktree&quot;</span></code> override per-subtask role defaults. When omitted,
+<code class="docutils literal notranslate"><span class="pre">verify</span></code> enables isolation; other roles and unroled subtasks do not.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">redact_secrets=True</span></code> (default) — scrubs common secret patterns (API keys, tokens,
 passwords) from workspace context messages before they reach the subagent.
 Thread-mode only; has no effect in subprocess or ACP modes (the child process’s
