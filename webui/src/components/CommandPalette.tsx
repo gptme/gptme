@@ -183,6 +183,8 @@ export function CommandPalette() {
           return;
         }
         const storeConv = conversations$.get(convId);
+        // Remove the action before awaiting history or clipboard writes to prevent repeat selections.
+        setOpen(false);
         const loaded = await loadExportLog({
           conversationId: convId,
           loadedLog: storeConv?.data?.log?.peek() ?? [],
@@ -201,7 +203,6 @@ export function CommandPalette() {
           includeTools,
         });
         toast.success(successMessage);
-        setOpen(false);
       } catch {
         toast.error('Failed to copy to clipboard');
       }

@@ -703,6 +703,59 @@ describe('CommandPalette', () => {
       );
     });
 
+    it.each(['Copy trajectory as Markdown', 'Copy trajectory as Markdown (full)'])(
+      '%s closes the palette while history and clipboard writes are pending',
+      async (label) => {
+        selectedConversation$.set('slow-chat');
+        let resolveHistory!: (value: {
+          name: string;
+          log: { role: 'user'; content: string }[];
+        }) => void;
+        mockApi.getConversation.mockReturnValue(
+          new Promise((resolve) => {
+            resolveHistory = resolve;
+          })
+        );
+        let resolveClipboard!: () => void;
+        const writeText = jest.fn().mockReturnValue(
+          new Promise<void>((resolve) => {
+            resolveClipboard = resolve;
+          })
+        );
+        Object.assign(navigator, { clipboard: { writeText } });
+        (copyConversationToClipboard as jest.Mock).mockImplementation(
+          jest.requireActual('@/utils/exportConversation').copyConversationToClipboard
+        );
+
+        renderCommandPalette();
+        await selectCopyCommand(label);
+        // Repeat a selection only if the action is still visible during the fetch.
+        const repeatItem = screen.queryByText(label);
+        if (repeatItem) fireEvent.click(repeatItem);
+        const dialogIsClosed = screen.queryByTestId('command-dialog') === null;
+        const fetchCount = mockApi.getConversation.mock.calls.length;
+        expect(writeText).not.toHaveBeenCalled();
+        expect(toast.success).not.toHaveBeenCalled();
+
+        await act(async () => {
+          resolveHistory({ name: 'Slow chat', log: [{ role: 'user', content: 'Full history' }] });
+        });
+        const dialogIsClosedDuringWrite = screen.queryByTestId('command-dialog') === null;
+        const writeCount = writeText.mock.calls.length;
+        expect(toast.success).not.toHaveBeenCalled();
+        await act(async () => resolveClipboard());
+
+        expect(dialogIsClosed).toBe(true);
+        expect(dialogIsClosedDuringWrite).toBe(true);
+        expect(fetchCount).toBe(1);
+        expect(mockApi.getConversation).toHaveBeenCalledWith('slow-chat');
+        expect(writeCount).toBe(1);
+        expect(writeText.mock.calls[0][0]).toContain('Full history');
+        expect(toast.success).toHaveBeenCalledTimes(1);
+        expect(toast.error).not.toHaveBeenCalled();
+      }
+    );
+
     it('reports a server fetch failure', async () => {
       selectedConversation$.set('primary-chat');
       mockApi.getConversation.mockRejectedValue(new Error('network error'));
