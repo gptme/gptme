@@ -2142,6 +2142,14 @@ class ChatInput(TextArea):
                 return
             self._clear_completions()
             self.post_message(self.Submitted(self._expand_pastes(self.text)))
+            # Only the parent composer: a child view's has no height to hold.
+            if self.id == "input" and (
+                hold_height := getattr(self.app, "_hold_input_height", None)
+            ):
+                hold_height()
+            # Now, not when the app gets to the message: that would also wipe
+            # what is typed in between.
+            self.text = ""
             self._pastes.clear()
             return
         if event.key == "ctrl+d" and not self.text:
@@ -3968,6 +3976,7 @@ class GptmeApp(App):
         _close_interrupted_tool_calls(manager, quiet=True)
         # Inspection never replaces the parent manager, context or widgets.
         self._child_view: Widget | None = None
+        self._pending_parent_submissions: list[str] = []
         # the letter that answered a dialog, and until when it is ignored
         self.answered_with: tuple[str, float] = ("", 0.0)
         # when the key or mouse button being handled was pressed
@@ -4015,6 +4024,11 @@ class GptmeApp(App):
         self._statusline_pending: dict | None = None
         self._statusline_output: str | None = None
         self._started = time.monotonic()
+        # tokens in the log for the status, counted off the event loop
+        self._log_tokens: int | None = None
+        self._counting_tokens = False
+        self._token_count_due = False
+
         # conversation display name (config.toml ``name``), for the statusline
         # and terminal title; None until auto-named or renamed
         self._conversation_name: str | None = None
@@ -4177,6 +4191,19 @@ class GptmeApp(App):
         self._save_child_draft()
         self._child_view.remove()
         self._child_view = None
+        if self._pending_parent_submissions:
+            chat_input = self.query_one("#input", ChatInput)
+            # Restore the whole batch once, in arrival order, before the draft
+            # typed after Enter. Submitted pastes are already expanded.
+            restored = "\n\n".join(
+                text.rstrip("\n") for text in self._pending_parent_submissions
+            )
+            # Keep live draft labels from re-expanding literal labels in the
+            # already-expanded submissions when Enter is pressed again.
+            draft = chat_input._expand_pastes(chat_input.text)
+            chat_input._pastes.clear()
+            chat_input._set_text(_restore_input_text(restored, draft))
+            self._pending_parent_submissions.clear()
         self.default_screen.remove_class("child-inspection")
         for widget, visible in self._parent_visibility:
             widget.display = visible
@@ -5064,21 +5091,23 @@ class GptmeApp(App):
     def _update_status(self, run_statusline: bool = True) -> None:
         parts = []
         model = self._model
-        tokens: int | None = None
         request_tokens: int | None = None
         if model:
             parts.append(model.full)
             try:
-                tokens = len_tokens(self.manager.log.messages, model.model)
-
                 request_tokens = last_provider_input_tokens(
                     self.manager.log.messages, model.full
                 )
-                parts.append(
-                    format_context_status(tokens, model.context, request_tokens)
-                )
+                if self._log_tokens is not None:
+                    parts.append(
+                        format_context_status(
+                            self._log_tokens, model.context, request_tokens
+                        )
+                    )
             except Exception:  # token counting must never break the UI
                 pass
+            if run_statusline:  # not when only showing a finished count
+                self._request_token_count()
         cost = sum(e.cost for e in self._session_costs.snapshot_entries())
         if cost:
             parts.append(f"${cost:.2f}")
@@ -5107,6 +5136,36 @@ class GptmeApp(App):
             self.query_one("#status", Static).update(Text(" | ".join(parts)))
         if self.inline:
             self._update_queued_view()
+
+    def _request_token_count(self) -> None:
+        """Count the log's tokens; while a count runs, one more follows it."""
+        self._token_count_due = True
+        if not self._counting_tokens:
+            self._counting_tokens = True
+            # The function, not its coroutine: quitting may cancel it unstarted.
+            count: Callable[[], Awaitable[None]] = self._count_log_tokens
+            self.run_worker(count, group="token-count")
+
+    async def _count_log_tokens(self) -> None:
+        """Count off the event loop: a long log, or the first use of a tokenizer
+        (which may download it), can take seconds, and typing would freeze."""
+        try:
+            while self._token_count_due and (model := self._model):
+                self._token_count_due = False
+                try:
+                    tokens = await asyncio.to_thread(
+                        len_tokens, list(self.manager.log.messages), model.model
+                    )
+                except Exception:  # token counting must never break the UI
+                    logger.debug("counting the log's tokens failed", exc_info=True)
+                    continue
+                if self._quitting or not self.is_running:
+                    return
+                if tokens != self._log_tokens:
+                    self._log_tokens = tokens
+                    self._update_status(run_statusline=False)
+        finally:
+            self._counting_tokens = False
 
     def _update_queued_view(self) -> None:
         """Show pending prompts above the input (inline mode)."""
@@ -5289,12 +5348,17 @@ class GptmeApp(App):
         w.display = True
 
     async def on_chat_input_submitted(self, event: ChatInput.Submitted) -> None:
-        if self._child_view is not None:
-            return  # ChildView owns its composer; never route it to parent.
-        text = event.value.strip()
         chat_input = self.query_one("#input", ChatInput)
-        self._hold_input_height()
-        chat_input.text = ""
+        if self._child_view is not None:
+            # ChildView owns its composer; never route it to parent.
+            if event._sender is chat_input:
+                # Keep submits delayed by opening the view in arrival order.
+                # close_child restores the batch before any newer draft. An empty
+                # Enter leaves no text to restore.
+                if event.value.strip():
+                    self._pending_parent_submissions.append(event.value)
+            return
+        text = event.value.strip()
         if text:
             chat_input._push_history(text)
             if self._web_restart_pending is not None:

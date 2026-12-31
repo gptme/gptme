@@ -15,7 +15,11 @@ if typing.TYPE_CHECKING:
 # Global cache mapping hashes to token counts
 _token_cache: dict[tuple[str, str], int] = {}
 _token_cache_lock = threading.Lock()
-_TOKEN_CACHE_MAX = 1000
+
+# A conversation is counted from its first message to its last. With more messages
+# than entries here, each lookup finds that its entry was just dropped, and every
+# count starts from nothing. An entry takes about 300 bytes.
+_TOKEN_CACHE_MAX = 20_000
 
 # Cache for successfully loaded tokenizers (keyed by model name).
 # Unlike @lru_cache, failed loads (timeout / offline) are NOT stored here,

@@ -620,3 +620,24 @@ def test_len_tokens_concurrent_full_cache_eviction(monkeypatch):
 
     assert not errors, f"Concurrent len_tokens raised: {errors[0]!r}"
     assert len(tokens_mod._token_cache) <= cache_max
+
+
+def test_a_long_conversation_is_not_counted_again(monkeypatch):
+    """With more messages than cache entries, every lookup missed."""
+    from gptme.message import Message
+    from gptme.util import tokens as tokens_mod
+
+    encoded: list[str] = []
+
+    def encode(_tokenizer, text):
+        encoded.append(text)
+        return [0]
+
+    monkeypatch.setattr(tokens_mod, "_token_cache", {})
+    monkeypatch.setattr(tokens_mod, "get_tokenizer", lambda _model: object())
+    monkeypatch.setattr(tokens_mod, "encode_text", encode)
+    log = [Message("user", f"message {i}") for i in range(5000)]
+
+    assert tokens_mod.len_tokens(log, "gpt-4") == 5000
+    assert tokens_mod.len_tokens(log, "gpt-4") == 5000
+    assert len(encoded) == 5000

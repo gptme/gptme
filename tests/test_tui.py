@@ -1,10 +1,12 @@
 """Tests for the Textual TUI (requires the `tui` extra)."""
 
+import asyncio
 import contextlib
 import json
 import os
 import signal
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -4985,10 +4987,245 @@ async def test_status_distinguishes_retained_log_from_provider_input(tmp_path):
     async with app.run_test(size=(160, 30)) as pilot:
         app._model = model
         app._update_status()
+        await app.workers.wait_for_complete()
         await pilot.pause()
         text = str(app.query_one("#status", Static).render())
         assert "last input 1k/10k (10%)" in text
         assert "log ~" in text
+
+
+@pytest.mark.asyncio
+async def test_keys_typed_right_after_enter_are_kept(tmp_path, monkeypatch):
+    """The composer was emptied when the app got to the submit, not at Enter."""
+    from textual import events
+
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+    submitted: list[str] = []
+
+    async def submit(text):
+        submitted.append(text)
+
+    monkeypatch.setattr(app, "_submit", submit)
+    async with app.run_test() as pilot:
+        # All at once, as after a stall: the app sees the submit after the last key.
+        chat_input = app.query_one("#input", ChatInput)
+        for key in ("a", "enter", "b", "c"):
+            char = key if len(key) == 1 else "\r"
+            chat_input.post_message(events.Key(key, char))
+        await pilot.pause()
+        assert submitted == ["a"]
+        assert chat_input.text == "bc"
+
+
+@pytest.mark.asyncio
+async def test_enter_in_a_child_composer_leaves_the_parent_height_alone(
+    tmp_path, monkeypatch
+):
+    """Only the parent composer pins its own height at Enter."""
+    from textual import events
+
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+    async with app.run_test() as pilot:
+        held: list[bool] = []
+        monkeypatch.setattr(app, "_hold_input_height", lambda: held.append(True))
+        child = ChatInput(id="child-input")
+        await app.mount(child)
+        child.post_message(events.Key("enter", "\r"))
+        await pilot.pause()
+        assert not held
+        app.query_one("#input", ChatInput).post_message(events.Key("enter", "\r"))
+        await pilot.pause()
+        assert held == [True]
+
+
+@pytest.fixture
+def typing_child_snapshot(tmp_path):
+    from gptme.tools.subagent import SubagentSnapshot
+
+    child_dir = tmp_path / "child"
+    child_dir.mkdir()
+    (child_dir / "conversation.jsonl").write_text("")
+    return SubagentSnapshot(
+        run_id=str(child_dir),
+        agent_id="typing-child",
+        status="running",
+        started_at=1,
+        elapsed_s=0,
+        execution_mode="thread",
+        prompt_preview="task",
+        logdir=child_dir,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("from_parent", [True, False])
+async def test_submit_under_a_child_view_goes_back_to_its_own_composer(
+    tmp_path, typing_child_snapshot, from_parent
+):
+    from textual import events
+
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+    async with app.run_test() as pilot:
+        chat_input = app.query_one("#input", ChatInput)
+        app.open_child(typing_child_snapshot)
+        await pilot.pause()
+        if from_parent:
+            chat_input.text = "hello"
+            chat_input.post_message(events.Key("enter", "\r"))
+        else:
+            app.post_message(ChatInput.Submitted("hello"))
+        await pilot.pause()
+        app.close_child()
+        await pilot.pause()
+        assert chat_input.text == ("hello" if from_parent else "")
+        assert not app._pending_parent_submissions
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pasted", [False, True])
+@pytest.mark.parametrize("multiple", [False, True])
+async def test_restored_submit_precedes_keys_typed_after_enter(
+    tmp_path, typing_child_snapshot, pasted, multiple
+):
+    """A parent submit delayed by opening a child stays before the newer draft."""
+    from textual import events
+
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+    submitted = "fix the bug" if not pasted else "pasted line\n" * 10
+    async with app.run_test() as pilot:
+        chat_input = app.query_one("#input", ChatInput)
+        if pasted:
+            chat_input.post_message(events.Paste(submitted))
+            await pilot.pause()
+            assert chat_input.text != submitted  # it really is collapsed
+            assert chat_input._expand_pastes(chat_input.text) == submitted
+        else:
+            chat_input.text = submitted
+        app.open_child(typing_child_snapshot)
+        await pilot.pause()
+        # Queue the actual keys together, as when typing ahead after Enter.
+        keys = ["enter"]
+        if multiple:
+            keys.extend([*"second", "enter"])
+        keys.extend("also")
+        for key in keys:
+            char = "\r" if key == "enter" else key
+            chat_input.post_message(events.Key(key, char))
+        await pilot.pause()
+        assert chat_input.text == "also"
+        app.close_child()
+        await pilot.pause()
+        # Restored submissions use expanded paste text, without losing it.
+        assert chat_input._expand_pastes(chat_input.text) == (
+            submitted.rstrip("\n") + ("\n\nsecond" if multiple else "") + "\n\nalso"
+        )
+        assert not app.manager.log
+        assert not app._pending_parent_submissions
+        # A later inspection must not restore this batch a second time.
+        app.open_child(typing_child_snapshot)
+        await pilot.pause()
+        app.close_child()
+        await pilot.pause()
+        assert chat_input.text.count(
+            "fix the bug" if not pasted else "pasted line"
+        ) == (1 if not pasted else 10)
+
+
+@pytest.mark.asyncio
+@pytest.mark.slow
+async def test_an_empty_enter_under_a_child_view_restores_no_blank_lines(
+    tmp_path, typing_child_snapshot
+):
+    from textual import events
+
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+    async with app.run_test() as pilot:
+        chat_input = app.query_one("#input", ChatInput)
+        app.open_child(typing_child_snapshot)
+        await pilot.pause()
+        for key in ["enter", *"fix", "enter"]:
+            char = "\r" if key == "enter" else key
+            chat_input.post_message(events.Key(key, char))
+        await pilot.pause()
+        app.close_child()
+        await pilot.pause()
+        assert chat_input.text == "fix"
+
+
+@pytest.mark.asyncio
+@pytest.mark.slow
+async def test_restored_submit_is_not_expanded_by_a_newer_paste(
+    tmp_path, monkeypatch, typing_child_snapshot
+):
+    from textual import events
+
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+    submitted: list[str] = []
+
+    async def submit(text):
+        submitted.append(text)
+
+    monkeypatch.setattr(app, "_submit", submit)
+    literal = "[Pasted text #1 +3 lines]"
+    pasted = "a\nb\nc"
+    async with app.run_test() as pilot:
+        chat_input = app.query_one("#input", ChatInput)
+        chat_input.text = literal
+        app.open_child(typing_child_snapshot)
+        await pilot.pause()
+        chat_input.post_message(events.Key("enter", "\r"))
+        chat_input.post_message(events.Paste(pasted))
+        await pilot.pause()
+        assert chat_input.text == literal  # the newer paste got this label
+        assert chat_input._pastes == {literal: pasted}
+        app.close_child()
+        await pilot.pause()
+        chat_input.post_message(events.Key("enter", "\r"))
+        await pilot.pause()
+        assert submitted == [literal + "\n\n" + pasted]
+
+
+@pytest.mark.asyncio
+async def test_typing_works_while_the_log_is_counted(tmp_path, monkeypatch):
+    """A long log, or a tokenizer download, must not hold up the composer."""
+    from gptme.llm.models import ModelMeta
+
+    counting, release = threading.Event(), threading.Event()
+    counted: list[int] = []
+    gave_up: list[bool] = []
+
+    def slow_count(messages, _model):
+        counting.set()
+        if not release.wait(5):  # this ran on the event loop, so nothing releases it
+            gave_up.append(True)
+        counted.append(len(messages))
+        return 7000
+
+    monkeypatch.setattr("gptme.tui.app.len_tokens", slow_count)
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+    app._statusline_cmd = None
+    try:
+        async with app.run_test(size=(160, 30)) as pilot:
+            app._model = ModelMeta(provider="openai", model="gpt-4", context=10000)
+            app._update_status()
+            assert await asyncio.to_thread(counting.wait, 10)
+            await pilot.press("h", "i")
+            assert app.query_one("#input", ChatInput).text == "hi"
+            assert not gave_up, "typing had to wait for the count"
+            assert "log ~" not in str(app.query_one("#status", Static).render())
+
+            # However often the status changes meanwhile, one count follows.
+            app.manager.append(Message("system", "more"))
+            for _ in range(5):
+                app._update_status()
+            before = len(counted)
+            release.set()
+            await app.workers.wait_for_complete()
+            assert len(counted) - before <= 2
+            assert counted[-1] == len(app.manager.log)
+            assert "log ~7k" in str(app.query_one("#status", Static).render())
+    finally:
+        release.set()
 
 
 @pytest.mark.parametrize(
