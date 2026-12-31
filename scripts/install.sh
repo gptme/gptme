@@ -37,7 +37,7 @@ OPTIONS:
   --help, -h    Show this help
 
 Run it again without --dev, --extras or --no-extras to update gptme. The extras and
-packages you added stay.
+packages you added stay. If they can't, it says so before it asks to proceed.
 
 EXAMPLES:
   # Default install (gptme with browser support)
@@ -69,7 +69,17 @@ resolve() (
       *)  file=$(dirname "$file")/$link ;;
     esac
   done
-  printf '%s/%s\n' "$(CDPATH='' cd -P -- "$(dirname "$file")" && pwd)" "${file##*/}"
+  # The folder is gone when a link was left behind, as by a pipx environment deleted by hand.
+  printf '%s/%s\n' "$(CDPATH='' cd -P -- "$(dirname "$file")" 2>/dev/null && pwd)" "${file##*/}"
+)
+
+# The newest gptme that a version limit such as "<0.40" allows, or without one if it is
+# empty. Prints nothing if uv can't tell. For the Pythons that the update may choose, not
+# the one gptme has now: that can be too old for the newest gptme. Not from the current
+# directory: a project there can have uv settings of its own.
+newest() (
+  cd / && printf 'gptme%s\n' "$1" | uv pip compile --quiet --no-deps --no-header --no-annotate \
+    --python "$UV_PYTHON_RANGE" - 2>/dev/null
 )
 
 # Same range as UV_PYTHON_RANGE. An older Python makes pipx install an old gptme release
@@ -223,16 +233,26 @@ fi
 if [ "$UPDATE" -eq 1 ]; then
   case "$INSTALLED" in
     # Not pipx: its update goes past a limit.
-    *"[required: "*"<"*|*"[required: "*"=="*|*"[required: "*"~="*)
-      warn "gptme was installed with a version limit (after \"required\" above) and stays within it."
-      warn "To get the newest one, name every extra you want:"
-      warn "  curl -sSf $SCRIPT_URL | sh -s -- --extras browser"
-      warn "Other extras and packages you added will be gone; add them again after it." ;;
+    *"[required: "*"<"*|*"[required: "*"=="*|*"[required: "*"~="*|*"[required: "*"!="*)
+      LIMIT=${INSTALLED#*"[required: "}
+      NEWEST=$(newest "" || true)
+      # Limits such as "<2" allow the newest one: nothing to say then.
+      if [ -z "$NEWEST" ] || [ "$(newest "${LIMIT%%]*}" || true)" != "$NEWEST" ]; then
+        warn "gptme was installed with a version limit (after \"required\" above) and stays within it."
+        warn "To get the newest one, name every extra you want:"
+        warn "  curl -sSf $SCRIPT_URL | sh -s -- --extras browser"
+        warn "Other extras and packages you added will be gone; add them again after it."
+      fi ;;
   esac
 elif [ -n "$INSTALLED" ]; then
   warn "This replaces your installed gptme. Other extras and packages you added will be gone."
 elif [ -n "$PIPX_ENV" ] && [ "$INSTALLER" = "uv" ]; then
-  warn "pipx installed your gptme, but can't be used here. The one from uv takes its place."
+  if has pipx; then
+    warn "pipx installed your gptme, but neither its Python nor python3 is version 3.11.5 to 3.14."
+  else
+    warn "pipx installed your gptme, but the pipx command was not found."
+  fi
+  warn "The gptme from uv takes its place."
   warn "Other extras and packages you added will be gone; add them again after it."
 fi
 
