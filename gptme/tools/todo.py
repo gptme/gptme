@@ -260,6 +260,42 @@ def _refused_repeated_write(
     return False
 
 
+def _cleared_all_in_an_old_version(
+    call: ToolUse, messages: list[Message], index: int, call_index: int
+) -> bool:
+    """Did ``clear done``, or another unknown word, in ``call`` clear every todo?
+
+    It did before ``clear`` read its word like ``update``. Its output then was
+    that of a plain ``clear``, so there is one more of those than plain calls.
+    """
+    plain = other = 0
+    for line in _write_operations(call):
+        try:
+            parts = _drop_repeated_write(shlex.split(line))
+        except ValueError:
+            break  # execution stopped here
+        words = [part.lower() for part in parts]
+        if words[:1] != ["clear"] or words[1:2] == ["completed"]:
+            continue
+        if words[1:] in ([], ["all"]):
+            plain += 1
+        else:
+            other += 1
+    if not other:
+        return False
+    cleared_all = 0
+    for msg in messages[index + 1 :]:
+        if msg.role == "assistant":
+            break
+        if call.call_id and msg.call_id and msg.call_id != call.call_id:
+            continue
+        provenance = (msg.metadata or {}).get("tool_call")
+        if msg.role != "system" or provenance not in (None, call_index):
+            continue
+        cleared_all += len(re.findall(r"(?m)^Cleared \d+ todos$", msg.content))
+    return cleared_all > plain
+
+
 def _is_bare_write_body(call: ToolUse) -> bool:
     """Is ``call`` a bare ``todo`` block whose body starts with ``write``?"""
     if call.args:
@@ -449,11 +485,21 @@ def _restore_todos(
             refused = _refused_repeated_write(
                 tooluse, messages, index, call_index, todos
             )
+            cleared_all = _cleared_all_in_an_old_version(
+                tooluse, messages, index, call_index
+            )
             for line in _write_operations(tooluse):
                 try:
                     parts = shlex.split(line)
                     if not refused:
                         parts = _drop_repeated_write(parts)
+                    if (
+                        cleared_all
+                        and len(parts) > 1
+                        and parts[0].lower() == "clear"
+                        and parts[1].lower() != "completed"
+                    ):
+                        parts = parts[:1]
                     if parts:
                         _apply_write(todos, parts[0], *parts[1:])
                         restored = True
@@ -673,7 +719,7 @@ def _apply_write(todos: dict[str, dict], operation: str, *args: str) -> str:
         return f"Removed todo {todo_id}: {todo_text}"
 
     if operation == "clear":
-        if args and args[0].lower() == "completed":
+        if args and _parse_state(args[0]) == "completed":
             # Clear only completed todos
             completed_ids = [
                 id for id, todo in todos.items() if todo["state"] == "completed"
@@ -682,6 +728,11 @@ def _apply_write(todos: dict[str, dict], operation: str, *args: str) -> str:
                 del todos[todo_id]
             count = len(completed_ids)
             return f"Cleared {count} completed todos"
+        if args and [arg.lower() for arg in args] != ["all"]:
+            return (
+                f"Error: clear does not know '{' '.join(args)}'; nothing was cleared. "
+                "Usage: clear OR clear completed"
+            )
         # Clear all todos
         count = len(todos)
         todos.clear()
