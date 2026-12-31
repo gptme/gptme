@@ -2862,7 +2862,10 @@ class TestPrWithoutGh:
 
         set_session_allow_hosts(["example.com"])
         try:
-            with patch("gptme.tools.browser._request_allowlisted") as request:
+            with (
+                patch("gptme.tools.browser.browser", "playwright"),
+                patch("gptme.tools.browser._request_allowlisted") as request,
+            ):
                 assert read_url(_PR_URL) == "the page"
             request.assert_not_called()
         finally:

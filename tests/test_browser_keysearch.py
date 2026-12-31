@@ -188,6 +188,20 @@ def test_gemini_answer_lists_grounding_chunks():
     assert keysearch._gemini_answer(data).endswith("[1] yr.no - https://x.example")
 
 
+def test_an_answer_from_memory_is_an_error_so_search_moves_on():
+    said = {"type": "output_text", "text": "Fine."}
+    message = {"type": "message", "content": [said]}
+    failed = {"type": "web_search_call", "status": "failed"}
+    text = {"content": {"parts": [{"text": "Fine."}]}}
+    for answer in (
+        keysearch._openai_answer({"output": [message]}),
+        keysearch._openai_answer({"output": [failed, message]}),
+        keysearch._gemini_answer({"candidates": [text]}),
+        keysearch._anthropic_answer({"content": [{"type": "text", "text": "Fine."}]}),
+    ):
+        assert answer.startswith("Error:")
+
+
 def test_an_empty_answer_is_an_error_so_search_moves_on():
     assert keysearch._gemini_answer({"candidates": []}).startswith("Error:")
 
@@ -196,7 +210,12 @@ def test_gemini_key_goes_in_a_header_not_the_url(keys, monkeypatch):
     keys(gemini="secret-key")
     response = Mock()
     response.json.return_value = {
-        "candidates": [{"content": {"parts": [{"text": "Fine."}]}}]
+        "candidates": [
+            {
+                "content": {"parts": [{"text": "Fine."}]},
+                "groundingMetadata": {"webSearchQueries": ["weather"]},
+            }
+        ]
     }
     post = Mock(return_value=response)
     monkeypatch.setattr(keysearch.requests, "post", post)

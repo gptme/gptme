@@ -1198,7 +1198,14 @@ def read_url(url: str, max_pages: int | None = None) -> str:
                    Set to 0 to read all pages. Ignored for web pages.
     """
     # Check if it's a PDF first
-    if _is_pdf_url(url):
+    if browser is None:
+        # The request for the page tells; a HEAD before it would not count
+        # against the time limit.
+        _validate_url_scheme(url)
+        is_pdf = url.lower().endswith(".pdf")
+    else:
+        is_pdf = _is_pdf_url(url)
+    if is_pdf:
         return _read_pdf_url(url, max_pages)
 
     # GitHub: issues and PRs
@@ -1227,7 +1234,6 @@ def read_url(url: str, max_pages: int | None = None) -> str:
 
     # Otherwise use normal browser reading (max_pages ignored)
     if browser is None:
-        # A PDF that the HEAD check above missed still honours max_pages.
         return _read_url_plain(url, max_pages)
     try:
         return _read_url_with_browser(url)

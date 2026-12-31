@@ -65,10 +65,13 @@ def _anthropic_answer(data: dict[str, Any]) -> str:
     results = [
         b.get("content") for b in blocks if b.get("type") == "web_search_tool_result"
     ]
-    if results and not any(isinstance(r, list) for r in results):
-        # The text is then an apology; an error lets the next engine try.
-        return "Error: the search itself failed"
     kinds = [b.get("type") for b in blocks]
+    # A failed search has an error object where the list of pages would be.
+    searched = (
+        any(isinstance(r, list) for r in results)
+        if results
+        else "server_tool_use" in kinds
+    )
     if "server_tool_use" in kinds:
         blocks = blocks[kinds.index("server_tool_use") :]
     text = "".join(b.get("text") or "" for b in blocks if b.get("type") == "text")
@@ -86,7 +89,7 @@ def _anthropic_answer(data: dict[str, Any]) -> str:
             and isinstance(b.get("content"), list)
             for r in b["content"]
         ]
-    return _answer(text, sources)
+    return _answer(text, sources, searched)
 
 
 def _openai_answer(data: dict[str, Any]) -> str:
@@ -103,21 +106,30 @@ def _openai_answer(data: dict[str, Any]) -> str:
         for a in part.get("annotations") or []
         if a.get("type") == "url_citation"
     ]
-    return _answer("".join(p.get("text") or "" for p in parts), sources)
+    searched = any(
+        item.get("type") == "web_search_call" and item.get("status") != "failed"
+        for item in data.get("output") or []
+    )
+    return _answer("".join(p.get("text") or "" for p in parts), sources, searched)
 
 
 def _gemini_answer(data: dict[str, Any]) -> str:
     candidate = (data.get("candidates") or [{}])[0]
     parts = (candidate.get("content") or {}).get("parts") or []
-    chunks = (candidate.get("groundingMetadata") or {}).get("groundingChunks") or []
+    grounding = candidate.get("groundingMetadata") or {}
+    chunks = grounding.get("groundingChunks") or []
     sources = [
         ((c.get("web") or {}).get("title") or "", (c.get("web") or {}).get("uri") or "")
         for c in chunks
     ]
-    return _answer("".join(p.get("text") or "" for p in parts), sources)
+    searched = bool(chunks or grounding.get("webSearchQueries"))
+    return _answer("".join(p.get("text") or "" for p in parts), sources, searched)
 
 
-def _answer(text: str, sources: list[tuple[str, str]]) -> str:
+def _answer(text: str, sources: list[tuple[str, str]], searched: bool) -> str:
+    if not searched:
+        # From memory, or an apology; an error lets the next engine try.
+        return "Error: the model answered without a working web search"
     if not text.strip():
         return "Error: the search returned no answer"
     unique = list(dict.fromkeys((" ".join(t.split()), u) for t, u in sources if u))
@@ -158,7 +170,10 @@ def search_with_key(query: str, engine: KeyEngine) -> str:
                 api_key=key, base_url=OPENAI_DEFAULT_BASE_URL, timeout=_TIMEOUT
             )
             result = client_oa.responses.create(
-                model=model, tools=[{"type": "web_search"}], input=prompt
+                model=model,
+                tools=[{"type": "web_search"}],
+                tool_choice="required",
+                input=prompt,
             )
             return _openai_answer(result.model_dump())
         reply = requests.post(

@@ -132,6 +132,24 @@ def test_utf16_without_a_content_type_is_text(site):
     assert browser.read_url(site + "/untyped-utf16") == "Blåbär"
 
 
+def test_a_broken_base_address_does_not_lose_the_page():
+    html = '<base href="http://[broken"><p>Readable <a href="/x">link</a></p>'
+    text = plain._html_to_text(html, "https://a.example/")
+    assert text == "Readable [link](https://a.example/x)"
+
+
+def test_a_page_is_read_with_one_request(site, monkeypatch):
+    methods = []
+    real = browser._request_allowlisted
+    monkeypatch.setattr(
+        browser,
+        "_request_allowlisted",
+        lambda method, *a, **k: methods.append(method) or real(method, *a, **k),
+    )
+    browser.read_url(site + "/page")
+    assert methods == ["GET"]
+
+
 def test_error_status_is_named(site):
     assert browser.read_url(site + "/missing") == "HTTP 404 Not Found\n\nno such page"
 

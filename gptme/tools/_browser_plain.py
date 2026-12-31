@@ -7,6 +7,7 @@ session's allowed hosts before it is requested.
 """
 
 import codecs
+import contextlib
 import ipaddress
 import json
 import re
@@ -190,7 +191,10 @@ def _collapse_blank_lines(text: str) -> str:
 def _html_to_text(html: str, url: str) -> str:
     soup = BeautifulSoup(html, "html.parser")
     base = soup.find("base", href=True)
-    base_url = urljoin(url, str(base["href"])) if base else url
+    base_url = url
+    if base:
+        with contextlib.suppress(ValueError):  # such as "http://[broken"
+            base_url = urljoin(url, str(base["href"]))
     title = soup.title.get_text(strip=True) if soup.title else ""
     loads_scripts = soup.find("script", src=True) is not None
     text = convert(html, base_url=base_url).strip()
