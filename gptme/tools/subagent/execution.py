@@ -2205,6 +2205,8 @@ def _run_planner(
     parent_logdir: Path | None = None,
     parent_branch: str | None = None,
     reasoning_effort: str | None = None,
+    isolated: bool = False,
+    isolation: Literal["worktree"] | None = None,
 ) -> None:
     """Run a planner that delegates work to multiple executor subagents.
 
@@ -2224,6 +2226,8 @@ def _run_planner(
             None = no limit; 0 = minimal context (no workspace files); N > 0 = at most N.
         workdir: Pre-resolved working directory for all executor subagents. When
             None, each executor falls back to current_workspace() at spawn time.
+        isolated: Default isolation for executors without a per-subtask role.
+        isolation: String isolation mode to retain on isolated executors.
     """
     # Executors run in threads that start with an empty tool context; capture
     # the operator allowlist here so they cannot widen it (#3974, #5192).
@@ -2274,7 +2278,7 @@ def _run_planner(
         subtask_role = subtask.get("role")
         resolved_profile = profile_name
         resolved_use_subprocess = False
-        resolved_isolated = False
+        resolved_isolated = isolated or isolation == "worktree"
         if subtask_role:
             role_use_sub, role_isolated, role_profile = resolve_role_defaults(
                 subtask_role, None, None
@@ -2316,7 +2320,7 @@ def _run_planner(
             else None
         )
 
-        # Set up worktree isolation if the resolved role requires it
+        # Set up worktree isolation from the role or inherited planner default.
         worktree_path: Path | None = None
         repo_path: Path | None = None
         if resolved_isolated:
@@ -2372,6 +2376,7 @@ def _run_planner(
                 workdir=workspace,
                 base_workdir=base_workdir,
                 isolated=resolved_isolated,
+                isolation_mode=isolation if resolved_isolated else None,
                 worktree_path=worktree_path,
                 repo_path=repo_path,
                 role=subtask_role,
@@ -2491,6 +2496,7 @@ def _run_planner(
                 workdir=workspace,
                 base_workdir=base_workdir,
                 isolated=resolved_isolated,
+                isolation_mode=isolation if resolved_isolated else None,
                 worktree_path=worktree_path,
                 repo_path=repo_path,
                 role=subtask_role,
@@ -2594,6 +2600,7 @@ def _run_planner(
                 workdir=workspace,
                 base_workdir=base_workdir,
                 isolated=resolved_isolated,
+                isolation_mode=isolation if resolved_isolated else None,
                 worktree_path=worktree_path,
                 repo_path=repo_path,
                 role=subtask_role,

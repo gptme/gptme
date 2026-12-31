@@ -102,6 +102,73 @@ def _wait_for_agent(agent_id: str, timeout: float = 5.0) -> None:
         sa.thread.join(timeout=timeout)
 
 
+@pytest.mark.parametrize("string_mode", [False, True], ids=["isolated", "isolation"])
+def test_planner_inherits_isolation(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    git_repo: Path,
+    string_mode: bool,
+) -> None:
+    """Planner children write to separate worktrees, preserving the parent tree."""
+    # Test-repository commits must not depend on the operator's global Git hooks.
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    _patch_subagent_env(monkeypatch, tmp_path)
+    workspaces: list[Path] = []
+
+    def write_output(**kwargs: object) -> None:
+        workspace = Path(str(kwargs["workspace"]))
+        workspaces.append(workspace)
+        (workspace / "child.txt").write_text("child output\n")
+        subprocess.run(["git", "add", "child.txt"], cwd=workspace, check=True)
+        subprocess.run(
+            ["git", "commit", "-qm", "save child output"], cwd=workspace, check=True
+        )
+
+    monkeypatch.setattr(subagent_execution, "_create_subagent_thread", write_output)
+    subagent(
+        "planner-isolation",
+        "write output",
+        mode="planner",
+        execution_mode="sequential",
+        isolated=None if string_mode else True,
+        isolation="worktree" if string_mode else None,
+        workdir=git_repo,
+        subtasks=[
+            {"id": "first", "description": "write a file"},
+            {"id": "second", "description": "write another file"},
+        ],
+    )
+
+    assert len(workspaces) == 2
+    assert len(set(workspaces)) == 2
+    assert all(ws.resolve() != git_repo.resolve() for ws in workspaces)
+    assert not (git_repo / "child.txt").exists()
+    with _subagents_lock:
+        children = [
+            sa for sa in _subagents if sa.agent_id.startswith("planner-isolation-")
+        ]
+    assert len(children) == 2
+    for child in children:
+        assert child.isolated is True
+        assert child.isolation_mode == ("worktree" if string_mode else None)
+        assert child.base_workdir == git_repo
+        assert child.worktree_path is not None
+        assert not child.worktree_path.exists()
+    branches = subprocess.check_output(
+        ["git", "branch", "--format=%(refname:short)", "--list", "subagent-*"],
+        cwd=git_repo,
+        text=True,
+    ).splitlines()
+    assert len(branches) == 2
+    for branch in branches:
+        assert (
+            subprocess.check_output(
+                ["git", "show", f"{branch}:child.txt"], cwd=git_repo, text=True
+            )
+            == "child output\n"
+        )
+
+
 # ---------------------------------------------------------------------------
 # isolation="worktree" parameter validation
 # ---------------------------------------------------------------------------

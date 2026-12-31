@@ -1031,6 +1031,8 @@ def _spawn_subagent(
                 parent_logdir=parent_logdir,
                 parent_branch=parent_branch,
                 reasoning_effort=reasoning_effort,
+                isolated=isolated,
+                isolation=isolation,
             )
             return None
         finally:
