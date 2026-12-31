@@ -299,7 +299,7 @@ def has_known_tokenizer(model: str) -> bool:
 
 def _hash_content(content: str) -> str:
     """Create a hash of the content"""
-    return hashlib.sha256(content.encode()).hexdigest()
+    return hashlib.sha256(content.encode("utf-8", errors="surrogatepass")).hexdigest()
 
 
 def encode_text(tokenizer: "tiktoken.Encoding", text: str) -> list[int]:

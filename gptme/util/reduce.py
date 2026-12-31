@@ -421,9 +421,9 @@ def _utf8_bound(msgs: list[Message]) -> int:
     ``len_tokens`` counts message content with a tiktoken byte-level BPE
     encoding (every token covers at least one byte) or, without a tokenizer,
     approximates ``len(content) // 4``; both are at most the UTF-8 byte length.
-    Strict encoding matches ``len_tokens``, which also raises on lone surrogates.
+    ``surrogatepass`` matches ``len_tokens``, which also accepts lone surrogates.
     """
-    return sum(len(m.content.encode("utf-8")) for m in msgs)
+    return sum(len(m.content.encode("utf-8", errors="surrogatepass")) for m in msgs)
 
 
 def limit_log(log: list[Message]) -> list[Message]:
