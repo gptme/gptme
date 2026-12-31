@@ -81,6 +81,22 @@ test('fresh same-origin browser asks for a token, connects, and reconnects after
   expect(loopbackRequests()).toBe(0);
 });
 
+test('a sign-in link pasted into the tab that asks for a token connects it', async ({
+  page,
+  baseURL,
+}) => {
+  await serveSameOrigin(page, baseURL!);
+  await page.goto(origin);
+  await expect(page.getByRole('dialog').getByLabel('Server token')).toBeVisible();
+  const connected = page.waitForResponse(
+    (response) => response.url().includes('/api/v2/conversations') && response.status() === 200
+  );
+  await page.goto(`${origin}/#userToken=${token}`);
+  await connected;
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page).toHaveURL(`${origin}/`);
+});
+
 for (const fragment of [
   `baseUrl=${encodeURIComponent(origin)}&userToken=${token}`,
   `userToken=${token}`,
