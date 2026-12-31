@@ -7,11 +7,12 @@ import time
 import pytest
 
 from gptme.message import Message
-from gptme.util.context import _strip_xml_elements, extract_urls, include_paths
+from gptme.util.context import _include_paths, _strip_xml_elements, extract_urls
 
 
 def _added(prompt: str) -> str:
-    content = include_paths(Message("user", prompt)).content
+    # Not include_paths: it hides exceptions, so a crash looks like "nothing added"
+    content = _include_paths(Message("user", prompt)).content
     assert content.startswith(prompt)
     return content[len(prompt) :]
 
@@ -21,6 +22,7 @@ def ws(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("GPTME_DISABLE_PATH_INCLUDE", raising=False)
     monkeypatch.delenv("GPTME_AUTO_INCLUDE_PATHS", raising=False)
+    monkeypatch.setattr("gptme.util.context.use_fresh_context", lambda: False)
     (tmp_path / "main.py").write_text("MAIN-TEXT\n")
     return tmp_path
 
