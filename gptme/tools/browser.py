@@ -321,12 +321,23 @@ def pdf_to_images(
             raise RuntimeError(
                 f"HTTP error {response.status_code} downloading PDF from: {url_or_path}"
             ) from e
-        pdf_path = output_dir / "input.pdf"
-        pdf_path.write_bytes(response.content)
-    else:
-        pdf_path = workspace / Path(url_or_path).expanduser()
-        if not pdf_path.exists():
-            raise FileNotFoundError(f"PDF file not found: {pdf_path}")
+        # Not in output_dir: a file of the user's called input.pdf there would be
+        # replaced, and the download would stay behind next to the images.
+        with tempfile.TemporaryDirectory(prefix="pdf_download_") as download_dir:
+            pdf_path = Path(download_dir) / "input.pdf"
+            pdf_path.write_bytes(response.content)
+            return _convert_pdf(pdf_path, output_dir, pages, dpi)
+    pdf_path = workspace / Path(url_or_path).expanduser()
+    if not pdf_path.exists():
+        raise FileNotFoundError(f"PDF file not found: {pdf_path}")
+    return _convert_pdf(pdf_path, output_dir, pages, dpi)
+
+
+def _convert_pdf(
+    pdf_path: Path, output_dir: Path, pages: tuple[int, int] | None, dpi: int
+) -> list[Path]:
+    """Convert the PDF at ``pdf_path`` to PNG pages in ``output_dir``."""
+    import tempfile
 
     output_prefix = output_dir / "page"
 

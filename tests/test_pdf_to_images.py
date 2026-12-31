@@ -85,3 +85,47 @@ def test_imagemagick_pages_sorted_numerically(tmp_path):
         images = _convert_with_imagemagick(tmp_path / "a.pdf", prefix, None, 150)
 
     assert [p.name for p in images] == [f"page-{i}.png" for i in range(12)]
+
+
+def _download_and_convert(tmp_path, monkeypatch):
+    """Run pdf_to_images on a URL, with the download and the converter faked."""
+    from types import SimpleNamespace
+
+    from gptme.tools import browser
+
+    seen: list[bytes] = []
+
+    def fake_convert(pdf_path, output_prefix, pages, dpi):
+        seen.append(pdf_path.read_bytes())
+        page = output_prefix.parent / "page-1.png"
+        page.write_bytes(b"png")
+        return [page]
+
+    monkeypatch.setattr(
+        browser,
+        "_request_allowlisted",
+        lambda *a, **k: SimpleNamespace(
+            content=b"%PDF-1.4 downloaded",
+            status_code=200,
+            headers={},
+            raise_for_status=lambda: None,
+        ),
+    )
+    monkeypatch.setattr(browser, "_has_pdftoppm", lambda: True)
+    monkeypatch.setattr(browser, "_convert_with_pdftoppm", fake_convert)
+    images = browser.pdf_to_images("https://example.com/doc.pdf", output_dir=tmp_path)
+    return images, seen
+
+
+def test_pdf_to_images_leaves_an_existing_input_pdf_alone(tmp_path, monkeypatch):
+    own = tmp_path / "input.pdf"
+    own.write_bytes(b"my own file")
+    images, seen = _download_and_convert(tmp_path, monkeypatch)
+    assert seen == [b"%PDF-1.4 downloaded"]  # the download was what got converted
+    assert [i.name for i in images] == ["page-1.png"]
+    assert own.read_bytes() == b"my own file"
+
+
+def test_pdf_to_images_does_not_leave_the_download_in_output_dir(tmp_path, monkeypatch):
+    _download_and_convert(tmp_path, monkeypatch)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["page-1.png"]
