@@ -131,7 +131,7 @@ def _build_core_prompt_sections(
         if msgs:
             sections.append((name, msgs))
 
-    if is_selective and not include_tools:
+    if prompt == "full" and is_selective and not include_tools:
         add(
             "prompt_gptme",
             list(

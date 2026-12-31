@@ -140,6 +140,20 @@ def test_get_prompt_stats_short_without_tools_keeps_minimal_core(monkeypatch):
     assert [section.name for section in stats.sections] == ["prompt_gptme"]
 
 
+@pytest.mark.parametrize("prompt", ["You are a pirate.", "short"])
+def test_system_prompt_without_tools_is_kept_in_selective_mode(prompt):
+    """`--tools none` with `--no-workspace` sends the prompt that `--system` names."""
+    full_context = get_prompt([], prompt=prompt, include_user_context=False)
+    selective = get_prompt(
+        [],
+        prompt=prompt,
+        context_mode="selective",
+        context_include=[],
+        include_user_context=False,
+    )
+    assert selective[0].content == full_context[0].content
+
+
 def test_get_prompt_stats_includes_workspace_and_dynamic_context(tmp_path):
     workspace = tmp_path / "project"
     workspace.mkdir()
