@@ -677,6 +677,10 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // onScroll must not take that for the reader leaving the end.
   const followedRevisionRef = useRef(0);
   const followsReplacedLogRef = useRef(false);
+  // The reader's own scroll in that time still counts, so their input ends the wait.
+  const heedReaderScroll = () => {
+    followsReplacedLogRef.current = false;
+  };
 
   // Monotonically-increasing counter: each scrollToBottom call increments it.
   // The inner rAF checks that its captured gen still matches before clearing
@@ -1430,6 +1434,12 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         className="flex-1 overflow-y-auto"
         data-testid="message-scroll-viewport"
         ref={scrollContainerRef}
+        onWheel={(e) => {
+          if (e.deltaY < 0) heedReaderScroll();
+        }}
+        onTouchMove={heedReaderScroll}
+        onPointerDown={heedReaderScroll}
+        onKeyDown={heedReaderScroll}
         onScroll={() => {
           if (!scrollContainerRef.current || isAutoScrolling$.get()) return;
           if (scrollRAFRef.current !== null && followsReplacedLogRef.current) return;
