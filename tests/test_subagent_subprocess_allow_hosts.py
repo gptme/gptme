@@ -156,7 +156,6 @@ def test_planner_subprocess_executor_forwards_allow_hosts(tmp_path, monkeypatch)
             "plan",
             mode="planner",
             subtasks=[{"id": "v", "description": "check it", "role": "verify"}],
-            use_subprocess=False,
         )
 
     try:
