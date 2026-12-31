@@ -955,7 +955,8 @@ export function parser_write(p, chunk) {
             end_token(p);
             p.pending = '';
             p.backticks_count = 0;
-            // Stay in the quotes whose marker the line has
+            // Close intervening lists before replaying at the last matching quote
+            end_tokens_to_len(p, code);
             p.blockquote_idx = code;
             parser_write(p, '\n' + line);
             continue;

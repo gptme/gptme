@@ -206,7 +206,7 @@ export function fence_line_code(p, line) {
  * @param   {number} backticks_count Backticks of the opening fence
  * @returns {boolean | undefined} undefined while more characters can decide it */
 export function closes_fence(code, backticks_count) {
-  const run = /^[ \t]*(`*)[ \t]*(\n?)$/.exec(code);
+  const run = /^[ \t]*(`*)[ \t]*\r?(\n?)$/.exec(code);
   if (!run) return false;
   if (run[2]) return run[1].length >= backticks_count;
   return code.length < FENCE_LINE_HELD ? undefined : false;

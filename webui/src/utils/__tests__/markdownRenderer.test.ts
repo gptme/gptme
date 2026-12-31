@@ -1130,6 +1130,18 @@ describe.each([false, true])('text around links and code (streaming: %s)', (stre
       (block) => block.textContent
     );
 
+  it('closes a fence with Windows line endings', () => {
+    const el = show('```js\r\nx\r\n```\r\n\r\n**after**');
+    expect(el.querySelector('strong')?.textContent).toBe('after');
+  });
+
+  it('leaves both the list and quote when the fence loses its marker', () => {
+    const el = show('> - x\n>   ```\n>   a\nfoo');
+    expect(el.querySelector('blockquote li')?.textContent).toContain('a');
+    expect(el.querySelector('blockquote')?.textContent).not.toContain('foo');
+    expect(el.querySelector('p:last-child')?.textContent).toBe('foo');
+  });
+
   it('ends a fence inside a quote and continues outside it', () => {
     const el = show('> Run:\n> ```sh\n> make\n>\n>   install\n> ```\n> then\n\nThat is **all**.');
     expect(code(el)).toEqual(['make\n\n  install']);
