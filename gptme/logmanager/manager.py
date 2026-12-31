@@ -3198,19 +3198,35 @@ class LogManager:
         """
         Copy the conversation folder to a new name.
         """
+        from contextlib import nullcontext
+
+        from .fork import use_copied_workspace
+        from .locking import conversation_lifecycle_lock
+
         validate_conversation_id(name)
         self.write()
-        logsdir = get_logs_dir()
-        sync_root = existing_parent(logsdir / name)
-        shutil.copytree(
-            self.logdir,
-            logsdir / name,
-            symlinks=True,
-            ignore=lambda d, _: (
-                [".lock", "file-history"] if Path(d) == self.logdir else []
-            ),
-        )
-        self.logdir = logsdir / name
+        source, dest = self.logdir, get_logs_dir() / name
+        sync_root = existing_parent(dest)
+        locked = self._lock_fd is not None or self._windows_lock_key is not None
+        # As at startup: nobody may open or remove the new folder before we own it.
+        with conversation_lifecycle_lock(dest) if locked else nullcontext():
+            shutil.copytree(
+                source,
+                dest,
+                symlinks=True,
+                ignore=lambda d, _: (
+                    [".lock", "file-history"] if Path(d) == source else []
+                ),
+            )
+            try:
+                use_copied_workspace(source, dest)
+            except BaseException:
+                shutil.rmtree(dest, ignore_errors=True)
+                raise
+            self.logdir = dest
+            if locked:
+                self._release_lock()
+                self._open_lock()
         self._sync_root = sync_root
         self.chat_id = name
         self.write()

@@ -3,6 +3,7 @@ Session management commands: log, undo, edit, rename, fork, delete, exit, restar
 """
 
 import os
+import shlex
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -61,15 +62,35 @@ def _complete_fork(partial: str, _prev_args: list[str]) -> list[tuple[str, str]]
     return completions
 
 
+def _move_to_workspace_copy(source: Path, copy: Path) -> None:
+    """Go on in the fork's own workspace if we are in the original's."""
+    from ..util.workspace import (  # fmt: skip
+        _shell_var,
+        current_workspace,
+        get_workspace_cwd,
+    )
+
+    cwd = current_workspace()
+    if source == copy or not cwd.is_relative_to(source):
+        return
+    target = copy / cwd.relative_to(source)
+    if shell := _shell_var.get():
+        shell.run(f"cd -- {shlex.quote(str(target))}", output=False)
+    if get_workspace_cwd() is None:  # else the folder belongs to the server process
+        os.chdir(target)
+
+
 @command("fork", completer=_complete_fork)
 def cmd_fork(ctx: CommandContext) -> None:
     """Fork the conversation."""
     new_name = ctx.args[0] if ctx.args else input("New name: ")
+    workspace = ctx.manager.workspace
     try:
         ctx.manager.fork(new_name)
     except ValueError as exc:
         print(f"❌ {exc}")
         return
+    _move_to_workspace_copy(workspace, ctx.manager.workspace)
     print(f"✅ Forked conversation to: {ctx.manager.logdir}")
 
 

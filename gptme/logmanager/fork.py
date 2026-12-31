@@ -160,6 +160,29 @@ def copy_workspace_for_fork(
     return dest
 
 
+def use_copied_workspace(source_logdir: Path, dest_logdir: Path) -> None:
+    """Make a copy of a whole log folder work in its own copy of the workspace.
+
+    The copied ``config.toml`` still names the source's workspace. Nothing
+    changes for a workspace outside the source's log folder, which stays shared,
+    or for a config that can't be read.
+    """
+    if not (dest_logdir / "config.toml").exists():
+        return
+    config = ChatConfig.from_logdir(source_logdir, create_workspace=False)
+    if config._degraded or config._logdir is None:
+        return
+    source = resolve_path(config.workspace)
+    source_root = resolve_path(source_logdir)
+    if source == source_root or not source.is_relative_to(source_root):
+        return
+    relative = source.relative_to(source_root)
+    dest = resolve_path(dest_logdir) / relative
+    # The log folder may itself be reached through a link.
+    _retarget_links(dest, [source, source_logdir.absolute() / relative])
+    replace(config, _logdir=dest_logdir, workspace=dest).save()
+
+
 # Workspace links per log folder, set while a clean-up removes many conversations.
 # Each entry is (link, where it led), and only links that lead into the log folder.
 _links_read_once: ContextVar[dict[Path, list[tuple[Path, Path]]] | None] = ContextVar(
