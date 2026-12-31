@@ -105,7 +105,7 @@ print('STATUS', child.wait(timeout=5))
 """
 
 
-@pytest.mark.skipif(not hasattr(os, "WNOWAIT"), reason="requires non-reaping waitid")
+@pytest.mark.skipif(not hasattr(os, "waitid"), reason="requires non-reaping waitid")
 @pytest.mark.parametrize(
     ("placement", "expected"),
     [
@@ -121,9 +121,10 @@ def test_cleanup_takes_over_exit_status_of_group_children(
 
     gptme/gptme#7879: a child that failed (exit 3) reads as 0 afterwards. That is
     accepted because ``act_process`` is the only caller, runs it after the eval
-    result is stored, and reads no child status afterwards. Children of
-    ``execenv`` start their own session, so they are outside the group and keep
-    their status. A new caller that needs a status must read it first.
+    result is stored, and reads no child status afterwards. The local shell of
+    ``execenv`` starts its own session and is outside the group. Its
+    ``docker exec`` clients are in the group, but their status is read before
+    ``act()`` returns. A new caller that needs a status must read it first.
     """
     p = subprocess.run(
         [sys.executable, "-c", _STATUS_SCRIPT, placement],
@@ -154,6 +155,82 @@ def test_cleanup_kills_a_child_that_ignores_sigterm(detach_first: bool):
     finally:
         bystander.kill()
         bystander.wait(timeout=5)
+
+
+_SESSION_LEADER_SCRIPT = """
+import os, signal, subprocess, sys, time
+from gptme.eval.run import _graceful_killpg
+os.setsid()  # leads a session: setpgid back into the parent's group is EPERM
+group = os.getpgrp()
+child = subprocess.Popen([sys.executable, '-c', sys.argv[1]], stdout=subprocess.PIPE)
+print(child.stdout.readline().decode().strip(), flush=True)
+def on_sigterm(*_):
+    os.write(1, b'SIGTERM\\n')
+signal.signal(signal.SIGTERM, on_sigterm if sys.argv[3] == 'handled' else signal.SIG_IGN)
+try:
+    os.setpgid(0, os.getpgid(os.getppid()))
+except PermissionError:
+    pass
+else:
+    sys.exit('setpgid unexpectedly worked')
+assert os.getpgrp() == group
+print('START', time.monotonic(), flush=True)
+_graceful_killpg(group, grace_period=float(sys.argv[2]))
+print('SURVIVED', flush=True)
+"""
+
+
+@pytest.mark.parametrize("sigterm", ["ignored", "handled"])
+@pytest.mark.parametrize("wait_before_read", [False, True])
+def test_failed_group_move_ends_the_caller_not_a_bystander(
+    sigterm: str, wait_before_read: bool
+):
+    """When the worker can't leave its group it is signalled with it.
+
+    The fallback is deliberate: it stays in the group, so cleanup returns
+    only by the final SIGKILL, which also ends it. The stubborn child dies too
+    and an unrelated process is spared. The handled variant reports exactly
+    one SIGTERM delivery; execute()'s cleanup-count test below checks that its
+    real SIGTERM handler does not re-enter cleanup.
+    """
+    bystander = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True
+    )
+    p = subprocess.Popen(
+        [sys.executable, "-c", _SESSION_LEADER_SCRIPT, _STUBBORN, "0.5", sigterm],
+        stdout=subprocess.PIPE,
+        # readline must not read ahead of the PID: communicate reads the fd.
+        bufsize=0,
+    )
+    child_pid = None
+    try:
+        assert p.stdout is not None
+        if wait_before_read:
+            # All output is available before readline, exposing buffered read-ahead.
+            p.wait(timeout=15)
+        child_pid = int(p.stdout.readline())
+        out, _ = p.communicate(timeout=15)
+        ended = time.monotonic()
+        lines = out.decode().splitlines()
+        marker, started = lines[0].split()
+        assert marker == "START"
+        elapsed = ended - float(started)
+        assert p.returncode == -signal.SIGKILL
+        assert b"SURVIVED" not in out
+        assert lines[1:] == (["SIGTERM"] if sigterm == "handled" else [])
+        assert 0.5 <= elapsed < 10
+        deadline = time.time() + 5
+        while _is_running(child_pid) and time.time() < deadline:
+            time.sleep(0.05)
+        assert not _is_running(child_pid)
+        assert bystander.poll() is None
+    finally:
+        p.kill()
+        p.wait()
+        bystander.kill()
+        bystander.wait()
+        if child_pid is not None and _is_running(child_pid):
+            os.kill(child_pid, signal.SIGKILL)
 
 
 class _OverrunningAgent(Agent):
@@ -229,6 +306,41 @@ class _InterruptingExpiredChildAgent(_InterruptingChildAgent):
     def act(self, files, prompt):
         super().act(files, prompt)
         raise subprocess.TimeoutExpired("test-agent", 1)
+
+
+class _FailedGroupMoveMixin:
+    """Makes the worker's move back to its parent's group fail, as after a
+    session change, and counts how many times cleanup starts."""
+
+    def act(self, files, prompt):
+        import gptme.eval.run as run
+
+        def refuse(*_):
+            raise PermissionError("setpgid refused")
+
+        log = Path(prompt + ".cleanups")
+        original = run._graceful_killpg
+
+        def counted(pgrp, grace_period=2.0):
+            with log.open("a", encoding="utf-8") as f:
+                f.write("cleanup\n")
+            original(pgrp, grace_period=0.5)
+
+        os.setpgid = refuse
+        run._graceful_killpg = counted
+        return super().act(files, prompt)  # type: ignore[misc]
+
+
+class _FailedMoveTimeoutAgent(_FailedGroupMoveMixin, _StubbornChildAgent):
+    pass
+
+
+class _FailedMoveCompletingAgent(_FailedGroupMoveMixin, _CompletingChildAgent):
+    pass
+
+
+class _FailedMoveErrorAgent(_FailedGroupMoveMixin, _InterruptingErrorChildAgent):
+    child_code = _STUBBORN
 
 
 _TIMEOUT = 30  # only a hang gets there
@@ -341,3 +453,45 @@ def test_eval_leaves_no_child(
     finally:
         if _is_running(pid):
             os.kill(pid, signal.SIGKILL)
+
+
+@pytest.mark.parametrize(
+    ("agent", "expected"),
+    [
+        pytest.param(_FailedMoveTimeoutAgent, "timeout", id="sigterm-handler"),
+        pytest.param(_FailedMoveCompletingAgent, "success", id="completed"),
+        pytest.param(_FailedMoveErrorAgent, "error", id="error"),
+    ],
+)
+def test_eval_with_failed_group_move_keeps_its_result(
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+    agent: type[_StubbornChildAgent],
+    expected: str,
+):
+    """The worker that stays in its group dies of its own cleanup, after the
+    result is published: that result is kept, nothing is cleaned up twice, the
+    stubborn child is gone and an unrelated process is spared."""
+    bystander = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True
+    )
+    if agent.wait_for_timeout:
+        pid_file = request.getfixturevalue("expire_when_ready")
+    else:
+        pid_file = tmp_path / "pid"
+    try:
+        result = _execute_with_timeout(agent, str(pid_file), _TIMEOUT)
+        assert result.status == expected
+        assert bystander.poll() is None
+        assert (
+            Path(str(pid_file) + ".cleanups").read_text(encoding="utf-8").count("\n")
+            == 1
+        )
+        pid = int(pid_file.read_text(encoding="utf-8"))
+        deadline = time.time() + 5
+        while _is_running(pid) and time.time() < deadline:
+            time.sleep(0.05)
+        assert not _is_running(pid)
+    finally:
+        bystander.kill()
+        bystander.wait()
