@@ -3,9 +3,11 @@
 import json
 import logging
 from collections.abc import Iterable
+from dataclasses import replace
+from pathlib import Path
 from typing import Any, cast, get_args
 
-from ..config import get_config
+from ..config import get_config, get_project_config
 from ..config.cli_setup import _get_model_default_tool_format
 from ..message import Message
 from ..tools.base import ToolFormat, toolcall_re
@@ -14,9 +16,16 @@ from ..util.context import md_codeblock
 logger = logging.getLogger(__name__)
 
 
-def resolve_tool_format(model: str | None) -> ToolFormat:
-    """The format for a new chat, as in the CLI: TOOL_FORMAT, the model's default, markdown."""
-    configured = get_config().get_env("TOOL_FORMAT")
+def resolve_tool_format(model: str | None, workspace: Path | None = None) -> ToolFormat:
+    """The format for a chat, as in the CLI: TOOL_FORMAT, the model's default, markdown.
+
+    The agent may run in another folder than the chat, so the settings of the
+    chat's ``workspace`` are read from there.
+    """
+    config = get_config()
+    if workspace:
+        config = replace(config, project=get_project_config(workspace))
+    configured = config.get_env("TOOL_FORMAT")
     if configured in get_args(ToolFormat):
         return cast("ToolFormat", configured)
     if configured:
@@ -34,6 +43,22 @@ def prompted_tool_format(log: Iterable[Message]) -> ToolFormat | None:
         if stamped in get_args(ToolFormat):
             return cast("ToolFormat", stamped)
     return None
+
+
+def with_host_tools(
+    log: Iterable[Message], host_prompt: list[Message]
+) -> list[Message]:
+    """The chat as the model gets it, with the host's tools after the startup prompt.
+
+    Not inside it: a newer prompt replaces the pinned messages at the start only
+    up to the first other message, and the host's are not pinned.
+    """
+    msgs = list(log)
+    end = 0
+    while end < len(msgs) and msgs[end].role == "system" and msgs[end].pinned:
+        end += 1
+    end = max(end, 1)  # a chat may begin with an unpinned system prompt
+    return [*msgs[:end], *host_prompt, *msgs[end:]]
 
 
 # The argument that holds what a call runs or writes, as its body in markdown.

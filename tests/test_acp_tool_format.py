@@ -16,8 +16,10 @@ from gptme.acp.tool_format import (
     prompted_tool_format,
     resolve_tool_format,
     visible_text,
+    with_host_tools,
 )
 from gptme.constants import INTERRUPT_CONTENT, INTERRUPTED_SUFFIX
+from gptme.logmanager.manager import _active_prompt_generation
 from gptme.message import Message
 from gptme.tools.base import ToolSpec, get_tool_format
 
@@ -131,6 +133,62 @@ def test_new_session_prompt_has_the_format(monkeypatch, tmp_path, configured, ex
     agent._tools = []
     asyncio.run(agent.new_session(cwd=str(tmp_path), mcp_servers=[]))
     assert asked == [expected]
+
+
+def test_the_workspace_decides_the_format_for_new_and_open_chats(monkeypatch, tmp_path):
+    """The agent runs elsewhere; the project's gptme.toml counts, as in the CLI."""
+    monkeypatch.delenv("TOOL_FORMAT", raising=False)
+    monkeypatch.delenv("GPTME_TOOL_FORMAT", raising=False)
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "gptme.toml").write_text(
+        '[env]\nTOOL_FORMAT = "xml"\n', encoding="utf-8"
+    )
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    monkeypatch.setattr("gptme.acp.agent.get_logs_dir", lambda: logs)
+    asked = []
+
+    def fake_prompt(**kwargs):
+        asked.append(kwargs["tool_format"])
+        return [
+            Message(
+                "system",
+                "prompt",
+                metadata={"prompt_tool_format": kwargs["tool_format"]},
+            )
+        ]
+
+    def fake_step(**kwargs):
+        asked.append(kwargs["tool_format"])
+        yield Message("assistant", "ok")
+
+    monkeypatch.setattr("gptme.acp.agent.get_prompt", fake_prompt)
+    monkeypatch.setattr(importlib.import_module("gptme.chat"), "step", fake_step)
+    _import_acp()
+    agent = GptmeAgent()
+    agent._model = NATIVE
+    agent._tools = []
+
+    async def chat():
+        session = await agent.new_session(cwd=str(project), mcp_servers=[])
+        await agent.prompt(
+            prompt=[{"type": "text", "text": "go"}], session_id=session.session_id
+        )
+
+    asyncio.run(chat())
+    assert asked == ["xml", "xml"]
+
+
+def test_a_new_prompt_replaces_all_of_the_old_one_despite_host_tools():
+    old = [Message("system", text, pinned=True) for text in ("core", "workspace")]
+    host = Message("system", "host tools")
+    user = Message("user", "hi")
+    new = Message("system", "new", pinned=True, metadata={"prompt_generation": "g"})
+    sent = _active_prompt_generation(with_host_tools([*old, user, new], [host]))
+    assert sent == [new, host, user]
+    unpinned = Message("system", "p")
+    assert with_host_tools([unpinned, user], [host]) == [unpinned, host, user]
 
 
 def test_native_call_runs_and_is_shown_as_a_block(monkeypatch):

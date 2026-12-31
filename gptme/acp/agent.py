@@ -64,6 +64,7 @@ from .tool_format import (
     prompted_tool_format,
     resolve_tool_format,
     visible_text,
+    with_host_tools,
 )
 from .types import (
     PermissionKind,
@@ -1205,7 +1206,7 @@ class GptmeAgent:
 
         initial_msgs = get_prompt(
             tools=requested_session_tools,
-            tool_format=resolve_tool_format(session_model),
+            tool_format=resolve_tool_format(session_model, Path(cwd) if cwd else None),
             prompt="full",
             interactive=False,
             model=session_model,
@@ -1535,13 +1536,19 @@ class GptmeAgent:
         _PromptResponse = _check_acp_import(PromptResponse, "PromptResponse")
         return _PromptResponse(stop_reason="end_turn")
 
-    def _follow_tool_format(self, session_id: str, log: LogManager, model: str) -> None:
+    def _follow_tool_format(
+        self,
+        session_id: str,
+        log: LogManager,
+        model: str,
+        workspace: Path | None = None,
+    ) -> None:
         """Give the chat a new system prompt if its model needs another tool format.
 
         The client may have switched the model, or the chat was started with one
         that uses another format. The newest prompt is the one that is sent.
         """
-        wanted = resolve_tool_format(model)
+        wanted = resolve_tool_format(model, workspace)
         if prompted_tool_format(log.log) in (None, wanted):
             return
         from ..commands.llm import _replacement_prompt  # fmt: skip
@@ -1697,7 +1704,7 @@ class GptmeAgent:
         is_command = is_message_command(msg.content)
         if effective_model and not is_command:
             try:
-                self._follow_tool_format(session_id, log, effective_model)
+                self._follow_tool_format(session_id, log, effective_model, workspace)
             except Exception:
                 # The chat goes on in the format it has; the next prompt tries again.
                 logger.exception("Could not write a system prompt for another format")
@@ -1985,9 +1992,10 @@ class GptmeAgent:
                 # ACP has no outer gptme loop, so reproduce that behavior here.
                 _acp_turn.set(turn)
                 response_msgs: list[Message] = []
-                step_log = list(log.log)
                 # Host tools belong to this live session, never its saved history.
-                step_log[1:1] = self._session_tool_prompts.get(session_id, [])
+                step_log = with_host_tools(
+                    log.log, self._session_tool_prompts.get(session_id, [])
+                )
                 max_steps: int | None = None
                 max_steps_str = os.environ.get("GPTME_MAX_STEPS")
                 if max_steps_str:
