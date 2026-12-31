@@ -1041,8 +1041,8 @@ def _xlsx(r: _ZipReader, *, formulas: bool) -> DocumentText:
     if r.has("xl/_rels/workbook.xml.rels"):
         for rel in r.xml("xl/_rels/workbook.xml.rels"):
             target = rel.get("Target", "")
-            target = target.lstrip("/") if target.startswith("/") else "xl/" + target
-            rels[rel.get("Id", "")] = target
+            target = posixpath.join("xl", target)
+            rels[rel.get("Id", "")] = posixpath.normpath(target).lstrip("/")
     sheets = [
         (s.get("name", "?"), rels.get(_attr(s, "id") or "", ""))
         for s in wb.iter()
