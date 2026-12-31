@@ -12,11 +12,13 @@ Key functions:
 - init_conversation: Initialize first conversation for agent
 """
 
+import errno
 import logging
 import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import uuid
 from dataclasses import dataclass
@@ -302,39 +304,58 @@ def _move_contents_into(src: Path, dest: Path) -> None:
     """Move everything in ``src`` into the empty directory ``dest``.
 
     ``dest`` itself stays, so a shell whose working directory it is keeps
-    working. If something is put there first, or a move fails, what was moved is
-    taken out again and ``dest`` is left as it was found.
+    working. Every descendant is created exclusively, never merged into an
+    existing entry. On failure, remove only entries we created; directories
+    receiving unrelated concurrent additions are kept with those additions.
     """
     if not _is_empty_dir(dest):
         raise WorkspaceError(f"Destination path is no longer empty: {dest}")
-    moved: list[Path] = []
+    created: list[tuple[Path, os.stat_result]] = []
+
+    def copy_entry(entry: Path, target: Path) -> None:
+        if entry.is_symlink():
+            target.symlink_to(os.readlink(entry), target_is_directory=entry.is_dir())
+            created.append((target, target.lstat()))
+            shutil.copystat(entry, target, follow_symlinks=False)
+        elif entry.is_dir():
+            target.mkdir()
+            created.append((target, target.lstat()))
+            for child in sorted(entry.iterdir()):
+                copy_entry(child, target / child.name)
+            shutil.copystat(entry, target)
+        else:
+            # Keep the exclusive descriptor open throughout the copy rather
+            # than reopening a path that another writer might have replaced.
+            with target.open("xb") as output:
+                created.append((target, os.fstat(output.fileno())))
+                with entry.open("rb") as source:
+                    shutil.copyfileobj(source, output)
+            shutil.copystat(entry, target)
+
     try:
         for entry in sorted(src.iterdir()):
-            target = dest / entry.name
-            # Reserve each top-level entry exclusively. A move could overwrite
-            # something created after the emptiness check, even on one device.
-            if entry.is_symlink():
-                target.symlink_to(
-                    os.readlink(entry), target_is_directory=entry.is_dir()
-                )
-                moved.append(target)
-                shutil.copystat(entry, target, follow_symlinks=False)
-            elif entry.is_dir():
-                target.mkdir()
-                moved.append(target)
-                shutil.copytree(entry, target, symlinks=True, dirs_exist_ok=True)
-            else:
-                with target.open("xb"):
-                    pass
-                moved.append(target)
-                shutil.copy2(entry, target)
+            copy_entry(entry, dest / entry.name)
         shutil.rmtree(src)
     except OSError as e:
-        for target in moved:
-            if target.is_dir() and not target.is_symlink():
-                shutil.rmtree(target, ignore_errors=True)
-            else:
-                target.unlink(missing_ok=True)
+        for target, original in reversed(created):
+            try:
+                current = target.lstat()
+                if (current.st_dev, current.st_ino) != (
+                    original.st_dev,
+                    original.st_ino,
+                ):
+                    continue  # An entry replacing ours is not ours to remove.
+                if stat.S_ISDIR(original.st_mode):
+                    target.rmdir()  # Never recursively remove unowned additions.
+                else:
+                    target.unlink()
+            except OSError as cleanup_error:
+                if cleanup_error.errno not in (
+                    errno.ENOENT,
+                    errno.ENOTEMPTY,
+                    errno.EEXIST,
+                ):
+                    logger.warning("Could not clean up %s: %s", target, cleanup_error)
         raise WorkspaceError(f"Failed to move the workspace into {dest}: {e}") from e
 
 

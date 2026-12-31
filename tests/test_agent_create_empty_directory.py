@@ -187,7 +187,7 @@ def test_failed_cross_device_copy_is_removed_and_create_can_retry(
     dest = tmp_path / "agent"
     dest.mkdir()
     inode = dest.stat().st_ino
-    real_rename, real_copyfile = os.rename, shutil.copyfile
+    real_rename, real_copyfileobj = os.rename, shutil.copyfileobj
     copied: list[str] = []
 
     def cross_device_rename(src, dst):
@@ -195,19 +195,18 @@ def test_failed_cross_device_copy_is_removed_and_create_can_retry(
             raise OSError(errno.EXDEV, "different filesystem")
         return real_rename(src, dst)
 
-    def failing_copyfile(src, dst, *, follow_symlinks=True):
-        if str(dst).startswith(str(dest) + os.sep):
-            copied.append(str(dst))
-            if payload in str(dst):
-                # A real failed copy can leave a file, or a copytree-created dir.
-                with open(dst, "wb") as f:
-                    f.write(b"partial")
+    def failing_copyfileobj(src, dst, length=0):
+        if str(dst.name).startswith(str(dest) + os.sep):
+            copied.append(str(dst.name))
+            if payload in str(dst.name):
+                # Fail after a partial write through the real exclusive handle.
+                dst.write(b"partial")
                 raise OSError(errno.ENOSPC, "disk full")
-        return real_copyfile(src, dst, follow_symlinks=follow_symlinks)
+        return real_copyfileobj(src, dst, length)
 
     with monkeypatch.context() as m:
         m.setattr(os, "rename", cross_device_rename)
-        m.setattr(shutil, "copyfile", failing_copyfile)
+        m.setattr(shutil, "copyfileobj", failing_copyfileobj)
         with pytest.raises(WorkspaceError, match="Failed to move the workspace"):
             _create(tpl, dest, fork_command=fork_command)
     assert any(p.endswith("gptme.toml") for p in copied)
@@ -262,3 +261,63 @@ def test_entry_created_after_empty_check_is_not_overwritten(
         assert target.read_text() == "theirs"
     assert target.is_symlink() == (collision == "symlink")
     assert other.read_text() == "theirs"
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("fork_command", [None, "./scripts/fork.sh {path} {name}"])
+@pytest.mark.parametrize("collision", ["file", "directory", "symlink", "rollback"])
+def test_concurrent_descendants_survive_publication(
+    tmp_path: Path, monkeypatch, fork_command: str | None, collision: str
+):
+    """Exercise the reported nested overwrite and recursive rollback via create."""
+    from pathlib import Path
+
+    tpl = _template(tmp_path, '#!/bin/sh\nset -e\ncp -r . "$1"\n')
+    (tpl / "z-failure").write_text("payload")
+    git = ["git", "-C", str(tpl), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run([*git, "add", "."], check=True)
+    subprocess.run([*git, "commit", "-qm", "add final payload"], check=True)
+    dest = tmp_path / "agent"
+    dest.mkdir()
+    inode = dest.stat().st_ino
+    other = tmp_path / "other"
+    other.write_text("theirs")
+    real_mkdir, real_copystat = Path.mkdir, shutil.copystat
+    inserted = False
+    target = dest / "scripts" / ("theirs" if collision == "rollback" else "fork.sh")
+
+    def mkdir_then_add_descendant(path, *args, **kwargs):
+        nonlocal inserted
+        result = real_mkdir(path, *args, **kwargs)
+        if path == dest / "scripts" and not inserted:
+            inserted = True
+            if collision == "directory":
+                target.mkdir()
+                (target / "theirs").write_text("theirs")
+            elif collision == "symlink":
+                target.symlink_to(other)
+            else:
+                target.write_text("theirs")
+        return result
+
+    def fail_after_scripts(src, dst, *, follow_symlinks=True):
+        if collision == "rollback" and Path(dst) == dest / "z-failure":
+            raise OSError(errno.ENOSPC, "disk full after publishing scripts")
+        return real_copystat(src, dst, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "mkdir", mkdir_then_add_descendant)
+    monkeypatch.setattr(shutil, "copystat", fail_after_scripts)
+    with pytest.raises(WorkspaceError, match="Failed to move the workspace"):
+        _create(tpl, dest, fork_command=fork_command)
+    assert inserted
+    assert dest.stat().st_ino == inode
+    assert target.is_symlink() == (collision == "symlink")
+    if collision == "directory":
+        assert (target / "theirs").read_text() == "theirs"
+    else:
+        assert target.read_text() == "theirs"
+    assert other.read_text() == "theirs"
+    # Only the unowned entry and its containing directory remain, not our files.
+    assert list(dest.iterdir()) == [dest / "scripts"]
+    assert list((dest / "scripts").iterdir()) == [target]
+    assert not list(tmp_path.glob(".agent.*"))
