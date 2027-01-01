@@ -1864,50 +1864,54 @@ def chat(
         reasoning_capture = (
             ReasoningCapture(reasoning_scope) if reasoning_scope is not None else None
         )
-        preserve_items = any(
-            _obj_get(item, "type") == "message"
-            and isinstance(_obj_get(item, "phase"), str)
-            for item in response.output
-        )
-        for index, item in enumerate(response.output):
-            phases.output_item(index, item)
-            if reasoning_capture is not None:
-                reasoning_capture.output_item(item)
-            item_type = _obj_get(item, "type")
-            if item_type == "reasoning":
-                if reasoning_text := _extract_responses_reasoning(item):
-                    logger.debug("Reasoning content: %s", reasoning_text)
-                    output_chunks.append(
-                        (f"<think>\n{reasoning_text}\n</think>", False)
+        parsed = False
+        try:
+            preserve_items = any(
+                _obj_get(item, "type") == "message"
+                and isinstance(_obj_get(item, "phase"), str)
+                for item in response.output
+            )
+            for index, item in enumerate(response.output):
+                phases.output_item(index, item)
+                if reasoning_capture is not None:
+                    reasoning_capture.output_item(item)
+                item_type = _obj_get(item, "type")
+                if item_type == "reasoning":
+                    if reasoning_text := _extract_responses_reasoning(item):
+                        logger.debug("Reasoning content: %s", reasoning_text)
+                        output_chunks.append(
+                            (f"<think>\n{reasoning_text}\n</think>", False)
+                        )
+                elif item_type == "function_call":
+                    call = _ResponseFunctionCall(
+                        item_id=(_obj_get(item, "id") or "").strip()
                     )
-            elif item_type == "function_call":
-                call = _ResponseFunctionCall(
-                    item_id=(_obj_get(item, "id") or "").strip()
-                )
-                call.snapshot(item)
-                call.name = call.name.strip()
-                call.call_id = call.call_id.strip()
-                if chunk := call.chunk():
-                    # Non-streaming output joins all chunks with a newline below.
-                    output_chunks.append((chunk.removeprefix("\n"), True))
-            elif item_type == "message":
-                parts: list[str] = []
-                for part in _obj_get(item, "content", []) or []:
-                    part_type = _obj_get(part, "type")
-                    if part_type == "output_text":
-                        parts.append(_obj_get(part, "text", ""))
-                    elif part_type == "refusal":
-                        parts.append(_obj_get(part, "refusal", ""))
-                # Preserve intra-message content boundaries without inventing a
-                # newline between parts. Legacy unphased output is unchanged.
-                if parts:
-                    output_chunks.extend(
-                        (part, False)
-                        for part in (["".join(parts)] if preserve_items else parts)
-                    )
-
-        # Recorded once the output is known: a reply without any raises below.
-        metadata = record(success=bool(output_chunks) and not incomplete)
+                    call.snapshot(item)
+                    call.name = call.name.strip()
+                    call.call_id = call.call_id.strip()
+                    if chunk := call.chunk():
+                        # Non-streaming output joins all chunks with a newline below.
+                        output_chunks.append((chunk.removeprefix("\n"), True))
+                elif item_type == "message":
+                    parts: list[str] = []
+                    for part in _obj_get(item, "content", []) or []:
+                        part_type = _obj_get(part, "type")
+                        if part_type == "output_text":
+                            parts.append(_obj_get(part, "text", ""))
+                        elif part_type == "refusal":
+                            parts.append(_obj_get(part, "refusal", ""))
+                    # Preserve intra-message content boundaries without inventing a
+                    # newline between parts. Legacy unphased output is unchanged.
+                    if parts:
+                        output_chunks.extend(
+                            (part, False)
+                            for part in (["".join(parts)] if preserve_items else parts)
+                        )
+            parsed = True
+        finally:
+            # Recorded once the output is known: a reply without any raises
+            # below. Also when parsing raises, since the request was billed.
+            metadata = record(success=parsed and bool(output_chunks) and not incomplete)
         if incomplete:
             metadata = metadata or {"model": model}
             metadata["incomplete"] = True
@@ -2593,27 +2597,29 @@ def _stream_responses(
             # Usage arrives before tool calls and recovered text are yielded, so
             # only now is it known whether the reply is empty. In `finally`
             # because the consumer may close this generator at a tool call.
-            if last_usage is not None:
-                captured_metadata = _record_usage(
-                    last_usage,
-                    model,
-                    reasoning_effort=reasoning_effort,
-                    served_model=served_model,
-                    success=not stream_failed
-                    and not incomplete
-                    and (
-                        any(chunk.strip() for chunk in output)
-                        or _empty_stream_ends_turn(
-                            last_usage,
-                            model,
-                            received_output=bool("".join(output)),
-                            empty_message=empty_message,
-                        )
-                    ),
-                )
-            close = getattr(stream, "close", None)
-            if close is not None:
-                close()
+            try:
+                if last_usage is not None:
+                    captured_metadata = _record_usage(
+                        last_usage,
+                        model,
+                        reasoning_effort=reasoning_effort,
+                        served_model=served_model,
+                        success=not stream_failed
+                        and not incomplete
+                        and (
+                            any(chunk.strip() for chunk in output)
+                            or _empty_stream_ends_turn(
+                                last_usage,
+                                model,
+                                received_output=bool("".join(output)),
+                                empty_message=empty_message,
+                            )
+                        ),
+                    )
+            finally:
+                close = getattr(stream, "close", None)
+                if close is not None:
+                    close()
 
     if captured_metadata is None and (
         reasoning_effort is not None or served_model is not None
