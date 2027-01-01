@@ -776,6 +776,7 @@ def get_prompt(
             metadata["checkout_trust"] = checkout_trust
             metadata["prompt_tool_format"] = tool_format
             metadata["prompt_model"] = _full_model_name(model)
+            metadata["prompt_tools"] = sorted(tool.name for tool in tools)
         if prompt_generation is not None:
             metadata["prompt_generation"] = prompt_generation
         result[i] = msg.replace(

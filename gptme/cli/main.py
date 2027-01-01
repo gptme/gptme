@@ -1728,10 +1728,21 @@ def main(
     if is_existing_conversation:
         logger.debug("Existing conversation found, skipping initial prompt generation")
         initial_msgs = []
-        # With -m, chat() appends a replacement prompt for the new model and tool
-        # format, from this run's prompt choices or else the recorded ones.
+        # With -m, another --system or other tools, chat() appends a replacement
+        # prompt, from this run's prompt choices or else the recorded ones.
+        # GPTME_PROMPT_SYSTEM doesn't count: the environment never changes a
+        # resumed conversation for good.
+        system_from_flag = (
+            ctx.get_parameter_source("prompt_system") == ParameterSource.COMMANDLINE
+        )
         config._cli_resume_prompt = ResumePromptArgs(
-            explicit_system, *context_selection(context_include, no_workspace)
+            explicit_system if system_from_flag else None,
+            *context_selection(context_include, no_workspace),
+            tools_given=not tools_for_this_run
+            and any(
+                ctx.get_parameter_source(param) == ParameterSource.COMMANDLINE
+                for param in ("tool_allowlist", "agent_profile")
+            ),
         )
         # Re-apply the profile's system prompt on resume: the persisted log has no
         # profile message when first created without a profile (or with an older
