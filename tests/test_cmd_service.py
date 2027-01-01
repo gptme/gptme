@@ -117,7 +117,7 @@ def test_health_check_reports_state_and_preserves_failure_exit_code(
         # Between two runs a working agent is inactive.
         ("loaded inactive success", "loaded active success", "healthy"),
         ("loaded active success", "loaded active success", "healthy"),
-        ("loaded inactive success", "not-found inactive success", "healthy"),
+        ("loaded inactive success", "not-found inactive success", "unhealthy"),
         ("loaded failed exit-code", "loaded active success", "unhealthy"),
         # Restart= is waiting to try a failed run again.
         ("loaded activating exit-code", "loaded active success", "unhealthy"),

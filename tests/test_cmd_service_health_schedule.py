@@ -11,6 +11,10 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="POSIX systemctl fixture"
+)
+
 
 def _run_init(tmp_path: Path, *args: str) -> str:
     """Use the installed CLI entry point to generate real units and probes."""
@@ -106,3 +110,35 @@ def test_on_demand_health_after_disabling_preserved_timer(
     assert proc.returncode == (0 if healthy else 1)
     assert payload["timer_state"] == "inactive"
     assert timer.read_text() == original_timer
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("probe_schedule", ["on-demand", "daily"])
+def test_missing_timer_matches_probe_schedule(
+    tmp_path: Path, probe_schedule: str
+) -> None:
+    _run_init(tmp_path, "--timer-schedule", probe_schedule, "--enable-health-check")
+    systemctl = tmp_path / "bin" / "systemctl"
+    systemctl.parent.mkdir()
+    systemctl.write_text(
+        '#!/bin/sh\ncase "$3" in\n'
+        "  *.timer) printf 'LoadState=not-found\\nActiveState=inactive\\n';;\n"
+        "  *) printf 'LoadState=loaded\\nActiveState=inactive\\nResult=success\\n';;\n"
+        "esac\n"
+    )
+    systemctl.chmod(0o755)
+    proc = subprocess.run(
+        [str(tmp_path / "health-check.py")],
+        env={
+            **os.environ,
+            "PATH": f"{systemctl.parent}{os.pathsep}{os.environ['PATH']}",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    healthy = probe_schedule == "on-demand"
+    payload = json.loads(proc.stdout)
+    assert payload["status"] == ("healthy" if healthy else "unhealthy")
+    assert proc.returncode == (0 if healthy else 1)
+    assert payload["timer_state"] == "none"

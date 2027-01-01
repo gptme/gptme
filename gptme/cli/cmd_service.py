@@ -424,10 +424,15 @@ def check_service_status(name: str) -> dict[str, str]:
         health["active_state"] == "inactive" and health["last_result"] == "success"
     )
     timer_expected = {timer_expected}
-    timer_ok = health["timer_state"] in ("active", "none") or (
+    timer_ok = health["timer_state"] == "active" or (
         not timer_expected
-        and health["timer_state"] == "inactive"
-        and timer.get("UnitFileState") == "disabled"
+        and (
+            health["timer_state"] == "none"
+            or (
+                health["timer_state"] == "inactive"
+                and timer.get("UnitFileState") == "disabled"
+            )
+        )
     )
     healthy = health["load_state"] == "loaded" and (running or waiting) and timer_ok
     return {{**health, "status": "healthy" if healthy else "unhealthy"}}
@@ -459,7 +464,7 @@ missing, `{name}.timer` is installed but not started (so no next run will come),
 or systemd doesn't answer. That makes it suitable for local monitoring and cron
 checks. An on-demand agent may have no timer, or retain an inactive timer after
 `systemctl --user disable --now {name}.timer`. A scheduled probe still requires
-an installed timer to be active, even if it is disabled. The probe uses the
+its timer to be present and active, even if it is disabled. The probe uses the
 schedule selected when it was generated; use `--force --enable-health-check`
 to regenerate an existing probe after changing schedules.
 
