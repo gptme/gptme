@@ -223,9 +223,13 @@ def _signal_proc(proc: subprocess.Popen, *, force: bool = False) -> None:
     ``shell=True`` puts a shell in between; signalling only that one leaves the
     command itself running.
     """
-    if os.name == "posix" and (
-        proc.poll() is not None or os.getpgid(proc.pid) == proc.pid
-    ):
+    leads_group = False
+    if os.name == "posix":
+        try:
+            leads_group = proc.poll() is not None or os.getpgid(proc.pid) == proc.pid
+        except ProcessLookupError:
+            leads_group = True  # It ended just now; its children keep the group.
+    if leads_group:
         os.killpg(proc.pid, signal.SIGKILL if force else signal.SIGTERM)
     elif force:
         proc.kill()

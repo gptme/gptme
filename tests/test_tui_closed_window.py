@@ -38,6 +38,8 @@ def test_termination_unwinds_so_cleanup_runs(
 
     monkeypatch.setattr(GptmeApp, "run", run)
     previous = signal.signal(signum, signal.SIG_DFL)
+    # Whoever started pytest may have blocked it.
+    mask = signal.pthread_sigmask(signal.SIG_UNBLOCK, {signum})
     try:
         result = CliRunner().invoke(
             tui_main.main, ["--name", "closed-window", "--workspace", str(tmp_path)]
@@ -45,6 +47,7 @@ def test_termination_unwinds_so_cleanup_runs(
         assert result.exit_code == 128 + signum, result.output
         assert signal.getsignal(signum) == signal.SIG_DFL, "handler left behind"
     finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
         signal.signal(signum, previous)
 
 

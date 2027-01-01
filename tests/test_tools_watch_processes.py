@@ -170,6 +170,27 @@ def test_cancel_stops_what_a_finished_command_left(tmp_path: Path, verb: str):
     assert _wait_until(lambda: _gone(child)), "cancelled, but still running"
 
 
+def test_cancel_stops_the_child_of_a_shell_that_ends_meanwhile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The shell may end between the look at it and the look at its group."""
+    pidfile = tmp_path / "pid"
+    proc = subprocess.Popen(
+        f"exec {_leaving_command(pidfile)}", shell=True, start_new_session=True
+    )
+    poll = proc.poll
+    proc.wait()
+    child = int(pidfile.read_text())
+    answers = iter([None, None])  # still running, for _group_left and _signal_proc
+    monkeypatch.setattr(proc, "poll", lambda: next(answers, poll()))
+    try:
+        watch._kill_proc(proc)
+        assert _wait_until(lambda: _gone(child)), "cancelled, but still running"
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(child, signal.SIGKILL)
+
+
 def test_cancel_stops_what_every_probe_left(tmp_path: Path):
     pidfile = tmp_path / "pid"
     command = _leaving_command(pidfile, code=1)
