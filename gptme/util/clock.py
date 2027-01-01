@@ -58,11 +58,11 @@ def format_timestamp(dt: datetime) -> str:
 def format_stored(timestamp: str) -> str:
     """Show a stored ISO timestamp in a list, as local time to the second.
 
-    One that can't be parsed (an edited file) is shown as it is stored.
+    One that can't be parsed or converted (an edited file) is shown as it is stored.
     """
     try:
         dt = to_local(datetime.fromisoformat(timestamp))
-    except (ValueError, OverflowError):
+    except (ValueError, OverflowError, OSError):  # OSError: Windows, before 1970
         return timestamp[:19].replace("T", " ")
     return dt.strftime("%Y-%m-%d %H:%M:%S")
 

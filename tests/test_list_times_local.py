@@ -130,3 +130,9 @@ def test_chat_history_prompt(monkeypatch):
 )
 def test_format_stored(stored, shown):
     assert format_stored(stored) == shown
+
+
+@pytest.mark.parametrize("error", [OSError, OverflowError])
+def test_format_stored_shows_a_time_the_platform_cannot_convert(monkeypatch, error):
+    monkeypatch.setattr("gptme.util.clock.to_local", MagicMock(side_effect=error))
+    assert format_stored("1969-12-31T00:00:00+00:00") == "1969-12-31 00:00:00"
