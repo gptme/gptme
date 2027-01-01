@@ -6,6 +6,7 @@ import os.path
 import posixpath
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 from itertools import product
 from typing import TYPE_CHECKING
 
@@ -151,11 +152,34 @@ def _normal(path: str) -> str:
     return re.sub(r"^//", "/", posixpath.normpath(path))
 
 
+@lru_cache(maxsize=1)
+def _passwd_homes() -> tuple[str, ...]:
+    """The home folders of root and the people who log in here, from the passwd
+    database: also those outside `/home`, like `/srv/alice`, which `~alice` names.
+
+    Not those of system users below uid 1000: `/var/lib/nginx` or `/var/cache/man`
+    is deleted on purpose."""
+    try:
+        import pwd
+    except ImportError:  # Windows has none
+        return ()
+    try:
+        users = pwd.getpwall()
+    except OSError:
+        return ()
+    return tuple(
+        _normal(user.pw_dir)
+        for user in users
+        if (user.pw_uid == 0 or 1000 <= user.pw_uid != 65534)  # 65534 is nobody
+        and user.pw_dir.startswith("/")
+    )
+
+
 def _is_everything(target: str) -> bool:
     """Whether the target is `/`, a home folder, a folder above it, all that is in
     one of them, or a bare `*`."""
     home = _normal(os.path.expanduser("~").replace("\\", "/"))
-    homes = [home]
+    homes = [home, *_passwd_homes()]
     path = _HOME_VARIABLE_RE.sub(lambda _: home, target)
     if tilde := _TILDE_RE.match(path):
         # `~name` is somebody's home folder, whether this computer knows them or not.
