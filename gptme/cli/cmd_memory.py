@@ -999,7 +999,14 @@ def memory_index(scope: str | None, write: bool, check: bool, budget: int | None
     try:
         if check:
             ok = store.check_index(scope, budget=budget)
-            click.echo(f"{store.index_path(scope)}: {'up to date' if ok else 'DRIFT'}")
+            path = store.index_path(scope)
+            if not ok:
+                state = "DRIFT"
+            elif path.exists():
+                state = "up to date"
+            else:
+                state = "no memories yet"
+            click.echo(f"{path}: {state}")
             sys.exit(0 if ok else 1)
         if write:
             path = store.write_index(scope, budget=budget)

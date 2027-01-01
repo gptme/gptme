@@ -238,17 +238,45 @@ def _sign_in_busy_message(
     )
 
 
+# A cache this process may read but never write: a read-only mount, or a folder
+# without write permission for this user.
+_READ_ONLY_ERRNOS = frozenset({errno.EACCES, errno.EPERM, errno.EROFS})
+
+
 @asynccontextmanager
 async def _sign_in_lock(
     path: Path, wait: float = SIGN_IN_LOCK_WAIT_S
-) -> AsyncGenerator[None, None]:
+) -> AsyncGenerator[OSError | None, None]:
     """Serialize complete sign-in/refresh flows without blocking the event loop.
 
     Gives up with :class:`OAuthSignInBusy` after ``wait`` seconds, naming the
     session that is waiting for browser consent if there is one.
+
+    Yields ``None`` while holding the lock. If the folder is read-only, yields
+    why instead: the caller may still send the stored access token, but must
+    not renew it, since the new tokens could not be saved. That holds without
+    the lock too, when the lock file cannot be created or opened.
     """
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with path.with_name(f".{path.name}.sign-in.lock").open("a+b") as lock:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        lock_file = path.with_name(f".{path.name}.sign-in.lock").open("a+b")
+    except OSError as e:
+        if e.errno not in _READ_ONLY_ERRNOS:
+            raise
+        yield e
+        return
+    read_only: OSError | None = None
+    if not os.access(path.parent, os.W_OK):
+        # A lock file left by a session that could still write here opens
+        # fine, but saving needs a new file in the folder.
+        # os.access cannot distinguish a read-only mount from permissions;
+        # don't pretend this diagnostic came from a failed write syscall.
+        read_only = PermissionError(
+            errno.EACCES,
+            "folder is not writable (permissions or read-only filesystem)",
+            str(path.parent),
+        )
+    with lock_file as lock:
         if _msvcrt is not None and _fcntl is None:  # pragma: no cover - Windows
             if lock.seek(0, os.SEEK_END) == 0:
                 lock.write(b"\0")
@@ -280,7 +308,7 @@ async def _sign_in_lock(
         try:
             # Left behind by a session that ended without releasing the lock.
             _remove_consent_note(path)
-            yield
+            yield read_only
         finally:
             _remove_consent_note(path)
             if _fcntl is not None:
@@ -293,6 +321,21 @@ async def _sign_in_lock(
 def _normalized_url(url: object) -> str:
     """One spelling per URL, so an endpoint compares equal however it was read."""
     return str(httpx.URL(str(url)))
+
+
+def _usable_endpoint(url: object) -> str | None:
+    """``url`` normalized, or None unless it is an absolute HTTP(S) address.
+
+    For an endpoint read from the token cache: httpx refuses some spellings
+    outright, and a relative or non-HTTP one cannot take a refresh token.
+    """
+    try:
+        parsed = httpx.URL(str(url))
+    except httpx.InvalidURL:
+        return None
+    if parsed.scheme not in ("http", "https") or not parsed.host:
+        return None
+    return str(parsed)
 
 
 class FileTokenStorage(TokenStorage):
@@ -329,6 +372,8 @@ class FileTokenStorage(TokenStorage):
         # The endpoint that issued the tokens about to be saved. The provider
         # sets it while the SDK stores a token response.
         self.issuing_endpoint: str | None = None
+        # The unusable saved endpoint already reported, so it is logged once.
+        self._reported_endpoint: object = None
 
     def _read(self, *, strict: bool = False) -> dict:
         try:
@@ -439,9 +484,22 @@ class FileTokenStorage(TokenStorage):
         )
 
     def saved_token_endpoint(self) -> str | None:
-        """The token endpoint that issued the saved tokens, if it was recorded."""
+        """The token endpoint that issued the saved tokens, if it was recorded.
+
+        A damaged or hand-edited endpoint counts as not recorded: the refresh
+        token goes nowhere, and the next sign-in records the endpoint again.
+        """
         endpoint = self._read().get("token_endpoint")
-        return _normalized_url(endpoint) if isinstance(endpoint, str) else None
+        if endpoint is None:
+            return None
+        usable = _usable_endpoint(endpoint) if isinstance(endpoint, str) else None
+        if usable is None and endpoint != self._reported_endpoint:
+            self._reported_endpoint = endpoint
+            logger.warning(
+                f"MCP OAuth: ignoring malformed token endpoint {endpoint!r:.80} in "
+                f"{self.path}; the saved refresh token will not be used"
+            )
+        return usable
 
     async def get_client_info(self) -> OAuthClientInformationFull | None:
         raw = self._read().get("client_info")
@@ -513,6 +571,9 @@ class StaticClientTokenStorage(FileTokenStorage):
     def __init__(self, path: Path, client: StaticOAuthClient) -> None:
         super().__init__(path)
         self._static = client
+        # The provider disables client-record writes when it cannot take the
+        # sign-in lock, even if the directory itself would permit a write.
+        self._record_client = True
 
     async def get_tokens(self) -> OAuthToken | None:
         # The SDK reads tokens before client info. Check both from one snapshot
@@ -541,8 +602,17 @@ class StaticClientTokenStorage(FileTokenStorage):
         stored = self._read().get("client_info")
         self._client_id = info.client_id
         self._client_info = dumped
-        if not isinstance(stored, dict) or stored != dumped:
-            self._write("client_info", dumped)
+        if self._record_client and (not isinstance(stored, dict) or stored != dumped):
+            try:
+                self._write("client_info", dumped)
+            except OSError as e:
+                if e.errno not in _READ_ONLY_ERRNOS or os.access(
+                    self.path.parent, os.W_OK
+                ):
+                    raise
+                # Read-only cache: get_tokens already ignores another client's
+                # tokens, and a session that can write records this client.
+                logger.debug(f"MCP OAuth: cannot record the client in {self.path}: {e}")
         return info
 
     async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
@@ -694,6 +764,35 @@ def _can_prompt_for_browser() -> bool:
         return False
 
 
+class _KeepRefreshToken(TokenStorage):
+    """Storage that puts the sent refresh token into a renewal that left it out.
+
+    The SDK saves a refresh response as soon as it has parsed it. Filling the
+    old refresh token in afterwards would take a second save, and a process
+    ending between the two would lose a refresh token that is still valid.
+    """
+
+    def __init__(self, storage: TokenStorage, refresh_token: str | None) -> None:
+        self._storage = storage
+        self._refresh_token = refresh_token
+
+    async def get_tokens(self) -> OAuthToken | None:
+        return await self._storage.get_tokens()
+
+    async def set_tokens(self, tokens: OAuthToken) -> None:
+        if not tokens.refresh_token and self._refresh_token:
+            # A server may leave it out when the old one stays valid. The SDK
+            # passes the object it keeps in memory, so both stay the same.
+            tokens.refresh_token = self._refresh_token
+        await self._storage.set_tokens(tokens)
+
+    async def get_client_info(self) -> OAuthClientInformationFull | None:
+        return await self._storage.get_client_info()
+
+    async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
+        await self._storage.set_client_info(client_info)
+
+
 class _RecordingOAuthClientProvider(OAuthClientProvider):
     """``OAuthClientProvider`` that records SDK OAuth failures before re-raising.
 
@@ -729,6 +828,9 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         # Keep the same-provider lock ahead of the cross-process lock, including
         # when the latter is released for a resource request and reacquired.
         self._flow_lock = asyncio.Lock()
+        # Why the cross-process lock could not be taken: the cache is read-only.
+        # Set under ``_flow_lock`` each time the flow takes that lock.
+        self._read_only: OSError | None = None
         # Only touched while the SDK holds its lock around the whole flow.
         self._refresh_on_401 = False
         self._refreshing = False
@@ -819,13 +921,13 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
             return await self._handle_refresh_response_inner(response)
 
     async def _handle_refresh_response_inner(self, response: httpx.Response) -> bool:
-        refreshed = await super()._handle_refresh_response(response)
-        tokens = self.context.current_tokens
-        if refreshed and tokens and not tokens.refresh_token:
-            # A server may leave it out when the old one stays valid.
-            tokens.refresh_token = self._sent_refresh_token
-            await self.context.storage.set_tokens(tokens)
-        elif 400 <= response.status_code < 500 and response.status_code != 429:
+        storage = self.context.storage
+        self.context.storage = _KeepRefreshToken(storage, self._sent_refresh_token)
+        try:
+            refreshed = await super()._handle_refresh_response(response)
+        finally:
+            self.context.storage = storage
+        if 400 <= response.status_code < 500 and response.status_code != 429:
             self._refused_refresh_token = self._sent_refresh_token
             return await self._take_over_renewed_sign_in()
         return refreshed
@@ -940,14 +1042,19 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         storage = self.context.storage
         try:
             async with self._provider_flow_lock() as wait, AsyncExitStack() as locks:
+                self._read_only = None  # may have changed since the last flow
+                if isinstance(storage, StaticClientTokenStorage):
+                    storage._record_client = False  # not without the lock
 
                 async def acquire_credentials() -> None:
                     nonlocal wait
                     if isinstance(storage, FileTokenStorage):
                         started = time.monotonic()
-                        await locks.enter_async_context(
+                        self._read_only = await locks.enter_async_context(
                             _sign_in_lock(storage.path, wait)
                         )
+                        if isinstance(storage, StaticClientTokenStorage):
+                            storage._record_client = self._read_only is None
                         wait = max(0.0, wait - (time.monotonic() - started))
 
                 if not self._initialized:
@@ -993,9 +1100,38 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
             self._errors.append(e)
             raise
 
+    def _renewal_refused(self, read_only: OSError) -> OSError:
+        """The error for a sign-in that must be renewed or created read-only.
+
+        Renewing it anyway would spend the refresh token on tokens that cannot
+        be saved, losing the sign-in for every session sharing the cache, and
+        without the lock it could race another process for that token.
+        """
+        storage = self.context.storage
+        assert isinstance(storage, FileTokenStorage)
+        need = "renewed" if self.context.current_tokens else "created"
+        error = OSError(
+            read_only.errno,
+            f"the MCP sign-in must be {need}, but its cache is not writable or "
+            f"cannot be locked ({read_only.strerror}), so it could not be saved; "
+            f"check {storage.path.parent} and its lock-file permissions, "
+            "sign in once where gptme can save the sign-in, or configure "
+            "[mcp.servers.headers] with an Authorization value",
+            read_only.filename,
+        )
+        error.__cause__ = read_only
+        return error
+
     async def _locked_auth_flow(
         self, request: httpx.Request
     ) -> AsyncGenerator[httpx.Request, httpx.Response]:
+        if (
+            (read_only := self._read_only)
+            and not self.context.is_token_valid()
+            and self.context.can_refresh_token()
+        ):
+            # The SDK would refresh before sending the request.
+            raise self._renewal_refused(read_only)
         scope_challenge: str | None = None
         for may_refresh in (True, False):
             holds_lock = refreshed = refused = False
@@ -1047,6 +1183,9 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
                         == "insufficient_scope"
                     )
                     refused = response.status_code == 401 or missing_scope
+                    if refused and (read_only := self._read_only):
+                        # Registration, refresh and sign-in all save something.
+                        raise self._renewal_refused(read_only)
                     if missing_scope:
                         # Refresh cannot add scopes, even after a 401 refresh.
                         self._refresh_on_401 = self._refreshing = False

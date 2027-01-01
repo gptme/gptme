@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import itertools
 import json
 import os
+import pathlib
 import subprocess
 import sys
 import threading
@@ -52,6 +54,7 @@ class FakeServer:
         self.accept_new_tokens = True
         self.scope_required = False
         self.revoke_on_reuse = False
+        self.anonymous = False
         self.on_refresh = lambda: None
         # The MCP server starts naming another sign-in server.
         self.names_other_server = False
@@ -101,7 +104,7 @@ class FakeServer:
             return httpx.Response(self.metadata_status)
         if url == URL:
             token = request.headers.get("Authorization", "").removeprefix("Bearer ")
-            if token not in self.access:
+            if token not in self.access and not (self.anonymous and not token):
                 return httpx.Response(
                     401, headers={"WWW-Authenticate": 'Bearer scope="read"'}
                 )
@@ -1150,6 +1153,40 @@ def test_refresh_token_is_kept_when_the_server_does_not_repeat_it(
     asyncio.run(run())
 
 
+def test_omitted_refresh_token_is_never_published_without_the_old_one(
+    server, session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The kept refresh token goes into the first save, not a second one.
+
+    A process that dies between two saves would otherwise lose it.
+    """
+    path = token_storage_path("srv", URL, config_dir=tmp_path)
+    real_save = FileTokenStorage._save
+    published: list[dict] = []
+
+    def save_once(self: FileTokenStorage, data: dict) -> None:
+        if published:
+            raise OSError("process ended before the next save")
+        published.append(json.loads(json.dumps(data["tokens"])))
+        real_save(self, data)
+
+    async def run() -> None:
+        s = session()
+        assert await s.call() == 200
+        server.return_refresh_token = False
+        s.expire()
+        monkeypatch.setattr(FileTokenStorage, "_save", save_once)
+        assert await s.call() == 200
+        assert [(t["access_token"], t.get("refresh_token")) for t in published] == [
+            ("a2", "r1")
+        ]
+        stored = await FileTokenStorage(path).get_tokens()
+        assert stored is not None
+        assert (stored.access_token, stored.refresh_token) == ("a2", "r1")
+
+    asyncio.run(run())
+
+
 def _edit_stored_sign_in(tmp_path: Path, edit) -> None:
     path = token_storage_path("srv", URL, config_dir=tmp_path)
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -1251,8 +1288,80 @@ def test_unreadable_sign_in_server_description_does_not_misdirect_refresh(
     asyncio.run(run())
 
 
+# Saved endpoints that name no usable destination: httpx refuses the first three
+# outright, and the rest would send the refresh token to a relative or
+# non-HTTP address once the sign-in server's description is unavailable.
+MALFORMED_ENDPOINTS = [
+    f"{AUTH}/oauth/token\n",
+    "https://login.example.com:token/oauth/token",
+    "https://login.example.com/" + "t" * 70_000,
+    "",
+    "oauth/token",
+    "https:///oauth/token",
+    "file:///oauth/token",
+]
+
+
+@pytest.mark.parametrize("endpoint", MALFORMED_ENDPOINTS)
+def test_malformed_saved_endpoint_asks_for_a_new_sign_in(
+    server, session, tmp_path: Path, caplog, endpoint
+):
+    """A damaged or hand-edited endpoint is an unusable sign-in, not a crash."""
+
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        close_oauth_provider(first.handler)
+        _edit_stored_sign_in(tmp_path, lambda d: d.update(token_endpoint=endpoint))
+        server.access.clear()
+
+        with caplog.at_level("WARNING", logger="gptme.mcp.oauth"):
+            again = session()
+            assert await asyncio.wait_for(again.call(), 5) == 200
+        assert caplog.text.count("malformed token endpoint") == 1
+        assert again.handler.errors == []
+        assert server.sent_refresh == []
+        assert server.misdelivered == []
+        assert (server.browser, server.registered) == (2, 1)
+        saved = FileTokenStorage(
+            token_storage_path("srv", URL, config_dir=tmp_path)
+        ).saved_token_endpoint()
+        assert saved == f"{AUTH}/oauth/token"  # the new sign-in repaired it
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("metadata_status", [None, 503])
+@pytest.mark.parametrize("endpoint", MALFORMED_ENDPOINTS)
+def test_malformed_saved_endpoint_without_a_browser_says_so(
+    server, session, tmp_path: Path, endpoint, metadata_status
+):
+    """Headless, it names the missing browser; nothing refreshes anywhere."""
+
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        close_oauth_provider(first.handler)
+        _edit_stored_sign_in(tmp_path, lambda d: d.update(token_endpoint=endpoint))
+        server.access.clear()
+        server.metadata_status = metadata_status
+
+        headless = session(can_prompt=False, timeout=0.1)
+        with pytest.raises((OAuthLoginUnavailable, OAuthFlowError)):
+            await asyncio.wait_for(headless.call(), 5)
+        assert isinstance(headless.handler.last_error, OAuthLoginUnavailable)
+        assert "cannot open a browser" in str(headless.handler.last_error)
+        assert server.sent_refresh == []
+        assert server.misdelivered == []
+        assert server.browser == 1
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("expiry_known", [True, False])
-@pytest.mark.parametrize("damage", ["deleted", "damaged", "no endpoint"])
+@pytest.mark.parametrize(
+    "damage", ["deleted", "damaged", "no endpoint", "malformed endpoint"]
+)
 def test_running_session_signs_in_again_when_its_saved_sign_in_is_lost(
     server, session, tmp_path: Path, damage, expiry_known
 ):
@@ -1266,8 +1375,12 @@ def test_running_session_signs_in_again_when_its_saved_sign_in_is_lost(
             path.unlink()
         elif damage == "damaged":
             path.write_text("{", encoding="utf-8")
-        else:
+        elif damage == "no endpoint":
             _edit_stored_sign_in(tmp_path, lambda d: d.pop("token_endpoint", None))
+        else:
+            _edit_stored_sign_in(
+                tmp_path, lambda d: d.update(token_endpoint="http://[::1")
+            )
         server.access.clear()
         first.handler.provider.context.token_expiry_time = 1.0 if expiry_known else None
 
@@ -1278,11 +1391,40 @@ def test_running_session_signs_in_again_when_its_saved_sign_in_is_lost(
     asyncio.run(run())
 
 
+def _lock_path(tmp_path: Path, suffix: str) -> Path:
+    path = token_storage_path("srv", URL, config_dir=tmp_path)
+    return path.with_name(f".{path.name}.{suffix}")
+
+
+def _fail_opening(monkeypatch: pytest.MonkeyPatch, target: Path, on_fail=None):
+    """Make opening *target* fail the way an unwritable file does, for any user.
+
+    Permission bits don't stop root and mean something else on Windows, so the
+    error is raised at ``Path.open`` itself; every other file opens normally.
+    """
+    error = PermissionError(errno.EACCES, "Permission denied", str(target))
+    attempts: list[object] = []
+    real_open = pathlib.Path.open
+
+    def open_(self, *args, **kwargs):
+        if os.fspath(self) == os.fspath(target):
+            attempts.append(on_fail() if on_fail else None)
+            raise error
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, "open", open_)
+    return error, attempts
+
+
 @pytest.mark.parametrize("known_expiry", [True, False])
 def test_sign_in_lock_failure_is_recorded_before_and_after_a_challenge(
-    server, session, tmp_path: Path, known_expiry
+    server, session, tmp_path: Path, monkeypatch, known_expiry
 ):
-    """The transport needs the real error, including when reacquiring on 401."""
+    """The transport needs the real error, including when reacquiring on 401.
+
+    With a known expiry the lock is taken before the request is sent; with an
+    unknown one the request goes out and the lock is taken after its 401.
+    """
 
     async def run() -> None:
         running = session()
@@ -1290,24 +1432,36 @@ def test_sign_in_lock_failure_is_recorded_before_and_after_a_challenge(
         running.expire()
         if not known_expiry:
             running.handler.provider.context.token_expiry_time = None
-        path = token_storage_path("srv", URL, config_dir=tmp_path)
-        lock = path.with_name(f".{path.name}.sign-in.lock")
-        lock.chmod(0o400)
-        try:
-            with pytest.raises(PermissionError) as caught:
-                await asyncio.wait_for(running.call(), 2)
-            assert caught.value.filename == str(lock)
-            assert running.handler.errors == [caught.value]
-            assert server.sent_refresh == []
-        finally:
-            lock.chmod(0o600)
+        answers: list[tuple[str, int]] = []
+        send = running._send
+
+        async def logged(request: httpx.Request) -> httpx.Response:
+            response = await send(request)
+            answers.append((str(request.url), response.status_code))
+            return response
+
+        running._send = logged
+        error, attempts = _fail_opening(
+            monkeypatch, _lock_path(tmp_path, "sign-in.lock"), lambda: list(answers)
+        )
+
+        with pytest.raises(PermissionError) as caught:
+            await asyncio.wait_for(running.call(), 2)
+        # Reported as a sign-in that cannot be renewed, naming the lock file.
+        assert caught.value.__cause__ is error
+        assert caught.value.filename == str(_lock_path(tmp_path, "sign-in.lock"))
+        # Failed where intended: before sending, or after the server's 401.
+        assert attempts == [[] if known_expiry else [(URL, 401)]]
+        assert len(running.handler.errors) == 1
+        assert running.handler.errors[0] is caught.value
+        assert server.sent_refresh == []
 
     asyncio.run(run())
 
 
 @pytest.mark.parametrize("initialized", [True, False])
 def test_static_client_write_failure_is_recorded_during_initialization_or_reload(
-    server, tmp_path: Path, initialized
+    server, tmp_path: Path, monkeypatch, initialized
 ):
     """A configured client may write both in SDK initialization and a reload."""
 
@@ -1322,27 +1476,329 @@ def test_static_client_write_failure_is_recorded_during_initialization_or_reload
         assert handler is not None
         storage = handler.provider.context.storage
         assert isinstance(storage, FileTokenStorage)
-        path = storage.path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        lock = path.with_name(f".{path.name}.lock")
         try:
             if initialized:
                 await handler.provider._initialize()
                 # Force a configured-client record write on the next reload.
-                path.unlink()
-            lock.touch(exist_ok=True)
-            lock.chmod(0o400)
+                storage.path.unlink()
+            lock = storage.path.with_name(f".{storage.path.name}.lock")
+            error, attempts = _fail_opening(monkeypatch, lock)
             async with httpx.AsyncClient(
                 transport=httpx.MockTransport(server), auth=handler.provider
             ) as client:
                 with pytest.raises(PermissionError) as caught:
                     await client.post(URL, json={"hello": 1})
-            assert caught.value.filename == str(lock)
-            assert handler.errors == [caught.value]
+            assert caught.value is error
+            assert len(attempts) == 1
+            assert len(handler.errors) == 1
+            assert handler.errors[0] is error
             assert server.browser == 0
             assert server.sent_refresh == []
         finally:
-            lock.chmod(0o600)
             close_oauth_provider(handler)
 
     asyncio.run(run())
+
+
+@pytest.fixture
+def read_only_cache(tmp_path: Path):
+    """Make the token folder readable but not writable, as on a read-only mount.
+
+    ``locks``: ``"kept"`` leaves the lock files of the earlier session as they
+    are (still writable), ``"read-only"`` makes them read-only too, and
+    ``"none"`` removes them.
+    """
+    folder = token_storage_path("srv", URL, config_dir=tmp_path).parent
+
+    def seal(locks: str) -> None:
+        for lock in folder.glob(".*.lock"):
+            if locks == "read-only":
+                lock.chmod(0o400)
+            elif locks == "none":
+                lock.unlink()
+        folder.chmod(0o500)
+        if os.access(folder, os.W_OK):
+            pytest.skip("cannot drop write permission (running as root?)")
+
+    yield seal
+    folder.chmod(0o700)
+
+
+@pytest.mark.parametrize("locks", ["kept", "read-only", "none"])
+def test_valid_token_works_from_a_read_only_cache(
+    server, session, read_only_cache, locks
+):
+    """Also for a running session that must take the lock to find that token."""
+
+    async def run() -> None:
+        running = session()
+        assert await running.call() == 200
+        server.access.clear()
+        assert await session(can_prompt=False).call() == 200  # saves a2
+        read_only_cache(locks)
+
+        # Its own token has run out, so it takes the lock and reloads.
+        running.handler.provider.context.token_expiry_time = 1.0
+        for reader in (session(can_prompt=False), running):
+            assert await reader.call() == 200
+            assert await reader.call() == 200
+            assert reader.handler.last_error is None
+        assert server.sent_refresh == ["r1"]
+        assert (server.browser, server.registered) == (1, 1)
+
+    asyncio.run(run())
+
+
+def test_anonymous_request_works_without_a_writable_config_folder(
+    server, tmp_path: Path
+):
+    server.anonymous = True
+    tmp_path.chmod(0o500)
+    try:
+        if os.access(tmp_path, os.W_OK):
+            pytest.skip("cannot drop write permission (running as root?)")
+        reader = Session(server, tmp_path / "missing", can_prompt=False)
+        try:
+            assert asyncio.run(reader.call()) == 200
+            assert reader.handler.last_error is None
+        finally:
+            close_oauth_provider(reader.handler)
+    finally:
+        tmp_path.chmod(0o700)
+    assert (server.registered, server.sent_refresh) == (0, [])
+
+
+@pytest.mark.parametrize("locks", ["kept", "none"])
+@pytest.mark.parametrize("known_expiry", [True, False])
+def test_read_only_cache_refuses_to_renew_before_spending_the_refresh_token(
+    server, session, read_only_cache, known_expiry, locks, tmp_path: Path
+):
+    """Sessions started together on an expired read-only sign-in spend nothing.
+
+    The renewed tokens could not be saved, so the stored refresh token must
+    stay valid for a session that can save them.
+    """
+
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        read_only_cache(locks)
+        readers = [session(can_prompt=False) for _ in range(4)]
+        if known_expiry:
+            # Signed in while the folder was writable: the SDK knows when its
+            # token runs out and refreshes before sending the request.
+            readers.append(first)
+            first.expire()
+            assert first.handler.provider.context.token_expiry_time == 1.0
+        else:
+            close_oauth_provider(first.handler)
+        server.access.clear()
+
+        # A lock file that still opens leaves the folder check to find out.
+        lock = _lock_path(tmp_path, "sign-in.lock")
+        blocked = str(lock.parent if locks == "kept" else lock)
+        results = await asyncio.gather(
+            *(r.call() for r in readers), return_exceptions=True
+        )
+        for r, result in zip(readers, results):
+            assert isinstance(result, PermissionError), result
+            assert r.handler.errors == [result]
+            assert "must be renewed" in str(result)
+            assert result.filename == blocked
+        assert server.sent_refresh == []
+        assert (server.browser, server.registered) == (1, 1)
+
+        # Once the folder is writable again, the untouched sign-in renews.
+        token_storage_path("srv", URL, config_dir=tmp_path).parent.chmod(0o700)
+        assert await session(can_prompt=False).call() == 200
+        assert server.sent_refresh == ["r1"]
+        # So do the sessions that were refused, also after a request that
+        # needed no lock: an earlier refusal must not outlive its cause.
+        for r in readers:
+            assert await r.call() == 200
+            assert await r.call() == 200
+        assert server.sent_refresh == ["r1"]
+        for n, r in enumerate(readers, start=2):
+            r.expire()
+            assert await r.call() == 200
+            assert server.sent_refresh[-1] == f"r{n}"
+        assert (server.browser, server.registered) == (1, 1)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("static", [False, True])
+def test_first_sign_in_in_a_read_only_folder_says_so(server, tmp_path: Path, static):
+    tmp_path.chmod(0o500)
+    try:
+        if os.access(tmp_path, os.W_OK):
+            pytest.skip("cannot drop write permission (running as root?)")
+        client = StaticOAuthClient("abc", 4321) if static else None
+        handler = build_oauth_provider(
+            "srv",
+            URL,
+            config_dir=tmp_path / "missing",
+            can_prompt=True,
+            timeout=10,
+            static_client=client,
+        )
+        assert handler is not None
+        try:
+
+            async def call(anonymous: bool) -> int:
+                server.anonymous = anonymous
+                async with httpx.AsyncClient(
+                    transport=httpx.MockTransport(server), auth=handler.provider
+                ) as client:
+                    return (await client.post(URL, json={})).status_code
+
+            assert asyncio.run(call(anonymous=True)) == 200
+            with pytest.raises(PermissionError, match="must be created"):
+                asyncio.run(call(anonymous=False))
+            assert handler.errors and "must be created" in str(handler.last_error)
+        finally:
+            close_oauth_provider(handler)
+    finally:
+        tmp_path.chmod(0o700)
+    assert (server.browser, server.registered, server.sent_refresh) == (0, 0, [])
+
+
+@pytest.mark.parametrize("known_expiry", [True, False])
+def test_unwritable_sign_in_lock_names_the_lock_not_the_folder(
+    server, session, tmp_path: Path, known_expiry
+):
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        path = token_storage_path("srv", URL, config_dir=tmp_path)
+        lock = path.with_name(f".{path.name}.sign-in.lock")
+        lock.chmod(0o400)
+        try:
+            if os.access(lock, os.W_OK):
+                pytest.skip("cannot drop write permission (running as root?)")
+            assert os.access(path.parent, os.W_OK)
+            if known_expiry:
+                reader = first
+                first.expire()
+            else:
+                reader = session(can_prompt=False)
+                server.access.clear()
+            with pytest.raises(PermissionError) as caught:
+                await reader.call()
+            assert caught.value.filename == str(lock)
+            assert str(lock) in str(caught.value)
+            assert reader.handler.errors == [caught.value]
+            assert server.sent_refresh == []
+            assert (server.browser, server.registered) == (1, 1)
+        finally:
+            lock.chmod(0o600)
+
+    asyncio.run(run())
+
+
+def test_static_client_write_lock_failure_stops_before_browser_consent(
+    server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The configured client changed, but its write sidecar cannot be opened."""
+    old = StaticOAuthClient("old-client", 4321)
+    path = token_storage_path("srv", URL, config_dir=tmp_path)
+    path = path.with_name(f"{path.stem}-static{path.suffix}")
+    asyncio.run(FileTokenStorage(path).set_client_info(old.client_info()))
+    lock = path.with_name(f".{path.name}.lock")
+    lock.chmod(0o400)
+    handler = None
+    try:
+        if os.access(lock, os.W_OK):
+            pytest.skip("cannot drop write permission (running as root?)")
+        assert os.access(path.parent, os.W_OK)
+        handler = build_oauth_provider(
+            "srv",
+            URL,
+            config_dir=tmp_path,
+            can_prompt=True,
+            static_client=StaticOAuthClient("new-client", 4321),
+        )
+        assert handler is not None
+
+        def no_consent(url: str) -> bool:
+            pytest.fail("must report the write-lock failure before opening a browser")
+
+        monkeypatch.setattr("gptme.mcp.oauth.webbrowser.open", no_consent)
+
+        async def call() -> None:
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(server), auth=handler.provider
+            ) as client:
+                await client.post(URL, json={})
+
+        with pytest.raises(PermissionError) as caught:
+            asyncio.run(call())
+        assert caught.value.filename == str(lock)
+        assert (server.browser, server.registered, server.sent_refresh) == (0, 0, [])
+        assert json.loads(path.read_text())["client_info"]["client_id"] == "old-client"
+    finally:
+        close_oauth_provider(handler)
+        lock.chmod(0o600)
+
+
+@pytest.mark.parametrize("anonymous", [True, False])
+def test_changed_static_client_does_not_mutate_cache_without_sign_in_lock(
+    server, tmp_path: Path, anonymous
+):
+    from mcp.shared.auth import OAuthToken
+
+    path = token_storage_path("srv", URL, config_dir=tmp_path)
+    path = path.with_name(f"{path.stem}-static{path.suffix}")
+    storage = FileTokenStorage(path)
+    asyncio.run(
+        storage.set_client_info(StaticOAuthClient("old-client", 4321).client_info())
+    )
+    asyncio.run(
+        storage.set_tokens(
+            OAuthToken(
+                access_token="old-access",
+                token_type="Bearer",
+                refresh_token="old-refresh",
+            )
+        )
+    )
+    original = path.read_bytes()
+    lock = path.with_name(f".{path.name}.sign-in.lock")
+    lock.touch(mode=0o400)
+    handler = None
+    try:
+        if os.access(lock, os.W_OK):
+            pytest.skip("cannot drop write permission (running as root?)")
+        assert os.access(path.parent, os.W_OK)
+        handler = build_oauth_provider(
+            "srv",
+            URL,
+            config_dir=tmp_path,
+            can_prompt=False,
+            static_client=StaticOAuthClient("new-client", 4321),
+        )
+        assert handler is not None
+        server.anonymous = anonymous
+
+        async def call() -> int:
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(server), auth=handler.provider
+            ) as client:
+                return (await client.post(URL, json={})).status_code
+
+        if anonymous:
+            assert asyncio.run(call()) == 200
+        else:
+            with pytest.raises(PermissionError, match="must be created"):
+                asyncio.run(call())
+        assert path.read_bytes() == original
+        assert (server.browser, server.registered, server.sent_refresh) == (0, 0, [])
+
+        # The same provider may record its client once it can take the lock.
+        lock.chmod(0o600)
+        server.anonymous = True
+        assert asyncio.run(call()) == 200
+        assert json.loads(path.read_text())["client_info"]["client_id"] == "new-client"
+    finally:
+        close_oauth_provider(handler)
+        lock.chmod(0o600)
