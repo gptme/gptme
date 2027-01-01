@@ -35,6 +35,8 @@ def test_get_static_model():
     ("name", "input_price", "output_price"),
     [
         ("claude-sonnet-5-5", 2, 10),
+        ("claude-opus-5", 5, 25),
+        ("claude-sonnet-5", 2, 10),
         ("claude-opus-5-5", 4, 20),
         ("claude-opus-5-6", 4, 20),
         ("claude-sonnet-5-6", 2, 10),
@@ -272,12 +274,12 @@ def test_get_model_openrouter_subprovider_suffix_not_in_static():
         ("anthropic", "claude-sonnet-5-5"),
         ("gemini", "gemini-4-hydrogen"),
         ("openrouter", "deepseek/deepseek-v4.1-flash"),
-        ("xai", "grok-4.6"),
+        ("xai", "grok-4.7"),
         ("deepseek", "deepseek-flash"),
         ("groq", "openai/gpt-oss-120b"),
         ("moonshot", "kimi-k3.1-pro"),
         ("openai-subscription", "gpt-6-astra"),
-        ("grok-subscription", "grok-4.6"),
+        ("grok-subscription", "grok-4.7"),
     ],
 )
 def test_get_recommended_model(provider, expected_model):
@@ -463,6 +465,37 @@ def test_custom_provider_without_default_model_says_how_to_name_one(monkeypatch)
         get_model("mycustom")
 
 
+def test_custom_provider_models_keep_markdown_default(monkeypatch):
+    from gptme.config import ProviderConfig, get_config
+
+    custom = ProviderConfig(
+        name="mycustom", base_url="http://127.0.0.1:9/v1", default_model="m1"
+    )
+    monkeypatch.setattr(get_config().user, "providers", [custom])
+
+    for name in ("mycustom", "mycustom/m1"):
+        meta = get_model(name)
+        assert meta.model == "mycustom/m1"
+        assert meta.default_tool_format is None
+
+
+def test_custom_provider_tool_format_override(monkeypatch):
+    from gptme.config import ProviderConfig, get_config
+
+    custom = ProviderConfig(
+        name="mycustom",
+        base_url="http://127.0.0.1:9/v1",
+        default_model="m1",
+        tool_format="tool",
+    )
+    monkeypatch.setattr(get_config().user, "providers", [custom])
+
+    for name in ("mycustom", "mycustom/m1"):
+        meta = get_model(name)
+        assert meta.model == "mycustom/m1"
+        assert meta.default_tool_format == "tool"
+
+
 def test_servers_without_a_key_count_as_configured(monkeypatch):
     """`models list --available` was empty for someone with only a local server."""
     from gptme.config import ProviderConfig, get_config
@@ -617,13 +650,32 @@ class TestClosestModelMatch:
         assert model.price_output > 0
 
     def test_unknown_anthropic_opus_uses_closest_opus(self):
-        """An unknown claude-opus variant should inherit from the latest known opus."""
+        """An unknown claude-opus variant should inherit from the nearest known opus."""
         model = get_model("anthropic/claude-opus-5-0")
         assert model.provider == "anthropic"
         assert model.context == 1_000_000
         assert model.supports_reasoning is True
-        # Opus is more expensive than sonnet
-        assert model.price_input == get_model("anthropic/claude-opus-5-5").price_input
+        # Not Opus 5.5, which is cheaper.
+        assert model.price_input == get_model("anthropic/claude-opus-5").price_input
+
+    @pytest.mark.parametrize(
+        ("unlisted", "borrowed"),
+        [
+            ("gemini/gemini-3.6-flash", "gemini/gemini-3.8-flash"),  # not flash-lite
+            ("gemini/gemini-3.6-flash-lite", "gemini/gemini-3.5-flash-lite"),
+            ("openai/gpt-5.4-codex", "openai/gpt-5.5"),  # not gpt-5.4-pro
+            ("openai/gpt-5.5-pro", "openai/gpt-5.4-pro"),
+            # Here -pro is the main model, not a dearer variant.
+            ("deepseek/deepseek-v5", "deepseek/deepseek-v4-pro"),
+            ("moonshot/kimi-k3.2-flash", "moonshot/kimi-k3.1-pro"),
+        ],
+    )
+    def test_unlisted_model_gets_the_price_of_its_own_tier(self, unlisted, borrowed):
+        got, want = get_model(unlisted), get_model(borrowed)
+        assert (got.price_input, got.price_output) == (
+            want.price_input,
+            want.price_output,
+        )
 
     def test_unknown_openai_gpt_uses_closest_gpt(self):
         """An unknown GPT model should inherit the closest version, not the newest cutoff."""
@@ -700,7 +752,7 @@ class TestClosestModelMatch:
     def test_next_major_borrows_newest_of_nearest_major(self):
         """Across a major gap, borrow the newest release of that major.
 
-        Component-wise distance ranks grok-4 (1, 0) ahead of grok-4.6 (1, 6)
+        Component-wise distance ranks grok-4 (1, 0) ahead of grok-4.7 (1, 7)
         and gpt-6-sol ahead of gpt-6.3-astra.
         """
         grok = get_model("xai/grok-5")
@@ -782,7 +834,7 @@ class TestClosestModelMatch:
         assert props["price_output"] == 1.2
 
     def test_fast_tier_borrows_fast_card(self, monkeypatch):
-        """fast is a tier: a current fast model is a better match than grok-4.6."""
+        """fast is a tier: a current fast model is a better match than grok-4.7."""
         card = {**MODELS["xai"]["grok-4.3"], "price_input": 0.2, "context": 2_000_000}
         monkeypatch.setitem(MODELS["xai"], "grok-4.4-fast", card)
         fast = get_model("xai/grok-5-fast")
@@ -793,7 +845,7 @@ class TestClosestModelMatch:
     def test_fast_name_without_a_current_fast_model(self):
         """xAI has retired its fast models, so the newest one is the estimate."""
         fast = get_model("xai/grok-5-fast")
-        newest = get_model("xai/grok-4.6")
+        newest = get_model("xai/grok-4.7")
         assert fast.price_input == newest.price_input
         assert fast.context == newest.context
 
@@ -818,7 +870,7 @@ class TestClosestModelMatch:
         _logged_warnings.clear()
         with caplog.at_level(logging.WARNING):
             get_model("xai/grok-5")
-        assert "using metadata from grok-4.6" in caplog.text
+        assert "using metadata from grok-4.7" in caplog.text
 
     @patch(
         "gptme.llm.models.listing._get_models_for_provider",
@@ -1373,3 +1425,72 @@ def test_list_models_available_says_when_a_provider_has_no_models(
     out = capsys.readouterr().out
     assert f"None: no matching models from {configured}." in out
     assert "onboard" not in out
+
+
+def test_custom_provider_tool_format_in_listing(monkeypatch):
+    from gptme.config import ProviderConfig, get_config
+    from gptme.llm.llm_openai import _openai_compatible_model_to_modelmeta
+
+    monkeypatch.setattr(
+        get_config().user,
+        "providers",
+        [
+            ProviderConfig(
+                name="mine",
+                base_url="http://127.0.0.1:9/v1",
+                default_model="m1",
+                tool_format="markdown",
+            ),
+            ProviderConfig(
+                name="plain", base_url="http://127.0.0.1:9/v1", default_model="m2"
+            ),
+        ],
+    )
+
+    def meta(name):
+        return _openai_compatible_model_to_modelmeta({"id": "m"}, name)
+
+    assert meta("mine").default_tool_format == "markdown"
+    assert meta("plain").default_tool_format == "tool"
+
+
+def test_custom_provider_invalid_tool_format_keeps_provider():
+    from gptme.config import ProviderConfig
+
+    provider = ProviderConfig(
+        name="mine",
+        base_url="http://127.0.0.1:9/v1",
+        default_model="m1",
+        tool_format="tools",
+    )
+    assert provider.base_url == "http://127.0.0.1:9/v1"
+    assert provider.tool_format is None
+
+
+def test_custom_provider_listing_keeps_existing_tool_when_unset():
+    from gptme.config import ProviderConfig, get_config
+    from gptme.llm.llm_openai import _openai_compatible_model_to_modelmeta
+
+    old = get_config().user.providers
+    try:
+        get_config().user.providers = [
+            ProviderConfig(
+                name="plain2", base_url="http://127.0.0.1:9/v1", default_model="m2"
+            )
+        ]
+        meta = _openai_compatible_model_to_modelmeta({"id": "m"}, "plain2")
+        assert meta.default_tool_format == "tool"
+    finally:
+        get_config().user.providers = old
+
+
+def test_custom_provider_nonstring_tool_format_keeps_provider():
+    from gptme.config import ProviderConfig
+
+    provider = ProviderConfig(
+        name="mine2",
+        base_url="http://127.0.0.1:9/v1",
+        tool_format=["tool"],  # type: ignore[arg-type]
+    )
+    assert provider.base_url == "http://127.0.0.1:9/v1"
+    assert provider.tool_format is None

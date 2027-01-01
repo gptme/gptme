@@ -147,7 +147,7 @@ Use Grok models with an xAI API key via ``xai/<model>``. Get a key at
 .. code-block:: sh
 
     export XAI_API_KEY="your-api-key"   # or: gptme '/account setup xai'
-    gptme "hello" -m xai/grok-4.6
+    gptme "hello" -m xai/grok-4.7
 
 .. _deepseek:
 
@@ -477,13 +477,14 @@ Access tokens are automatically refreshed before expiry, and refreshed tokens ar
 
 .. code-block:: sh
 
+    gptme "hello" -m grok-subscription/grok-4.7
     gptme "hello" -m grok-subscription/grok-4.6
-    gptme "hello" -m grok-subscription/grok-4.5
 
 **Available Models:**
 
-- ``grok-4.6`` - Current frontier model (500K context, vision, reasoning)
-- ``grok-4.5`` - Previous frontier model (500K context, vision, reasoning)
+- ``grok-4.7`` - Current default (500K context, vision, reasoning)
+- ``grok-4.6`` - Previous default (500K context, vision, reasoning)
+- ``grok-4.5`` - Older model (500K context, vision, reasoning)
 
 The subscription endpoint is OpenAI-compatible and supports native function calling (``--tool-format tool``).
 
@@ -507,7 +508,7 @@ Authenticate using the Device Flow command:
 
     gptme-auth login
 
-This opens your browser to approve access, then stores a token locally at ``~/.config/gptme/auth/gptme-cloud-<hash>.json``. Tokens are refreshed automatically.
+This opens your browser to approve access, then stores a token locally at ``~/.config/gptme/auth/gptme-cloud-<hash>.json``. The sign-in is not renewed automatically: when gptme says it has expired, run ``gptme-auth login`` again.
 
 **Usage:**
 

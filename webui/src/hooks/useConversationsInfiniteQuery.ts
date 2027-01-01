@@ -2,7 +2,8 @@ import { useInfiniteQuery } from '@tanstack/react-query';
 import { useApi } from '@/contexts/ApiContext';
 import { use$ } from '@legendapp/state/react';
 import type { ConversationSummary } from '@/types/conversation';
-import type { ConnectionConfig } from '@/utils/connectionConfig';
+import { isCloudApiBaseUrl, type ConnectionConfig } from '@/utils/connectionConfig';
+import { normalizeUrl, serverRegistry$ } from '@/stores/servers';
 
 /**
  * Canonical prefix for the conversations list query.
@@ -13,6 +14,8 @@ import type { ConnectionConfig } from '@/utils/connectionConfig';
  * never refreshed.
  */
 export const conversationsQueryKey = (baseUrl: string) => ['conversations', baseUrl] as const;
+
+const APP_PASS_PREFIX = 'gptme_pat_';
 
 /** Decode the `sub` claim of a JWT bearer token, or null if it isn't one. */
 function jwtSubject(token: string): string | null {
@@ -40,13 +43,32 @@ function jwtSubject(token: string): string | null {
  * is stable across the hourly token refresh, so a refresh keeps the list. Opaque
  * tokens (self-hosted servers) are scoped by a hash of the token itself: they
  * rarely rotate, and a different token may well be a different account.
+ *
+ * The one exception is the pass the gptme.ai app signs in with (`gptme_pat_…`): it is
+ * opaque and new at every sign-in, so hashing it would file the unsent message and the
+ * cached list under a key nothing reads after the person signs in again. When gptme.ai named
+ * the account at sign-in (stored with that very pass), the account is the scope, like a JWT's
+ * `sub`: another account on the same instance gets its own. A pass that nobody named the
+ * account for (an older server, a pass typed in by hand) stays hashed.
  */
 export function conversationsCredentialsScope(
-  config: Pick<ConnectionConfig, 'useAuthToken' | 'authToken'>
+  config: Pick<ConnectionConfig, 'useAuthToken' | 'authToken'> & { baseUrl?: string }
 ): string {
   if (!config.useAuthToken || !config.authToken) return 'anon';
+  const account = passAccountId(config.authToken, config.baseUrl);
+  if (account) return `user-${account}`;
   const subject = jwtSubject(config.authToken);
   return subject ? `user-${subject}` : `token-${tokenScopeHash(config.authToken)}`;
+}
+
+/** The account a gptme.ai app pass was made for, if the sign-in that stored it named one. */
+function passAccountId(token: string, baseUrl: string | undefined): string | null {
+  if (!token.startsWith(APP_PASS_PREFIX) || !baseUrl || !isCloudApiBaseUrl(baseUrl)) return null;
+  const normalized = normalizeUrl(baseUrl);
+  const server = serverRegistry$
+    .get()
+    .servers.find((s) => normalizeUrl(s.baseUrl) === normalized && s.passAccount?.token === token);
+  return server?.passAccount?.id ?? null;
 }
 
 /**

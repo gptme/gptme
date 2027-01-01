@@ -165,8 +165,13 @@ export function sameLogMessage(a: Message, b: Message): boolean {
   return a.role === b.role && Date.parse(at) === Date.parse(bt) && remainder(at) === remainder(bt);
 }
 
-function mergeAuthoritativeLogPrefix(conversationId: string, snapshot: Message[]): Message[] {
-  const local = conversations$.get(conversationId)!.data.log.get();
+/** The server's log with what this window knows about its rows, then the local rows it lacks. */
+export function mergeAuthoritativeLogPrefix(
+  conversationId: string,
+  snapshot: Message[]
+): Message[] {
+  // A chat opened by its address has no log here yet.
+  const local = conversations$.get(conversationId)?.data.log.get() ?? [];
   return [
     ...snapshot.map((entry, snapshotIndex) => {
       const previous = local.find((candidate) => sameLogMessage(candidate, entry));

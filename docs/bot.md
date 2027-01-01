@@ -80,9 +80,11 @@ The bot uses an LLM to determine which mode based on your prompt.
 
 ## Issue resolver (label-triggered)
 
-The action also has a `resolve` mode: add a label (by default `bot:resolve`) to
-an issue, and the bot reads the issue, implements a fix, and opens a draft PR.
-Only users on the `allowlist` can trigger it (the label-adder is checked).
+Add a label to an issue, and gptme reads the issue, implements a fix, and opens
+a draft PR. For this, use the resolver workflow in
+[gptme-contrib](https://github.com/gptme/gptme-contrib/tree/master/scripts/github_isolated_resolver)
+rather than the action above. It runs the agent in a sandbox without a GitHub
+token, and a separate job checks the resulting patch and opens the PR:
 
 ```yaml
 name: gptme-bot
@@ -93,27 +95,22 @@ on:
 
 permissions:
   contents: write
-  issues: write
   pull-requests: write
 
 jobs:
   resolve:
-    if: github.event.label.name == 'bot:resolve'
-    # one resolver run per issue; job-level so other labels can't replace it
-    concurrency:
-      group: gptme-bot-${{ github.event.issue.number }}
-      cancel-in-progress: false
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: gptme/gptme/.github/actions/bot@master
-        with:
-          mode: resolve
-          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          allowlist: "your-username"
+    # without this line, anyone who can label issues can start a run
+    if: github.event.sender.login == 'your-username'
+    uses: gptme/gptme-contrib/.github/workflows/issue-resolver.yml@<commit SHA>
+    with:
+      trigger-label: "bot:resolve"
+    secrets:
+      # an Anthropic or OpenRouter key, ideally with a spend limit
+      gptme-provider-key: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
+
+The repository also needs **Settings → Actions → General → Allow GitHub Actions
+to create and approve pull requests**.
 
 A label trigger is cheaper than a comment trigger: GitHub can't filter
 `issue_comment` events by their text, so a workflow that triggers on comments
@@ -175,6 +172,8 @@ repository itself uses only the label trigger.
 - Large refactors spanning many files
 
 ## Security Considerations
+
+These points are about the action's `@gptme` comment mode. For the label-triggered resolver, see [its limits](https://github.com/gptme/gptme-contrib/tree/master/scripts/github_isolated_resolver#limits), and keep the example's `if:` so that only you can start it.
 
 1. **Allowlist** - Only users on the allowlist can trigger the bot
 2. **Permissions** - The bot can push branches and write to issues and PRs, so protect your allowlist

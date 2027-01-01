@@ -20,7 +20,12 @@ pytest.importorskip(
     "ipykernel", reason="ipykernel not installed (pip install 'gptme[kernel]')"
 )
 
-from gptme.tools.python_kernel import BridgeServer, KernelBackend, reset_backend
+from gptme.tools.python_kernel import (
+    BridgeServer,
+    KernelBackend,
+    _shorten_traceback,
+    reset_backend,
+)
 
 
 @pytest.fixture
@@ -57,6 +62,42 @@ def test_kernel_execute_stdout(backend):
     result = backend.execute('print("hello kernel")')
     assert "hello kernel" in result.stdout
     assert result.error is None
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("call", ["exit()", "quit()"])
+def test_kernel_exit_ends_the_cell_only(backend, call):
+    """ipykernel's own exit ends the process a few cells later."""
+    backend.execute("kept = 41")
+    pid = backend.execute("import os; os.getpid()").result_text
+    result = backend.execute(f"print('before')\n{call}\nprint('after')")
+    assert result.error is not None
+    assert result.error["ename"] == "SystemExit"
+    assert result.stdout.strip() == "before"
+    for _ in range(5):
+        assert backend.execute("kept + 1").result_text == "42"
+    assert backend.execute("os.getpid()").result_text == pid
+
+
+@pytest.mark.slow
+def test_kernel_shows_help_for_a_question_mark(backend):
+    assert "number of items in a container" in backend.execute("len?").stdout
+
+
+@pytest.mark.slow
+def test_kernel_shortens_the_traceback_of_endless_recursion(backend):
+    result = backend.execute("def f(n): return f(n + 1)\nf(0)")
+    assert result.error is not None
+    traceback = "\n".join(result.error["traceback"])
+    assert "frames omitted" in traceback
+    assert "----> 2 f(0)" in traceback
+    assert traceback.rstrip().endswith("maximum recursion depth exceeded")
+    assert len(traceback) < 5000
+
+
+def test_a_normal_traceback_is_kept_whole():
+    entries = [f"frame {i}" for i in range(30)]
+    assert _shorten_traceback(entries) == entries
 
 
 @pytest.mark.slow
@@ -631,6 +672,62 @@ def test_kernel_shows_every_message_of_a_cell(backend):
     assert result.result_text is None
     assert result.stdout.strip() == "saved"
     assert [m.content for m in backend._bridge.messages] == ["picture a", "picture b"]
+
+
+@pytest.mark.parametrize("many", [False, True])
+def test_kernel_shows_a_helper_message_once(backend, many):
+    from gptme.message import Message
+
+    def look():
+        message = Message("system", "line one\nline two")
+        return [message] if many else message
+
+    backend.register_bridge_function(look)
+    result = backend.execute("look()")
+    assert result.error is None
+    assert result.result_text is None
+    assert len(backend._bridge.messages) == 1
+
+    # Kept in a variable, it is still shown when a later cell asks for it.
+    backend.execute("kept = look()")
+    result = backend.execute("kept")
+    assert result.error is None
+    assert result.result_text is None
+    assert [m.content for m in backend._bridge.messages] == ["line one\nline two"]
+    assert all(isinstance(m, Message) for m in backend._bridge.messages)
+
+    # Beside a new one, only the kept one still has to be delivered.
+    if not many:
+        assert backend.execute("[kept, look()]").result_text is None
+        assert len(backend._bridge.messages) == 2
+
+
+def test_kernel_helper_message_can_be_passed_to_another_helper(backend):
+    from gptme.message import Message
+
+    def look():
+        return Message("system", "line one")
+
+    def shout(message):
+        return message.content.upper()
+
+    backend.register_bridge_function(look)
+    backend.register_bridge_function(shout)
+    result = backend.execute("shout(look())")
+    assert result.error is None
+    assert result.result_text == "'LINE ONE'"
+
+
+def test_kernel_prints_the_content_of_a_helper_message(backend):
+    from gptme.message import Message
+
+    def look():
+        return Message("system", "line one\nline two")
+
+    backend.register_bridge_function(look)
+    result = backend.execute("print(look())")
+    assert result.error is None
+    assert result.stdout.strip() == "line one\nline two"
 
 
 @pytest.mark.slow

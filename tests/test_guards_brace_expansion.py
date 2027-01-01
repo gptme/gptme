@@ -12,6 +12,12 @@ from gptme.guards.secret_path import reads_secret
 from gptme.tools.shell_validation import is_allowlisted
 
 
+@pytest.fixture
+def gnu_grep(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The rules of GNU grep, also when the tests run on a Mac."""
+    monkeypatch.setattr(_secret_reach, "_MAY_BE_BSD_GREP", False)
+
+
 def _bash_words(text: str, option: str) -> str:
     script = f"set -f {option}; X=v; printf '<%s>' {text}"
     return subprocess.run(
@@ -220,6 +226,7 @@ def test_braces_that_reach_a_secret_file(folder: Path, command: str) -> None:
     assert not is_allowlisted(command, cwd=folder)
 
 
+@pytest.mark.usefixtures("gnu_grep")
 @pytest.mark.parametrize(
     "command",
     [

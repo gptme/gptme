@@ -216,3 +216,40 @@ def test_build_index_and_recover_roundtrip():
             assert content == messages[i]["content"]
     finally:
         path.unlink()
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"null\n",
+        b"123\n",
+        b'["content"]\n',
+        b'"content"\n',
+    ],
+)
+def test_recover_from_master_context_non_object_json(payload: bytes, tmp_path: Path):
+    """Non-object JSON payloads should raise ValueError rather than TypeError."""
+    path = tmp_path / "conversation.jsonl"
+    path.write_bytes(payload)
+    byte_range = MessageByteRange(message_idx=0, byte_start=0, byte_end=len(payload))
+
+    with pytest.raises(ValueError, match="has no 'content' field"):
+        recover_from_master_context(path, byte_range)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b'{"role": "user", "content": null}\n',
+        b'{"role": "user", "content": ["a", "b"]}\n',
+        b'{"role": "user", "content": 42}\n',
+    ],
+)
+def test_recover_from_master_context_non_string_content(payload: bytes, tmp_path: Path):
+    """Non-string 'content' values should raise ValueError rather than violate -> str."""
+    path = tmp_path / "conversation.jsonl"
+    path.write_bytes(payload)
+    byte_range = MessageByteRange(message_idx=0, byte_start=0, byte_end=len(payload))
+
+    with pytest.raises(ValueError, match="has non-string 'content' field"):
+        recover_from_master_context(path, byte_range)

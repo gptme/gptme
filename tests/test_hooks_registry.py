@@ -9,6 +9,7 @@ gptme/hooks/registry.py.
 import logging
 import threading
 import unittest.mock
+from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
@@ -145,6 +146,41 @@ class TestRegistration:
         hooks = registry.get_hooks(HookType.SESSION_START)
         assert len(hooks) == 1
         assert hooks[0].async_mode is True
+
+    @pytest.mark.parametrize("async_mode", [False, True])
+    @pytest.mark.parametrize("hook_kind", ["coroutine", "async_generator"])
+    def test_register_rejects_async_functions(
+        self, async_mode: bool, hook_kind: str
+    ) -> None:
+        async def coroutine_hook() -> None:
+            return None
+
+        async def generator_hook() -> AsyncIterator[Message]:
+            yield Message("system", "unsupported")
+
+        func: Any = coroutine_hook if hook_kind == "coroutine" else generator_hook
+        registry = HookRegistry()
+        with pytest.raises(TypeError, match="unsupported-hook.*async def"):
+            registry.register(
+                "unsupported-hook", HookType.SESSION_START, func, async_mode=async_mode
+            )
+        assert registry.get_hooks(HookType.SESSION_START) == []
+
+    def test_rejecting_async_function_preserves_existing_hook(self) -> None:
+        registry = HookRegistry()
+        original = _make_noop_hook()
+        registry.register("existing-hook", HookType.SESSION_START, original)
+
+        async def unsupported() -> None:
+            return None
+
+        func: Any = unsupported
+        with pytest.raises(TypeError, match="existing-hook.*async def"):
+            registry.register("existing-hook", HookType.SESSION_START, func)
+
+        hooks = registry.get_hooks(HookType.SESSION_START)
+        assert len(hooks) == 1
+        assert hooks[0].func is original
 
     def test_register_replaces_existing_same_name(self):
         registry = HookRegistry()
@@ -1064,3 +1100,41 @@ class TestEdgeCases:
         assert len(messages) == 2
         assert messages[0].content == "valid message"
         assert messages[1].content == "another valid"
+
+
+def test_async_hook_does_not_swallow_typeerror(caplog):
+    """TypeError raised inside an async generator hook body must be logged, not swallowed (#7739)."""
+    import logging
+    import time
+
+    reg = HookRegistry()
+
+    def buggy_async_hook(*args, **kwargs):
+        if False:
+            yield None
+        _ = None + 1  # type: ignore[operator]
+
+    reg.register(
+        name="buggy-async",
+        hook_type=HookType.SESSION_START,
+        func=buggy_async_hook,
+        async_mode=True,
+    )
+
+    def hook_error_logged() -> bool:
+        return any(
+            "buggy-async" in r.getMessage() and "Error in async hook" in r.getMessage()
+            for r in caplog.records
+        )
+
+    with caplog.at_level(logging.ERROR, logger="gptme.hooks.registry"):
+        list(reg.trigger(HookType.SESSION_START))
+        # The hook runs in a background thread: wait for its own message, since
+        # another thread may log something first
+        deadline = time.monotonic() + 5
+        while not hook_error_logged() and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+    assert hook_error_logged(), (
+        f"Expected error log for buggy-async, got: {[r.message for r in caplog.records]}"
+    )

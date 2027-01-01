@@ -1081,18 +1081,18 @@ class TestRunFullPrecommitChecks:
         tmp_path: Path,
         monkeypatch,
     ):
-        """Catches unexpected exceptions."""
+        """An unexpected exception is reported and blocks autocommit."""
         monkeypatch.chdir(tmp_path)
         (tmp_path / ".pre-commit-config.yaml").write_text("repos: []")
         mock_mods.return_value = True
         mock_checks.side_effect = RuntimeError("unexpected")
         manager = MagicMock()
         with _mock_config({"GPTME_CHECK": "true"}), _mock_which():
-            msgs = list(run_full_precommit_checks(manager))
-        assert len(msgs) == 1
-        msg = msgs[0]
+            msg, stop = run_full_precommit_checks(manager)
         assert isinstance(msg, Message)
         assert "failed" in msg.content.lower()
+        assert not msg.hide  # or the turn ends without a reason
+        assert isinstance(stop, StopPropagation)
 
 
 # ── TestToolSpec ──────────────────────────────────────────────────────────
@@ -1245,6 +1245,14 @@ def test_finished_process_can_disappear_while_reading_stat(monkeypatch):
 
     monkeypatch.setattr(Path, "read_text", gone)
     assert not _is_running(123)
+
+
+def test_hook_output_in_another_encoding_keeps_its_result(tmp_path: Path) -> None:
+    """A hook prints the offending line of a Latin-1 file as it is."""
+    code = r"import sys; sys.stdout.buffer.write(b'a.py:2:print(\xfc)\n'); sys.exit(1)"
+    result = _run_runner([sys.executable, "-c", code], cwd=tmp_path, timeout=30)
+    assert result.returncode == 1
+    assert "a.py:2:print(" in result.stdout
 
 
 @pytest.mark.slow

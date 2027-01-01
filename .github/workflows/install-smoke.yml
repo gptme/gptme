@@ -76,16 +76,10 @@ jobs:
           echo "${PIPX_BIN_DIR:-$HOME/.local/bin}" >> "$GITHUB_PATH"
 
       - name: gptme on PATH
-        # Gates on every OS, including Windows PR runs: it is the first command
-        # to use the PATH entry the install step wrote, so "command not found"
-        # must not be hidden by the tolerated cp1252 failure below.
+        # The first command to use the PATH entry the install step wrote.
         run: gptme --version
 
       - name: First run without an API key
-        # Published 0.39.0 crashes `gptme --help` on Windows (cp1252, fixed in
-        # #6933). A PR cannot change what is on PyPI, so report it on PR runs;
-        # the nightly run fails until a release includes the fix.
-        continue-on-error: ${{ github.event_name == 'pull_request' && matrix.os == 'windows-latest' }}
         run: |
           set -x
           gptme --help > /dev/null
@@ -97,26 +91,6 @@ jobs:
         continue-on-error: true
         run: gptme-doctor
 
-      - name: Look up known-broken releases
-        id: known
-        # On Windows these releases cannot run any shell command (fixed in
-        # #7203). The list names versions, so the first release after them is
-        # checked strictly without anyone editing this file.
-        run: |
-          set -euo pipefail
-          version=$(gptme --version | tr -d '\r')
-          echo "Installed: $version"
-          broken=false
-          if [ "$RUNNER_OS" = Windows ]; then
-            case "$version" in
-              0.39.0 | 0.40.0 | 0.40.1 | 0.40.2)
-                broken=true
-                echo "::warning::gptme $version cannot run shell commands on Windows (fixed in #7203); a failure below does not fail this job"
-                ;;
-            esac
-          fi
-          echo "broken=$broken" >> "$GITHUB_OUTPUT"
-
       - name: Fetch the tool call script
         uses: actions/checkout@v7
         with:
@@ -124,25 +98,25 @@ jobs:
           sparse-checkout: scripts
 
       - name: First tool call
-        continue-on-error: ${{ steps.known.outputs.broken == 'true' }}
         # A broken shell tool can restart forever instead of exiting.
         timeout-minutes: 3
         run: bash scripts/smoke_first_tool_call.sh
 
   clean-machine:
-    # The hosted images above come with Python and a compiler. This container has
-    # neither, so uv downloads its own Python and every dependency needs a wheel.
-    name: ${{ matrix.method }} in a clean ubuntu:24.04
+    # The hosted images above come with Python and a compiler. These containers
+    # don't, or have a Python that is too old (Ubuntu 22.04: 3.10), so uv brings
+    # its own Python and every dependency needs a wheel, on Alpine for musl.
+    name: ${{ matrix.method }} in a clean ${{ matrix.image }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
+        method: [install.sh]
+        image: ["ubuntu:24.04", "ubuntu:22.04", "fedora:latest", "alpine:latest"]
         include:
           - method: uv
-            install: curl -LsSf https://astral.sh/uv/install.sh | sh && ~/.local/bin/uv tool install gptme
-          - method: install.sh
-            install: curl -sSf https://gptme.ai/install.sh | sh -s -- --yes
+            image: ubuntu:24.04
     steps:
       - uses: actions/checkout@v7
         with:
@@ -151,12 +125,28 @@ jobs:
 
       - name: Install gptme, then run the first tool call
         env:
-          INSTALL: ${{ matrix.install }}
+          IMAGE: ${{ matrix.image }}
+          METHOD: ${{ matrix.method }}
         run: |
-          docker run --rm -e INSTALL -v "$PWD/scripts/smoke_first_tool_call.sh:/smoke.sh:ro" ubuntu:24.04 bash -c '
-            set -euo pipefail
-            apt-get update -qq
-            apt-get install -y -qq curl ca-certificates >/dev/null
+          set -euo pipefail
+          # Each image installs what the container script itself needs (bash,
+          # curl, CA bundle) instead of trusting the base image to carry it.
+          case "$IMAGE" in
+            ubuntu:22.04) prepare='apt-get update -qq && apt-get install -y -qq curl ca-certificates python3 >/dev/null' ;;
+            ubuntu:*) prepare='apt-get update -qq && apt-get install -y -qq curl ca-certificates >/dev/null' ;;
+            fedora:*) prepare='dnf install -y -q bash curl ca-certificates >/dev/null' ;;
+            alpine:*) prepare='apk add -q bash curl ca-certificates' ;;
+            *) echo "no setup for $IMAGE" >&2; exit 1 ;;
+          esac
+          case "$METHOD" in
+            uv) install='curl -LsSf https://astral.sh/uv/install.sh | sh && ~/.local/bin/uv tool install gptme' ;;
+            install.sh) install='curl -sSf https://gptme.ai/install.sh | sh -s -- --yes' ;;
+            *) echo "no install command for $METHOD" >&2; exit 1 ;;
+          esac
+          docker run --rm -e PREPARE="$prepare" -e INSTALL="$install" \
+            -v "$PWD/scripts/smoke_first_tool_call.sh:/smoke.sh:ro" "$IMAGE" sh -c '
+            set -eu
+            sh -c "$PREPARE"
             bash -o pipefail -c "$INSTALL"
             export PATH="$HOME/.local/bin:$PATH"
             bash /smoke.sh

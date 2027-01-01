@@ -4,13 +4,14 @@ import { useToast } from '@/components/ui/use-toast';
 import type { Message, StreamingMessage } from '@/types/conversation';
 import { conversationTurnActions, ownDeliveredSteer } from '@/utils/conversationTurnActions';
 import type { ChatOptions, PickedModel } from '@/components/ChatInput';
-import { DEMO_AGENT, demoConversations, getDemoMessages } from '@/democonversations';
+import { demoConversations } from '@/democonversations';
 import { isDemoMode } from '@/utils/connectionConfig';
 import { serverRegistry$ } from '@/stores/servers';
 import { getClientForServer } from '@/stores/serverClients';
 import { use$ } from '@legendapp/state/react';
 import {
   conversations$,
+  getDemoData,
   updateConversation,
   updateConversationData,
   setGenerating,
@@ -58,6 +59,7 @@ import {
   getApiErrorPresentation,
   isProviderRefusalTitle,
   getClientGeneration,
+  mergeAuthoritativeLogPrefix,
   sameLogMessage,
 } from '@/utils/api';
 import {
@@ -76,7 +78,7 @@ import * as hostAnalytics from '@/lib/hostAnalytics';
 import { markLastReplyInterrupted } from '@/lib/interruptedReply';
 import { reconcileExecutingTool, toAnnouncedTool, trackToolTurn } from '@/lib/toolSnapshots';
 import { makeRoomForStream, showOnScreen } from '@/utils/backgroundStreams';
-import { cancelUnattendedLoad, keepLoading } from '@/lib/unattendedLoads';
+import * as chatLoads from '@/lib/unattendedLoads';
 import { useGenerationErrorToast } from '@/hooks/useGenerationErrorToast';
 import { useOlderMessages } from '@/hooks/useOlderMessages';
 
@@ -286,7 +288,7 @@ export function useConversation(conversationId: string, serverId?: string) {
 
   // Load conversation data and connect to event stream
   useEffect(() => {
-    cancelUnattendedLoad(conversationId);
+    chatLoads.cancelUnattendedLoad(conversationId);
     // A credential refresh swaps the pooled client (serverClients.ts disposes the
     // replaced one), closing its stream while the conversation still reports
     // "connected". The generation stored by the subscription then no longer
@@ -302,27 +304,21 @@ export function useConversation(conversationId: string, serverId?: string) {
     if (!isConnected || stillConnectedOnThisClient) return;
     let cancelled = false;
     let left = false;
-    // Once its page was left, a load only goes on for a first step that is still
-    // to come: not for a chat that was stopped, deleted or never created.
-    const isCancelled = () => cancelled || (left && !conversation$?.needsInitialStep.peek());
+    let heldWhenLeft = false;
+    // Once its page was left, a load only goes on for a step that is still to come (the
+    // first one, or that of a message sent before leaving): not for a chat that was
+    // stopped, deleted or never created.
+    const isCancelled = () =>
+      cancelled ||
+      (left &&
+        !conversation$?.needsInitialStep.peek() &&
+        !(heldWhenLeft && chatLoads.isHeldOpen(conversationId)));
     const loadAndConnect = async () => {
       try {
         // Check if this is a demo conversation
-        const demoConv = demoConversations.find((conv) => conv.id === conversationId);
-        if (demoConv) {
-          // Initialize with demo data
-          const messages = getDemoMessages(demoConv.id);
-          updateConversation(conversationId, {
-            data: {
-              id: conversationId,
-              name: demoConv.name,
-              log: messages,
-              logfile: conversationId,
-              branches: {},
-              workspace: demoConv.workspace || '/demo/workspace',
-              agent: DEMO_AGENT,
-            },
-          });
+        const demoData = getDemoData(conversationId);
+        if (demoData) {
+          updateConversation(conversationId, { data: demoData });
           return;
         }
 
@@ -335,12 +331,19 @@ export function useConversation(conversationId: string, serverId?: string) {
         if (!isWindowHydrated) {
           // Only load from API if we don't already have conversation data
           try {
-            const data = await api.getConversation(conversationId, { limit: 50 });
+            // Detached: a message sent before the history is there must not abort it.
+            const data = await api.getConversation(
+              conversationId,
+              { limit: 50 },
+              { detached: true }
+            );
             if (isCancelled()) return;
 
             // Paint history as soon as it arrives; optional model/config loading
             // must not add another network round trip to the visible transcript.
-            updateConversationData(conversationId, data);
+            // Keep a message that was sent while it was on its way.
+            const log = mergeAuthoritativeLogPrefix(conversationId, data.log);
+            updateConversationData(conversationId, { ...data, log });
             updateConversation(conversationId, { loadError: null });
 
             // Also load the chat config
@@ -1132,13 +1135,17 @@ export function useConversation(conversationId: string, serverId?: string) {
       }
     };
 
-    void loadAndConnect();
+    // A new chat is there already; its load waits for the server to create it.
+    const needsHistory = conversation$?.isWindowHydrated?.peek() !== true;
+    const load = loadAndConnect();
+    if (needsHistory) chatLoads.trackOpening(conversationId, isCancelled, load);
 
     // Cleanup function - only disconnect if page is being unloaded
     return () => {
       left = true;
+      heldWhenLeft = chatLoads.isHeldOpen(conversationId);
       if (document.hidden) cancelled = true;
-      else if (!isCancelled()) keepLoading(conversationId, () => (cancelled = true));
+      else if (!isCancelled()) chatLoads.keepLoading(conversationId, () => (cancelled = true));
       if (document.hidden) {
         api.closeEventStream(conversationId);
         setConnected(conversationId, false);
@@ -1265,7 +1272,9 @@ export function useConversation(conversationId: string, serverId?: string) {
       // Add message to conversation (optimistic)
       addMessage(conversationId, userMessage);
 
-      await sendOrResumeMessage(userMessage, options, epoch, false);
+      await chatLoads.holdOpen(conversationId, () =>
+        sendOrResumeMessage(userMessage, options, epoch, false)
+      );
     });
   };
 
@@ -1399,6 +1408,9 @@ export function useConversation(conversationId: string, serverId?: string) {
       if (generationIsStale(epoch)) return;
       // e.g. /skills list: the command already answered the user.
       if (!awaitingReply) return;
+      if (chatLoads.isOpening(conversationId)) {
+        if (!(await chatLoads.whenOpened(conversationId, () => generationIsStale(epoch)))) return;
+      }
 
       // Start generation. The message is already persisted, so a 409 here
       // (server still finalizing a previous step) must retry step() only —

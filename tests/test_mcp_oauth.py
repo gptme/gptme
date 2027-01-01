@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import http.client
 import json
 import os
 import socket
 import threading
+import time
 import urllib.error
 import urllib.request
 from typing import TYPE_CHECKING
@@ -177,6 +179,18 @@ def _get(url: str) -> int:
         return int(e.code)
 
 
+def test_closing_listeners_does_not_wait_for_a_poll(monkeypatch):
+    """Ending a session closes one listener per MCP server with OAuth."""
+    # The test suite shortens this interval; a user has the half second.
+    monkeypatch.setattr("socketserver.BaseServer.serve_forever.__defaults__", (0.5,))
+    receivers = [LoopbackReceiver() for _ in range(8)]
+    start = time.monotonic()
+    for receiver in receivers:
+        receiver.close()
+    assert time.monotonic() - start < 1
+    assert not any(receiver._thread.is_alive() for receiver in receivers)
+
+
 def test_loopback_receiver_returns_code_and_state():
     receiver = LoopbackReceiver()
     try:
@@ -266,6 +280,20 @@ def test_idle_connection_does_not_block_the_callback():
         thread.join(timeout=5)
     finally:
         idle.close()
+        receiver.close()
+
+
+def test_request_without_a_code_does_not_end_the_sign_in():
+    receiver = LoopbackReceiver()
+    redirect = urlsplit(receiver.redirect_uri)
+    try:
+        for query, status in [("", 400), ("?code=ok&state=s", 200)]:
+            conn = http.client.HTTPConnection(str(redirect.hostname), redirect.port)
+            conn.request("GET", redirect.path + query)
+            assert conn.getresponse().status == status
+            conn.close()
+        assert asyncio.run(receiver.wait(10)) == ("ok", "s")
+    finally:
         receiver.close()
 
 

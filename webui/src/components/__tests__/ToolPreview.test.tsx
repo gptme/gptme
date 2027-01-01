@@ -1,4 +1,6 @@
 import '@testing-library/jest-dom';
+import fs from 'fs';
+import path from 'path';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ToolPreview } from '../ToolPreview';
 import type { ToolUse } from '@/types/conversation';
@@ -204,5 +206,46 @@ describe('a save over an existing file', () => {
     );
     expect(container.querySelector('pre')?.textContent).toBe('a = 1');
     expect(screen.queryByRole('button', { name: 'Show whole file' })).not.toBeInTheDocument();
+  });
+});
+
+// The same examples as the terminal UI's test (gptme/gptme#7862).
+describe('a native call with its text in `content`', () => {
+  const { cases } = JSON.parse(
+    fs.readFileSync(
+      path.resolve(__dirname, '../../../../tests/fixtures/tool_content_previews.json'),
+      'utf8'
+    )
+  ) as {
+    cases: {
+      name: string;
+      tool: string;
+      kwargs: Record<string, unknown>;
+      text: string | null;
+      other: Record<string, unknown>;
+    }[];
+  };
+  const render_ = (tool: string, kwargs: Record<string, unknown>) =>
+    render(<ToolPreview toolUse={{ tool, args: null, content: null, kwargs }} />).container;
+  const text = (container: HTMLElement) =>
+    [...container.querySelectorAll('pre')].map((pre) => pre.textContent);
+
+  it.each(cases)('$name', ({ tool, kwargs, text: expected, other }) => {
+    const before = JSON.stringify(kwargs);
+    const container = render_(tool, kwargs);
+    const others = Object.keys(other).length ? [JSON.stringify(other, null, 2)] : [];
+    expect(text(container)).toEqual([...others, expected ?? JSON.stringify(kwargs, null, 2)]);
+    expect(container.querySelector('b')).toBeNull();
+    expect(JSON.stringify(kwargs)).toBe(before);
+  });
+
+  it('shows a new file as its text, with its path', () => {
+    const container = render_('save', { path: 'a.py', content: 'import a\n' });
+    expect(text(container)).toEqual([JSON.stringify({ path: 'a.py' }, null, 2), 'import a\n']);
+  });
+
+  it.each(['command', 'code', 'patch'])('keeps the JSON when there is also a %s', (key) => {
+    const kwargs = { [key]: 'x', content: 'hello' };
+    expect(text(render_('sample_plugin', kwargs))).toEqual([JSON.stringify(kwargs, null, 2)]);
   });
 });

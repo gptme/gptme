@@ -194,8 +194,9 @@ def paste_text() -> str | None:
         if platform.system() == "Linux":
             installed = get_installed_programs(("xclip", "wl-paste"))
             if "wl-paste" in installed:
+                # wl-paste ends the text with a newline of its own by default
                 result = subprocess.run(
-                    ["wl-paste"],
+                    ["wl-paste", "--no-newline"],
                     capture_output=True,
                     text=True,
                     check=False,

@@ -212,54 +212,6 @@ def anthropic_cache_cold_warning(
     )
 
 
-def cache_cold_warning_hook(
-    messages: list[Message],
-    **kwargs: Any,
-) -> Generator[Message | StopPropagation, None, None]:
-    """Emit warning when Anthropic prompt cache is likely cold.
-
-    Anthropic's prompt cache has a 5-minute TTL. After 5 minutes of inactivity,
-    the next turn pays a full cache-miss cost. This hook detects the gap and
-    warns the user before the cold-start turn is generated.
-
-    Only warns if:
-    - There has been at least one prior Anthropic turn (cache had a chance to warm)
-    - The gap since the last Anthropic turn exceeds the 5-minute TTL
-
-    Yields:
-        Nothing — warning is stored for later injection via inject_pending_warning
-    """
-    costs = CostTracker.get_session_costs()
-    if not costs or not costs.entries:
-        return
-
-    # Filter for Anthropic entries
-    anthropic_entries = [e for e in costs.entries if e.model.startswith("anthropic/")]
-    if not anthropic_entries:
-        return  # No Anthropic turns yet — nothing to warm up
-
-    # Only warn when cache was actually written; uncached requests have nothing cold
-    if not any(e.cache_creation_tokens > 0 for e in anthropic_entries):
-        return
-
-    last_ts = max(e.timestamp for e in anthropic_entries)
-    age = time.time() - last_ts
-
-    if age > ANTHROPIC_CACHE_TTL_SECS:
-        warning_text = (
-            f"<system_warning>Anthropic prompt cache likely cold "
-            f"({age / 60:.0f} min since last turn, TTL=5 min) — "
-            f"next turn may incur higher cost</system_warning>"
-        )
-        _pending_warning_var.set(warning_text)
-        logger.info(
-            f"Anthropic cache cold warning: {age / 60:.0f} min since last turn "
-            f"(TTL=5 min)"
-        )
-
-    yield from ()
-
-
 def session_start_cost_tracking(
     logdir: Path, workspace: Path | None, initial_msgs: list[Message]
 ) -> Generator[Message | StopPropagation, None, None]:
@@ -470,12 +422,6 @@ def register() -> None:
         priority=10,  # High priority to initialize early
     )
     register_hook(
-        "cost_awareness.cache_cold_warning",
-        HookType.GENERATION_PRE,
-        cache_cold_warning_hook,
-        priority=7,  # Must run before inject_pending_warning (priority=5) so warning is set before injection
-    )
-    register_hook(
         "cost_awareness.turn_start",
         HookType.TURN_PRE,
         record_turn_start_costs,
@@ -491,7 +437,7 @@ def register() -> None:
         "cost_awareness.inject_warning",
         HookType.GENERATION_PRE,
         inject_pending_warning,
-        priority=5,  # Runs after cache_cold_warning (priority=7) to inject any pending warning
+        priority=5,
     )
     register_hook(
         "cost_awareness.session_end",

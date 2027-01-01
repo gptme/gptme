@@ -242,7 +242,7 @@ class TestNativeTransportCoordinateScaling(unittest.TestCase):
         called_with: list[tuple[int, int]] = []
 
         def fake_xdotool(cmd: str, display: str) -> str:
-            # Extract the x,y from "mousemove --sync X Y"
+            # Extract the x,y from "mousemove X Y"
             parts = cmd.split()
             called_with.append((int(parts[-2]), int(parts[-1])))
             return ""

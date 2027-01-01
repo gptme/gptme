@@ -89,9 +89,11 @@ def execute_recall(
         raw = kwargs.get(name)
         if raw is None and args and len(args) > position:
             raw = args[position]
+        if raw is None or isinstance(raw, bool):
+            return default
         try:
-            return int(raw) if raw is not None else default
-        except ValueError:
+            return int(raw)
+        except (TypeError, ValueError, OverflowError):  # 1e400 is valid JSON
             return default
 
     result_id = _int("result_id", 0, 0)

@@ -15,12 +15,44 @@ from functools import lru_cache
 
 logger = logging.getLogger(__name__)
 
+# A letter or digit of a script that puts spaces between words (Latin, Greek,
+# Cyrillic). Chinese, Japanese, Thai and others are written without spaces, so
+# the character before a word says nothing about where the word starts there.
+# (?-i:) keeps IGNORECASE from widening the ranges; U+212A is the Kelvin sign,
+# which _ascii_folded turns into "k".
+# U+0300-U+036F are accents stored as their own character, as in macOS file names.
+_WORD_CHAR = r"(?-i:(?=[\x00-\u052f\u1e00-\u1fff\u212a])[^\W_]|[\u0300-\u036f])"
+_is_word_char = re.compile(_WORD_CHAR).match
+
+
+def _at_word_start(text: str, start: int) -> bool:
+    """Whether no letter or digit comes right before offset ``start``."""
+    return start == 0 or _is_word_char(text, start - 1) is None
+
+
+def _find_word_start(needle: str, text: str) -> bool:
+    """Whether ``needle`` occurs in ``text``, not inside a word.
+
+    A needle that does not start with a letter or digit matches anywhere.
+    """
+    start = text.find(needle)
+    if start <= 0 or not _is_word_char(needle):
+        return start != -1
+    while start != -1:
+        if _at_word_start(text, start):
+            return True
+        start = text.find(needle, start + 1)
+    return False
+
 
 def _keyword_to_pattern(keyword: str) -> re.Pattern[str] | None:
     """Convert a keyword (possibly with wildcards) to a compiled regex pattern.
 
     Wildcards:
     - '*' matches zero or more word characters (\\w*)
+
+    A keyword that starts with a letter or digit matches only at the start of a
+    word. A leading '*' makes it match inside words too.
 
     All matching is case-insensitive. Input is normalized to lowercase
     for cache efficiency (different cases map to the same pattern).
@@ -37,7 +69,8 @@ def _keyword_to_pattern(keyword: str) -> re.Pattern[str] | None:
     NOT match "error - message" or "error: message".
 
     Examples:
-        "error" -> matches "error" literally
+        "error" -> matches "error" and "errors", not "terror"
+        "*error" -> matches "error" and "terror"
         "process killed at * seconds" -> matches "process killed at 120 seconds"
         "timeout*" -> matches "timeout", "timeout30s", "timeouts"
         "*" / "**" -> returns None (wildcard-only keywords over-match)
@@ -62,8 +95,13 @@ _PATTERN_CACHE_SIZE = 2048
 
 
 @lru_cache(maxsize=_KEYWORD_CACHE_SIZE)
-def _keyword_to_pattern_cached(keyword: str) -> re.Pattern[str]:
-    """Internal cached implementation - receives normalized keyword."""
+def _keyword_to_pattern_cached(
+    keyword: str, word_start: bool = True
+) -> re.Pattern[str]:
+    """Internal cached implementation - receives normalized keyword.
+
+    word_start=False lets the keyword match inside words.
+    """
     if "*" in keyword:
         # Escape special regex chars except *, then replace * with \w*
         # First escape everything, then un-escape \* and replace with \w*
@@ -73,6 +111,9 @@ def _keyword_to_pattern_cached(keyword: str) -> re.Pattern[str]:
     else:
         # Literal match - escape for safety
         pattern_str = re.escape(keyword)
+
+    if word_start and _is_word_char(keyword):
+        pattern_str = f"(?<!{_WORD_CHAR}){pattern_str}"
 
     return re.compile(pattern_str, re.IGNORECASE)
 
@@ -110,9 +151,11 @@ def _compile_pattern_cached(pattern: str) -> re.Pattern[str] | None:
 def _match_keyword(keyword: str, text: str) -> bool:
     """Check if a keyword matches the text.
 
-    Performs substring matching - the keyword pattern may match anywhere
-    in the text. This means "err" will match "error" and "berry".
-    Case-insensitive matching via compiled pattern.
+    A keyword that starts with a letter or digit matches only at the start of
+    a word: "err" matches "error" and "my_err", but not "berry". It may end
+    inside a word, so "script" matches "scripts". Write "*err" to match inside
+    words too. In scripts written without spaces, such as Chinese, a keyword
+    matches anywhere. Matching is case-insensitive.
 
     Note: Wildcards use \\w* which matches zero or more word characters
     (a-z, A-Z, 0-9, underscore) but NOT spaces, hyphens, or punctuation.
@@ -129,11 +172,11 @@ def _match_keyword(keyword: str, text: str) -> bool:
     normalized = keyword.lower().strip()
     if "*" not in normalized and normalized.isascii():
         # Literal ASCII keyword in any Unicode text: substring search over
-        # _ascii_folded(text) matches re.compile(re.escape(normalized),
-        # re.IGNORECASE) identically without compiling a regex per keyword.
+        # _ascii_folded(text) matches _keyword_to_pattern(normalized)
+        # identically without compiling a regex per keyword.
         # Wildcards and non-ASCII keywords keep the regex path (e.g. Greek
         # final sigma, German ß, Turkish dotless ı).
-        return normalized in _ascii_folded(text)
+        return _find_word_start(normalized, _ascii_folded(text))
     pattern = _keyword_to_pattern(keyword)
     if pattern is None:
         return False
@@ -223,7 +266,7 @@ class PromptKeywordMatcher:
             if "*" not in normalized and normalized.isascii():
                 if not normalized:
                     return False
-                return normalized in self._folded_text()
+                return _find_word_start(normalized, self._folded_text())
             return self._match_slow(keyword)
         hit = self._cache.get(keyword)
         if hit is None:
@@ -236,8 +279,10 @@ class PromptKeywordMatcher:
         # never decides whether the pattern occurs: "deploy*" occurs iff
         # "deploy" does. (A keyword of only "*"s keeps its special cases.)
         core = normalized.strip("*")
+        # A leading "*" is what allows a match inside a word.
+        word_start = not normalized.startswith("*")
         if core and "*" not in core and core.isascii():
-            return self._contains(core)
+            return self._contains(core, word_start)
         # Regex path. Every match of the pattern contains each ASCII run of
         # the keyword between wildcards and non-ASCII characters, matched
         # case-insensitively, i.e. as a substring of the folded text. A
@@ -246,17 +291,17 @@ class PromptKeywordMatcher:
             if not self._contains(piece):
                 return False
         if core and core.isascii():
-            return self._match_ascii_wildcard(core)
+            return self._match_ascii_wildcard(core, word_start)
         return _match_keyword(keyword, self._text)
 
-    def _match_ascii_wildcard(self, core: str) -> bool:
+    def _match_ascii_wildcard(self, core: str, word_start: bool) -> bool:
         """Match ASCII ``core`` with inner wildcards, e.g. ``error*message``.
 
         A match must start with the literal run before the first ``*``, so
         try the regex anchored at each offset where that run occurs in the
         folded text (folding keeps offsets) instead of scanning everywhere.
         """
-        pattern = _keyword_to_pattern_cached(core)
+        pattern = _keyword_to_pattern_cached(core, word_start)
         head = core.split("*", 1)[0]
         folded = self._folded
         assert folded is not None  # set by _contains() for the pieces above
@@ -271,13 +316,16 @@ class PromptKeywordMatcher:
             start = folded.find(head, start + 1)
         return False
 
-    def _contains(self, needle: str) -> bool:
-        """Whether ASCII lowercase ``needle`` occurs in the folded text."""
+    def _contains(self, needle: str, word_start: bool = False) -> bool:
+        """Whether ASCII lowercase ``needle`` occurs in the folded text.
+
+        With word_start, only where ``_find_word_start`` would find it.
+        """
         folded = self._folded
         if folded is None:
             folded = self._folded = _ascii_folded(self._text)
         if self._short or len(needle) < 3 or len(folded) < _TRIGRAM_INDEX_MIN_CHARS:
-            return needle in folded
+            return _find_word_start(needle, folded) if word_start else needle in folded
         trigrams = self._trigrams
         if trigrams is None:
             trigrams = self._trigrams = _trigram_offsets(folded)
@@ -291,9 +339,15 @@ class PromptKeywordMatcher:
         assert best is not None
         # Past this many candidates, one substring scan beats startswith() calls.
         if len(best) > len(folded) >> 7:
-            return needle in folded
+            return _find_word_start(needle, folded) if word_start else needle in folded
         startswith = folded.startswith
-        return any(startswith(needle, q - best_j) for q in best if q >= best_j)
+        anywhere = not word_start or not _is_word_char(needle)
+        return any(
+            startswith(needle, q - best_j)
+            and (anywhere or _at_word_start(folded, q - best_j))
+            for q in best
+            if q >= best_j
+        )
 
 
 # Maximal runs of ASCII characters other than the "*" wildcard.

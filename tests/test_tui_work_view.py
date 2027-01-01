@@ -929,6 +929,7 @@ async def test_work_overview_renders_one_physical_row_per_child(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size: tuple[int, int]
 ) -> None:
     """Long children are cut at the right edge, never wrapped onto more rows."""
+    import asyncio
     from dataclasses import replace
 
     from rich.cells import cell_len
@@ -964,7 +965,11 @@ async def test_work_overview_renders_one_physical_row_per_child(
     async with app.run_test(size=size) as pilot:
         screen = WorkOverviewScreen(manager.logdir, manager.current_branch)
         app.push_screen(screen)
-        await pilot.pause()
+        # UI idleness does not mean the off-thread snapshot read has landed.
+        async with asyncio.timeout(5):
+            while not screen._loaded:
+                await pilot.pause(0.01)
+        await pilot.pause()  # lay out the rows supplied by that read
         content = screen.query_one("#work-overview-content", Static)
         scroll = screen.query_one("#work-overview-scroll", VerticalScroll)
         width = content.content_size.width

@@ -7,6 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from gptme.hooks.elicitation import ElicitationResponse
 from gptme.tools import init_tools
 from gptme.tools.form import execute_form, parse_field, parse_form_content
 
@@ -142,11 +143,11 @@ def test_parse_boolean_syntax(options: str) -> None:
 @pytest.mark.parametrize(
     "options",
     [
-        "yes/no/maybe",
-        "no/yes",
-        "on/off",
-        "/tmp/data",
-        "https://example.test",
+        "yes/no/maybe, other",
+        "no/yes, other",
+        "on/off, other",
+        "/tmp/data, other",
+        "https://example.test, other",
         "yes/no, maybe",
     ],
 )
@@ -458,3 +459,51 @@ def test_form_elicit_error(
     monkeypatch.setattr("gptme.tools.form.elicit", Mock(side_effect=error))
     messages = list(execute_form("name: Name?", None, None))
     assert [m.content for m in messages] == [expected]
+
+
+@pytest.mark.parametrize(
+    ("line", "prompt", "field_type"),
+    [
+        ("port: Port to use [8080]", "Port to use [8080]", "text"),
+        ("name: Project name? [optional]", "Project name? [optional]", "text"),
+        ("day: Date [YYYY-MM-DD]", "Date [YYYY-MM-DD]", "text"),
+        ("rating: Rating [1-5] (number)", "Rating [1-5]", "number"),
+    ],
+)
+def test_single_bracket_entry_is_a_hint(
+    line: str, prompt: str, field_type: str
+) -> None:
+    field = parse_field(line)
+    assert field is not None
+    assert (field["prompt"], field["type"]) == (prompt, field_type)
+
+
+def test_answer_other_than_the_bracketed_default_is_accepted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "gptme.tools.form.elicit",
+        lambda request: ElicitationResponse(value=json.dumps({"port": "9000"})),
+    )
+    messages = list(execute_form("port: Port to use [8080]", None, None))
+    assert (
+        messages[0].content == 'Form submitted:\n```json\n{\n  "port": "9000"\n}\n```'
+    )
+
+
+def test_trailing_comma_adds_no_empty_option() -> None:
+    field = parse_field("size: Size [S, M, L,]")
+    assert field is not None
+    assert field["options"] == ["S", "M", "L"]
+
+
+def test_choices_after_a_bracketed_hint_are_found() -> None:
+    assert parse_field("level: Level [optional] [low, medium, high]") == {
+        "name": "level",
+        "prompt": "Level [optional]",
+        "type": "select",
+        "options": ["low", "medium", "high"],
+    }
+    field = parse_field("ok: Deploy [staging]? [yes/no]")
+    assert field is not None
+    assert (field["prompt"], field["type"]) == ("Deploy [staging]?", "boolean")

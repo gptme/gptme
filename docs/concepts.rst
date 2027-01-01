@@ -138,26 +138,30 @@ Hooks (Lifecycle Integration)
 
 **Hook Types**:
 
-- **Message hooks**: ``PRE_PROCESS``, ``POST_PROCESS``, ``TRANSFORM``
-- **Tool hooks**: ``PRE_EXECUTE``, ``POST_EXECUTE``, ``TRANSFORM``
-- **File hooks**: ``PRE_SAVE``, ``POST_SAVE``, ``PRE_PATCH``, ``POST_PATCH``
-- **Session hooks**: ``START``, ``END``
-- **Generation hooks**: ``PRE``, ``POST``, ``INTERRUPT``
+- **Turn hooks**: ``TURN_PRE``, ``TURN_POST``, ``STEP_PRE``, ``STEP_POST``
+- **Tool hooks**: ``TOOL_EXECUTE_PRE``, ``TOOL_EXECUTE_POST``, ``TOOL_CONFIRM``
+- **File hooks**: ``FILE_SAVE_PRE``, ``FILE_SAVE_POST``, ``FILE_PATCH_PRE``, ``FILE_PATCH_POST``
+- **Session hooks**: ``SESSION_START``, ``SESSION_END``
+- **Generation hooks**: ``GENERATION_PRE``, ``GENERATION_POST``, ``GENERATION_CHUNK``
 
 **Example**:
 
 .. code-block:: python
 
+   import ast
+
    from gptme.hooks import HookType, register_hook
+   from gptme.message import Message
 
-   def lint_before_save(path: str, content: str) -> str:
-       """Run linter on code before saving."""
-       if path.endswith('.py'):
-           # Run linting logic
-           return content  # TODO: implement linting logic
-       return content
+   def check_syntax(log, workspace, path, content, created):
+       """Tell the assistant when it saved Python that doesn't parse."""
+       if path.suffix == ".py":
+           try:
+               ast.parse(path.read_text())
+           except SyntaxError as e:
+               yield Message("system", f"{path} has a syntax error: {e}")
 
-   register_hook(HookType.FILE_PRE_SAVE, lint_before_save)
+   register_hook("check_syntax", HookType.FILE_SAVE_POST, check_syntax)
 
 **When to use**:
 
@@ -273,7 +277,7 @@ These concepts complement each other to create a flexible extensibility system:
 
    .. code-block:: python
 
-      register_hook(HookType.FILE_PRE_SAVE, auto_lint)
+      register_hook("auto_lint", HookType.FILE_SAVE_POST, auto_lint)
 
 4. **Command**: Manual lint trigger
 

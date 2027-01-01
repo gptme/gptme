@@ -46,6 +46,17 @@ def _is_conversation_lock_error(e: BaseException) -> bool:
     return "another gptme instance" in msg and "is using" in msg
 
 
+def is_setup_error(e: BaseException) -> bool:
+    """No provider is set up, or the chosen one has no API key or sign-in yet."""
+    from ..credentials import MissingKeyError, NotSignedInError
+    from ..init import NoProviderError
+    from ..llm.llm_gptme import GptmeAuthError
+
+    return isinstance(
+        e, NoProviderError | MissingKeyError | NotSignedInError | GptmeAuthError
+    )
+
+
 def _is_bare_socks_proxy(name: str, value: str) -> bool:
     return name.lower() in ("all_proxy", "http_proxy", "https_proxy") and (
         value.lower().startswith("socks://")
@@ -72,13 +83,14 @@ def _format_fatal_error(e: BaseException) -> str:
 
 def _is_users_to_fix(e: BaseException) -> bool:
     """A failed request that the user's key, account, model or address explains."""
+    from ..llm import is_context_length_error
     from ..llm.credential_errors import (
         _status_code,
         describe_missing_model,
         describe_unsendable_request,
         is_rejected_credentials,
     )
-    from ..llm.llm_openai import NotAChatReplyError
+    from ..llm.llm_openai import NotAChatReplyError, is_tool_calls_unsupported
     from ..llm.recovery import describe_connection_failure, is_out_of_memory_error
 
     if not getattr(e, "_gptme_from_llm_reply", False):
@@ -91,15 +103,17 @@ def _is_users_to_fix(e: BaseException) -> bool:
         or is_rejected_credentials(e)
         or describe_missing_model(e)
         or is_out_of_memory_error(e)
+        # The model's limits, not a crash
+        or is_tool_calls_unsupported(e)
+        or is_context_length_error(e)
     )
 
 
 def _log_fatal_error(e: BaseException, *, verbose: bool) -> None:
     """Log a fatal error, with where in gptme it was raised."""
-    from ..init import NoProviderError
     from ..llm.credential_errors import describe_missing_model
 
-    if isinstance(e, NoProviderError) and not verbose:
+    if is_setup_error(e) and not verbose:
         # A new user's first run, not a crash: only say what to do next.
         logger.error(str(e))
         return

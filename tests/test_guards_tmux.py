@@ -320,6 +320,8 @@ def test_case_insensitive_matching_still_denies(command: str) -> None:
         ("killall -r 'tm.x'", True),
         ("killall --regexp tm[u]x", True),
         ("killall -r x", True),  # regex `x` matches "tmux"
+        ("killall -- tm.x -r", False),  # -r after -- is a literal name, not --regexp
+        ("killall -r -- '-?tm.x'", True),  # pattern after -- starts with '-'
         ("pkill 'tm[u]x'", True),
     ],
 )

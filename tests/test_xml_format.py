@@ -292,6 +292,7 @@ def test_xml_tool_name_in_capitals(monkeypatch):
         # Blank lines around the content and spaces in a one-line call are layout.
         ("\n  \n  a\n\n  b\n\n  ", "  a\n\n  b"),
         (" ls ", "ls"),
+        (" import os\nprint(os.sep)\n", "import os\nprint(os.sep)"),
         (" \n ", ""),
     ],
 )

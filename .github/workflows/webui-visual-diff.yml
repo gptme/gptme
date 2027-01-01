@@ -96,6 +96,7 @@ jobs:
     - uses: actions/checkout@v7
       if: steps.setup.outputs.skip != 'true'
       with:
+        persist-credentials: false
         ref: master
 
     - name: Use Node.js 20

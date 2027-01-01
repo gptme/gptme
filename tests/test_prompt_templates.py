@@ -322,6 +322,10 @@ class TestPromptGptme:
             0
         ].content
         assert "leave files unchanged" in content
+        # The next-step rule used to push for a patch nobody asked for (#6543).
+        assert "I can give you a patch" not in content
+        assert "name the fix" in content
+        assert ("without editing files" in content) is not interactive
         assert "existing defaults" in content
         assert "real implementation" in content
         assert "skipped" in content and "&&" in content
@@ -718,6 +722,21 @@ class TestPromptComposition:
             )
         combined = "\n".join(m.content for m in msgs)
         assert "call it immediately" not in combined
+
+    @pytest.mark.parametrize("prompt", ["You are a pirate.", "short"])
+    def test_selective_mode_without_tools_keeps_the_prompt(self, prompt):
+        """`--tools none --no-workspace` sends the prompt that `--system` names."""
+        from gptme.prompts import get_prompt
+
+        full_context = get_prompt([], prompt=prompt, include_user_context=False)
+        selective = get_prompt(
+            [],
+            prompt=prompt,
+            context_mode="selective",
+            context_include=[],
+            include_user_context=False,
+        )
+        assert selective[0].content == full_context[0].content
 
 
 # ---------------------------------------------------------------------------

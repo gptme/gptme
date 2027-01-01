@@ -64,7 +64,8 @@ from .tools.complete import (
     is_turn_end_marker,
 )
 from .util import console, path_with_tilde
-from .util.auto_naming import MAX_ASSISTANT_MSGS_FOR_NAMING, try_auto_name
+from .util.auto_naming import in_naming_window, try_auto_name
+from .util.clock import to_local
 from .util.content import is_message_command
 from .util.context import include_paths
 from .util.context_measurement import anchor_context_usage, input_log_digest
@@ -187,14 +188,13 @@ def maybe_start_auto_naming(
     """Auto-name the conversation in the background, if it is time to.
 
     Shared by the CLI chat loop and the TUI; call after each step. The naming
-    itself is :func:`gptme.util.auto_naming.try_auto_name`. Pre-checks the
-    assistant count so no thread is spawned (or config read) once the naming
-    window (``MAX_ASSISTANT_MSGS_FOR_NAMING``) has closed. *on_named* gets the
+    itself is :func:`gptme.util.auto_naming.try_auto_name`. Pre-checks
+    :func:`gptme.util.auto_naming.in_naming_window` so no thread is spawned (or
+    config read) outside it. *on_named* gets the
     new name, on the naming thread.
     """
     current_model = get_default_model()
-    assistant_count = sum(1 for m in messages if m.role == "assistant")
-    if not current_model or not 1 <= assistant_count <= MAX_ASSISTANT_MSGS_FOR_NAMING:
+    if not current_model or not in_naming_window(messages):
         return
     chat_config = ChatConfig.from_logdir(logdir)
     # One naming call per conversation: the thread runs across several loop
@@ -347,6 +347,7 @@ def chat(
     resume_msgs: list[Message] | None = None,
     stop_on_answer: bool = False,
     piped_input: str | None = None,
+    on_open: Callable[[LogManager], None] | None = None,
 ) -> bool:
     """
     Run the chat loop. Returns True if a non-interactive run was interrupted.
@@ -358,6 +359,8 @@ def chat(
         e.g. a runtime-config-derived prompt that would otherwise be discarded
         because ``initial_msgs`` only seeds a new log. Applied idempotently by
         ``resume_key`` metadata (see ``_apply_resume_msgs``).
+    on_open: called with the open conversation. Its ``logdir`` changes when
+        the user forks, so read it when it is needed.
 
     Callable from other modules.
     """
@@ -438,6 +441,8 @@ def chat(
         if not is_output_json() and not is_output_quiet():
             console.log(f"Using logdir: {path_with_tilde(logdir)}")
         manager = LogManager.load(logdir, initial_msgs=initial_msgs, create=True)
+        if on_open is not None:
+            on_open(manager)
         # Repair before resume injections: a user-role injection would hide
         # the trailing unanswered assistant call from recovery. History replay
         # below displays the repair, so do not also print it while appending.
@@ -1547,7 +1552,7 @@ def _deliver_idle_notifications(manager: LogManager, *, autowake: bool = True) -
         take_queued_completions,
         take_queued_progress,
     )
-    from .tools.watch import format_watch_event, take_queued_watch_events
+    from .tools.watch import take_queued_watch_messages
 
     branch = manager.current_branch
     messages = [
@@ -1560,12 +1565,7 @@ def _deliver_idle_notifications(manager: LogManager, *, autowake: bool = True) -
             manager.logdir, branch=branch
         )
     ]
-    terminal.extend(
-        Message("system", format_watch_event(watch_id, text, status))
-        for watch_id, text, status in take_queued_watch_events(
-            manager.logdir, branch=branch
-        )
-    )
+    terminal.extend(take_queued_watch_messages(manager.logdir, branch=branch))
     for msg in messages + terminal:
         meta = dict(msg.metadata or {})
         meta["idle_notification"] = True
@@ -1625,7 +1625,8 @@ def _get_user_input(
     if get_config().get_env_bool("GPTME_SHOW_WORKED"):
         last_user_msg = next((m for m in reversed(log) if m.role == "user"), None)
         if last_user_msg and log:
-            diff = log[-1].timestamp - last_user_msg.timestamp
+            # The first message of a web chat has an offset, later ones don't.
+            diff = to_local(log[-1].timestamp) - to_local(last_user_msg.timestamp)
             console.log(f"Worked for {diff.total_seconds():.2f} seconds")
 
     if manager is None:
@@ -1881,7 +1882,7 @@ def step(
             workspace=workspace,
         ):
             for msg in generation_post_msgs:
-                logger.debug(f"Generation post hook yielded: {msg}")
+                logger.debug(f"Generation post hook yielded: {msg!r}")
 
         # log response and run tools
         if msg_response:
