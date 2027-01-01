@@ -17672,7 +17672,9 @@ including dynamic client registration and token refresh:
   requires for native clients; later sessions reuse the registered port, or
   register again when it is taken,
 - the issued token and client registration are cached per server under
-  ``mcp-oauth/`` in the config directory, in a ``0600`` file.
+  ``mcp-oauth/`` in the config directory, in a ``0600`` file,
+- an expired token is renewed without the browser, also in a later session and in
+  one that cannot open a browser, for as long as the server accepts the refresh.
 
 An ``Authorization`` value in ``[mcp.servers.headers]`` always wins over the
 flow, so existing static-token setups keep working unchanged. Set
@@ -17681,6 +17683,10 @@ flow, so existing static-token setups keep working unchanged. Set
 A session that cannot open a browser (server mode, CI) fails with an actionable
 error instead of waiting for a redirect: authorize once interactively to fill the
 cache, or keep using static headers.
+
+Limit: a token is renewed only at the endpoint recorded when it was issued. If a
+sign-in server answers its token endpoint with a redirect, that recorded address never
+matches, so you sign in again each session (nothing is sent elsewhere).
 
 Some servers do not support dynamic client registration and expect an OAuth app
 you create in their developer settings. Register it with the redirect URI
@@ -23866,7 +23872,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 416,623 source lines · 661,042 test lines · generated 2027-01-01T02:21:04+00:00
+Profile: **monorepo** · 416,944 source lines · 661,931 test lines · generated 2027-01-01T02:25:03+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23919,7 +23925,7 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 159,256 | 12,095 | 7% | 2027-01-01 |
+| Core | 159,577 | 12,095 | 7% | 2027-01-01 |
 | Tools | 73,926 | 0 | 0% | 2027-01-01 |
 | Web UI | 70,081 | 82,901 | 54% | 2027-01-01 |
 | Server | 34,946 | 0 | 0% | 2026-12-31 |
@@ -23928,9 +23934,9 @@ Counts exclude prose and configuration files.
 | scripts | 14,362 | 0 | 0% | 2026-12-31 |
 | Desktop | 4,166 | 267 | 6% | 2026-12-31 |
 | site | 3,467 | 433 | 11% | 2026-12-31 |
-| docs | 734 | 0 | 0% | 2026-12-31 |
+| docs | 734 | 0 | 0% | 2027-01-01 |
 | .github | 88 | 0 | 0% | 2026-12-31 |
-| Tests | 0 | 565,193 | 100% | 2027-01-01 |
+| Tests | 0 | 566,082 | 100% | 2027-01-01 |
 
 # Trend (weekly git samples)
 
@@ -23943,7 +23949,7 @@ Counts exclude prose and configuration files.
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
 | 2026-W52 | 38b893ea56 | 401,373 | 622,740 | `gptme/server/api_v2.py` (6,983) |
-| 2026-W53 | be130e230b | 416,623 | 661,042 | `gptme/server/api_v2.py` (7,179) |
+| 2026-W53 | b52b13a748 | 416,944 | 661,931 | `gptme/server/api_v2.py` (7,179) |
 
 
    :parser: myst_parser.parsers.docutils_
