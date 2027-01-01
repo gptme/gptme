@@ -325,41 +325,6 @@ def test_without_a_fork_script_an_empty_directory_is_refused_before_cloning(
     assert list(dest.iterdir()) == []
 
 
-@pytest.mark.parametrize("saved", ["gptme.toml", "scripts/fork.sh", "notes.txt"])
-def test_without_a_fork_script_files_saved_meanwhile_are_kept(
-    tmp_path: Path, template: Path, saved: str
-):
-    """gptme/gptme#8187: the user makes the directory while the template is
-    cloned, and saves a file in it after the check that it is empty. A file or
-    directory named like a template entry must not be overwritten or nested."""
-    dest = tmp_path / "new-agent"
-    real_run, real_move = subprocess.run, workspace._move_clone_to
-
-    def run(cmd, *args, **kwargs):
-        if cmd[1:2] == ["clone"]:
-            dest.mkdir()
-        return real_run(cmd, *args, **kwargs)
-
-    def move(src, dst):
-        if not (dest / saved).exists():
-            (dest / saved).parent.mkdir(parents=True, exist_ok=True)
-            (dest / saved).write_text("mine\n")
-        return real_move(src, dst)
-
-    with (
-        patch("gptme.agent.workspace.subprocess.run", side_effect=run),
-        patch("gptme.agent.workspace._move_clone_to", side_effect=move),
-        pytest.raises(WorkspaceError, match="already exists"),
-    ):
-        _create_in(dest, template, None)
-
-    # Nothing of the template got in; a file saved meanwhile keeps its bytes.
-    files = [str(p.relative_to(dest)) for p in dest.rglob("*") if p.is_file()]
-    assert files in ([], [saved])
-    assert all((dest / f).read_text() == "mine\n" for f in files)
-    assert not list(tmp_path.glob(".*")), "the clone or the claim is still there"
-
-
 @pytest.mark.skipif(sys.platform == "win32", reason="runs a #!/bin/sh script")
 def test_a_failed_create_deletes_nothing_in_the_users_directory(
     tmp_path: Path, template: Path, caplog
@@ -427,22 +392,26 @@ def test_create_workspace_refuses_a_file_or_a_filled_directory(
     assert (filled / "notes.txt").read_text() == "mine"
 
 
-@pytest.mark.parametrize("made", ["directory", "file"])
+@pytest.mark.parametrize(
+    "saved", ["gptme.toml", "scripts/fork.sh", "notes.txt", "file at the path"]
+)
 def test_without_a_fork_script_a_destination_made_after_the_check_is_kept(
-    tmp_path: Path, template: Path, made: str
+    tmp_path: Path, template: Path, saved: str
 ):
-    """gptme/gptme#8187: the path is made after the last check, just before the
-    clone is moved to it. The clone must not be nested into that directory or
-    replace that file, and the failure cleanup must not delete it."""
+    """gptme/gptme#8187: the user makes the directory after the last check that
+    the path is free, and saves a file in it, just before the clone is moved
+    there. A file or directory named like a template entry must not be
+    overwritten or nested, nothing of the template may get in, and the failure
+    cleanup must not delete what the user made."""
     dest = tmp_path / "new-agent"
     real_move = workspace._move_clone_to
 
     def move(src, dst):
-        if made == "directory":
-            dest.mkdir()
-            (dest / "notes.txt").write_text("mine\n")
-        else:
+        if saved == "file at the path":
             dest.write_text("mine\n")
+        else:
+            (dest / saved).parent.mkdir(parents=True)
+            (dest / saved).write_text("mine\n")
         return real_move(src, dst)
 
     with (
@@ -451,9 +420,10 @@ def test_without_a_fork_script_a_destination_made_after_the_check_is_kept(
     ):
         _create_in(dest, template, None)
 
-    if made == "directory":
-        assert [p.name for p in dest.iterdir()] == ["notes.txt"]
-        assert (dest / "notes.txt").read_text() == "mine\n"
-    else:
+    if saved == "file at the path":
         assert dest.read_text() == "mine\n"
+    else:
+        files = [p.relative_to(dest).as_posix() for p in dest.rglob("*")]
+        assert [f for f in files if (dest / f).is_file()] == [saved]
+        assert (dest / saved).read_text() == "mine\n"
     assert not list(tmp_path.glob(".*")), "the clone or the claim is still there"
