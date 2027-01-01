@@ -513,6 +513,12 @@ This is **different** from ``/checkpoint``:
 - ``/snapshot`` records any state (including uncommitted changes) into a
   dedicated shadow repo.  No clean-tree requirement.
 
+A folder in the workspace that already was a git repository with commits when
+snapshots first saw it is not saved; ``create`` and ``restore`` name such folders.
+A repository without commits is saved like any other folder. It still is after its
+first commit if a snapshot had already saved a file from it; otherwise it counts as
+a repository with commits.
+
 Requires a workspace to be configured for the session (``--workspace``).
 
 .. code-block:: text
