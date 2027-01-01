@@ -427,8 +427,16 @@ def document_as_codeblock(path: Path, display_path: Path | str | None = None) ->
 
     The first line says what was extracted ("3 pages"), or why nothing could be.
     """
+    from ..tools import has_tool  # fmt: skip
+
     label = display_path if display_path is not None else path
-    return md_codeblock(label, _document_text(path, path.name))
+    block = md_codeblock(label, _document_text(path, path.name))
+    if "[Content truncated from " in block[-200:] and has_tool("convert"):
+        block += (
+            "\n\nThis is only the beginning. For the rest, call the `convert` tool "
+            "with a temporary `.txt` file as `output_path`, and search that file."
+        )
+    return block
 
 
 def _scan_images(path: Path) -> list[Path]:
@@ -955,7 +963,7 @@ def _include_paths(
         # Non-interactive mode: read all URLs
         confirmed_urls = urls_found
 
-    append_msg = ""
+    attached: list[str] = []
     files = []
     total_content_size = 0
     skipped_paths: list[str] = []
@@ -1022,7 +1030,7 @@ def _include_paths(
                                     skip_local(word)
                                     continue
                                 total_content_size += content_size
-                                append_msg += "\n\n" + stripped
+                                attached.append(stripped)
                                 included_paths.update(
                                     _prompt_file_path(token).resolve()
                                     for token, _ in blocks
@@ -1079,7 +1087,7 @@ def _include_paths(
                     skipped_paths.append(word)
                     continue  # text file: skip binary handling
                 total_content_size += content_size
-                append_msg += "\n\n" + contents
+                attached.append(contents)
                 included_paths.add(f.resolve())
                 continue  # processed as text: skip binary handling
         # Binary/image attachment: runs when use_fresh_context() or
@@ -1121,7 +1129,7 @@ def _include_paths(
                 skipped_paths.append(url)
                 continue
             total_content_size += content_size
-            append_msg += "\n\n" + contents
+            attached.append(contents)
 
     if missing:
         _warn_about_missing_files(list(dict.fromkeys(missing)))
@@ -1143,8 +1151,8 @@ def _include_paths(
 
         # What the model never saw must not be answered from the rest:
         # "how much do I pay in total?" over a partial set of invoices.
-        append_msg += (
-            "\n\nNot included, because this message is over its size limit: "
+        attached.append(
+            "Not included, because this message is over its size limit: "
             + ", ".join(skipped_paths)
             + ". Read them with a tool if you can. Otherwise say that they were "
             "left out instead of answering as if you had read them."
@@ -1159,8 +1167,18 @@ def _include_paths(
         msg = msg.replace(files=msg.files + files)
 
     # append the message with the file contents
-    if append_msg:
-        msg = msg.replace(content=msg.content + append_msg)
+    if attached:
+        from .screen_text import shorten_for_screen  # fmt: skip
+
+        # The terminal shows the start and end of each: the user has the file.
+        typed = msg.terminal_display_content  # already short if it was piped in
+        typed = msg.content if typed is None else typed
+        shown = "\n\n".join([typed, *map(shorten_for_screen, attached)])
+        content = "\n\n".join([msg.content, *attached])
+        msg = msg.replace(
+            content=content,
+            terminal_display_content=shown if shown != content else None,
+        )
 
     return msg
 

@@ -1,0 +1,106 @@
+"""The terminal shows the start and end of an attached file, the model gets it all."""
+
+import pytest
+
+from gptme.message import Message, format_msgs, print_msg
+from gptme.tools import clear_tools, init_tools
+from gptme.util import context, documents
+from gptme.util.context import include_paths
+
+
+@pytest.fixture(autouse=True)
+def ws(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("GPTME_FRESH", raising=False)
+    monkeypatch.delenv("GPTME_DISABLE_PATH_INCLUDE", raising=False)
+    return tmp_path
+
+
+@pytest.fixture
+def long_pdf(ws, monkeypatch):
+    """A PDF with more text than a message may hold."""
+    text = "\n".join(f"line {i} of the guide" for i in range(20_000))
+    doc = documents.DocumentText(text, "142 pages")
+    monkeypatch.setattr(documents, "document_to_text", lambda path, **kwargs: doc)
+    monkeypatch.setattr(context, "_scan_images", lambda path: [])
+    (ws / "guide.pdf").write_bytes(b"%PDF-1.4")
+    clear_tools()
+    yield
+    clear_tools()
+
+
+def _lines(n: int, name: str = "line") -> str:
+    return "\n".join(f"{name} {i}." for i in range(n))
+
+
+def test_a_long_file_is_short_on_screen_and_whole_for_the_model(ws, capsys):
+    (ws / "a.log").write_text(_lines(500, "alpha"))
+    (ws / "b.log").write_text(_lines(300, "beta"))
+    msg = include_paths(Message("user", "compare `@a.log` and `@b.log`"))
+
+    assert "alpha 250." in msg.content
+    assert "beta 150." in msg.content
+    print_msg(msg)
+    out = capsys.readouterr().out
+    assert "compare `@a.log` and `@b.log`" in out
+    for shown in ("alpha 0.", "alpha 499.", "beta 0.", "beta 299."):
+        assert shown in out
+    assert "alpha 250." not in out
+    assert "beta 150." not in out
+    assert out.count("lines not shown here]") == 2
+    assert len(out.splitlines()) < 60
+
+
+def test_a_short_file_is_shown_whole(ws):
+    (ws / "a.py").write_text(_lines(30))
+    msg = include_paths(Message("user", "review `@a.py`"))
+    assert msg.terminal_display_content is None
+    assert "line 29." in format_msgs([msg])[0]
+
+
+def test_a_file_beside_piped_input_is_on_screen_too(ws):
+    (ws / "a.py").write_text("the attached file")
+    piped = Message(
+        "user", "why? `@a.py`\n\nall of the log", terminal_display_content="why? log"
+    )
+    msg = include_paths(piped)
+    assert msg.content.startswith("why? `@a.py`\n\nall of the log")
+    shown = msg.terminal_display_content or ""
+    assert shown.startswith("why? log")
+    assert "the attached file" in shown
+
+
+def test_files_left_out_are_named_on_screen(ws, monkeypatch):
+    monkeypatch.setattr(context, "INCLUDE_PATHS_MAX_CONTENT", 3000)
+    (ws / "a.log").write_text(_lines(200))
+    (ws / "b.log").write_text(_lines(300))
+    msg = include_paths(Message("user", "compare `@a.log` and `@b.log`"))
+    shown = msg.terminal_display_content or ""
+    assert "lines not shown here]" in shown
+    assert "over its size limit: b.log" in shown
+
+
+def test_the_model_learns_how_to_reach_the_rest_of_a_long_document(long_pdf):
+    init_tools(["convert"])
+    msg = include_paths(Message("user", "what about jury duty? @guide.pdf"))
+    assert "[Content truncated from " in msg.content
+    assert "call the `convert` tool with a temporary `.txt` file" in msg.content
+
+
+def test_a_tool_that_is_not_there_is_not_named(long_pdf):
+    init_tools(["shell"])
+    msg = include_paths(Message("user", "what about jury duty? @guide.pdf"))
+    assert "[Content truncated from " in msg.content
+    assert "`convert`" not in msg.content
+
+
+def test_convert_shows_the_start_and_end_of_a_long_document(long_pdf):
+    from gptme.tools.convert import _show_document
+
+    init_tools(["convert"])
+    msg = _show_document(context._prompt_file_path("guide.pdf"))
+    assert "line 2000 of the guide" in msg.content
+    assert msg.content.count("temporary `.txt` file as `output_path`") == 1
+    shown = msg.terminal_display_content or ""
+    assert "line 0 of the guide" in shown
+    assert "line 2000 of the guide" not in shown

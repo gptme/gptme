@@ -1468,12 +1468,14 @@ def test_convert_text_to_an_office_format_still_names_the_missing_converter(
 
 
 def test_long_spreadsheet_is_shown_in_part_and_converted_whole(tmp_path):
+    from gptme.tools import init_tools
     from gptme.tools.convert import _execute_convert
 
+    init_tools(["convert"])
     rows = "".join(f"<row><c><v>{i}</v></c></row>" for i in range(30_000))
     path = _one_sheet(tmp_path / "long.xlsx", rows)
     msg = _execute_convert(None, None, {"input_path": str(path)})
-    assert "pass an `output_path` ending in `.txt`" in msg.content
+    assert "temporary `.txt` file as `output_path`" in msg.content
     out = tmp_path / "long.txt"
     kwargs = {"input_path": str(path), "output_path": str(out)}
     msg = _execute_convert(None, None, kwargs)

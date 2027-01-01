@@ -1392,6 +1392,7 @@ def convert_file(
 def _show_document(src: Path) -> Message:
     # Loads gptme.config, which `gptme-convert --help` has no use for.
     from ..util.context import document_as_codeblock
+    from ..util.screen_text import shorten_for_screen
 
     if error := _source_error(src):
         return Message("system", f"Error: {error}")
@@ -1407,9 +1408,10 @@ def _show_document(src: Path) -> Message:
             "system", attached_scan_note(src, document_to_text(src)), files=[src]
         )
     text = document_as_codeblock(src)
-    if "[Content truncated from " in text[-200:]:
-        text += "\n\nFor the rest, pass an `output_path` ending in `.txt` and read that file."
-    return Message("system", text)
+    shown = shorten_for_screen(text)
+    return Message(
+        "system", text, terminal_display_content=shown if shown != text else None
+    )
 
 
 def _is_plain_text(src: Path) -> bool:
