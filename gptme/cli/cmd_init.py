@@ -261,9 +261,14 @@ def _write_file_atomic(path: Path, content: str, *, newline: str | None = None) 
 
 
 def _existing_readme(target: Path) -> str | None:
-    """Name of the README a project already has, in any case or format."""
+    """Name of an existing plain-text README, in any case."""
+    text_suffixes = {"", ".md", ".markdown", ".rst", ".txt", ".adoc", ".org"}
     names = sorted(
-        p.name for p in target.iterdir() if p.stem.lower() == "readme" and p.is_file()
+        p.name
+        for p in target.iterdir()
+        if p.stem.lower() == "readme"
+        and p.suffix.lower() in text_suffixes
+        and p.is_file()
     )
     markdown = (n for n in names if n.lower() == "readme.md")
     return next(markdown, next(iter(names), None))

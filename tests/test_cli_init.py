@@ -136,13 +136,33 @@ def test_init_force_still_overwrites(tmp_path, name):
 
 
 @pytest.mark.parametrize("flags", [[], ["--force"]])
-def test_init_uses_a_readme_in_another_format(tmp_path, flags):
-    (tmp_path / "README.rst").write_text("Mine\n====\n")
+@pytest.mark.parametrize(
+    "suffix", ["", ".rst", ".txt", ".markdown", ".adoc", ".org", ".RST"]
+)
+def test_init_uses_a_readme_in_another_format(tmp_path, flags, suffix):
+    name = f"README{suffix}"
+    (tmp_path / name).write_text("Mine\n====\n")
     result = CliRunner().invoke(main, [str(tmp_path), *flags])
     assert result.exit_code == 0, result.output
-    assert (tmp_path / "README.rst").read_text() == "Mine\n====\n"
+    assert (tmp_path / name).read_text() == "Mine\n====\n"
     assert not (tmp_path / "README.md").exists()
-    assert '"README.rst"' in (tmp_path / "gptme.toml").read_text()
+    assert f'"{name}"' in (tmp_path / "gptme.toml").read_text()
+
+
+@pytest.mark.parametrize("flags", [[], ["--force"]])
+@pytest.mark.parametrize("name", ["README.pdf", "README.html", "readme.py"])
+def test_init_does_not_use_an_unsupported_readme_as_prompt(tmp_path, flags, name):
+    content = b"%PDF-1.7\n" if name.endswith(".pdf") else b"not project documentation\n"
+    (tmp_path / name).write_bytes(content)
+
+    result = CliRunner().invoke(main, [str(tmp_path), *flags])
+
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / name).read_bytes() == content
+    assert (tmp_path / "README.md").is_file()
+    config = (tmp_path / "gptme.toml").read_text()
+    assert '"README.md"' in config
+    assert f'"{name}"' not in config
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
