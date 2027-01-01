@@ -471,20 +471,32 @@ def commit_leftovers(worktree_path: Path) -> bool:
         # Committing would complete the operation the subagent left unfinished.
         if unfinished_operation(worktree_path):
             return False
+
+        def names_of(status: list[str]) -> str:
+            return "".join(f"{entry[3:]}\0" for entry in status)
+
+        def blocked(status: list[str]) -> bool:
+            # An unfinished merge: `git add` would call its conflicts resolved.
+            # A nested repository: a commit would name it and leave its files out.
+            # A filter such as git-lfs: filters are off, so the file would be
+            # stored whole.
+            if any(
+                "U" in entry[:2] or entry[:2] in ("AA", "DD") or entry.endswith("/")
+                for entry in status
+            ):
+                return True
+            payload = names_of(status)
+            if not payload:
+                return False
+            attributes = git("check-attr", "-z", "--stdin", "filter", stdin=payload)
+            return bool(set(attributes.split("\0")[2::3]) - {"unspecified", "unset"})
+
         entries = _status_entries(worktree_path)
-        # An unfinished merge: `git add` would call its conflicts resolved.
-        if any("U" in entry[:2] or entry[:2] in ("AA", "DD") for entry in entries):
+        if blocked(entries):
             return False
-        # Another repository: a commit would name it and leave its files out.
-        if any(entry.endswith("/") for entry in entries):
-            return False
-        names = "".join(f"{entry[3:]}\0" for entry in entries)
+        names = names_of(entries)
         if not names:
             return not has_uncommitted_changes(worktree_path)
-        # Filters are off, so a git-lfs file would be committed whole.
-        attributes = git("check-attr", "-z", "--stdin", "filter", stdin=names)
-        if set(attributes.split("\0")[2::3]) - {"unspecified", "unset"}:
-            return False
         # Save the existing index before restaging: a partially staged file may
         # contain a version that no longer exists in the working tree.
         if git("diff", "--cached", "--name-only", "-z"):
@@ -496,16 +508,23 @@ def commit_leftovers(worktree_path: Path) -> bool:
                 "-m",
                 _SAVED_STAGED,
             )
+            # That commit can remove a path (`git rm`). Adding the old list
+            # then fails, and anything still uncommitted is left in the folder.
+            entries = _status_entries(worktree_path)
+            if blocked(entries):
+                return False
+            names = names_of(entries)
         # Only these names: `git add -A` would also stage a git-lfs file that
         # merely looks modified, whole, as the filters are off.
-        git(
-            "--literal-pathspecs",
-            "add",
-            "-A",
-            "--pathspec-from-file=-",
-            "--pathspec-file-nul",
-            stdin=names,
-        )
+        if names:
+            git(
+                "--literal-pathspecs",
+                "add",
+                "-A",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+                stdin=names,
+            )
         if git("diff", "--cached", "--name-only", "-z"):
             git(
                 "commit",

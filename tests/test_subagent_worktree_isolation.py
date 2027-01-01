@@ -1266,6 +1266,48 @@ def test_cleanup_preserves_index_before_working_tree(
 
 
 @pytest.mark.parametrize(
+    "also_new", [False, True], ids=["removed only", "and a new file"]
+)
+def test_staged_removal_is_not_added_again(
+    tmp_path: Path,
+    git_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    also_new: bool,
+) -> None:
+    """``git rm`` is saved, then cleanup must not ``git add`` that path again.
+
+    The staged commit removes the path from the index. Adding the same
+    pathspec afterwards fails, so cleanup used to keep the folder even though
+    the deletion was already on the branch.
+    """
+    from gptme.util.git_worktree import create_worktree
+
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    worktree = create_worktree(
+        git_repo, branch_name="sub-1", worktree_base=tmp_path / "wts"
+    )
+    _git(worktree, "rm", "README.md")
+    if also_new:
+        (worktree / "new.py").write_text("x = 1\n")
+    agent = Subagent(
+        agent_id="a",
+        prompt="test",
+        thread=None,
+        logdir=tmp_path / "log",
+        model=None,
+        isolated=True,
+        worktree_path=worktree,
+        repo_path=git_repo,
+    )
+
+    assert subagent_execution._cleanup_isolation(agent) == "sub-1"
+    assert not worktree.exists()
+    saved = set(_git(git_repo, "ls-tree", "-r", "--name-only", "sub-1").split())
+    assert "README.md" not in saved
+    assert ("new.py" in saved) is also_new
+
+
+@pytest.mark.parametrize(
     "why",
     ["other branch", "detached", "no identity", "filter", "conflict", "repository"],
 )
