@@ -300,10 +300,10 @@ jobs:
           gh run download "$run_id" --name "tui-typing-${{ matrix.os }}" --dir last-master || true
         fi
 
-    - name: Measure typing in a real terminal
-      # Twelve successful paired master runs: worst max 296 ms Linux / 471 ms
-      # macOS. Fail only a repeat-confirmed 2s typing freeze (#7857), with >4x
-      # headroom. New scroll workloads report only until their variance is known.
+    - name: Measure typing and scrolling in a real terminal
+      # Fail only a repeat-confirmed 2s freeze (#7857), with 4x headroom. Worst of
+      # 12 master runs for typing: 296 ms Linux, 471 ms macOS. Worst of 13 for
+      # scrolling: 269 ms Linux, 495 ms macOS, and none was unmeasured.
       run: |
         compare=()
         if [ -f last-master/tui-typing.json ]; then
