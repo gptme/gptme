@@ -131,7 +131,7 @@ def _build_core_prompt_sections(
         if msgs:
             sections.append((name, msgs))
 
-    if is_selective and not include_tools:
+    if prompt == "full" and is_selective and not include_tools:
         add(
             "prompt_gptme",
             list(
@@ -346,11 +346,11 @@ def _build_prompt_sections(
 
     cacheable_sections: list[tuple[str, list[Message]]] = []
     loaded_paths: set[str] = set()
-    distinct_workspace = bool(
-        include_workspace
-        and workspace
-        and not _same_resolved_path(workspace, agent_path)
+    # With one directory for both, the agent's sections already cover it
+    separate_workspace = bool(
+        workspace and not _same_resolved_path(workspace, agent_path)
     )
+    distinct_workspace = include_workspace and separate_workspace
     # A project's instruction target may also be selected as ordinary context
     # by the agent config or user prompt files. Reserve it for the project walk
     # so the earlier attachment cannot strip its directive framing and metadata.
@@ -429,7 +429,7 @@ def _build_prompt_sections(
                 "prompt_context_cmd_agent",
             ),
             (
-                workspace if distinct_workspace else None,
+                workspace if separate_workspace else None,
                 "Project",
                 "prompt_context_cmd_project",
             ),
@@ -629,6 +629,11 @@ def _full_model_name(model: str | None) -> str:
         return model or ""
 
 
+def _stamp_path(path: Path | None) -> str | None:
+    """``path`` as recorded on a startup prompt: resolved, or None for none."""
+    return str(Path(path).resolve()) if path else None
+
+
 def get_prompt(
     tools: list[ToolSpec],
     tool_format: ToolFormat = "markdown",
@@ -776,6 +781,11 @@ def get_prompt(
             metadata["checkout_trust"] = checkout_trust
             metadata["prompt_tool_format"] = tool_format
             metadata["prompt_model"] = _full_model_name(model)
+            # Which workspace and agent the prompt loaded files from, so a resume
+            # with -w or --agent-path can tell it needs a new one.
+            metadata["prompt_workspace"] = _stamp_path(workspace)
+            metadata["prompt_agent"] = _stamp_path(agent_path)
+            metadata["prompt_tools"] = sorted(tool.name for tool in tools)
         if prompt_generation is not None:
             metadata["prompt_generation"] = prompt_generation
         result[i] = msg.replace(

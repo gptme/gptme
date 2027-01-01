@@ -458,31 +458,32 @@ def providers_test(provider_name: str):
     click.echo(f"🔌 Testing provider: {provider_name}")
     click.echo(f"   Base URL: {provider_cfg.base_url}")
 
-    # Resolve API key
+    # Resolve API key the way a conversation does, [env] in config.toml included
     api_key = None
     key_source = ""
     if provider_cfg.api_key:
         api_key = provider_cfg.api_key
         key_source = "(configured directly)"
     elif provider_cfg.api_key_env:
-        api_key = os.environ.get(provider_cfg.api_key_env)
+        api_key = config.get_env(provider_cfg.api_key_env)
         key_source = f"${provider_cfg.api_key_env}"
         if not api_key:
             click.echo(f"   ❌ API key env var {key_source} is not set")
             sys.exit(1)
     else:
-        env_var = f"{provider_name.upper().replace('-', '_')}_API_KEY"
-        api_key = os.environ.get(env_var)
+        env_var = provider_cfg.default_api_key_env
+        api_key = config.get_env(env_var)
         key_source = f"${env_var}"
         if not api_key:
+            # What a conversation sends then, as the SDK needs some key
             api_key = "default-key"
-            key_source = "(default-key fallback)"
+            key_source = f"none (${env_var} is not set), sending a placeholder"
 
     click.echo(f"   API Key: {key_source}")
     click.echo()
 
     # Try to connect and list models
-    from ..llm.credential_errors import redact_keys  # fmt: skip
+    from ..llm.credential_errors import _unsendable_request, redact_keys  # fmt: skip
 
     try:
         from openai import NotFoundError, OpenAI  # fmt: skip
@@ -528,7 +529,9 @@ def providers_test(provider_name: str):
 
     except Exception as e:
         # Some servers repeat the key they refused
-        click.echo(f"   ❌ Connection failed: {redact_keys(str(e), [api_key])}")
+        unsendable = _unsendable_request(e)
+        reason = unsendable[0] if unsendable else redact_keys(str(e), [api_key])
+        click.echo(f"   ❌ Connection failed: {reason}")
         sys.exit(1)
 
 
@@ -1164,7 +1167,7 @@ def _workspace_glob_pattern(pattern: PurePath) -> str:
 @context.command("files")
 @click.option(
     "--config",
-    type=click.Path(exists=True),
+    type=click.Path(exists=True, dir_okay=False),
     default=None,
     help="Path to gptme.toml (default: auto-discover from git root or cwd)",
 )
@@ -1174,46 +1177,35 @@ def context_files(config: str | None):
     Replaces ad-hoc context scripts in non-gptme harnesses (autonomous runs,
     project-monitoring) that manually concatenate gptme.toml prompt files.
     """
-    import copy
     from glob import has_magic
 
-    if sys.version_info >= (3, 11):
-        import tomllib
-    else:
-        import tomli as tomllib
-
-    from ..config.models import ProjectConfig
+    from ..config.project import get_project_config, load_project_config_file
     from ..prompts.workspace import _sorted_workspace_matches
 
-    # Discover gptme.toml from cwd → git root
-    toml_path: Path | None
+    # Read it the way gptme does, so both use the same files
     if config:
-        toml_path = Path(config)
+        toml_path = Path(config).absolute()
+        workspace = toml_path.parent.resolve()
+        # .github/gptme.toml configures the repository around it, unless .github
+        # is a repository of its own
+        if workspace.name == ".github" and not (workspace / ".git").exists():
+            workspace = workspace.parent
+        project = load_project_config_file(toml_path, workspace, quiet=True)
+        if project is None:
+            raise click.ClickException(f"Can't read {config} as a config file.")
     else:
-        candidates = [Path.cwd() / "gptme.toml"]
-        root, ok = _git_run(["rev-parse", "--show-toplevel"])
-        if ok and root:
-            candidates.append(Path(root) / "gptme.toml")
-        toml_path = next((p for p in candidates if p.exists()), None)
+        workspace = Path.cwd().resolve()
+        project = get_project_config(workspace, quiet=True)
+        if project is None:
+            root, ok = _git_run(["rev-parse", "--show-toplevel"])
+            if ok and root:
+                workspace = Path(root).resolve()
+                project = get_project_config(workspace, quiet=True)
 
-    if not toml_path or not toml_path.exists():
+    if project is None:
         click.echo("No gptme.toml found. Use --config to specify path.", err=True)
         raise SystemExit(1)
 
-    # The same reader the project-config loader uses: a gptme.toml left behind
-    # by an older install in the platform's preferred encoding stays readable,
-    # so this command cannot crash on a file the rest of gptme accepts.
-    from ..config.user import _read_config_text
-
-    cfg = tomllib.loads(_read_config_text(toml_path))
-
-    workspace = toml_path.parent.resolve()
-    try:
-        project = ProjectConfig.from_dict(copy.deepcopy(cfg), workspace=workspace)
-    except ValueError as e:
-        # A wrong-typed value (e.g. [rag] enabled = "false") is a config
-        # error, not a crash: name the file and exit cleanly.
-        raise click.ClickException(f"{toml_path}: {e}") from e
     files = project.files or []
     if not files:
         click.echo("No prompt files configured in gptme.toml.", err=True)
@@ -1279,8 +1271,12 @@ def context_files(config: str | None):
                 continue
             seen.add(resolved)
             rel = relative.as_posix() if relative is not None else str(fpath)
+            try:
+                raw = fpath.read_bytes()
+            except OSError as e:
+                click.echo(f"# FILE: {rel} (not readable: {e.strerror})\n", err=True)
+                continue
             print(f"## FILE: {rel}\n")
-            raw = fpath.read_bytes()
             try:
                 print(raw.decode("utf-8"))
             except UnicodeDecodeError:
@@ -1300,7 +1296,7 @@ def context_files(config: str | None):
 @click.option(
     "--path",
     type=click.Path(exists=True, file_okay=False),
-    help="Journal directory",
+    help="Journal directory (default: journal/ in the git repository or current directory, then ~/journal, ~/Documents/journal or ~/notes)",
 )
 def context_journal(days: int, path: str | None):
     """Print journal entries from the last N days."""
@@ -1309,6 +1305,8 @@ def context_journal(days: int, path: str | None):
     repo_root, ok = _git_run(["rev-parse", "--show-toplevel"])
     if ok and repo_root:
         candidates.append(os.path.join(repo_root, "journal"))
+    else:
+        candidates.append(os.path.abspath("journal"))
     candidates += [
         os.path.expanduser("~/journal"),
         os.path.expanduser("~/Documents/journal"),
@@ -1432,6 +1430,7 @@ def llm_generate(
     prev_quiet = console.quiet
     try:
         with redirect_stderr(stderr_capture):
+            from ..credentials import MissingKeyError  # fmt: skip
             from ..init import init  # fmt: skip
             from ..llm import (  # fmt: skip
                 _chat_complete,
@@ -1439,6 +1438,7 @@ def llm_generate(
                 get_provider_from_model,
                 init_llm,
             )
+            from ..llm.llm_gptme import GptmeAuthError  # fmt: skip
             from ..llm.models import get_default_model  # fmt: skip
             from ..message import Message  # fmt: skip
 
@@ -1449,7 +1449,7 @@ def llm_generate(
                 init(
                     model, interactive=False, tool_allowlist=[], tool_format="markdown"
                 )
-            except ValueError as e:
+            except (ValueError, MissingKeyError, GptmeAuthError) as e:
                 raise click.UsageError(str(e)) from e
 
             # Get model or use default
@@ -1465,7 +1465,7 @@ def llm_generate(
             try:
                 provider = get_provider_from_model(model)
                 init_llm(provider)
-            except ValueError as e:
+            except (ValueError, MissingKeyError, GptmeAuthError) as e:
                 raise click.UsageError(str(e)) from e
     finally:
         console.quiet = prev_quiet
@@ -1501,7 +1501,18 @@ def llm_generate(
             )
             print(response)
     except Exception as e:
-        print(f"Error generating response: {e}", file=sys.stderr)
+        from ..llm import mark_llm_reply_origin  # fmt: skip
+        from ..llm.credential_errors import (  # fmt: skip
+            describe_provider_failure,
+            tag_provider,
+        )
+
+        mark_llm_reply_origin(e)
+        tag_provider(e, model)
+        print(
+            f"Error generating response: {describe_provider_failure(e)}",
+            file=sys.stderr,
+        )
         sys.exit(1)
 
 
@@ -2203,20 +2214,34 @@ def models_test(model_name: str | None, as_json: bool):
         gptme-util models test --json anthropic   # machine-readable output
     """
     _init_model_plugins()
+    from ..config import resolve_model_source
+    from ..credentials import STORED_CREDENTIALS_SOURCE, get_stored_api_key
     from ..llm import (
         PROVIDER_API_KEYS,
         get_provider_from_model,
         init_llm,
+        list_available_providers,
     )
     from ..llm import (
         PROVIDER_DEFAULT_MODELS as _PROVIDER_DEFAULT_MODELS,
     )
+    from ..llm.models.recommended import RECOMMENDED_MODELS
+    from ..llm.provider_plugins import get_provider_plugin
     from ..message import Message
 
     # Resolve model name
     if model_name is None:
+        # The model a chat would use, or else one of the provider that has a key.
         config = get_config()
-        model_name = config.get_env("MODEL") or _PROVIDER_DEFAULT_MODELS["anthropic"]
+        if configured := resolve_model_source(config):
+            model_name = configured[0]
+        else:
+            available = list_available_providers(config)
+            found = str(available[0][0]) if available else "anthropic"
+            model_name = _PROVIDER_DEFAULT_MODELS.get(found, found)
+            # The sign-in providers have only a recommended model.
+            if model_name == found and found in RECOMMENDED_MODELS:
+                model_name = f"{found}/{RECOMMENDED_MODELS[found]}"
         if not as_json:
             click.echo(f"No model specified, using: {model_name}")
 
@@ -2243,6 +2268,11 @@ def models_test(model_name: str | None, as_json: bool):
             model_name = f"{custom.name}/{custom.default_model}"
             if not as_json:
                 click.echo(f"Using default model for {custom.name}: {model_name}")
+        elif (plugin := get_provider_plugin(model_name)) and plugin.models:
+            # A plugin names no default, so its first model stands for it.
+            model_name = plugin.models[0].model
+            if not as_json:
+                click.echo(f"Using the first model of {plugin.name}: {model_name}")
 
     result: dict = {"model": model_name, "success": False}
 
@@ -2264,8 +2294,13 @@ def models_test(model_name: str | None, as_json: bool):
     # Check API key availability
     env_var = PROVIDER_API_KEYS.get(str(provider))
     if env_var:
-        config = get_config()
-        if not config.get_env(env_var):
+        # As init_llm() finds it: in the environment or config, or saved.
+        if get_config().get_env(env_var):
+            result["api_key_env"] = env_var
+            key_source = f"${env_var}"
+        elif get_stored_api_key(str(provider)):
+            key_source = STORED_CREDENTIALS_SOURCE
+        else:
             result["error"] = f"API key not configured: ${env_var} is not set"
             if as_json:
                 click.echo(json.dumps(result, indent=2))
@@ -2275,12 +2310,11 @@ def models_test(model_name: str | None, as_json: bool):
                 click.echo(f"Set it with: {set_env_hint(env_var, 'your-api-key')}")
                 click.echo("Or add to ~/.config/gptme/config.toml under [env]")
             sys.exit(1)
-        result["api_key_env"] = env_var
 
     if not as_json:
         click.echo(f"🔌 Testing model: {model_name}")
         if env_var:
-            click.echo(f"   API key: ${env_var} ✓")
+            click.echo(f"   API key: {key_source} ✓")
         click.echo("   Sending test message...")
 
     # Make a minimal API call

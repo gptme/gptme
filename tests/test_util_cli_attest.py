@@ -488,3 +488,43 @@ def test_attest_sign_out_is_directory_emits_clean_error(tmp_path, monkeypatch):
     assert result.output.startswith(
         f"Error: Failed to write attestation to {out_path}:"
     )
+
+
+def test_attest_sign_names_the_folder_outside_git(tmp_path, monkeypatch):
+    """The repository is looked up from the target, not from the current directory."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    monkeypatch.chdir(repo)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "f.txt").write_text("x\n")
+
+    result = CliRunner().invoke(main, ["attest", "sign", str(outside / "f.txt")])
+
+    assert result.exit_code == 1
+    assert (
+        f"Error: {outside.resolve()} is not inside a git repository." in result.output
+    )
+
+
+def test_attest_sign_says_that_a_commit_is_missing(tmp_path, monkeypatch):
+    _git(tmp_path, "init")
+    monkeypatch.chdir(tmp_path)
+
+    result = CliRunner().invoke(main, ["attest", "sign", "--text", "hi"])
+
+    assert result.exit_code == 1
+    assert "In a new repository, make a commit first." in result.output
+    assert "fatal:" not in result.output
+
+
+def test_attest_sign_keeps_the_reason_of_another_git_error(tmp_path, monkeypatch):
+    _init_repo(tmp_path)
+
+    def fail(*args):
+        raise AttestationError("git command timed out")
+
+    monkeypatch.setattr(attestation_module, "_run_git", fail)
+    with pytest.raises(AttestationError, match="timed out"):
+        attestation_module.get_workspace_commit(tmp_path)

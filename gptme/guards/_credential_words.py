@@ -143,20 +143,78 @@ def _redirect_has_secret_identifier(node: "Node") -> bool:
     return hoisted is None or _has_secret_identifier(["", *hoisted])
 
 
+class SplitWord(str):
+    """The first of the `span` words into which shlex splits a word at the spaces of
+    an unquoted substitution or expansion: `A=$(date -d now)`, `${x:-a b}`.
+
+    The text alone doesn't show it: the quoted `'$('` is a word of its own.
+    """
+
+    span: int = 1
+
+
+# Around such a substitution while shlex splits. Bash source can't have a NUL.
+_OPEN, _CLOSE = "\0<", "\0>"
+_EXPANSIONS = {
+    "command_substitution",
+    "process_substitution",
+    "arithmetic_expansion",
+    "expansion",
+}
+
+
+def _substitution_marks(
+    node: "Node", removed: list[tuple[int, int]], start: int
+) -> list[tuple[int, int, bytes]]:
+    """Edits that mark the outermost unquoted `_EXPANSIONS` inside `node`."""
+    edits = []
+    pending = [node]
+    while pending:
+        cur = pending.pop()
+        if cur.type in {"string", "raw_string", "ansi_c_string", "heredoc_body"}:
+            continue
+        if cur.type in _EXPANSIONS:
+            if _in_scope(cur, start, removed):
+                edits.append((cur.start_byte, cur.start_byte, _OPEN.encode()))
+                edits.append((cur.end_byte, cur.end_byte, _CLOSE.encode()))
+            continue
+        pending.extend(cur.children)
+    return edits
+
+
+def _split_marked(text: str) -> list[str]:
+    """`shlex.split`, with a `SplitWord` where a marked substitution was split."""
+    words: list[str] = []
+    first = depth = 0
+    for index, marked in enumerate(shlex.split(text)):
+        if depth == 0:
+            first = index
+        depth += marked.count(_OPEN) - marked.count(_CLOSE)
+        words.append(marked.replace(_OPEN, "").replace(_CLOSE, ""))
+        if depth == 0 and index > first:
+            word = SplitWord(words[first])
+            word.span = index + 1 - first
+            words[first] = word
+    return words
+
+
 def _split_node(node: "Node", fold: bool = True) -> list[str] | None:
     """Split a single AST node into normalized shell words, or None if unsplittable.
 
     `fold` reads `NAME=$(pwd)` as one word (see `_assigned_substitutions`).
     """
+    if b"\0" in (node.text or b""):
+        return None
     values = _assigned_substitutions([node]) if fold else []
     try:
         edits = _word_normalizer_edits(node, values, node.start_byte)
     except _UnsplittableWord:
         return None
+    edits += _substitution_marks(node, values, node.start_byte)
     edits += [(s, e, b"$()") for s, e in values]
     text = _apply_edits(node.text or b"", node.start_byte, edits)
     try:
-        return shlex.split(text.decode())
+        return _split_marked(text.decode())
     except ValueError:
         return None
 
@@ -167,6 +225,8 @@ def _split_words(node: "Node") -> list[str] | None:
     name = node.child_by_field_name("name")
     start = name.start_byte if name is not None else node.start_byte
     full = (node.text or b"")[start - node.start_byte :]
+    if b"\0" in full:
+        return None
     removed = [
         span
         for span in _glued_descriptors(node) + _redirect_spans(node)
@@ -180,11 +240,12 @@ def _split_words(node: "Node") -> list[str] | None:
         edits = _word_normalizer_edits(node, removed + values, start)
     except _UnsplittableWord:
         return None
+    edits += _substitution_marks(node, removed + values, start)
     edits += [(s, e, b"") for s, e in removed]
     edits += [(s, e, b"$()") for s, e in values]
     text = _apply_edits(full, start, edits)
     try:
-        words = shlex.split(text.decode())
+        words = _split_marked(text.decode())
     except ValueError:
         return None
     if values and (

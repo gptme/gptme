@@ -556,6 +556,30 @@ def test_server_tool_worker_binds_shell_job_branch(v2_conv, monkeypatch) -> None
         sb.reset_background_jobs(cid, all_conversations=False)
 
 
+def test_session_list_names_the_start_of_a_running_command(
+    v2_conv, client: FlaskClient, monkeypatch
+):
+    """A host may put the machine to sleep; it has to see that a command runs."""
+    from gptme.tools import shell_background as sb
+
+    cid = v2_conv["conversation_id"]
+
+    def running_job_since():
+        rows = client.get("/api/v2/sessions").get_json()
+        return next(r for r in rows if r["conversation_id"] == cid)["running_job_since"]
+
+    assert running_job_since() is None
+    monkeypatch.setattr(sb, "_current_conversation_id", lambda: cid)
+    try:
+        job = sb.start_background_job("sleep 60")
+        since = datetime.fromisoformat(running_job_since())
+        assert since.timestamp() == pytest.approx(job.start_time, abs=0.001)
+        job.kill()
+        assert running_job_since() is None
+    finally:
+        sb.reset_background_jobs(cid, all_conversations=False)
+
+
 def test_v2_api_root_provider_configured(client: FlaskClient, monkeypatch):
     """provider_configured reflects whether get_default_model() returns a model."""
     from gptme.llm.models.types import ModelMeta
@@ -4206,7 +4230,7 @@ def test_v2_chat_config_patch_renews_webui_hint_with_earlier_wording(
     assert created.status_code == 200
 
     config = client.get(f"{url}/config").get_json()
-    config["chat"]["name"] = "renamed"
+    config["chat"]["interactive"] = False
     assert client.patch(f"{url}/config", json=config).status_code == 200
 
     log = client.get(url).get_json()["log"]
@@ -8375,7 +8399,7 @@ def test_v2_patch_rebuild_does_not_reuse_another_conversations_loaded_set(
         payload = client.get(
             f"/api/v2/conversations/{conversation_id}/config"
         ).get_json()
-        payload["chat"]["name"] = "renamed"
+        payload["chat"]["interactive"] = False
         seen.clear()
         token = _loaded_agent_files_var.set({"/conversation-a/AGENTS.md"})
         try:

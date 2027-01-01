@@ -99,6 +99,7 @@ from .subagent_deadline import (
 )
 from .utils import (
     apply_cache_control,
+    encodable,
     extract_tool_uses_from_assistant_message,
     parameters2dict,
     process_image_file,
@@ -191,13 +192,15 @@ __all__ = [
 
 def _get_provider_api_key(config: Config, provider: Provider, env_var: str) -> str:
     """Resolve a provider key from env/config first, then credentials.toml."""
-    from ..credentials import get_stored_api_key
+    from ..credentials import get_stored_api_key, missing_key_error
 
     api_key = config.get_env(env_var) or get_stored_api_key(str(provider))
     if api_key:
         return api_key
-    raise KeyError(
-        f"Environment variable {env_var} not set in env/config or credentials.toml"
+    raise missing_key_error(
+        env_var,
+        f"Environment variable {env_var} not set in env/config or credentials.toml",
+        str(provider),
     )
 
 
@@ -340,7 +343,7 @@ def _record_usage(
     """Record usage metrics as telemetry and return MessageMetadata.
 
     ``success`` is False for a response that ended incomplete (e.g. hit the
-    output token limit): its usage and cost still count, but it is not
+    output token limit) or arrived empty: its usage and cost still count, but it is not
     recorded as a completed generation.
 
     ``reasoning_effort`` is the effective level applied to the request (from
@@ -1054,9 +1057,12 @@ def init(provider: Provider, config: Config):
                 if plugin.api_key_env:
                     api_key = config.get_env(plugin.api_key_env) or ""
                     if not api_key:
-                        raise KeyError(
+                        from ..credentials import missing_key_error
+
+                        raise missing_key_error(
+                            plugin.api_key_env,
                             f"Missing environment variable {plugin.api_key_env} "
-                            f"required by provider plugin {plugin.name!r}"
+                            f"required by provider plugin {plugin.name!r}",
                         )
                 else:
                     # Provider uses no API key (e.g. per-request payment)
@@ -2011,18 +2017,33 @@ def chat(
         else None
     )
     _resolved = _make_resolved_model(model, _or_provider) if _or_provider else None
+    choice = response.choices[0] if response.choices else None
+    cutoff_finish = (
+        choice is not None and choice.finish_reason in _CUTOFF_FINISH_REASONS
+    )
+    # Checked before recording: an empty reply raises EmptyResponseError below.
+    has_reply = choice is not None and any(
+        getattr(choice.message, field, None)
+        for field in (
+            "content",
+            "reasoning_content",
+            "reasoning",
+            "refusal",
+            "tool_calls",
+        )
+    )
     metadata = _record_usage(
         response.usage,
         model,
         resolved_model=_resolved,
         reasoning_effort=reasoning_effort,
         served_model=served_model_from(response),
+        success=has_reply and not cutoff_finish,
     )
     _warn_if_prompt_was_cut(response.usage, provider, model, messages, tools_dict)
-    if not response.choices:
+    if choice is None:
         raise ValueError("OpenAI API returned empty choices list")
-    choice = response.choices[0]
-    if choice.finish_reason in _CUTOFF_FINISH_REASONS:
+    if cutoff_finish:
         logger.warning(
             "OpenAI chat response ended with finish_reason=%s; output may be truncated",
             choice.finish_reason,
@@ -2678,6 +2699,30 @@ def _is_malformed_finish(native_finish: str) -> bool:
     return native_finish.upper().startswith("MALFORMED")
 
 
+def _empty_stream_ends_turn(
+    usage: Any, model: str, native_finish: str | None, *, received_output: bool
+) -> bool:
+    """Whether a stream without output is a valid end of turn, not an error.
+
+    Asks recovery's own rules, so telemetry and the error the user sees agree.
+    """
+    from .recovery import EmptyStreamError, empty_reply_is_final  # fmt: skip
+
+    counts = _extract_usage_token_counts(
+        usage, hides_reasoning=model.startswith("gemini/")
+    )
+    metadata: MessageMetadata = {"model": model, "usage": {}}
+    if counts.output_tokens is not None:
+        metadata["usage"]["output_tokens"] = counts.output_tokens
+    if counts.reasoning_tokens is not None:
+        metadata["usage"]["reasoning_tokens"] = counts.reasoning_tokens
+    if native_finish and _is_malformed_finish(native_finish):
+        metadata["native_finish_reason"] = native_finish
+    return empty_reply_is_final(
+        EmptyStreamError(model, metadata, received_output=received_output)
+    )
+
+
 def _should_retry_malformed(
     native_finish: str | None,
     attempt_output: list[bool],
@@ -2908,7 +2953,8 @@ def _stream_with_client(
         _degen_emitted = False
         # Native syntax must not reach early tool consumers before the provider
         # confirms completion. Buffer everything after the first call for order.
-        native_pending: list[str] | None = None
+        native_pending: list[str | list[str]] | None = None
+        native_arguments: dict[int, list[str]] = {}
 
         def _emit(
             text: str,
@@ -2929,7 +2975,9 @@ def _stream_with_client(
             nonlocal _degen_emitted
             if not text:
                 return
-            _output.append(True)
+            # Keep receipt distinct from usable output: whitespace arrives but
+            # the reply caller strips it and raises EmptyStreamError.
+            _output.append(bool(text.strip()))
             # Consumed synchronously via yield-from within this loop iteration;
             # deliberately read the current buffer, including its later reset.
             if native_pending is not None:  # noqa: B023
@@ -3075,12 +3123,21 @@ def _stream_with_client(
                         ):
                             func = tool_call.function
                             if isinstance(func, ChoiceDeltaToolCallFunction):
+                                parts = native_arguments.get(tool_call.index)
                                 if func.name:
                                     yield from _emit(
                                         f"\n@{canonical_tool_name(func.name)}({tool_call.id}): "
                                     )
+                                    # Reserve a slot after the header. Parallel calls
+                                    # can finish in a different order than they start.
+                                    parts = []
+                                    native_arguments[tool_call.index] = parts
+                                    native_pending.append(parts)
                                 if func.arguments:
-                                    yield from _emit(func.arguments)
+                                    if parts is None:
+                                        yield from _emit(func.arguments)
+                                    else:
+                                        parts.append(func.arguments)
 
                 # TODO: figure out how to get reasoning summary from OpenAI using Chat Completions API
                 # if delta.type == "response.reasoning_summary.delta":
@@ -3107,6 +3164,8 @@ def _stream_with_client(
             stream_failed = True
             raise
         finally:
+            # A usage-only chunk can follow the choice that reported the cutoff.
+            cutoff_finish = stop_reason in _CUTOFF_FINISH_REASONS
             # Record usage even if the consumer closes this generator early
             # (interrupt/break): some providers attach cumulative usage to every
             # chunk, so the latest value still describes the partial response.
@@ -3117,14 +3176,27 @@ def _stream_with_client(
                     resolved_model=_or_resolved,
                     reasoning_effort=reasoning_effort,
                     served_model=served_model,
-                    success=not stream_failed,
+                    success=not stream_failed
+                    and not cutoff_finish
+                    and (
+                        any(attempt_output)
+                        or _empty_stream_ends_turn(
+                            last_usage,
+                            model,
+                            native_finish,
+                            received_output=bool(attempt_output),
+                        )
+                    ),
                 )
                 _warn_if_prompt_was_cut(
                     last_usage, provider, model, messages, tools_dict
                 )
 
         if not _degen_detected and native_pending is not None:
-            completed_native = "".join(native_pending)
+            completed_native = "".join(
+                part if isinstance(part, str) else "".join(part)
+                for part in native_pending
+            )
             native_pending = None
             yield from _emit(completed_native)
 
@@ -3162,10 +3234,6 @@ def _stream_with_client(
                 if captured_metadata is None:
                     captured_metadata = {"model": model}
                 captured_metadata["native_finish_reason"] = native_finish
-            # Token limit or content filter: an empty reply here is a cut-off,
-            # not the model choosing to say nothing. Applied after the
-            # request-metadata fallback below so it cannot pre-empt it.
-            cutoff_finish = stop_reason in _CUTOFF_FINISH_REASONS
             break  # Normal completion — no retry needed.
 
         # Degeneration detected.  Close the abandoned stream before deciding
@@ -3242,6 +3310,8 @@ def _stream_with_client(
         # and a usage chunk that arrived before the last model-bearing chunk.
         captured_metadata["served_model"] = served_model
 
+    # Even an empty reply at the token limit is incomplete. Apply this after
+    # the metadata fallback so we keep the requested and served model details.
     if cutoff_finish:
         if captured_metadata is None:
             captured_metadata = {"model": model}
@@ -3482,6 +3552,7 @@ def _merge_tool_results_with_same_call_id(
 
 def _not_shown_warning(file: Any, model: ModelMeta) -> str:
     """Say why a picture is missing: the model has no vision, or the file is unusable."""
+    file = encodable(str(file))
     if not model.supports_vision:
         return f"[WARNING: Model doesn't support viewing file: {file}]"
     return (
@@ -3849,12 +3920,29 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
     if is_custom_provider(provider):
         custom = next((p for p in config.user.providers if p.name == provider), None)
         if custom:
-            return _get_openai_compatible_models(config, provider, custom.base_url)
+            # The key a conversation uses, but no placeholder when there is none:
+            # a server may list its models without a key and refuse a wrong one.
+            api_key = custom.api_key or config.get_env(
+                custom.api_key_env or custom.default_api_key_env
+            )
+            return _get_openai_compatible_models(
+                config, provider, custom.base_url, api_key
+            )
         # Fall through to local if custom provider not found in config
         return _get_openai_compatible_models(config, provider)
 
     if provider == "local":
-        return _get_openai_compatible_models(config, provider)
+        # The address and key of a conversation: only a server that the user
+        # named gets their key.
+        base_url = config.get_env("OPENAI_API_BASE") or config.get_env(
+            "OPENAI_BASE_URL"
+        )
+        return _get_openai_compatible_models(
+            config,
+            provider,
+            base_url,
+            api_key=config.get_env("OPENAI_API_KEY") if base_url else None,
+        )
 
     if provider == "gptme":
         from .llm_gptme import get_api_key, get_models_url
@@ -3969,16 +4057,14 @@ def _get_openai_compatible_models(
     if base_url is None:
         base_url = config.get_env("OPENAI_BASE_URL", OLLAMA_DEFAULT_BASE_URL)
 
-    # Ensure we're hitting the /models endpoint
-    if base_url.endswith("/v1"):
-        models_url = f"{base_url}/models"
-    elif base_url.endswith("/v1/"):
-        models_url = f"{base_url}models"
-    else:
-        # Try to construct a reasonable URL
-        models_url = f"{base_url.rstrip('/')}/v1/models"
-
     try:
+        # Below the same address as a conversation: not every server uses /v1, for
+        # example https://generativelanguage.googleapis.com/v1beta/openai/. Only an
+        # address without any path gets it added.
+        models_url = base_url.rstrip("/")
+        if not urlsplit(models_url).path:
+            models_url += "/v1"
+        models_url += "/models"
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
         # Short connect timeout: an unreachable host should not stall listing.
         response = requests.get(models_url, headers=headers, timeout=(3, 10))
@@ -4086,6 +4172,11 @@ def _openai_compatible_model_to_modelmeta(
 def _per_million(price_per_token: object) -> float:
     """Convert an OpenRouter per-token price to a price per million tokens.
 
+    A negative price is OpenRouter's marker for a variable-priced router model
+    (``openrouter/auto`` has ``-1``). Report it as 0 (pricing unknown, like an
+    unpriced model) instead of a negative rate that would reach cost
+    accounting and the model listing.
+
     Raises ``ValueError`` for a price that is not a finite number (``NaN``,
     ``1e999``, or one that only overflows after scaling), so the caller skips
     the entry instead of storing ``inf``/``nan`` that would reach cost
@@ -4094,6 +4185,8 @@ def _per_million(price_per_token: object) -> float:
     price = float(price_per_token) * 1_000_000  # type: ignore[arg-type]
     if not math.isfinite(price):
         raise ValueError(f"non-finite OpenRouter price: {price_per_token!r}")
+    if price < 0:
+        return 0.0
     return price
 
 

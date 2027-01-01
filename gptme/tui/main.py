@@ -39,6 +39,7 @@ from ..util.conversation_ids import (
     conversation_id_lookup_error,
 )
 from ..util.install import get_extras_install_command
+from ..util.interrupt import ending_on_termination
 from ..util.multiprompt import group_prompt_args, parse_args_keeping_dash_text
 from ..util.useredit import split_command
 
@@ -550,13 +551,29 @@ def main(
         raise click.UsageError(f"Workspace is not a directory: {workspace_path}")
     logdir = _select_logdir(name, resume)
 
+    parsed_tool_allowlist = tool_allowlist
+    if tool_allowlist:
+        from ..config.cli_setup import parse_tool_specs
+
+        try:
+            parsed_tool_allowlist = parse_tool_specs([tool_allowlist])
+            # A separator-only value (",", " , ") means "no tools". Bare "+"/
+            # "-" also parses to None but means "keep the defaults", so leave
+            # those as None instead of disabling every tool.
+            if parsed_tool_allowlist is None and not any(
+                ch in tool_allowlist for ch in "+-"
+            ):
+                parsed_tool_allowlist = ""
+        except ValueError as e:
+            raise click.UsageError(str(e)) from e
+
     click.get_current_context().call_on_close(undo_unfinished_model_switch)
     try:
         config = setup_config_from_cli(
             workspace=workspace_path,
             logdir=logdir,
             model=model,
-            tool_allowlist=tool_allowlist,
+            tool_allowlist=parsed_tool_allowlist,
             tool_format=tool_format,  # type: ignore[arg-type]
             # The TUI renders streamed output; never inherit a saved --no-stream.
             stream=True,
@@ -581,6 +598,9 @@ def main(
     # autonomous runs may still list it, so filter defensively.
     if config.chat.tools and "complete" in config.chat.tools:
         config.chat.tools = [t for t in config.chat.tools if t != "complete"]
+        config.chat._relative_tools = tuple(
+            t for t in config.chat._relative_tools if t != "complete"
+        )
 
     try:
         init(
@@ -605,6 +625,7 @@ def main(
             interactive=True,
             model=config.chat.model,
             workspace=workspace_path,
+            agent_path=config.chat.agent,
         )
     )
 
@@ -635,17 +656,18 @@ def main(
         experimental_jelly_errors=experimental_jelly_errors,
         initial_prompts=group_prompt_args(prompts),
     )
-    if inline:
-        _print_history(manager)
-        # mouse=False leaves wheel scrolling to the terminal (native scrollback)
-        app.run(inline=True, inline_no_clear=True, mouse=False)
-    else:
-        app.run()
-    with _quiet_sigint_during_shutdown():
-        # SESSION_END before re-exec: _do_restart never returns
-        _finish_session(app, logdir.name)
-        print(f"Conversation saved: {logdir.name}")
-        print(f"Resume with: gptme-tui -n {logdir.name}  (or gptme -r in the CLI)")
+    with ending_on_termination(app.stop_turn):
+        if inline:
+            _print_history(manager)
+            # mouse=False leaves wheel scrolling to the terminal (native scrollback)
+            app.run(inline=True, inline_no_clear=True, mouse=False)
+        else:
+            app.run()
+        with _quiet_sigint_during_shutdown():
+            # SESSION_END before re-exec: _do_restart never returns
+            _finish_session(app, logdir.name)
+            print(f"Conversation saved: {logdir.name}")
+            print(f"Resume with: gptme-tui -n {logdir.name}  (or gptme -r in the CLI)")
     sys.exit(0)
 
 

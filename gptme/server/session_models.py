@@ -106,6 +106,7 @@ class ToolExecution:
     max_tokens: int | None = None
     temperature: float | None = None
     top_p: float | None = None
+    stream: bool | None = None
     workspace: Path | None = None
     # Generation epoch this tool belongs to. The continuation election only
     # waits for outstanding tools from its own epoch: a tool queued before a
@@ -186,6 +187,7 @@ class PendingToolContinuation:
     max_tokens: int | None = None
     temperature: float | None = None
     top_p: float | None = None
+    stream: bool | None = None
 
 
 @dataclass
@@ -747,6 +749,24 @@ class SessionManager:
             return list(cls._conversation_sessions.keys())
 
     @classmethod
+    def latest_step_session(cls, conversation_id: str) -> ConversationSession | None:
+        """The running or most recently started step, rather than its viewers.
+
+        Events touch every observer's last_activity. Turn admission's woken_at
+        survives completion and identifies the session whose last_error applies.
+        Before any turn, retain the most recently active session as a fallback.
+        """
+        return max(
+            cls.get_sessions_for_conversation(conversation_id),
+            key=lambda session: (
+                session.generating,
+                session.woken_at,
+                session.last_activity,
+            ),
+            default=None,
+        )
+
+    @classmethod
     def conversation_generating(cls, conversation_id: str) -> bool:
         """Return whether any session for the conversation is generating.
 
@@ -922,7 +942,6 @@ class SessionManager:
                 model,
                 config.workspace,
                 branch=branch,
-                stream=config.stream,
                 reserved=True,
                 step_seq=step_seq,
                 inherit_context=False,
@@ -1429,6 +1448,8 @@ class SessionManager:
         disconnected (``clients`` empty) are evicted once idle past the cutoff,
         including any tool still awaiting confirmation: its owned skill
         invocation is marked abandoned rather than pinning the session forever.
+        While another client has the conversation open, a session with waiting
+        tools stays, since that client shows their approval cards.
         Registered A2A peer workers awaiting approval are retained so the owner
         can approve them without orphaning their durable reservation.
 
@@ -1479,6 +1500,16 @@ class SessionManager:
                     session.last_activity < cutoff
                     and not session.generating
                     and not session.clients
+                    # A reloaded page shows this session's approval cards from
+                    # its own session. Keep them answerable while it is open.
+                    and not (
+                        session.pending_tools
+                        and any(
+                            sibling.clients
+                            for sibling in cls._sessions.values()
+                            if sibling.conversation_id == session.conversation_id
+                        )
+                    )
                 ):
                     to_remove.append(session_id)
                 elif (

@@ -486,10 +486,10 @@ def build_document(providers: list[StatusProvider] | None = None) -> str:
 @click.option(
     "-o",
     "--output",
-    type=click.Path(writable=True),
+    type=click.Path(writable=True, allow_dash=True),
     default=None,
     metavar="FILE",
-    help="Output file path (implies --write).",
+    help="Output file path (implies --write), or - for stdout.",
 )
 @click.option(
     "--markdown/--no-markdown",
@@ -553,9 +553,9 @@ def status(
         doc = _strip_markdown(doc)
     out_path: Path | None = None
 
-    if output:
+    if output and output != "-":
         out_path = Path(output)
-    elif write:
+    elif write and not output:
         root = _git_root()
         out_path = (root or Path.cwd()) / "status.md"
 

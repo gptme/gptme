@@ -447,6 +447,45 @@ class TestExportJsonl:
         assert json.loads(output.read_text(encoding="utf-8"))["content"] == "Hello"
         assert conversation.read_bytes() == original
 
+    @pytest.mark.parametrize("fmt", ["markdown", "jsonl"])
+    def test_dash_prints_the_same_bytes_as_a_file(
+        self, conversation: Path, fmt: str
+    ) -> None:
+        from click.testing import CliRunner
+
+        from gptme.cli.util import main
+
+        args = ["chats", "export", "conversation", "--safety-check", "-f", fmt, "-o"]
+        to_file = CliRunner().invoke(main, [*args, "chat.txt"])
+        assert to_file.exit_code == 0, to_file.output
+        result = CliRunner().invoke(main, [*args, "-"])
+        assert result.exit_code == 0, result.output
+        assert result.stdout_bytes == Path("chat.txt").read_bytes()
+        assert "Safety" in result.stderr
+        assert not Path("-").exists()
+
+    def test_dash_keeps_errors_off_stdout(
+        self, conversation: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from click.testing import CliRunner
+
+        from gptme.cli.util import main
+
+        result = CliRunner().invoke(main, ["chats", "export", "missing", "-o", "-"])
+        assert (result.exit_code, result.stdout) == (1, "")
+        assert "Chat 'missing' not found" in result.stderr
+
+        def fail(_name: str, _log: Log, path: Path) -> None:
+            path.write_text("half an export", encoding="utf-8")
+            raise OSError("disk full")
+
+        monkeypatch.setattr("gptme.util.export.export_chat_to_markdown", fail)
+        result = CliRunner().invoke(
+            main, ["chats", "export", "conversation", "-o", "-"]
+        )
+        assert (result.exit_code, result.stdout) == (1, "")
+        assert "Error: Export failed: disk full" in result.stderr
+
     @pytest.mark.parametrize(
         ("fmt", "output"),
         [

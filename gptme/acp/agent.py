@@ -23,6 +23,7 @@ from weakref import WeakValueDictionary
 
 from ..config import ChatConfig, MCPServerConfig, get_config, get_project_config
 from ..config.chat import declared_run_kind
+from ..config.env_table import env_table_get
 from ..constants import INTERRUPT_CONTENT
 from ..dirs import get_logs_dir
 from ..hooks import HookType, register_hook
@@ -42,6 +43,7 @@ from ..model_attestation import record_runtime_selection
 from ..prompts import get_prompt, prompt_tools
 from ..session import SessionRegistry
 from ..tools import ToolUse, get_tools, set_tools
+from ..tools.base import ToolFormat, ToolSpec, set_tool_format
 from ..tools.mcp_adapter import create_mcp_tools
 from ..util.auto_naming import generate_conversation_id
 from ..util.context import md_codeblock
@@ -56,6 +58,14 @@ from .adapter import (
     text_block,
     update_agent_message,
     update_available_commands,
+)
+from .tool_format import (
+    NativeCallText,
+    call_body,
+    prompted_tool_format,
+    resolve_tool_format,
+    visible_text,
+    with_host_tools,
 )
 from .types import (
     PermissionKind,
@@ -205,11 +215,22 @@ def _permission_content(
     ]
 
 
+def _host_tool_prompt(
+    tools: list[ToolSpec], tool_format: ToolFormat, model: str | None
+) -> list[Message]:
+    """Describe tools the client supplied to a chat whose prompt predates them."""
+    return [
+        msg.replace(hide=True)
+        for msg in prompt_tools(tools=tools, tool_format=tool_format, model=model)
+    ]
+
+
 def _call_code(tool_use: ToolUse) -> str:
-    """The code a reported call runs, whether in its body or a native ``code`` kwarg."""
+    """The code a reported call runs, whether in its body or a native kwarg."""
     code = tool_use.content
     if code is None:
-        code = (tool_use.kwargs or {}).get("code") or ""
+        kwargs = tool_use.kwargs or {}
+        code = kwargs.get("code") or kwargs.get("command") or ""
     return code.strip()
 
 
@@ -1023,7 +1044,7 @@ class GptmeAgent:
                     model=self._model,
                     interactive=False,
                     tool_allowlist=None,
-                    tool_format="markdown",
+                    tool_format=resolve_tool_format(self._model),
                 )
             except Exception as e:
                 # Store the error instead of raising — raising would kill the
@@ -1123,7 +1144,7 @@ class GptmeAgent:
     def _workspace_model(self, cwd: str | None) -> str | None:
         """Resolve the same trusted project override for new and restored sessions."""
         project = get_project_config(Path(cwd)) if cwd else None
-        return (project.env.get("MODEL") if project else None) or self._model
+        return (env_table_get(project.env, "MODEL") if project else None) or self._model
 
     async def new_session(
         self,
@@ -1186,7 +1207,7 @@ class GptmeAgent:
 
         initial_msgs = get_prompt(
             tools=requested_session_tools,
-            tool_format="markdown",
+            tool_format=resolve_tool_format(session_model, Path(cwd) if cwd else None),
             prompt="full",
             interactive=False,
             model=session_model,
@@ -1526,6 +1547,61 @@ class GptmeAgent:
         _PromptResponse = _check_acp_import(PromptResponse, "PromptResponse")
         return _PromptResponse(stop_reason="end_turn")
 
+    def _follow_tool_format(
+        self,
+        session_id: str,
+        log: LogManager,
+        model: str,
+        workspace: Path | None = None,
+    ) -> None:
+        """Give the chat a new system prompt if its model needs another tool format.
+
+        The client may have switched the model, or the chat was started with one
+        that uses another format. The newest prompt is the one that is sent.
+        """
+        wanted = resolve_tool_format(model, workspace)
+        if prompted_tool_format(log.log) in (None, wanted):
+            return
+        from ..commands.llm import _replacement_prompt  # fmt: skip
+
+        # Host tools of a reopened chat are described for this session only, so
+        # they must not get into the saved prompt.
+        session_tools = get_tools()
+        own_tools = self._tools or session_tools
+        reopened = session_id in self._session_tool_prompts
+        try:
+            if reopened:
+                set_tools(own_tools)
+            messages = _replacement_prompt(
+                ChatConfig.from_logdir(log.logdir),
+                model=model,
+                tool_format=wanted,
+                previous_messages=log.log,
+            )
+        finally:
+            set_tools(session_tools)
+        if reopened:
+            host_prompt = _host_tool_prompt(
+                [tool for tool in session_tools if tool not in own_tools],
+                wanted,
+                model,
+            )
+        # Last, so that an error before it leaves the chat in the format it had.
+        # append() can fail to write a message that is in the chat by then. The
+        # rest must follow it: half a prompt would be worse than an unsaved one,
+        # and the next write saves what is missing.
+        failed: Exception | None = None
+        for msg in messages:
+            try:
+                log.append(msg)
+            except Exception as e:
+                failed = e
+        # The host tools are described in the format that the chat has now.
+        if reopened and prompted_tool_format(log.log) == wanted:
+            self._session_tool_prompts[session_id] = host_prompt
+        if failed:
+            raise failed
+
     async def prompt(
         self,
         prompt: list[Any],
@@ -1633,7 +1709,19 @@ class GptmeAgent:
         )
 
         # Convert ACP prompt to gptme message
+        from ..util.content import is_message_command  # fmt: skip
+
         msg = acp_content_to_gptme_message(prompt, "user")
+        is_command = is_message_command(msg.content)
+        if effective_model and not is_command:
+            try:
+                self._follow_tool_format(session_id, log, effective_model, workspace)
+            except Exception:
+                # The chat goes on in the format it has; the next prompt tries again.
+                logger.exception("Could not write a system prompt for another format")
+        # Parse and send calls the way this chat's system prompt explains them.
+        tool_format = prompted_tool_format(log.log) or "markdown"
+        set_tool_format(tool_format)
         log.append(msg)
 
         gptme_meta = kwargs.get("gptme")
@@ -1658,9 +1746,7 @@ class GptmeAgent:
         # Handle slash commands before passing to the LLM.
         # Commands like /help, /model, /tools are handled locally and their output
         # is streamed back to the ACP client as a system message.
-        from ..util.content import is_message_command  # fmt: skip
-
-        if is_message_command(msg.content):
+        if is_command:
             # Slash commands emit live chunks without registering a model turn.
             self._active_commands.add(session_id)
             try:
@@ -1751,8 +1837,19 @@ class GptmeAgent:
                 if turn.cancelled.is_set():
                     # Abort the generation stream: session/cancel arrived.
                     raise _TurnCancelled
-                batch_buffer.append(token)
-                streamed.append(token)
+                written = token
+                if tool_format == "tool":
+                    unshown.append(token)
+                    token = native_calls.feed(token)
+                    if token:
+                        held = native_calls.held()
+                        written = "".join(unshown).removesuffix(held)
+                        unshown[:] = [held]
+                if token:
+                    batch_buffer.append(token)
+                    streamed.append(written)
+                # Also when this token is held back: a long call would otherwise
+                # delay the text before it until the call is complete.
                 now = time.monotonic()
                 # last_flush[0] is intentionally not updated on failure, so the
                 # time-based trigger stays open after a failed flush.
@@ -1782,8 +1879,11 @@ class GptmeAgent:
             unreported: set[str] = set()
             # Messages yielded so far by the current step.
             step_msgs: list[Message] = []
-            # Tokens of the reply being generated, until step() yields it.
+            # The reply being generated, until step() yields it: as the model wrote
+            # it, one item for each one that went into batch_buffer.
             streamed: list[str] = []
+            unshown: list[str] = []  # what native_calls holds back
+            native_calls = NativeCallText()
             turn = _AcpTurn(
                 agent=self,
                 session_id=session_id,
@@ -1818,7 +1918,9 @@ class GptmeAgent:
                     status=ToolCallStatus.IN_PROGRESS,
                     raw_input={
                         "tool": tool_use.tool,
-                        "preview": (tool_use.content or "")[:100],
+                        "preview": (
+                            tool_use.content or call_body(dict(tool_use.kwargs or {}))
+                        )[:100],
                     },
                 )
                 step_tool_calls[index] = tool_call.tool_call_id
@@ -1901,9 +2003,10 @@ class GptmeAgent:
                 # ACP has no outer gptme loop, so reproduce that behavior here.
                 _acp_turn.set(turn)
                 response_msgs: list[Message] = []
-                step_log = list(log.log)
                 # Host tools belong to this live session, never its saved history.
-                step_log[1:1] = self._session_tool_prompts.get(session_id, [])
+                step_log = with_host_tools(
+                    log.log, self._session_tool_prompts.get(session_id, [])
+                )
                 max_steps: int | None = None
                 max_steps_str = os.environ.get("GPTME_MAX_STEPS")
                 if max_steps_str:
@@ -1942,8 +2045,9 @@ class GptmeAgent:
                     # The buffer may still hold an earlier reply's unsent tokens,
                     # ahead of this one's: then none of this reply was sent.
                     sent = max(0, len(streamed) - len(batch_buffer))
-                    shown = "".join(streamed[:sent])
-                    if partial_msg := partial_reply(shown, "markdown"):
+                    if partial_msg := partial_reply(
+                        "".join(streamed[:sent]), tool_format
+                    ):
                         response_msgs.append(partial_msg)
                     logger.info("ACP prompt turn cancelled: session=%s", session_id)
                     return response_msgs, "cancelled"
@@ -1984,10 +2088,12 @@ class GptmeAgent:
                     ):
                         step_msgs.clear()
                         streamed.clear()
+                        unshown.clear()
+                        native_calls.finish()  # a broken-off reply leaves its state
                         for step_msg in chat_step(
                             log=step_log,
                             stream=True,
-                            tool_format="markdown",
+                            tool_format=tool_format,
                             workspace=workspace,
                             model=effective_model,
                             on_token=on_token,
@@ -1998,7 +2104,10 @@ class GptmeAgent:
                         ):
                             turn.tool.end()  # its results arrive once it is done
                             if step_msg.role == "assistant":
+                                if held := native_calls.finish():
+                                    batch_buffer.append(held)
                                 streamed.clear()
+                                unshown.clear()
                             step_msgs.append(step_msg)
                             response_msgs.append(step_msg)
                             turn.completed = list(response_msgs)
@@ -2046,7 +2155,7 @@ class GptmeAgent:
                     if not any(
                         tool_use.is_runnable
                         for tool_use in ToolUse.iter_from_content(
-                            assistant_content, tool_format_override="markdown"
+                            assistant_content, tool_format_override=tool_format
                         )
                     ):
                         break
@@ -2462,14 +2571,11 @@ class GptmeAgent:
             # The saved prompt predates these tools. Add their descriptions to
             # model input only: persisting them would advertise unavailable tools
             # when a later process resumes with a different host configuration.
-            self._session_tool_prompts[session_id] = [
-                msg.replace(hide=True)
-                for msg in prompt_tools(
-                    tools=injected_tools,
-                    tool_format="markdown",
-                    model=self._session_models.get(session_id, self._model),
-                )
-            ]
+            self._session_tool_prompts[session_id] = _host_tool_prompt(
+                injected_tools,
+                prompted_tool_format(log.log) or "markdown",
+                self._session_models.get(session_id, self._model),
+            )
 
         self._registry.create(
             session_id, log=log, cwd=str(Path(cwd).resolve()) if cwd else None
@@ -2503,11 +2609,14 @@ class GptmeAgent:
                 return
             if msg.hide or not msg.content or msg.role not in ("user", "assistant"):
                 continue
+            shown = visible_text(msg)
+            if not shown:
+                continue
             # ACP concatenates adjacent same-role chunks. Preserve a paragraph
             # boundary even when skipped tool output separated the log entries,
             # or when an earlier load's banner was sent in the middle of this replay.
             previous_role = self._last_chunk_role.get(session_id)
-            content = ("\n\n" if msg.role == previous_role else "") + msg.content
+            content = ("\n\n" if msg.role == previous_role else "") + shown
             self._last_chunk_role[session_id] = msg.role
             if msg.role == "user":
                 update: Any = UserMessageChunk(

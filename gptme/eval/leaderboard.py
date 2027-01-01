@@ -168,6 +168,8 @@ def normalize_model(model: str) -> str:
         "openai/gpt-6-astra": "GPT-6 Astra",
         "openai-subscription/gpt-5.6-sol": "GPT-5.6 Sol (sub)",
         "openai-subscription/gpt-6-astra": "GPT-6 Astra (sub)",
+        "grok-subscription/grok-4.7": "Grok 4.7 (sub)",
+        "xai/grok-4.7": "Grok 4.7",
         "grok-subscription/grok-4.6": "Grok 4.6 (sub)",
         "xai/grok-4.6": "Grok 4.6",
         "openrouter/deepseek/deepseek-v4.1-flash": "DeepSeek V4.1 Flash (OR)",

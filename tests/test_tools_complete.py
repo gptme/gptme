@@ -2329,9 +2329,11 @@ class TestSessionEndMetadataHook:
         )
         accepted = replace(
             _accepted_stop(),
-            timestamp=datetime.fromtimestamp(
-                loaded.timestamp.timestamp() + 30, tz=UTC
-            ).replace(tzinfo=None),
+            # New messages use naive local time (Message's datetime.now default),
+            # whereas the resumed message above carries an explicit UTC offset.
+            timestamp=datetime.fromtimestamp(loaded.timestamp.timestamp() + 30, tz=UTC)
+            .astimezone()
+            .replace(tzinfo=None),
         )
         monkeypatch.setattr(
             "gptme.tools.complete.time.time", lambda: loaded.timestamp.timestamp() + 60

@@ -300,6 +300,14 @@ it stopped) is printed in the terminal, as with Ctrl+D. ``/quit`` is a
 TUI-local alias for ``/exit``, and ``/display`` (see `Display settings`_) is
 TUI-only.
 
+While the agent is working, commands that only read the conversation still run,
+beside its turn: ``/btw``, ``/context``, ``/tokens`` (``/cost``), ``/help`` and
+``/feedback``. ``/btw`` sees the conversation up to the last finished message.
+Their output is shown but not saved. ``/feedback`` can't ask for your approval
+then, so it sends nothing and gives a link to file the report on GitHub.
+``/display``, ``/log`` and ``/quit`` work too; other commands have to wait until
+the agent is done.
+
 Outside commands, Tab completes the last word as a file path, adding a
 trailing ``/`` to directories. Prefix a path with ``@`` to attach it:
 ``@journal/``, ``@./notes.md``, or ``@README.md``. Completion preserves that

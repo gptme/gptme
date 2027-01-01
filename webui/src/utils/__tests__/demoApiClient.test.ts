@@ -16,6 +16,7 @@ const createEventCallbacks = () => ({
   onToolExecuting: jest.fn(),
   onToolOutput: jest.fn(),
   onToolComplete: jest.fn(),
+  onStepComplete: jest.fn(),
   onInterrupted: jest.fn(),
   onError: jest.fn(),
   onConnectionState: jest.fn(),
@@ -188,6 +189,11 @@ describe('createDemoApiClient', () => {
     expect(callbacks.onToolComplete).toHaveBeenCalledWith('demo-python-fibonacci', 420, true);
     expect(callbacks.onMessageAdded).toHaveBeenCalledWith(
       expect.objectContaining({ role: 'tool' })
+    );
+    // The turn ends once, after everything else.
+    expect(callbacks.onStepComplete).toHaveBeenCalledTimes(1);
+    expect(callbacks.onStepComplete.mock.invocationCallOrder[0]).toBeGreaterThan(
+      Math.max(...callbacks.onMessageComplete.mock.invocationCallOrder)
     );
 
     const conv = await client.getConversation('chat-1');

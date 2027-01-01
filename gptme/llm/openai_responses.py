@@ -1077,7 +1077,6 @@ def _extract_usage_token_counts(
     prompt_tokens = _obj_get(usage, "prompt_tokens", None)
     output_tokens = _obj_get(usage, "completion_tokens", None)
     details = _obj_get(usage, "prompt_tokens_details", None)
-    _is_chat_completions = prompt_tokens is not None
     if prompt_tokens is None:
         prompt_tokens = _obj_get(usage, "input_tokens", None)
         details = _obj_get(usage, "input_tokens_details", None)
@@ -1087,14 +1086,9 @@ def _extract_usage_token_counts(
         _obj_get(details, "cached_tokens", None) if details is not None else None
     )
     cache_creation_tokens = _obj_get(usage, "cache_creation_input_tokens", None)
-    # OpenRouter nested shape: prompt_tokens_details.cache_write_tokens
-    # Only for Chat Completions (not Responses API input_tokens_details.cache_write_tokens)
-    if cache_creation_tokens is None and _is_chat_completions:
-        cache_creation_tokens = (
-            _obj_get(details, "cache_write_tokens", None)
-            if details is not None
-            else None
-        )
+    # OpenAI and OpenRouter name it in the details, in both API shapes
+    if cache_creation_tokens is None and details is not None:
+        cache_creation_tokens = _obj_get(details, "cache_write_tokens", None)
     total_tokens = _obj_get(usage, "total_tokens", None)
     # Reasoning tokens: Chat Completions nests them under
     # completion_tokens_details, the Responses API under output_tokens_details.

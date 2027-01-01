@@ -316,13 +316,20 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
                 f"HTTP {poll_resp.status_code}", response=poll_resp
             )
 
+        # A 429 can carry an answer about the sign-in (RFC 8628). Anything else in
+        # it, such as a proxy's page, only means: ask less often.
+        rate_limited = poll_resp.status_code == 429
         try:
             error_data = poll_resp.json()
-            error = error_data.get("error", "unknown_error")
         except json.JSONDecodeError:
-            raise _DeviceAuthError(
-                f"Unexpected server response (HTTP {poll_resp.status_code})"
-            ) from None
+            error_data = None
+        if not isinstance(error_data, dict):
+            if not rate_limited:
+                raise _DeviceAuthError(
+                    f"Unexpected server response (HTTP {poll_resp.status_code})"
+                )
+            error_data = {}
+        error = error_data.get("error", "unknown_error")
 
         if error == "authorization_pending":
             return None  # normal, keep polling
@@ -333,6 +340,9 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
             raise _DeviceAuthError("Authorization was denied.")
         if error == "expired_token":
             raise _DeviceAuthError("Device code expired. Please try again.")
+        if rate_limited:
+            interval += 5
+            return _SlowDown(interval)
         raise _DeviceAuthError(f"Unexpected error: {error}")
 
     token_data = _poll_device_authorization(
@@ -606,6 +616,7 @@ def auth_grok_subscription(no_browser: bool):
         _get_grok_cli_auth_path,
         _load_grok_cli_tokens,
         _save_tokens,
+        callback_handler,
     )
 
     # If grok CLI tokens already exist and are valid, skip the OAuth flow
@@ -619,19 +630,18 @@ def auth_grok_subscription(no_browser: bool):
                 f"[green]✓ Found valid grok CLI tokens at {escape(str(_get_grok_cli_auth_path()))}[/green]"
             )
             console.print(
-                "\nYou can now use models like: [cyan]grok-subscription/grok-4.6[/cyan]"
+                "\nYou can now use models like: [cyan]grok-subscription/grok-4.7[/cyan]"
             )
             return
 
     # Full OAuth PKCE flow (for users without grok CLI)
     import base64
     import hashlib
-    import http.server
     import secrets
     import threading
     import time
     import webbrowser
-    from urllib.parse import parse_qs, urlencode, urlparse
+    from urllib.parse import urlencode
 
     import requests  # lazy: only needed for the PKCE flow
 
@@ -664,34 +674,7 @@ def auth_grok_subscription(no_browser: bool):
     # Local callback server
     result: dict = {}
 
-    class _Handler(http.server.BaseHTTPRequestHandler):
-        def log_message(self, *args):
-            pass
-
-        def do_GET(self):
-            parsed = urlparse(self.path)
-            params = parse_qs(parsed.query)
-            received_state = params.get("state", [None])[0]
-            if received_state != state:
-                result["error"] = "Invalid state (possible CSRF)"
-                self._respond(400, "Security error: invalid state.")
-                return
-            if "code" in params:
-                result["code"] = params["code"][0]
-                self._respond(
-                    200,
-                    "Authentication successful. You can close this window.",
-                )
-            elif "error" in params:
-                result["error"] = params.get("error_description", params["error"])[0]
-                self._respond(400, f"Error: {result['error']}")
-
-        def _respond(self, status, msg):
-            body = f"<html><body><p>{msg}</p></body></html>".encode()
-            self.send_response(status)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(body)
+    _Handler = callback_handler(state, result)
 
     try:
         server = LoopbackHTTPServer(("127.0.0.1", OAUTH_CALLBACK_PORT), _Handler)
@@ -781,7 +764,7 @@ def auth_grok_subscription(no_browser: bool):
 
     console.print("\n[green bold]✓ Authentication successful![/green bold]")
     console.print(
-        "\nYou can now use models like: [cyan]grok-subscription/grok-4.6[/cyan]"
+        "\nYou can now use models like: [cyan]grok-subscription/grok-4.7[/cyan]"
     )
 
 

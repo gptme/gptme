@@ -2,6 +2,9 @@ import { toast } from 'sonner';
 import { Lexer, Tokenizer } from 'marked';
 import { scanMarkdownFences } from './markdownFences';
 import { MarkdownContainers, indentedCodeEnd } from './markdownContainers';
+import { conversations$ } from '@/stores/conversations';
+import { serverRegistry$ } from '@/stores/servers';
+import { getClientGeneration, type IApiClient } from '@/utils/api';
 import type { Message } from '@/types/conversation';
 import { isTauriEnvironment } from '@/utils/tauri';
 
@@ -402,14 +405,24 @@ function filterAssistantContent(
   return out.join('');
 }
 
+/**
+ * The visible messages to export. Tool results are visible `system` messages, as
+ * are gptme's own notices; the system prompt is hidden. Only demo conversations
+ * have the role `tool`.
+ */
 export function getExportableMessages(
   messages: Message[],
   options?: Pick<ExportMarkdownOptions, 'includeSystem' | 'includeTools'>
 ): Message[] {
   const { includeSystem = false, includeTools = true } = options ?? {};
+  const firstNonSystem = messages.findIndex((msg) => msg.role !== 'system');
+  const start = firstNonSystem === -1 ? messages.length : firstNonSystem;
   return messages.filter(
-    (msg) =>
-      !msg.hide && (includeSystem || msg.role !== 'system') && (includeTools || msg.role !== 'tool')
+    (msg, i) =>
+      !msg.hide &&
+      (i >= start || includeSystem) &&
+      (msg.role !== 'system' || includeSystem || includeTools) &&
+      (msg.role !== 'tool' || includeTools)
   );
 }
 
@@ -630,6 +643,67 @@ function exportFileStem(conversationId: string, name: string): string {
   // extension, " (1)" and the suffix that browsers add while they save.
   const { read } = new TextEncoder().encodeInto(short, new Uint8Array(230));
   return short.slice(0, read);
+}
+
+export interface LoadExportLogParams {
+  conversationId: string;
+  loadedLog: Message[];
+  hasMoreBefore: boolean;
+  client: IApiClient;
+  isDemo?: boolean;
+  serverId?: string | null;
+}
+
+/**
+ * Snapshot the selected branch before fetching and replace a paginated window
+ * with the complete owner log. A named branch resolved from the loaded cache
+ * must come from the fresh branch map; never fall back to main or a cached
+ * partial window.
+ */
+export async function loadExportLog({
+  conversationId,
+  loadedLog,
+  hasMoreBefore,
+  client,
+  isDemo = false,
+  serverId,
+}: LoadExportLogParams): Promise<{ messages: Message[]; name: string } | null> {
+  const loadedName = conversations$.get(conversationId)?.data?.name?.peek() || conversationId;
+  if (isDemo) return { messages: loadedLog, name: loadedName };
+
+  const storeConv = conversations$.get(conversationId);
+  const cachedGeneration = storeConv?.streamClientGeneration?.peek();
+  const cachedOwnerId = storeConv?.serverId?.peek();
+  const ownerId = serverId ?? serverRegistry$.peek().activeServerId;
+  const sameClient =
+    typeof cachedGeneration === 'number' && cachedGeneration === getClientGeneration(client);
+  // The selected branch belongs to the server, not a particular token's
+  // client instance. Prefer stable ownership; generations cover legacy entries.
+  const cacheBelongsToOwner = cachedOwnerId !== undefined ? cachedOwnerId === ownerId : sameClient;
+  // Completeness is not ownership: the ID-keyed cache can still contain
+  // another server's full transcript while the new owner's fetch is pending.
+  if (!hasMoreBefore && cacheBelongsToOwner && sameClient) {
+    return { messages: loadedLog, name: loadedName };
+  }
+  const selectedBranch = cacheBelongsToOwner
+    ? (storeConv?.currentBranch?.peek() ?? 'main')
+    : 'main';
+
+  try {
+    const full = await client.getConversation(conversationId);
+    const branchLog = selectedBranch !== 'main' ? full.branches?.[selectedBranch] : undefined;
+    if (selectedBranch !== 'main' && !branchLog) {
+      toast.error(`Cannot export: branch "${selectedBranch}" is unavailable`);
+      return null;
+    }
+    return {
+      messages: branchLog ?? full.log,
+      name: full.name || (cacheBelongsToOwner ? loadedName : conversationId),
+    };
+  } catch {
+    toast.error('Failed to load full conversation history');
+    return null;
+  }
 }
 
 /**

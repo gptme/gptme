@@ -4700,7 +4700,7 @@ class TestRecordUsageCacheTokens:
         assert metadata["usage"]["input_tokens"] == 700
         assert metadata["usage"]["output_tokens"] == 120
         assert metadata["usage"]["cache_read_tokens"] == 200
-        assert "cache_creation_tokens" not in metadata["usage"]
+        assert metadata["usage"]["cache_creation_tokens"] == 0
 
 
 @pytest.mark.parametrize(
@@ -5971,6 +5971,100 @@ class TestDegenerationThresholdValidation:
         assert _degeneration_threshold() == pytest.approx(1.0)
 
 
+class TestDegenerationConfigEnv:
+    """Ensure degeneration settings go through get_config().get_env()."""
+
+    @staticmethod
+    def _fresh_config(monkeypatch, *, user_env=None, env_overrides=None):
+        from gptme.config import Config, get_config, set_config
+        from gptme.config.user import UserConfig
+
+        original = get_config()
+        cfg = Config(user=UserConfig(env=dict(user_env or {})))
+        if env_overrides:
+            cfg.env_overrides.update(env_overrides)
+        monkeypatch.delenv("GPTME_DEGENERATION_THRESHOLD", raising=False)
+        monkeypatch.delenv("DEGENERATION_THRESHOLD", raising=False)
+        monkeypatch.delenv("GPTME_DEGENERATION_RETRY", raising=False)
+        monkeypatch.delenv("DEGENERATION_RETRY", raising=False)
+        set_config(cfg)
+        return original, set_config
+
+    @pytest.mark.parametrize(("raw", "expected"), [("0", None), ("0.75", 0.75)])
+    def test_threshold_reads_user_config_env(self, monkeypatch, raw, expected):
+        from gptme.llm._degeneration import _degeneration_threshold
+
+        original, set_config = self._fresh_config(
+            monkeypatch, user_env={"DEGENERATION_THRESHOLD": raw}
+        )
+        try:
+            assert _degeneration_threshold() == expected
+        finally:
+            set_config(original)
+
+    def test_threshold_env_override_beats_os_environ(self, monkeypatch):
+        from gptme.llm._degeneration import _degeneration_threshold
+
+        original, set_config = self._fresh_config(
+            monkeypatch, env_overrides={"DEGENERATION_THRESHOLD": "0"}
+        )
+        monkeypatch.setenv("GPTME_DEGENERATION_THRESHOLD", "0.75")
+        try:
+            assert _degeneration_threshold() is None
+        finally:
+            set_config(original)
+
+    def test_threshold_invalid_user_config_value_falls_back_to_default(
+        self, monkeypatch, caplog
+    ):
+        from gptme.llm._degeneration import (
+            _DEGEN_THRESHOLD_DEFAULT,
+            _degeneration_threshold,
+        )
+
+        original, set_config = self._fresh_config(
+            monkeypatch, user_env={"DEGENERATION_THRESHOLD": "bad"}
+        )
+        try:
+            with caplog.at_level("WARNING"):
+                assert _degeneration_threshold() == _DEGEN_THRESHOLD_DEFAULT
+            assert "GPTME_DEGENERATION_THRESHOLD" in caplog.text
+        finally:
+            set_config(original)
+
+    @pytest.mark.parametrize("source", ["user_env", "env_overrides"])
+    def test_retry_reads_config_env_and_overrides(self, monkeypatch, source):
+        from gptme.llm._degeneration import _degeneration_retry_enabled
+
+        original, set_config = self._fresh_config(
+            monkeypatch, **{source: {"DEGENERATION_RETRY": "1"}}
+        )
+        try:
+            assert _degeneration_retry_enabled() is True
+        finally:
+            set_config(original)
+
+    def test_unset_config_returns_defaults_and_os_environ_still_works(
+        self, monkeypatch
+    ):
+        from gptme.llm._degeneration import (
+            _DEGEN_THRESHOLD_DEFAULT,
+            _degeneration_retry_enabled,
+            _degeneration_threshold,
+        )
+
+        original, set_config = self._fresh_config(monkeypatch)
+        try:
+            assert _degeneration_threshold() == _DEGEN_THRESHOLD_DEFAULT
+            assert _degeneration_retry_enabled() is False
+            monkeypatch.setenv("GPTME_DEGENERATION_THRESHOLD", "0.6")
+            monkeypatch.setenv("GPTME_DEGENERATION_RETRY", "yes")
+            assert _degeneration_threshold() == pytest.approx(0.6)
+            assert _degeneration_retry_enabled() is True
+        finally:
+            set_config(original)
+
+
 _OR_MODEL = "openrouter/deepseek/deepseek-v4-flash-0731"
 
 
@@ -6589,6 +6683,38 @@ def _stream_text(
 
 
 _OPENCODE_DEEPSEEK = "opencode-go/deepseek-v4.1-flash"
+
+
+def test_stream_chat_completions_keeps_interleaved_arguments_with_their_call(
+    monkeypatch,
+) -> None:
+    text = _stream_text(
+        monkeypatch,
+        [
+            {
+                "tool_calls": [
+                    {
+                        "index": 0,
+                        "id": "call_a",
+                        "type": "function",
+                        "function": {"name": "shell", "arguments": '{"command":"'},
+                    },
+                    {
+                        "index": 1,
+                        "id": "call_b",
+                        "type": "function",
+                        "function": {"name": "shell", "arguments": '{"command":"'},
+                    },
+                ]
+            },
+            {"tool_calls": [{"index": 1, "function": {"arguments": 'pwd"}'}}]},
+            {"tool_calls": [{"index": 0, "function": {"arguments": 'ls"}'}}]},
+        ],
+        _GEMINI_MODEL,
+    )
+    assert (
+        text == '\n@shell(call_a): {"command":"ls"}\n@shell(call_b): {"command":"pwd"}'
+    )
 
 
 def test_stream_chat_completions_passes_subagent_timeout(monkeypatch) -> None:

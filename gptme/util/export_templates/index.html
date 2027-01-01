@@ -108,14 +108,14 @@
                 <h1 class="text-2xl font-bold text-gray-800 mb-2 md:mb-0">{{ selectedConversation }}</h1>
                 <div class="text-xs text-gray-400 flex flex-col">
                   <span class="mr-0 md:mr-4 mb-1 md:mb-0">Messages: {{ chatLog.length }}</span>
-                  <span class="mr-0 md:mr-4 mb-1 md:mb-0">Modified: {{ fromNow(new Date(chatLog[chatLog.length - 1]?.timestamp)) }}</span>
-                  <span>Created: {{ fromNow(new Date(chatLog[0]?.timestamp)) }}</span>
+                  <span v-if="chatLog.length" class="mr-0 md:mr-4 mb-1 md:mb-0">Modified: {{ fromNow(new Date(chatLog[chatLog.length - 1]?.timestamp)) }}</span>
+                  <span v-if="chatLog.length">Created: {{ fromNow(new Date(chatLog[0]?.timestamp)) }}</span>
                 </div>
               </div>
             </div>
 
             <div class="chat-log flex-grow p-4 shadow-inner overflow-y-auto" ref="chatContainer">
-              <div class="p-2 mb-2 text-sm" :class="{'opacity-50': !showSystemMessages}">
+              <div v-if="chatLog[0]?.role === 'system'" class="p-2 mb-2 text-sm" :class="{'opacity-50': !showSystemMessages}">
                 <input type="checkbox" id="show-system-messages" v-model="showSystemMessages">
                 <label for="show-system-messages">Show initial system messages</label>
               </div>
@@ -139,14 +139,14 @@
                 <div class="text-sm" v-html="message.html"></div>
                 <!-- Standalone exports omit attachments; server mode serves images/downloads. -->
                 <div v-if="message.files && message.files.length" class="mt-3 flex flex-wrap gap-2">
-                  <template v-for="file in message.files">
+                  <template v-for="(file, index) in message.files">
                     <span v-if="standalone"
-                          :key="file"
+                          :key="index"
                           class="attachment-omitted inline-flex items-center gap-1 px-2 py-1 bg-gray-100 rounded text-sm text-gray-700">
                       &#128206; {{ file.split('/').pop() }} — Attachment omitted from standalone export
                     </span>
                     <a v-else-if="isImage(file)"
-                       :key="file"
+                       :key="index"
                        :href="fileUrl(file)"
                        target="_blank"
                        class="block">
@@ -156,7 +156,7 @@
                            @error="$event.target.parentElement.style.display='none'" />
                     </a>
                     <a v-else
-                       :key="file"
+                       :key="index"
                        :href="fileUrl(file)"
                        target="_blank"
                        class="inline-flex items-center gap-1 px-2 py-1 bg-gray-100 hover:bg-gray-200 rounded text-sm text-gray-700 transition">

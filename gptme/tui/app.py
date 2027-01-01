@@ -74,6 +74,7 @@ from ..chat import (
     step,
 )
 from ..commands import execute_cmd, get_command_completer, get_user_commands
+from ..commands.side import SIDE_COMMANDS, run_side_command
 from ..config import ChatConfig, get_config
 from ..constants import (
     DECLINED_CONTENT,
@@ -83,7 +84,7 @@ from ..constants import (
 )
 from ..dirs import get_pt_history_file
 from ..hooks import HookType, register_hook, trigger_hook, unregister_hook
-from ..hooks.cli_confirm import _get_lang_for_tool
+from ..hooks.cli_confirm import _get_lang_for_tool, confirmation_question
 from ..hooks.confirm import ConfirmationResult, set_confirmation_waived
 from ..hooks.elicitation import (
     ElicitationRequest,
@@ -99,6 +100,7 @@ from ..lessons.skill_events import (
     record_skill_phase,
     skill_invocation_owner,
 )
+from ..llm import is_provider_error
 from ..llm.credential_errors import describe_provider_failure
 from ..llm.models import ModelMeta, get_default_model
 from ..llm.partial_reply import save_partial_reply
@@ -2141,6 +2143,14 @@ class ChatInput(TextArea):
                 return
             self._clear_completions()
             self.post_message(self.Submitted(self._expand_pastes(self.text)))
+            # Only the parent composer: a child view's has no height to hold.
+            if self.id == "input" and (
+                hold_height := getattr(self.app, "_hold_input_height", None)
+            ):
+                hold_height()
+            # Now, not when the app gets to the message: that would also wipe
+            # what is typed in between.
+            self.text = ""
             self._pastes.clear()
             return
         if event.key == "ctrl+d" and not self.text:
@@ -2799,8 +2809,8 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
         self.confirmation_header = tool_use.confirmation_header if tool_use else None
         self.confirmation_default = tool_use.confirmation_default if tool_use else True
         self.confirmation_question = (
-            tool_use.confirmation_question if tool_use else None
-        ) or f"Execute {self.tool_name}?"
+            confirmation_question(tool_use) if tool_use else "Execute tool?"
+        )
         content = preview or (tool_use.preview_content if tool_use else "") or ""
         self.preview_content = content
         self.lang = _get_lang_for_tool(self.tool_name, content)
@@ -3193,6 +3203,17 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
 
     def action_cancel(self) -> None:
         self.dismiss(ElicitationResponse.cancel())
+
+
+def _plain_output(printed: str) -> str:
+    """What a command printed, as plain text.
+
+    The shared rich console chose its colours when stdout was the terminal and
+    keeps using them: `/tokens` showed their codes as text. It also pads its
+    lines to the width of the terminal, which wrapped each of them.
+    """
+    plain = Text.from_ansi(printed).plain
+    return "\n".join(line.rstrip() for line in plain.splitlines()).strip("\n")
 
 
 @dataclass
@@ -3956,6 +3977,7 @@ class GptmeApp(App):
         _close_interrupted_tool_calls(manager, quiet=True)
         # Inspection never replaces the parent manager, context or widgets.
         self._child_view: Widget | None = None
+        self._pending_parent_submissions: list[str] = []
         # the letter that answered a dialog, and until when it is ignored
         self.answered_with: tuple[str, float] = ("", 0.0)
         # when the key or mouse button being handled was pressed
@@ -3965,6 +3987,9 @@ class GptmeApp(App):
         self._pending_parent_confirm: (
             tuple[DialogScreen[Any], Callable[[Any], None]] | None
         ) = None
+        # Threads of commands that run beside the turn; they open no dialogs.
+        self._side_threads: set[int] = set()
+        self._side_output_shown = False  # since the agent's last step
         self._parent_visibility: list[tuple[Widget, bool]] = []
         self._parent_scroll: tuple[float, float, bool, bool] | None = None
         # Opened transcripts belong to this TUI, not the model delivery queues.
@@ -4000,6 +4025,11 @@ class GptmeApp(App):
         self._statusline_pending: dict | None = None
         self._statusline_output: str | None = None
         self._started = time.monotonic()
+        # tokens in the log for the status, counted off the event loop
+        self._log_tokens: int | None = None
+        self._counting_tokens = False
+        self._token_count_due = False
+
         # conversation display name (config.toml ``name``), for the statusline
         # and terminal title; None until auto-named or renamed
         self._conversation_name: str | None = None
@@ -4162,6 +4192,19 @@ class GptmeApp(App):
         self._save_child_draft()
         self._child_view.remove()
         self._child_view = None
+        if self._pending_parent_submissions:
+            chat_input = self.query_one("#input", ChatInput)
+            # Restore the whole batch once, in arrival order, before the draft
+            # typed after Enter. Submitted pastes are already expanded.
+            restored = "\n\n".join(
+                text.rstrip("\n") for text in self._pending_parent_submissions
+            )
+            # Keep live draft labels from re-expanding literal labels in the
+            # already-expanded submissions when Enter is pressed again.
+            draft = chat_input._expand_pastes(chat_input.text)
+            chat_input._pastes.clear()
+            chat_input._set_text(_restore_input_text(restored, draft))
+            self._pending_parent_submissions.clear()
         self.default_screen.remove_class("child-inspection")
         for widget, visible in self._parent_visibility:
             widget.display = visible
@@ -4785,6 +4828,8 @@ class GptmeApp(App):
         prev, self._flow_prev = self._flow_prev, kind
         if kind == "step":
             self._turn_step = widget
+            if self._side_output_shown:  # it is above: show the agent's name again
+                self._side_output_shown, prev = False, "other"
         if not self.group_turns or prev not in ("step", "result"):
             if kind == "result":
                 # shown on its own (e.g. after hook output): the block is
@@ -4794,13 +4839,18 @@ class GptmeApp(App):
         if kind == "step":
             widget.add_class("turn-step")
         elif kind == "result":
-            widget.add_class("turn-result")
             step = self._turn_step
             if isinstance(step, AssistantMessage) and msg is not None:
                 call, call_id = _call_index(msg), msg.call_id
                 if slot := step.call_slot(call, call_id, self.tool_format):
+                    widget.add_class("turn-result")
                     step.results.append((step.result_slots.index(slot), msg))
                     return slot
+            if self._side_output_shown:
+                # This line mounts below the side answer, away from its step.
+                # Matched results above still go under their own tool calls.
+                return None
+            widget.add_class("turn-result")
             # e.g. the running tool's line: under the step
             if color := _role_color_hex("assistant"):
                 widget.styles.border_left = ("thick", color)
@@ -5042,21 +5092,23 @@ class GptmeApp(App):
     def _update_status(self, run_statusline: bool = True) -> None:
         parts = []
         model = self._model
-        tokens: int | None = None
         request_tokens: int | None = None
         if model:
             parts.append(model.full)
             try:
-                tokens = len_tokens(self.manager.log.messages, model.model)
-
                 request_tokens = last_provider_input_tokens(
                     self.manager.log.messages, model.full
                 )
-                parts.append(
-                    format_context_status(tokens, model.context, request_tokens)
-                )
+                if self._log_tokens is not None:
+                    parts.append(
+                        format_context_status(
+                            self._log_tokens, model.context, request_tokens
+                        )
+                    )
             except Exception:  # token counting must never break the UI
                 pass
+            if run_statusline:  # not when only showing a finished count
+                self._request_token_count()
         cost = sum(e.cost for e in self._session_costs.snapshot_entries())
         if cost:
             parts.append(f"${cost:.2f}")
@@ -5085,6 +5137,36 @@ class GptmeApp(App):
             self.query_one("#status", Static).update(Text(" | ".join(parts)))
         if self.inline:
             self._update_queued_view()
+
+    def _request_token_count(self) -> None:
+        """Count the log's tokens; while a count runs, one more follows it."""
+        self._token_count_due = True
+        if not self._counting_tokens:
+            self._counting_tokens = True
+            # The function, not its coroutine: quitting may cancel it unstarted.
+            count: Callable[[], Awaitable[None]] = self._count_log_tokens
+            self.run_worker(count, group="token-count")
+
+    async def _count_log_tokens(self) -> None:
+        """Count off the event loop: a long log, or the first use of a tokenizer
+        (which may download it), can take seconds, and typing would freeze."""
+        try:
+            while self._token_count_due and (model := self._model):
+                self._token_count_due = False
+                try:
+                    tokens = await asyncio.to_thread(
+                        len_tokens, list(self.manager.log.messages), model.model
+                    )
+                except Exception:  # token counting must never break the UI
+                    logger.debug("counting the log's tokens failed", exc_info=True)
+                    continue
+                if self._quitting or not self.is_running:
+                    return
+                if tokens != self._log_tokens:
+                    self._log_tokens = tokens
+                    self._update_status(run_statusline=False)
+        finally:
+            self._counting_tokens = False
 
     def _update_queued_view(self) -> None:
         """Show pending prompts above the input (inline mode)."""
@@ -5267,12 +5349,17 @@ class GptmeApp(App):
         w.display = True
 
     async def on_chat_input_submitted(self, event: ChatInput.Submitted) -> None:
-        if self._child_view is not None:
-            return  # ChildView owns its composer; never route it to parent.
-        text = event.value.strip()
         chat_input = self.query_one("#input", ChatInput)
-        self._hold_input_height()
-        chat_input.text = ""
+        if self._child_view is not None:
+            # ChildView owns its composer; never route it to parent.
+            if event._sender is chat_input:
+                # Keep submits delayed by opening the view in arrival order.
+                # close_child restores the batch before any newer draft. An empty
+                # Enter leaves no text to restore.
+                if event.value.strip():
+                    self._pending_parent_submissions.append(event.value)
+            return
+        text = event.value.strip()
         if text:
             chat_input._push_history(text)
             if self._web_restart_pending is not None:
@@ -5374,8 +5461,13 @@ class GptmeApp(App):
             )
             return
         if self.generating:
+            if cmd in SIDE_COMMANDS:
+                self._start_side_command(text, cmd)
+                return
+            allowed = ", ".join(f"/{c}" for c in sorted(SIDE_COMMANDS))
             self._show_info(
-                "Commands can't run while the agent is working; retry when idle."
+                f"/{cmd} can't run while the agent is working; retry when idle. "
+                f"These can: {allowed}, /display, /log, /quit."
             )
             return
         if cmd == "exit":
@@ -5425,6 +5517,45 @@ class GptmeApp(App):
             thread=True,
             group="command",
         )
+
+    def _show_beside_turn(self, text: str, error: bool) -> None:
+        """Show a side command's output. A tool's result still goes under its
+        call; the agent's next step starts a new block, with its name."""
+        flow = self._flow_prev
+        self._show_info(text, error)
+        self._flow_prev = flow
+        self._side_output_shown = True
+
+    def _start_side_command(self, text: str, cmd: str) -> None:
+        """Run a read-only command beside the running turn, and show its output."""
+        if cmd == "btw":
+            self.notify("Answering your side question…")
+
+        def work() -> None:
+            self._side_threads.add(threading.get_ident())
+            try:
+                output, error = run_side_command(text, self.manager), False
+            except Exception as e:
+                logger.exception("Side command failed")
+                output, error = f"Command failed: {e}", True
+            finally:
+                self._side_threads.discard(threading.get_ident())
+            if self._quitting:
+                return
+            # It appears amid the agent's output: say what it answers.
+            shown = f"{text}\n\n{_plain_output(output)}"
+            # The app can close between the check above and this call.
+            with contextlib.suppress(RuntimeError):
+                self.call_from_thread(self._show_beside_turn, shown, error)
+
+        # A copy of the chat context: the turn is inside the context itself.
+        # A daemon thread, so that quitting does not wait for the model.
+        threading.Thread(
+            target=self._chat_ctx.copy().run,
+            args=(work,),
+            name=f"side-{cmd}",
+            daemon=True,
+        ).start()
 
     def _command_worker(
         self,
@@ -5515,15 +5646,11 @@ class GptmeApp(App):
             )
         except Exception as e:
             logger.exception("Command failed")
-            return _CommandResult(error=f"Command failed: {e}")
+            reason = describe_provider_failure(e) if is_provider_error(e) else str(e)
+            return _CommandResult(error=f"Command failed: {reason}")
         finally:
             sys.stdin = real_stdin
-        # The shared rich console chose its colours when stdout was the terminal
-        # and keeps using them here: `/tokens` showed their codes as text. It also
-        # pads its lines to the width of the terminal, which wrapped each of them.
-        plain = Text.from_ansi(buf.getvalue()).plain
-        output = "\n".join(line.rstrip() for line in plain.splitlines())
-        return _CommandResult(handled=handled, output=output.strip("\n"))
+        return _CommandResult(handled=handled, output=_plain_output(buf.getvalue()))
 
     def _finish_command(
         self, cmd: str, before: list[Message], result: _CommandResult
@@ -6524,6 +6651,11 @@ class GptmeApp(App):
 
     def _tui_elicit_hook(self, request: ElicitationRequest) -> ElicitationResponse:
         """ELICIT hook; called from the worker thread, blocks on the dialog."""
+        if threading.get_ident() in self._side_threads:
+            # The turn owns the dialogs: one of a command beside it could cover
+            # an approval, or outlive the turn. /feedback then sends nothing and
+            # gives a link instead.
+            return ElicitationResponse(cancelled=True, unavailable=True)
         if request.type == "form":
             asked = False
             secret_form = any(f.type == "secret" for f in request.fields or [])
@@ -6651,6 +6783,12 @@ class GptmeApp(App):
         threading.Thread(
             target=kill_processes, args=(set(self._step_processes),), daemon=True
         ).start()
+
+    def stop_turn(self) -> None:
+        """Stop a running turn without touching the UI, which may be gone."""
+        self._quitting = True
+        self._interrupt_event.set()
+        self._interrupt_step()
 
     def action_interrupt_or_quit(self) -> None:
         if self._child_view is not None:

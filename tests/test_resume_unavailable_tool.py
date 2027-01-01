@@ -243,10 +243,20 @@ def test_typed_tool_that_does_not_exist_still_errors(tmp_path):
 def test_unavailable_tools_leaves_out_globs_and_undiscovered_mcp_names():
     from gptme.tools import unavailable_tools
 
-    saved = ("works", "offline", "todoread", "server.tool", "ser*.t", "read-only")
+    saved = ("works", "offline", "todoread", "server.tool", "work*", "read-only")
     assert set(unavailable_tools(saved)) == {"offline", "todoread", "server.tool"}
     # Nobody asked the MCP servers: the name may still be right.
     assert set(unavailable_tools(saved, include_mcp=False)) == {"offline", "todoread"}
+
+
+def test_unavailable_tools_sets_aside_a_glob_that_matches_nothing():
+    from gptme.tools import unavailable_tools
+
+    saved = ("works", "work*", "ser*.t", "gone*", "server.*")
+    # Once the MCP servers were asked, an MCP-form glob matching nothing is gone.
+    assert set(unavailable_tools(saved)) == {"ser*.t", "gone*", "server.*"}
+    # Before that it may still match; a plain glob matching nothing never will.
+    assert set(unavailable_tools(saved, include_mcp=False)) == {"gone*"}
 
 
 @pytest.mark.parametrize(
@@ -282,3 +292,42 @@ def test_typed_mcp_tool_or_file_that_does_not_exist_still_errors(tmp_path, gone)
             logdir=tmp_path / "new",
             tool_allowlist=f"works,{gone}",
         )
+
+
+def test_the_server_step_check_skips_an_unrunnable_tool_a_selector_adds(tmp_path):
+    """A saved ``+offline`` resumes on a machine without it, as the CLI does."""
+    flask = pytest.importorskip("flask")
+    from gptme.server.api_v2_common import _step_config_error
+
+    logdir = tmp_path / "conversation"
+    ChatConfig(_logdir=logdir, workspace=tmp_path, tools=["+offline"]).save()
+    chat_config = ChatConfig.load_or_create(logdir)
+    assert chat_config.tools == ["+offline"]
+
+    with flask.Flask("test").app_context():
+        assert _step_config_error(chat_config) is None
+    # The conversation's own config keeps the selector.
+    assert chat_config.tools == ["+offline"]
+
+
+@pytest.mark.parametrize("interactive", [True, False])
+def test_a_selector_keeps_an_unavailable_tool_in_the_session_allowlist(
+    tmp_path, interactive, caplog
+):
+    """A tool that recovers during the conversation may then still be enabled."""
+    logdir = tmp_path / "conversation"
+    ChatConfig(_logdir=logdir, workspace=tmp_path, tools=["+offline"]).save()
+    config = setup_config_from_cli(
+        workspace=tmp_path, logdir=logdir, model="mock/echo", interactive=interactive
+    )
+    assert config.chat
+    # A non-interactive run adds `complete`, so the fake toolset needs one.
+    available = [WORKS, OFFLINE, ToolSpec(name="complete", desc="complete")]
+    with patch("gptme.tools.get_available_tools", return_value=available):
+        tools = init_tools(config.chat.tools, interactive=interactive)
+
+    assert "offline" not in [t.name for t in tools]
+    assert "offline" in (get_session_allowlist() or [])
+    assert caplog.text.count("Tool 'offline' is unavailable") == 1
+    config.chat.save()
+    assert ChatConfig.from_logdir(logdir).tools == ["+offline"]
