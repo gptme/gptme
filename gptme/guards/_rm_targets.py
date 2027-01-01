@@ -5,7 +5,9 @@ from __future__ import annotations
 import os.path
 import posixpath
 import re
+import sys
 from dataclasses import dataclass, field
+from functools import lru_cache
 from itertools import product
 from typing import TYPE_CHECKING
 
@@ -151,11 +153,38 @@ def _normal(path: str) -> str:
     return re.sub(r"^//", "/", posixpath.normpath(path))
 
 
+@lru_cache(maxsize=1)
+def _passwd_homes() -> tuple[str, ...]:
+    """The home folders of root and the people who log in here, from the passwd
+    database: also those outside `/home`, like `/srv/alice`, which `~alice` names.
+
+    Not those of system users, below uid 1000 (501 on macOS): `/var/lib/nginx` or
+    `/var/cache/man` is deleted on purpose."""
+    try:
+        import pwd
+    except ImportError:  # Windows has none
+        return ()
+    # Let lookup errors escape the cache: only successful results are reusable.
+    users = pwd.getpwall()
+    first_person = 501 if sys.platform == "darwin" else 1000
+    return tuple(
+        _normal(user.pw_dir)
+        for user in users
+        if (user.pw_uid == 0 or first_person <= user.pw_uid)
+        and user.pw_uid not in (-2, 65534, 4294967294)  # nobody, signed or unsigned
+        and user.pw_dir.startswith("/")
+    )
+
+
 def _is_everything(target: str) -> bool:
     """Whether the target is `/`, a home folder, a folder above it, all that is in
     one of them, or a bare `*`."""
     home = _normal(os.path.expanduser("~").replace("\\", "/"))
     homes = [home]
+    try:
+        homes.extend(_passwd_homes())
+    except OSError:
+        pass  # Still check known homes, and retry the passwd service next time.
     path = _HOME_VARIABLE_RE.sub(lambda _: home, target)
     if tilde := _TILDE_RE.match(path):
         # `~name` is somebody's home folder, whether this computer knows them or not.
