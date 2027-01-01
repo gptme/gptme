@@ -213,8 +213,20 @@ def commit_leftovers(worktree_path: Path) -> bool:
         attributes = git("check-attr", "-z", "--stdin", "filter", stdin=names)
         if set(attributes.split("\0")[2::3]) - {"unspecified", "unset"}:
             return False
+        # Save the existing index before restaging: a partially staged file may
+        # contain a version that no longer exists in the working tree.
+        if git("diff", "--cached", "--name-only", "-z"):
+            git(
+                "commit",
+                "--quiet",
+                "--no-verify",
+                "--no-gpg-sign",
+                "-m",
+                "Staged work of a subagent, saved by gptme",
+            )
         git("add", "-A")
-        git("commit", "--quiet", "--no-verify", "--no-gpg-sign", "-m", message)
+        if git("diff", "--cached", "--name-only", "-z"):
+            git("commit", "--quiet", "--no-verify", "--no-gpg-sign", "-m", message)
     except (subprocess.SubprocessError, OSError) as e:
         logger.warning(
             f"Could not commit what is left in {worktree_path}: "

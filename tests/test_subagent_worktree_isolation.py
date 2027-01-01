@@ -1222,6 +1222,46 @@ def test_uncommitted_work_is_on_the_branch_the_notice_names(unfinished, git_repo
     assert (git_repo / "README.md").read_text() == "# Edited\n"
 
 
+@pytest.mark.parametrize("change", ["modified", "added", "deleted", "staged only"])
+def test_cleanup_preserves_index_before_working_tree(
+    unfinished: Subagent, git_repo: Path, change: str
+) -> None:
+    """Both versions survive cleanup, including an addition or deletion in the index."""
+    worktree = unfinished.worktree_path
+    assert worktree is not None
+    if change == "added":
+        path = worktree / "new.py"
+    else:
+        path = worktree / "README.md"
+    if change == "deleted":
+        path.unlink()
+        _git(worktree, "add", "--", path.name)
+    else:
+        path.write_text("staged version\n")
+        _git(worktree, "add", "--", path.name)
+    staged_tree = _git(worktree, "write-tree").strip()
+    initial_head = _git(worktree, "rev-parse", "HEAD").strip()
+    if change == "staged only":
+        # No second commit should be needed when everything is already staged.
+        _git(worktree, "add", "-A")
+        staged_tree = _git(worktree, "write-tree").strip()
+    else:
+        path.write_text("working-tree version\n")
+
+    branch = subagent_execution._cleanup_isolation(unfinished)
+    assert branch == "sub-1"
+    assert not worktree.exists()
+    saved_trees = _git(
+        git_repo, "log", "--format=%T", f"{initial_head}..{branch}"
+    ).splitlines()
+    assert staged_tree in saved_trees
+    assert len(saved_trees) == (1 if change == "staged only" else 2)
+    _git(git_repo, "merge", "--ff-only", branch)
+    assert (git_repo / path.name).read_text() == (
+        "staged version\n" if change == "staged only" else "working-tree version\n"
+    )
+
+
 @pytest.mark.parametrize(
     "why",
     ["other branch", "detached", "no identity", "filter", "conflict", "repository"],
