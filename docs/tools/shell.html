@@ -720,11 +720,9 @@ Available programs:
 Missing Python package (one-off task)?
 <span class="sb">`python3 -m venv ~/.cache/gptme/venv &amp;&amp; ~/.cache/gptme/venv/bin/pip install NAME`</span>, then use its <span class="sb">`bin/python`</span>
 
-Use <span class="sb">`background: true`</span> for long work: a separate shell inherits
-Python parent's cwd and environment, not foreground exports/variables.
-Do not rely on prior foreground <span class="sb">`cd`</span> for a separate background shell:
-each job must <span class="sb">`cd`</span> to an absolute path with <span class="sb">`&amp;&amp;`</span>, set variables and verify
-its checkout.
+Use <span class="sb">`background: true`</span> for long work: a new shell with the foreground's cwd and variables
+(scalars/arrays, not readonly/nameref, Bash state, functions, aliases or options).
+Collection failure reports fallback to gptme's environment. Job changes stay there.
 Soft-timeout automatic promotion preserves the running command/state.
 Bash <span class="sb">`&amp;`</span> inherits shell state. Managed jobs report exit/output automatically.
 <span class="sb">`timeout DURATION`</span> keeps work foreground that long.
@@ -1065,12 +1063,13 @@ remain fixed.</p>
 <p>There are three distinct ways for work to continue in the background:</p>
 <ul class="simple">
 <li><p><strong>Explicit background calls</strong> (the structured <code class="docutils literal notranslate"><span class="pre">background:</span> <span class="pre">true</span></code> parameter)
-start a separate Bash process. It inherits the Python parent’s current working
-directory and environment, not the persistent foreground shell’s state.
-Foreground <code class="docutils literal notranslate"><span class="pre">cd</span></code> and <code class="docutils literal notranslate"><span class="pre">export</span></code> changes are therefore not a reliable setup
-step for these jobs; shell-local variables and functions do not transfer.
-The Python process’s directory can differ between CLI and workspace/server
-sessions, so specify the directory inside every explicit background call.</p></li>
+start a separate Bash process with the working directory and supported user
+variables, exported or not, that the foreground shell has at that moment.
+Scalars, indexed arrays and associative arrays transfer, including their
+export, integer and case-conversion attributes. Readonly variables, name
+references, Bash runtime variables (including names beginning with <code class="docutils literal notranslate"><span class="pre">BASH</span></code>),
+and gptme’s <code class="docutils literal notranslate"><span class="pre">__gptme_</span></code> helpers do not transfer. Functions, aliases and shell
+options do not transfer either, and nothing a job changes comes back.</p></li>
 <li><p><strong>Automatic foreground promotion</strong> leaves the already-running command in its
 existing shell when it exceeds the soft timeout. It does not relaunch that
 command using the explicit-background inheritance rules. It keeps the hard
@@ -1093,18 +1092,19 @@ still does not respond, recovery restarts the shell. Under a <code class="docuti
 <code class="docutils literal notranslate"><span class="pre">firejail</span></code> sandbox, recovery applies to the Bash inside the sandbox, not
 the wrapper process.</p></li>
 </ul>
-<p>Make explicit background calls self-contained. Use an absolute directory and
-<code class="docutils literal notranslate"><span class="pre">&amp;&amp;</span></code> so a failed <code class="docutils literal notranslate"><span class="pre">cd</span></code> cannot run tests in the wrong checkout. Set required
-variables in that same call and verify a project marker or Git root before
-running a build/test command. For a disposable worktree, a harmless check is:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nb">cd</span><span class="w"> </span>--<span class="w"> </span>/absolute/path/to/disposable-worktree<span class="w"> </span><span class="o">&amp;&amp;</span>
-<span class="w">  </span><span class="nb">test</span><span class="w"> </span>-f<span class="w"> </span>pyproject.toml<span class="w"> </span><span class="o">&amp;&amp;</span>
-<span class="w">  </span>git<span class="w"> </span>rev-parse<span class="w"> </span>--show-toplevel
-</pre></div>
-</div>
-<p>Do not set a path variable in one foreground call and assume it exists in a
-later explicit background call. Files remain shared; shell process state does
-not. Managed jobs report their completion automatically, and are stopped when
+<p>Collection uses a private temporary directory, not command output. A sandboxed
+shell can’t see the system’s, so that directory is then in the pinned workspace.
+The collecting child has a 64 MiB address-space limit and a file-size limit;
+Python reads at most 1 MB (or a quarter of <code class="docutils literal notranslate"><span class="pre">GPTME_SHELL_MAX_OUTPUT_BYTES</span></code>, if
+that is less). No complete dump is buffered in Bash. If collection fails, hits
+a limit, cannot write to that directory, or the platform cannot enforce those
+limits, the job starts with the environment of the gptme process and the start
+message says so. Windows and macOS currently always use that fallback; macOS
+does not enforce the address-space limit used by this collector.</p>
+<p>After successful collection, any failed variable assignment or failure to enter
+the foreground’s directory stops the job before the command runs, with an error
+message. It never runs with partially restored variables or in another checkout.</p>
+<p>Managed jobs report their completion automatically, and are stopped when
 the gptme session ends: start an app that should outlive it in another terminal.
 Control them with the
 <a class="reference internal" href="jobs.html"><span class="doc">jobs</span></a> tool (<code class="docutils literal notranslate"><span class="pre">job_output</span></code>, <code class="docutils literal notranslate"><span class="pre">job_wait</span></code>, <code class="docutils literal notranslate"><span class="pre">job_stop</span></code>,

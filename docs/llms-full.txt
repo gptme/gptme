@@ -6904,12 +6904,13 @@ remain fixed.
 There are three distinct ways for work to continue in the background:
 
 - **Explicit background calls** (the structured ``background: true`` parameter)
-  start a separate Bash process. It inherits the Python parent's current working
-  directory and environment, not the persistent foreground shell's state.
-  Foreground ``cd`` and ``export`` changes are therefore not a reliable setup
-  step for these jobs; shell-local variables and functions do not transfer.
-  The Python process's directory can differ between CLI and workspace/server
-  sessions, so specify the directory inside every explicit background call.
+  start a separate Bash process with the working directory and supported user
+  variables, exported or not, that the foreground shell has at that moment.
+  Scalars, indexed arrays and associative arrays transfer, including their
+  export, integer and case-conversion attributes. Readonly variables, name
+  references, Bash runtime variables (including names beginning with ``BASH``),
+  and gptme's ``__gptme_`` helpers do not transfer. Functions, aliases and shell
+  options do not transfer either, and nothing a job changes comes back.
 - **Automatic foreground promotion** leaves the already-running command in its
   existing shell when it exceeds the soft timeout. It does not relaunch that
   command using the explicit-background inheritance rules. It keeps the hard
@@ -6932,20 +6933,21 @@ There are three distinct ways for work to continue in the background:
   ``firejail`` sandbox, recovery applies to the Bash inside the sandbox, not
   the wrapper process.
 
-Make explicit background calls self-contained. Use an absolute directory and
-``&&`` so a failed ``cd`` cannot run tests in the wrong checkout. Set required
-variables in that same call and verify a project marker or Git root before
-running a build/test command. For a disposable worktree, a harmless check is:
+Collection uses a private temporary directory, not command output. A sandboxed
+shell can't see the system's, so that directory is then in the pinned workspace.
+The collecting child has a 64 MiB address-space limit and a file-size limit;
+Python reads at most 1 MB (or a quarter of ``GPTME_SHELL_MAX_OUTPUT_BYTES``, if
+that is less). No complete dump is buffered in Bash. If collection fails, hits
+a limit, cannot write to that directory, or the platform cannot enforce those
+limits, the job starts with the environment of the gptme process and the start
+message says so. Windows and macOS currently always use that fallback; macOS
+does not enforce the address-space limit used by this collector.
 
-.. code-block:: bash
+After successful collection, any failed variable assignment or failure to enter
+the foreground's directory stops the job before the command runs, with an error
+message. It never runs with partially restored variables or in another checkout.
 
-    cd -- /absolute/path/to/disposable-worktree &&
-      test -f pyproject.toml &&
-      git rev-parse --show-toplevel
-
-Do not set a path variable in one foreground call and assume it exists in a
-later explicit background call. Files remain shared; shell process state does
-not. Managed jobs report their completion automatically, and are stopped when
+Managed jobs report their completion automatically, and are stopped when
 the gptme session ends: start an app that should outlive it in another terminal.
 Control them with the
 :doc:`jobs <jobs>` tool (``job_output``, ``job_wait``, ``job_stop``,
@@ -23951,7 +23953,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 420,181 source lines · 670,649 test lines · generated 2027-01-01T15:34:59+00:00
+Profile: **monorepo** · 420,355 source lines · 671,090 test lines · generated 2027-01-01T15:53:59+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23961,7 +23963,7 @@ Counts exclude prose and configuration files.
 |---:|---|---|---:|
 | 7,194 | `gptme/server/api_v2.py` | Server | 99 |
 | 6,870 | `gptme/tui/app.py` | Core | 90 |
-| 5,205 | `gptme/tools/shell.py` | Tools | 57 |
+| 5,227 | `gptme/tools/shell.py` | Tools | 58 |
 | 4,777 | `gptme/server/session_step.py` | Server | 102 |
 | 4,346 | `gptme/llm/llm_openai.py` | LLM | 79 |
 | 4,044 | `webui/src/utils/api.ts` | Web UI | 40 |
@@ -23970,15 +23972,15 @@ Counts exclude prose and configuration files.
 | 3,099 | `gptme/tools/computer.py` | Tools | 11 |
 | 2,917 | `gptme/acp/agent.py` | Core | 29 |
 | 2,872 | `gptme/cli/doctor.py` | Core | 27 |
-| 2,741 | `gptme/tools/shell_background.py` | Tools | 27 |
+| 2,789 | `gptme/tools/shell_background.py` | Tools | 28 |
 | 2,737 | `gptme/tools/subagent/execution.py` | Tools | 46 |
 | 2,516 | `gptme/cli/util.py` | Core | 41 |
 | 2,379 | `gptme/llm/llm_anthropic.py` | LLM | 45 |
 
 # Over threshold
 
-- **≥ 1,500 lines** (55): `gptme/server/api_v2.py` (7,194), `gptme/tui/app.py` (6,870), `gptme/tools/shell.py` (5,205), `gptme/server/session_step.py` (4,777), `gptme/llm/llm_openai.py` (4,346), `webui/src/utils/api.ts` (4,044), `gptme/logmanager/manager.py` (3,952), `gptme/tools/subagent/api.py` (3,359), `gptme/tools/computer.py` (3,099), `gptme/acp/agent.py` (2,917), `gptme/cli/doctor.py` (2,872), `gptme/tools/shell_background.py` (2,741), `gptme/tools/subagent/execution.py` (2,737), `gptme/cli/util.py` (2,516), `gptme/llm/llm_anthropic.py` (2,379), `gptme/cli/cmd_computer.py` (2,204), `webui/src/hooks/useConversation.ts` (1,999), `gptme/codeblock.py` (1,998), `gptme/util/gh.py` (1,998), `gptme/mcp/imports.py` (1,996), `webui/src/utils/smd.js` (1,994), `gptme/config/user.py` (1,992), `gptme/tools/base.py` (1,992), `gptme/chat.py` (1,990), `tauri/src-tauri/src/lib.rs` (1,989), `gptme/cli/main.py` (1,976), `gptme/util/context.py` (1,967), `gptme/guards/_secret_reach.py` (1,966), `gptme/guards/_credential_output.py` (1,960), `webui/src/components/ConversationContent.tsx` (1,959), `gptme/server/api_v2_sessions.py` (1,948), `gptme/tools/mcp_adapter.py` (1,918), `webui/src/components/ChatInput.tsx` (1,916), `gptme/mcp/client.py` (1,897), `gptme/tools/autocompact/resume.py` (1,890), `gptme/tools/__init__.py` (1,888), `gptme/tools/watch.py` (1,865), `gptme/server/session_models.py` (1,842), `gptme/tools/browser.py` (1,761), `gptme/hooks/workspace_agents.py` (1,751), `gptme/server/openapi_docs.py` (1,747), `gptme/tools/python.py` (1,745), `webui/src/components/SetupWizard.tsx` (1,710), `gptme/llm/__init__.py` (1,689), `gptme/tools/shell_selfkill.py` (1,676), `gptme/tools/_browser_playwright.py` (1,654), `gptme/tools/convert.py` (1,647), `gptme/tools/gh.py` (1,636), `gptme/tools/subagent/batch.py` (1,608), `gptme/tools/shell_validation.py` (1,590), `gptme/hooks/guardrails.py` (1,588), `gptme/util/documents.py` (1,586), `gptme/eval/leaderboard.py` (1,533), `gptme/util/review.py` (1,514), `gptme/tools/complete.py` (1,509)
-- **≥ 3,000 lines** (9): `gptme/server/api_v2.py` (7,194), `gptme/tui/app.py` (6,870), `gptme/tools/shell.py` (5,205), `gptme/server/session_step.py` (4,777), `gptme/llm/llm_openai.py` (4,346), `webui/src/utils/api.ts` (4,044), `gptme/logmanager/manager.py` (3,952), `gptme/tools/subagent/api.py` (3,359), `gptme/tools/computer.py` (3,099)
+- **≥ 1,500 lines** (55): `gptme/server/api_v2.py` (7,194), `gptme/tui/app.py` (6,870), `gptme/tools/shell.py` (5,227), `gptme/server/session_step.py` (4,777), `gptme/llm/llm_openai.py` (4,346), `webui/src/utils/api.ts` (4,044), `gptme/logmanager/manager.py` (3,952), `gptme/tools/subagent/api.py` (3,359), `gptme/tools/computer.py` (3,099), `gptme/acp/agent.py` (2,917), `gptme/cli/doctor.py` (2,872), `gptme/tools/shell_background.py` (2,789), `gptme/tools/subagent/execution.py` (2,737), `gptme/cli/util.py` (2,516), `gptme/llm/llm_anthropic.py` (2,379), `gptme/cli/cmd_computer.py` (2,204), `webui/src/hooks/useConversation.ts` (1,999), `gptme/codeblock.py` (1,998), `gptme/util/gh.py` (1,998), `gptme/mcp/imports.py` (1,996), `webui/src/utils/smd.js` (1,994), `gptme/config/user.py` (1,992), `gptme/tools/base.py` (1,992), `gptme/chat.py` (1,990), `tauri/src-tauri/src/lib.rs` (1,989), `gptme/cli/main.py` (1,976), `gptme/util/context.py` (1,967), `gptme/guards/_secret_reach.py` (1,966), `gptme/guards/_credential_output.py` (1,960), `webui/src/components/ConversationContent.tsx` (1,959), `gptme/server/api_v2_sessions.py` (1,948), `gptme/tools/mcp_adapter.py` (1,918), `webui/src/components/ChatInput.tsx` (1,916), `gptme/mcp/client.py` (1,897), `gptme/tools/autocompact/resume.py` (1,890), `gptme/tools/__init__.py` (1,888), `gptme/tools/watch.py` (1,865), `gptme/server/session_models.py` (1,842), `gptme/tools/browser.py` (1,761), `gptme/hooks/workspace_agents.py` (1,751), `gptme/server/openapi_docs.py` (1,747), `gptme/tools/python.py` (1,745), `webui/src/components/SetupWizard.tsx` (1,710), `gptme/llm/__init__.py` (1,689), `gptme/tools/shell_selfkill.py` (1,676), `gptme/tools/_browser_playwright.py` (1,654), `gptme/tools/convert.py` (1,647), `gptme/tools/gh.py` (1,636), `gptme/tools/subagent/batch.py` (1,608), `gptme/tools/shell_validation.py` (1,590), `gptme/hooks/guardrails.py` (1,588), `gptme/util/documents.py` (1,586), `gptme/eval/leaderboard.py` (1,533), `gptme/util/review.py` (1,514), `gptme/tools/complete.py` (1,509)
+- **≥ 3,000 lines** (9): `gptme/server/api_v2.py` (7,194), `gptme/tui/app.py` (6,870), `gptme/tools/shell.py` (5,227), `gptme/server/session_step.py` (4,777), `gptme/llm/llm_openai.py` (4,346), `webui/src/utils/api.ts` (4,044), `gptme/logmanager/manager.py` (3,952), `gptme/tools/subagent/api.py` (3,359), `gptme/tools/computer.py` (3,099)
 
 # Hotspots (size × churn)
 
@@ -23987,7 +23989,7 @@ Counts exclude prose and configuration files.
 | 71940 | 7,194 | 99 | `gptme/server/api_v2.py` |
 | 65536 | 6,870 | 90 | `gptme/tui/app.py` |
 | 48481 | 4,777 | 102 | `gptme/server/session_step.py` |
-| 39640 | 5,205 | 57 | `gptme/tools/shell.py` |
+| 40149 | 5,227 | 58 | `gptme/tools/shell.py` |
 | 38872 | 4,346 | 79 | `gptme/llm/llm_openai.py` |
 | 33766 | 3,952 | 72 | `gptme/logmanager/manager.py` |
 | 25894 | 4,044 | 40 | `webui/src/utils/api.ts` |
@@ -23998,14 +24000,14 @@ Counts exclude prose and configuration files.
 | 15977 | 2,917 | 29 | `gptme/acp/agent.py` |
 | 15462 | 1,948 | 62 | `gptme/server/api_v2_sessions.py` |
 | 15197 | 2,872 | 27 | `gptme/cli/doctor.py` |
-| 14504 | 2,741 | 27 | `gptme/tools/shell_background.py` |
+| 15019 | 2,789 | 28 | `gptme/tools/shell_background.py` |
 
 # By group
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
 | Core | 161,667 | 12,095 | 7% | 2027-01-01 |
-| Tools | 74,340 | 0 | 0% | 2027-01-01 |
+| Tools | 74,514 | 0 | 0% | 2027-01-01 |
 | Web UI | 70,195 | 83,090 | 54% | 2027-01-01 |
 | Server | 34,979 | 0 | 0% | 2027-01-01 |
 | Eval | 33,734 | 153 | 0% | 2027-01-01 |
@@ -24015,7 +24017,7 @@ Counts exclude prose and configuration files.
 | site | 3,467 | 433 | 11% | 2027-01-01 |
 | docs | 734 | 0 | 0% | 2027-01-01 |
 | .github | 88 | 0 | 0% | 2027-01-01 |
-| Tests | 0 | 574,611 | 100% | 2027-01-01 |
+| Tests | 0 | 575,052 | 100% | 2027-01-01 |
 
 # Trend (weekly git samples)
 
@@ -24028,7 +24030,7 @@ Counts exclude prose and configuration files.
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
 | 2026-W52 | 38b893ea56 | 401,373 | 622,740 | `gptme/server/api_v2.py` (6,983) |
-| 2026-W53 | 17fcff5146 | 420,181 | 670,649 | `gptme/server/api_v2.py` (7,194) |
+| 2026-W53 | 99a0b6448e | 420,355 | 671,090 | `gptme/server/api_v2.py` (7,194) |
 
 
    :parser: myst_parser.parsers.docutils_
