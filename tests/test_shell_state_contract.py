@@ -163,6 +163,36 @@ def test_background_call_sees_what_the_foreground_set(
     )
 
 
+def test_a_foreground_ifs_does_not_split_the_cleanup(
+    foreground: ShellSession,
+) -> None:
+    """Split at `_`, the helper's own name becomes names of the user's variables."""
+    foreground.run("state=mine; seed=mine; gptme=mine; IFS=_", output=False)
+    assert _run_in_background(
+        'printf "%s|" "${state-unset}" "${seed-unset}" "${gptme-unset}" "$IFS" '
+        '"${!__gptme_@}"'
+    ) == ("mine|mine|mine|_|", "")
+
+
+def test_a_job_does_not_repeat_the_random_numbers_of_the_foreground(
+    foreground: ShellSession,
+) -> None:
+    # Bash lists RANDOM among the variables once something has used it.
+    foreground.run(": $RANDOM", output=False)
+    state = foreground.variables()
+    assert state is not None
+    assert b"RANDOM=" in state
+    outputs = []
+    for _ in range(2):
+        job = start_background_job("echo $RANDOM $RANDOM $RANDOM", shell_state=state)
+        job.process.wait(timeout=10)
+        assert job._reader_thread is not None
+        job._reader_thread.join(timeout=5)
+        outputs.append(job.get_output()[0])
+    assert len(outputs[0].split()) == 3
+    assert outputs[0] != outputs[1]
+
+
 def test_starting_a_job_leaves_the_foreground_as_it_was(
     foreground: ShellSession,
 ) -> None:
