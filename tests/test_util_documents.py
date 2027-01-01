@@ -175,7 +175,19 @@ def test_pptx_slides_in_order(tmp_path):
     assert "--- Slide 2 of 2 ---" in doc.text
 
 
-def test_pptx_follows_the_presentation_order(tmp_path):
+@pytest.mark.parametrize(
+    ("first_target", "second_target"),
+    [
+        ("slides/slide1.xml", "slides/slide7.xml"),
+        ("slides/slide1.xml", "./slides/slide7.xml"),
+        ("./slides/slide1.xml", "./slides/slide7.xml"),
+        ("/ppt/slides/slide1.xml", "/ppt/slides/slide7.xml"),
+        ("ppt/slides/slide1.xml", "ppt/slides/slide7.xml"),
+    ],
+)
+def test_pptx_follows_the_presentation_order(
+    tmp_path: Path, first_target: str, second_target: str
+) -> None:
     def slide(t):
         return f"<p:sld {A} xmlns:p='x'><a:p><a:r><a:t>{t}</a:t></a:r></a:p></p:sld>"
 
@@ -187,8 +199,8 @@ def test_pptx_follows_the_presentation_order(tmp_path):
             "<p:sldIdLst><p:sldId id='256' r:id='rId3'/><p:sldId id='257' r:id='rId2'/>"
             "</p:sldIdLst></p:presentation>",
             "ppt/_rels/presentation.xml.rels": "<Relationships>"
-            "<Relationship Id='rId2' Target='slides/slide1.xml'/>"
-            "<Relationship Id='rId3' Target='slides/slide7.xml'/></Relationships>",
+            f"<Relationship Id='rId2' Target='{first_target}'/>"
+            f"<Relationship Id='rId3' Target='{second_target}'/></Relationships>",
             "ppt/slides/slide1.xml": slide("first part"),
             "ppt/slides/slide7.xml": slide("moved to front"),
             "ppt/slides/slide9.xml": slide("orphan"),
