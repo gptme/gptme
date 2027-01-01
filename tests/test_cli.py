@@ -603,10 +603,11 @@ def test_piped_at_a_terminal(monkeypatch, stdin, stdout, expected):
         (False, [], False),
     ],
 )
+@pytest.mark.parametrize("piped_text", ["", "context\n"])
 def test_empty_pipe_keeps_asking_somebody_at_a_terminal(
-    monkeypatch, runner, at_a_terminal, options, typed
+    monkeypatch, runner, at_a_terminal, options, typed, piped_text
 ):
-    """Only a script loses the questions before commands."""
+    """Nonempty piped context retains confirmations even without a terminal."""
     seen: dict[str, Any] = {}
 
     def fake_chat(*args, **kwargs):
@@ -618,23 +619,45 @@ def test_empty_pipe_keeps_asking_somebody_at_a_terminal(
     monkeypatch.delenv("PYTEST_CURRENT_TEST")  # makes gptme non-interactive
     monkeypatch.setattr("gptme.cli.main.piped_at_a_terminal", lambda: at_a_terminal)
     monkeypatch.setattr(
-        "gptme.cli.main.read_stdin", lambda wait=False: seen.update(wait=wait) or ""
+        "gptme.cli.main.read_stdin",
+        lambda wait=False: seen.update(wait=wait) or piped_text,
     )
 
     result = runner.invoke(
         cli.main,
-        ["--no-workspace", "--name", "empty-pipe", "-m", "local/test", *options, "hi"],
+        [
+            "--no-workspace",
+            "--name",
+            "empty-pipe",
+            "-m",
+            "local/test",
+            *options,
+            "summarize this",
+        ],
         env={"OPENAI_BASE_URL": "http://127.0.0.1:9/v1"},
     )
 
+    if piped_text and options:
+        if "--stop-on-answer" in options:
+            assert result.exit_code == 2, result.output
+            assert "--stop-on-answer requires --non-interactive" in result.output
+        else:
+            assert result.exit_code == 1, result.output
+            assert "json is only allowed with --non-interactive" in result.output
+        assert "interactive" not in seen  # chat was not started
+        return
+
     assert result.exit_code == 0, result.output
     assert seen["wait"] is typed
-    assert seen["interactive"] is typed
-    assert seen["no_confirm"] is not typed
-    assert ("wrote nothing into the pipe" in result.output) is typed
+    interactive = typed or bool(piped_text)
+    assert seen["interactive"] is interactive
+    assert seen["no_confirm"] is not interactive
+    assert ("wrote nothing into the pipe" in result.output) is (
+        typed and not bool(piped_text)
+    )
     # the log may wrap the line
     said = "tools run without asking first" in " ".join(result.output.split())
-    assert said is not typed
+    assert said is not interactive
 
 
 @pytest.mark.skipif(

@@ -428,8 +428,10 @@ This stack is simple and composable: selectors improve work choice, lessons stee
 > [!IMPORTANT]
 > gptme runs commands and edits files on your computer, with your permissions.
 > With default confirmation settings at a terminal, it asks before it runs a command or changes a file, except for commands that only read, such as `ls`.
-> It does **not** ask with `-y` or `-n`, or when you give it a prompt and there is no terminal
-> to ask in, as in a script, CI or another agent's shell. Redirecting stdin from an empty file
+> It does **not** ask with `-y` or `-n`. Supplying a prompt without a terminal, as in a script,
+> CI or another agent's shell, also skips confirmations when stdin supplies no text.
+> Nonempty piped input follows the interactive path instead; do not rely on scripts asking.
+> Redirecting stdin from an empty file
 > or `/dev/null` also disables confirmations for a supplied prompt, even when launched at a terminal.
 > Saved confirmation settings and `GPTME_NO_CONFIRM`/`GPTME_NON_INTERACTIVE` can also disable asking.
 > For a first try, use an empty folder or a copy of your files. The folder is only a starting point and
