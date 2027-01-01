@@ -11,6 +11,7 @@ if TYPE_CHECKING:
 
 from rich.console import Console
 from rich.logging import RichHandler
+from rich.markup import escape
 
 from .cli.setup import ask_for_api_key
 from .commands import init_commands
@@ -333,7 +334,7 @@ def init_model(
                 f"Using model: [green]{model_full}[/green] (→ [dim]{resolved_alias}[/dim])"
             )
         else:
-            console.log(f"Using model: [green]{model_full}[/green]")
+            console.log(f"Using model: [green]{escape(model_full)}[/green]")
     try:
         init_llm(provider)
     except GptmeAuthError:

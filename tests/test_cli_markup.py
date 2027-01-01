@@ -359,6 +359,29 @@ def test_setup_local_provider_escapes_model_names(
     assert "connected (lmstudio/a[/q4])" in output
 
 
+def test_start_shows_a_custom_model_name_with_brackets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from gptme import init as init_mod
+
+    console, buf = _recording_console()
+    monkeypatch.setattr(init_mod, "console", console)
+    monkeypatch.setattr(init_mod, "is_custom_provider", lambda name: name == "lmstudio")
+    monkeypatch.setattr(init_mod, "init_llm", lambda _: None)
+    monkeypatch.setattr(
+        init_mod, "get_model", lambda name: SimpleNamespace(model=name, provider="x")
+    )
+    monkeypatch.setattr(init_mod, "_record_selection_trace", lambda *_: None)
+    monkeypatch.setattr(init_mod, "set_default_model", lambda _: None)
+    monkeypatch.delenv("GPTME_CONTEXT_LENGTH", raising=False)
+
+    init_mod.init_model("lmstudio/a[/q4]")
+
+    assert "Using model: lmstudio/a[/q4]" in buf.getvalue()
+
+
 def test_onboard_provider_status_and_select_escape_provider_and_preview(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
