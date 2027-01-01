@@ -343,6 +343,16 @@ def chats_read(
             args += f" --max-chars {max_chars}"
         return args + (" --system" if system else "")
 
+    def next_page(number: int) -> str:
+        args = f"--start {number}"
+        if limit != 20:
+            args += f" --limit {limit}"
+        if full:
+            args += " --full"
+            if max_chars != 10000:
+                args += f" --max-chars {max_chars}"
+        return args + (" --system" if system else "")
+
     from ..session_adapters import resolve
 
     try:
@@ -368,7 +378,7 @@ def chats_read(
             content_offset=content_offset,
             max_chars=max_chars,
             continuation=continuation,
-            next_page=lambda number: f"--start {number}",
+            next_page=next_page,
             whole_text="--full",
         )
     except ValueError as e:

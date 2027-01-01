@@ -84,6 +84,16 @@ def _get_word_matches(
     return [(i, msg) for i, (msg, _) in ranked]
 
 
+def _matched_term(query: str, content: str) -> str:
+    """What to point at in a match: the phrase, or else its longest word in there."""
+    lowered = content.lower()
+    if query.lower() in lowered:
+        return query
+    return max(
+        (w for w in query.split() if w.lower() in lowered), key=len, default=query
+    )
+
+
 def _label(conv: ConversationMeta) -> str:
     """The conversation's name, with the ID that read_chat() needs if it differs."""
     return conv.name if conv.name == conv.id else conv.format()
@@ -182,7 +192,15 @@ def _matches_context(query: str, matches: list[tuple[int, Message]]) -> str | No
         f"The search for {query!r} matched these messages"
         " (some may predate a compaction):",
         [
-            (i, msg, _matching_excerpt(msg.content, query, _SUMMARY_EXCERPT_CHARS))
+            (
+                i,
+                msg,
+                _matching_excerpt(
+                    msg.content,
+                    _matched_term(query, msg.content),
+                    _SUMMARY_EXCERPT_CHARS,
+                ),
+            )
             for i, msg in matches
         ],
     )
@@ -339,7 +357,8 @@ def search_chats(
             not matching_messages
             and not results
             and len(words) > 1
-            and len(word_results) < max_results
+            # Ranking by count needs them all, as for the exact phrase below.
+            and (sort == "count" or len(word_results) < max_results)
             and (word_matches := _get_word_matches(log_manager, words, system))
         ):
             word_results.append(
@@ -379,7 +398,9 @@ def search_chats(
         print("Sorting by number of matching messages")
         results.sort(key=lambda x: len(x["matching_messages"]), reverse=True)
 
-    if scan_complete and not (by_words and len(results) >= max_results):
+    if by_words and sort == "date" and len(results) >= max_results:
+        scan_complete = False  # older chats with all the words were not collected
+    if scan_complete:
         print(
             f"Search results for '{query}' ({len(results)} conversations, showing {min(max_results, len(results))}):"
         )
@@ -393,13 +414,11 @@ def search_chats(
         )
         for j, (msg_idx, msg) in enumerate(matches, 1):
             print(f"\n  Match {j} (message {msg_idx + 1}, {msg.role}):")
-            shown = query
-            if by_words:
-                # The longest word says most about why this message is here.
-                present = [w for w in words if w in msg.content.lower()]
-                shown = max(present, key=len)
             match_str = _format_message_with_context(
-                msg.content, shown, context_lines=context_lines, max_matches=max_matches
+                msg.content,
+                _matched_term(query, msg.content),
+                context_lines=context_lines,
+                max_matches=max_matches,
             )
             print(f"     {match_str}")
         if include_summary:
@@ -853,6 +872,17 @@ def read_chat(
             max_chars=max_chars,
         )
         return
+
+    def next_page(number: int) -> str:
+        args = f"start_message={number}"
+        if max_results != 5:
+            args += f", max_results={max_results}"
+        if full:
+            args += ", full=True"
+            if max_chars != 10000:
+                args += f", max_chars={max_chars}"
+        return args + (", incl_system=True" if incl_system else "")
+
     print_chat(
         id,
         max_results=max_results,
@@ -866,7 +896,7 @@ def read_chat(
             f"start_message={number}, max_results=1, full=True, "
             f"incl_system={incl_system}, content_offset={end}, max_chars={max_chars}"
         ),
-        next_page=lambda number: f"start_message={number}",
+        next_page=next_page,
         whole_text="full=True",
     )
 

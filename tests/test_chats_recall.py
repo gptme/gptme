@@ -9,7 +9,7 @@ from gptme.cli.util import main
 from gptme.dirs import get_logs_dir
 from gptme.logmanager import LogManager
 from gptme.message import Message
-from gptme.tools.chats import read_chat, search_chats
+from gptme.tools.chats import _matches_context, read_chat, search_chats
 
 
 def _write(name: str, *messages: Message) -> LogManager:
@@ -78,7 +78,7 @@ def test_read_says_that_there_is_more(chats, capsys):
     out = capsys.readouterr().out
     assert "Belem" in out
     assert "full=True shows their whole text" in out
-    assert "2 more, continue with start_message=4]" in out
+    assert "2 more, continue with start_message=4, max_results=2]" in out
 
     read_chat("trip", start_message=4, max_results=2)
     out = capsys.readouterr().out
@@ -90,4 +90,37 @@ def test_cli_read_hints_name_cli_flags(chats):
     result = CliRunner().invoke(main, ["chats", "read", "trip", "--limit", "2"])
     assert result.exit_code == 0, result.output
     assert "--full shows their whole text" in result.output
-    assert "2 more, continue with --start 4]" in result.output
+    assert "2 more, continue with --start 4 --limit 2]" in result.output
+
+
+def test_hint_for_the_next_page_keeps_the_view(chats, capsys):
+    read_chat("trip", max_results=1, full=True, incl_system=True, max_chars=500)
+    assert (
+        "[4 more, continue with start_message=2, max_results=1, full=True, "
+        "max_chars=500, incl_system=True]"
+    ) in capsys.readouterr().out
+    result = CliRunner().invoke(
+        main,
+        "chats read trip --limit 1 --full --system --max-chars 500".split(),
+    )
+    assert (
+        "[4 more, continue with --start 2 --limit 1 --full --max-chars 500 --system]"
+    ) in result.output
+
+
+def test_all_words_ranked_by_count_over_every_chat(chats, capsys):
+    with LogManager.preserve_current():
+        _write("later", Message("user", "A child. Lisbon.", quiet=True))
+    search_chats("Lisbon child", max_results=1)
+    assert "1. later (1 matches)" in capsys.readouterr().out
+    search_chats("Lisbon child", max_results=1, sort="count")
+    out = capsys.readouterr().out
+    assert "(2 conversations, showing 1)" in out
+    assert "1. trip (2 matches)" in out
+
+
+def test_summary_excerpt_shows_the_matched_word():
+    msg = Message("user", "x " * 400 + "our child cannot walk far", quiet=True)
+    context = _matches_context("Lisbon child", [(0, msg)])
+    assert context is not None
+    assert "our child" in context
