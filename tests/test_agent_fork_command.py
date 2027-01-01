@@ -7,6 +7,7 @@ run, as argv [script, dest_path, agent_name].
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -22,6 +23,10 @@ from gptme.agent.workspace import (
     detect_workspaces,
     parse_fork_script,
 )
+
+# Agent creation commits for real; the developer's signing settings must not
+# decide whether those commits work.
+pytestmark = pytest.mark.usefixtures("git_signing_off")
 
 
 @pytest.mark.parametrize(
@@ -260,3 +265,72 @@ def test_create_workspace_leaves_no_clone_behind(tmp_path: Path, exit_code: int)
         assert create() == dest
         assert (dest / "NAME").read_text() == "test-agent\n"
     assert not list(tmp_path.glob(".*")), "the clone or the claim is still there"
+
+
+def test_create_without_fork_script_ignores_the_developers_signing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A developer with ``commit.gpgsign=true`` and no working signer."""
+    gitconfig = tmp_path / "gitconfig"
+    gitconfig.write_text(
+        "[commit]\n\tgpgsign = true\n[tag]\n\tgpgsign = true\n"
+        f"[gpg]\n\tprogram = {tmp_path / 'no-such-gpg'}\n"
+    )
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    git += ["-c", "core.hooksPath=/dev/null"]
+
+    template = tmp_path / "template"
+    template.mkdir()
+    (template / "README.md").write_text("template\n")
+    for args in (["init", "-q"], ["checkout", "-q", "-B", "master"], ["add", "."]):
+        subprocess.run([*git, *args], cwd=template, check=True)
+
+    # Control: without the fixture's override this config stops a plain commit.
+    unfixed = {k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG_")}
+    unfixed |= {"GIT_CONFIG_GLOBAL": str(gitconfig), "GIT_CONFIG_NOSYSTEM": "1"}
+    control = subprocess.run(
+        [*git, "commit", "-qm", "t"],
+        check=False,
+        cwd=template,
+        env=unfixed,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    assert control.returncode != 0, "the signing config would not bite"
+    assert "gpg" in control.stderr
+
+    subprocess.run(
+        [*git, "commit", "-qm", "t"], cwd=template, check=True, stdin=subprocess.DEVNULL
+    )
+    dest = tmp_path / "new-agent"
+    assert (
+        create_workspace_from_template(
+            dest,
+            "test-agent",
+            template_repo=str(template),
+            template_branch="master",
+            fork_command=None,
+        )
+        == dest
+    )
+
+    log = subprocess.run(
+        ["git", "log", "--format=%s"],
+        cwd=dest,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+    assert log == ["feat: initialize test-agent agent workspace"]
+    head = subprocess.run(
+        ["git", "cat-file", "commit", "HEAD"],
+        cwd=dest,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert "gpgsig" not in head
+    assert (dest / "README.md").read_text() == "template\n"
