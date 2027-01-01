@@ -776,6 +776,7 @@ def test_a_signal_while_files_are_put_back_waits(repo, monkeypatch) -> None:
     _git(root, "branch", "-f", "base", "HEAD")
     repo({"a.py": "A = 2\n", "b.py": "B = 2\n", "tests/test_calc.py": CATCHES})
     put_back = fw.Reverted._put_back
+    handler = signal.getsignal(signal.SIGTERM)  # another test may have set one
 
     def signalled(self) -> None:
         os.kill(os.getpid(), signal.SIGTERM)
@@ -788,4 +789,4 @@ def test_a_signal_while_files_are_put_back_waits(repo, monkeypatch) -> None:
 
     assert (root / "a.py").read_text() == "A = 2\n"
     assert (root / "b.py").read_text() == "B = 2\n"
-    assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
+    assert signal.getsignal(signal.SIGTERM) == handler
