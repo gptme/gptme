@@ -331,9 +331,16 @@ def test_connect_enables_oauth_when_no_authorization_header_is_set(
 
 
 @pytest.mark.slow
+# A header value must not be a substring of the server name (or of the note
+# naming the server): the leak assertion below checks the value is absent.
 @pytest.mark.parametrize(
     "headers",
-    [{}, {"X-Api-Key": "wrong-secret"}, {"X-Tenant": "acme"}, {"User-Agent": "demo"}],
+    [
+        {},
+        {"X-Api-Key": "wrong-secret"},
+        {"X-Tenant": "acme"},
+        {"User-Agent": "demo-agent"},
+    ],
 )
 @pytest.mark.parametrize("challenge", [401, 403])
 @pytest.mark.parametrize("register_ok", [True, False])
@@ -505,6 +512,54 @@ def test_connect_oauth_exception_does_not_blame_configured_headers(
         for name, value in headers.items():
             assert name in message
             assert value not in message
+        assert client._oauth_provider is None
+    finally:
+        client.close()
+
+
+def test_recorded_oauth_error_names_its_server(monkeypatch: pytest.MonkeyPatch):
+    """The recorded-cause branch must name the server that needs a sign-in.
+
+    The transport re-raises the handler's own exception, so it lands in the
+    ``except Exception`` branch of ``_initialize_http_connection``. The
+    RuntimeError built there is not an ``MCPOAuthError``, so ``connect()``
+    re-raises it unchanged: without the server name in that branch, a user with
+    several HTTP servers cannot tell which one to authorize.
+    """
+    import gptme.mcp.client as client_module
+    from gptme.config.models import MCPServerConfig
+
+    error = OAuthLoginUnavailable("cannot open a browser")
+
+    class _Handler:
+        provider = object()
+        last_error = error
+
+        def close(self) -> None:
+            pass
+
+    class _RaisingTransport:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            raise error
+
+        async def __aexit__(self, *exc_info) -> bool:
+            return False
+
+    monkeypatch.setattr(
+        client_module, "build_oauth_provider", lambda *a, **kw: _Handler()
+    )
+    monkeypatch.setattr(client_module, "streamablehttp_client", _RaisingTransport)
+    server = MCPServerConfig(name="tenant-a", url=URL)
+    client = _client_with_server(server, monkeypatch)
+    try:
+        with pytest.raises(RuntimeError) as excinfo:
+            client.connect("tenant-a")
+        message = str(excinfo.value)
+        assert message.startswith("tenant-a: "), message
+        assert "MCP OAuth failed: cannot open a browser" in message, message
         assert client._oauth_provider is None
     finally:
         client.close()
