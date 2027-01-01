@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -44,6 +46,8 @@ def _write(root: Path, files: dict[str, str | None]) -> None:
 @pytest.fixture
 def repo(tmp_path: Path):
     """A repo with ``base`` at the buggy commit; call it with the PR's files."""
+    if sys.platform == "win32":
+        pytest.skip("the script is POSIX only")
     root = tmp_path / "repo"
     root.mkdir()
     _git(root, "init", "-q", "-b", "master")
@@ -249,7 +253,6 @@ def test_tests_that_skip_without_the_fix_prove_nothing_either_way(repo) -> None:
     assert "skipped" in result.note
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="links need a privilege there")
 def test_a_changed_link_is_not_taken_out_and_the_report_says_so(repo) -> None:
     root = repo({"old.py": BUGGY, "new.py": FIXED})
     (root / "link.py").symlink_to("old.py")
@@ -402,7 +405,7 @@ def test_collection_errors_stay_separate_from_test_failures(
         root, "base", pytest_args=["--continue-on-collection-errors"], timeout=120
     )
 
-    assert result.head.passed == 2
+    assert len(result.head.passed) == 2
     assert result.without_fix.collection_errors == ["tests.test_new"]
     assert result.without_fix.failed == (
         ["tests.test_calc::test_add"] if behavior_fails else []
@@ -411,35 +414,21 @@ def test_collection_errors_stay_separate_from_test_failures(
 
 
 @pytest.mark.slow
-def test_a_fix_across_two_interdependent_modules_goes_back_together(tmp_path) -> None:
-    # A fix can span two non-test modules where one uses the other. Reverting only
-    # one would run the base tree with an import into PR-only code, so the failing
-    # run would be an artifact of the halved revert rather than of the bug. Both
-    # changed modules go back together, and the test then fails on behaviour.
-    root = tmp_path / "repo"
-    root.mkdir()
-    _git(root, "init", "-q", "-b", "master")
-    _git(root, "config", "user.email", "t@example.com")
-    _git(root, "config", "user.name", "t")
-    _git(root, "config", "commit.gpgsign", "false")
-    _write(
-        root,
+def test_a_fix_across_two_interdependent_modules_goes_back_together(repo) -> None:
+    # Reverting only one of two modules that use each other would make the run
+    # without the fix fail on the halved revert instead of on the bug.
+    root = repo(
         {
-            ".gitignore": "__pycache__/\n",
             "pkg/__init__.py": "",
             "pkg/core.py": "def base():\n    return 1\n",
             "pkg/wrap.py": (
                 "from pkg.core import base\n\n\ndef value():\n    return base()\n"
             ),
-            "tests/test_other.py": "def test_x():\n    pass\n",
-        },
+        }
     )
-    _git(root, "add", "-A")
-    _git(root, "commit", "-q", "-m", "base")
-    _git(root, "branch", "base")
+    _git(root, "branch", "-f", "base", "HEAD")
     fixed_wrap = "from pkg.core import base\n\n\ndef value():\n    return base() * 10\n"
-    _write(
-        root,
+    repo(
         {
             "pkg/core.py": "def base():\n    return 2\n",
             "pkg/wrap.py": fixed_wrap,
@@ -447,10 +436,8 @@ def test_a_fix_across_two_interdependent_modules_goes_back_together(tmp_path) ->
                 "from pkg.wrap import value\n\n\ndef test_value():\n"
                 "    assert value() == 20\n"
             ),
-        },
+        }
     )
-    _git(root, "add", "-A")
-    _git(root, "commit", "-q", "-m", "pr")
 
     result = _check(root)
 
@@ -502,6 +489,37 @@ def test_paths_in_a_tests_directory_count_as_tests() -> None:
     assert not fw.is_test_path("tests")
 
 
+def test_a_test_skipped_with_the_fix_is_no_witness(repo) -> None:
+    # Another test passes with the fix, but the one that fails without it never
+    # ran there: no test has been shown to go from red to green.
+    tests = (
+        "import calc\nimport pytest\n\n\n"
+        "def test_other():\n    pass\n\n\n"
+        "@pytest.mark.skipif(calc.add(2, 2) == 4, reason='fixed')\n"
+        "def test_regression():\n    assert calc.add(2, 2) == 4\n"
+    )
+    root = repo({"calc.py": FIXED, "tests/test_calc.py": tests})
+
+    result = _check(root)
+
+    assert result.head.passed == ["tests.test_calc::test_other"]
+    assert result.without_fix.failed == ["tests.test_calc::test_regression"]
+    assert result.verdict == fw.INCONCLUSIVE
+    assert "`tests.test_calc::test_regression`" in result.note
+
+
+@pytest.mark.usefixtures("no_pytest")
+def test_windows_is_refused_before_anything_runs(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(fw, "_git", lambda *a: pytest.fail("touched the repo"))
+
+    with pytest.raises(SystemExit) as exc:
+        fw.main([])
+
+    assert exc.value.code == 2
+    assert "POSIX" in capsys.readouterr().err
+
+
 @pytest.mark.slow
 def test_a_timeout_names_the_test_that_hung(repo) -> None:
     hangs = (
@@ -537,7 +555,7 @@ def test_files_are_put_back_when_the_run_is_interrupted(repo, monkeypatch) -> No
 
     def fake_run(root_: Path, files, extra, timeout, *, fresh: bool):
         if not fresh:  # the run with the fix passes
-            return fw.Run(0, 0.1, passed=1)
+            return fw.Run(0, 0.1, passed=["tests.test_calc::test_add"])
         seen["calc"] = (root / "calc.py").read_text()
         seen["old"] = (root / "old.py").read_text()
         seen["new"] = (root / "extra" / "deep" / "new.py").exists()
@@ -564,7 +582,6 @@ def test_files_are_put_back_when_the_run_is_interrupted(repo, monkeypatch) -> No
 
 
 @pytest.mark.slow
-@pytest.mark.skipif(os.name != "posix", reason="POSIX executable bit")
 @pytest.mark.parametrize("base_executable", [False, True])
 def test_base_executable_mode_is_used_then_pr_mode_restored(
     repo, base_executable
@@ -622,14 +639,10 @@ def test_directory_replaced_by_file_is_left_and_reported(repo) -> None:
 
 
 @pytest.mark.slow
-@pytest.mark.skipif(os.name != "posix", reason="POSIX process-group cleanup")
 @pytest.mark.parametrize("hang_with_fix", [False, True])
 def test_timeout_stops_child_process_before_restoring_source(
     repo, hang_with_fix
 ) -> None:
-    import signal
-    import time
-
     child = (
         "import pathlib, time; "
         "f = pathlib.Path('heartbeat').open('a'); "
@@ -669,3 +682,76 @@ def test_timeout_stops_child_process_before_restoring_source(
                 os.kill(int(pid_file.read_text()), signal.SIGKILL)
             except ProcessLookupError:
                 pass
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("during_first_run", [True, False])
+def test_sigterm_stops_the_tests_and_puts_files_back(repo, during_first_run) -> None:
+    # The test itself writes the heartbeat: pytest has its own session, so it
+    # would go on after the script if the script died without killing it.
+    root = repo(
+        {
+            "calc.py": FIXED,
+            "tests/test_calc.py": (
+                "import os, pathlib, time\n"
+                "from calc import add\n\n"
+                "def test_add():\n"
+                f"    if (add(2, 2) == 4) is {during_first_run}:\n"
+                "        pathlib.Path('pytest.pid').write_text(str(os.getpid()))\n"
+                "        for _ in range(600):\n"
+                "            with open('heartbeat', 'a') as f:\n"
+                "                f.write('.')\n"
+                "            time.sleep(0.05)\n"
+            ),
+        }
+    )
+    heartbeat = root / "heartbeat"
+    proc = subprocess.Popen(
+        [sys.executable, str(_SCRIPT), "--base", "base", "--timeout", "60"],
+        cwd=root,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 45
+        while not heartbeat.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert heartbeat.exists(), "the test never started"
+        assert (root / "calc.py").read_text() == (FIXED if during_first_run else BUGGY)
+        proc.send_signal(signal.SIGTERM)
+        _, err = proc.communicate(timeout=20)
+        size = heartbeat.stat().st_size
+        time.sleep(0.3)
+        assert heartbeat.stat().st_size == size, "pytest outlived the script"
+        assert proc.returncode == 130, err
+        assert "Interrupted" in err
+        assert (root / "calc.py").read_text() == FIXED
+    finally:
+        proc.kill()
+        pid_file = root / "pytest.pid"
+        if pid_file.exists():
+            try:
+                os.kill(int(pid_file.read_text()), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+def test_a_signal_while_files_are_put_back_waits(repo, monkeypatch) -> None:
+    root = repo({"a.py": "A = 1\n", "b.py": "B = 1\n"})
+    _git(root, "branch", "-f", "base", "HEAD")
+    repo({"a.py": "A = 2\n", "b.py": "B = 2\n", "tests/test_calc.py": CATCHES})
+    put_back = fw.Reverted._put_back
+
+    def signalled(self) -> None:
+        os.kill(os.getpid(), signal.SIGTERM)
+        put_back(self)
+
+    monkeypatch.setattr(fw.Reverted, "_put_back", signalled)
+    monkeypatch.setattr(fw, "run_pytest", lambda *a, **k: fw.Run(0, 0.1, passed=["t"]))
+    with pytest.raises(KeyboardInterrupt):
+        _check(root)
+
+    assert (root / "a.py").read_text() == "A = 2\n"
+    assert (root / "b.py").read_text() == "B = 2\n"
+    assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL

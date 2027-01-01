@@ -13,7 +13,7 @@ checks that claim so a reviewer does not have to (gptme/gptme#8162):
 It reports one verdict, in the job summary on GitHub Actions:
 
 ==============  ====  ===================================================
-verified        0     the changed tests fail without the fix, pass with it
+verified        0     a changed test fails without the fix and passes with it
 not_caught      1     they pass without the fix too, so they prove nothing
 fix_broken      1     they fail with the fix
 cannot_import   0     they don't even load without the fix (they import
@@ -24,10 +24,11 @@ inconclusive    2     the runs gave no usable answer (timeout, nothing ran)
 
 It works in place and puts the files back afterwards, also on Ctrl-C or
 SIGTERM, so the checkout's environment keeps working. Run nothing else in the
-checkout meanwhile. On POSIX, timeouts and interruptions kill pytest's process
-group before restoring source; Windows only kills pytest itself. Submodules,
-links and file/directory replacements are left in place; passing tests then
-report inconclusive. It reviews no code and judges nothing but the claim.
+checkout meanwhile. Timeouts and interruptions kill pytest's process group
+before the files are put back, which needs POSIX: it refuses to run on Windows.
+Submodules, links and file/directory replacements are left in place; passing
+tests then report inconclusive. It reviews no code and judges nothing but the
+claim.
 
 Usage::
 
@@ -45,8 +46,13 @@ import sys
 import tempfile
 import time
 import xml.etree.ElementTree as ET
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 VERIFIED = "verified"
 NOT_CAUGHT = "not_caught"
@@ -65,7 +71,7 @@ EXIT_CODES = {
 }
 
 HEADLINES = {
-    VERIFIED: "Verified: the changed tests fail without the fix and pass with it",
+    VERIFIED: "Verified: changed tests fail without the fix and pass with it",
     NOT_CAUGHT: "Not verified: the changed tests pass without the fix too, so they prove nothing",
     FIX_BROKEN: "Not verified: the changed tests fail with the fix",
     CANNOT_IMPORT: "Not verified: without the fix the changed tests don't load, "
@@ -78,6 +84,9 @@ DEFAULT_MARKERS = "not eval and not perf"
 #: pytest exit codes: 0 passed, 1 tests failed, 2 interrupted (collection
 #: error), 3 internal error, 4 usage error, 5 no tests collected.
 _PYTEST_PASSED, _PYTEST_FAILED, _PYTEST_NOTHING = 0, 1, 5
+_SIGNALS = (signal.SIGINT, signal.SIGTERM) + (
+    (signal.SIGHUP,) if sys.platform != "win32" else ()
+)
 _NEW_TEST_RE = re.compile(r"^\+\s*(?:async\s+)?def\s+(test_\w+)", re.MULTILINE)
 
 
@@ -128,7 +137,7 @@ class Run:
     seconds: float
     failed: list[str] = field(default_factory=list)
     collection_errors: list[str] = field(default_factory=list)
-    passed: int = 0
+    passed: list[str] = field(default_factory=list)
     tail: str = ""
 
     @property
@@ -136,22 +145,22 @@ class Run:
         return bool(self.passed or self.failed)
 
 
-def parse_junit(path: Path) -> tuple[int, list[str], list[str]]:
-    """(passed, failed test ids, files that failed to load) from a JUnit XML."""
+def parse_junit(path: Path) -> tuple[list[str], list[str], list[str]]:
+    """(passed test ids, failed test ids, files that failed to load) from a JUnit XML."""
     try:
         tree = ET.parse(path)
     except (ET.ParseError, OSError):
-        return 0, [], []
-    passed, failed, collection = 0, [], []
+        return [], [], []
+    passed, failed, collection = [], [], []
     for case in tree.iter("testcase"):
+        classname, name = case.get("classname", ""), case.get("name", "")
         bad = case.find("failure")
         if bad is None:
             bad = case.find("error")
         if bad is None:
             if case.find("skipped") is None:
-                passed += 1
+                passed.append(f"{classname}::{name}")
             continue
-        classname, name = case.get("classname", ""), case.get("name", "")
         if "collection failure" in (bad.get("message") or "") or not classname:
             collection.append(name or classname)
         else:
@@ -199,25 +208,21 @@ def run_pytest(
                 stderr=subprocess.PIPE,
                 text=True,
                 errors="replace",
-                start_new_session=os.name == "posix",
+                start_new_session=True,
             ) as proc:
                 try:
                     stdout, stderr = proc.communicate(timeout=timeout)
                 except BaseException:
                     # Stop tests' children too, before Reverted restores source
-                    # they may still be using. Windows keeps the direct-child
-                    # fallback; the CI runner uses POSIX process groups.
-                    if os.name == "posix":
-                        try:
-                            os.killpg(proc.pid, signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass
-                    else:
-                        proc.kill()
+                    # they may still be using.
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
                     proc.wait()
                     raise
         except subprocess.TimeoutExpired as e:
-            # Bytes despite text=True on POSIX, text on Windows.
+            # Bytes despite text=True.
             raw = e.stdout or b""
             out = raw.decode(errors="replace") if isinstance(raw, bytes) else raw
             return Run(None, time.monotonic() - start, tail=_tail(out))
@@ -237,6 +242,28 @@ def _tail(text: str, lines: int = 40) -> str:
     return "\n".join(text.rstrip().splitlines()[-lines:])
 
 
+@contextmanager
+def interruptible() -> Iterator[None]:
+    """Turn the first signal into a KeyboardInterrupt, and ignore later ones.
+
+    Covers both runs, so pytest's process group never outlives this script. A
+    second signal (GitHub sends SIGINT, then SIGTERM) must not stop the cleanup
+    that the first one started.
+    """
+
+    def interrupt(signum: int, frame: object) -> None:
+        for sig in _SIGNALS:
+            signal.signal(sig, signal.SIG_IGN)
+        raise KeyboardInterrupt(f"signal {signum}")
+
+    old = {sig: signal.signal(sig, interrupt) for sig in _SIGNALS}
+    try:
+        yield
+    finally:
+        for sig, handler in old.items():
+            signal.signal(sig, handler)
+
+
 class Reverted:
     """Put *paths* back to BASE for the duration of a ``with`` block."""
 
@@ -245,11 +272,8 @@ class Reverted:
         self.saved: dict[str, tuple[bytes, os.stat_result] | None] = {}
         self.created_dirs: list[Path] = []
         self.left: list[str] = []  # unsupported paths, still as in the PR
-        self._old_handlers: dict[int, object] = {}
 
     def __enter__(self) -> Reverted:
-        for sig in (signal.SIGTERM, signal.SIGHUP):
-            self._old_handlers[sig] = signal.signal(sig, self._interrupt)
         try:
             for rel in self.paths:
                 self._revert(rel)
@@ -260,10 +284,6 @@ class Reverted:
 
     def __exit__(self, *exc: object) -> None:
         self._restore()
-
-    @staticmethod
-    def _interrupt(signum: int, frame: object) -> None:
-        raise KeyboardInterrupt(f"signal {signum}")
 
     def _revert(self, rel: str) -> None:
         path = self.root / rel
@@ -297,6 +317,19 @@ class Reverted:
         os.chmod(path, 0o755 if mode == b"100755" else 0o644)
 
     def _restore(self) -> None:
+        # A signal that arrives now waits until every file is back. (A signal mask
+        # would not do: it covers one thread, and Python runs the handler anyway.)
+        arrived: list[int] = []
+        old = {s: signal.signal(s, lambda n, _: arrived.append(n)) for s in _SIGNALS}
+        try:
+            self._put_back()
+        finally:
+            for sig, handler in old.items():
+                signal.signal(sig, handler)
+        if arrived:
+            raise KeyboardInterrupt(f"signal {arrived[0]}")
+
+    def _put_back(self) -> None:
         for rel, saved in self.saved.items():
             path = self.root / rel
             if saved is None:
@@ -314,8 +347,6 @@ class Reverted:
             except OSError:
                 pass
         self.saved.clear()
-        for sig, handler in self._old_handlers.items():
-            signal.signal(sig, handler)  # type: ignore[arg-type]
 
 
 @dataclass
@@ -327,6 +358,8 @@ class Result:
     head: Run | None = None
     without_fix: Run | None = None
     new_tests: set[str] = field(default_factory=set)
+    #: Tests that pass with the fix and fail without it.
+    caught: list[str] = field(default_factory=list)
     note: str = ""
 
 
@@ -355,14 +388,23 @@ def check(
         result.note = "The PR changes only tests, so there is no fix to take out."
         return result
     result.new_tests = new_test_names(root, merge_base, head, tests)
+    with interruptible():
+        _compare(root, merge_base, result, extra, timeout)
+    return result
 
+
+def _compare(
+    root: Path, base: str, result: Result, extra: list[str], timeout: float
+) -> None:
+    """Run the tests with and without the fix, and set the verdict."""
+    tests = result.tests
     result.head = run_pytest(root, tests, extra, timeout, fresh=False)
     if result.head.exit_code == _PYTEST_NOTHING or (
         result.head.exit_code == _PYTEST_PASSED and not result.head.ran_tests
     ):
         result.verdict = INCONCLUSIVE
         result.note = "The changed test files ran no test (all skipped or deselected)."
-        return result
+        return
     if result.head.exit_code != _PYTEST_PASSED:
         if result.head.exit_code is None:
             result.verdict = INCONCLUSIVE
@@ -375,16 +417,24 @@ def check(
         else:
             result.verdict = INCONCLUSIVE
             result.note = f"pytest exited {result.head.exit_code} with the fix."
-        return result
+        return
 
-    with Reverted(root, merge_base, reverted) as tree:
+    with Reverted(root, base, result.reverted) as tree:
         run = run_pytest(root, tests, extra, timeout, fresh=True)
     result.without_fix = run
+    passed = set(result.head.passed)
+    result.caught = [t for t in run.failed if t in passed]
     if run.exit_code is None:
         result.verdict = INCONCLUSIVE
         result.note = f"The run without the fix timed out after {timeout:.0f}s."
-    elif run.failed:
+    elif result.caught:
         result.verdict = VERIFIED
+    elif run.failed:
+        result.verdict = INCONCLUSIVE
+        result.note = (
+            "No test that fails without the fix passed with it (skipped there, or "
+            "under another name): " + ", ".join(f"`{t}`" for t in run.failed[:5])
+        )
     elif run.collection_errors:
         result.verdict = CANNOT_IMPORT
         result.note = (
@@ -405,7 +455,6 @@ def check(
     else:
         result.verdict = INCONCLUSIVE
         result.note = f"pytest exited {run.exit_code} without the fix."
-    return result
 
 
 def _describe(run: Run | None) -> str:
@@ -413,7 +462,7 @@ def _describe(run: Run | None) -> str:
         return "not run"
     if run.exit_code is None:
         return f"timed out after {run.seconds:.0f}s"
-    parts = [f"exit {run.exit_code} in {run.seconds:.1f}s", f"{run.passed} passed"]
+    parts = [f"exit {run.exit_code} in {run.seconds:.1f}s", f"{len(run.passed)} passed"]
     if run.failed:
         parts.append(f"{len(run.failed)} failed")
     if run.collection_errors:
@@ -440,19 +489,18 @@ def render(result: Result, max_list: int = 15) -> str:
             "",
         ]
     run = result.without_fix
-    if run is not None and run.failed:
-        lines.append("Failing without the fix:")
-        lines.append("")
-        for test_id in run.failed[:max_list]:
+    if result.caught:
+        lines += ["Failing without the fix, passing with it:", ""]
+        for test_id in result.caught[:max_list]:
             new = (
                 " (added by this PR)" if _test_name(test_id) in result.new_tests else ""
             )
             lines.append(f"- `{test_id}`{new}")
-        if len(run.failed) > max_list:
-            lines.append(f"- ... and {len(run.failed) - max_list} more")
+        if len(result.caught) > max_list:
+            lines.append(f"- ... and {len(result.caught) - max_list} more")
         lines.append("")
         if result.new_tests and not any(
-            _test_name(t) in result.new_tests for t in run.failed
+            _test_name(t) in result.new_tests for t in result.caught
         ):
             lines += [
                 "None of the tests this PR adds is among them: check that the new "
@@ -489,10 +537,16 @@ def main(argv: list[str] | None = None) -> int:
         help=f"after --: pytest arguments (default: -m '{DEFAULT_MARKERS}')",
     )
     args = parser.parse_args(argv)
+    if sys.platform == "win32":
+        parser.error("needs POSIX process groups and signals; run it on Linux or macOS")
     root = Path(_git(Path.cwd(), "rev-parse", "--show-toplevel").decode().strip())
-    result = check(
-        root, args.base, pytest_args=args.pytest_args or None, timeout=args.timeout
-    )
+    try:
+        result = check(
+            root, args.base, pytest_args=args.pytest_args or None, timeout=args.timeout
+        )
+    except KeyboardInterrupt:
+        print("Interrupted; the PR's files are back in place.", file=sys.stderr)
+        return 130
     report = render(result)
     print(report)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
