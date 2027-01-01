@@ -1309,6 +1309,19 @@ class MCPClient:
             ) from None
         except Exception:
             await self._close_stack()
+            # SSE can wrap an auth failure in an ExceptionGroup instead of
+            # cancelling the handshake like streamable HTTP. Report the
+            # recorded OAuth cause in either case, not the SDK wrapper.
+            oauth_error = (
+                self._oauth_provider.last_error
+                if self._oauth_provider is not None
+                else None
+            )
+            if oauth_error is not None:
+                raise RuntimeError(
+                    _refused_headers_note(oauth_error, headers)
+                    + _describe_oauth_error(oauth_error)
+                ) from None
             raise
 
     def connect(self, server_name: str) -> tuple[types.ListToolsResult, ClientSession]:

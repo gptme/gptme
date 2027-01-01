@@ -238,8 +238,8 @@ class FileTokenStorage(TokenStorage):
     A corrupt or undecodable file is treated as "no credentials yet" rather
     than a hard failure: a truncated file should cost one extra authorization,
     not a broken config. A read error such as EIO is read again a few times;
-    if it persists it fails a write instead, so a flaky disk cannot wipe or
-    silently drop a valid token. An unreadable file
+    if it persists, sign-in readers raise and writes fail, so a flaky disk
+    cannot wipe or silently drop a valid token. An unreadable file
     (EACCES) is persistent, so a write replaces it.
 
     An unreadable file also hides which registration it holds, so the write
