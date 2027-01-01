@@ -495,13 +495,25 @@ def test_repeated_init_uses_the_work_dir_of_the_existing_service(
     assert "Pass --force to make it use this --work-dir" in result.output
     assert not other.exists()
 
-    # gptme can't tell where this one runs, so it can't tell that it stays there.
+
+def test_repeated_init_with_a_work_dir_only_systemd_can_expand(tmp_path: Path) -> None:
+    """It asks for the directory, then takes the answer and leaves the unit alone."""
+    work, units = tmp_path / "agent", tmp_path / "units"
+    out = ["--output-dir", str(units)]
+    assert _init("alpha", "--work-dir", str(work), *out).exit_code == 0
     unit = units / "alpha.service"
-    unit.write_text("[Service]\nWorkingDirectory=/srv/%i\n")
-    result = _init("alpha", "--work-dir", str(other), *out)
+    by_hand = "[Service]\nWorkingDirectory=/srv/%i\n"
+    unit.write_text(by_hand)
+
+    result = _init("alpha", *out)
     assert result.exit_code == 2
-    assert "Pass --force to make it use this --work-dir" in result.output
-    assert not other.exists()
+    assert "Pass --work-dir" in result.output
+
+    result = _init("alpha", "--work-dir", str(work), "--enable-health-check", *out)
+    assert result.exit_code == 0, result.output
+    assert "Warning: gptme can't tell whether" in result.output
+    assert (work / "health-check.py").exists()
+    assert unit.read_text() == by_hand
 
 
 def test_existing_startup_script_is_made_executable(tmp_path: Path) -> None:

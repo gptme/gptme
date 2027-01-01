@@ -861,13 +861,17 @@ def init(
         elif not force and existing_service.exists():
             try:
                 current = _read_work_dir_from_unit_file(existing_service)
-                moves = current is not None and (
-                    _resolve_work_dir(current) != _resolve_work_dir(work_dir)
-                )
             except click.UsageError:
-                # Only systemd can expand it, so it may well be another directory.
-                current, moves = "a directory gptme can't work out", True
-            if moves:
+                # Only systemd can expand it. Without --work-dir that is an error
+                # which asks for the directory, so take the answer, but say so.
+                current = None
+                click.echo(
+                    f"  Warning: gptme can't tell whether {existing_service} runs in "
+                    f"{work_dir}. The unit is left as it is; check its "
+                    "WorkingDirectory= and ExecStart= lines.",
+                    err=True,
+                )
+            if current and _resolve_work_dir(current) != _resolve_work_dir(work_dir):
                 raise click.UsageError(
                     f"{existing_service} already runs {name!r} in {current}. "
                     "Pass --force to make it use this --work-dir."
