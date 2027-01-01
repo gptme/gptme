@@ -2042,11 +2042,15 @@ _RESTORE_SHELL_STATE = (
     'builtin eval "$__gptme_state" || { '
     'builtin printf "gptme: could not restore the foreground variables, '
     'so the command did not run\\n" >&2; builtin exit 1; }; '
-    'builtin unset "${!__gptme_@}"\n'
+    "__gptme_oldpwd=$(builtin declare -p OLDPWD 2>/dev/null) || __gptme_oldpwd=; "
     'if ! builtin cd -- "${PWD?}" 2>/dev/null; then '
     'builtin printf "gptme: could not enter the directory of the foreground '
     'shell (%s), so the command did not run\\n" "${PWD-}" >&2; '
-    "builtin exit 1; fi\n"
+    "builtin exit 1; fi; "
+    'builtin unset OLDPWD; builtin eval "$__gptme_oldpwd" || { '
+    'builtin printf "gptme: could not restore the foreground variables, '
+    'so the command did not run\\n" >&2; builtin exit 1; }; '
+    'builtin unset "${!__gptme_@}"\n'
 )
 
 

@@ -907,7 +907,7 @@ class ShellSession:
         """
         from .shell_state import collect_variables
 
-        if self.process.poll() is not None or _is_windows:
+        if self.process.poll() is not None or _is_windows or sys.platform == "darwin":
             return None
         return collect_variables(self, min(1_000_000, _get_max_output_bytes() // 4))
 

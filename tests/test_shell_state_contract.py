@@ -2,6 +2,7 @@
 
 import os
 import shlex
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -22,7 +23,8 @@ from gptme.tools.shell_background import (
 )
 
 pytestmark = pytest.mark.skipif(
-    os.name == "nt", reason="Windows uses the documented fallback"
+    os.name == "nt" or sys.platform == "darwin",
+    reason="Platform uses the documented collection fallback",
 )
 
 
@@ -474,3 +476,31 @@ def test_job_uses_the_actual_directory_not_a_pwd_assignment(
     foreground.run(change, output=False)
     out, err = _run_in_background('builtin pwd -P; builtin printf "%s" "$PWD"')
     assert (out, err) == (f"{here}\n{here}", "")
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("unset", [False, True])
+def test_setting_up_the_directory_preserves_oldpwd(
+    foreground: ShellSession, tmp_path: Path, unset: bool
+) -> None:
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    foreground.run(
+        f"cd {shlex.quote(str(first))}; cd {shlex.quote(str(second))}"
+        + ("; unset OLDPWD" if unset else ""),
+        output=False,
+    )
+    out, err = _run_in_background('printf "%s" "${OLDPWD-unset}"')
+    assert (out, err) == ("unset" if unset else str(first), "")
+
+
+@pytest.mark.slow
+def test_macos_uses_fallback_without_an_enforced_memory_bound(
+    foreground: ShellSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import gptme.tools.shell as shell_module
+
+    monkeypatch.setattr(shell_module.sys, "platform", "darwin")
+    assert foreground.variables() is None

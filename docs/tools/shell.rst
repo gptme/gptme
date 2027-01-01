@@ -65,7 +65,8 @@ Python reads at most 1 MB (or a quarter of ``GPTME_SHELL_MAX_OUTPUT_BYTES``, if
 that is less). No complete dump is buffered in Bash. If collection fails, hits
 a limit, cannot write in the workspace, or the platform cannot enforce those
 limits, the job starts with the environment of the gptme process and the start
-message says so. Windows currently always uses that fallback.
+message says so. Windows and macOS currently always use that fallback; macOS
+does not enforce the address-space limit used by this collector.
 
 After successful collection, any failed variable assignment or failure to enter
 the foreground's directory stops the job before the command runs, with an error
