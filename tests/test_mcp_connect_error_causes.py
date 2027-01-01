@@ -231,6 +231,9 @@ def test_invalid_configured_header_is_not_in_the_connection_message(
     """Use real HTTPX/h11 validation, not a fabricated protocol exception."""
     import socket
 
+    # Keep the loopback fixture independent of the developer's proxy settings.
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("no_proxy", "*")
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
