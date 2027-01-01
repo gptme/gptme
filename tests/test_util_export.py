@@ -22,6 +22,7 @@ from gptme.util.export import (
     export_chat_to_markdown,
     replace_or_fail,
 )
+from gptme.util.uri import URI
 
 CDN_STUB = "/* cdn-stub */"
 
@@ -117,6 +118,30 @@ def test_html_export_leaves_out_what_the_chat_does_not_show(tmp_path):
     assert "PRIVATE" not in page
     for shown in ("what is in this?", "notes.txt", "visible tool output", "a list"):
         assert shown in page
+
+
+@pytest.mark.parametrize(
+    ("uri", "shown"),
+    [
+        ("https://host.example/a/report.pdf?X-Amz-Signature=PRIVATE", "report.pdf"),
+        ("https://host.example/report.pdf?next=/PRIVATE", "report.pdf"),
+        ("https://host.example/report.pdf#token=PRIVATE", "report.pdf"),
+        ("https://host.example/PRIVATE/album/", "album"),
+        ("https://user:PRIVATE@host.example", "https link"),
+        ("https://user:PRIVATE@host.example/?token=PRIVATE", "https link"),
+        ("data:image/png;base64,AAAA/PRIVATE", "data link"),
+        ("data:text/plain,see://x/PRIVATE", "data link"),
+    ],
+)
+def test_html_export_shows_only_the_name_of_a_linked_file(tmp_path, uri, shown):
+    """A link can carry a login, a token or the file itself."""
+    output = tmp_path / "export.html"
+    message = Message("user", "see file", files=[URI(uri)])
+    with patch(CDN_PATCH, return_value=CDN_STUB):
+        export_chat_to_html("synthetic", Log([message]), output)
+    page = output.read_text(encoding="utf-8")
+    assert "PRIVATE" not in page
+    assert f'"{shown}"' in page
 
 
 def test_html_export_declares_utf8(tmp_path):

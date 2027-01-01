@@ -12,6 +12,7 @@ from pathlib import Path
 
 from ..logmanager import Log
 from .clock import to_local
+from .uri import FilePath
 
 
 def _cdn_cache_dir() -> Path:
@@ -124,6 +125,18 @@ def replace_or_fail(content: str, old: str, new: str, desc: str = "") -> str:
     return result
 
 
+def _attachment_name(file: FilePath) -> str:
+    """The name to show for an attachment, without where it was or how to get it."""
+    if isinstance(file, Path):
+        return file.name
+    name = ""
+    if file.scheme != "data":  # a data URI is the contents, it has no name
+        # Login and host come before the path, tokens in the query after it.
+        address = re.split(r"[?#]", file.uri, maxsplit=1)[0].partition("://")[2]
+        name = address.partition("/")[2].rstrip("/").rsplit("/", 1)[-1]
+    return name or f"{file.scheme} link"
+
+
 def export_chat_to_html(name: str, chat_data: Log, output_path: Path) -> None:
     """Export a chat log to a self-contained HTML file"""
 
@@ -158,10 +171,7 @@ def export_chat_to_html(name: str, chat_data: Log, output_path: Path) -> None:
         }
         if msg.files:
             # Attachments are omitted; their names are shown, not where they were.
-            record["files"] = [
-                f.name if isinstance(f, Path) else str(f).rsplit("/", 1)[-1]
-                for f in msg.files
-            ]
+            record["files"] = [_attachment_name(f) for f in msg.files]
         chat_data_list.append(record)
 
     # Encode the whole object for HTML script raw text, including non-content fields.
