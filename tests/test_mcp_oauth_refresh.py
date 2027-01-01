@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import itertools
 import json
 import os
+import pathlib
 import subprocess
 import sys
 import threading
@@ -855,11 +857,40 @@ def test_running_session_signs_in_again_when_its_saved_sign_in_is_lost(
     asyncio.run(run())
 
 
+def _lock_path(tmp_path: Path, suffix: str) -> Path:
+    path = token_storage_path("srv", URL, config_dir=tmp_path)
+    return path.with_name(f".{path.name}.{suffix}")
+
+
+def _fail_opening(monkeypatch: pytest.MonkeyPatch, target: Path, on_fail=None):
+    """Make opening *target* fail the way an unwritable file does, for any user.
+
+    Permission bits don't stop root and mean something else on Windows, so the
+    error is raised at ``Path.open`` itself; every other file opens normally.
+    """
+    error = PermissionError(errno.EACCES, "Permission denied", str(target))
+    attempts: list[object] = []
+    real_open = pathlib.Path.open
+
+    def open_(self, *args, **kwargs):
+        if os.fspath(self) == os.fspath(target):
+            attempts.append(on_fail() if on_fail else None)
+            raise error
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, "open", open_)
+    return error, attempts
+
+
 @pytest.mark.parametrize("known_expiry", [True, False])
 def test_sign_in_lock_failure_is_recorded_before_and_after_a_challenge(
-    server, session, tmp_path: Path, known_expiry
+    server, session, tmp_path: Path, monkeypatch, known_expiry
 ):
-    """The transport needs the real error, including when reacquiring on 401."""
+    """The transport needs the real error, including when reacquiring on 401.
+
+    With a known expiry the lock is taken before the request is sent; with an
+    unknown one the request goes out and the lock is taken after its 401.
+    """
 
     async def run() -> None:
         running = session()
@@ -867,24 +898,36 @@ def test_sign_in_lock_failure_is_recorded_before_and_after_a_challenge(
         running.expire()
         if not known_expiry:
             running.handler.provider.context.token_expiry_time = None
-        path = token_storage_path("srv", URL, config_dir=tmp_path)
-        lock = path.with_name(f".{path.name}.sign-in.lock")
-        lock.chmod(0o400)
-        try:
-            with pytest.raises(PermissionError) as caught:
-                await asyncio.wait_for(running.call(), 2)
-            assert caught.value.filename == str(lock)
-            assert running.handler.errors == [caught.value]
-            assert server.sent_refresh == []
-        finally:
-            lock.chmod(0o600)
+        answers: list[tuple[str, int]] = []
+        send = running._send
+
+        async def logged(request: httpx.Request) -> httpx.Response:
+            response = await send(request)
+            answers.append((str(request.url), response.status_code))
+            return response
+
+        running._send = logged
+        error, attempts = _fail_opening(
+            monkeypatch, _lock_path(tmp_path, "sign-in.lock"), lambda: list(answers)
+        )
+
+        with pytest.raises(PermissionError) as caught:
+            await asyncio.wait_for(running.call(), 2)
+        # Reported as a sign-in that cannot be renewed, naming the lock file.
+        assert caught.value.__cause__ is error
+        assert caught.value.filename == str(_lock_path(tmp_path, "sign-in.lock"))
+        # Failed where intended: before sending, or after the server's 401.
+        assert attempts == [[] if known_expiry else [(URL, 401)]]
+        assert len(running.handler.errors) == 1
+        assert running.handler.errors[0] is caught.value
+        assert server.sent_refresh == []
 
     asyncio.run(run())
 
 
 @pytest.mark.parametrize("initialized", [True, False])
 def test_static_client_write_failure_is_recorded_during_initialization_or_reload(
-    server, tmp_path: Path, initialized
+    server, tmp_path: Path, monkeypatch, initialized
 ):
     """A configured client may write both in SDK initialization and a reload."""
 
@@ -899,27 +942,25 @@ def test_static_client_write_failure_is_recorded_during_initialization_or_reload
         assert handler is not None
         storage = handler.provider.context.storage
         assert isinstance(storage, FileTokenStorage)
-        path = storage.path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        lock = path.with_name(f".{path.name}.lock")
         try:
             if initialized:
                 await handler.provider._initialize()
                 # Force a configured-client record write on the next reload.
-                path.unlink()
-            lock.touch(exist_ok=True)
-            lock.chmod(0o400)
+                storage.path.unlink()
+            lock = storage.path.with_name(f".{storage.path.name}.lock")
+            error, attempts = _fail_opening(monkeypatch, lock)
             async with httpx.AsyncClient(
                 transport=httpx.MockTransport(server), auth=handler.provider
             ) as client:
                 with pytest.raises(PermissionError) as caught:
                     await client.post(URL, json={"hello": 1})
-            assert caught.value.filename == str(lock)
-            assert handler.errors == [caught.value]
+            assert caught.value is error
+            assert len(attempts) == 1
+            assert len(handler.errors) == 1
+            assert handler.errors[0] is error
             assert server.browser == 0
             assert server.sent_refresh == []
         finally:
-            lock.chmod(0o600)
             close_oauth_provider(handler)
 
     asyncio.run(run())
@@ -1094,6 +1135,7 @@ def test_unwritable_sign_in_lock_names_the_lock_not_the_folder(
             assert caught.value.filename == str(lock)
             assert str(lock) in str(caught.value)
             assert f"{path.parent} is not writable" not in str(caught.value)
+            assert reader.handler.errors == [caught.value]
             assert server.sent_refresh == []
             assert (server.browser, server.registered) == (1, 1)
         finally:
