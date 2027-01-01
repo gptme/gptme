@@ -448,11 +448,8 @@ gptme service init --name Ada --work-dir ~/ada --timer-schedule hourly --force
 <p>[!IMPORTANT]
 gptme runs commands and edits files on your computer, with your permissions.
 With default confirmation settings at a terminal, it asks before it runs a command or changes a file, except for commands that only read, such as <code>ls</code>.
-It does <strong>not</strong> ask with <code>-y</code> or <code>-n</code>. Supplying a prompt without a terminal, as in a script,
-CI or another agent's shell, also skips confirmations when stdin supplies no text.
-Nonempty piped input follows the interactive path instead; do not rely on scripts asking.
-Redirecting stdin from an empty file
-or <code>/dev/null</code> also disables confirmations for a supplied prompt, even when launched at a terminal.
+It does <strong>not</strong> ask with <code>-y</code> or <code>-n</code>, and not in most scripts, CI jobs and other agents' shells:
+see <a href="#when-it-asks">when it asks</a>.
 Saved confirmation settings and <code>GPTME_NO_CONFIRM</code>/<code>GPTME_NON_INTERACTIVE</code> can also disable asking.
 For a first try, use an empty folder or a copy of your files. The folder is only a starting point and
 doesn't lock gptme in; <a href="https://gptme.org/docs/docker.html">Docker</a> does. More in <a href="https://gptme.org/docs/security.html">Security</a>.</p>
@@ -511,10 +508,6 @@ asks before running it, for example:</p>
 <p>Read the preview first: <code>y</code> or Enter runs it, <code>n</code> declines it, and <code>?</code> explains
 the other choices. Read-only commands can run without asking.</p>
 <h3 id="example-commands" class="group relative"><a class="absolute -left-[1.1em] font-normal text-muted opacity-0 group-hover:opacity-100" href="#example-commands" aria-hidden="true" tabindex="-1">#</a>Example Commands</h3>
-<p>With the default confirmation settings, the piped examples below still ask before
-running commands when typed at a terminal. Piping stdin alone does not mean
-non-interactive mode. Do not assume the same when launching from a script or
-another agent: see the confirmation warning above.</p>
 <pre><code class="language-sh"># Create a particle effect visualization
 gptme 'write an impressive and colorful particle effect using three.js to particles.html'
 
@@ -543,6 +536,36 @@ gptme -n 'run the test suite and fix any failing tests'
 # Machine-readable automation output (JSONL on stdout)
 gptme --non-interactive --output-format json 'summarize the current git diff'
 </code></pre>
+<h4 id="when-it-asks" class="group relative"><a class="absolute -left-[1.1em] font-normal text-muted opacity-0 group-hover:opacity-100" href="#when-it-asks" aria-hidden="true" tabindex="-1">#</a>When it asks</h4>
+<p>This is what happens before a command runs or a file changes when you give gptme a prompt
+on the command line, without <code>-y</code>, <code>-n</code> or a setting that turns confirmations off.
+"Terminal" means that gptme's output goes to one.</p>
+<div class="overflow-x-auto"><table>
+<thead>
+<tr>
+<th>How you start it</th>
+<th>What gptme does</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>At a terminal, also as <code>git diff | gptme '...'</code>, even if the pipe is empty</td>
+<td>asks</td>
+</tr>
+<tr>
+<td>Empty pipe, output not to a terminal: <code>git diff | gptme '...' &gt; out.txt</code> without a diff, many scripts and CI jobs</td>
+<td><strong>goes ahead without asking</strong></td>
+</tr>
+<tr>
+<td>Input from an empty file or <code>/dev/null</code>, even at a terminal</td>
+<td><strong>goes ahead without asking</strong></td>
+</tr>
+<tr>
+<td>Text in the pipe, output not to a terminal</td>
+<td>can't ask, so it declines</td>
+</tr>
+</tbody></table></div>
+<p>Commands that only read can run without asking in every row. In a script, say what you want:
+<code>-n</code> to go ahead, or <code>--tools</code> to limit what gptme can use.</p>
 <p>For more, see the <a href="https://gptme.org/docs/getting-started.html">Getting Started</a> guide and the <a href="https://gptme.org/docs/examples.html">Examples</a> in the <a href="https://gptme.org/docs/">documentation</a>.</p>
 <h3 id="️-configuration" class="group relative"><a class="absolute -left-[1.1em] font-normal text-muted opacity-0 group-hover:opacity-100" href="#️-configuration" aria-hidden="true" tabindex="-1">#</a>⚙️ Configuration</h3>
 <p>Create <code>~/.config/gptme/config.toml</code>:</p>

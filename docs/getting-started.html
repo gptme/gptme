@@ -631,6 +631,7 @@
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#usage">Usage</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#quick-examples">Quick Examples</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#when-it-asks">When it asks</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#subscriptions-chatgpt-plus-pro-supergrok">Subscriptions (ChatGPT Plus/Pro, SuperGrok)</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#local-models-no-api-key-required">Local Models (No API Key Required)</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#free-cloud-providers-no-credit-card-required">Free Cloud Providers (No Credit Card Required)</a></li>
@@ -655,12 +656,8 @@
 <p>gptme runs commands and edits files on your computer, with your permissions.
 With default confirmation settings at a terminal, it asks before it runs a command
 or changes a file, except for commands that only read, such as <code class="docutils literal notranslate"><span class="pre">ls</span></code>.
-It does <strong>not</strong> ask with <code class="docutils literal notranslate"><span class="pre">-y</span></code> or <code class="docutils literal notranslate"><span class="pre">-n</span></code>. Supplying a prompt without a terminal,
-as in a script, CI or another agent’s shell, also skips confirmations when stdin
-supplies no text. Nonempty piped input follows the interactive path instead;
-do not rely on scripts asking. Redirecting stdin
-from an empty file or <code class="docutils literal notranslate"><span class="pre">/dev/null</span></code> also disables confirmations for a supplied
-prompt, even when launched at a terminal. Saved confirmation settings and
+It does <strong>not</strong> ask with <code class="docutils literal notranslate"><span class="pre">-y</span></code> or <code class="docutils literal notranslate"><span class="pre">-n</span></code>, and not in most scripts, CI jobs and other
+agents’ shells: see <a class="reference internal" href="#when-it-asks"><span class="std std-ref">When it asks</span></a>. Saved confirmation settings and
 <code class="docutils literal notranslate"><span class="pre">GPTME_NO_CONFIRM</span></code>/<code class="docutils literal notranslate"><span class="pre">GPTME_NON_INTERACTIVE</span></code> can also disable asking.</p>
 <p>For a first try, use an empty folder or a copy of your files. The folder is only a
 starting point and doesn’t lock gptme in; <a class="reference internal" href="docker.html"><span class="doc">Docker</span></a> does. More in
@@ -755,10 +752,7 @@ still repairs a corrupted config file, keeping a timestamped backup.</p>
 </section>
 <section id="quick-examples">
 <h2>Quick Examples<a class="headerlink" href="#quick-examples" title="Link to this heading">#</a></h2>
-<p>With the default confirmation settings, the piped examples below still ask before
-running commands when typed at a terminal. Piping stdin alone does not mean
-non-interactive mode. Do not assume the same when launching from a script or
-another agent: see the confirmation warning above.</p>
+<p>Here are some examples to get you started:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Create applications and games</span>
 gptme<span class="w"> </span><span class="s1">'write a web app to particles.html which shows off an impressive and colorful particle effect using three.js'</span>
 gptme<span class="w"> </span><span class="s1">'create a performant n-body simulation in rust'</span>
@@ -780,6 +774,41 @@ gptme<span class="w"> </span><span class="s1">'make a change'</span><span class=
 gptme<span class="w"> </span>-r
 </pre></div>
 </div>
+</section>
+<section id="when-it-asks">
+<span id="id1"></span><h2>When it asks<a class="headerlink" href="#when-it-asks" title="Link to this heading">#</a></h2>
+<p>This is what happens before a command runs or a file changes when you give gptme a
+prompt on the command line, without <code class="docutils literal notranslate"><span class="pre">-y</span></code>, <code class="docutils literal notranslate"><span class="pre">-n</span></code> or a setting that turns
+confirmations off. “Terminal” means that gptme’s output goes to one.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<colgroup>
+<col style="width: 65.0%" />
+<col style="width: 35.0%" />
+</colgroup>
+<thead>
+<tr class="row-odd"><th class="head"><p>How you start it</p></th>
+<th class="head"><p>What gptme does</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>At a terminal, also as <code class="docutils literal notranslate"><span class="pre">git</span> <span class="pre">diff</span> <span class="pre">|</span> <span class="pre">gptme</span> <span class="pre">'...'</span></code>, even if the pipe is empty</p></td>
+<td><p>asks</p></td>
+</tr>
+<tr class="row-odd"><td><p>Empty pipe, output not to a terminal: <code class="docutils literal notranslate"><span class="pre">git</span> <span class="pre">diff</span> <span class="pre">|</span> <span class="pre">gptme</span> <span class="pre">'...'</span> <span class="pre">&gt;</span> <span class="pre">out.txt</span></code>
+without a diff, many scripts and CI jobs</p></td>
+<td><p><strong>goes ahead without asking</strong></p></td>
+</tr>
+<tr class="row-even"><td><p>Input from an empty file or <code class="docutils literal notranslate"><span class="pre">/dev/null</span></code>, even at a terminal</p></td>
+<td><p><strong>goes ahead without asking</strong></p></td>
+</tr>
+<tr class="row-odd"><td><p>Text in the pipe, output not to a terminal</p></td>
+<td><p>can’t ask, so it declines</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Commands that only read can run without asking in every row. In a script, say what
+you want: <code class="docutils literal notranslate"><span class="pre">-n</span></code> to go ahead, or <code class="docutils literal notranslate"><span class="pre">--tools</span></code> to limit what gptme can use.</p>
 </section>
 <section id="subscriptions-chatgpt-plus-pro-supergrok">
 <span id="subscriptions"></span><h2>Subscriptions (ChatGPT Plus/Pro, SuperGrok)<a class="headerlink" href="#subscriptions-chatgpt-plus-pro-supergrok" title="Link to this heading">#</a></h2>
@@ -985,6 +1014,7 @@ server. Cloud providers receive your prompts on their infrastructure.</p>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#usage">Usage</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#quick-examples">Quick Examples</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#when-it-asks">When it asks</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#subscriptions-chatgpt-plus-pro-supergrok">Subscriptions (ChatGPT Plus/Pro, SuperGrok)</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#local-models-no-api-key-required">Local Models (No API Key Required)</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#free-cloud-providers-no-credit-card-required">Free Cloud Providers (No Credit Card Required)</a></li>
