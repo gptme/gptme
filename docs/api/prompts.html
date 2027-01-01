@@ -841,7 +841,7 @@ helping the assistant understand context across conversation boundaries.</p>
 </dd>
 </dl>
 <p>Example output (interactive=True, model=’claude-sonnet-5-5’):</p>
-<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.41.4.dev20261231+b2d9187a5, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
+<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.41.4.dev20261231+cbefde246, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
 You are designed to help users with programming tasks, such as writing code, debugging, and learning new concepts.
 You can run code, execute terminal commands, and access the filesystem on the local machine.
 You will help the user with writing code, either from scratch or in existing projects.
@@ -886,7 +886,7 @@ If you could only check helper functions, simulate state by hand, or skip a step
 When a code block contains other fenced code blocks (Markdown with code examples, or a file you save or write that has them), fence the outer block with more backticks than any fence inside it: ````markdown around content with ``` blocks, and ````` around content with ```` blocks.
 </pre></div>
 </div>
-<p>Tokens: 850</p>
+<p>Tokens: 848</p>
 </dd></dl>
 
 <dl class="py function">
@@ -956,7 +956,7 @@ providers receive structured JSON tool schemas and text-format examples
 as syntax documentation in the system prompt. With <code class="docutils literal notranslate"><span class="pre">examples=False</span></code> those
 formats still get a few sample calls, since nothing else shows the syntax.</p>
 </div></blockquote>
-<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x7f113f3e04a0&gt;, tool_format=’markdown’):</p>
+<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x7fdbc28cc7c0&gt;, tool_format=’markdown’):</p>
 <div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span><span class="gh"># Tools Overview</span>
 
 <span class="gu">## append</span>
@@ -3120,7 +3120,7 @@ Arming a source:
 <span class="k">-</span><span class="w"> </span><span class="sb">`watch timer 10m [desc]`</span>: fire once after a duration (ScheduleWakeup)
 <span class="k">-</span><span class="w"> </span><span class="sb">`watch tmux &lt;session&gt; --pattern &lt;re&gt; --stable 5s`</span>: fire on pane match/stability
 <span class="k">-</span><span class="w"> </span><span class="sb">`watch list`</span>
-<span class="k">-</span><span class="w"> </span><span class="sb">`watch cancel &lt;id&gt;`</span>: disarm. For <span class="sb">`run`</span>/<span class="sb">`stream`</span>, also stop the child we spawned (otherwise the worker and pipes leak). <span class="sb">`until`</span>/<span class="sb">`timer`</span>/<span class="sb">`tmux`</span> have no long-lived child to kill.
+<span class="k">-</span><span class="w"> </span><span class="sb">`watch cancel &lt;id&gt;`</span>: disarm, and stop everything its command started, also what a finished <span class="sb">`run`</span> or <span class="sb">`until`</span> command left in the background. Exiting gptme does the same, so start a server that should stay up outside <span class="sb">`watch`</span>.
 <span class="k">-</span><span class="w"> </span><span class="sb">`watch wait &lt;id&gt; [timeout]`</span>: blocking observation-only wait; never kills.
 Verb options: --timeout on run/until/stream/timer/tmux (unit required: 30s, 5m — a bare <span class="sb">`--timeout 30`</span> stays on the command, so <span class="sb">`watch run pytest --timeout 30`</span> runs pytest's flag); --every on until; --pattern/--stable on tmux. Other <span class="sb">`--flags`</span> belong to the watched command (so <span class="sb">`watch run pytest --pattern smoke`</span> keeps --pattern). Set <span class="sb">`--timeout`</span> on <span class="sb">`until`</span> so a never-met condition still wakes you. Runaway sources are auto-cancelled by storm guards. <span class="sb">`run`</span>/<span class="sb">`until`</span>/<span class="sb">`stream`</span> use the same confirmation and denylist as the shell tool (allowlisted probes auto-confirm; others prompt). <span class="sb">`list`</span>/<span class="sb">`cancel`</span>/<span class="sb">`wait`</span>/<span class="sb">`timer`</span>/<span class="sb">`tmux`</span> do not execute a user command, so they skip it.
 
@@ -3186,7 +3186,7 @@ state or Python libraries.
 <span class="ge">*End of Tools List.*</span>
 </pre></div>
 </div>
-<p>Tokens: 22124</p>
+<p>Tokens: 22126</p>
 </dd></dl>
 
 <dl class="py function">
