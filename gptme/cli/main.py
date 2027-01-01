@@ -532,32 +532,6 @@ def _looks_like_tool_file_path(value: str) -> bool:
     )
 
 
-def _apply_spec_to_profile_tools(spec: str | None, profile_tools: list[str]) -> str:
-    """Resolve a ``+a``/``-a`` spec against a profile's tools."""
-    from ..tools._allowlist import (
-        expand_tool_allowlist_presets,
-        relative_spec_additions,
-        relative_spec_exclusions,
-    )
-
-    # parse_tool_specs deliberately treats a bare '+' as a no-op. Returning ''
-    # for an empty profile means no tools, not defaults (represented by None).
-    if spec is None:
-        return ",".join(profile_tools)
-    profile_tools = expand_tool_allowlist_presets(profile_tools) or []
-    excluded = relative_spec_exclusions(spec)
-    # Names only: a pattern such as "p*" in the profile would keep loading the tool
-    # 'complete' is mode-added even when the profile does not name it.
-    if absent := [t for t in excluded if t not in profile_tools and t != "complete"]:
-        raise click.UsageError(
-            f"Cannot exclude {', '.join(absent)}: not in the profile's tools "
-            f"({', '.join(profile_tools) or 'none'})"
-        )
-    tools = [tool for tool in profile_tools if tool not in excluded]
-    tools += [tool for tool in relative_spec_additions(spec) if tool not in tools]
-    return ",".join(tools)
-
-
 def _validate_custom_tool_paths(tool_allowlist: str | None) -> None:
     """Fail fast on missing custom tool files before config/logging init."""
     if not tool_allowlist:
@@ -1199,9 +1173,14 @@ def main(
             and (tool_allowlist_str is None or tool_allowlist_str[:1] in ("+", "-"))
         ):
             tools_from_profile = True
-            tool_allowlist_str = _apply_spec_to_profile_tools(
-                tool_allowlist_str, selected_profile.tools
-            )
+            from ..tools._allowlist import apply_spec_to_profile_tools
+
+            try:
+                tool_allowlist_str = apply_spec_to_profile_tools(
+                    tool_allowlist_str, selected_profile.tools
+                )
+            except ValueError as e:
+                raise click.UsageError(f"Profile '{agent_profile}': {e}") from e
     else:
         # User explicitly provided empty list (e.g., no -t flags with multiple=True)
         tool_allowlist_str = None

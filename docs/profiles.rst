@@ -41,7 +41,9 @@ prompt, not enforced at the tool level.
 profile's list, ``--tools=-chats`` removes a tool it names, and an exact list replaces it.
 A profile that omits ``tools`` uses the default tools, so ``+tool`` and ``-tool``
 still add to and remove from the defaults. An explicit ``tools = []`` starts
-with no tools instead. A bare ``--tools +`` keeps either starting selection
+with no tools instead. A profile's list can itself be relative to the defaults,
+such as ``["-shell"]``; ``--tools +watch`` then gives the defaults without
+``shell`` and with ``watch``. A bare ``--tools +`` keeps either starting selection
 unchanged; a bare ``--tools -`` is invalid. If the profile's list is a preset
 such as ``["read-only"]``, a relative option expands it first: ``--tools=-read``
 removes ``read`` and saves the resulting empty list. The saved profile name

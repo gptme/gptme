@@ -3309,6 +3309,8 @@ def test_read_only_agent_profile_cannot_message_peers(
         (["read"], ["--tools", "chats"], {"chats"}),
         (["read"], ["--tools", "none"], set()),
         (["read-only"], ["--tools", "+todo"], {"read", "todo"}),
+        (["none"], ["--tools", "+chats"], {"chats"}),
+        (["none"], ["--tools", "+"], set()),
     ],
 )
 def test_agent_profile_tools_are_the_base_for_tools_option(
@@ -3345,6 +3347,41 @@ def test_agent_profile_tools_are_the_base_for_tools_option(
     assert len(seen) == 1
     assert seen[0] is not None
     assert set(seen[0]) - {"complete"} == expected
+
+
+@pytest.mark.parametrize(
+    ("profile_tools", "spec", "expected"),
+    [
+        (["-shell"], "+watch", "-shell,+watch"),
+        (["-shell"], "+shell", "+shell"),
+        (["-shell"], "-read", "-shell,read"),
+        (["+watch"], "+todo", "+watch,todo"),
+        (["+watch"], "-shell", "-shell,+watch"),
+        (["+watch"], "-watch", "-watch"),
+        (["-shell"], None, "-shell"),
+    ],
+)
+def test_tools_option_combines_with_a_profile_relative_to_the_defaults(
+    profile_tools: list[str], spec: str | None, expected: str
+) -> None:
+    """``tools = ["-shell"]`` with ``--tools +x`` adds x instead of removing it."""
+    from gptme.tools._allowlist import apply_spec_to_profile_tools
+
+    assert apply_spec_to_profile_tools(spec, profile_tools) == expected
+
+
+def test_tools_option_with_a_contradictory_profile_is_a_usage_error(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.profiles import Profile
+
+    profile = Profile(name="custom", description="d", tools=["read-only", "chats"])
+    monkeypatch.setattr("gptme.profiles.get_profile", lambda name: profile)
+    result = runner.invoke(
+        cli.main, ["--agent-profile", "custom", "--tools", "+todo", "hello"]
+    )
+    assert result.exit_code == 2
+    assert "read-only cannot be combined with other tools" in result.output
 
 
 def test_excluding_a_tool_the_profile_does_not_name_is_an_error(
