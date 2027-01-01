@@ -12,6 +12,7 @@ from click.testing import CliRunner
 from gptme.cli.util import main
 from gptme.config import ProviderConfig
 from gptme.llm import PROVIDER_DEFAULT_MODELS, llm_openai
+from gptme.llm.models import ModelMeta, ProviderPlugin
 from gptme.llm.models.recommended import RECOMMENDED_MODELS
 
 
@@ -212,6 +213,39 @@ class TestModelsTest:
         assert result.exit_code == 0, result.output
         assert f"No model specified, using: {expected}" in result.output
         assert complete.call_args[0][1] == expected
+
+    @pytest.mark.parametrize("args", [[], ["acme"]])
+    def test_a_plugin_provider_is_tested_with_its_first_model(self, args):
+        """Whether it is named, or is the only provider with a key."""
+        plugin = ProviderPlugin(
+            name="acme",
+            base_url="https://acme.invalid/v1",
+            api_key_env="ACME_API_KEY",
+            models=[
+                ModelMeta(provider="unknown", model="acme/one", context=1000),
+                ModelMeta(provider="unknown", model="acme/two", context=1000),
+            ],
+        )
+        mock_config = Mock()
+        mock_config.get_env.return_value = None
+        mock_config.user.models.default = None
+        mock_config.user.providers = []
+        with (
+            patch("gptme.cli.util.get_config", return_value=mock_config),
+            patch(
+                "gptme.llm.provider_plugins.discover_provider_plugins",
+                return_value=(plugin,),
+            ),
+            patch(
+                "gptme.llm.list_available_providers",
+                return_value=[("acme", "ACME_API_KEY")],
+            ),
+            patch("gptme.llm.init_llm"),
+            patch("gptme.llm._chat_complete", return_value=("OK", {})) as complete,
+        ):
+            result = CliRunner().invoke(main, ["models", "test", *args])
+        assert result.exit_code == 0, result.output
+        assert complete.call_args[0][1] == "acme/one"
 
     def test_bare_custom_provider_uses_its_default_model(self):
         mock_config = Mock()

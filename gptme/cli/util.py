@@ -2227,6 +2227,7 @@ def models_test(model_name: str | None, as_json: bool):
         PROVIDER_DEFAULT_MODELS as _PROVIDER_DEFAULT_MODELS,
     )
     from ..llm.models.recommended import RECOMMENDED_MODELS
+    from ..llm.provider_plugins import get_provider_plugin
     from ..message import Message
 
     # Resolve model name
@@ -2268,6 +2269,11 @@ def models_test(model_name: str | None, as_json: bool):
             model_name = f"{custom.name}/{custom.default_model}"
             if not as_json:
                 click.echo(f"Using default model for {custom.name}: {model_name}")
+        elif (plugin := get_provider_plugin(model_name)) and plugin.models:
+            # A plugin names no default, so its first model stands for it.
+            model_name = plugin.models[0].model
+            if not as_json:
+                click.echo(f"Using the first model of {plugin.name}: {model_name}")
 
     result: dict = {"model": model_name, "success": False}
 
