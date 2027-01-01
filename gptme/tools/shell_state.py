@@ -91,7 +91,7 @@ def checked_restore(state: bytes) -> bytes:
     if not lines or any(not _DECLARATION.match(line) for line in lines):
         raise RuntimeError("Invalid foreground variable snapshot")
     reset = (
-        b"for __gptme_name in $(builtin compgen -e); do case $__gptme_name in "
+        b"for __gptme_name in $(builtin compgen -v); do case $__gptme_name in "
         + b"|".join(sorted(_SPECIAL))
         + b'|BASH*) continue;; esac; builtin unset "$__gptme_name"'
         + failure

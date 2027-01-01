@@ -169,6 +169,13 @@ def test_background_call_sees_what_the_foreground_set(
     )
 
 
+def test_unset_nonexported_defaults_stay_unset(foreground: ShellSession) -> None:
+    foreground.run("unset IFS OPTERR PS4", output=False)
+    command = 'printf "%s|%s|%s" "${IFS+set}" "${OPTERR+set}" "${PS4+set}"'
+    assert foreground.run(command, output=False) == (0, "||", "")
+    assert _run_in_background(command) == ("||", "")
+
+
 def test_a_foreground_ifs_does_not_split_the_cleanup(
     foreground: ShellSession,
 ) -> None:
