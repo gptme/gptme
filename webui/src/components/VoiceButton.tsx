@@ -88,9 +88,8 @@ export function VoiceButton({ conversationId, serverId, startConversation }: Pro
   const owner = serverId ?? activeServerId ?? null;
   const isConnected = use$(client.isConnected$);
   // gptme.ai counts every request as use: asking on a timer keeps an idle instance awake
-  // (and its owner paying) for as long as a window is open. So ask there only when a
-  // person opens a chat or comes back to the window, and a few times more while voice may
-  // still be starting.
+  // for as long as a window is open. So ask there only when a person opens a chat or comes
+  // back to the window, and a few times more while voice may still be starting.
   const isCloud = isCloudApiBaseUrl(client.baseUrl);
   const { data: status } = useQuery({
     queryKey: ['voice-status', client.baseUrl],
