@@ -647,12 +647,15 @@ workspace tasks to gptme subagents while the conversation continues.</p>
 <section id="talk-locally">
 <h2>Talk locally<a class="headerlink" href="#talk-locally" title="Link to this heading">#</a></h2>
 <p>From a gptme-contrib checkout:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nb">cd</span><span class="w"> </span>packages/gptme-voice<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>uv<span class="w"> </span>sync<span class="w"> </span>--extra<span class="w"> </span><span class="nb">local</span>
-gptme-voice-server<span class="w">                   </span><span class="c1"># auto-detects the agent workspace</span>
-gptme-voice-server<span class="w"> </span>--provider<span class="w"> </span>grok<span class="w">   </span><span class="c1"># use xAI instead of OpenAI</span>
-gptme-voice-client<span class="w">                   </span><span class="c1"># in another terminal: mic and speaker</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>uv<span class="w"> </span>sync<span class="w"> </span>--python<span class="w"> </span><span class="m">3</span>.12<span class="w"> </span>--package<span class="w"> </span>gptme-voice<span class="w"> </span>--extra<span class="w"> </span><span class="nb">local</span>
+uv<span class="w"> </span>run<span class="w"> </span>--no-sync<span class="w"> </span>gptme-voice-server<span class="w">                   </span><span class="c1"># auto-detects the agent workspace</span>
+uv<span class="w"> </span>run<span class="w"> </span>--no-sync<span class="w"> </span>gptme-voice-server<span class="w"> </span>--provider<span class="w"> </span>grok<span class="w">   </span><span class="c1"># use xAI instead of OpenAI</span>
+uv<span class="w"> </span>run<span class="w"> </span>--no-sync<span class="w"> </span>gptme-voice-client<span class="w">                   </span><span class="c1"># in another terminal: mic and speaker</span>
 </pre></div>
 </div>
+<p>Keep <code class="docutils literal notranslate"><span class="pre">--python</span> <span class="pre">3.12</span></code>: some dependencies have no builds for the newest Python yet.
+The microphone client needs the PortAudio headers (<code class="docutils literal notranslate"><span class="pre">portaudio19-dev</span></code> on
+Debian/Ubuntu).</p>
 <p>API keys come from your gptme config (<code class="docutils literal notranslate"><span class="pre">OPENAI_API_KEY</span></code>, or <code class="docutils literal notranslate"><span class="pre">XAI_API_KEY</span></code> for
 Grok). Use headphones: with speakers, the client mutes the microphone while the
 agent talks, so you can’t interrupt it.</p>
@@ -660,13 +663,13 @@ agent talks, so you can’t interrupt it.</p>
 <section id="phone-calls">
 <h2>Phone calls<a class="headerlink" href="#phone-calls" title="Link to this heading">#</a></h2>
 <p>With a Twilio number, the agent can take and place calls. Expose the server
-publicly (for example <code class="docutils literal notranslate"><span class="pre">gptme-voice-server</span> <span class="pre">--port</span> <span class="pre">8080</span></code> behind <code class="docutils literal notranslate"><span class="pre">ngrok</span> <span class="pre">http</span> <span class="pre">8080</span></code>),
+publicly (for example <code class="docutils literal notranslate"><span class="pre">uv</span> <span class="pre">run</span> <span class="pre">--no-sync</span> <span class="pre">gptme-voice-server</span> <span class="pre">--port</span> <span class="pre">8080</span></code> behind <code class="docutils literal notranslate"><span class="pre">ngrok</span> <span class="pre">http</span> <span class="pre">8080</span></code>),
 then:</p>
 <ul class="simple">
 <li><p><strong>Incoming:</strong> set the number’s Voice webhook to <code class="docutils literal notranslate"><span class="pre">https://&lt;public-url&gt;/incoming</span></code>.</p></li>
 <li><p><strong>Outgoing:</strong> set <code class="docutils literal notranslate"><span class="pre">TWILIO_ACCOUNT_SID</span></code>, <code class="docutils literal notranslate"><span class="pre">TWILIO_AUTH_TOKEN</span></code>,
 <code class="docutils literal notranslate"><span class="pre">TWILIO_PHONE_NUMBER</span></code>, and <code class="docutils literal notranslate"><span class="pre">GPTME_VOICE_PUBLIC_BASE_URL</span></code>, then run
-<code class="docutils literal notranslate"><span class="pre">gptme-voice-call</span> <span class="pre">+15555550100</span></code>. Add <code class="docutils literal notranslate"><span class="pre">--dry-run</span></code> to print the TwiML without
+<code class="docutils literal notranslate"><span class="pre">uv</span> <span class="pre">run</span> <span class="pre">--no-sync</span> <span class="pre">gptme-voice-call</span> <span class="pre">+15555550100</span></code>. Add <code class="docutils literal notranslate"><span class="pre">--dry-run</span></code> to print the TwiML without
 dialing.</p></li>
 </ul>
 <p>Tool calls start a full gptme subprocess, so their results take a few seconds and
