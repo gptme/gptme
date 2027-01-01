@@ -59,6 +59,9 @@ There are three distinct ways for work to continue in the background:
 Variables larger than 1 MB in total (or a quarter of
 ``GPTME_SHELL_MAX_OUTPUT_BYTES``, if that is less) are not passed on. The job then
 starts with the environment of the gptme process, and the start message says so.
+A job that cannot enter the foreground's directory (it was removed, or a sandbox
+does not have it) stops and says so instead of running the command somewhere
+else.
 
 Managed jobs report their completion automatically, and are stopped when
 the gptme session ends: start an app that should outlive it in another terminal.

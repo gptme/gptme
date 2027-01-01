@@ -2031,11 +2031,16 @@ def complete_adopted_job(
 # They replace the inherited environment, so that a variable the shell has unset
 # is gone here too. Bash's own readonly variables refuse the assignment, silently.
 # SECONDS is the one special variable whose old value would mislead a job.
+# A job that cannot enter the foreground's directory must not run the command in
+# another checkout, so it stops and says why instead of falling back silently.
 _RESTORE_SHELL_STATE = (
     "IFS= builtin read -r -d '' __gptme_state; builtin exec </dev/null; "
     '{ builtin unset $(builtin compgen -e); builtin eval "$__gptme_state"; '
-    'SECONDS=0; builtin cd -- "$PWD" || builtin cd -P .; '
-    "builtin unset ${!__gptme_@}; } 2>/dev/null\n"
+    "SECONDS=0; builtin unset ${!__gptme_@}; } 2>/dev/null\n"
+    'if ! builtin cd -- "${PWD?}" 2>/dev/null; then '
+    'builtin printf "gptme: could not enter the directory of the foreground '
+    'shell (%s), so the command did not run\\n" "${PWD-}" >&2; '
+    "builtin exit 1; fi\n"
 )
 
 

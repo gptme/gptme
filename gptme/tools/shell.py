@@ -913,10 +913,15 @@ class ShellSession:
         # The user's PATH may lack `od` and `tr`. The last command keeps `$_` as
         # the user's last command left it. A Bash `&` job may write to the same
         # pipe meanwhile: the random mark and the length show a damaged read.
+        # The run() wrapper turns the user's tracing back on just before this
+        # command, and `set -x` would echo the whole dump (secrets included) to
+        # stderr, which the reader counts against the output cap: a shell that
+        # is over the size the guard below refuses was killed instead of kept.
         mark = uuid.uuid4().hex
         limit = min(1_000_000, _get_max_output_bytes() // 4)
         rc, out, _ = self.run(
-            "(__gptme_state=$(builtin declare -p); LC_ALL=C; PATH=$PATH:/usr/bin:/bin; "
+            "(builtin set +vx; __gptme_state=$(builtin declare -p); "
+            "LC_ALL=C; PATH=$PATH:/usr/bin:/bin; "
             f'builtin test "${{#__gptme_state}}" -le {limit} && '
             f"builtin printf '\\n{mark} %s ' \"${{#__gptme_state}}\" && "
             "builtin printf '%s' \"$__gptme_state\" | od -An -v -tx1 | tr -d ' \\n' && "

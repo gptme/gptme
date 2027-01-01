@@ -243,6 +243,50 @@ def test_a_job_starts_when_the_variables_cannot_be_read(
     assert "variables could not be passed on" in message
 
 
+def test_a_job_starts_when_the_foreground_had_tracing_on(
+    foreground: ShellSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`set -x` echoes the dump to stderr, which the reader counts as output."""
+    monkeypatch.setenv("GPTME_SHELL_MAX_OUTPUT_BYTES", "100000")
+    foreground.run("set -x; SMALL=1; printf -v BIG '%200000s' x", output=False)
+    pid = foreground.process.pid
+    call = {"command": 'echo "${SMALL-unset}"', "background": "true"}
+    message = next(iter(execute_shell(None, None, call))).content
+    assert "Started background shell job" in message
+    assert "variables could not be passed on" in message
+    job = list_background_jobs()[-1]
+    job.process.wait(timeout=10)
+    assert job._reader_thread is not None
+    job._reader_thread.join(timeout=5)
+    assert job.get_output() == ("unset\n", "")
+    # The trace of the oversized dump must not have reached the cap: that kills
+    # the whole foreground process group, jobs and unexported state included.
+    assert foreground.process.pid == pid
+    rc, out, _ = foreground.run('set +x; echo "$SMALL"', output=False)
+    assert (rc, out) == (0, "1")
+
+
+def test_a_job_that_cannot_enter_the_directory_does_not_run(
+    foreground: ShellSession, tmp_path: Path
+) -> None:
+    """A missing foreground directory must not send the job to a guess."""
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    foreground.run(f"cd {shlex.quote(str(gone))}; X=1", output=False)
+    state = foreground.variables()
+    assert state is not None
+    gone.rmdir()
+    job = start_background_job("echo RAN > ran-here; echo ran", shell_state=state)
+    assert job.process.wait(timeout=10) == 1
+    assert job._reader_thread is not None
+    job._reader_thread.join(timeout=5)
+    out, err = job.get_output()
+    assert out == ""
+    assert "could not enter the directory of the foreground shell" in err
+    assert str(gone) in err
+    assert not (tmp_path / "ran-here").exists()
+
+
 def test_variables_too_large_to_pass_on(
     foreground: ShellSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
