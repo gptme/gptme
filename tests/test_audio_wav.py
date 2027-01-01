@@ -27,7 +27,7 @@ def test_queued_wav_uses_command_then_sounddevice(
     resample = Mock(return_value=resampled)
     device = Mock()
 
-    def command(file: Path, volume: float) -> bool:
+    def command(file: Path, volume: float, stops: int) -> bool:
         commands.append((file, volume))
         return bool(command_works)
 

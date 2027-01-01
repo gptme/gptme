@@ -43,7 +43,7 @@ def test_worker_applies_volume_once(
     )
     monkeypatch.setattr(_sound_sounddevice, "get_output_device", lambda: (0, 44100))
 
-    def command(path: Path, requested_volume: float) -> bool:
+    def command(path: Path, requested_volume: float, stops: int) -> bool:
         rate, data = wavfile.read(path)
         assert rate == 44100
         # Model only the external player's requested gain; read the actual WAV

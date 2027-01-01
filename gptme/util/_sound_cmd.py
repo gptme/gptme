@@ -33,6 +33,11 @@ _player: subprocess.Popen[bytes] | None = None
 _stops = 0
 
 
+def stop_count() -> int:
+    """How often playback was stopped; it changes when a sound in work is stopped."""
+    return _stops
+
+
 def _run_player(cmd: list[str], stops: int) -> tuple[int, bytes] | None:
     """Run a player to its end, or return None when playback was stopped."""
     global _player
@@ -62,18 +67,22 @@ def is_cmd_audio_available() -> bool:
     return any(shutil.which(player["cmd"]) for player in AUDIO_PLAYERS)
 
 
-def play_with_system_command_blocking(file_path: Path, volume: float = 1.0) -> bool:
+def play_with_system_command_blocking(
+    file_path: Path, volume: float = 1.0, stops: int | None = None
+) -> bool:
     """Play audio file using system commands (blocking call for background thread).
 
     Args:
         file_path: Path to the audio file
         volume: Volume level (0.0 to 1.0)
+        stops: stop_count() from when work on this sound began, if that was earlier
 
     Returns:
         True if played or stopped by stop_system_audio(), False if all system
         players failed (the caller may then try another way to play it)
     """
-    stops = _stops
+    if stops is None:
+        stops = _stops
     for player in AUDIO_PLAYERS:
         if not shutil.which(player["cmd"]):
             continue

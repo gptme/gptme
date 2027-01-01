@@ -18,6 +18,7 @@ from ..config import get_config
 from ._sound_cmd import (
     is_cmd_audio_available,
     play_with_system_command_blocking,
+    stop_count,
     stop_system_audio,
 )
 from ._sound_sounddevice import (
@@ -84,6 +85,7 @@ def _audio_player_thread_fn() -> None:
         # and the shutdown sentinel, so blocking callers can finish joining.
         log.debug("Waiting for audio data...")
         item = audio_queue.get()
+        stops = stop_count()  # a stop also counts while this sound is prepared
         try:
             if item is None:  # Sentinel value to stop thread
                 log.debug("Received stop signal")
@@ -93,13 +95,14 @@ def _audio_player_thread_fn() -> None:
                 # Bundled cues are already WAVs. A command player can use them
                 # directly, even on a minimal install without scipy or PortAudio.
                 if is_cmd_audio_available() and play_with_system_command_blocking(
-                    item, current_volume
+                    item, current_volume, stops=stops
                 ):
                     continue
                 if is_sounddevice_available() and (wav := load_wav_file(item)):
                     sample_rate, data = wav
                     data, sample_rate = _prepare_audio_for_output(data, sample_rate)
-                    play_with_sounddevice(data, sample_rate, current_volume)
+                    if stop_count() == stops:
+                        play_with_sounddevice(data, sample_rate, current_volume)
                 else:
                     log.warning("Could not play WAV file: %s", item)
                 continue
@@ -137,7 +140,7 @@ def _audio_player_thread_fn() -> None:
 
                             # Try to play with system commands
                             if play_with_system_command_blocking(
-                                tmp_path, current_volume
+                                tmp_path, current_volume, stops=stops
                             ):
                                 success = True
 
@@ -151,7 +154,8 @@ def _audio_player_thread_fn() -> None:
                             pass
 
             # Fall back to sounddevice if system commands failed
-            if not success and is_sounddevice_available():
+            stopped = stop_count() != stops
+            if not success and not stopped and is_sounddevice_available():
                 log.debug("System audio players failed, falling back to sounddevice")
                 try:
                     play_with_sounddevice(data, sample_rate, current_volume)

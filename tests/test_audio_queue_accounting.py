@@ -66,7 +66,7 @@ def test_wait_for_audio_does_not_drain_stalled_cues(
     cue_started = threading.Event()
     finish_cue = threading.Event()
 
-    def play(item: Path | Samples, *args: object) -> bool:
+    def play(item: Path | Samples, *args: object, **kwargs: object) -> bool:
         if isinstance(item, Samples):
             speech_started.set()
             return finish_speech.wait(5)
@@ -202,7 +202,7 @@ def test_blocking_speech_does_not_wait_for_later_cues(
     cue_started = threading.Event()
     finish_cue = threading.Event()
 
-    def play(item: Path | Samples, *args: object) -> bool:
+    def play(item: Path | Samples, *args: object, **kwargs: object) -> bool:
         if isinstance(item, Samples):
             speech_started.set()
             return finish_speech.wait(5)

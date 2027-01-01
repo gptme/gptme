@@ -88,3 +88,36 @@ def test_stop_audio_drops_what_is_queued(
         tasks.put(None)
         worker.join(timeout=20)
     assert not second.exists()
+
+
+@pytest.mark.parametrize("command_player", [False, True])
+def test_stop_while_speech_is_prepared(
+    players: None, monkeypatch: pytest.MonkeyPatch, command_player: bool
+) -> None:
+    """A stop before the player runs holds for the speech that was being prepared."""
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("scipy")
+    tasks: queue.Queue = queue.Queue()
+    played: list[str] = []
+    monkeypatch.setattr(sound, "audio_queue", tasks)
+    monkeypatch.setattr(sound, "is_sounddevice_available", lambda: True)
+    monkeypatch.setattr(sound, "stop_sounddevice_audio", lambda: None)
+    monkeypatch.setattr(
+        sound, "play_with_sounddevice", lambda *_: played.append("sounddevice")
+    )
+    monkeypatch.setattr(
+        _sound_cmd.subprocess, "Popen", lambda *_, **__: played.append("command")
+    )
+
+    def stop_first() -> bool:
+        sound.stop_audio()
+        return command_player
+
+    monkeypatch.setattr(sound, "is_cmd_audio_available", stop_first)
+    tasks.put((np.zeros(8, dtype="float32"), 8000))
+    worker = threading.Thread(target=sound._audio_player_thread_fn, daemon=True)
+    worker.start()
+    tasks.join()
+    tasks.put(None)
+    worker.join(timeout=20)
+    assert played == []
