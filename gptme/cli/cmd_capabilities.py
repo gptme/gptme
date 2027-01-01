@@ -48,7 +48,7 @@ import click
 @click.option(
     "-o",
     "--output",
-    type=click.Path(path_type=Path, allow_dash=True),
+    type=click.Path(allow_dash=True),
     default=None,
     help="Output file path (default, or -: stdout).",
 )
@@ -59,7 +59,7 @@ def capabilities(
     show_all: bool,
     include_instructions: bool,
     connect_mcp: bool,
-    output: Path | None,
+    output: str | None,
 ) -> None:
     """Export a session-resolved snapshot of tools, skills, plugins, and MCP servers.
 
@@ -85,9 +85,9 @@ def capabilities(
         text = render(snapshot, fmt, show_all=show_all)
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
-    if output and str(output) != "-":
+    if output and output != "-":
         try:
-            output.write_text(text, encoding="utf-8")
+            Path(output).write_text(text, encoding="utf-8")
         except OSError as exc:
             raise click.ClickException(
                 f"Unable to write capabilities output to {output}: {exc.strerror}"

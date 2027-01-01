@@ -684,3 +684,12 @@ def test_dash_output_is_stdout(
     assert capabilities_export.main(args) == 0
     assert capsys.readouterr().out == "the snapshot\n"
     assert list(tmp_path.iterdir()) == [source]
+
+    # Path("./-") is Path("-"), so this needs the text as it was typed.
+    args[-1] = "./-"
+    dash = tmp_path / "-"
+    assert CliRunner().invoke(capabilities, args).exit_code == 0
+    assert dash.read_text(encoding="utf-8") == "the snapshot\n"
+    dash.unlink()
+    assert capabilities_export.main(args) == 0
+    assert dash.read_text(encoding="utf-8") == "the snapshot\n"
