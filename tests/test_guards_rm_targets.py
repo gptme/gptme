@@ -22,6 +22,8 @@ def home(monkeypatch: pytest.MonkeyPatch) -> None:
         *["~", "~/", "~/*", "~/.*", "~/.[!.]*", "~/{*,.*}", "~/x/..", "~nobody-here"],
         *["$HOME", "${HOME}", '"$HOME"', '"$HOME"/*', '"${HOME:?}/"', "$HOME/."],
         *["${HOME:-/x}", "${HOME-/x}", "${HOME:=/x}", '"${HOME?}"'],
+        # What is cut off the end leaves the home folder or the one above it.
+        *['"${HOME%/*}"', "${HOME%/}", '"${HOME%/}"/*', "${HOME%/*}/*", "${HOME%%/}"],
         *["?*", "[!.]*", "*/*", "build ?*/"],
         *["/home/sam", "/home/sam/", "'/home/sam'", "/home/sam/*", "/home", "/home/*/"],
         # Two slashes in front are one. `/$HOME` is an easy slip.
@@ -48,6 +50,32 @@ def test_the_denial_names_the_target() -> None:
 )
 def test_other_ways_to_write_it_are_denied(command: str) -> None:
     assert denylist.detect(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        *['"rm" -rf ~', "'rm' -rf /", '"/bin/rm" -rf "$HOME"', '/bin/"rm" -rf ~'],
+        *['r"m" -rf ~', "\\rm -rf ~", "'\\rm' -rf x; \"rm\" -rf ~", '"rm" \\\n -rf ~'],
+        *['cd /tmp && "rm" -rf ~', 'sudo "rm" -rf ~', 'A="x y" "rm" -rf ~'],
+        *['x=$("rm" -rf ~)', 'echo "$("rm" -rf ~)"', 'ls\n"rm" -rf ~'],
+    ],
+)
+def test_quotes_around_the_command_change_nothing(command: str) -> None:
+    assert denylist.detect(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        *['"rm" -rf build', 'grep "rm" -r ~', "grep -e 'rm' -r ~/", '"rm -rf ~"'],
+        *["echo '; \"rm\" -rf ~'", '"farm" -r ~', '"rm.sh" -r ~', "git 'rm' -r *"],
+        *['rm -rf "/tmp/${HOME##*/}"', '"rm" -rf "${HOME##*/}"'],
+        *['rm -rf "${HOME%/*}/shared/build"', "rm -rf '${HOME%/*}'"],
+    ],
+)
+def test_quotes_around_other_words_are_no_command(command: str) -> None:
+    assert denylist.detect(command) is None
 
 
 @pytest.mark.parametrize("target", ["~alice", "~alice/", "~alice/*", "~alice/.."])
@@ -102,6 +130,9 @@ def test_full_paths_of_home_folders_are_denied_for_every_user(
         "git -c x; rm -r ~",
         "git --version \nrm -r ~",
         "git rm -rf *",
+        # bash knows no `\\'` in single quotes: they end there.
+        "A='; git -\\' rm -r ~",
+        "echo 'x\ngit -\\' ; rm -r ~",
     ],
 )
 def test_the_word_git_does_not_excuse_another_rm(command: str) -> None:
@@ -326,7 +357,7 @@ def test_many_braces_that_are_not_expanded_are_allowed() -> None:
     assert denylist.detect("rm -rf build/" + "${x}" * 30 + quoted) is None
 
 
-@pytest.mark.parametrize("words", ["rm a ", "git rm -r ", "rm -rf '"])
+@pytest.mark.parametrize("words", ["rm a ", "git rm -r ", "rm -rf '", ';"rm" a '])
 def test_a_very_long_line_is_read_once(
     monkeypatch: pytest.MonkeyPatch, words: str
 ) -> None:

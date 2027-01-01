@@ -17,12 +17,21 @@ if TYPE_CHECKING:
 # `--rm` and `a.rm` are no commands; `/bin/rm` and `\rm` are.
 _RM_RE = re.compile(r"(?<![\w.$-])rm(?=[ \t]|\\\n)", re.IGNORECASE)
 
+# The same with quotes in it, `"rm"`: a quick look whether to read the command at all.
+_MAYBE_RM_RE = re.compile(r"""(?<![\w.$-])r[\\'"]*m(?=[ \t'"]|\\\n)""", re.IGNORECASE)
+
 _PIECE = r"""\\.|'[^']*'|"(?:[^"\\]|\\.)*"|[^\s;&|<>()'"\\]"""
 _PIECE_RE = re.compile(_PIECE, re.DOTALL)
+_NAME_RE = re.compile(rf"(?:{_PIECE})+", re.DOTALL)
+# What stands before the name of a command. `{` only starts a group before a space.
+_COMMAND_START = (
+    r"(?:^|[\n;&|(]|\{(?=\s))[ \t]*"
+    rf"(?:(?:\w+=(?:{_PIECE})*|sudo|env|time|then|do|else|!)[ \t]+)*"
+)
+_COMMAND_START_RE = re.compile(_COMMAND_START, re.DOTALL)
 # `git` as the command itself, with its options: not `sudo -u git` or `find .git -exec`.
 _GIT_RE = re.compile(
-    rf"(?:^|[\n;&|({{])[ \t]*(?:(?:\w+=(?:{_PIECE})*|sudo|env|time|then|do|else|!)[ \t]+)*"
-    r"git[ \t]+"
+    rf"{_COMMAND_START}git[ \t]+"
     rf"(?:(?:-[Cc][ \t]+(?:{_PIECE})+|(?!-[Cc][ \t])-(?:{_PIECE})+)[ \t]+)*\Z",
     re.DOTALL,
 )
@@ -41,8 +50,8 @@ _WORD_RE = re.compile(
     rf"|(?P<word>(?!\#)(?:{_PIECE})+))",
     re.DOTALL,
 )
-# Not `${HOME:+word}`: that is the word, not the home folder.
-_HOME_VARIABLE_RE = re.compile(r"\$(?:HOME(?!\w)|\{HOME(?::?[?=-][^}]*)?\})")
+# Not `${HOME:+word}`: that is the word, not the home folder. Nor `${HOME##*/}`, its name.
+_HOME_VARIABLE_RE = re.compile(r"\$(?:HOME(?!\w)|\{HOME(?:(?::?[?=-]|%)[^}]*)?\})")
 # `~` or `~name`, up to the first slash. With any other character it is an ordinary name.
 _TILDE_RE = re.compile(r"~[\w.+-]*(?=/|\Z)")
 # Home folders by where they are. As root, `~` is not where the users' files are.
@@ -129,8 +138,11 @@ def _unquote(word: str) -> str:
             return re.sub(r"[~*?\[{$]", "\0", text[1:])
         return text
 
+    def home(match: re.Match[str]) -> str:
+        return "$HOME/.." if match[0] == "${HOME%/*}" else "$HOME"
+
     # `${HOME}` in double quotes still means the home folder.
-    return _PIECE_RE.sub(piece, _HOME_VARIABLE_RE.sub("$HOME", word))
+    return _PIECE_RE.sub(piece, _HOME_VARIABLE_RE.sub(home, word))
 
 
 def _normal(path: str) -> str:
@@ -174,7 +186,24 @@ def _words(cmd: str, pos: int) -> Iterator[tuple[str, int]]:
                 yield _unquote(word), pos
 
 
-def _read_rm(cmd: str, start: int, end: int) -> tuple[str | None, int]:
+def _find_rms(words: str, code: str) -> list[tuple[int, int]]:
+    """Where `rm` stands in the command. `code` is `words` without what is in quotes.
+
+    In quotes it counts only as the name of the command: `"rm" -r ~` deletes,
+    `grep "rm" -r ~` does not."""
+    found = [match.span() for match in _RM_RE.finditer(code)]
+    for start in _COMMAND_START_RE.finditer(code):
+        name = _NAME_RE.match(words, start.end())
+        if (
+            name
+            and re.search(r"[\\'\"]", name[0])
+            and re.search(r"(?:^|/)rm\Z", _unquote(name[0]), re.IGNORECASE)
+        ):
+            found.append(name.span())
+    return sorted(found)
+
+
+def _read_rm(cmd: str, code: str, start: int, end: int) -> tuple[str | None, int]:
     """The `rm` from `start` to `end`, read with its words: the command up to the target
     that makes it dangerous, None if there is none, and where its words end.
 
@@ -197,7 +226,7 @@ def _read_rm(cmd: str, start: int, end: int) -> tuple[str | None, int]:
     if target_end is None or not recursive:
         return None, end
     # `git rm` only takes files that git knows, and keeps changed ones without `-f`.
-    if not force and _GIT_RE.search(cmd[:start]):
+    if not force and _GIT_RE.search(code[:start]):
         return None, end
     return cmd[start:target_end], end
 
@@ -371,7 +400,7 @@ def _read_command(
 
 def find_rm_of_everything(cmd: str) -> str | None:
     """The first dangerous `rm` in the command, also in a substitution in it."""
-    if not (first := _RM_RE.search(cmd)):
+    if not (first := _MAYBE_RM_RE.search(cmd)):
         return None
     commands: list[_Command] = []
     try:
@@ -382,10 +411,11 @@ def find_rm_of_everything(cmd: str) -> str | None:
         words = command.without(command.substitutions)
         code = command.without(command.substitutions + command.texts)
         pos = 0
-        while match := _RM_RE.search(code, pos):
-            # Another `rm` among the words is one of them: read nothing twice.
-            found, pos = _read_rm(words, *match.span())
+        for rm_start, rm_end in _find_rms(words, code):
+            if rm_start < pos:
+                continue  # one of the words of the last one: read nothing twice
+            found, pos = _read_rm(words, code, rm_start, rm_end)
             if found is not None:
-                start = command.start + match.start()
+                start = command.start + rm_start
                 return command.source[start : start + len(found)]
     return None
