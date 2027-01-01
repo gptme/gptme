@@ -5,6 +5,7 @@ from __future__ import annotations
 import os.path
 import posixpath
 import re
+from itertools import product
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -29,9 +30,59 @@ _WORD_RE = re.compile(
     re.DOTALL,
 )
 _HOME_VARIABLE_RE = re.compile(r"\$(?:HOME(?!\w)|\{HOME(?:[:?=+-][^}]*)?\})")
-# `*`, `.*`, `.[!.]*`, `{*,.*}`: a last part that takes everything in the folder.
+# `*`, `.*`, `.[!.]*`: a last part that takes everything in the folder.
 # Not `*~` or `.#*`, the backup and lock files of an editor.
-_TAKES_ALL_RE = re.compile(r"[.?!^,\[\]{}]*\*[.?!^,\[\]{}*]*")
+_TAKES_ALL_RE = re.compile(r"[.?!^\[\]]*\*[.?!^\[\]*]*")
+# `${x}` is no brace to expand, and neither is one in quotes.
+_BRACE_TOKEN_RE = re.compile(
+    r"""\$\{[^}]*\}|[{},]|(?:\\.|'[^']*'|"(?:[^"\\]|\\.)*"|[^{},\\'"$])+|.""",
+    re.DOTALL,
+)
+# Far more than a real command needs. A crafted one must not take all time and memory.
+_MAX_EXPANDED_CHARS, _MAX_BRACES, _MAX_BRACE_WORD = 100_000, 20, 10_000
+
+
+def _joined(starts: list[str], ends: list[str]) -> list[str]:
+    words: list[str] = []
+    chars = 0
+    for a, b in product(starts, ends):
+        words.append(a + b)
+        chars += len(a) + len(b) + 1
+        if chars > _MAX_EXPANDED_CHARS:
+            break
+    return words
+
+
+def _expand_braces(word: str) -> list[str]:
+    """The words that bash makes of one: `~/{tmp,}` is `~/tmp` and `~/`."""
+    if not 0 < word.count("{") <= _MAX_BRACES or len(word) > _MAX_BRACE_WORD:
+        return [word]
+    # For the word and each brace still open: its parts between commas, expanded.
+    levels = [[[""]]]
+
+    def close(end: str) -> None:
+        parts = levels.pop()
+        if end and len(parts) > 1:
+            words = [w for part in parts for w in part]
+        else:  # without a comma or an end, a brace is an ordinary character
+            words = ["{"]
+            for i, part in enumerate(parts):
+                words = _joined(words, ["," + w for w in part] if i else part)
+            words = _joined(words, [end])
+        levels[-1][-1] = _joined(levels[-1][-1], words)
+
+    for token in _BRACE_TOKEN_RE.findall(word):
+        if token == "{":
+            levels.append([[""]])
+        elif token == "," and len(levels) > 1:
+            levels[-1].append([""])
+        elif token == "}" and len(levels) > 1:
+            close(token)
+        else:
+            levels[-1][-1] = _joined(levels[-1][-1], [token])
+    while len(levels) > 1:
+        close("")
+    return levels[0][0]
 
 
 def _unquote(word: str) -> str:
@@ -81,7 +132,8 @@ def _words(cmd: str, pos: int) -> Iterator[tuple[str, int]]:
     while match := _WORD_RE.match(cmd, pos):
         pos = match.end()
         if match["word"]:
-            yield _unquote(match["word"]), pos
+            for word in _expand_braces(match["word"]):
+                yield _unquote(word), pos
 
 
 def _read_rm(cmd: str, start: int, end: int) -> tuple[str | None, int]:

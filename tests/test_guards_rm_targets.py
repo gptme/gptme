@@ -24,6 +24,9 @@ def home(monkeypatch: pytest.MonkeyPatch) -> None:
         *["/home/sam", "/home/sam/", "'/home/sam'", "/home/sam/*", "/home", "/home/*/"],
         # The slip that matters: a harmless list with one word too many.
         *["build dist ~/", "-- build $HOME", "build 2>/dev/null ~/"],
+        # The same slip in braces, which bash expands before `~`.
+        *["~/{tmp,}", "{build,dist,~}", "{build,{dist,$HOME}}", "/{home,x}", "~{,x}"],
+        *["/home/{sam,x}", '{"my build",~/}', "${HOME}/{.,x}", "{a,b} ~/{x,y/..}"],
     ],
 )
 def test_deleting_a_home_folder_or_the_disk_is_denied(flags: str, target: str) -> None:
@@ -108,6 +111,9 @@ def test_many_words_before_git_rm_are_read_quickly(words: str) -> None:
     [
         "rm -rf *.tmp",
         "rm -rf *.egg-info build dist",
+        "rm -rf ~/{tmp,build} {a,b}{c,d} /tmp/{x,}",
+        "rm -rf {build,'~'} '{build,~}' \\{build,~} {~} {build,~",
+        "find . -name x -exec rm -rf {} +",
         "rm -rf *~",
         "rm -rf ~/*~ ~/.#* *-",
         "rm -rf ~/.cache/thumbnails/*",
@@ -134,6 +140,14 @@ def test_many_words_before_git_rm_are_read_quickly(words: str) -> None:
 )
 def test_deleting_something_else_is_allowed(command: str) -> None:
     assert denylist.detect(command) is None
+
+
+@pytest.mark.parametrize("word", ["{a,b}" * 20, "{a," * 20 + "}" * 20, "{" * 50_000])
+def test_many_braces_are_read_quickly(word: str) -> None:
+    start = time.perf_counter()
+    assert denylist.detect(f"rm -rf {word}{'x' * 9000} " * 5) is None
+    assert time.perf_counter() - start < 5
+    assert denylist.detect(f"rm -rf {word} ~")
 
 
 @pytest.mark.parametrize("words", ["rm a ", "git rm -r ", "rm -rf '"])
