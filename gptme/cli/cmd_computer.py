@@ -749,15 +749,16 @@ def video_frames_cmd(
         click.echo("Error: --limit must be a positive integer.", err=True)
         sys.exit(1)
 
-    if output_dir:
-        out_dir = Path(output_dir)
-        out_dir.mkdir(parents=True, exist_ok=True)
-    else:
-        out_dir = Path(tempfile.gettempdir())
-
+    out_dir = Path(output_dir or tempfile.gettempdir())
     # Extract next to the destination first: a run that fails leaves no empty
     # folder behind, and keeps the frames of an earlier run.
-    with tempfile.TemporaryDirectory(prefix=".video-frames-", dir=out_dir) as tmp:
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        staging = tempfile.TemporaryDirectory(prefix=".video-frames-", dir=out_dir)
+    except OSError as e:
+        click.echo(f"Error: cannot write to {out_dir}: {e.strerror}", err=True)
+        sys.exit(1)
+    with staging as tmp:
         cmd = ["ffmpeg", "-v", "error", "-i", str(in_path), "-vf", f"fps={fps}"]
         if limit is not None:
             cmd += ["-frames:v", str(limit)]

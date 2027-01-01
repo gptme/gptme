@@ -207,6 +207,18 @@ class TestVideoFramesCmd:
         assert sorted(tmp_path.rglob("*")) == before
         assert (out_dir / "frame_0001.png").read_bytes() == b"earlier"
 
+    def test_unusable_output_dir_exits_with_error(self, tmp_path):
+        video = tmp_path / "rec.mp4"
+        video.write_bytes(b"fake-mp4")
+
+        with patch("shutil.which", return_value="/usr/bin/ffmpeg"):
+            result = CliRunner().invoke(
+                video_frames_cmd, [str(video), "-o", str(video)]
+            )
+
+        assert result.exit_code == 1
+        assert f"Error: cannot write to {video}" in result.output
+
     def test_ffmpeg_timeout_exits_with_error(self, tmp_path):
         video = tmp_path / "rec.mp4"
         video.write_bytes(b"fake-mp4")
