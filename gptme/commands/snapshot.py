@@ -253,11 +253,16 @@ def cmd_snapshot(ctx: CommandContext) -> None:
         undo = restore(workspace_shadow, sha)
         if undo is not None:
             print(f"Restored workspace to snapshot {sha}.")
-            if removed := workspace_shadow.removed_since(undo):
+            print(f"To undo this: /snapshot restore {undo}")
+            try:
+                removed = workspace_shadow.removed_since(undo)
+            except subprocess.CalledProcessError:
+                print("Could not tell which files that removed.")
+                removed = []
+            if removed:
                 print(
                     f"Removed, as the snapshot has no such file: {name_list(removed)}"
                 )
-            print(f"To undo this: /snapshot restore {undo}")
             _print_separate_repos(workspace_shadow)
         else:
             print(

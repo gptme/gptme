@@ -915,8 +915,9 @@ def test_restore_can_bring_back_an_ignored_file_it_overwrote(
         assert conf.is_symlink()
 
 
-def test_restore_over_an_ignored_folder_leaves_out_what_is_never_saved(
-    workspace, isolated_state_dir
+@pytest.mark.parametrize("unsaved", ["node_modules/big.js", "nested/.git"])
+def test_restore_refuses_to_replace_a_folder_it_cannot_save(
+    workspace, isolated_state_dir, unsaved
 ):
     shadow = init_shadow(workspace)
     (workspace / "app").write_text("a file\n")
@@ -924,18 +925,25 @@ def test_restore_over_an_ignored_folder_leaves_out_what_is_never_saved(
     assert sha
     (workspace / "app").unlink()
     (workspace / ".gitignore").write_text("app\n")
-    (workspace / "app" / "node_modules").mkdir(parents=True)
-    (workspace / "app" / "node_modules" / "big.js").write_text("x\n")
-    (workspace / "app" / "notes.txt").write_text("mine\n")
+    path = workspace / "app" / unsaved
+    path.parent.mkdir(parents=True)
+    if path.name == ".git":
+        subprocess.run(["git", "init", "-q", str(path.parent)], check=True)
+    else:
+        path.write_text("x\n")
 
-    undo = restore(shadow, sha)
-    assert undo
-    assert (workspace / "app").read_text() == "a file\n"
-    saved = shadow.run("ls-tree", "-r", "--name-only", undo).stdout.splitlines()
-    assert [name for name in saved if name.startswith("app")] == ["app/notes.txt"]
+    assert restore(shadow, sha) is None
+    assert path.exists()
 
-    assert restore(shadow, undo)
-    assert (workspace / "app" / "notes.txt").read_text() == "mine\n"
+
+def test_restore_names_the_undo_when_it_cannot_list_what_it_removed(
+    workspace, isolated_state_dir, capsys
+):
+    sha = snapshot(init_shadow(workspace), label="before")
+    error = subprocess.CalledProcessError(128, "git")
+    with patch("gptme.workspace_snapshot.Shadow.removed_since", side_effect=error):
+        _run_cmd(_make_manager(workspace), f"restore {sha}")
+    assert "To undo this: /snapshot restore " in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("fails", ["commit", "read-tree"])

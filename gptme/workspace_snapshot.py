@@ -193,7 +193,8 @@ class Shadow:
         ``git add -A`` leaves them out, and ``read-tree -u`` replaces them
         without a word. ``tree`` can have such a file from before it was ignored.
 
-        Returns their names, for :meth:`unstage`.
+        Returns their names, for :meth:`unstage`. Raises ``ValueError`` if such a
+        file can't be saved.
         """
         found = {
             in_the_way(self.workspace, name) for name in self._missing_from_index(tree)
@@ -205,15 +206,18 @@ class Shadow:
             if (full := self.workspace / path).is_dir() and not full.is_symlink()
         }
         if folders:
-            # ``tree`` has a file there. Leave out what snapshots never save, such
-            # as node_modules.
-            exclude = self.git_dir / "info" / "exclude"
-            listing = self.run(
-                *("--literal-pathspecs", "ls-files", "--others", "-z"),
-                *(f"--exclude-from={exclude}", "--", *sorted(folders)),
-                errors="surrogateescape",
-            ).stdout
-            names = names - folders | {name for name in listing.split("\0") if name}
+            # ``tree`` has a file there, so everything in the folder goes. Snapshots
+            # never save some of it, such as .venv, and no repository (name ends
+            # with a slash).
+            others = ("--literal-pathspecs", "ls-files", "--others", "-z")
+            exclude = f"--exclude-from={self.git_dir / 'info' / 'exclude'}"
+            for args in ([], ["--ignored", exclude]):
+                listing = self.run(
+                    *(*others, *args, "--", *sorted(folders)), errors="surrogateescape"
+                ).stdout
+                for name in listing.split("\0"):
+                    if name and (args or name.endswith("/")):
+                        raise ValueError(f"{name} is in the way and can't be saved")
         paths = sorted(names)
         self._run_for(paths, "add", "-f")
         return paths
@@ -549,8 +553,11 @@ def restore(shadow: Shadow, snapshot_id: str) -> str | None:
     try:
         shadow.stage_all()
         ignored = shadow.stage_overwritten(target)
-    except subprocess.CalledProcessError as exc:
-        logger.warning("restore: cannot save the workspace first: %s", exc.stderr)
+    except (subprocess.CalledProcessError, ValueError) as exc:
+        logger.warning(
+            "restore: cannot save the workspace first: %s",
+            getattr(exc, "stderr", None) or exc,
+        )
         return None
     safety_sha = snapshot(shadow, label=f"pre-restore-to-{snapshot_id}", stage=False)
     if safety_sha is None:

@@ -87,7 +87,7 @@ class CheckpointRecord:
         return json.dumps(dataclasses.asdict(self), ensure_ascii=False)
 
 
-def _git(repo: Path, *args: str) -> str:
+def _git(repo: Path, *args: str, errors: str = "strict") -> str:
     """Inspect Git state; unsuccessful queries must never look like empty results."""
     prefix = git_inspect_cmd(repo if args[0] == "status" else None)
     proc = subprocess.run(
@@ -96,9 +96,10 @@ def _git(repo: Path, *args: str) -> str:
         capture_output=True,
         text=True,
         # The output can be a path. Git prints paths in the filesystem encoding,
-        # which on Windows is UTF-8 and not the locale's code page. Decoding stays
+        # which on Windows is UTF-8 and not the locale's code page. Decoding is
         # strict: classify() refuses a path that cannot be written to the ledger.
         encoding=sys.getfilesystemencoding(),
+        errors=errors,
         check=False,
         timeout=30,
         # Stable discovery diagnostics; inspection must not refresh the index.
@@ -612,13 +613,16 @@ def _overwritten_names(repo: Path, sha: str) -> list[str]:
     gone = _git(
         *(repo, "diff", "--cached", "--no-renames", "--name-only", "-z"),
         *("--diff-filter=D", sha),
+        errors="surrogateescape",
     ).split("\0")
     found = sorted({path for name in gone if name and (path := in_the_way(repo, name))})
     names: list[str] = []
     for start in range(0, len(found), 200):  # a command line has a limit
         part = found[start : start + 200]
         listing = _git(
-            *(repo, "--literal-pathspecs", "ls-files", "-z", "--others", "--"), *part
+            *(repo, "--literal-pathspecs", "ls-files", "-z", "--others", "--"),
+            *part,
+            errors="surrogateescape",
         )
         names += [name for name in listing.split("\0") if name]
     return names

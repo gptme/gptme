@@ -616,6 +616,23 @@ def test_restore_swaps_a_tracked_folder_and_file_without_asking(clean_repo):
     assert (clean_repo / "x").read_text() == "a file now\n"
 
 
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="needs a file name that is not text"
+)
+def test_restore_brings_back_a_file_with_an_unreadable_name(clean_repo):
+    raw = os.fsencode(clean_repo) + b"/caf\xe9"
+    with open(raw, "wb"):
+        pass
+    _git(clean_repo, "add", ".")
+    _git(clean_repo, "commit", "-q", "-m", "add")
+    create_checkpoint(clean_repo)
+    _git(clean_repo, "rm", "-q", "caf*")
+    _git(clean_repo, "commit", "-q", "-m", "remove")
+
+    restore_checkpoint(clean_repo, "1")
+    assert os.path.exists(raw)
+
+
 # --- CLI ---
 
 
