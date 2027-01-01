@@ -23872,7 +23872,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 416,976 source lines · 662,018 test lines · generated 2027-01-01T02:54:15+00:00
+Profile: **monorepo** · 417,004 source lines · 662,132 test lines · generated 2027-01-01T03:08:59+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23890,7 +23890,7 @@ Counts exclude prose and configuration files.
 | 3,359 | `gptme/tools/subagent/api.py` | Tools | 52 |
 | 3,114 | `gptme/tools/computer.py` | Tools | 10 |
 | 2,917 | `gptme/acp/agent.py` | Core | 29 |
-| 2,872 | `gptme/cli/doctor.py` | Core | 26 |
+| 2,872 | `gptme/cli/doctor.py` | Core | 27 |
 | 2,741 | `gptme/tools/shell_background.py` | Tools | 27 |
 | 2,737 | `gptme/tools/subagent/execution.py` | Tools | 46 |
 | 2,484 | `gptme/cli/util.py` | Core | 36 |
@@ -23917,15 +23917,15 @@ Counts exclude prose and configuration files.
 | 15977 | 2,917 | 29 | `gptme/acp/agent.py` |
 | 15952 | 2,378 | 44 | `gptme/llm/llm_anthropic.py` |
 | 15462 | 1,948 | 62 | `gptme/server/api_v2_sessions.py` |
+| 15197 | 2,872 | 27 | `gptme/cli/doctor.py` |
 | 15110 | 2,484 | 36 | `gptme/cli/util.py` |
-| 14923 | 2,872 | 26 | `gptme/cli/doctor.py` |
 | 14504 | 2,741 | 27 | `gptme/tools/shell_background.py` |
 
 # By group
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 159,609 | 12,095 | 7% | 2027-01-01 |
+| Core | 159,637 | 12,095 | 7% | 2027-01-01 |
 | Tools | 73,926 | 0 | 0% | 2027-01-01 |
 | Web UI | 70,081 | 82,901 | 54% | 2027-01-01 |
 | Server | 34,946 | 0 | 0% | 2026-12-31 |
@@ -23936,7 +23936,7 @@ Counts exclude prose and configuration files.
 | site | 3,467 | 433 | 11% | 2026-12-31 |
 | docs | 734 | 0 | 0% | 2027-01-01 |
 | .github | 88 | 0 | 0% | 2026-12-31 |
-| Tests | 0 | 566,169 | 100% | 2027-01-01 |
+| Tests | 0 | 566,283 | 100% | 2027-01-01 |
 
 # Trend (weekly git samples)
 
@@ -23949,7 +23949,7 @@ Counts exclude prose and configuration files.
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
 | 2026-W52 | 38b893ea56 | 401,373 | 622,740 | `gptme/server/api_v2.py` (6,983) |
-| 2026-W53 | aa0ee85a40 | 416,976 | 662,018 | `gptme/server/api_v2.py` (7,179) |
+| 2026-W53 | 93ba1964ff | 417,004 | 662,132 | `gptme/server/api_v2.py` (7,179) |
 
 
    :parser: myst_parser.parsers.docutils_
