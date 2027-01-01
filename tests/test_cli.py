@@ -2986,9 +2986,42 @@ def test_util_mirror_prefers_same_env_gptme_util(
     assert calls == [[expected, "chats", "peers"]]
 
 
+@pytest.mark.parametrize("script", ["gptme-init", "gptme-init.exe"])
+def test_plugin_command_runs_from_the_same_env(runner, monkeypatch, tmp_path, script):
+    """`venv/bin/gptme init --name x` works without the venv on PATH."""
+    sibling = tmp_path / script
+    sibling.write_text("#!/bin/sh\n")
+    sibling.chmod(0o755)
+    monkeypatch.setattr("gptme.cli.main._env_bin_dir", lambda: tmp_path)
+    monkeypatch.setattr("gptme.cli.main.shutil.which", lambda _: None)
+    # Without the dispatch, "init" is a prompt: don't let it reach a model.
+    monkeypatch.setattr(
+        importlib.import_module("gptme.chat"), "chat", lambda *a, **k: None
+    )
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        "gptme.cli.main.subprocess.call",
+        lambda args, **kwargs: _record_subprocess_call(args, calls),
+    )
+
+    result = runner.invoke(cli.main, ["init", "--name", "x"])
+
+    assert result.exit_code == 0, result.output
+    assert calls == [[str(sibling), "--name", "x"]]
+
+
+def test_a_long_prompt_is_not_looked_up_as_a_command():
+    assert cli._same_env_executable("gptme-" + "word " * 2000) is None
+
+
 @pytest.mark.slow
 class TestPluginDiscovery:
     """Tests for gptme-<cmd> PATH-based plugin dispatch."""
+
+    @pytest.fixture(autouse=True)
+    def _nothing_beside_the_interpreter(self, monkeypatch, tmp_path):
+        """Don't find the gptme-<cmd> scripts that this environment really has."""
+        monkeypatch.setattr("gptme.cli.main._env_bin_dir", lambda: tmp_path / "none")
 
     def test_dispatches_to_external_binary(self, runner, monkeypatch, tmp_path):
         """gptme <cmd> delegates to gptme-<cmd> when found in PATH."""
