@@ -1,5 +1,6 @@
 """Asking about an old chat from a new one: find it, and read it to its end."""
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -135,6 +136,8 @@ def test_hint_for_the_next_page_keeps_the_view(chats, capsys):
 def test_all_words_ranked_by_count_over_every_chat(chats, capsys):
     with LogManager.preserve_current():
         _write("later", Message("user", "A child. Lisbon.", quiet=True))
+    # Written within one tick of the file system's clock, both could look equally old.
+    os.utime(get_logs_dir() / "trip" / "conversation.jsonl", (1, 1))
     search_chats("Lisbon child", max_results=1)
     assert "1. later (1 matches)" in capsys.readouterr().out
     search_chats("Lisbon child", max_results=1, sort="count")
