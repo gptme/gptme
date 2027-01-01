@@ -776,7 +776,13 @@ def _tool_phase_seconds(command: str) -> float:
 
 
 def _run_without_a_terminal(
-    monkeypatch, scenario_name, *, typed, messages, on_first_reply
+    monkeypatch,
+    scenario_name,
+    *,
+    typed,
+    messages,
+    on_first_reply,
+    request_streams=True,
 ):
     """``run()`` with the real stub and history, and no pseudo-terminal.
 
@@ -818,11 +824,13 @@ def _run_without_a_terminal(
             return 0, 0
 
     def measure(tui, chars, stall, metrics):
-        # run() constructs Stub(args.typed * PACE) and requires a second stream
-        # before this returns. The TUI asks for that stream after the tool exits.
-        chunks, pause = tui.stub.reply()
-        on_first_reply(chunks, pause, len(chars) * bench.PACE)
-        tui.stub.reply()
+        # run() constructs Stub(args.typed * PACE). The TUI asks for the answer
+        # stream after the tool exits. A fast one-character render may return
+        # before that request exists; request_streams=False is that render.
+        if request_streams:
+            chunks, pause = tui.stub.reply()
+            on_first_reply(chunks, pause, len(chars) * bench.PACE)
+            tui.stub.reply()
         return [0.001] * len(chars)
 
     monkeypatch.setattr(bench, "seed_history", spy)
@@ -882,30 +890,40 @@ def test_default_realistic_workload_stays_capped_with_a_two_second_tool(monkeypa
         assert result["messages"] == written == 1500
 
 
-def test_one_character_realistic_tool_does_not_sleep(monkeypatch):
-    """``--typed 1`` is shown as soon as it renders; a sleep cannot finish first.
+@pytest.mark.parametrize(
+    "scenario_name", ["busy", "busy-realistic", "busy-realistic-markdown"]
+)
+def test_one_character_sample_shown_before_any_reply_is_not_a_mixed_load(
+    monkeypatch, scenario_name
+):
+    """``--typed 1`` is sent before the first completion can return.
 
-    ``measure_typing`` returns when the last character appears. That character
-    is sent immediately when it is the only one, so the tool command is a
-    single echo.
+    ``run`` writes the submit and starts ``measure_typing`` immediately. A
+    fast render returns with ``streams`` still 0. That is not typing across
+    the tool load and the answer, so it must not abort the scenario.
     """
+    result, written = _run_without_a_terminal(
+        monkeypatch,
+        scenario_name,
+        typed=1,
+        messages=3,
+        on_first_reply=lambda *args: None,
+        request_streams=False,
+    )
+    assert result["messages"] == written == 3
 
-    def on_first_reply(chunks, pause, window):
-        assert pause == 0
-        assert window == bench.PACE
-        command = chunks[0]
-        assert bench.TOOL_TICK in command
-        assert "sleep" not in command, command
 
-    for scenario_name in ("busy-realistic", "busy-realistic-markdown"):
-        result, written = _run_without_a_terminal(
+def test_ten_characters_without_the_answer_stream_still_fail(monkeypatch):
+    """``--typed 10`` still requires the answer stream. A 2s tool loop is that bug."""
+    with pytest.raises(AssertionError, match="another load"):
+        _run_without_a_terminal(
             monkeypatch,
-            scenario_name,
-            typed=1,
+            "busy-realistic",
+            typed=10,
             messages=3,
-            on_first_reply=on_first_reply,
+            on_first_reply=lambda *args: None,
+            request_streams=False,
         )
-        assert result["messages"] == written == 3
 
 
 def test_plain_busy_still_reports_a_non_multiple_message_count(monkeypatch):

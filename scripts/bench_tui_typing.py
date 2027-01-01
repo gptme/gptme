@@ -134,20 +134,16 @@ def _realistic_generators(seed: int = 1):
 
 
 def _realistic_tool_loop(seconds: float) -> str:
-    """A tool phase that finishes while typing is still being measured.
+    """A tool phase that finishes while a multi-character sample is still typed.
 
     The second stream starts only after this command exits, and ``run``
-    requires that stream before typing ends. ``measure_typing`` returns when
-    the last character is shown, and that character is sent at
-    ``seconds - PACE`` — immediately, for ``--typed 1``. ``$SECONDS`` cannot
-    name a phase shorter than one second, so a short run counts sleeps. A
-    full run stays at 2s.
+    requires that stream before such a sample ends. ``$SECONDS`` cannot name
+    a phase shorter than one second, so a short ``--typed`` (10 is a 1s
+    window) counts sleeps instead. A full run stays at 2s. ``--typed 1`` is
+    not this function's problem: that character is sent before the first
+    reply can return, and ``run`` does not call it a mixed load.
     """
-    # Last keystroke is due at seconds - PACE. A sleep after that cannot win.
-    span = seconds - PACE
-    if span < STREAM_PACE:
-        return f"echo {TOOL_TICK}"
-    budget = span / 3
+    budget = seconds / 3
     if budget >= 1:
         bound = min(2, round(budget))
         return (
@@ -658,9 +654,15 @@ def run(scenario: Scenario, args: argparse.Namespace) -> dict:
                     }
                 )
             finished = time.monotonic()
-            assert stub is None or stub.streams == 2, (
-                "input occurred during another load"
-            )
+            # A one-character sample is sent as measurement starts, before the
+            # first completion can return. Showing it is the sample ending,
+            # not typing across the tool load and the answer.
+            if (
+                stub is not None
+                and stub.streams != 2
+                and (args.typed - 1) * PACE >= STREAM_PACE
+            ):
+                raise AssertionError("input occurred during another load")
             if not scenario.scroll:
                 os.write(tui.master, b"\r")
             if stub:
