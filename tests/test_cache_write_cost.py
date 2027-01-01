@@ -79,6 +79,12 @@ def test_openai_cache_writes_cost_a_quarter_more(usage):
         ("openrouter/openai/gpt-6.1-terra", 1.25),
         ("openrouter/anthropic/claude-haiku-4-5", 1.25),
         ("openrouter/z-ai/glm-5.3-flash", 1),
+        # Azure deployment names, often without the dot
+        ("azure/gpt-35-turbo", 1),
+        ("azure/gpt-41-mini", 1),
+        ("azure/gpt-52", 1),
+        ("azure/gpt-56-sol", 1.25),
+        ("azure/gpt-61-terra", 1.25),
     ],
 )
 def test_only_some_models_charge_more_for_cache_writes(model, rate):
@@ -119,3 +125,10 @@ def test_gemini_4_cache_writes_are_billed_from_12_january(
     assert _cost(f"gemini/{model}", _gemini_usage(prompt, cached)) == pytest.approx(
         expected
     )
+
+
+@pytest.mark.parametrize(("day", "write_rate"), [(11, 1), (12, 1.25)])
+def test_gemini_4_cache_writes_that_openrouter_reports(today, day, write_rate):
+    today(2027, 1, day)
+    meta = get_model("openrouter/google/gemini-4-hydrogen")
+    assert telemetry._cache_write_rate(meta) == write_rate

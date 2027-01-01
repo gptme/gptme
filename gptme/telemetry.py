@@ -377,25 +377,33 @@ _GEMINI_CACHE_WRITES_BILLED_FROM = datetime(2027, 1, 12, tzinfo=timezone.utc)
 _GEMINI_CACHE_MIN_TOKENS = 4096
 
 
+def _gemini_charges_for_cache_writes(name: str) -> bool:
+    return (
+        name.startswith("gemini-4-")
+        and datetime.now(timezone.utc) >= _GEMINI_CACHE_WRITES_BILLED_FROM
+    )
+
+
 def _cache_write_rate(meta: "ModelMeta") -> float:
     """What a token written to the cache costs, as a multiple of the input price."""
     name = meta.model.rsplit("/", 1)[-1]
-    gpt = re.match(r"gpt-(\d+)(?:\.(\d+))?", name)
+    # Azure names often lack the dot: `gpt-52` is GPT-5.2, only 10-29 are two digits.
+    gpt = re.match(r"gpt-([12]\d|\d)\.?(\d+)?", name)
     if (
         meta.provider == "anthropic"
         or name.startswith("claude-")
         or (gpt and (int(gpt[1]), int(gpt[2] or 0)) >= (5, 6))
+        or _gemini_charges_for_cache_writes(name)
     ):
         return _CACHE_WRITE_RATE
     return 1.0
 
 
-def _gemini_bills_cache_writes(meta: "ModelMeta", prompt_tokens: int) -> bool:
+def _gemini_bills_unreported_writes(meta: "ModelMeta", prompt_tokens: int) -> bool:
     return (
         meta.provider == "gemini"
-        and meta.model.startswith("gemini-4-")
         and prompt_tokens >= _GEMINI_CACHE_MIN_TOKENS
-        and datetime.now(timezone.utc) >= _GEMINI_CACHE_WRITES_BILLED_FROM
+        and _gemini_charges_for_cache_writes(meta.model)
     )
 
 
@@ -470,8 +478,8 @@ def _calculate_llm_cost(
         price_cache_read = 0.1 * price_in
     written_tokens = cache_creation_tokens or 0
     caching_cost = _cache_write_rate(meta) * price_in * written_tokens
-    if not written_tokens and _gemini_bills_cache_writes(meta, prompt_tokens):
-        # Gemini does not report what it wrote. By default it writes whatever
+    if not written_tokens and _gemini_bills_unreported_writes(meta, prompt_tokens):
+        # Gemini itself does not report what it wrote. By default it writes whatever
         # was not read from the cache, so this estimate is at most a little high.
         caching_cost = (_CACHE_WRITE_RATE - 1) * price_in * (input_tokens or 0)
 
