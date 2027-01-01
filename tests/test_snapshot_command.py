@@ -996,3 +996,48 @@ def test_undoing_a_restore_does_not_make_later_snapshots_save_ignored_files(
     later = snapshot(shadow, label="later")
     assert later
     assert "local.cfg" not in shadow.run("ls-tree", "-r", "--name-only", later).stdout
+
+
+def test_a_restore_that_cannot_put_ignored_files_back_still_unstages_them(
+    workspace, isolated_state_dir, monkeypatch
+):
+    shadow = init_shadow(workspace)
+    (workspace / "local.cfg").write_text("old\n")
+    sha = snapshot(shadow, label="before it was ignored")
+    assert sha
+    (workspace / "local.cfg").unlink()
+    (workspace / ".gitignore").write_text("local.cfg\n")
+    snapshot(shadow, label="without it")
+    (workspace / "local.cfg").write_text("new\n")
+
+    undo = restore(shadow, sha)
+    assert undo
+
+    def fail(self, *args, **kwargs):
+        raise subprocess.CalledProcessError(128, "git", stderr="unsupported")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(type(shadow), "keep_ignored", fail)
+        assert restore(shadow, undo)
+
+    later = snapshot(shadow, label="later")
+    assert later
+    assert "local.cfg" not in shadow.run("ls-tree", "-r", "--name-only", later).stdout
+
+
+def test_restore_names_a_file_that_the_snapshot_replaced_with_a_folder(
+    workspace, isolated_state_dir, capsys
+):
+    shadow = init_shadow(workspace)
+    (workspace / "x").mkdir()
+    (workspace / "x" / "y").write_text("in a folder\n")
+    sha = snapshot(shadow, label="folder")
+    assert sha
+    (workspace / "x" / "y").unlink()
+    (workspace / "x").rmdir()
+    (workspace / "x").write_text("a file\n")
+
+    _run_cmd(_make_manager(workspace), f"restore {sha}")
+
+    assert (workspace / "x" / "y").is_file()
+    assert "Removed, as the snapshot has no such file: x" in capsys.readouterr().out

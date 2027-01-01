@@ -271,8 +271,13 @@ class Shadow:
         return [
             name
             for name in self._missing_from_index(previous)
-            if not os.path.lexists(self.workspace / name)
+            if not self._still_there(name)
         ]
+
+    def _still_there(self, name: str) -> bool:
+        """A file is there; a folder of the snapshot in its place does not count."""
+        path = self.workspace / name
+        return os.path.lexists(path) and (path.is_symlink() or not path.is_dir())
 
     def separate_repos(self) -> list[str]:
         """Folders whose files are not saved, as they are repositories themselves.
@@ -587,10 +592,14 @@ def restore(shadow: Shadow, snapshot_id: str) -> str | None:
         return None
     try:
         shadow.keep_ignored(safety_sha)
-        shadow.unstage_ignored()
     except subprocess.CalledProcessError as exc:
         # They are in the safety snapshot, and the command names them as removed.
         logger.warning("restore: cannot put ignored files back: %s", exc.stderr)
+    try:
+        # Also when the files could not be put back: later snapshots must not save them.
+        shadow.unstage_ignored()
+    except subprocess.CalledProcessError as exc:
+        logger.warning("restore: cannot unstage ignored files: %s", exc.stderr)
     return safety_sha
 
 
