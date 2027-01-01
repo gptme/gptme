@@ -424,6 +424,29 @@ async def test_the_next_dialog_can_be_answered_soon(app, delay):
 
 
 @pytest.mark.asyncio
+async def test_a_key_held_down_does_not_answer_the_next_dialog(app):
+    """It repeats for longer than a second press is ignored."""
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        second = Mock()
+        app.push_screen(
+            ConfirmScreen(None, "rm notes.txt"),
+            lambda _: app.push_screen(ConfirmScreen(None, "rm second.txt"), second),
+        )
+        await pilot.pause()
+        await pilot.press("y", "y")
+        await pilot.pause()
+        until = app.answered_with[1]
+        for i in range(20):
+            key = events.Key("y", "y")
+            key.time = until - 0.1 + i * 0.05  # when it was pressed
+            app.post_message(key)
+        await pilot.pause()
+        second.assert_not_called()
+        assert app.screen._held is None  # nor does one wait to answer it
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["tool", "url", "question", "choice", "multi_choice"])
 @pytest.mark.parametrize("sentence", ["yes but skip tests", "y a test"])
 async def test_a_message_begun_with_the_letter_that_just_answered(
