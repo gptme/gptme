@@ -8,6 +8,7 @@ run, as argv [script, dest_path, agent_name].
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -267,6 +268,16 @@ def test_create_workspace_leaves_no_clone_behind(tmp_path: Path, exit_code: int)
     assert not list(tmp_path.glob(".*")), "the clone or the claim is still there"
 
 
+def _git_version() -> tuple[int, ...]:
+    out = subprocess.run(
+        ["git", "--version"], check=True, capture_output=True, text=True
+    ).stdout
+    match = re.search(r"(\d+)\.(\d+)", out)
+    return tuple(int(n) for n in match.groups()) if match else (0,)
+
+
+# GIT_CONFIG_COUNT came in git 2.31, GIT_CONFIG_GLOBAL in 2.32.
+@pytest.mark.skipif(_git_version() < (2, 32), reason="needs git 2.32")
 def test_create_without_fork_script_ignores_the_developers_signing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
