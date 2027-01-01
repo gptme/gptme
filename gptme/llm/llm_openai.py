@@ -295,7 +295,11 @@ def _make_resolved_model(model: str, openrouter_provider: str) -> str | None:
 
 
 def _degeneration_provider_label(
-    provider: Provider | str, model: str, resolved: str | None
+    provider: Provider | str,
+    model: str,
+    resolved: str | None,
+    *,
+    uses_openrouter_backend: bool,
 ) -> str:
     """Label the provider that produced a degenerate response.
 
@@ -304,8 +308,11 @@ def _degeneration_provider_label(
     """
     if resolved and "@" in resolved:
         return f"{provider}@{resolved.split('@', 1)[1]}"
-    if "@" in model:
-        return f"{provider}@{model.split('@', 1)[1]}"
+    if uses_openrouter_backend and "@" in model:
+        suffix = model.split("@", 1)[1].lower()
+        # A multi-provider allowlist does not identify the host that served it.
+        if "," not in suffix:
+            return f"{provider}@{suffix}"
     return str(provider)
 
 
@@ -3200,7 +3207,12 @@ def _stream_with_client(
             and not _degen_emitted
             and bool(_raw_or_provider)
         )
-        degen_provider = _degeneration_provider_label(provider, model, _or_resolved)
+        degen_provider = _degeneration_provider_label(
+            provider,
+            model,
+            _or_resolved,
+            uses_openrouter_backend=_uses_openrouter_backend(provider, model_meta),
+        )
         # Preserve the first attempt's event across a retry.  If the retry also
         # degenerates, overwrite it with the terminal failure (retried=False).
         if _degen_data is None or _is_degen_retry:
