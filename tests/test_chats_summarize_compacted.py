@@ -1,0 +1,145 @@
+"""``chats search/list --summarize`` after a compaction (gptme/gptme#8135).
+
+The summarizer reads the active view, and it keeps only the start and end of a
+long input. These chats are long enough for that truncation to apply, so what
+reaches the model is checked, not just what the summary call was given.
+"""
+
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from click.testing import CliRunner
+
+from gptme.cli.util import main
+from gptme.dirs import get_logs_dir
+from gptme.llm import _summarize_helper, summarize
+from gptme.logmanager import LogManager
+from gptme.message import Message
+
+FILLER = " ".join(f"word{i}" for i in range(300))
+
+
+def _filler(n: int, role: str = "assistant") -> list[Message]:
+    return [Message(role, f"filler {k}: {FILLER}", quiet=True) for k in range(n)]  # type: ignore[arg-type]
+
+
+@pytest.fixture
+def summarizer_input():
+    """What the summarizing model is sent, after the helper's truncation."""
+    _summarize_helper.cache_clear()
+    sent: list[str] = []
+
+    def fake(content: str) -> str:
+        sent.append(content)
+        return "- a summary"
+
+    with (
+        patch("gptme.init.init"),
+        patch("gptme.llm._summarize_str", side_effect=fake),
+    ):
+        yield sent
+    _summarize_helper.cache_clear()
+
+
+@pytest.fixture
+def logs(tmp_path: Path, monkeypatch) -> Path:
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
+    return get_logs_dir()
+
+
+def _compacted(logs: Path) -> LogManager:
+    """The unique 'zebracode-42' is in the middle of the history, not in the view."""
+    m = LogManager.load(logs / "demo", create=True)
+    for msg in [
+        Message("system", "You are gptme.", quiet=True),
+        Message("user", "please migrate the database", quiet=True),
+        *_filler(5),
+        Message("user", "the db is zebracode-42", quiet=True),
+        *_filler(5),
+    ]:
+        m.append(msg)
+    tail = _filler(4)
+    m.create_view("compacted-001", [Message("system", "Summary.", quiet=True), *tail])
+    m.switch_view("compacted-001")
+    m.write()
+    return LogManager.load(logs / "demo", lock=False)
+
+
+def _run(*args: str) -> str:
+    result = CliRunner().invoke(main, ["chats", *args])
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
+def test_fixture_defeats_a_plain_full_log_substitution(logs, summarizer_input):
+    m = _compacted(logs)
+    assert "zebracode" not in str([msg.content for msg in m.log.messages])
+    assert "zebracode" in str([msg.content for msg in m.full_log.messages])
+    summarize(m.full_log.messages)
+    assert "zebracode" not in summarizer_input[0]
+
+
+def test_search_summary_receives_the_match_from_before_compaction(
+    logs, summarizer_input
+):
+    _compacted(logs)
+    out = _run("search", "zebracode-42", "--summarize")
+    assert "Match 1 (message 8, user)" in out
+    assert "- a summary" in out
+    [sent] = summarizer_input
+    assert "[message 8, user] the db is zebracode-42" in sent
+    # Still the view: its summary of the middle and its recent tail.
+    assert "Summary." in sent
+    assert sent.endswith("filler 3: " + FILLER)
+
+
+def test_search_summary_context_is_bounded(logs, summarizer_input):
+    m = LogManager.load(logs / "many", create=True)
+    for k in range(20):
+        m.append(Message("user", f"needle {k} {FILLER}", quiet=True))
+    m.write()
+    _run("search", "needle", "--summarize", "--matches", "20")
+    [sent] = summarizer_input
+    head, _, tail = sent.partition("\n...\n")
+    assert tail, "the input should be long enough to be truncated"
+    assert "[message 1, user] needle 0" in head
+    # Later matches stop once the excerpt budget is used up, so they can't
+    # crowd the conversation's own start out of the truncated input.
+    assert "[message 20, user]" not in sent
+    assert "User: needle 0" in head
+
+
+def test_list_summary_receives_the_opening_request_dropped_by_compaction(
+    logs, summarizer_input
+):
+    _compacted(logs)
+    _run("list", "--summarize")
+    [sent] = summarizer_input
+    assert "[message 2, user] please migrate the database" in sent
+    assert "Summary." in sent
+
+
+def test_list_summary_of_an_uncompacted_chat_is_unchanged(logs, summarizer_input):
+    m = LogManager.load(logs / "plain", create=True)
+    for msg in [
+        Message("user", "please migrate the database", quiet=True),
+        *_filler(6),
+    ]:
+        m.append(msg)
+    m.write()
+    _run("list", "--summarize")
+    _summarize_helper.cache_clear()
+    summarize(LogManager.load(logs / "plain", lock=False).log.messages)
+    first, again = summarizer_input
+    assert first == again
+    assert "before a compaction" not in first
+
+
+def test_no_summary_output_is_unchanged(logs, summarizer_input):
+    _compacted(logs)
+    search = _run("search", "zebracode-42")
+    listing = _run("list")
+    assert summarizer_input == []
+    assert "Summary:" not in search + listing
+    assert "Match 1 (message 8, user)" in search

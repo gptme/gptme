@@ -53,12 +53,74 @@ def _label(conv: ConversationMeta) -> str:
     return conv.name if conv.name == conv.id else conv.format()
 
 
-def _print_summary(log_manager: "LogManager") -> None:
-    """Have the LLM summarize a conversation and print it."""
+# Bound on the excerpts put ahead of a summary's input. The summarizer keeps
+# only the first and last 400 words of a long input, so the excerpts have to
+# fit well inside the first 400 to reach the model at all.
+_SUMMARY_EXCERPT_CHARS = 300
+_SUMMARY_CONTEXT_WORDS = 250
+
+
+def _summary_context(heading: str, excerpts: list[tuple[int, Message, str]]) -> str:
+    """A bounded note of the given messages, to put ahead of a summary's input.
+
+    Each excerpt is ``(index, message, text)`` with a 0-based full-history index.
+    The first excerpt is always kept; later ones only while the total stays
+    within ``_SUMMARY_CONTEXT_WORDS``.
+    """
+    lines = [heading]
+    words = len(heading.split())
+    for n, (idx, msg, text) in enumerate(excerpts):
+        line = f"[message {idx + 1}, {msg.role}] {' '.join(text.split())}"
+        if n and words + len(line.split()) > _SUMMARY_CONTEXT_WORDS:
+            break
+        lines.append(line)
+        words += len(line.split())
+    return "\n".join(lines)
+
+
+def _opening_request_context(log_manager: "LogManager") -> str | None:
+    """The chat's first request if compaction dropped it from the active view."""
+    shown = {msg.content for msg in log_manager.log.messages}
+    for i, msg in enumerate(log_manager.full_log):
+        if msg.role != "user" or not isinstance(msg.content, str):
+            continue
+        if msg.content in shown:
+            return None
+        return _summary_context(
+            "The conversation began with this request, before a compaction:",
+            [(i, msg, msg.content[:_SUMMARY_EXCERPT_CHARS])],
+        )
+    return None
+
+
+def _matches_context(query: str, matches: list[tuple[int, Message]]) -> str | None:
+    """Excerpts of the messages a search matched, from the full history."""
+    if not matches:
+        return None
+    return _summary_context(
+        f"The search for {query!r} matched these messages"
+        " (some may predate a compaction):",
+        [
+            (i, msg, _matching_excerpt(msg.content, query, _SUMMARY_EXCERPT_CHARS))
+            for i, msg in matches
+        ],
+    )
+
+
+def _print_summary(log_manager: "LogManager", context: str | None = None) -> None:
+    """Have the LLM summarize a conversation and print it.
+
+    The summary reads the active view: after a compaction that is a summary of
+    the earlier messages plus what came after. ``context`` is put first, where
+    the summarizer's truncation of long input keeps it.
+    """
     from ..llm import summarize  # fmt: skip
 
+    messages = log_manager.log.messages
+    if context:
+        messages = [Message("system", context), *messages]
     # The model may repeat escape sequences from tool output in the conversation.
-    summary = strip_terminal_controls(summarize(log_manager.log.messages).content)
+    summary = strip_terminal_controls(summarize(messages).content)
     print(
         f"\n    Summary:\n{textwrap.indent(summary, '    > ', predicate=lambda _: True)}"
     )
@@ -98,7 +160,7 @@ def list_chats(
         # Use the LLM to generate a summary if requested
         if include_summary:
             log_manager = LogManager.load(Path(conv.path), lock=False)
-            _print_summary(log_manager)
+            _print_summary(log_manager, _opening_request_context(log_manager))
 
 
 def search_chats(
@@ -218,7 +280,7 @@ def search_chats(
             )
             print(f"     {match_str}")
         if include_summary:
-            _print_summary(result["log_manager"])
+            _print_summary(result["log_manager"], _matches_context(query, matches))
 
 
 # ---------------------------------------------------------------------------
