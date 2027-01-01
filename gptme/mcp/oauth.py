@@ -408,12 +408,27 @@ class FileTokenStorage(TokenStorage):
     async def _store(
         self, key: str, value: dict, token_endpoint: str | None = None
     ) -> None:
-        """:meth:`_write`, off the event loop.
+        """:meth:`_write`, off the event loop, and never cut short.
 
-        A cancelled caller does not stop a write already under way: it still
-        finishes, so a refresh token the provider has rotated is not lost.
+        The provider may already have spent the old refresh token. A cancelled
+        caller therefore waits for the write to finish (or to be queued and
+        then finish) before the cancellation goes on: unwinding releases the
+        sign-in lock, and another process must not read the old file then.
         """
-        await asyncio.to_thread(self._write, key, value, token_endpoint)
+        write = asyncio.ensure_future(
+            asyncio.to_thread(self._write, key, value, token_endpoint)
+        )
+        try:
+            await asyncio.shield(write)
+        except asyncio.CancelledError:
+            while not write.done():
+                try:
+                    await asyncio.shield(write)
+                except asyncio.CancelledError:
+                    pass
+            if not write.cancelled() and (error := write.exception()):
+                logger.warning(f"MCP OAuth: cannot save {self.path}: {error}")
+            raise
 
     async def load_token_endpoint(self) -> str | None:
         """:meth:`saved_token_endpoint`, off the event loop."""

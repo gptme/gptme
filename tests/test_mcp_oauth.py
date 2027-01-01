@@ -708,6 +708,57 @@ def test_tokens_of_a_replaced_registration_are_not_cached(tmp_path: Path):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("queued", [False, True])
+def test_cancelled_save_finishes_before_the_cancellation_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, queued: bool
+):
+    """A rotated token is on disk before the caller unwinds and drops its locks.
+
+    The save runs in a worker thread, either already (hanging in ``fsync``) or
+    still queued behind a busy one. Neither may be cut short by cancelling.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    from gptme.mcp import oauth
+
+    path = tmp_path / "t.json"
+    entered, release = threading.Event(), threading.Event()
+    real_fsync = os.fsync
+
+    def slow_fsync(fd: int) -> None:
+        entered.set()
+        assert release.wait(5)
+        real_fsync(fd)
+
+    async def run() -> None:
+        storage = FileTokenStorage(path)
+        await storage.set_client_info(_client_info())
+        await storage.set_tokens(_token("old"))
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        if queued:
+            busy = loop.run_in_executor(None, release.wait, 5)
+        else:
+            monkeypatch.setattr(oauth.os, "fsync", slow_fsync)
+        save = asyncio.create_task(storage.set_tokens(_token("rotated")))
+        while not (queued or entered.is_set()):
+            await asyncio.sleep(0.005)
+        await asyncio.sleep(0.02)
+        save.cancel()
+        for _ in range(10):
+            await asyncio.sleep(0.005)
+        assert not save.done()  # still saving, not unwound
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await save
+        stored = await FileTokenStorage(path).get_tokens()
+        assert stored is not None and stored.access_token == "rotated"
+        if queued:
+            await busy
+
+    asyncio.run(run())
+
+
 def test_replacing_registration_discards_old_tokens(tmp_path: Path):
     """Abandoning browser consent must not leave tokens for a different client."""
 
