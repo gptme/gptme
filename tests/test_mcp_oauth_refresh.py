@@ -1825,3 +1825,66 @@ def test_changed_static_client_does_not_mutate_cache_without_sign_in_lock(
     finally:
         close_oauth_provider(handler)
         lock.chmod(0o600)
+
+
+def test_moved_token_endpoint_reregisters_when_redirect_port_is_held(
+    server, session, tmp_path: Path, caplog
+):
+    """Moved token_endpoint + another session holding the old port must re-register.
+
+    Regression for #8214: on 401, a second session initially saw a refreshable
+    saved endpoint and kept the first session's registration, then discovered
+    the moved endpoint and fell through to full sign-in with the stale port.
+    """
+
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        # Keep `first` open so its loopback callback port stays bound, and make
+        # the saved token_endpoint look like an older endpoint on the same issuer.
+        _edit_stored_sign_in(
+            tmp_path, lambda d: d.update(token_endpoint=f"{AUTH}/oauth/old-token")
+        )
+        server.access.clear()
+
+        second = session()
+        assert (
+            second.handler.receiver.redirect_uri != first.handler.receiver.redirect_uri
+        )
+        with caplog.at_level("ERROR"):
+            assert await asyncio.wait_for(second.call(), 5) == 200
+        assert not [r for r in caplog.records if r.levelname == "ERROR"]
+        assert second.handler.errors == []
+        assert server.sent_refresh == []
+        assert server.misdelivered == []
+        assert (server.browser, server.registered) == (2, 2)
+        saved = FileTokenStorage(
+            token_storage_path("srv", URL, config_dir=tmp_path)
+        ).saved_token_endpoint()
+        assert saved == f"{AUTH}/oauth/token"
+
+    asyncio.run(run())
+
+
+def test_moved_token_endpoint_headless_with_held_port_does_not_reregister(
+    server, session, tmp_path: Path
+):
+    """Headless sessions cannot complete browser auth, so they should fail cleanly."""
+
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        _edit_stored_sign_in(
+            tmp_path, lambda d: d.update(token_endpoint=f"{AUTH}/oauth/old-token")
+        )
+        server.access.clear()
+
+        headless = session(can_prompt=False, timeout=0.1)
+        with pytest.raises((OAuthLoginUnavailable, OAuthFlowError)):
+            await asyncio.wait_for(headless.call(), 5)
+        assert isinstance(headless.handler.last_error, OAuthLoginUnavailable)
+        assert server.sent_refresh == []
+        assert server.misdelivered == []
+        assert (server.browser, server.registered) == (1, 1)
+
+    asyncio.run(run())

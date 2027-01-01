@@ -843,6 +843,7 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         # Only touched while the SDK holds its lock around the whole flow.
         self._refresh_on_401 = False
         self._refreshing = False
+        self._reregister_sentinel: httpx.Request | None = None
         self._sent_refresh_token: str | None = None
         self._sent_access_token: str | None = None
         # Whether the holder of _flow_lock waits for a resource response.
@@ -982,10 +983,19 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
             await asyncio.sleep(0.05)
 
     async def _perform_authorization(self) -> httpx.Request:
-        # Checked again: the SDK drops tokens of a changed sign-in server.
+        # Checked again: the SDK drops tokens of a changed sign-in server,
+        # or metadata discovery may reveal a moved token_endpoint.
         if self._refresh_on_401 and self._can_refresh():
             self._refreshing = True
             return await self._refresh_token()
+        if self._refresh_on_401 and self._drop_unusable_registration():
+            # We kept the stale registration expecting a refresh, so the SDK
+            # skipped client registration. Yield a sentinel back to
+            # _locked_auth_flow so it restarts cleanly and re-registers.
+            self._reregister_sentinel = httpx.Request(
+                "GET", "http://reregister.invalid"
+            )
+            return self._reregister_sentinel
         return await super()._perform_authorization()
 
     @contextmanager
@@ -1012,14 +1022,16 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
             with self._issuing(response):
                 await super()._handle_token_response(response)
 
-    def _drop_unusable_registration(self) -> None:
+    def _drop_unusable_registration(self) -> bool:
         info = self.context.client_info
         ours = self.context.client_metadata.redirect_uris
         if not (self._can_reauthorize and info and info.redirect_uris and ours):
-            return
+            return False
         if str(ours[0]) not in {str(uri) for uri in info.redirect_uris}:
             logger.debug("MCP OAuth: registered redirect URI is stale, re-registering")
             self.context.client_info = None
+            return True
+        return False
 
     @asynccontextmanager
     async def _provider_flow_lock(self) -> AsyncGenerator[float, None]:
@@ -1224,6 +1236,15 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
                         request.headers.pop("Authorization", None)
                         break
                     next_request = await flow.asend(response)
+                    if (
+                        self._reregister_sentinel is not None
+                        and next_request is self._reregister_sentinel
+                    ):
+                        self._reregister_sentinel = None
+                        self.context.current_tokens = None
+                        self.context.token_expiry_time = None
+                        request.headers.pop("Authorization", None)
+                        break
                     refreshed = refreshed or self._refreshing
             except StopAsyncIteration:
                 if not (refreshed and refused):
@@ -1231,6 +1252,7 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
             finally:
                 if holds_lock:  # not when cancelled while another request has it
                     self._refresh_on_401 = self._refreshing = False
+                    self._reregister_sentinel = None
                 await flow.aclose()
 
 
