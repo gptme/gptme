@@ -247,12 +247,26 @@ def describe_kept_worktree(worktree_path: Path) -> str:
                 break
             saved.append(f"{sha} ({_SAVED_WHAT[subject]})")
         if saved:
-            branch = _worktree_branch_marker(worktree_path).read_text(encoding="utf-8")
+            # The ownership marker can name the old branch during a rebase.
+            # Attribute the log's commits to the actual HEAD, not that marker.
+            head_ref = subprocess.run(
+                [*git_inspect_cmd(), "symbolic-ref", "--quiet", "HEAD"],
+                env=git_inspect_env(),
+                cwd=worktree_path,
+                capture_output=True,
+                encoding="utf-8",
+                errors="surrogateescape",
+                check=False,
+                timeout=10,
+            )
+            location = "at this retained worktree's HEAD"
+            if head_ref.returncode == 0:
+                branch = head_ref.stdout.strip().removeprefix("refs/heads/")
+                location = f"to branch {branch!r}"
             lines.append(
-                f"gptme already committed part of the work to branch "
-                f"{branch.strip()!r}: {', '.join(reversed(saved))}. Saving the "
-                "rest failed, so what is not in those commits is only in this "
-                "folder, in its working files and index."
+                f"gptme already committed part of the work {location}: "
+                f"{', '.join(reversed(saved))}. Any remaining uncommitted work "
+                "is only in this folder, in its working files and index."
             )
     except (subprocess.SubprocessError, OSError) as e:
         logger.debug(f"Could not describe {worktree_path}: {e}")

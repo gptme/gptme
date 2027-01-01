@@ -1429,6 +1429,72 @@ def test_cleanup_keeps_clean_unfinished_operation(
     assert f"git {operation} --abort" in notice
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("subject", "contents"),
+    [
+        ("Staged work of a subagent, saved by gptme", "staged files"),
+        ("Uncommitted work of a subagent, saved by gptme", "working files"),
+    ],
+)
+def test_notice_attributes_rebased_save_to_retained_head(
+    tmp_path: Path,
+    git_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    subject: str,
+    contents: str,
+) -> None:
+    """An edit-stop rewrites the save commit without moving the owned branch."""
+    from gptme.tools.subagent.types import preserved_notice
+    from gptme.util.git_worktree import create_worktree
+
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    worktree = create_worktree(
+        git_repo, branch_name="sub-1", worktree_base=tmp_path / "wts"
+    )
+    (worktree / "saved.txt").write_text("saved work\n")
+    _git(worktree, "add", "saved.txt")
+    _git(worktree, "commit", "-qm", subject)
+    branch_head = _git(worktree, "rev-parse", "sub-1")
+    (git_repo / "base.txt").write_text("new base\n")
+    _git(git_repo, "add", "base.txt")
+    _git(git_repo, "commit", "-qm", "new base")
+    editor = tmp_path / "edit-todo.py"
+    editor.write_text(
+        "import pathlib, sys\n"
+        "p = pathlib.Path(sys.argv[1])\n"
+        "p.write_text(p.read_text().replace('pick ', 'edit ', 1))\n"
+    )
+    monkeypatch.setenv("GIT_SEQUENCE_EDITOR", f'"{sys.executable}" "{editor}"')
+    _git(worktree, "rebase", "-i", "main")
+    head = _git(worktree, "rev-parse", "HEAD")
+    assert head != branch_head
+    assert _git(worktree, "status", "--porcelain") == ""
+    agent = Subagent(
+        agent_id="rebased-save",
+        prompt="test",
+        thread=None,
+        logdir=tmp_path / "log",
+        model=None,
+        isolated=True,
+        isolation_mode="worktree",
+        worktree_path=worktree,
+        repo_path=git_repo,
+    )
+
+    kept = subagent_execution._cleanup_isolation(agent)
+
+    assert kept == str(worktree)
+    assert _git(worktree, "rev-parse", "HEAD") == head
+    assert _git(worktree, "rev-parse", "sub-1") == branch_head
+    notice = preserved_notice(kept)
+    sha = _git(worktree, "rev-parse", "--short", "HEAD").strip()
+    assert f"retained worktree's HEAD: {sha} ({contents})" in notice
+    assert "committed part of the work to branch 'sub-1'" not in notice
+    assert "git rebase --continue" in notice
+    assert "git rebase --abort" in notice
+
+
 def test_cleanup_reports_work_when_git_pointer_was_deleted(
     unfinished: Subagent,
 ) -> None:
