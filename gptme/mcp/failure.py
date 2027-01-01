@@ -78,24 +78,30 @@ def describe_start_error(
     is_path = os.path.dirname(command) != ""
     if is_path and os.path.isdir(command):
         return f"`command` is a folder, not a program: {command}"
-    if isinstance(error, PermissionError):
-        return f"{command} may not be run: check that it is marked as executable"
-    if not isinstance(error, FileNotFoundError):
-        return str(error)
     if is_path and os.path.isfile(command):
-        # The system reports a script's missing interpreter as the script.
-        return f"{command} exists, but the program that should run it was not found"
-    path = (env if env is not None else os.environ).get("PATH")
+        if isinstance(error, PermissionError):
+            return f"{command} may not be run: check that it is marked as executable"
+        if isinstance(error, FileNotFoundError):
+            # The system reports a script's missing interpreter as the script.
+            return f"{command} exists, but the program that should run it was not found"
+    # From here on `command` may hold arguments, so name its first word only.
     program, *rest = command.split(maxsplit=1) or [command]
+    if not isinstance(error, FileNotFoundError):
+        # Not str(error), which quotes the whole command.
+        return f"{program} could not be started: {error.strerror or 'system error'}"
+    path = (env if env is not None else os.environ).get("PATH")
     if rest and shutil.which(program, path=path):
         return (
             f"`command` must be the program alone: keep {program} there and "
             "move the rest to `args`"
         )
-    if rest:
-        program = command
     package = _LAUNCHER_PACKAGES.get(program)
     install = f"install {package}" if package else "install it"
+    if rest:
+        return (
+            f"no program matches the whole `command`, which starts with {program}: "
+            f"{install} if it is missing, and move any arguments to `args`"
+        )
     return f"{program} was not found: {install}, or put its full path in `command`"
 
 

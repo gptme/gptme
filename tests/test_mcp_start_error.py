@@ -22,6 +22,9 @@ def _connect_error(command: str, **kwargs) -> str:
             client.connect("srv")
     finally:
         client.close()
+    # A printed traceback must not bring the raw command back either.
+    assert caught.value.__cause__ is None
+    assert caught.value.__suppress_context__
     return str(caught.value)
 
 
@@ -57,9 +60,32 @@ def test_script_that_cannot_run(tmp_path: Path):
     assert "is a folder" in _connect_error(str(tmp_path))
 
 
-def test_other_errors_keep_their_text():
-    assert describe_start_error(OSError(7, "Argument list too long"), "x") == (
-        "[Errno 7] Argument list too long"
+@pytest.mark.parametrize(
+    "error",
+    [
+        FileNotFoundError(2, "No such file or directory", "npx -y x --token s3cret"),
+        PermissionError(13, "Permission denied", "npx -y x --token s3cret"),
+        OSError(36, "File name too long", "npx -y x --token s3cret"),
+    ],
+)
+def test_arguments_are_never_quoted(error: OSError):
+    # npx is missing as well, so the first word doesn't resolve either.
+    message = describe_start_error(error, "npx -y x --token s3cret", {"PATH": ""})
+    assert "npx" in message
+    assert "s3cret" not in message
+
+
+def test_missing_launcher_with_arguments_in_command(tmp_path: Path):
+    message = _connect_error("npx -y x --token s3cret", env={"PATH": str(tmp_path)})
+    assert "install Node.js" in message
+    assert "move any arguments to `args`" in message
+    assert "s3cret" not in message
+
+
+def test_other_errors_keep_their_reason():
+    error = OSError(7, "Argument list too long", "x")
+    assert describe_start_error(error, "x") == (
+        "x could not be started: Argument list too long"
     )
 
 

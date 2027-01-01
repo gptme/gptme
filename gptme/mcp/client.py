@@ -1090,7 +1090,7 @@ class MCPClient:
             except OSError as e:
                 raise RuntimeError(
                     describe_start_error(e, server_params.command, server_params.env)
-                ) from e
+                ) from None  # its text quotes the whole command
             read, write = transport
             self._read_stream = read
 
