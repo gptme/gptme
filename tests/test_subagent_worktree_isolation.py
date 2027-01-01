@@ -1223,7 +1223,8 @@ def test_uncommitted_work_is_on_the_branch_the_notice_names(unfinished, git_repo
 
 
 @pytest.mark.parametrize(
-    "why", ["other branch", "detached", "no identity", "filter", "conflict"]
+    "why",
+    ["other branch", "detached", "no identity", "filter", "conflict", "repository"],
 )
 def test_work_that_cannot_be_committed_keeps_the_folder(
     unfinished, monkeypatch, tmp_path, why
@@ -1242,6 +1243,8 @@ def test_work_that_cannot_be_committed_keeps_the_folder(
         _git(git_repo, *no_hooks, "commit", "-q", "-m", "theirs", "README.md")
         with pytest.raises(subprocess.CalledProcessError):
             _git(worktree, "merge", "main")
+    elif why == "repository":
+        _git(worktree, "clone", "-q", str(unfinished.repo_path), "vendor")
     elif why == "filter":
         (worktree / ".gitattributes").write_text("*.py filter=x\n")
         _git(worktree, "config", "filter.x.clean", f"touch '{ran.as_posix()}'; cat")
@@ -1252,6 +1255,8 @@ def test_work_that_cannot_be_committed_keeps_the_folder(
     assert subagent_execution._cleanup_isolation(unfinished) == str(worktree)
     assert (worktree / "new.py").read_text() == "x = 1\n"
     assert not ran.exists()
+    saved = _git(worktree, "ls-tree", "-r", "--name-only", "sub-1")
+    assert "new.py" not in saved  # no half-finished commit either
 
 
 def test_forced_release_still_discards_uncommitted_work(unfinished, git_repo):

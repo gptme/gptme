@@ -205,6 +205,9 @@ def commit_leftovers(worktree_path: Path) -> bool:
         # An unfinished merge: `git add` would call its conflicts resolved.
         if any("U" in entry[:2] or entry[:2] in ("AA", "DD") for entry in entries):
             return False
+        # Another repository: a commit would name it and leave its files out.
+        if any(entry.endswith("/") for entry in entries):
+            return False
         names = "".join(f"{entry[3:]}\0" for entry in entries)
         # Filters are off, so a git-lfs file would be committed whole.
         attributes = git("check-attr", "-z", "--stdin", "filter", stdin=names)
