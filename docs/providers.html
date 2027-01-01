@@ -675,8 +675,8 @@ gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </s
 gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>openrouter/x-ai/grok-4
 gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>openrouter/deepseek/deepseek-v4-flash@together<span class="w">  </span><span class="c1"># pin to Together subprovider</span>
 gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>deepseek/deepseek-flash
-gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>xai/grok-4.6
-gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>grok-subscription/grok-4.6<span class="w">  </span><span class="c1"># uses your SuperGrok subscription</span>
+gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>xai/grok-4.7
+gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>grok-subscription/grok-4.7<span class="w">  </span><span class="c1"># uses your SuperGrok subscription</span>
 gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>gemini<span class="w">  </span><span class="c1"># uses the current recommended Gemini model</span>
 gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>groq/openai/gpt-oss-120b
 gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>gptme<span class="w">  </span><span class="c1"># uses the current recommended model through gptme.ai</span>
@@ -801,9 +801,9 @@ model is the cheaper model used for conversation titles and summaries.</p>
 +---------------------+----------------------------------------------+-----------------------------------------+
 | groq                | groq/openai/gpt-oss-120b                     |                                         |
 +---------------------+----------------------------------------------+-----------------------------------------+
-| xai                 | xai/grok-4.6                                 | xai/grok-4.3                            |
+| xai                 | xai/grok-4.7                                 | xai/grok-4.3                            |
 +---------------------+----------------------------------------------+-----------------------------------------+
-| grok-subscription   | grok-subscription/grok-4.6                   |                                         |
+| grok-subscription   | grok-subscription/grok-4.7                   |                                         |
 +---------------------+----------------------------------------------+-----------------------------------------+
 | deepseek            | deepseek/deepseek-flash                      | deepseek/deepseek-flash                 |
 +---------------------+----------------------------------------------+-----------------------------------------+
@@ -817,7 +817,7 @@ model is the cheaper model used for conversation titles and summaries.</p>
 <p>Several frontier models are reachable through a consumer subscription instead of a metered API key, which is usually the cheapest way to run gptme on a frontier model:</p>
 <ul class="simple">
 <li><p><strong>ChatGPT Plus/Pro (Codex)</strong> — <code class="docutils literal notranslate"><span class="pre">openai-subscription/gpt-6-astra</span></code> and <code class="docutils literal notranslate"><span class="pre">openai-subscription/gpt-6.1-sol</span></code> (and the GPT-5.6 family). Authenticate once with <code class="docutils literal notranslate"><span class="pre">gptme-auth</span> <span class="pre">openai-subscription</span></code>.</p></li>
-<li><p><strong>SuperGrok (Grok Build)</strong> — <code class="docutils literal notranslate"><span class="pre">grok-subscription/grok-4.6</span></code>. Reuses the grok CLI’s login, or <code class="docutils literal notranslate"><span class="pre">gptme-auth</span> <span class="pre">grok-subscription</span></code>.</p></li>
+<li><p><strong>SuperGrok (Grok Build)</strong> — <code class="docutils literal notranslate"><span class="pre">grok-subscription/grok-4.7</span></code>. Reuses the grok CLI’s login, or <code class="docutils literal notranslate"><span class="pre">gptme-auth</span> <span class="pre">grok-subscription</span></code>.</p></li>
 <li><p><strong>Claude Max</strong> — not available: Anthropic does not permit third-party tools on the consumer subscription; use the <code class="docutils literal notranslate"><span class="pre">anthropic</span></code> provider with an API key.</p></li>
 <li><p><strong>Cursor</strong> — not supported. Cursor exposes no sanctioned endpoint for using a personal subscription from third-party tools (its Cloud Agents API is separately metered and is not a chat-completions API). Unofficial proxies that reuse the Cursor CLI’s login state exist, but gptme does not integrate them.</p></li>
 </ul>

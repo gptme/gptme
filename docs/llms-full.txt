@@ -4171,7 +4171,7 @@ For API-key use we recommend **Claude Sonnet 5.5** (``anthropic/claude-sonnet-5-
 
 Claude Sonnet 4.6 (``anthropic/claude-sonnet-4-6``), the previous recommendation, was a strong and dependable workhorse and still works well. The 5.5 pair is now the easier recommendation over Sonnet 4.6 and the intermediate releases in between.
 
-If you already pay for a frontier subscription, use it instead of an API key (see :ref:`providers-subscriptions`): **GPT-6 Astra** (``openai-subscription/gpt-6-astra``, OpenAI's frontier flagship), **GPT-6.1 Sol** (``openai-subscription/gpt-6.1-sol``, the newer workhorse tier, near-Astra performance at a lower cost) and **Grok 4.6** via SuperGrok (``grok-subscription/grok-4.6``) are all frontier-class and cost nothing per token. Prefer GPT-6.1 Sol over GPT-5.6 Sol for everyday work, and reach for Astra on the hardest tasks.
+If you already pay for a frontier subscription, use it instead of an API key (see :ref:`providers-subscriptions`): **GPT-6 Astra** (``openai-subscription/gpt-6-astra``, OpenAI's frontier flagship), **GPT-6.1 Sol** (``openai-subscription/gpt-6.1-sol``, the newer workhorse tier, near-Astra performance at a lower cost) and **Grok 4.7** via SuperGrok (``grok-subscription/grok-4.7``) are all frontier-class and cost nothing per token. Prefer GPT-6.1 Sol over GPT-5.6 Sol for everyday work, and reach for Astra on the hardest tasks.
 
 For high-volume or cost-sensitive work, two open-weight "flash" models hold up well in agentic use for a small fraction of the price:
 
@@ -4192,7 +4192,7 @@ Decent alternatives include:
 - GPT-6.1 Sol (``openai/gpt-6.1-sol``, ``openai-subscription/gpt-6.1-sol``): the current OpenAI workhorse, preferred over GPT-5.6 Sol ($5/$30 per 1M tokens) at a lower API price ($2/$10 per 1M tokens); GPT-6 Astra (``openai/gpt-6-astra``) is the pricier flagship above it ($10/$50 per 1M tokens)
 - GPT-5.6 Sol / Terra / Luna (``openai/gpt-5.6-sol``, ``openai-subscription/gpt-5.6-sol``), the previous generation
 - Gemini 4 Neon (``gemini/gemini-4-neon``, ``openrouter/google/gemini-4-neon``) for harder work ($3/$15 per 1M tokens), and Gemini 4 Hydrogen (``gemini/gemini-4-hydrogen``, ``openrouter/google/gemini-4-hydrogen``), the cheaper everyday model ($1.50/$7.50)
-- Grok 4.6 via the API (``xai/grok-4.6``, ``openrouter/x-ai/grok-4.6``)
+- Grok 4.7 via the API (``xai/grok-4.7``, ``openrouter/x-ai/grok-4.7``)
 - DeepSeek V4 Pro (``openrouter/deepseek/deepseek-v4-pro-0813``; DeepSeek's own API now serves ``deepseek-v4-pro`` requests with V4.1 Flash)
 - Kimi K3.1 Pro (``moonshot/kimi-k3.1-pro``)
 
@@ -4240,7 +4240,7 @@ DeepSeek, xAI, and more:
 
     gptme "hello" -m openrouter/anthropic/claude-sonnet-5.5
     gptme "hello" -m openrouter/deepseek/deepseek-v4.1-flash
-    gptme "hello" -m openrouter/x-ai/grok-4.6
+    gptme "hello" -m openrouter/x-ai/grok-4.7
 
 gptme applies privacy-first defaults for OpenRouter (data collection denied,
 provider routing requires full parameter support). See :ref:`openrouter` for
@@ -4376,8 +4376,8 @@ To select a provider and model, run ``gptme`` with the ``-m``/``--model`` flag s
     gptme "hello" -m openrouter/x-ai/grok-4
     gptme "hello" -m openrouter/deepseek/deepseek-v4-flash@together  # pin to Together subprovider
     gptme "hello" -m deepseek/deepseek-flash
-    gptme "hello" -m xai/grok-4.6
-    gptme "hello" -m grok-subscription/grok-4.6  # uses your SuperGrok subscription
+    gptme "hello" -m xai/grok-4.7
+    gptme "hello" -m grok-subscription/grok-4.7  # uses your SuperGrok subscription
     gptme "hello" -m gemini  # uses the current recommended Gemini model
     gptme "hello" -m groq/openai/gpt-oss-120b
     gptme "hello" -m gptme  # uses the current recommended model through gptme.ai
@@ -4473,7 +4473,7 @@ Subscriptions
 Several frontier models are reachable through a consumer subscription instead of a metered API key, which is usually the cheapest way to run gptme on a frontier model:
 
 - **ChatGPT Plus/Pro (Codex)** — ``openai-subscription/gpt-6-astra`` and ``openai-subscription/gpt-6.1-sol`` (and the GPT-5.6 family). Authenticate once with ``gptme-auth openai-subscription``.
-- **SuperGrok (Grok Build)** — ``grok-subscription/grok-4.6``. Reuses the grok CLI's login, or ``gptme-auth grok-subscription``.
+- **SuperGrok (Grok Build)** — ``grok-subscription/grok-4.7``. Reuses the grok CLI's login, or ``gptme-auth grok-subscription``.
 - **Claude Max** — not available: Anthropic does not permit third-party tools on the consumer subscription; use the ``anthropic`` provider with an API key.
 - **Cursor** — not supported. Cursor exposes no sanctioned endpoint for using a personal subscription from third-party tools (its Cloud Agents API is separately metered and is not a chat-completions API). Unofficial proxies that reuse the Cursor CLI's login state exist, but gptme does not integrate them.
 
@@ -4739,7 +4739,7 @@ Use Grok models with an xAI API key via ``xai/<model>``. Get a key at
 .. code-block:: sh
 
     export XAI_API_KEY="your-api-key"   # or: gptme '/account setup xai'
-    gptme "hello" -m xai/grok-4.6
+    gptme "hello" -m xai/grok-4.7
 
 .. _deepseek:
 
@@ -5069,13 +5069,14 @@ Access tokens are automatically refreshed before expiry, and refreshed tokens ar
 
 .. code-block:: sh
 
+    gptme "hello" -m grok-subscription/grok-4.7
     gptme "hello" -m grok-subscription/grok-4.6
-    gptme "hello" -m grok-subscription/grok-4.5
 
 **Available Models:**
 
-- ``grok-4.6`` - Current frontier model (500K context, vision, reasoning)
-- ``grok-4.5`` - Previous frontier model (500K context, vision, reasoning)
+- ``grok-4.7`` - Current default (500K context, vision, reasoning)
+- ``grok-4.6`` - Previous default (500K context, vision, reasoning)
+- ``grok-4.5`` - Older model (500K context, vision, reasoning)
 
 The subscription endpoint is OpenAI-compatible and supports native function calling (``--tool-format tool``).
 
@@ -23920,7 +23921,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 418,738 source lines · 667,879 test lines · generated 2027-01-01T11:14:40+00:00
+Profile: **monorepo** · 418,741 source lines · 667,942 test lines · generated 2027-01-01T11:17:55+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23946,7 +23947,7 @@ Counts exclude prose and configuration files.
 
 # Over threshold
 
-- **≥ 1,500 lines** (55): `gptme/server/api_v2.py` (7,179), `gptme/tui/app.py` (6,870), `gptme/tools/shell.py` (5,205), `gptme/server/session_step.py` (4,777), `gptme/llm/llm_openai.py` (4,329), `webui/src/utils/api.ts` (4,044), `gptme/logmanager/manager.py` (3,952), `gptme/tools/subagent/api.py` (3,359), `gptme/tools/computer.py` (3,099), `gptme/acp/agent.py` (2,917), `gptme/cli/doctor.py` (2,872), `gptme/tools/shell_background.py` (2,741), `gptme/tools/subagent/execution.py` (2,737), `gptme/cli/util.py` (2,522), `gptme/llm/llm_anthropic.py` (2,378), `gptme/cli/cmd_computer.py` (2,196), `webui/src/hooks/useConversation.ts` (1,999), `gptme/codeblock.py` (1,998), `gptme/util/gh.py` (1,998), `gptme/mcp/imports.py` (1,996), `webui/src/utils/smd.js` (1,994), `gptme/config/user.py` (1,992), `gptme/tools/base.py` (1,992), `gptme/chat.py` (1,990), `tauri/src-tauri/src/lib.rs` (1,989), `gptme/util/context.py` (1,967), `gptme/guards/_secret_reach.py` (1,966), `gptme/cli/main.py` (1,965), `gptme/guards/_credential_output.py` (1,960), `webui/src/components/ConversationContent.tsx` (1,959), `gptme/server/api_v2_sessions.py` (1,948), `gptme/tools/mcp_adapter.py` (1,918), `webui/src/components/ChatInput.tsx` (1,916), `gptme/mcp/client.py` (1,897), `gptme/tools/autocompact/resume.py` (1,890), `gptme/tools/__init__.py` (1,888), `gptme/tools/watch.py` (1,865), `gptme/server/session_models.py` (1,842), `gptme/tools/browser.py` (1,761), `gptme/hooks/workspace_agents.py` (1,751), `gptme/server/openapi_docs.py` (1,746), `gptme/tools/python.py` (1,745), `webui/src/components/SetupWizard.tsx` (1,710), `gptme/llm/__init__.py` (1,686), `gptme/tools/shell_selfkill.py` (1,676), `gptme/tools/_browser_playwright.py` (1,654), `gptme/tools/convert.py` (1,647), `gptme/tools/gh.py` (1,636), `gptme/tools/subagent/batch.py` (1,608), `gptme/tools/shell_validation.py` (1,590), `gptme/hooks/guardrails.py` (1,588), `gptme/util/documents.py` (1,586), `gptme/eval/leaderboard.py` (1,531), `gptme/util/review.py` (1,514), `gptme/tools/complete.py` (1,509)
+- **≥ 1,500 lines** (55): `gptme/server/api_v2.py` (7,179), `gptme/tui/app.py` (6,870), `gptme/tools/shell.py` (5,205), `gptme/server/session_step.py` (4,777), `gptme/llm/llm_openai.py` (4,329), `webui/src/utils/api.ts` (4,044), `gptme/logmanager/manager.py` (3,952), `gptme/tools/subagent/api.py` (3,359), `gptme/tools/computer.py` (3,099), `gptme/acp/agent.py` (2,917), `gptme/cli/doctor.py` (2,872), `gptme/tools/shell_background.py` (2,741), `gptme/tools/subagent/execution.py` (2,737), `gptme/cli/util.py` (2,522), `gptme/llm/llm_anthropic.py` (2,378), `gptme/cli/cmd_computer.py` (2,196), `webui/src/hooks/useConversation.ts` (1,999), `gptme/codeblock.py` (1,998), `gptme/util/gh.py` (1,998), `gptme/mcp/imports.py` (1,996), `webui/src/utils/smd.js` (1,994), `gptme/config/user.py` (1,992), `gptme/tools/base.py` (1,992), `gptme/chat.py` (1,990), `tauri/src-tauri/src/lib.rs` (1,989), `gptme/util/context.py` (1,967), `gptme/guards/_secret_reach.py` (1,966), `gptme/cli/main.py` (1,965), `gptme/guards/_credential_output.py` (1,960), `webui/src/components/ConversationContent.tsx` (1,959), `gptme/server/api_v2_sessions.py` (1,948), `gptme/tools/mcp_adapter.py` (1,918), `webui/src/components/ChatInput.tsx` (1,916), `gptme/mcp/client.py` (1,897), `gptme/tools/autocompact/resume.py` (1,890), `gptme/tools/__init__.py` (1,888), `gptme/tools/watch.py` (1,865), `gptme/server/session_models.py` (1,842), `gptme/tools/browser.py` (1,761), `gptme/hooks/workspace_agents.py` (1,751), `gptme/server/openapi_docs.py` (1,746), `gptme/tools/python.py` (1,745), `webui/src/components/SetupWizard.tsx` (1,710), `gptme/llm/__init__.py` (1,686), `gptme/tools/shell_selfkill.py` (1,676), `gptme/tools/_browser_playwright.py` (1,654), `gptme/tools/convert.py` (1,647), `gptme/tools/gh.py` (1,636), `gptme/tools/subagent/batch.py` (1,608), `gptme/tools/shell_validation.py` (1,590), `gptme/hooks/guardrails.py` (1,588), `gptme/util/documents.py` (1,586), `gptme/eval/leaderboard.py` (1,533), `gptme/util/review.py` (1,514), `gptme/tools/complete.py` (1,509)
 - **≥ 3,000 lines** (9): `gptme/server/api_v2.py` (7,179), `gptme/tui/app.py` (6,870), `gptme/tools/shell.py` (5,205), `gptme/server/session_step.py` (4,777), `gptme/llm/llm_openai.py` (4,329), `webui/src/utils/api.ts` (4,044), `gptme/logmanager/manager.py` (3,952), `gptme/tools/subagent/api.py` (3,359), `gptme/tools/computer.py` (3,099)
 
 # Hotspots (size × churn)
@@ -23977,14 +23978,14 @@ Counts exclude prose and configuration files.
 | Tools | 74,337 | 0 | 0% | 2027-01-01 |
 | Web UI | 70,178 | 83,020 | 54% | 2027-01-01 |
 | Server | 34,953 | 0 | 0% | 2027-01-01 |
-| Eval | 33,732 | 153 | 0% | 2026-12-31 |
-| LLM | 21,968 | 0 | 0% | 2027-01-01 |
+| Eval | 33,734 | 153 | 0% | 2027-01-01 |
+| LLM | 21,969 | 0 | 0% | 2027-01-01 |
 | scripts | 14,206 | 0 | 0% | 2027-01-01 |
 | Desktop | 4,166 | 267 | 6% | 2026-12-31 |
-| site | 3,467 | 433 | 11% | 2026-12-31 |
+| site | 3,467 | 433 | 11% | 2027-01-01 |
 | docs | 734 | 0 | 0% | 2027-01-01 |
 | .github | 88 | 0 | 0% | 2027-01-01 |
-| Tests | 0 | 571,911 | 100% | 2027-01-01 |
+| Tests | 0 | 571,974 | 100% | 2027-01-01 |
 
 # Trend (weekly git samples)
 
@@ -23997,7 +23998,7 @@ Counts exclude prose and configuration files.
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
 | 2026-W52 | 38b893ea56 | 401,373 | 622,740 | `gptme/server/api_v2.py` (6,983) |
-| 2026-W53 | 1384f13d8e | 418,738 | 667,879 | `gptme/server/api_v2.py` (7,179) |
+| 2026-W53 | 0fc40393bc | 418,741 | 667,942 | `gptme/server/api_v2.py` (7,179) |
 
 
    :parser: myst_parser.parsers.docutils_

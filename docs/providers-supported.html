@@ -782,7 +782,7 @@ gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </s
 <a class="reference external" href="https://console.x.ai">console.x.ai</a>, or use a SuperGrok plan instead with
 <a class="reference internal" href="#grok-subscription"><span class="std std-ref">Grok Subscription</span></a>.</p>
 <div class="highlight-sh notranslate"><div class="highlight"><pre><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">XAI_API_KEY</span><span class="o">=</span><span class="s2">"your-api-key"</span><span class="w">   </span><span class="c1"># or: gptme '/account setup xai'</span>
-gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>xai/grok-4.6
+gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>xai/grok-4.7
 </pre></div>
 </div>
 </section>
@@ -1033,14 +1033,15 @@ OAuth credentials are stored locally and access tokens are refreshed automatical
 <p>This stores credentials locally at <code class="docutils literal notranslate"><span class="pre">~/.config/gptme/oauth/grok_subscription.json</span></code>.
 Access tokens are automatically refreshed before expiry, and refreshed tokens are synced back to the grok CLI’s auth file when present.</p>
 <p><strong>Usage:</strong></p>
-<div class="highlight-sh notranslate"><div class="highlight"><pre><span></span>gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>grok-subscription/grok-4.6
-gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>grok-subscription/grok-4.5
+<div class="highlight-sh notranslate"><div class="highlight"><pre><span></span>gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>grok-subscription/grok-4.7
+gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>grok-subscription/grok-4.6
 </pre></div>
 </div>
 <p><strong>Available Models:</strong></p>
 <ul class="simple">
-<li><p><code class="docutils literal notranslate"><span class="pre">grok-4.6</span></code> - Current frontier model (500K context, vision, reasoning)</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">grok-4.5</span></code> - Previous frontier model (500K context, vision, reasoning)</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">grok-4.7</span></code> - Current default (500K context, vision, reasoning)</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">grok-4.6</span></code> - Previous default (500K context, vision, reasoning)</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">grok-4.5</span></code> - Older model (500K context, vision, reasoning)</p></li>
 </ul>
 <p>The subscription endpoint is OpenAI-compatible and supports native function calling (<code class="docutils literal notranslate"><span class="pre">--tool-format</span> <span class="pre">tool</span></code>).</p>
 <div class="admonition note">
