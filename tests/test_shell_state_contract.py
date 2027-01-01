@@ -212,12 +212,17 @@ def test_starting_a_job_leaves_the_foreground_as_it_was(
 def test_a_job_has_no_trace_of_how_it_got_the_variables(
     foreground: ShellSession,
 ) -> None:
-    """Firejail refuses to start with an environment string over about 4 KB."""
-    foreground.run("printf -v BIG '%200000s' x", output=False)
-    out, err = _run_in_background(
-        "echo \"${#BIG}\"; cat; env | awk 'length > 4000' | wc -l"
+    """The transport adds no environment values, even with long user values."""
+    foreground.run(
+        "printf -v BIG '%200000s' x; "
+        "printf -v GPTME_TEST_LONG_ENV '%5000s' x; export GPTME_TEST_LONG_ENV",
+        output=False,
     )
-    assert (out.split(), err) == (["200000", "0"], "")
+    out, err = _run_in_background(
+        'echo "${#BIG}" "${#GPTME_TEST_LONG_ENV}"; cat; '
+        "env | awk -F= '$1 == \"BIG\" || tolower($1) ~ /^__gptme_/' | wc -l"
+    )
+    assert (out.split(), err) == (["200000", "5000", "0"], "")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows variables are text")

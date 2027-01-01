@@ -329,11 +329,9 @@ Stateful Bash: foreground `cd`, exports and variables persist.
 Inspect files/git; run tests/commands. Prefer repo evidence.
 Available programs:
 {shell_programs_str}
-{_python_package_hint}Use `background: true` for long work: a separate shell that starts
-with the foreground's cwd and variables (ordinary scalars/arrays, not readonly
-or nameref variables, Bash runtime state, functions, aliases or options). If
-collection fails, the start message reports fallback to gptme's environment.
-What a job changes stays in that job.
+{_python_package_hint}Use `background: true` for long work: a new shell with the foreground's cwd and variables
+(scalars/arrays, not readonly/nameref, Bash state, functions, aliases or options).
+Collection failure reports fallback to gptme's environment. Job changes stay there.
 Soft-timeout automatic promotion preserves the running command/state.
 Bash `&` inherits shell state. Managed jobs report exit/output automatically.
 `timeout DURATION` keeps work foreground that long.
