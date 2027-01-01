@@ -192,6 +192,9 @@ describe('createDemoApiClient', () => {
     );
     // The turn ends once, after everything else.
     expect(callbacks.onStepComplete).toHaveBeenCalledTimes(1);
+    expect(callbacks.onStepComplete.mock.invocationCallOrder[0]).toBeGreaterThan(
+      Math.max(...callbacks.onMessageComplete.mock.invocationCallOrder)
+    );
 
     const conv = await client.getConversation('chat-1');
     expect(conv.log.map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'assistant']);
