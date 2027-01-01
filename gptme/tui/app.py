@@ -100,6 +100,7 @@ from ..lessons.skill_events import (
     record_skill_phase,
     skill_invocation_owner,
 )
+from ..llm import is_provider_error
 from ..llm.credential_errors import describe_provider_failure
 from ..llm.models import ModelMeta, get_default_model
 from ..llm.partial_reply import save_partial_reply
@@ -5645,7 +5646,8 @@ class GptmeApp(App):
             )
         except Exception as e:
             logger.exception("Command failed")
-            return _CommandResult(error=f"Command failed: {e}")
+            reason = describe_provider_failure(e) if is_provider_error(e) else str(e)
+            return _CommandResult(error=f"Command failed: {reason}")
         finally:
             sys.stdin = real_stdin
         return _CommandResult(handled=handled, output=_plain_output(buf.getvalue()))

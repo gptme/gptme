@@ -1680,6 +1680,34 @@ def test_llm_generate_empty_model():
     assert "empty" in result.output.lower()
 
 
+def test_llm_generate_explains_a_refused_key(monkeypatch):
+    """A refused key is named as the cause, and is not repeated."""
+    import httpx2
+    import openai
+
+    from gptme.llm import llm_openai
+
+    key = "sk-or-v1-0123456789abcdef0123456789abcdef"
+
+    def refuse(*args, **kwargs):
+        raise openai.AuthenticationError(
+            f"User not found for {key}",
+            response=httpx2.Response(401, request=httpx2.Request("POST", "http://x")),
+            body=None,
+        )
+
+    monkeypatch.setattr("gptme.init.init", lambda *a, **kw: None)
+    monkeypatch.setattr("gptme.llm.init_llm", lambda *a, **kw: None)
+    monkeypatch.setattr("gptme.llm._chat_complete", refuse)
+    monkeypatch.setitem(llm_openai.clients, "openrouter", SimpleNamespace(api_key=key))
+    result = CliRunner().invoke(
+        main, ["llm", "generate", "-m", "openrouter/some/model", "hello"]
+    )
+    assert result.exit_code == 1
+    assert "openrouter rejected the API key (401" in result.stderr
+    assert key not in result.output
+
+
 def test_llm_generate_prepends_system_message(monkeypatch):
     """llm generate must prepend a system message so Anthropic-compatible providers don't reject it."""
     import unittest.mock as mock

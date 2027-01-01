@@ -102,6 +102,14 @@ def _init_summary_model() -> None:
         raise click.ClickException(str(e.args[0] if e.args else e)) from e
 
 
+def _warn_no_json_summary() -> None:
+    click.echo(
+        "Warning: --summarize is not supported with --json; "
+        "no summaries will be included.",
+        err=True,
+    )
+
+
 @click.group()
 def chats():
     """Commands for managing chat logs and queued follow-ups."""
@@ -127,6 +135,8 @@ def chats_list(limit: int, summarize: bool, output_json: bool, metadata: bool):
     _ensure_tools()
 
     if output_json:
+        if summarize:
+            _warn_no_json_summary()
         from ..logmanager import list_conversations  # fmt: skip
 
         conversations = list_conversations(limit)
@@ -188,6 +198,8 @@ def chats_search(
 
     if output_json:
         snippet_limit = 3 if matches is None else matches
+        if summarize:
+            _warn_no_json_summary()
         if all_agents:
             click.echo(
                 "Warning: --all-agents is not supported with --json; "
