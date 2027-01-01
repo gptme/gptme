@@ -133,6 +133,30 @@ def _realistic_generators(seed: int = 1):
     return words, prose, code, md
 
 
+def _realistic_tool_loop(seconds: float) -> str:
+    """A tool phase that finishes while typing is still being measured.
+
+    The second stream starts only after this command exits, and ``run``
+    requires that stream before typing ends. ``$SECONDS`` cannot name a
+    phase shorter than one second, so a short ``--typed`` (10 is a 1s
+    window) counts sleeps instead. A full run stays at 2s.
+    """
+    budget = seconds / 3
+    if budget >= 1:
+        bound = min(2, round(budget))
+        return (
+            f"SECONDS=0; while [ $SECONDS -lt {bound} ]; "
+            f"do echo {TOOL_TICK}; sleep {STREAM_PACE}; done"
+        )
+    ticks = max(1, round(budget / STREAM_PACE))
+    # The increment stays a plain string: an f-string would eat the braces.
+    advance = "i=$((i + 1))"
+    return (
+        f"i=0; while [ $i -lt {ticks} ]; "
+        f"do echo {TOOL_TICK}; sleep {STREAM_PACE}; {advance}; done"
+    )
+
+
 def seed_history(
     logdir: Path,
     messages: int,
@@ -210,10 +234,7 @@ class Stub(ThreadingMixIn, LoopbackHTTPServer):
             number = self.streams
         if self.realistic:
             if number == 1:
-                loop = (
-                    f"SECONDS=0; while [ $SECONDS -lt 2 ]; "
-                    f"do echo {TOOL_TICK}; sleep {STREAM_PACE}; done"
-                )
+                loop = _realistic_tool_loop(self.seconds)
                 return [f"```shell\n{loop}\n```"], 0
             if number == 2:
                 _, prose, _, md = _realistic_generators(1)
@@ -594,7 +615,9 @@ def run(scenario: Scenario, args: argparse.Namespace) -> dict:
         if scenario.scroll:
             messages = min(args.messages, 600)
         elif scenario.realistic:
-            messages = min(args.messages, 1500)
+            # Full user/assistant/system rounds, at least one. Report this
+            # count: --messages 4 otherwise seeds 3 and the JSON says 4.
+            messages = 3 * max(1, min(args.messages, 1500) // 3)
         else:
             messages = args.messages
         seed_history(
