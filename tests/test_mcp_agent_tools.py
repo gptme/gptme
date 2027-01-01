@@ -12,6 +12,7 @@ pytest.importorskip("mcp", reason="mcp extra not installed")
 
 import mcp.types as types
 
+from gptme.llm.empty_response import EmptyResponseError
 from gptme.mcp import agent_tools
 from gptme.mcp.agent_tools import (
     HARD_MAX_TOKENS,
@@ -21,6 +22,7 @@ from gptme.mcp.agent_tools import (
     execute_search_chats,
 )
 from gptme.mcp.server import AGENT_PROFILE_TOOLS, PROFILES, GptmeMCPServer
+from gptme.message import Message
 
 
 def _out(gen) -> str:
@@ -364,31 +366,46 @@ def test_search_chats_is_bounded_in_time(monkeypatch) -> None:
     assert seen["timeout"] == agent_tools.SEARCH_TIMEOUT_S
 
 
-def test_ask_model_reports_reasoning_that_used_up_max_tokens(monkeypatch) -> None:
-    # A reasoning model that spends a small max_tokens on thinking returns no
-    # content at all, so the provider raises before the reasoning-only check.
-    from gptme.llm.llm_openai import EmptyResponseError
+def _ask_empty_model(monkeypatch, complete) -> str:
+    """Run ask_model through the real reply() with a provider that says nothing."""
+    from gptme import llm
+    from gptme.llm import recovery
 
-    def starved(*a):
-        raise EmptyResponseError("length")
-
-    monkeypatch.setattr(agent_tools, "_ask_model", starved)
-    out = _out(
+    monkeypatch.setattr(llm, "_chat_complete", complete)
+    monkeypatch.setattr(llm, "init_llm", lambda *a: None)
+    monkeypatch.setattr(recovery, "backoff_wait", lambda *a: False)
+    monkeypatch.setattr(
+        agent_tools,
+        "_ask_model",
+        lambda *a: llm.reply([Message("user", "x")], "openai/gpt-4o", stream=False),
+    )
+    return _out(
         execute_ask_model(None, None, {"prompt": "x", "model": "m", "max_tokens": "50"})
     )
+
+
+def _starved(*a, **kw):
+    raise EmptyResponseError("length", {"incomplete": True})
+
+
+@pytest.mark.parametrize(
+    "complete", [_starved, lambda *a, **kw: ("", {"incomplete": True})]
+)
+def test_ask_model_reports_reasoning_that_used_up_max_tokens(
+    monkeypatch, complete
+) -> None:
+    # A reasoning model that spends a small max_tokens on thinking returns no
+    # content at all: OpenAI routes raise, Anthropic returns an empty text.
+    out = _ask_empty_model(monkeypatch, complete)
     assert out.startswith("Error: m returned no answer within 50 tokens")
     assert "reasoning counts toward max_tokens" in out
 
 
 def test_ask_model_reports_other_empty_responses_as_errors(monkeypatch) -> None:
-    from gptme.llm.llm_openai import EmptyResponseError
+    def filtered(*a, **kw):
+        raise EmptyResponseError("content_filter", {"incomplete": True})
 
-    def empty(*a):
-        raise EmptyResponseError("content_filter")
-
-    monkeypatch.setattr(agent_tools, "_ask_model", empty)
-    out = _out(execute_ask_model(None, None, {"prompt": "x"}))
-    assert out == (
+    assert _ask_empty_model(monkeypatch, filtered) == (
         "Error: EmptyResponseError: LLM returned empty response "
         "(finish_reason=content_filter)"
     )

@@ -284,7 +284,8 @@ def execute_ask_model(
         yield from _text(f"Error: {e}")
         return
 
-    from ..llm.llm_openai import EmptyResponseError
+    from ..llm.empty_response import EmptyResponseError
+    from ..llm.recovery import EmptyStreamError
 
     model = _opt(kwargs.get("model"))
     try:
@@ -300,10 +301,12 @@ def execute_ask_model(
             "running; wait for them to finish or use a longer timeout"
         )
         return
-    except EmptyResponseError as e:
-        if e.finish_reason != "length":
+    except EmptyStreamError as e:
+        # The provider's finish reason, if it reported the reply as empty.
+        empty = e.__cause__
+        if isinstance(empty, EmptyResponseError) and empty.finish_reason != "length":
             logger.warning("ask_model failed", exc_info=True)
-            yield from _text(f"Error: {type(e).__name__}: {e}")
+            yield from _text(f"Error: {type(empty).__name__}: {empty}")
             return
         answer = ""
         model_name = model or "the default model"

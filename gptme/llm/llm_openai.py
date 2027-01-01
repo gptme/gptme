@@ -45,6 +45,7 @@ from .constants import (
     OPENROUTER_APP_HEADERS,
     parse_api_timeout,
 )
+from .empty_response import EmptyResponseError
 from .models import (
     OPENAI_COMPAT_PROVIDERS,
     CustomProvider,
@@ -64,6 +65,7 @@ from .openai_responses import (
     ToolCallFunction,
     _content_to_responses_input,  # noqa: F401
     _extract_usage_token_counts,
+    _is_empty_message,
     _keep_calls_outside_fences,
     _messages_dicts_to_responses_input,
     _obj_get,
@@ -1911,16 +1913,36 @@ def chat(
         finally:
             # Recorded once the output is known: a reply without any raises
             # below. Also when parsing raises, since the request was billed.
-            metadata = record(success=parsed and bool(output_chunks) and not incomplete)
+            empty_message = parsed and _is_empty_message(response.output)
+            metadata = record(
+                success=parsed
+                and not incomplete
+                and (
+                    any(text.strip() for text, _ in output_chunks)
+                    or _empty_stream_ends_turn(
+                        response.usage,
+                        model,
+                        received_output=any(text for text, _ in output_chunks),
+                        empty_message=empty_message,
+                    )
+                )
+            )
         if incomplete:
             metadata = metadata or {"model": model}
             metadata["incomplete"] = True
+        if empty_message:
+            metadata = metadata or {"model": model}
+            metadata["empty_message"] = True
 
         if not output_chunks:
             if incomplete and _obj_get(details, "reason", None) == "max_output_tokens":
                 # A reasoning model spent the whole budget on thinking.
-                raise EmptyResponseError("length")
-            raise ValueError("Responses API returned no usable output items")
+                raise EmptyResponseError("length", metadata)
+            raise EmptyResponseError(
+                _obj_get(details, "reason", None),
+                metadata,
+                "Responses API returned no usable output items",
+            )
         separator = "\n"
         content = separator.join(
             _keep_calls_outside_fences(
@@ -2031,15 +2053,16 @@ def chat(
     cutoff_finish = (
         choice is not None and choice.finish_reason in _CUTOFF_FINISH_REASONS
     )
+    native_finish = (getattr(choice, "model_extra", None) or {}).get(
+        "native_finish_reason"
+    )
+    malformed = bool(native_finish) and _is_malformed_finish(str(native_finish))
     # Checked before recording: an empty reply raises EmptyResponseError below.
-    has_reply = choice is not None and any(
-        getattr(choice.message, field, None)
-        for field in (
-            "content",
-            "reasoning_content",
-            "reasoning",
-            "refusal",
-            "tool_calls",
+    has_reply = choice is not None and (
+        bool((choice.message.content or "").strip())
+        or any(
+            getattr(choice.message, field, None)
+            for field in ("reasoning_content", "reasoning", "refusal", "tool_calls")
         )
     )
     metadata = _record_usage(
@@ -2048,7 +2071,17 @@ def chat(
         resolved_model=_resolved,
         reasoning_effort=reasoning_effort,
         served_model=served_model_from(response),
-        success=has_reply and not cutoff_finish,
+        success=choice is not None
+        and not cutoff_finish
+        and (
+            has_reply
+            or _empty_stream_ends_turn(
+                response.usage,
+                model,
+                native_finish and str(native_finish),
+                received_output=bool(choice.message.content),
+            )
+        ),
     )
     _warn_if_prompt_was_cut(response.usage, provider, model, messages, tools_dict)
     if choice is None:
@@ -2088,20 +2121,11 @@ def chat(
         metadata["thought_signatures"] = thought_signatures
 
     if not result:
-        raise EmptyResponseError(choice.finish_reason)
+        if malformed:
+            metadata = metadata or {"model": model}
+            metadata["native_finish_reason"] = str(native_finish)
+        raise EmptyResponseError(choice.finish_reason, metadata)
     return "\n".join(result), metadata
-
-
-class EmptyResponseError(ValueError):
-    """The provider returned no content, reasoning or tool calls.
-
-    ``finish_reason == "length"`` usually means a reasoning model spent the whole
-    ``max_tokens`` budget on thinking before writing an answer.
-    """
-
-    def __init__(self, finish_reason: str | None) -> None:
-        self.finish_reason = finish_reason
-        super().__init__(f"LLM returned empty response (finish_reason={finish_reason})")
 
 
 def _gemini_thought_signature(tool_call: Any) -> str | None:

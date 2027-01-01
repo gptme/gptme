@@ -1284,9 +1284,25 @@ def chat(
                 timeout=timeout,
             )
     content = response.content
+    has_reply = any(
+        bool(block.text.strip())
+        if block.type == "text"
+        else block.type in ("thinking", "tool_use")
+        for block in content
+    )
     metadata = _stamp_served_model(
         _stamp_reasoning_effort(
-            _record_usage(response.usage, model),
+            _record_usage(
+                response.usage,
+                model,
+                success=has_reply
+                or _empty_stream_ends_turn(
+                    response.usage,
+                    model,
+                    response.stop_reason,
+                    received_output=any(b.type == "text" and b.text for b in content),
+                ),
+            ),
             model,
             _effective_effort_level(use_thinking=use_thinking),
         ),

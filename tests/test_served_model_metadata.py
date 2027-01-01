@@ -992,6 +992,80 @@ def test_unparsable_responses_reply_still_counts_usage(
     assert record.call_args.kwargs["output_tokens"] == 50
 
 
+@pytest.mark.parametrize("route", ["chat", "responses", "anthropic"])
+@pytest.mark.parametrize(
+    ("output_tokens", "ends_turn", "cut_off", "success"),
+    [
+        (0, False, False, False),
+        (0, True, False, True),
+        (50, True, False, False),  # billed output that never arrived
+        (0, True, True, False),
+    ],
+)
+def test_empty_reply_without_streaming_counts_like_streaming(
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+    output_tokens: int,
+    ends_turn: bool,
+    cut_off: bool,
+    success: bool,
+) -> None:
+    from gptme import llm
+    from gptme.llm.recovery import (
+        EmptyStreamError,
+        empty_reply_ends_turn,
+        empty_reply_is_final,
+    )
+
+    monkeypatch.setattr(llm, "init_llm", lambda *a: None)
+    module: ModuleType = llm_openai
+    model = "openai/gpt-4o"
+    if route == "chat":
+        usage = _chat_usage()
+        usage.completion_tokens = output_tokens
+        completion = _completion("gpt-4o", usage)
+        completion.choices[0].finish_reason = "length" if cut_off else "stop"
+        completion.choices[0].message.content = ""
+        _mock_chat_client(monkeypatch, completion)
+    elif route == "responses":
+        model = "openai/gpt-5"
+        response_usage = _responses_usage()
+        response_usage.output_tokens = output_tokens
+        _mock_responses_client(
+            monkeypatch,
+            SimpleNamespace(
+                model="gpt-5",
+                status="incomplete" if cut_off else "completed",
+                usage=response_usage,
+                output=[],
+            ),
+        )
+    else:
+        module, model = llm_anthropic, "anthropic/claude-sonnet-4-6"
+        message = _anthropic_response("claude-sonnet-4-6")
+        message.content = []
+        message.stop_reason = "max_tokens" if cut_off else "end_turn"
+        message.usage.output_tokens = output_tokens
+        client = SimpleNamespace(
+            messages=SimpleNamespace(create=Mock(return_value=message))
+        )
+        monkeypatch.setattr(llm_anthropic, "_anthropic", client)
+
+    with (
+        patch.object(module, "record_llm_request") as record,
+        empty_reply_ends_turn(ends_turn),
+        pytest.raises(EmptyStreamError) as caught,
+    ):
+        # reply() without its retries, which the fake clients don't support.
+        llm._reply_after_hooks(
+            _ANTHROPIC_MSGS, model, False, None, None, None, None, None, None, None
+        )
+    with empty_reply_ends_turn(ends_turn):
+        assert empty_reply_is_final(caught.value) is success
+    record.assert_called_once()
+    assert record.call_args.kwargs["success"] is success
+
+
 def _responses_events(
     output: list[dict[str, Any]],
     output_tokens: int,
