@@ -45,8 +45,16 @@ from mcp.client.auth import (
     OAuthTokenError,
     TokenStorage,
 )
-from mcp.client.auth.utils import extract_field_from_www_auth
-from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
+from mcp.client.auth.utils import (
+    extract_field_from_www_auth,
+    handle_auth_metadata_response,
+)
+from mcp.shared.auth import (
+    OAuthClientInformationFull,
+    OAuthClientMetadata,
+    OAuthMetadata,
+    OAuthToken,
+)
 from pydantic import AnyUrl, ValidationError
 
 from ..dirs import get_config_dir
@@ -887,7 +895,7 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
                 update={"refresh_token": None}
             )
 
-    def _refresh_endpoint(self) -> str | None:
+    def _refresh_endpoint(self, metadata: OAuthMetadata | None = None) -> str | None:
         """Where the stored refresh token may be sent, or None if nowhere.
 
         Only the endpoint that issued it. A sign-in without a recorded endpoint
@@ -902,7 +910,7 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
             if isinstance(storage, FileTokenStorage)
             else None
         )
-        metadata = self.context.oauth_metadata
+        metadata = metadata or self.context.oauth_metadata
         if saved and metadata and metadata.token_endpoint:
             return saved if _normalized_url(metadata.token_endpoint) == saved else None
         return saved
@@ -1011,6 +1019,20 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         else:
             with self._issuing(response):
                 await super()._handle_token_response(response)
+
+    async def _check_moved_endpoint(self, response: httpx.Response) -> None:
+        """Give up a planned refresh once the server names another token endpoint.
+
+        A full sign-in follows, and the SDK registers right after reading this
+        description: a registration for another session's port must go before.
+        """
+        if response.status_code != 200:
+            return
+        # The SDK stores this only once it gets the response.
+        _, metadata = await handle_auth_metadata_response(response)
+        if metadata and self._refresh_endpoint(metadata) is None:
+            self._refresh_on_401 = False
+            self._drop_unusable_registration()
 
     def _drop_unusable_registration(self) -> None:
         info = self.context.client_info
@@ -1212,7 +1234,9 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
                         # Refresh cannot add scopes, even after a 401 refresh.
                         self._refresh_on_401 = self._refreshing = False
                     if self._refresh_on_401:
-                        pass  # the refresh token belongs to this registration
+                        # The refresh token belongs to this registration.
+                        if next_request is not request and not self._refreshing:
+                            await self._check_moved_endpoint(response)
                     elif refused:
                         self._drop_unusable_registration()
                     if missing_scope and may_refresh:
