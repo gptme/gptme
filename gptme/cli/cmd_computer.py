@@ -752,39 +752,46 @@ def video_frames_cmd(
     if output_dir:
         out_dir = Path(output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
-        # Remove stale frames so a reused --output-dir never leaks old files into
-        # the glob result (temp dirs from the else branch are always fresh).
-        for _stale in out_dir.glob("frame_*.png"):
-            _stale.unlink()
     else:
-        out_dir = Path(tempfile.mkdtemp(prefix="gptme-video-frames-"))
-        click.echo(
-            f"Output directory: {out_dir} (temp directory, not auto-cleaned)",
-            err=True,
-        )
+        out_dir = Path(tempfile.gettempdir())
 
-    out_pattern = str(out_dir / "frame_%04d.png")
-    cmd = ["ffmpeg", "-i", str(in_path), "-vf", f"fps={fps}"]
-    if limit is not None:
-        cmd += ["-frames:v", str(limit)]
-    cmd += ["-y", out_pattern]
+    # Extract next to the destination first: a run that fails leaves no empty
+    # folder behind, and keeps the frames of an earlier run.
+    with tempfile.TemporaryDirectory(prefix=".video-frames-", dir=out_dir) as tmp:
+        cmd = ["ffmpeg", "-v", "error", "-i", str(in_path), "-vf", f"fps={fps}"]
+        if limit is not None:
+            cmd += ["-frames:v", str(limit)]
+        cmd += ["-y", str(Path(tmp) / "frame_%04d.png")]
 
-    try:
-        subprocess.run(cmd, check=True, capture_output=True, timeout=120)
-    except subprocess.CalledProcessError as e:
-        click.echo(f"Error: ffmpeg failed:\n{e.stderr.decode()}", err=True)
-        sys.exit(1)
-    except subprocess.TimeoutExpired:
-        click.echo("Error: ffmpeg timed out.", err=True)
-        sys.exit(1)
+        try:
+            subprocess.run(cmd, check=True, capture_output=True, timeout=120)
+        except subprocess.CalledProcessError as e:
+            reason = e.stderr.decode(errors="replace").strip()
+            click.echo(f"Error: ffmpeg failed:\n{reason}", err=True)
+            sys.exit(1)
+        except subprocess.TimeoutExpired:
+            click.echo("Error: ffmpeg timed out.", err=True)
+            sys.exit(1)
 
-    frames = sorted(out_dir.glob("frame_*.png"))
-    if not frames:
-        click.echo(
-            f"Error: no frames were extracted from {in_path}.",
-            err=True,
-        )
-        sys.exit(1)
+        extracted = sorted(Path(tmp).glob("frame_*.png"))
+        if not extracted:
+            click.echo(
+                f"Error: no frames were extracted from {in_path}.",
+                err=True,
+            )
+            sys.exit(1)
+
+        if output_dir:
+            # A reused --output-dir must not mix in the frames of a longer video.
+            for stale in out_dir.glob("frame_*.png"):
+                stale.unlink()
+        else:
+            out_dir = Path(tempfile.mkdtemp(prefix="gptme-video-frames-"))
+            click.echo(
+                f"Output directory: {out_dir} (temp directory, not auto-cleaned)",
+                err=True,
+            )
+        frames = [f.rename(out_dir / f.name) for f in extracted]
 
     if as_json:
         click.echo(
