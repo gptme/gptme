@@ -16,10 +16,10 @@ Scenarios, each a fresh process with temporary state and no credentials:
     busy                typing during tool output, then during a streamed answer
                         from a local stub
     scroll-*            externally paced wheel events in expanded tool-heavy
-                        history, idle/streaming with statusline off/on (report-only)
+                        history, idle/streaming with statusline off/on
 
 The delay includes the terminal round trip. ``--max-delay-ms`` fails a scenario only
-when a second try is over the limit too. ``--stall`` stops the TUI process while
+when a second try is over the limit too, or a scroll can't be measured twice. ``--stall`` stops the TUI process while
 typing goes on, to check that the benchmark sees a freeze.
 
     python scripts/bench_tui_typing.py --output tui-typing.json
@@ -534,8 +534,7 @@ def run(scenario: Scenario, args: argparse.Namespace) -> dict:
         except Exception as error:
             if not scenario.scroll:
                 raise
-            # New scroll workloads are report-only, including unusable runs.
-            # Keep their traces and continue so macOS can establish a baseline.
+            # Keep the trace of an unusable run; main() decides whether it fails.
             metrics["measurement_error"] = f"{type(error).__name__}: {error}"
             finished = time.monotonic()
         finally:
@@ -668,7 +667,7 @@ def markdown(report: dict, earlier: dict | None) -> str:
         f"{report['typed']} paced inputs per scenario; typing uses "
         f"{report['messages']} messages, scrolling uses up to 600 messages "
         "with expanded tool results. Scroll progress is received viewport frames, "
-        "not average FPS. Scroll timings are report-only.",
+        "not average FPS.",
         "",
         *table(report["scenarios"]),
     ]
@@ -697,6 +696,19 @@ def markdown(report: dict, earlier: dict | None) -> str:
         lines += table(earlier["scenarios"])
     lines += ["", *(f"- **{failure}**" for failure in report["failures"])]
     return "\n".join(lines) + "\n"
+
+
+def over_limit(result: dict, limit: float) -> str | None:
+    """What a user would have waited for, or None when it stayed within the limit."""
+    if error := result.get("measurement_error"):
+        # A TUI that freezes for good leaves no measurement at all.
+        return f"could not be measured ({error})"
+    if (delay := result.get("delay_ms_max")) is not None:
+        what = "typing took up to {:.0f} ms to show"
+    else:
+        delay = result["pending_no_progress_ms_max"]
+        what = "scrolling stood still for up to {:.0f} ms"
+    return what.format(delay) if delay > limit else None
 
 
 def load_earlier(path: Path) -> dict | None:
@@ -736,16 +748,14 @@ def main() -> int:
         for name in args.scenario or SCENARIOS:
             limit = args.max_delay_ms
             result = run(SCENARIOS[name], args)
-            # Scroll is report-only until its own runner variance is measured.
-            if limit and result.get("delay_ms_max", 0) > limit:
+            if limit and over_limit(result, limit):
                 first = result
                 result = run(SCENARIOS[name], args)
-                result["first_try_delay_ms_max"] = first["delay_ms_max"]
                 result["first_try"] = first
-                if result["delay_ms_max"] > limit:
+                if problem := over_limit(result, limit):
                     failures.append(
-                        f"{name}: typing took up to {result['delay_ms_max']:.0f} ms to "
-                        f"show in both tries, over the limit of {limit:.0f} ms"
+                        f"{name}: {problem}; both tries failed the limit of "
+                        f"{limit:.0f} ms"
                     )
             results[name] = result
             print(
