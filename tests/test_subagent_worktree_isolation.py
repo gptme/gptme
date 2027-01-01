@@ -12,6 +12,7 @@ Unit-style — mocks the LLM/execution layer; no real API calls needed.
 
 import importlib
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -1632,3 +1633,94 @@ def test_unfinished_operation_names_the_command_that_continues_it(
         (admin / name).write_text(content)
     assert unfinished_operation(worktree) == expected
     assert subagent_execution._cleanup_isolation(unfinished) == str(worktree)
+
+
+@pytest.fixture
+def lfs_subagent(tmp_path, git_repo, monkeypatch):
+    """An isolated subagent in a repository with three git-lfs files."""
+    if shutil.which("git-lfs") is None:
+        pytest.skip("git-lfs is not installed")
+    from gptme.util.git_worktree import create_worktree
+
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    _git(git_repo, "lfs", "install", "--local")
+    _git(git_repo, "lfs", "track", "*.bin")
+    for i in range(3):
+        (git_repo / f"f{i}.bin").write_bytes(os.urandom(100_000 + i))
+    _git(git_repo, "add", "-A")
+    _git(git_repo, "commit", "-q", "--no-verify", "-m", "lfs files")
+    worktree = create_worktree(
+        git_repo, branch_name="sub-1", worktree_base=tmp_path / "wts"
+    )
+    return Subagent(
+        agent_id="a",
+        prompt="test",
+        thread=None,
+        logdir=tmp_path / "log",
+        model=None,
+        isolated=True,
+        worktree_path=worktree,
+        repo_path=git_repo,
+    )
+
+
+def _touch_lfs_files(worktree: Path) -> None:
+    # A new mtime makes git compare contents, as it does for a file checked out
+    # in the same second the index was written, but every time.
+    for path in worktree.glob("*.bin"):
+        os.utime(path, (path.stat().st_atime, path.stat().st_mtime + 5))
+
+
+@pytest.mark.parametrize("touched", [False, True], ids=["checked out", "touched"])
+def test_unchanged_lfs_files_leave_nothing_behind(
+    lfs_subagent: Subagent, git_repo: Path, touched: bool
+) -> None:
+    """With filters off git reads each real file as a change to its pointer."""
+    from gptme.util.git_worktree import has_uncommitted_changes
+
+    worktree = lfs_subagent.worktree_path
+    assert worktree is not None
+    if touched:
+        _touch_lfs_files(worktree)
+    assert not has_uncommitted_changes(worktree)
+
+    assert subagent_execution._cleanup_isolation(lfs_subagent) is None
+    assert not worktree.exists()
+    assert "sub-1" not in _git(git_repo, "branch", "--list")
+
+
+def test_edits_beside_lfs_files_are_committed_without_them(
+    lfs_subagent: Subagent, git_repo: Path
+) -> None:
+    worktree = lfs_subagent.worktree_path
+    assert worktree is not None
+    _touch_lfs_files(worktree)
+    (worktree / "README.md").write_text("# Edited\n")
+    (worktree / "new.py").write_text("x = 1\n")
+
+    assert subagent_execution._cleanup_isolation(lfs_subagent) == "sub-1"
+    assert not worktree.exists()
+    changed = _git(git_repo, "diff", "--name-only", "main", "sub-1").split()
+    assert changed == ["README.md", "new.py"]  # the pointers were not replaced
+
+
+@pytest.mark.parametrize("change", ["content", "staged", "executable"])
+def test_changed_lfs_file_keeps_the_folder(
+    lfs_subagent: Subagent, git_repo: Path, change: str
+) -> None:
+    worktree = lfs_subagent.worktree_path
+    assert worktree is not None
+    _touch_lfs_files(worktree)
+    if change == "executable":
+        if sys.platform == "win32":
+            pytest.skip("no executable bit")
+        (worktree / "f0.bin").chmod(0o755)
+    else:
+        (worktree / "f0.bin").write_bytes(b"changed")
+    if change == "staged":
+        _git(worktree, "add", "f0.bin")  # with the filter: a new pointer
+
+    assert subagent_execution._cleanup_isolation(lfs_subagent) == str(worktree)
+    if change != "executable":
+        assert (worktree / "f0.bin").read_bytes() == b"changed"
+    assert _git(git_repo, "rev-parse", "sub-1") == _git(git_repo, "rev-parse", "main")
