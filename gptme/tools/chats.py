@@ -71,16 +71,17 @@ _SUMMARY_CONTEXT_CHARS = 1200
 
 
 def _clip(text: str, chars: int, words: int) -> str:
-    """``text`` on one line, cut to ``chars`` characters and ``words`` words."""
+    """``text`` on one line, cut to ``chars`` characters or ``words`` words.
+
+    The result is never longer than ``chars``: one character is held back for
+    the ellipsis of a cut.
+    """
     if chars <= 0 or words <= 0:
         return ""
-    cut = False
     parts = " ".join(text.split()).split(" ")
-    if len(parts) > words:
-        parts = parts[:words]
-        cut = True
-    out = " ".join(parts).strip()
-    if len(out) > chars:
+    cut = len(parts) > words
+    out = " ".join(parts[:words]).strip()
+    if len(out) > chars - 1:
         out = out[: chars - 1].rstrip()
         cut = True
     return out + "…" if cut else out
@@ -117,7 +118,7 @@ def _summary_context(heading: str, excerpts: list[tuple[int, Message, str]]) -> 
 
 
 def _opening_request_context(log_manager: "LogManager") -> str | None:
-    """The chat's first request if compaction dropped it from the active view."""
+    """The earliest request in the history that the active view no longer holds."""
     # Same text alone is not the same message: a short opener such as
     # "continue" can be typed again after the compaction.
     shown = {
@@ -129,9 +130,10 @@ def _opening_request_context(log_manager: "LogManager") -> str | None:
         if msg.role != "user" or not isinstance(msg.content, str):
             continue
         if (msg.timestamp, msg.content) in shown:
-            return None
+            continue
         return _summary_context(
-            "The conversation began with this request, before a compaction:",
+            "A request from before a compaction, which the active view no longer"
+            " holds:",
             [(i, msg, msg.content[:_SUMMARY_EXCERPT_CHARS])],
         )
     return None

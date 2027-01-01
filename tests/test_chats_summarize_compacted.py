@@ -16,7 +16,12 @@ from gptme.dirs import get_logs_dir
 from gptme.llm import _summarize_helper, summarize
 from gptme.logmanager import LogManager
 from gptme.message import Message
-from gptme.tools.chats import _opening_request_context
+from gptme.tools.chats import (
+    _SUMMARY_CONTEXT_CHARS,
+    _clip,
+    _opening_request_context,
+    _summary_context,
+)
 
 FILLER = " ".join(f"word{i}" for i in range(300))
 
@@ -109,7 +114,7 @@ def test_search_summary_context_is_bounded(logs, summarizer_input):
     # crowd the conversation's own start out of the truncated input.
     note, _, _ = head.partition("User: needle 0")
     # The head is 400 words; the note must leave most of it to the chat.
-    assert len(note.split()) <= 300
+    assert len(note.split()) <= 250
     assert "User: needle 0" in head
 
 
@@ -143,7 +148,50 @@ def test_search_summary_context_is_bounded_for_a_long_query(
     # chat's own start is the note and nothing else.
     note, _, _ = head.partition("User: please migrate the database")
     assert "User: please migrate the database" in head, head[:200]
-    assert len(note.split()) <= 300
+    # The note budget is 250 words; what is measured here also holds the
+    # "System: You are gptme." line that opens the conversation.
+    assert len(note.split()) <= 260
+
+
+def test_clip_never_exceeds_its_character_budget():
+    """The ellipsis is held back, so a word-cut cannot overshoot the budget."""
+    assert _clip("aa bb cc", 5, 2) == "aa b…"
+    for chars in range(1, 12):
+        for words in range(1, 4):
+            assert len(_clip("aa bb cc dd", chars, words)) <= chars
+
+
+def test_summary_context_drops_a_later_excerpt_it_cannot_keep_whole():
+    """A clipped later excerpt may lose the match it is in the note for."""
+    message = Message("user", "text", quiet=True)
+    note = _summary_context(
+        "h",
+        [
+            (0, message, "first"),
+            (1, message, "y " * (_SUMMARY_CONTEXT_CHARS // 2)),
+            (2, message, "third"),
+        ],
+    )
+    assert "[message 1, user] first" in note
+    assert "[message 2" not in note
+    # It goes with its follower: the room it would have taken is not spent.
+    assert "[message 3" not in note
+
+
+def test_opening_request_context_reports_a_later_dropped_request(logs):
+    """A view can still hold the opener and be missing a request after it."""
+    m = LogManager.load(logs / "partial", create=True)
+    m.append(Message("user", "start", quiet=True))
+    shown_opener = m.log.messages[-1]
+    m.append(Message("user", "second request", quiet=True))
+    m.create_view(
+        "compacted-001", [shown_opener, Message("system", "Summary.", quiet=True)]
+    )
+    m.switch_view("compacted-001")
+    m.write()
+    context = _opening_request_context(m)
+    assert context is not None
+    assert "second request" in context
 
 
 def test_opening_request_context_survives_non_text_messages(logs):
