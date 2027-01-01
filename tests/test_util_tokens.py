@@ -641,3 +641,13 @@ def test_a_long_conversation_is_not_counted_again(monkeypatch):
     assert tokens_mod.len_tokens(log, "gpt-4") == 5000
     assert tokens_mod.len_tokens(log, "gpt-4") == 5000
     assert len(encoded) == 5000
+
+
+def test_hash_content_and_len_tokens_handle_lone_surrogates():
+    """Truncated emojis or raw byte escapes must not crash token counting."""
+    from gptme.util.tokens import _hash_content, len_tokens
+
+    first = "truncated emoji \ud83d"
+    second = "other surrogate \udc80"
+    assert _hash_content(first) != _hash_content(second)
+    assert isinstance(len_tokens(first, "gpt-4"), int)

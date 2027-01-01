@@ -259,3 +259,65 @@ def test_lint_failure_in_merge_group_cancels_matching_sha_test_run(
         "repos/gptme/gptme/actions/runs/2001/cancel",
         "repos/gptme/gptme/actions/runs/2003/cancel",
     ]
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="requires bash")
+def test_lint_typecheck_uses_incremental_mypy_on_pr_and_queue_and_warms_master_cache(
+    tmp_path: Path,
+) -> None:
+    """PR and merge_group run incremental `make typecheck`; schedule warms master cache."""
+    wf = yaml.safe_load((ROOT / ".github/workflows/lint.yml").read_text())
+    triggers = wf[True]
+    assert "push" not in triggers
+    assert "schedule" in triggers
+    assert wf["jobs"]["pre-commit"]["if"] == "github.event_name != 'schedule'"
+    assert wf["jobs"]["zizmor"]["if"] == "github.event_name != 'schedule'"
+
+    steps = wf["jobs"]["typecheck"]["steps"]
+    cache_save = next(s for s in steps if s.get("name") == "Cache mypy")
+    cache_restore = next(
+        s for s in steps if s.get("name") == "Restore mypy cache (merge_group)"
+    )
+    assert cache_save["uses"] == "actions/cache@v6"
+    assert "github.event_name != 'merge_group'" in cache_save["if"]
+    assert cache_restore["uses"] == "actions/cache/restore@v6"
+    assert "github.event_name == 'merge_group'" in cache_restore["if"]
+
+    codecov = next(
+        s for s in steps if s.get("name") == "Upload type coverage to Codecov"
+    )
+    assert "github.event_name == 'schedule'" in codecov["if"]
+    assert "github.event_name == 'workflow_dispatch'" in codecov["if"]
+
+    step = next(s for s in steps if s.get("name") == "Typecheck and check OpenAPI spec")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    invoked = tmp_path / "make.log"
+    stub_make = bin_dir / "make"
+    stub_make.write_text(f'#!/bin/sh\necho "$*" >> {str(invoked)!r}\nexit 0\n')
+    stub_make.chmod(stub_make.stat().st_mode | stat.S_IXUSR)
+
+    clean_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    for event_name, expected_target in (
+        ("pull_request", "typecheck"),
+        ("merge_group", "typecheck"),
+        ("schedule", "typecheck-coverage"),
+        ("workflow_dispatch", "typecheck-coverage"),
+    ):
+        if invoked.exists():
+            invoked.unlink()
+        env = {
+            **clean_env,
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "EVENT_NAME": event_name,
+        }
+        subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", step["run"]],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        targets = set(invoked.read_text().splitlines())
+        assert targets == {"check-openapi", expected_target}, (event_name, targets)

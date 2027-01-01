@@ -427,6 +427,10 @@ class MessageMetadata(TypedDict, total=False):
     panel_hints: list[PanelHint]
     sources: list[SourceDescriptor]  # external context this tool result holds
     tool: str  # tool that produced this result message
+    # Server decision that let this call run without prompting, kept for clients.
+    approval_source: str
+    risk_class: str
+    approval_reason: str
     # "denied": the call did not run (policy block, user skip, aborted edit);
     # "failed": the tool ran and raised or reported failure.
     # Structured signals, never inferred from text.

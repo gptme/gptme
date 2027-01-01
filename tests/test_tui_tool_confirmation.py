@@ -149,3 +149,14 @@ async def test_only_calls_the_allowlist_leaves_open_are_asked(
                 await pilot.pause(0.01)
         assert asked is asks
         assert ((await answer).action.value == "confirm") is not asks
+
+
+@pytest.mark.asyncio
+async def test_confirmation_title_names_the_file():
+    app = ConfirmationApp()
+    async with app.run_test() as pilot:
+        screen = ConfirmScreen(ToolUse("save", ["album.py"], "print()"), None)
+        app.push_screen(screen)
+        await pilot.pause()
+        title = str(screen.query_one("#confirm-title", Static).render())
+        assert title == "Execute save on album.py?"

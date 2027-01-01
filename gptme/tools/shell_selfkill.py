@@ -1646,14 +1646,14 @@ def find_self_kill(cmd: str) -> str | None:
     protected: _Protected = functools.cache(protected_pids)
     from ..guards._bash_parse import without_closes
 
-    # The parser loses words after a closed descriptor, so read it without too.
-    unclosed = without_closes(cmd.encode(errors="surrogateescape")).decode(
-        errors="surrogateescape"
-    )
     # Shared, so a text that is the same in both readings is checked once.
     seen: set[tuple[str, int, bool]] = set()
     budget = _ScanBudget()
     try:
+        # The parser loses words after a closed descriptor, so read it without too.
+        unclosed = without_closes(cmd.encode(errors="surrogateescape")).decode(
+            errors="surrogateescape"
+        )
         for reading in dict.fromkeys([cmd, unclosed]):
             if found := _find_self_kill_in(
                 reading, protected, seen=seen, budget=budget

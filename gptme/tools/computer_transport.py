@@ -225,7 +225,7 @@ class NativeComputerTransport(ComputerTransport):
             import os
 
             display = os.getenv("DISPLAY", ":1")
-            _run_xdotool(f"mousemove --sync {x} {y}", display)
+            _run_xdotool(f"mousemove {x} {y}", display)
 
     def left_click(self) -> None:
         self._click(1)
@@ -301,7 +301,7 @@ class NativeComputerTransport(ComputerTransport):
             import os
 
             display = os.getenv("DISPLAY", ":1")
-            _run_xdotool(f"mousedown 1 mousemove --sync {x} {y} mouseup 1", display)
+            _run_xdotool(f"mousedown 1 mousemove {x} {y} mouseup 1", display)
 
     def scroll(self, x: int, y: int, direction: str, amount: int = 3) -> None:
         from .computer import (

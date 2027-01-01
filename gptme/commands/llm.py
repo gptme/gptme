@@ -356,20 +356,50 @@ def cmd_tools(ctx: CommandContext):
         # full generation so the provider sees one authoritative tool set.
         tool_format = get_tool_format()
         chat_config = ChatConfig.from_logdir(ctx.manager.logdir)
+        live_chat = get_config().chat
+        live_here = live_chat is not None and live_chat._logdir == ctx.manager.logdir
         resolved_names = [tool.name for tool in get_tools()]
         # Names the user picked, before this load replaces them.
         chosen = [tool.name for tool in new_tools]
-        if spec := relative_tool_selector(chat_config.tools):
+        selection = chat_config.tools
+        if live_here and live_chat is not None:
+            selection = live_chat.tools
+            if (
+                live_chat._tools_before_mode_adjustment is not None
+                and tuple(live_chat.tools or ()) == live_chat._relative_tools
+            ):
+                selection = list(live_chat._tools_before_mode_adjustment)
+        spec = relative_tool_selector(selection)
+        if spec:
             chosen.extend(relative_spec_additions(spec))
-            # Relative saves omit run-specific provenance. Recover it from the
-            # loaded set, not the saved run mode (resume can override that).
+        else:
+            chosen.extend(selection or [])
+        provenance_spec = (
+            relative_tool_selector(live_chat.tools)
+            if live_here and live_chat is not None
+            else spec
+        )
+        if provenance_spec:
+            # Direct init_tools callers can leave the relative spec unresolved
+            # on ChatConfig. Recover its provenance without asking MCP servers.
             _, implicit_watch = resolve_tool_allowlist_spec(
-                spec, interactive=watch_before_load, strict=False
+                provenance_spec,
+                interactive=watch_before_load,
+                include_mcp=False,
+                strict=False,
             )
             chat_config.implicit_watch = implicit_watch and "watch" in resolved_names
-        else:
-            chosen.extend(chat_config.tools or [])
-        if chat_config.tools is None:
+        elif live_here and live_chat is not None:
+            # The loaded run may use a different selection from disk (an env
+            # limit, or settings saved from another frontend). Its provenance
+            # describes the tools this command is about to freeze.
+            implicit_watch = (
+                watch_before_load
+                if live_chat.tools is None
+                else live_chat.implicit_watch
+            )
+            chat_config.implicit_watch = implicit_watch and "watch" in resolved_names
+        elif chat_config.tools is None:
             # Plain defaults: a loaded ``watch`` can only have come from
             # ``init_tools``' interactive default (an explicit ``/tools load
             # watch`` saves a concrete list). Record that provenance before the
@@ -416,8 +446,6 @@ def cmd_tools(ctx: CommandContext):
         # tool, so a non-interactive resume must not drop its watch.
         if any(tool.name == "watch" for tool in new_tools) or "watch" in required:
             chat_config.implicit_watch = False
-        live_chat = get_config().chat
-        live_here = live_chat is not None and live_chat._logdir == ctx.manager.logdir
         if live_here and live_chat is not None and live_chat._tools_for_this_run:
             # The environment limits this run only (resume under
             # GPTME_TOOL_ALLOWLIST): the loaded set is its expansion, not the
@@ -432,6 +460,8 @@ def cmd_tools(ctx: CommandContext):
             if live_here and live_chat is not None:
                 live_chat.tools = persisted_tools.copy()
                 live_chat._relative_tool_spec = None
+                live_chat._tools_before_mode_adjustment = None
+                live_chat._saved_tools_to_persist = None
                 live_chat.implicit_watch = chat_config.implicit_watch
         model = get_default_model()
         if model is None:
@@ -622,8 +652,10 @@ def cmd_tokens(ctx: CommandContext) -> None:
     )
 
     session = gather_session_costs()
-    conversation = gather_conversation_costs(ctx.manager.log.messages)
-    per_step = gather_per_step_costs(ctx.manager.log.messages)
+    # Not .log: after a compaction, that is a summary and what came after it.
+    messages = ctx.manager.history_log.messages
+    conversation = gather_conversation_costs(messages)
+    per_step = gather_per_step_costs(messages)
     display_costs(session, conversation, per_step=per_step)
 
 

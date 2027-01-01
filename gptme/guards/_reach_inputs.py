@@ -1,4 +1,7 @@
-"""What the guard has to read itself: files, ripgrep's config, a new link's target."""
+"""What the guard has to read itself: files, ripgrep's config, a new link's target.
+
+And the programs that print what is in a file.
+"""
 
 import io
 import os
@@ -6,6 +9,16 @@ import stat
 from collections.abc import Iterator
 from pathlib import Path
 
+READERS = frozenset(
+    "cat head tail less more sed awk grep egrep fgrep rgrep ggrep gegrep gfgrep rg ag "
+    # Programs that print a file's bytes or lines in another form.
+    "base64 basenc xxd od hexdump strings nl tac rev cut paste sort uniq fold".split()
+) | {
+    # Those for compressed files print any other file as it is, some only with -f.
+    f"{compression}{program}"
+    for compression in ("z", "gz", "bz", "xz", "lz", "zstd")
+    for program in ("cat", "less", "more", "grep", "egrep", "fgrep")
+}
 _CONFIG_LIMIT = 65536  # characters read from a ripgrep config file
 
 

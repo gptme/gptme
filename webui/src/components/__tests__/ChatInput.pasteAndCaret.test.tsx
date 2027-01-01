@@ -1,5 +1,6 @@
 import '@testing-library/jest-dom';
 import { fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { observable } from '@legendapp/state';
 import { ChatInput } from '../ChatInput';
 
@@ -73,7 +74,7 @@ beforeEach(() => {
 describe('the cursor after an @ completion in the middle of a sentence', () => {
   it.each([
     ['Enter', (box: HTMLElement) => fireEvent.keyDown(box, { key: 'Enter' })],
-    ['a click', () => fireEvent.click(screen.getByText('src/main.py'))],
+    ['a click', () => userEvent.click(screen.getByText('src/main.py'))],
   ])('stays behind the file name when chosen with %s', async (_, choose) => {
     const box = composer();
     box.focus();
@@ -81,9 +82,10 @@ describe('the cursor after an @ completion in the middle of a sentence', () => {
       target: { value: 'look at @ma and explain', selectionStart: 11, selectionEnd: 11 },
     });
     await screen.findByText('src/main.py');
-    choose(box);
+    await choose(box);
 
     expect(box).toHaveValue('look at @src/main.py and explain');
+    expect(box).toHaveFocus();
     expect(box.selectionStart).toBe('look at @src/main.py'.length);
     expect(box.selectionEnd).toBe(box.selectionStart);
   });

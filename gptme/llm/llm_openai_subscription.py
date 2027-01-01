@@ -62,6 +62,7 @@ from .oauth_signin import (
     CANCEL_READ_TIMEOUT_S,
     DeferSave,
     raise_if_cancelled,
+    refresh_file_lock,
 )
 from .openai_responses import (
     _extract_usage_token_counts,
@@ -177,6 +178,7 @@ class SubscriptionAuth:
 
 # Global auth state
 _auth: SubscriptionAuth | None = None
+_auth_lock = threading.Lock()
 
 
 def _generate_pkce() -> tuple[str, str]:
@@ -770,33 +772,32 @@ def get_auth(timeout: float | tuple[float, float] = 30) -> SubscriptionAuth:
     global _auth
     last_refresh_error: Exception | None = None
 
-    if _auth is not None:
-        if time.time() < _auth.expires_at - 300:
+    with _auth_lock:
+        if _auth is not None and time.time() < _auth.expires_at - 300:
             return _auth
 
-        if _auth.refresh_token:
-            try:
-                _auth = _refresh_access_token(_auth.refresh_token, timeout=timeout)
+        with refresh_file_lock(_get_token_storage_path()):
+            # Re-check disk under the file lock in case another process
+            # refreshed the token while we were waiting.
+            stored_auth = _load_tokens()
+            if stored_auth is not None and time.time() < stored_auth.expires_at - 300:
+                _auth = stored_auth
                 return _auth
-            except Exception as e:
-                logger.warning(f"Token refresh failed: {e}")
-                last_refresh_error = e
 
-    stored_auth = _load_tokens()
-    if stored_auth is not None:
-        if time.time() < stored_auth.expires_at - 300:
-            _auth = stored_auth
-            return _auth
-
-        if stored_auth.refresh_token:
-            try:
-                _auth = _refresh_access_token(
-                    stored_auth.refresh_token, timeout=timeout
-                )
-                return _auth
-            except Exception as e:
-                logger.warning(f"Token refresh failed: {e}")
-                last_refresh_error = e
+            # Prefer the on-disk refresh token when present (it may be newer
+            # than a stale in-memory _auth), falling back to in-memory _auth.
+            refresh_token = (
+                stored_auth.refresh_token
+                if stored_auth is not None and stored_auth.refresh_token
+                else (_auth.refresh_token if _auth is not None else None)
+            )
+            if refresh_token:
+                try:
+                    _auth = _refresh_access_token(refresh_token, timeout=timeout)
+                    return _auth
+                except Exception as e:
+                    logger.warning(f"Token refresh failed: {e}")
+                    last_refresh_error = e
 
     if last_refresh_error is not None:
         # A transport error from the OAuth endpoint is transient, like any other
@@ -818,7 +819,9 @@ def get_auth(timeout: float | tuple[float, float] = 30) -> SubscriptionAuth:
             "If persistent, re-authenticate with: gptme auth openai-subscription"
         ) from last_refresh_error
 
-    raise ValueError(
+    from ..credentials import NotSignedInError
+
+    raise NotSignedInError(
         "OpenAI subscription not authenticated.\n"
         "Please run: gptme auth openai-subscription"
     )
@@ -1435,22 +1438,25 @@ def init(config: Any) -> bool:
     """Initialize the OpenAI subscription provider."""
     global _auth
 
-    stored_auth = _load_tokens()
-    if stored_auth is not None:
-        if time.time() < stored_auth.expires_at - 300:
-            _auth = stored_auth
-            logger.info("OpenAI subscription provider initialized with stored tokens")
-            return True
-
-        if stored_auth.refresh_token:
-            try:
-                _auth = _refresh_access_token(stored_auth.refresh_token)
+    with _auth_lock, refresh_file_lock(_get_token_storage_path()):
+        stored_auth = _load_tokens()
+        if stored_auth is not None:
+            if time.time() < stored_auth.expires_at - 300:
+                _auth = stored_auth
                 logger.info(
-                    "OpenAI subscription provider initialized with refreshed token"
+                    "OpenAI subscription provider initialized with stored tokens"
                 )
                 return True
-            except Exception as e:
-                logger.debug(f"Token refresh failed during init: {e}")
+
+            if stored_auth.refresh_token:
+                try:
+                    _auth = _refresh_access_token(stored_auth.refresh_token)
+                    logger.info(
+                        "OpenAI subscription provider initialized with refreshed token"
+                    )
+                    return True
+                except Exception as e:
+                    logger.debug(f"Token refresh failed during init: {e}")
 
     logger.info(
         "OpenAI subscription provider available "

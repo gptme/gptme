@@ -358,6 +358,7 @@ def _collect_live_impl(
         raw_allowlist = tools_from_setting(
             env_allowlist,
             lambda: get_toolchain(None, strict=False, include_mcp=connect_mcp),
+            include_mcp=connect_mcp,
         )
     elif chat_cfg is not None and chat_cfg.tools:
         raw_allowlist = list(chat_cfg.tools)

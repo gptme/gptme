@@ -16,7 +16,7 @@ from ._plugins_migration import (
     find_generated_empty_enabled,
     remember_generated,
 )
-from .models import ProjectConfig, _disable_malformed_mcp_flags
+from .models import AgentConfig, ProjectConfig, _disable_malformed_mcp_flags
 from .trust import withhold_untrusted
 from .user import (
     InvalidConfigError,
@@ -84,6 +84,28 @@ def get_project_config(
 
     # Untrusted projects must not reach MCP spawns, plugin code, [env] or rag.
     return withhold_untrusted(config)
+
+
+def get_agent_config(workspace: Path | None) -> AgentConfig | None:
+    """The ``[agent]`` section of a workspace, for showing who the agent is.
+
+    A name or avatar is not worth failing for: lists of conversations and agents
+    read the config of every agent, and one with a typo must not hide the rest.
+    So an invalid config gives a warning and None here, where
+    :func:`get_project_config` raises.
+    """
+    try:
+        config = get_project_config(workspace, quiet=True)
+    except InvalidConfigError as exc:
+        _warn_unreadable_agent(str(exc))
+        return None
+    return config.agent if config else None
+
+
+@lru_cache(maxsize=64)
+def _warn_unreadable_agent(error: str) -> None:
+    """Warn once per error; the lists are read again every few seconds."""
+    logger.warning("Agent name and settings not available: %s", error)
 
 
 def _blame_project_config(

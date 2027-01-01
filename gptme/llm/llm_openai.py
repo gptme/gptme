@@ -191,13 +191,15 @@ __all__ = [
 
 def _get_provider_api_key(config: Config, provider: Provider, env_var: str) -> str:
     """Resolve a provider key from env/config first, then credentials.toml."""
-    from ..credentials import get_stored_api_key
+    from ..credentials import get_stored_api_key, missing_key_error
 
     api_key = config.get_env(env_var) or get_stored_api_key(str(provider))
     if api_key:
         return api_key
-    raise KeyError(
-        f"Environment variable {env_var} not set in env/config or credentials.toml"
+    raise missing_key_error(
+        env_var,
+        f"Environment variable {env_var} not set in env/config or credentials.toml",
+        str(provider),
     )
 
 
@@ -1054,9 +1056,12 @@ def init(provider: Provider, config: Config):
                 if plugin.api_key_env:
                     api_key = config.get_env(plugin.api_key_env) or ""
                     if not api_key:
-                        raise KeyError(
+                        from ..credentials import missing_key_error
+
+                        raise missing_key_error(
+                            plugin.api_key_env,
                             f"Missing environment variable {plugin.api_key_env} "
-                            f"required by provider plugin {plugin.name!r}"
+                            f"required by provider plugin {plugin.name!r}",
                         )
                 else:
                     # Provider uses no API key (e.g. per-request payment)
@@ -2908,7 +2913,8 @@ def _stream_with_client(
         _degen_emitted = False
         # Native syntax must not reach early tool consumers before the provider
         # confirms completion. Buffer everything after the first call for order.
-        native_pending: list[str] | None = None
+        native_pending: list[str | list[str]] | None = None
+        native_arguments: dict[int, list[str]] = {}
 
         def _emit(
             text: str,
@@ -3075,12 +3081,21 @@ def _stream_with_client(
                         ):
                             func = tool_call.function
                             if isinstance(func, ChoiceDeltaToolCallFunction):
+                                parts = native_arguments.get(tool_call.index)
                                 if func.name:
                                     yield from _emit(
                                         f"\n@{canonical_tool_name(func.name)}({tool_call.id}): "
                                     )
+                                    # Reserve a slot after the header. Parallel calls
+                                    # can finish in a different order than they start.
+                                    parts = []
+                                    native_arguments[tool_call.index] = parts
+                                    native_pending.append(parts)
                                 if func.arguments:
-                                    yield from _emit(func.arguments)
+                                    if parts is None:
+                                        yield from _emit(func.arguments)
+                                    else:
+                                        parts.append(func.arguments)
 
                 # TODO: figure out how to get reasoning summary from OpenAI using Chat Completions API
                 # if delta.type == "response.reasoning_summary.delta":
@@ -3124,7 +3139,10 @@ def _stream_with_client(
                 )
 
         if not _degen_detected and native_pending is not None:
-            completed_native = "".join(native_pending)
+            completed_native = "".join(
+                part if isinstance(part, str) else "".join(part)
+                for part in native_pending
+            )
             native_pending = None
             yield from _emit(completed_native)
 

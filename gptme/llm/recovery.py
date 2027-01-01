@@ -689,6 +689,58 @@ def describe_failed_attempt(error: BaseException) -> str | None:
     return f"Error code: {status} - {reason}" if status and reason else None
 
 
+def is_lost_connection(error: BaseException) -> bool:
+    """Whether the connection was cut or timed out, by the type of the error.
+
+    Also true for an error the provider reported itself if its class derives
+    from a protocol error (``ResponsesStreamError``): check for those first.
+    """
+    import requests
+
+    if isinstance(
+        error,
+        (
+            requests.Timeout,
+            requests.ConnectionError,
+            requests.exceptions.ChunkedEncodingError,
+        ),
+    ):
+        return True
+    if isinstance(
+        error, (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
+    ):
+        return True
+    # Anthropic can use httpx2. Keep it optional and avoid loading SDKs at startup.
+    modules = {(c.__module__ or "").split(".", 1)[0] for c in type(error).__mro__}
+    if "httpx2" in modules:
+        import httpx2
+
+        if isinstance(
+            error,
+            (httpx2.TimeoutException, httpx2.NetworkError, httpx2.RemoteProtocolError),
+        ):
+            return True
+    return bool(modules & {"openai", "anthropic"}) and any(
+        c.__name__ in {"APIConnectionError", "APITimeoutError"}
+        for c in type(error).__mro__
+    )
+
+
+def stream_tail_lost(error: BaseException) -> bool:
+    """Whether only the connection failed, while reading past a finished reply.
+
+    Not when the provider reported a failure of the generation, and not when a
+    Stop or a cancel may have cut the connection itself.
+    """
+    from .openai_responses import ResponsesStreamError
+
+    return (
+        is_lost_connection(error)
+        and not isinstance(error, (ResponsesStreamError, EmptyStreamError))
+        and not retry_wait_aborted()
+    )
+
+
 def is_transient_provider_error(error: BaseException) -> bool:
     """Allowlist actual tagged transport/status failures, not arbitrary SDK errors."""
     if not getattr(error, "_gptme_from_llm_reply", False):
@@ -721,35 +773,10 @@ def is_transient_provider_error(error: BaseException) -> bool:
         # replaying it repeats the same empty answer up to the attempt limit.
         # So does replaying a message that arrived and is empty, for any caller.
         return False
-    if isinstance(
-        error,
-        (
-            requests.Timeout,
-            requests.ConnectionError,
-            requests.exceptions.ChunkedEncodingError,
-        ),
-    ):
+    if is_lost_connection(error):
         return True
-    if isinstance(
-        error, (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
-    ):
-        return True
-    # Anthropic can use httpx2. Keep it optional and avoid loading SDKs at startup.
     modules = {(c.__module__ or "").split(".", 1)[0] for c in type(error).__mro__}
-    if "httpx2" in modules:
-        import httpx2
-
-        if isinstance(
-            error,
-            (httpx2.TimeoutException, httpx2.NetworkError, httpx2.RemoteProtocolError),
-        ):
-            return True
     sdk = bool(modules & {"openai", "anthropic"})
-    if sdk and any(
-        c.__name__ in {"APIConnectionError", "APITimeoutError"}
-        for c in type(error).__mro__
-    ):
-        return True
     status_error = isinstance(error, (requests.HTTPError, httpx.HTTPStatusError)) or sdk
     if "httpx2" in modules:
         import httpx2

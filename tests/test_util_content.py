@@ -1,5 +1,9 @@
 """Tests for gptme.util.content — message command detection and content summarization."""
 
+import time
+
+import pytest
+
 from gptme.util.content import extract_content_summary, is_message_command
 
 # ──────────────────────────────────────────────
@@ -242,3 +246,18 @@ $(echo "debug output")
     def test_removes_xml_tags_with_mixed_case(self) -> None:
         content = "Before <Note>Book</note> After"
         assert extract_content_summary(content) == "Before After"
+
+    @pytest.mark.parametrize(
+        "filler",
+        ["<p>text<br>\n" * 10_000, " " * 25_000],
+        ids=["unclosed-tags", "whitespace"],
+    )
+    def test_long_text_is_summarized_quickly(self, filler: str) -> None:
+        """Both took seconds when the time grew with the square of the length."""
+        content = f"Before {filler}<think>hidden</think> After"
+        start = time.process_time()
+        result = extract_content_summary(content, max_words=20_000)
+        assert time.process_time() - start < 1
+        assert result.startswith("Before ")
+        assert result.endswith(" After")
+        assert "hidden" not in result

@@ -1432,6 +1432,7 @@ def llm_generate(
     prev_quiet = console.quiet
     try:
         with redirect_stderr(stderr_capture):
+            from ..credentials import MissingKeyError  # fmt: skip
             from ..init import init  # fmt: skip
             from ..llm import (  # fmt: skip
                 _chat_complete,
@@ -1439,6 +1440,7 @@ def llm_generate(
                 get_provider_from_model,
                 init_llm,
             )
+            from ..llm.llm_gptme import GptmeAuthError  # fmt: skip
             from ..llm.models import get_default_model  # fmt: skip
             from ..message import Message  # fmt: skip
 
@@ -1449,7 +1451,7 @@ def llm_generate(
                 init(
                     model, interactive=False, tool_allowlist=[], tool_format="markdown"
                 )
-            except ValueError as e:
+            except (ValueError, MissingKeyError, GptmeAuthError) as e:
                 raise click.UsageError(str(e)) from e
 
             # Get model or use default
@@ -1465,7 +1467,7 @@ def llm_generate(
             try:
                 provider = get_provider_from_model(model)
                 init_llm(provider)
-            except ValueError as e:
+            except (ValueError, MissingKeyError, GptmeAuthError) as e:
                 raise click.UsageError(str(e)) from e
     finally:
         console.quiet = prev_quiet
