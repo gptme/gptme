@@ -274,12 +274,12 @@ def test_get_model_openrouter_subprovider_suffix_not_in_static():
         ("anthropic", "claude-sonnet-5-5"),
         ("gemini", "gemini-4-hydrogen"),
         ("openrouter", "deepseek/deepseek-v4.1-flash"),
-        ("xai", "grok-4.6"),
+        ("xai", "grok-4.7"),
         ("deepseek", "deepseek-flash"),
         ("groq", "openai/gpt-oss-120b"),
         ("moonshot", "kimi-k3.1-pro"),
         ("openai-subscription", "gpt-6-astra"),
-        ("grok-subscription", "grok-4.6"),
+        ("grok-subscription", "grok-4.7"),
     ],
 )
 def test_get_recommended_model(provider, expected_model):
@@ -752,7 +752,7 @@ class TestClosestModelMatch:
     def test_next_major_borrows_newest_of_nearest_major(self):
         """Across a major gap, borrow the newest release of that major.
 
-        Component-wise distance ranks grok-4 (1, 0) ahead of grok-4.6 (1, 6)
+        Component-wise distance ranks grok-4 (1, 0) ahead of grok-4.7 (1, 7)
         and gpt-6-sol ahead of gpt-6.3-astra.
         """
         grok = get_model("xai/grok-5")
@@ -834,7 +834,7 @@ class TestClosestModelMatch:
         assert props["price_output"] == 1.2
 
     def test_fast_tier_borrows_fast_card(self, monkeypatch):
-        """fast is a tier: a current fast model is a better match than grok-4.6."""
+        """fast is a tier: a current fast model is a better match than grok-4.7."""
         card = {**MODELS["xai"]["grok-4.3"], "price_input": 0.2, "context": 2_000_000}
         monkeypatch.setitem(MODELS["xai"], "grok-4.4-fast", card)
         fast = get_model("xai/grok-5-fast")
@@ -845,7 +845,7 @@ class TestClosestModelMatch:
     def test_fast_name_without_a_current_fast_model(self):
         """xAI has retired its fast models, so the newest one is the estimate."""
         fast = get_model("xai/grok-5-fast")
-        newest = get_model("xai/grok-4.6")
+        newest = get_model("xai/grok-4.7")
         assert fast.price_input == newest.price_input
         assert fast.context == newest.context
 
@@ -870,7 +870,7 @@ class TestClosestModelMatch:
         _logged_warnings.clear()
         with caplog.at_level(logging.WARNING):
             get_model("xai/grok-5")
-        assert "using metadata from grok-4.6" in caplog.text
+        assert "using metadata from grok-4.7" in caplog.text
 
     @patch(
         "gptme.llm.models.listing._get_models_for_provider",

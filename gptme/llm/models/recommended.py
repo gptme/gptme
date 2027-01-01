@@ -34,8 +34,8 @@ RECOMMENDED_MODELS: dict[str, str] = {
     # 2026-09-17). See docs/providers-supported.rst "Choosing a subprovider".
     "openrouter": "deepseek/deepseek-v4.1-flash",
     "gemini": "gemini-4-hydrogen",
-    "xai": "grok-4.6",
-    "grok-subscription": "grok-4.6",
+    "xai": "grok-4.7",
+    "grok-subscription": "grok-4.7",
     # Billing verified 2026-10-26: production messages v141 charges $2/$10 per
     # million tokens for this path. Smoke test (streaming + tool call) passed.
     "gptme": "openrouter/anthropic/claude-sonnet-5.5",
