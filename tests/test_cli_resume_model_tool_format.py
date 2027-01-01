@@ -36,6 +36,12 @@ def isolate(tmp_path_factory, monkeypatch):
             "GPTME_TOOL_FORMAT",
             "TOOL_ALLOWLIST",
             "GPTME_TOOL_ALLOWLIST",
+            "NO_WORKSPACE",
+            "GPTME_NO_WORKSPACE",
+            "CONTEXT",
+            "GPTME_CONTEXT",
+            "AGENT_PROFILE",
+            "GPTME_AGENT_PROFILE",
         ):
             monkeypatch.delenv(k, raising=False)
     import gptme.config as config_module
@@ -206,7 +212,14 @@ def _run_cli(
         "XDG_STATE_HOME": str(tmp_path / "state"),
         "GPTME_LOGS_HOME": str(tmp_path / "logs"),
     }
-    for k in ("MODEL", "TOOL_FORMAT", "TOOL_ALLOWLIST", "AGENT_PROFILE"):
+    for k in (
+        "MODEL",
+        "TOOL_FORMAT",
+        "TOOL_ALLOWLIST",
+        "AGENT_PROFILE",
+        "NO_WORKSPACE",
+        "CONTEXT",
+    ):
         env.pop(f"GPTME_{k}", None)
         env.pop(k, None)
     env.update(extra_env or {})
@@ -1467,3 +1480,76 @@ def test_tui_resume_tells_the_model_about_tools(tmp_path):
     context = _provider_context(tmp_path)
     assert "## read" in context
     assert "## save" not in context
+
+
+def test_cli_resume_entering_a_profile_with_tools_keeps_them_despite_env(tmp_path):
+    """The env limits this run; the profile being entered keeps its own tools."""
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    (profiles / "custom.toml").write_text(
+        'name = "custom"\ndescription = "Tools of its own"\ntools = ["read"]\n'
+    )
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "explorer", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+
+    moved = _run_cli(
+        tmp_path,
+        "--agent-profile",
+        "custom",
+        "again",
+        tools=None,
+        extra_env={"GPTME_TOOL_ALLOWLIST": "none"},
+    )
+    assert moved.returncode == 0, moved.stderr
+    assert _saved(logdir)["agent_profile"] == "custom"
+    assert _saved(logdir)["tools"] == ["read"]
+
+    resumed = _run_cli(tmp_path, "once more", tools=None)
+    assert resumed.returncode == 0, resumed.stderr
+    assert _saved(logdir)["tools"] == ["read"]
+    context = _provider_context(tmp_path)
+    assert "EXPLORER mode" not in context
+    assert "## save" not in context
+
+
+def test_failed_start_after_leaving_a_profile_restores_it(tmp_path):
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "explorer", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+    before = _saved(logdir)
+    assert before["agent_profile"] == "explorer"
+
+    failed = _run_cli(
+        tmp_path,
+        "--agent-profile",
+        "default",
+        "-m",
+        "no-such-provider/x",
+        "again",
+        tools=None,
+    )
+    assert failed.returncode == 2, failed.stderr
+    # The unfinished change is undone, not half-applied.
+    assert _saved(logdir)["agent_profile"] == "explorer"
+    assert _saved(logdir)["tools"] == before["tools"]
+
+    # So the retry still sees a change, and replaces the prompt.
+    retry = _run_cli(tmp_path, "--agent-profile", "default", "again", tools=None)
+    assert retry.returncode == 0, retry.stderr
+    assert "EXPLORER mode" not in _provider_context(tmp_path)
+    assert _saved(logdir)["agent_profile"] == "default"
+
+
+def test_context_regression_ignores_inherited_no_workspace(tmp_path, monkeypatch):
+    monkeypatch.setenv("GPTME_NO_WORKSPACE", "1")
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "AGENTS.md").write_text("WORKSPACE-MARKER\n")
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi")
+    assert first.returncode == 0, first.stderr
+    assert "WORKSPACE-MARKER" in _provider_context(tmp_path)

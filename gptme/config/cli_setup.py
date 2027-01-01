@@ -355,7 +355,14 @@ def setup_config_from_cli(
         old_name = existing_chat_config.agent_profile
         old = get_profile(old_name) if old_name and old_name != agent_profile else None
         if old and old.tools is not None and saved_tools == _saved_form(old.tools):
-            saved_tools, left_profile_tools = None, True
+            # The profile being entered keeps its own tools, whatever limits this
+            # run: an environment override must not leave the conversation with
+            # no saved tools (and so the defaults) on the next plain resume.
+            new = get_profile(agent_profile)
+            saved_tools = (
+                _saved_form(new.tools) if new and new.tools is not None else None
+            )
+            left_profile_tools = True
     # TOOL_ALLOWLIST (env or [env]) is documented to accept the same syntax as
     # --tools ("+x", "-x", "none"), so parse it with the same parser. It still
     # ranks below the CLI flag and below a resumed conversation's tools.
@@ -691,7 +698,18 @@ def setup_config_from_cli(
     # A saved config with an empty log is a first start that failed. There is no
     # conversation to keep on its old model, and no replacement prompt follows.
     log_file = logdir / "conversation.jsonl"
-    if cli_model_changed and log_file.exists() and log_file.stat().st_size > 0:
+    # A changed profile is saved before startup too (with its tools), so a start
+    # that fails must put the old one back like the model.
+    profile_changed = bool(
+        agent_profile
+        and existing_chat_config is not None
+        and existing_chat_config.agent_profile != agent_profile
+    )
+    if (
+        (cli_model_changed or profile_changed)
+        and log_file.exists()
+        and log_file.stat().st_size > 0
+    ):
         config._cli_resume_undo = existing_chat_config
     if existing_chat_config is not None:
         # The server leaves a defaulted format unsaved; name the one it used.

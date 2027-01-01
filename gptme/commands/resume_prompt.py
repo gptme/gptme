@@ -191,6 +191,11 @@ def undo_unfinished_model_switch() -> None:
         if saved.model != config.chat.model:
             return  # someone else switched it since
         saved.model, saved.tool_format = before.model, before.tool_format
+        if saved.agent_profile != before.agent_profile:
+            # The profile and the tools it brought were saved with the switch.
+            saved.agent_profile = before.agent_profile
+            saved.tools = before.tools
+            saved.implicit_watch = before.implicit_watch
         saved.save()
     except (OSError, ValueError) as e:
         logger.warning("Could not restore the conversation's model: %s", e)
