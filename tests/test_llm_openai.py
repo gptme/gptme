@@ -4700,7 +4700,7 @@ class TestRecordUsageCacheTokens:
         assert metadata["usage"]["input_tokens"] == 700
         assert metadata["usage"]["output_tokens"] == 120
         assert metadata["usage"]["cache_read_tokens"] == 200
-        assert "cache_creation_tokens" not in metadata["usage"]
+        assert metadata["usage"]["cache_creation_tokens"] == 0
 
 
 @pytest.mark.parametrize(

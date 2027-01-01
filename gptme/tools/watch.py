@@ -8,6 +8,7 @@ server session exists, else queued and drained at STEP_PRE.
 Design: knowledge/design/2026-09-10-gptme-monitors-and-completion-events.md
 """
 
+import atexit
 import codecs
 import io
 import logging
@@ -17,11 +18,13 @@ import re
 import select
 import shlex
 import shutil
+import signal
 import subprocess
 import threading
 import time
 from collections import deque
-from collections.abc import Generator
+from collections.abc import Callable, Generator
+from concurrent.futures import Future
 from contextvars import copy_context
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -95,7 +98,9 @@ class Watch:
     cancelled: bool = False
     fired: bool = False
     logdir: Path | None = None  # routing key: conversation logdir at arm time
-    proc: subprocess.Popen | None = None  # set for run/stream; killed on cancel
+    proc: subprocess.Popen | None = None  # the latest command; killed on cancel
+    # `proc`, and earlier `until` probes that left something running
+    procs: list[subprocess.Popen] = field(default_factory=list)
     # Session workspace at arm time. Commands run here, not in the process cwd:
     # a server shares one process (and one cwd) across conversations, and the
     # until-poller re-spawns from a thread outside the session's context.
@@ -180,22 +185,137 @@ def _get(watch_id: str, logdir: Path | None = None) -> Watch:
     return watch
 
 
-def _kill_proc(proc: subprocess.Popen | None) -> None:
-    """Best-effort terminate then kill a child, so no worker outlives cancel."""
-    if proc is None or proc.poll() is not None:
-        return
-    try:
-        proc.terminate()
+def _start(
+    watch: Watch, command: str, *, stderr: int = subprocess.STDOUT, **kwargs
+) -> subprocess.Popen[str] | None:
+    """Start a watched command in a session of its own; None once cancelled.
+
+    The terminal sends Ctrl-C to gptme's whole process group. Interrupting an
+    answer must not end a command that was started to run in the background.
+
+    Call it on the watch's own thread: a Ctrl-C lands on the thread that arms
+    the watch, and could leave a command running that nothing knows about.
+    """
+    from .shell import _record_shell_pgid
+
+    # Under the lock, so whoever cancels sees this command or prevents it.
+    with watch.lock:
+        if watch.cancelled:
+            return None
+        proc = subprocess.Popen(
+            command,
+            shell=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=stderr,
+            text=True,
+            errors="replace",
+            cwd=watch.cwd,
+            start_new_session=os.name == "posix",
+            **kwargs,
+        )
+        watch.proc = proc
+        watch.procs = [p for p in watch.procs if _group_left(p)] + [proc]
+    _record_shell_pgid(proc.pid)
+    return proc
+
+
+def _signal_proc(proc: subprocess.Popen, *, force: bool = False) -> None:
+    """Signal a command and, if it leads its own process group, its children.
+
+    ``shell=True`` puts a shell in between; signalling only that one leaves the
+    command itself running.
+    """
+    leads_group = False
+    if os.name == "posix":
         try:
-            proc.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+            leads_group = proc.poll() is not None or os.getpgid(proc.pid) == proc.pid
+        except ProcessLookupError:
+            leads_group = True  # It ended just now; its children keep the group.
+    if leads_group:
+        os.killpg(proc.pid, signal.SIGKILL if force else signal.SIGTERM)
+    elif force:
+        proc.kill()
+    else:
+        proc.terminate()
+
+
+def _group_left(proc: subprocess.Popen) -> bool:
+    """Whether the command, or anything in the group it led, still runs."""
+    if proc.poll() is None:
+        return True
+    if os.name != "posix":
+        return False
+    try:
+        os.kill(proc.pid, 0)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        return False
+    else:
+        return False  # The command was reaped, so its PID is another process now.
+    try:
+        os.killpg(proc.pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def _kill_procs(procs: list[subprocess.Popen]) -> None:
+    """Best-effort terminate then kill commands, so no worker outlives cancel.
+
+    All get SIGTERM first and share one wait: one after the other, a few that
+    ignore it would take longer than a closing terminal leaves gptme.
+    """
+
+    def signal_left(*, force: bool) -> None:
+        for proc in left:
             try:
-                proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                pass
-    except Exception:
-        logger.debug("failed to kill watched process", exc_info=True)
+                _signal_proc(proc, force=force)
+            except Exception:
+                logger.debug("failed to kill watched process", exc_info=True)
+
+    left = [proc for proc in procs if _group_left(proc)]
+    signal_left(force=False)
+    end = time.monotonic() + 2
+    while left and time.monotonic() < end:
+        time.sleep(0.02)
+        left = [proc for proc in left if _group_left(proc)]
+    signal_left(force=True)
+    end = time.monotonic() + 2
+    for proc in left:
+        try:
+            proc.wait(timeout=max(0, end - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def _kill_proc(proc: subprocess.Popen | None) -> None:
+    if proc is not None:
+        _kill_procs([proc])
+
+
+def _mark_cancelled(watch: Watch) -> list[subprocess.Popen]:
+    """Let no further command start; returns those that may still run."""
+    with watch.lock:
+        watch.cancelled = True
+        watch.cancel_event.set()
+        return list(watch.procs)
+
+
+def _cancel(watch: Watch) -> None:
+    """Cancel a watch and stop everything its commands left running."""
+    _kill_procs(_mark_cancelled(watch))
+
+
+def _stop_watches() -> None:
+    """Stop what the watches started, as gptme does with background shell jobs."""
+    with _watches_lock:
+        watches = list(_watches.values())
+    _kill_procs([proc for w in watches for proc in _mark_cancelled(w)])
+
+
+atexit.register(_stop_watches)
 
 
 def _close_stdout(proc: subprocess.Popen | None) -> None:
@@ -492,17 +612,9 @@ def _poll_until(watch: Watch, command: str, every: float) -> None:
         if watch.deadline is not None and time.time() > watch.deadline:
             _expire(watch, f"expired without condition met ({watch.description})")
             return
-        proc = subprocess.Popen(
-            command,
-            shell=True,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            errors="replace",
-            cwd=watch.cwd,
-        )
-        watch.proc = proc
+        proc = _start(watch, command)
+        if proc is None:
+            return
         # Retain only the displayed prefix, but drain the pipe continuously so
         # verbose probes cannot block on stdout or accumulate in communicate().
         assert proc.stdout is not None
@@ -910,14 +1022,53 @@ def _poll_tmux(
         watch.cancel_event.wait(timeout=0.5)
 
 
-def _spawn(watch: Watch, target, *args) -> "Message":
-    _register(watch)
+def _start_and_poll(
+    watch: Watch,
+    started: "Future[None]",
+    poll: Callable[[Watch, subprocess.Popen[str]], None],
+    command: str,
+    **kwargs,
+) -> None:
+    """Start the command of a `run` or `stream`, say how that went, and follow it."""
+    try:
+        proc = _start(watch, command, **kwargs)
+    except BaseException as exc:
+        started.set_exception(exc)
+        return
+    started.set_result(None)
+    if proc is not None:
+        poll(watch, proc)
+
+
+def _spawn(
+    watch: Watch, target, *args, started: "Future[None] | None" = None, **kwargs
+) -> "Message":
+    """Arm a watch on a thread of its own.
+
+    With ``started``, wait until the command runs. If it can't start, raise the
+    error here and forget the watch, instead of calling it armed.
+    """
     context = copy_context()
+    if started is not None:
+        args = (started, *args)
     t = threading.Thread(
-        target=context.run, args=(_watch_thread, watch, target, *args), daemon=True
+        target=context.run,
+        args=(_watch_thread, watch, target, *args),
+        kwargs=kwargs,
+        daemon=True,
     )
     watch.thread = t
-    t.start()
+    try:
+        _register(watch)
+        t.start()
+        if started is not None:
+            started.result()
+    except BaseException as exc:  # also Ctrl-C: leave nothing half started
+        _cancel(watch)
+        if isinstance(exc, Exception):
+            with _watches_lock:
+                _watches.pop(watch.id, None)
+        raise
     return Message(
         "system",
         (
@@ -928,9 +1079,9 @@ def _spawn(watch: Watch, target, *args) -> "Message":
     )
 
 
-def _watch_thread(watch: Watch, target, *args) -> None:
+def _watch_thread(watch: Watch, target, *args, **kwargs) -> None:
     try:
-        target(watch, *args)
+        target(watch, *args, **kwargs)
     except Exception as exc:
         if not watch.cancelled:
             try:
@@ -1517,13 +1668,9 @@ def _watch(
         if not rest:
             raise ValueError("usage: watch cancel <id>")
         w = _get(rest[0], logdir)
-        with w.lock:
-            w.cancelled = True
-            w.cancel_event.set()
-            proc = w.proc
         # A cancelled run/stream worker is blocked in communicate/readline;
         # kill the child so the daemon thread and its pipes are released.
-        _kill_proc(proc)
+        _cancel(w)
         return Message("system", f"Cancelled watch {w.id}.")
 
     if verb == "wait":
@@ -1592,32 +1739,19 @@ def _watch(
         if verb == "until":
             every = _parse_duration(opts.get("every", "30s"))
             return _spawn(w, _poll_until, command, every)
+        started: Future[None] = Future()
+        traced = _traced_command(command, logdir, w.cwd)
         if verb == "run":
-            proc = subprocess.Popen(
-                _traced_command(command, logdir, w.cwd),
-                shell=True,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                errors="replace",
-                cwd=w.cwd,
-            )
-            w.proc = proc
-            return _spawn(w, _poll_run, proc)
-        proc = subprocess.Popen(
-            _traced_command(command, logdir, w.cwd),
-            shell=True,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
+            return _spawn(w, _start_and_poll, _poll_run, traced, started=started)
+        return _spawn(
+            w,
+            _start_and_poll,
+            _poll_stream,
+            traced,
+            started=started,
             stderr=subprocess.DEVNULL,
-            text=True,
-            errors="replace",
             bufsize=1,
-            cwd=w.cwd,
         )
-        w.proc = proc
-        return _spawn(w, _poll_stream, proc)
 
     if verb == "tmux":
         opts, positional = _parse_opts(rest, _watch_opt_names_for(verb))
@@ -1689,9 +1823,9 @@ tool = ToolSpec(
         "- `watch timer 10m [desc]`: fire once after a duration (ScheduleWakeup)\n"
         "- `watch tmux <session> --pattern <re> --stable 5s`: fire on pane match/stability\n"
         "- `watch list`\n"
-        "- `watch cancel <id>`: disarm. For `run`/`stream`, also stop the child "
-        "we spawned (otherwise the worker and pipes leak). `until`/`timer`/`tmux` "
-        "have no long-lived child to kill.\n"
+        "- `watch cancel <id>`: disarm, and stop everything its command started, also "
+        "what a finished `run` or `until` command left in the background. Exiting "
+        "gptme does the same, so start a server that should stay up outside `watch`.\n"
         "- `watch wait <id> [timeout]`: blocking observation-only wait; never kills.\n"
         "Verb options: --timeout on run/until/stream/timer/tmux (unit "
         "required: 30s, 5m — a bare `--timeout 30` stays on the command, so "

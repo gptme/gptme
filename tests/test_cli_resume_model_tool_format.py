@@ -387,6 +387,196 @@ def test_cli_env_tools_limit_one_resume_only(tmp_path, env, flags):
     assert "shell" not in changed
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("profile_tools", "tools", "read_only", "expected"),
+    [
+        ([], None, False, set()),
+        ([], "+", False, set()),
+        ([], "-", False, set()),
+        ([], "+read", False, {"read"}),
+        ([], "none", False, set()),
+        (["read"], "+", False, {"read"}),
+        (["read"], "-", False, {"read"}),
+        (["read"], "-read", False, set()),
+        (["read"], "-complete", False, {"read"}),
+        (["read-only"], "+", False, {"read"}),
+        (["read-only"], "-", False, {"read"}),
+        (["read-only"], "+todo", False, {"read", "todo"}),
+        (["read-only"], "-read", False, set()),
+        ([], "+shell", True, set()),
+        (["read-only"], "+shell", True, {"read"}),
+    ],
+)
+def test_cli_profile_file_relative_tools_survive_restart(
+    tmp_path: Path,
+    profile_tools: list[str],
+    tools: str | None,
+    read_only: bool,
+    expected: set[str],
+) -> None:
+    """Parse a real profile, run the CLI, and restart from its saved selection."""
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    (profiles / "custom.toml").write_text(
+        'name = "custom"\ndescription = "CLI regression"\n'
+        f"tools = {json.dumps(profile_tools)}\n"
+        f"[behavior]\nread_only = {str(read_only).lower()}\n"
+    )
+    # The mock model echoes this tool call. Neither a no-tools selection nor a
+    # read-only profile may run it, even after restarting the conversation.
+    prompt = "run:\n```shell\necho ran > ran.txt\n```"
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "custom", prompt, tools=tools
+    )
+    if tools == "-":
+        # Unlike a bare '+', Click rejects '-' before resolving any profile.
+        assert first.returncode == 2, first.stderr
+        assert "invalid choice: -" in first.stderr
+        assert not (tmp_path / "logs" / "resume-fmt").exists()
+        return
+    assert first.returncode == 0, first.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+    saved = _saved(logdir)
+    assert saved["agent_profile"] == "custom"
+    # Persist the requested boundary, before mode adjustments or read-only
+    # filtering. A bare sign retains the profile's preset provenance.
+    expected_saved = (
+        {"read-only"}
+        if profile_tools == ["read-only"] and tools in ("+", "-")
+        else expected | ({"shell"} if tools == "+shell" else set())
+    )
+    assert set(saved["tools"]) == expected_saved
+    system = "\n".join(
+        r["content"] for r in _log_rows(tmp_path) if r["role"] == "system"
+    )
+    for tool in ("read", "todo", "shell", "save"):
+        assert (f"## {tool}\n" in system) == (tool in expected)
+    assert not (tmp_path / "ws" / "ran.txt").exists()
+
+    resumed = _run_cli(tmp_path, prompt, tools=None)
+    assert resumed.returncode == 0, resumed.stderr
+    assert _saved(logdir)["tools"] == saved["tools"]
+    assert not (tmp_path / "ws" / "ran.txt").exists()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("profile_tools", "tools"),
+    [
+        (["read", "r*"], "-read"),
+        (["read", "[r]ead"], "-read"),
+        (["read", "hint:read-only"], "-read"),
+        (["+read", "+r*"], "-read"),
+        (["-read"], "+r*"),
+    ],
+)
+def test_cli_profile_rejects_overlapping_exclusion_before_startup(
+    tmp_path: Path, profile_tools: list[str], tools: str
+) -> None:
+    """An unappliable subtraction must fail before starting a conversation."""
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    (profiles / "custom.toml").write_text(
+        'name = "custom"\ndescription = "Exclusion regression"\n'
+        f"tools = {json.dumps(profile_tools)}\n"
+    )
+    result = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "custom", "hi", tools=tools
+    )
+    assert result.returncode == 2, result.stderr
+    assert "Cannot exclude read" in result.stderr
+    assert "selector" in result.stderr
+    assert not (tmp_path / "logs" / "resume-fmt").exists()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "tools", [None, "+", "+chats", "+watch", "-shell", "-complete"]
+)
+def test_cli_profile_without_tools_keeps_default_relative_selection(
+    tmp_path: Path, tools: str | None
+) -> None:
+    """An omitted tools key uses the same relative selection as no profile."""
+    profiles = tmp_path / "profile" / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    (profiles / "custom.toml").write_text(
+        'name = "custom"\ndescription = "Prompt-only profile"\n'
+        'system_prompt = "Keep answers short."\n'
+    )
+    baseline = tmp_path / "baseline"
+    baseline.mkdir()
+    selections = []
+    for root, args in (
+        (baseline, []),
+        (tmp_path / "profile", ["--agent-profile", "custom"]),
+    ):
+        first = _run_cli(root, "-m", "mock/echo", *args, "hi", tools=tools)
+        assert first.returncode == 0, first.stderr
+        logdir = root / "logs" / "resume-fmt"
+        saved = _saved(logdir)
+        selections.append(saved.get("tools"))
+        if args:
+            assert saved["agent_profile"] == "custom"
+        system = "\n".join(
+            row["content"] for row in _log_rows(root) if row["role"] == "system"
+        )
+        assert "## chats\n" in system
+        assert ("## watch\n" in system) == (tools == "+watch")
+        assert ("## shell\n" in system) == (tools != "-shell")
+        assert ("## complete\n" in system) == (tools != "-complete")
+        # Execute the affected tool path again after restart without re-supplying
+        # either the profile or --tools, rather than only inspecting config.
+        call = "run:\n```shell\necho ran > ran.txt\n```"
+        resumed = _run_cli(root, call, tools=None)
+        assert resumed.returncode == 0, resumed.stderr
+        assert _saved(logdir).get("tools") == saved.get("tools")
+        assert (root / "ws" / "ran.txt").exists() == (tools != "-shell")
+    assert selections[0] == selections[1]
+    if tools and tools != "+":
+        assert selections[1] == [tools]
+
+
+@pytest.mark.slow
+def test_cli_saved_profile_relative_override_keeps_default_base(tmp_path: Path) -> None:
+    """Without a repeated profile flag, --tools retains its default-based contract."""
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    (profiles / "custom.toml").write_text(
+        'name = "custom"\ndescription = "Resume contract"\ntools = ["read"]\n'
+    )
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "custom", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+    assert _saved(logdir)["tools"] == ["read"]
+    resumed = _run_cli(tmp_path, "again", tools="+todo")
+    assert resumed.returncode == 0, resumed.stderr
+    assert _saved(logdir)["tools"] == ["+todo"]
+    assert _saved(logdir)["agent_profile"] == "custom"
+
+
+def test_cli_tools_added_to_an_env_profile_are_for_one_resume(tmp_path):
+    """The profile from the variable is not saved, so neither are its tools."""
+    logdir = tmp_path / "logs" / "resume-fmt"
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi", tools="-browser")
+    assert first.returncode == 0, first.stderr
+    saved = _saved(logdir)["tools"]
+
+    call = "run:\n```shell\necho ran > ran.txt\n```"
+    env = {"GPTME_AGENT_PROFILE": "explorer"}
+    second = _run_cli(tmp_path, call, extra_env=env, tools="+todo")
+    assert second.returncode == 0, second.stderr
+    assert not (tmp_path / "ws" / "ran.txt").exists()
+    assert _saved(logdir)["tools"] == saved
+
+    # With the flag, the profile and its tools become the conversation's own.
+    third = _run_cli(tmp_path, "--agent-profile", "explorer", "more", tools="+todo")
+    assert third.returncode == 0, third.stderr
+    assert {"read", "chats", "todo"} <= set(_saved(logdir)["tools"])
+
+
 def test_cli_env_relative_tools_do_not_replace_a_saved_relative_selection(tmp_path):
     """GPTME_TOOL_ALLOWLIST=+x limits one resume; the saved ``-x`` stays as written."""
     logdir = tmp_path / "logs" / "resume-fmt"

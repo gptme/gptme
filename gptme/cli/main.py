@@ -58,7 +58,6 @@ from .piped_input import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from types import FrameType
 
     from click.shell_completion import CompletionItem
 
@@ -1147,12 +1146,14 @@ def main(
             ctx.get_parameter_source("tool_allowlist") == ParameterSource.DEFAULT
             and selected_profile.tools is not None
         ):
-            tool_allowlist = tuple(selected_profile.tools)
+            # An empty list allows no tools, it does not mean "use the defaults"
+            tool_allowlist = tuple(selected_profile.tools) or ("none",)
 
     # Convert tool_allowlist from tuple to string or None
     # Use get_parameter_source to distinguish between default (None) and explicit empty list
 
     tool_allowlist_str: str | None
+    tools_from_profile = False
     if (
         ctx.get_parameter_source("tool_allowlist") == ParameterSource.DEFAULT
         and not selected_profile
@@ -1167,6 +1168,22 @@ def main(
             tool_allowlist_str = parse_tool_specs(tool_allowlist)
         except ValueError as e:
             raise click.UsageError(str(e)) from e
+        # With a profile, +tool and -tool change the profile's list
+        if (
+            ctx.get_parameter_source("tool_allowlist") != ParameterSource.DEFAULT
+            and selected_profile
+            and selected_profile.tools is not None
+            and (tool_allowlist_str is None or tool_allowlist_str[:1] in ("+", "-"))
+        ):
+            tools_from_profile = True
+            from ..tools._allowlist import apply_spec_to_profile_tools
+
+            try:
+                tool_allowlist_str = apply_spec_to_profile_tools(
+                    tool_allowlist_str, selected_profile.tools
+                )
+            except ValueError as e:
+                raise click.UsageError(f"Profile '{agent_profile}': {e}") from e
     else:
         # User explicitly provided empty list (e.g., no -t flags with multiple=True)
         tool_allowlist_str = None
@@ -1182,6 +1199,8 @@ def main(
     )
     tools_for_this_run = (
         ctx.get_parameter_source(tools_param) == ParameterSource.ENVIRONMENT
+        # --tools +x on top of a GPTME_AGENT_PROFILE profile
+        or (tools_from_profile and persisted_agent_profile is None)
     )
 
     if not show_version:
@@ -1275,7 +1294,8 @@ def main(
     from ..tools.mcp_adapter import close_mcp_clients
     from ..util.context import md_codeblock
     from ..util.interrupt import (
-        CliTermination,
+        TERMINATION_CLEANUP_S,
+        ending_on_termination,
         handle_keyboard_interrupt,
         set_interruptible,
     )
@@ -1772,39 +1792,32 @@ def main(
     set_interruptible()  # prepare, user should be able to Ctrl+C until user prompt ready
     signal.signal(signal.SIGINT, handle_keyboard_interrupt)
 
-    # Default SIGTERM skips Python cleanup, leaving detached shell jobs alive.
-    # Scope graceful termination to CLI chat; library/server hosts own signals.
-    def handle_sigterm(signum: int, frame: FrameType | None) -> None:
-        raise CliTermination(128 + signum)
-
-    previous_sigterm = signal.getsignal(signal.SIGTERM)
-    if previous_sigterm == signal.SIG_DFL:
-        signal.signal(signal.SIGTERM, handle_sigterm)
-
     _freeze_startup_heap(interactive=config.chat.interactive)
 
     try:
-        interrupted = chat(
-            prompt_msgs,
-            initial_msgs,
-            logdir,
-            config.chat.workspace,
-            config.chat.model,
-            config.chat.stream,
-            config.chat.no_confirm
-            if config.chat.no_confirm is not None
-            else no_confirm,
-            config.chat.interactive,
-            show_hidden,
-            config.chat.tools,
-            config.chat.tool_format,
-            output_schema_type,
-            output_format,
-            resume_msgs=resume_msgs,
-            stop_on_answer=stop_on_answer,
-            piped_input=piped_input,
-            on_open=on_open,
-        )
+        # Scope graceful termination to CLI chat; library/server hosts own signals.
+        with ending_on_termination(unwind_s=TERMINATION_CLEANUP_S):
+            interrupted = chat(
+                prompt_msgs,
+                initial_msgs,
+                logdir,
+                config.chat.workspace,
+                config.chat.model,
+                config.chat.stream,
+                config.chat.no_confirm
+                if config.chat.no_confirm is not None
+                else no_confirm,
+                config.chat.interactive,
+                show_hidden,
+                config.chat.tools,
+                config.chat.tool_format,
+                output_schema_type,
+                output_format,
+                resume_msgs=resume_msgs,
+                stop_on_answer=stop_on_answer,
+                piped_input=piped_input,
+                on_open=on_open,
+            )
         show_resume_hint_on_exit = True
         if interrupted:
             sys.exit(130)  # 128 + SIGINT, like a shell; the resume hint still prints
@@ -1844,8 +1857,6 @@ def main(
             show_resume_hint_on_exit = True
         sys.exit(exit_code)
     finally:
-        if signal.getsignal(signal.SIGTERM) is handle_sigterm:
-            signal.signal(signal.SIGTERM, previous_sigterm)
         shutdown_telemetry()
         if get_config().get_env_bool("GPTME_EXIT_STATS"):
             try:

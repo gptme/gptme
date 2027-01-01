@@ -118,6 +118,13 @@ class TestProvidersList:
 class TestProvidersTest:
     """Tests for 'providers test' command."""
 
+    def test_address_without_http_is_named(self, mock_config, make_provider):
+        """The SDK only says "Connection error."."""
+        mock_config.user.providers = [make_provider(base_url="localhost:1/v1")]
+        result = CliRunner().invoke(main, ["providers", "test", "test-provider"])
+        assert result.exit_code == 1
+        assert "must start with http:// or https://" in result.output
+
     def test_provider_not_found(self, mock_config):
         """Test when provider name doesn't match any config."""
         runner = CliRunner()

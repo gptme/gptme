@@ -122,34 +122,48 @@ class Shadow:
         empty until that commit has no such entry: git then records only the
         commit, see :meth:`separate_repos`.
         """
-        seeded: set[str] = set()
-        while True:
-            # The refusal names the folder, so keep its bytes to seed it below.
-            result = self.run(
-                "add",
-                "-A",
-                check=False,
-                env={"LC_ALL": "C"},
-                errors="surrogateescape",
-            )
-            if result.returncode == 0:
-                return
-            refused = set(_NO_COMMIT_RE.findall(result.stderr)) - seeded
-            if not refused:
-                # Not a repository without commits: git failed for some other
-                # reason, so report it instead of seeding and retrying.
-                raise subprocess.CalledProcessError(
-                    result.returncode, result.args, result.stdout, result.stderr
+        placeholders: list[str] = []
+        try:
+            while True:
+                # The refusal names the folder, so keep its bytes to seed it below.
+                result = self.run(
+                    "add",
+                    "-A",
+                    check=False,
+                    env={"LC_ALL": "C"},
+                    errors="surrogateescape",
                 )
-            seeded |= refused
-            # Any blob will do. HEAD is a file every platform can read.
-            head = str(self.git_dir / "HEAD")
-            blob = self.run("hash-object", "-w", "--no-filters", head).stdout.strip()
-            for folder in sorted(refused):
+                if result.returncode == 0:
+                    return
+                refused = {
+                    f"{folder}/.gptme-snapshot-placeholder"
+                    for folder in _NO_COMMIT_RE.findall(result.stderr)
+                }.difference(placeholders)
+                if not refused:
+                    # Not a repository without commits: git failed for some other
+                    # reason, so report it instead of seeding and retrying.
+                    raise subprocess.CalledProcessError(
+                        result.returncode, result.args, result.stdout, result.stderr
+                    )
+                # Any blob will do. HEAD is a file every platform can read.
+                head = str(self.git_dir / "HEAD")
+                blob = self.run(
+                    "hash-object", "-w", "--no-filters", head
+                ).stdout.strip()
+                for path in sorted(refused):
+                    self.run(
+                        *("update-index", "--add", "--cacheinfo"),
+                        f"100644,{blob},{path}",
+                    )
+                    placeholders.append(path)
+        except subprocess.CalledProcessError:
+            # The index must not keep files that never existed.
+            if placeholders:
                 self.run(
-                    *("update-index", "--add", "--cacheinfo"),
-                    f"100644,{blob},{folder}/.gptme-snapshot-placeholder",
+                    *("update-index", "--force-remove", "--", *placeholders),
+                    check=False,
                 )
+            raise
 
     def separate_repos(self) -> list[str]:
         """Folders whose files are not saved, as they are repositories themselves.
