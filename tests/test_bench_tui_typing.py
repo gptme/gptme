@@ -718,3 +718,46 @@ def test_a_slow_answer_is_not_reported_as_lost_text(tmp_path, monkeypatch):
     args = argparse.Namespace(typed=50, messages=4, chars=400, stall=0)
     result = bench.run(bench.SCENARIOS["busy"], args)
     assert result["workload"] == "typing"
+
+
+def test_realistic_history_and_stub_replies_are_separately_attributable(tmp_path):
+    """Realistic scenarios separate plain prose (GC) from Markdown streaming."""
+    assert bench.SCENARIOS["busy-realistic"].realistic is True
+    assert bench.SCENARIOS["busy-realistic"].markdown_reply is False
+    assert bench.SCENARIOS["busy-realistic-markdown"].realistic is True
+    assert bench.SCENARIOS["busy-realistic-markdown"].markdown_reply is True
+
+    logdir = tmp_path / "logs"
+    bench.seed_history(logdir, 9, 4000, realistic=True)
+    lines = (logdir / "conversation.jsonl").read_text(encoding="utf-8").splitlines()
+    messages = [json.loads(line) for line in lines]
+    assert len(messages) == 9
+    assert [m["role"] for m in messages[:3]] == ["user", "assistant", "system"]
+    assert "```shell" in messages[1]["content"]
+    assert "```stdout" in messages[2]["content"]
+
+    plain_stub = bench.Stub(15.0, realistic=True, markdown_reply=False)
+    md_stub = bench.Stub(15.0, realistic=True, markdown_reply=True)
+    try:
+        plain_tool, _ = plain_stub.reply()
+        plain_chunks, plain_pause = plain_stub.reply()
+        md_tool, _ = md_stub.reply()
+        md_chunks, md_pause = md_stub.reply()
+    finally:
+        plain_stub.shutdown()
+        plain_stub.server_close()
+        md_stub.shutdown()
+        md_stub.server_close()
+
+    assert bench.TOOL_TICK in plain_tool[0]
+    assert bench.TOOL_TICK in md_tool[0]
+    plain_text = "".join(plain_chunks)
+    md_text = "".join(md_chunks)
+    assert plain_text.startswith("word1 \n\n")
+    assert md_text.startswith("word1 \n\n")
+    assert len(plain_text) >= 15_000
+    assert len(md_text) >= 15_000
+    assert "## " not in plain_text
+    assert "## " in md_text
+    assert plain_pause == bench.STREAM_PACE
+    assert md_pause == bench.STREAM_PACE

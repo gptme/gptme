@@ -73,6 +73,8 @@ class Scenario:
     statusline: str | None = None
     busy: bool = False
     scroll: bool = False
+    realistic: bool = False
+    markdown_reply: bool = False
 
 
 SCENARIOS = {
@@ -81,6 +83,10 @@ SCENARIOS = {
     "statusline-slow": Scenario("cat >/dev/null; sleep 1; echo ok"),
     "statusline-timeout": Scenario("sleep 600"),
     "busy": Scenario("cat >/dev/null; echo ok", busy=True),
+    "busy-realistic": Scenario("cat >/dev/null; echo ok", busy=True, realistic=True),
+    "busy-realistic-markdown": Scenario(
+        "cat >/dev/null; echo ok", busy=True, realistic=True, markdown_reply=True
+    ),
     "scroll-idle": Scenario(scroll=True),
     "scroll-statusline": Scenario("cat >/dev/null; echo ok", scroll=True),
     "scroll-busy": Scenario(busy=True, scroll=True),
@@ -90,9 +96,72 @@ SCENARIOS = {
 }
 
 
+def _realistic_generators(seed: int = 1):
+    rng = random.Random(seed)
+    words = [
+        "".join(rng.choices("abcdefghijklmnopqrstuvwxyz", k=rng.randint(2, 10)))
+        for _ in range(4000)
+    ]
+
+    def prose(n: int) -> str:
+        return " ".join(rng.choices(words, k=max(1, n // 7)))
+
+    def code(n: int) -> str:
+        out: list[str] = []
+        while sum(len(x) for x in out) < n:
+            out.append(
+                f"def {rng.choice(words)}({rng.choice(words)}, {rng.choice(words)}=None):\n"
+                f'    """{prose(60)}"""\n'
+                f"    for {rng.choice(words)} in range({rng.randint(1, 99)}):\n"
+                f"        if {rng.choice(words)} == '{rng.choice(words)}':\n"
+                f"            return [{rng.choice(words)} for _ in {rng.choice(words)}]\n"
+            )
+        return "\n".join(out)
+
+    def md(n: int) -> str:
+        out: list[str] = []
+        while sum(len(x) for x in out) < n:
+            out.append(
+                f"## {prose(30)}\n\n{prose(300)}\n\n"
+                f"- **{rng.choice(words)}**: {prose(80)}\n"
+                f"- `{rng.choice(words)}` {prose(80)}\n\n"
+                f"| a | b |\n|---|---|\n"
+                f"| {rng.choice(words)} | {rng.choice(words)} |\n"
+            )
+        return "\n".join(out)
+
+    return words, prose, code, md
+
+
 def seed_history(
-    logdir: Path, messages: int, chars: int, *, tools: bool = False
+    logdir: Path,
+    messages: int,
+    chars: int,
+    *,
+    tools: bool = False,
+    realistic: bool = False,
 ) -> None:
+    if realistic:
+        words, prose, code, md = _realistic_generators(1)
+        log: list[Message] = []
+        for i in range(max(1, messages // 3)):
+            log += [
+                Message("user", prose(200)),
+                Message("assistant", md(1500) + "\n```shell\n" + code(600) + "\n```"),
+                Message(
+                    "system",
+                    "Ran command: `x`\n```stdout\n"
+                    + (
+                        json.dumps({w: prose(50) for w in words[:300]})
+                        if i % 10 == 0
+                        else code(5000)
+                    )
+                    + "\n```",
+                ),
+            ]
+        logdir.mkdir(parents=True)
+        Log(log).write_jsonl(logdir / "conversation.jsonl")
+        return
     rng = random.Random(0)
     words = [
         "".join(rng.choices("abcdefghijklmnopqrstuvwxyz", k=rng.randint(2, 10)))
@@ -119,9 +188,17 @@ class Stub(ThreadingMixIn, LoopbackHTTPServer):
 
     daemon_threads = True
 
-    def __init__(self, seconds: float):
+    def __init__(
+        self,
+        seconds: float,
+        *,
+        realistic: bool = False,
+        markdown_reply: bool = False,
+    ):
         super().__init__(("127.0.0.1", 0), StubHandler)
         self.seconds = seconds
+        self.realistic = realistic
+        self.markdown_reply = markdown_reply
         self.streams = 0
         self.lock = threading.Lock()
         threading.Thread(target=self.serve_forever, daemon=True).start()
@@ -131,6 +208,23 @@ class Stub(ThreadingMixIn, LoopbackHTTPServer):
         with self.lock:
             self.streams += 1
             number = self.streams
+        if self.realistic:
+            if number == 1:
+                loop = (
+                    f"SECONDS=0; while [ $SECONDS -lt 2 ]; "
+                    f"do echo {TOOL_TICK}; sleep {STREAM_PACE}; done"
+                )
+                return [f"```shell\n{loop}\n```"], 0
+            if number == 2:
+                _, prose, _, md = _realistic_generators(1)
+                body = md(20_000) if self.markdown_reply else prose(20_000)
+                body = "word1 \n\n" + body
+                chunks = max(1, int(self.seconds * 0.8 / STREAM_PACE))
+                step = max(1, len(body) // chunks)
+                return [
+                    body[i : i + step] for i in range(0, len(body), step)
+                ], STREAM_PACE
+            return ["done"], 0
         if number == 1:
             loop = (
                 f"SECONDS=0; while [ $SECONDS -lt {round(self.seconds / 3)} ]; "
@@ -485,13 +579,30 @@ def measure_scroll(tui: TerminalTUI, count: int, stall: float = 0) -> dict:
 
 def run(scenario: Scenario, args: argparse.Namespace) -> dict:
     typed = "".join(chr(FIRST_CHAR + i) for i in range(args.typed))
-    stub = Stub(args.typed * PACE) if scenario.busy else None
+    stub = (
+        Stub(
+            args.typed * PACE,
+            realistic=scenario.realistic,
+            markdown_reply=scenario.markdown_reply,
+        )
+        if scenario.busy
+        else None
+    )
     metrics: dict = {}
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         root = Path(tmp)
-        messages = min(args.messages, 600) if scenario.scroll else args.messages
+        if scenario.scroll:
+            messages = min(args.messages, 600)
+        elif scenario.realistic:
+            messages = min(args.messages, 1500)
+        else:
+            messages = args.messages
         seed_history(
-            root / "logs" / "bench", messages, args.chars, tools=scenario.scroll
+            root / "logs" / "bench",
+            messages,
+            args.chars,
+            tools=scenario.scroll,
+            realistic=scenario.realistic,
         )
         tui = TerminalTUI(root, scenario.statusline, stub, scroll=scenario.scroll)
         started = time.monotonic()
@@ -665,7 +776,9 @@ def markdown(report: dict, earlier: dict | None) -> str:
         f"### Typing in gptme-tui ({report['platform']})",
         "",
         f"{report['typed']} paced inputs per scenario; typing uses "
-        f"{report['messages']} messages, scrolling uses up to 600 messages "
+        f"{report['messages']} messages, realistic busy scenarios use up to "
+        "1500 messages with Markdown, code, and tool output plus 20k plain or "
+        "Markdown streamed answers, and scrolling uses up to 600 messages "
         "with expanded tool results. Scroll progress is received viewport frames, "
         "not average FPS.",
         "",
