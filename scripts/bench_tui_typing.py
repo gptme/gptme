@@ -137,11 +137,17 @@ def _realistic_tool_loop(seconds: float) -> str:
     """A tool phase that finishes while typing is still being measured.
 
     The second stream starts only after this command exits, and ``run``
-    requires that stream before typing ends. ``$SECONDS`` cannot name a
-    phase shorter than one second, so a short ``--typed`` (10 is a 1s
-    window) counts sleeps instead. A full run stays at 2s.
+    requires that stream before typing ends. ``measure_typing`` returns when
+    the last character is shown, and that character is sent at
+    ``seconds - PACE`` — immediately, for ``--typed 1``. ``$SECONDS`` cannot
+    name a phase shorter than one second, so a short run counts sleeps. A
+    full run stays at 2s.
     """
-    budget = seconds / 3
+    # Last keystroke is due at seconds - PACE. A sleep after that cannot win.
+    span = seconds - PACE
+    if span < STREAM_PACE:
+        return f"echo {TOOL_TICK}"
+    budget = span / 3
     if budget >= 1:
         bound = min(2, round(budget))
         return (

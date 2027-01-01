@@ -882,6 +882,32 @@ def test_default_realistic_workload_stays_capped_with_a_two_second_tool(monkeypa
         assert result["messages"] == written == 1500
 
 
+def test_one_character_realistic_tool_does_not_sleep(monkeypatch):
+    """``--typed 1`` is shown as soon as it renders; a sleep cannot finish first.
+
+    ``measure_typing`` returns when the last character appears. That character
+    is sent immediately when it is the only one, so the tool command is a
+    single echo.
+    """
+
+    def on_first_reply(chunks, pause, window):
+        assert pause == 0
+        assert window == bench.PACE
+        command = chunks[0]
+        assert bench.TOOL_TICK in command
+        assert "sleep" not in command, command
+
+    for scenario_name in ("busy-realistic", "busy-realistic-markdown"):
+        result, written = _run_without_a_terminal(
+            monkeypatch,
+            scenario_name,
+            typed=1,
+            messages=3,
+            on_first_reply=on_first_reply,
+        )
+        assert result["messages"] == written == 3
+
+
 def test_plain_busy_still_reports_a_non_multiple_message_count(monkeypatch):
     """Only the realistic history is stored in rounds of three."""
     result, written = _run_without_a_terminal(
