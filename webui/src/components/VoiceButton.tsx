@@ -21,6 +21,8 @@ import type { VoiceProviderStatus } from '@/types/api';
 
 // While voice is unavailable (e.g. sidecars still starting), check again this often.
 const UNAVAILABLE_REFETCH_MS = 15_000;
+// Questions to gptme.ai before the timer there stops: about a minute for voice to start.
+const CLOUD_ASKS = 5;
 // Still poll (slowly) while available: a sidecar can die or the server can
 // restart without voice, and the button should then disappear.
 const AVAILABLE_REFETCH_MS = 60_000;
@@ -87,7 +89,8 @@ export function VoiceButton({ conversationId, serverId, startConversation }: Pro
   const isConnected = use$(client.isConnected$);
   // gptme.ai counts every request as use: asking on a timer keeps an idle instance awake
   // (and its owner paying) for as long as a window is open. So ask there only when a
-  // person opens a chat or comes back to the window.
+  // person opens a chat or comes back to the window, and a few times more while voice may
+  // still be starting.
   const isCloud = isCloudApiBaseUrl(client.baseUrl);
   const { data: status } = useQuery({
     queryKey: ['voice-status', client.baseUrl],
@@ -98,8 +101,11 @@ export function VoiceButton({ conversationId, serverId, startConversation }: Pro
     ...(isCloud && { refetchOnMount: true, refetchOnWindowFocus: true }),
     refetchInterval: (query) => {
       if (client.signInEnded$?.get()) return false;
-      if (isCloud) return false;
-      return query.state.data?.available ? AVAILABLE_REFETCH_MS : UNAVAILABLE_REFETCH_MS;
+      const { data, dataUpdateCount, errorUpdateCount } = query.state;
+      if (isCloud && (data?.available || dataUpdateCount + errorUpdateCount >= CLOUD_ASKS)) {
+        return false;
+      }
+      return data?.available ? AVAILABLE_REFETCH_MS : UNAVAILABLE_REFETCH_MS;
     },
   });
 

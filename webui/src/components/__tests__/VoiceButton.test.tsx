@@ -98,21 +98,32 @@ describe('VoiceButton', () => {
   });
 
   it.each([
-    ['http://server.local', 5, 5],
-    ['https://fleet.gptme.ai/api/v1/instances/i1', 1, 2],
-  ])('asks %s for voice %i time(s) in an idle minute', async (baseUrl, times, onReturn) => {
+    ['no voice', { available: false, reason: null, providers: [] }, 41, 5],
+    ['voice', bothProviders, 11, 1],
+    ['an error', null, 41, 5],
+  ])('lets an idle gptme.ai instance sleep (%s)', async (_name, answer, elsewhere, onCloud) => {
     jest.useFakeTimers();
     const before = mockClient.baseUrl;
-    mockClient.baseUrl = baseUrl;
+    const idle = (ms: number) => act(async () => void (await jest.advanceTimersByTimeAsync(ms)));
     try {
-      mockGetVoiceStatus.mockResolvedValue({ available: false, reason: null, providers: [] });
-      renderButton();
-      await act(async () => void (await jest.advanceTimersByTimeAsync(61_000)));
-      expect(mockGetVoiceStatus).toHaveBeenCalledTimes(times);
-      // Coming back to the window asks again on gptme.ai, where no timer does. (Elsewhere the
-      // timer has just asked, so there is nothing to ask again.)
-      await act(async () => void window.dispatchEvent(new Event('visibilitychange')));
-      expect(mockGetVoiceStatus).toHaveBeenCalledTimes(onReturn);
+      for (const [baseUrl, times] of [
+        ['http://server.local', elsewhere],
+        ['https://fleet.gptme.ai/api/v1/instances/i1', onCloud],
+      ] as const) {
+        mockClient.baseUrl = baseUrl;
+        mockGetVoiceStatus.mockReset();
+        if (answer) mockGetVoiceStatus.mockResolvedValue(answer);
+        else mockGetVoiceStatus.mockRejectedValue(new Error('down'));
+        const { unmount } = renderButton();
+        await idle(10 * 60_000 + 1000);
+        expect(mockGetVoiceStatus).toHaveBeenCalledTimes(times);
+        if (baseUrl !== 'http://server.local') {
+          // No timer asks there any more, so coming back to the window does.
+          await act(async () => void window.dispatchEvent(new Event('visibilitychange')));
+          expect(mockGetVoiceStatus).toHaveBeenCalledTimes(times + 1);
+        }
+        unmount();
+      }
     } finally {
       mockClient.baseUrl = before;
       jest.useRealTimers();
