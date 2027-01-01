@@ -112,6 +112,27 @@ PARALLEL_TOOL_PROVIDERS: frozenset[str] = frozenset(
     }
 )
 
+# https://docs.x.ai/developers/models/grok-4.6 — 500K context, vision, reasoning;
+# the whole request costs more from 200K prompt tokens.
+_GROK_4_6: _ModelDictMeta = {
+    "context": 500_000,
+    "max_output": 128_000,
+    "price_input": 2,
+    "price_output": 6,
+    "price_cache_read": 0.5,
+    "price_tiers": (
+        PriceTier(
+            min_prompt_tokens=200_000,
+            price_input=4,
+            price_output=12,
+            price_cache_read=1,
+        ),
+    ),
+    "supports_vision": True,
+    "supports_reasoning": True,
+    "preferred_edit_format": "diff",
+}
+
 # Shared with the retired names that xAI answers with this model.
 _GROK_4_3: _ModelDictMeta = {
     "context": 1_000_000,
@@ -605,9 +626,8 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
     # still accepted but their models are retired: requests are served by
     # V4.1 Flash and billed at the Flash price. ``deepseek-v4-pro`` ->
     # V4-Pro-0813 until 2026-09-14 12:00 Beijing, after which it is also
-    # routed to V4.1 Flash (until V4.1 Pro ships). Prices are off-peak
-    # cache-miss; cache hits are ~50x cheaper ($0.003 / $0.022) and peak
-    # hours (01-04 and 06-10 UTC, Mon-Fri) are 2x.
+    # routed to V4.1 Flash (until V4.1 Pro ships). Prices are off-peak;
+    # peak hours (01-04 and 06-10 UTC, Mon-Fri) are 2x.
     "deepseek": {
         # DeepSeek V4.1 Flash (2026-09-10). 552B total / 8B active prefill /
         # 16B active decode, MIT, 1M context, thinking on by default, vision.
@@ -617,6 +637,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "max_output": 384_000,
             "price_input": 0.15,
             "price_output": 0.6,
+            "price_cache_read": 0.003,
             "supports_vision": True,
             "supports_reasoning": True,
             "supports_parallel_tool_calls": True,
@@ -628,6 +649,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "max_output": 384_000,
             "price_input": 0.15,
             "price_output": 0.6,
+            "price_cache_read": 0.003,
             "supports_vision": True,
             "supports_reasoning": True,
             "supports_parallel_tool_calls": True,
@@ -638,6 +660,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "max_output": 384_000,
             "price_input": 0.66,
             "price_output": 1.98,
+            "price_cache_read": 0.022,
             "supports_reasoning": True,
             "supports_parallel_tool_calls": True,
             "preferred_edit_format": "diff",
@@ -649,6 +672,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "max_output": 384_000,
             "price_input": 0.15,
             "price_output": 0.6,
+            "price_cache_read": 0.003,
             "supports_vision": True,
             "supports_reasoning": True,
             "supports_parallel_tool_calls": True,
@@ -735,18 +759,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
         {
             # grok-4.6 — current frontier model on SuperGrok subscription and
             # the grok CLI default (grok CLI 0.2.117, 2026-08).
-            # https://docs.x.ai/developers/models/grok-4.6 — 500K context,
-            # text+image input, reasoning, function calling, structured outputs.
-            # $2/$6 per 1M below 200K prompt tokens ($4/$12 above; $0.50 cached).
-            "grok-4.6": {
-                "context": 500_000,
-                "max_output": 128_000,
-                "price_input": 2,
-                "price_output": 6,
-                "supports_vision": True,
-                "supports_reasoning": True,
-                "preferred_edit_format": "diff",
-            },
+            "grok-4.6": _GROK_4_6,
             # grok-4.5 — previous frontier model available on SuperGrok subscription
             # https://x.ai/blog/grok-4-5 (500K context, reasoning support)
             "grok-4.5": {
@@ -761,17 +774,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
         }
     ),
     "xai": {
-        # https://docs.x.ai/developers/models/grok-4.6 — 500K context, vision,
-        # reasoning; $2/$6 per 1M below 200K prompt tokens ($0.50 cached).
-        "grok-4.6": {
-            "context": 500_000,
-            "max_output": 128_000,
-            "price_input": 2,
-            "price_output": 6,
-            "supports_vision": True,
-            "supports_reasoning": True,
-            "preferred_edit_format": "diff",
-        },
+        "grok-4.6": _GROK_4_6,
         # https://docs.x.ai/developers/models/grok-4.3 — the cheapest listed one.
         "grok-4.3": _GROK_4_3,
         # No longer on xAI's list of models. Since 2026-05-15 xAI answers these
@@ -986,6 +989,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "max_output": 384_000,
             "price_input": 0.66,
             "price_output": 1.98,
+            "price_cache_read": 0.022,
             "supports_reasoning": True,
             "supports_parallel_tool_calls": True,  # DeepSeek API supports parallel tool calls
             "preferred_edit_format": "diff",
@@ -1006,17 +1010,8 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_parallel_tool_calls": True,
             "preferred_edit_format": "diff",
         },
-        # https://openrouter.ai/x-ai/grok-4.6 (verified 2026-09-09)
-        "x-ai/grok-4.6": {
-            "context": 500_000,
-            "max_output": 128_000,
-            "price_input": 2,
-            "price_output": 6,
-            "supports_vision": True,
-            "supports_reasoning": True,
-            "supports_parallel_tool_calls": True,
-            "preferred_edit_format": "diff",
-        },
+        # https://openrouter.ai/x-ai/grok-4.6 (same prices, verified 2027-01-01)
+        "x-ai/grok-4.6": {**_GROK_4_6, "supports_parallel_tool_calls": True},
     },
     "moonshot": {
         # https://platform.kimi.ai/docs/models
