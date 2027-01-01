@@ -50,6 +50,7 @@ from .provider_plugins import (
     get_provider_plugin,
     is_plugin_provider,
 )
+from .utils import encodable_messages
 
 if TYPE_CHECKING:
     from .recovery import EmptyStreamError as EmptyStreamError
@@ -71,7 +72,10 @@ def _tooluse_break_check_char(char: str) -> bool:
 
 
 def _drain_toolbreak_stream(stream: "_StreamWithMetadata") -> None:
-    """Drain the generator after a break_on_tooluse to capture message_delta.
+    """Drain the generator after the reply was ended early, to capture message_delta.
+
+    The reply ends early at a tool call (break_on_tooluse) or before a tool
+    result that the model wrote itself.
 
     When break_on_tooluse fires before message_delta, the output tokens and
     cost ($0.0000) are lost from the per-step breakdown.  Draining the
@@ -80,7 +84,11 @@ def _drain_toolbreak_stream(stream: "_StreamWithMetadata") -> None:
 
     This is safe because after the tool-use break, we discard the drained
     content — it's only the side-effects (metadata capture) we care about.
+    For the same reason a connection lost here doesn't cost the reply: nothing
+    in the lost part could have changed it (gptme/gptme#8018).
     """
+    from .recovery import stream_tail_lost
+
     discarded = 0
     try:
         while True:
@@ -94,6 +102,14 @@ def _drain_toolbreak_stream(stream: "_StreamWithMetadata") -> None:
         # breakdown shows accurate output tokens and cost.
         if e.value:
             stream.metadata = e.value
+    except Exception as e:
+        if not stream_tail_lost(e):
+            raise
+        logger.warning(
+            "Connection lost after the end of the reply (%s); keeping the reply."
+            " Its token count may be incomplete.",
+            type(e).__name__,
+        )
     if discarded:
         logger.debug("Drained %d chunks after tool-use break", discarded)
 
@@ -113,7 +129,7 @@ PROVIDER_DEFAULT_MODELS: dict[str, str] = {
     "gemini": "gemini/gemini-4-hydrogen",
     "groq": "groq/openai/gpt-oss-120b",
     "xai": "xai/grok-4.3",
-    "grok-subscription": "grok-subscription/grok-4.6",
+    "grok-subscription": "grok-subscription/grok-4.7",
     "deepseek": "deepseek/deepseek-flash",
     "moonshot": "moonshot/kimi-k3.1-pro",
 }
@@ -727,6 +743,7 @@ def _chat_complete(
 ) -> tuple[str, MessageMetadata | None]:
     if max_tokens is not None and max_tokens <= 0:
         raise ValueError(f"max_tokens must be a positive integer, got {max_tokens}")
+    messages = encodable_messages(messages)
     max_tokens_explicit = _max_tokens_is_explicit(model, max_tokens)
     max_tokens = _resolve_max_tokens(model, max_tokens)
     provider = get_provider_from_model(model)
@@ -902,6 +919,7 @@ def _stream(
 ) -> _StreamWithMetadata:
     if max_tokens is not None and max_tokens <= 0:
         raise ValueError(f"max_tokens must be a positive integer, got {max_tokens}")
+    messages = encodable_messages(messages)
     max_tokens_explicit = _max_tokens_is_explicit(model, max_tokens)
     max_tokens = _resolve_max_tokens(model, max_tokens)
     provider = get_provider_from_model(model)
@@ -1500,7 +1518,15 @@ def _summarize_str(content: str) -> str:
             f"Cannot summarize more than {model.context} tokens, got {len_tokens(messages, model.model)}"
         )
 
-    summary, metadata = _chat_complete(messages, model.full, None)
+    try:
+        summary, metadata = _chat_complete(messages, model.full, None)
+    except Exception as e:
+        from .credential_errors import tag_provider  # fmt: skip
+
+        # As reply() does, so that describe_provider_failure() can explain it.
+        mark_llm_reply_origin(e)
+        tag_provider(e, model.full)
+        raise
     if metadata and metadata.get("incomplete"):
         raise RuntimeError(
             "Summarization was cut off at the output token limit; retry with "

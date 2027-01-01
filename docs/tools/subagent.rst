@@ -153,6 +153,13 @@ message history by default. The result/transcript lifecycle:
 
 - ``subagent_status(agent_id)`` — poll completion/error state without waiting.
 
+For ``mode="planner"``, the planner's own ID is also waitable. It stays running
+until its executor runs have terminal results, then reports success if all
+succeeded, or failure otherwise. Its result includes each executor's status and
+report; reply to an executor's own ID when it needs clarification. The planner
+has no separate conversation transcript or steering queue. Cancelling or timing
+out the planner also stops its executor runs.
+
 Fan-out and Parallel Execution
 -------------------------------
 

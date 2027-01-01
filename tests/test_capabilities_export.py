@@ -313,7 +313,8 @@ def test_collect_live_shows_plugin_enabled_by_alias(
     }
 
 
-def test_collect_live_default_does_not_connect_mcp(tmp_path, monkeypatch):
+@pytest.mark.parametrize("selection", [None, "-shell", "+hint:watch"])
+def test_collect_live_default_does_not_connect_mcp(tmp_path, monkeypatch, selection):
     """Default collect_live must not call create_mcp_tools even if MCP is enabled."""
     (tmp_path / "gptme.toml").write_text(
         "[mcp]\n"
@@ -324,6 +325,8 @@ def test_collect_live_default_does_not_connect_mcp(tmp_path, monkeypatch):
         "enabled = true\n"
         'command = "true"\n'
     )
+    if selection is not None:
+        monkeypatch.setenv("GPTME_TOOL_ALLOWLIST", selection)
     calls: list[object] = []
 
     def fake_create(config: object) -> list:
@@ -340,6 +343,33 @@ def test_collect_live_default_does_not_connect_mcp(tmp_path, monkeypatch):
     assert servers["fake-stdio"]["reason"] == "connect_mcp_not_requested"
     assert servers["fake-stdio"]["in_session"] is False
     assert any("pass --connect-mcp" in note for note in snap["limitations"])
+
+
+def test_collect_live_watch_hint_matches_tool_initialization(tmp_path, monkeypatch):
+    """An explicit watch hint selects it even without an interactive chat."""
+    from gptme.tools import clear_tools, init_tools
+    from gptme.tools.base import ToolSpec
+
+    available = [
+        ToolSpec(name="shell", desc="shell"),
+        ToolSpec(
+            name="watch",
+            desc="watch",
+            disabled_by_default=True,
+            requires_tools=["shell"],
+            hints=frozenset({"events"}),
+        ),
+    ]
+    monkeypatch.setattr("gptme.tools.get_available_tools", lambda **kw: available)
+    monkeypatch.setenv("GPTME_TOOL_ALLOWLIST", "+hint:events")
+    snapshot = collect_live(tmp_path)
+    exported = {t["name"] for t in snapshot["tools"] if t["in_session"]}
+    clear_tools()
+    try:
+        initialized = {t.name for t in init_tools(include_mcp=False)}
+    finally:
+        clear_tools()
+    assert exported == initialized == {"shell", "watch"}
 
 
 @pytest.mark.parametrize("server", ["discord", "docs/team"])
@@ -629,3 +659,37 @@ def test_main_argparse_malformed_snapshot_exits_cleanly(tmp_path, capsys):
         main(["--from-json", str(bad)])
     assert exc_info.value.code == 2
     assert "invalid capabilities snapshot" in capsys.readouterr().err
+
+
+def test_dash_output_is_stdout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``-o -`` prints what no ``-o`` prints, and writes no file named ``-``."""
+    from click.testing import CliRunner
+
+    from gptme.cli.cmd_capabilities import capabilities
+    from gptme.util import capabilities_export
+
+    def fake_render(*_args: object, **_kwargs: object) -> str:
+        return "the snapshot\n"
+
+    source = tmp_path / "in.json"
+    source.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(capabilities_export, "render", fake_render)
+    monkeypatch.chdir(tmp_path)
+
+    args = ["--from-json", str(source), "-o", "-"]
+    result = CliRunner().invoke(capabilities, args)
+    assert (result.exit_code, result.stdout) == (0, "the snapshot\n")
+    assert capabilities_export.main(args) == 0
+    assert capsys.readouterr().out == "the snapshot\n"
+    assert list(tmp_path.iterdir()) == [source]
+
+    # Path("./-") is Path("-"), so this needs the text as it was typed.
+    args[-1] = "./-"
+    dash = tmp_path / "-"
+    assert CliRunner().invoke(capabilities, args).exit_code == 0
+    assert dash.read_text(encoding="utf-8") == "the snapshot\n"
+    dash.unlink()
+    assert capabilities_export.main(args) == 0
+    assert dash.read_text(encoding="utf-8") == "the snapshot\n"

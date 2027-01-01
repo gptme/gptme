@@ -553,7 +553,7 @@ def test_computer_mouse_move_linux(mock_xdotool, mock_res):
     mock_xdotool.assert_called_once()
     call_args = mock_xdotool.call_args[0][0]
     assert "mousemove" in call_args
-    assert "--sync" in call_args
+    assert "--sync" not in call_args  # hangs if the pointer is already there
 
 
 @mock.patch("gptme.tools.computer.IS_MACOS", False)

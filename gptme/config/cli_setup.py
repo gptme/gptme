@@ -19,7 +19,6 @@ from ..tools import (
     ToolSettingError,
     get_available_tools,
     get_toolchain,
-    interactive_default_tools,
     resolve_tool_allowlist_spec,
     unavailable_tools,
 )
@@ -31,7 +30,6 @@ from ..tools._allowlist import (
     is_hint_pattern,
     matching_allowlist_tools,
     parse_tool_specs,
-    reject_excluded_presets,
     relative_spec_additions,
     relative_tool_selector,
     tool_allowlist_deferral,
@@ -166,64 +164,6 @@ def _parse_tool_setting(value: str) -> str | None:
         raise ToolSettingError(f"Invalid TOOL_ALLOWLIST {value!r}: {e}") from e
 
 
-def _resolve_relative_allowlist(
-    spec: str,
-    default_tools: list[str],
-    *,
-    interactive: bool,
-    include_mcp: bool = True,
-) -> tuple[list[str], bool]:
-    """Resolve a ``+...`` or ``-...`` tool spec against ``default_tools``.
-
-    Returns ``(tools, implicit_watch)`` where ``implicit_watch`` records
-    whether ``watch`` was added as an interactive default (so a later
-    non-interactive resume can drop it without touching explicit ``watch``).
-    """
-    names = [t.strip() for t in spec[1:].split(",") if t.strip()]
-    if spec.startswith("+"):
-        resolved = list(dict.fromkeys([*default_tools, *names]))
-        excluded: list[str] = []
-    else:
-        reject_excluded_presets(names)
-        interactive_tools = (
-            interactive_default_tools(default_tools, include_mcp=include_mcp)
-            if interactive
-            else []
-        )
-        # Non-interactive runs append ``complete`` after resolving, so it is
-        # excludable there even though it is no default tool.
-        non_default = [
-            t
-            for t in names
-            if t not in default_tools + interactive_tools
-            and t not in TOOL_PRESETS
-            and not (t == "complete" and not interactive)
-        ]
-        # Unknown exclusions warn like --tools does. Validating them here
-        # would force a plugin-discovery pass during config setup, which
-        # the TUI relies on not happening, and would turn a typo into a
-        # hard startup failure rather than the CLI flag's warning.
-        if non_default:
-            logger.warning(
-                "Tool(s) %s are not in the default toolset and cannot be excluded",
-                ", ".join(non_default),
-            )
-        resolved = [tool for tool in default_tools if tool not in names]
-        excluded = names
-
-    implicit_watch = False
-    if interactive:
-        # Recomputed after exclusion so that '-shell' drops watch too.
-        extra = [
-            tool
-            for tool in interactive_default_tools(resolved, include_mcp=include_mcp)
-            if tool not in excluded
-        ]
-        implicit_watch = "watch" in extra
-        resolved += extra
-    return resolved, implicit_watch
-
-
 def _add_noninteractive_complete(tools: list[str]) -> list[str]:
     """Append ``complete`` if missing, without mutating ``tools``."""
     return tools if "complete" in tools else [*tools, "complete"]
@@ -268,9 +208,9 @@ def tools_from_setting(
         return [spec]
     if has_mode:
         defaults = [t.name for t in default_tools()]
-        names, _ = _resolve_relative_allowlist(
+        names, _ = resolve_tool_allowlist_spec(
             spec,
-            defaults,
+            default_tools=defaults,
             interactive=bool(interactive),
             include_mcp=include_mcp,
         )
@@ -283,6 +223,14 @@ def tools_from_setting(
     if has_mode and interactive is False and not excludes_complete(spec):
         names = _add_noninteractive_complete(names)
     return names
+
+
+def _place(chat: ChatConfig) -> tuple[Path | None, Path | None]:
+    """The resolved workspace and agent directory of ``chat``."""
+    return (
+        chat.workspace.resolve() if chat.workspace else None,
+        chat.agent.resolve() if chat.agent else None,
+    )
 
 
 def setup_config_from_cli(
@@ -614,6 +562,7 @@ def setup_config_from_cli(
     # Underscore field is excluded from toml; disk ``tools`` remains the store.
     config.chat._relative_tool_spec = persist_relative_spec
     config.chat._relative_tools = tuple(config.chat.tools or ())
+    config.chat._tools_before_mode_adjustment = tuple(config.chat.tools or ())
 
     if tool_format is None and ("chat", "tool_format") in config.chat._preserved:
         # The saved format is unknown to this version. The resolved runtime
@@ -717,6 +666,13 @@ def setup_config_from_cli(
     log_file = logdir / "conversation.jsonl"
     if cli_model_changed and log_file.exists() and log_file.stat().st_size > 0:
         config._cli_resume_undo = existing_chat_config
+    # The saved prompt carries the files of the workspace and agent it was made
+    # for; a resume elsewhere needs a replacement (logs without the stamp).
+    config._cli_resume_place_changed = (
+        _place(config.chat) != _place(existing_chat_config)
+        if existing_chat_config is not None
+        else None
+    )
     if existing_chat_config is not None:
         # The server leaves a defaulted format unsaved; name the one it used.
         config._cli_resume_saved_format = (

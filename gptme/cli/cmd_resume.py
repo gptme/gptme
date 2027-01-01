@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime, timezone
+from itertools import islice
 from pathlib import Path
 
 import click
@@ -29,14 +30,21 @@ from .fatal_error import ReportLogsDirError
 
 
 def _list_sessions(logs_dir: Path, n: int | None = 20) -> list[Path]:
-    """Return session dirs newest first, limited to *n* unless it is None."""
+    """Return session dirs newest first, limited to *n* unless it is None.
+
+    Chats in which nothing was said are left out, as in ``gptme --resume``.
+    """
+    from .main import _has_conversation_turn  # fmt: skip
+
     dirs = [
         d
         for d in logs_dir.iterdir()
         if d.is_dir() and (d / "conversation.jsonl").exists()
     ]
     dirs.sort(key=lambda d: (d / "conversation.jsonl").stat().st_mtime, reverse=True)
-    return dirs[:n]
+    # Lazy, so that a limit also limits how many transcripts are opened.
+    spoken = (d for d in dirs if _has_conversation_turn(d / "conversation.jsonl"))
+    return list(islice(spoken, n))
 
 
 def _session_name(session_dir: Path) -> str:
@@ -315,7 +323,10 @@ def resume(
         if not logs_dir.exists():
             raise click.ClickException(f"gptme logs directory not found: {logs_dir}")
 
-        sessions = _list_sessions(logs_dir, n=20 if do_list else None)
+        # A session past the end needs the full count for its error message, and
+        # gets it: the scan then runs out before it reaches the limit.
+        wanted = last + 1 if last >= 0 else None
+        sessions = _list_sessions(logs_dir, n=20 if do_list else wanted)
         if do_list:
             if output_fmt == "json":
                 records = [

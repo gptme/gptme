@@ -48,11 +48,14 @@ def trim_content(text: str) -> str:
     """Drop the layout around the content of a call, but keep its indentation.
 
     The first line of an appended method is as indented as the rest of it: a plain
-    ``strip()`` would move that line, and the method, out of its class.
+    ``strip()`` would move that line, and the method, out of its class. A single
+    space between the tag and text on the same line separates them.
     """
     if "\n" not in text:
         return text.strip()
     lines = text.rstrip().split("\n")
+    if re.match(r" \S", lines[0]):
+        lines[0] = lines[0][1:]
     while lines and not lines[0].strip():
         del lines[0]
     return "\n".join(lines)

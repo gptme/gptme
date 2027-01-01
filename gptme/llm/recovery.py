@@ -261,6 +261,11 @@ def empty_reply_ends_turn(enabled: bool = True) -> Iterator[None]:
         _empty_reply_ends_turn.reset(token)
 
 
+def empty_reply_is_final(error: EmptyStreamError) -> bool:
+    """Whether the caller accepts this empty reply as the end of the turn."""
+    return error.normal_finish and (_empty_reply_ends_turn.get() or error.empty_message)
+
+
 def get_recovery_budget() -> RecoveryBudget | None:
     """Return the current generation's shared budget, if any."""
     return _budget.get()
@@ -689,38 +694,14 @@ def describe_failed_attempt(error: BaseException) -> str | None:
     return f"Error code: {status} - {reason}" if status and reason else None
 
 
-def is_transient_provider_error(error: BaseException) -> bool:
-    """Allowlist actual tagged transport/status failures, not arbitrary SDK errors."""
-    if not getattr(error, "_gptme_from_llm_reply", False):
-        return False
-    if getattr(error, "_gptme_generation_chunk_hook_emitted", False):
-        return False
-    if is_deterministic_request_error(error):
-        return False
-    # Not at module level: gptme.chat loads this module for EmptyStreamError.
+def is_lost_connection(error: BaseException) -> bool:
+    """Whether the connection was cut or timed out, by the type of the error.
+
+    Also true for an error the provider reported itself if its class derives
+    from a protocol error (``ResponsesStreamError``): check for those first.
+    """
     import requests
 
-    # These are HTTP-200 application errors disguised as RemoteProtocolError.
-    # Only explicitly transient codes are replayable, never unknown/permanent ones.
-    from .openai_responses import ResponsesStreamError
-
-    if isinstance(error, ResponsesStreamError):
-        return error.code in _TRANSIENT_STREAM_CODES
-    if isinstance(error, EmptyStreamError) and not error.normal_finish:
-        # Malformed native finish, Responses `incomplete`, or billed-but-unreceived
-        # output: replaying the same request re-bills and repeats the cut-off.
-        # (native_finish_reason: gemini-4-neon 11/11 identical attempts)
-        return False
-    if (
-        isinstance(error, EmptyStreamError)
-        and (_empty_reply_ends_turn.get() or error.empty_message)
-        and error.normal_finish
-    ):
-        # The caller accepts an empty reply as the model ending its turn (e.g.
-        # gpt-6.1-sol after its last tool result, with no `complete` tool):
-        # replaying it repeats the same empty answer up to the attempt limit.
-        # So does replaying a message that arrived and is empty, for any caller.
-        return False
     if isinstance(
         error,
         (
@@ -744,12 +725,59 @@ def is_transient_provider_error(error: BaseException) -> bool:
             (httpx2.TimeoutException, httpx2.NetworkError, httpx2.RemoteProtocolError),
         ):
             return True
-    sdk = bool(modules & {"openai", "anthropic"})
-    if sdk and any(
+    return bool(modules & {"openai", "anthropic"}) and any(
         c.__name__ in {"APIConnectionError", "APITimeoutError"}
         for c in type(error).__mro__
-    ):
+    )
+
+
+def stream_tail_lost(error: BaseException) -> bool:
+    """Whether only the connection failed, while reading past a finished reply.
+
+    Not when the provider reported a failure of the generation, and not when a
+    Stop or a cancel may have cut the connection itself.
+    """
+    from .openai_responses import ResponsesStreamError
+
+    return (
+        is_lost_connection(error)
+        and not isinstance(error, (ResponsesStreamError, EmptyStreamError))
+        and not retry_wait_aborted()
+    )
+
+
+def is_transient_provider_error(error: BaseException) -> bool:
+    """Allowlist actual tagged transport/status failures, not arbitrary SDK errors."""
+    if not getattr(error, "_gptme_from_llm_reply", False):
+        return False
+    if getattr(error, "_gptme_generation_chunk_hook_emitted", False):
+        return False
+    if is_deterministic_request_error(error):
+        return False
+    # Not at module level: gptme.chat loads this module for EmptyStreamError.
+    import requests
+
+    # These are HTTP-200 application errors disguised as RemoteProtocolError.
+    # Only explicitly transient codes are replayable, never unknown/permanent ones.
+    from .openai_responses import ResponsesStreamError
+
+    if isinstance(error, ResponsesStreamError):
+        return error.code in _TRANSIENT_STREAM_CODES
+    if isinstance(error, EmptyStreamError) and not error.normal_finish:
+        # Malformed native finish, Responses `incomplete`, or billed-but-unreceived
+        # output: replaying the same request re-bills and repeats the cut-off.
+        # (native_finish_reason: gemini-4-neon 11/11 identical attempts)
+        return False
+    if isinstance(error, EmptyStreamError) and empty_reply_is_final(error):
+        # The caller accepts an empty reply as the model ending its turn (e.g.
+        # gpt-6.1-sol after its last tool result, with no `complete` tool):
+        # replaying it repeats the same empty answer up to the attempt limit.
+        # So does replaying a message that arrived and is empty, for any caller.
+        return False
+    if is_lost_connection(error):
         return True
+    modules = {(c.__module__ or "").split(".", 1)[0] for c in type(error).__mro__}
+    sdk = bool(modules & {"openai", "anthropic"})
     status_error = isinstance(error, (requests.HTTPError, httpx.HTTPStatusError)) or sdk
     if "httpx2" in modules:
         import httpx2

@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from ..logmanager import Log
+from .clock import to_local
 
 
 def _cdn_cache_dir() -> Path:
@@ -246,7 +247,7 @@ def _format_timestamp(timestamp: datetime | None) -> str:
     """Format a message timestamp for display."""
     if timestamp is None:
         return ""
-    return timestamp.strftime("%Y-%m-%d %H:%M:%S")
+    return to_local(timestamp).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _role_label(role: str) -> str:

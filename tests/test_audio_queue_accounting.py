@@ -15,12 +15,11 @@ from gptme.util import sound
 class ObservedQueue(queue.Queue[Any]):
     def __init__(self) -> None:
         super().__init__()
-        self.waiting = threading.Event()
+        self.completed = threading.Event()
 
-    def get(self, block: bool = True, timeout: float | None = None) -> Any:
-        if self.empty():
-            self.waiting.set()
-        return super().get(block, timeout)
+    def task_done(self) -> None:
+        super().task_done()
+        self.completed.set()
 
 
 class Samples:
@@ -48,7 +47,7 @@ def test_worker_completes_dequeued_items(
     worker = threading.Thread(target=sound._audio_player_thread_fn, daemon=True)
     worker.start()
     try:
-        assert tasks.waiting.wait(2), "worker did not finish processing"
+        assert tasks.completed.wait(2), "worker did not finish processing"
         assert tasks.unfinished_tasks == 0
     finally:
         tasks.put(None)
@@ -66,7 +65,7 @@ def test_wait_for_audio_does_not_drain_stalled_cues(
     cue_started = threading.Event()
     finish_cue = threading.Event()
 
-    def play(item: Path | Samples, *args: object) -> bool:
+    def play(item: Path | Samples, *args: object, **kwargs: object) -> bool:
         if isinstance(item, Samples):
             speech_started.set()
             return finish_speech.wait(5)
@@ -202,7 +201,7 @@ def test_blocking_speech_does_not_wait_for_later_cues(
     cue_started = threading.Event()
     finish_cue = threading.Event()
 
-    def play(item: Path | Samples, *args: object) -> bool:
+    def play(item: Path | Samples, *args: object, **kwargs: object) -> bool:
         if isinstance(item, Samples):
             speech_started.set()
             return finish_speech.wait(5)

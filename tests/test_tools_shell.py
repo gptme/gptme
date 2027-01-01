@@ -536,6 +536,33 @@ def test_trace_prefix_with_numeric_return_code_is_not_the_marker(reader_shell):
     reader_shell.run("set +xv")
 
 
+@pytest.mark.parametrize(
+    ("pipeline", "expected"),
+    [
+        ('(echo "2 failed"; exit 1) | tail -5', "1 0"),
+        ("(exit 3) | (exit 4) | cat", "3 4 0"),
+        ("true | true", "0 0"),
+        ("true", "0"),
+    ],
+)
+def test_pipestatus_is_kept_for_the_next_line(shell, pipeline, expected):
+    script = f'{pipeline}\necho "exit: ${{PIPESTATUS[*]}}"'
+    ret, out, err = shell.run(script)
+    assert (ret, out.splitlines()[-1], err) == (0, f"exit: {expected}", "")
+
+
+def test_pipestatus_is_kept_for_the_next_call(shell):
+    assert shell.run("(exit 3) | (exit 4)")[0] == 4
+    assert shell.run('echo "${PIPESTATUS[*]}"')[1] == "3 4"
+
+
+def test_restoring_pipestatus_is_not_traced(reader_shell):
+    reader_shell.run("set -x")
+    _, out, err = reader_shell.run('(exit 3) | cat\necho "${PIPESTATUS[*]}"')
+    assert out == "3 0"
+    assert "__gptme" not in err
+
+
 def test_xtrace_shows_the_command_but_not_the_wrapper(reader_shell):
     """The trace stays on between commands and holds only what the user ran."""
     reader_shell.run("set -x")

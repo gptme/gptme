@@ -19,9 +19,11 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Generator
+from contextlib import nullcontext
 from contextvars import copy_context
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -2025,15 +2027,55 @@ def complete_adopted_job(
         _notify_completion(job)
 
 
+# Run before the command of a job that gets a shell's variables on its stdin.
+# They replace the inherited environment, so a variable the shell has unset is
+# gone here too. Bash's own runtime variables stay with the new process. Every
+# declaration is checked individually by checked_restore; no partially restored
+# shell may run the command. The shell's IFS applies after the eval, so expansions
+# there must be quoted.
+# A job that cannot enter the foreground's directory must not run the command in
+# another checkout, so it stops and says why instead of falling back silently.
+_RESTORE_SHELL_STATE = (
+    "builtin set +vx; builtin shopt -u expand_aliases; builtin unset -f declare; "
+    "IFS= builtin read -r -d '' __gptme_state || builtin :; "
+    "builtin exec </dev/null; "
+    'builtin eval "$__gptme_state" || { '
+    'builtin printf "gptme: could not restore the foreground variables, '
+    'so the command did not run\\n" >&2; builtin exit 1; }; '
+    "__gptme_oldpwd=$(builtin declare -p OLDPWD 2>/dev/null) || __gptme_oldpwd=; "
+    'if ! builtin cd -- "${PWD?}" 2>/dev/null; then '
+    'builtin printf "gptme: could not enter the directory of the foreground '
+    'shell (%s), so the command did not run\\n" "${PWD-}" >&2; '
+    "builtin exit 1; fi; "
+    'builtin unset OLDPWD; builtin eval "$__gptme_oldpwd" || { '
+    'builtin printf "gptme: could not restore the foreground variables, '
+    'so the command did not run\\n" >&2; builtin exit 1; }; '
+    'builtin unset "${!__gptme_@}"\n'
+)
+
+
 def start_background_job(
-    command: str, memory_limit: int | None = None
+    command: str,
+    memory_limit: int | None = None,
+    *,
+    shell_state: bytes | None = None,
 ) -> BackgroundJob:
-    """Start a command as a background job (thread-safe)."""
+    """Start a command as a background job (thread-safe).
+
+    ``shell_state`` is the output of ``declare -p`` in the shell whose variables
+    and working directory the job starts with (see ``ShellSession.variables``).
+    Without it, the job inherits those of the gptme process.
+    """
     conversation_id = _current_conversation_id()
+    if shell_state:
+        from .shell_state import checked_restore
+
+        shell_state = checked_restore(shell_state)
 
     # Start process with separate stdout/stderr pipes
     popen_kwargs: dict = {}
-    shell_cmd: list[str] = [bash_cmd(), "-c", command]
+    script = _RESTORE_SHELL_STATE + command if shell_state else command
+    shell_cmd: list[str] = [bash_cmd(), "-c", script]
     if _is_windows:  # pragma: no cover - Windows only
         popen_kwargs.update(process_tree_kwargs())
     else:
@@ -2048,15 +2090,21 @@ def start_background_job(
     # the pinned session workspace, never ``cwd``: binding the live cwd lets
     # ``cd /home`` widen the sandbox to the host's real /home.
     shell_cmd, env = sandbox_shell_cmd(shell_cmd)
-    process = subprocess.Popen(
-        shell_cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        stdin=subprocess.DEVNULL,
-        cwd=cwd,
-        env=env,
-        **popen_kwargs,
-    )
+    # A file without a name: `ps` shows arguments to everyone, firejail refuses
+    # long environment strings, and a pipe could block on its buffer.
+    with tempfile.TemporaryFile() if shell_state else nullcontext() as stdin:
+        if stdin is not None and shell_state:
+            stdin.write(shell_state)
+            stdin.seek(0)
+        process = subprocess.Popen(
+            shell_cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL if stdin is None else stdin,
+            cwd=cwd,
+            env=env,
+            **popen_kwargs,
+        )
     if _is_windows:  # pragma: no cover - Windows only
         track_process_tree(process)
     # A subprocess subagent's parent records the group so it can force the
@@ -2115,6 +2163,13 @@ def list_background_jobs() -> list[BackgroundJob]:
     """List jobs in the active conversation, including completed jobs."""
     with _job_lock:
         return list(_jobs_for(_current_conversation_id()).values())
+
+
+def running_job_since(conversation_id: str) -> float | None:
+    """Start time of the newest job still running in a conversation, if any."""
+    with _job_lock:
+        jobs = list(_background_jobs.get(conversation_id, {}).values())
+    return max((job.start_time for job in jobs if job.is_running()), default=None)
 
 
 def cleanup_finished_jobs() -> None:

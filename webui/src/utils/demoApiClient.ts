@@ -514,7 +514,7 @@ export function createDemoApiClient(baseUrl: string = DEMO_BASE_URL): IApiClient
     step: async (logfile) => {
       const callbacks = eventCallbacks.get(logfile);
       const intro = makeDemoAssistantMessage(
-        'I can show the shape of this without a live backend. First I will run a small local-style Fibonacci check.'
+        "This demo plays a recorded example, so it can't answer your own question. Here is how gptme runs a small program for you:"
       );
       streamAssistant(callbacks, intro);
       appendLocalMessage(logfile, intro);
@@ -528,12 +528,14 @@ export function createDemoApiClient(baseUrl: string = DEMO_BASE_URL): IApiClient
       appendLocalMessage(logfile, toolMessage);
 
       const final = makeDemoAssistantMessage(
-        'The demo client replayed a tool call from static fixtures and kept the conversation history in memory. A real gptme server is still needed for arbitrary tools, but this path is enough for credential-free product demos.'
+        'The program printed `[0, 1, 1, 2, 3, 5, 8, 13]`, the first eight Fibonacci numbers. Open the steps above to see the command gptme ran.\n\nThis was a recorded example: every message here gets the same reply, and nothing ran on your computer. To use gptme for real, get started at [gptme.org](https://gptme.org).'
       );
       streamAssistant(callbacks, final);
       appendLocalMessage(logfile, final);
       pendingInitialSteps.delete(logfile);
       savePendingInitialSteps(pendingInitialSteps);
+      // Ends the turn. Without it the composer stays on Stop and holds the next message.
+      callbacks?.onStepComplete?.();
     },
     confirmTool: async () => ({
       alreadyHandled: false,

@@ -287,15 +287,16 @@ def test_setup_custom_provider_escapes_name_and_path(
         "get_config",
         lambda: SimpleNamespace(user=SimpleNamespace(providers=[])),
     )
-    prompts = iter(["my[/prov]", "https://example.com/v1", "sk-secret", "m1"])
+    # Keep markup in the name without '/', which separates provider/model.
+    prompts = iter(["my[bold]prov", "https://example.com/v1", "sk-secret", "m1"])
     monkeypatch.setattr(setup_mod.Prompt, "ask", lambda *_a, **_kw: next(prompts))
     monkeypatch.setattr(setup_mod, "save_provider_config", lambda *_a, **_kw: None)
 
     name, key = setup_mod._setup_custom_provider()
 
-    assert (name, key) == ("my[/prov]", "sk-secret")
+    assert (name, key) == ("my[bold]prov", "sk-secret")
     output = buf.getvalue()
-    assert "my[/prov]" in output
+    assert "my[bold]prov" in output
     assert str(local_path) in output
 
 

@@ -868,6 +868,13 @@ def test_text_shared_by_both_readings_is_not_scanned_again():
     assert scans("echo kill >&-" + rest) == scans("echo kill" + rest) > 0
 
 
+def test_selfkill_parser_recursion_is_reported_as_a_refusal():
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.guards._bash_parse.without_closes", side_effect=RecursionError):
+        assert "too many to check" in (find_self_kill("echo [x]") or "")
+
+
 def test_deeply_nested_substitution_is_refused_not_a_traceback():
     from gptme.tools.shell_selfkill import find_self_kill
 

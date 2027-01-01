@@ -115,7 +115,7 @@ def test_chat_history_keeps_conversation_whose_first_message_is_code(monkeypatch
         "load",
         classmethod(
             lambda cls, *a, **kw: SimpleNamespace(
-                log=SimpleNamespace(messages=messages)
+                full_log=SimpleNamespace(messages=messages)
             )
         ),
     )
@@ -146,7 +146,7 @@ def _history_for(monkeypatch, messages):
         "load",
         classmethod(
             lambda cls, *a, **kw: SimpleNamespace(
-                log=SimpleNamespace(messages=messages)
+                full_log=SimpleNamespace(messages=messages)
             )
         ),
     )

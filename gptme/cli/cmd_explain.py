@@ -160,7 +160,7 @@ def suggest_topics(query: str, entries: list[FAQEntry], limit: int = 3) -> list[
     """Topic ids closest to an unmatched query."""
     names = {name: entry.topic for entry in entries for name in entry.names}
     matches = difflib.get_close_matches(
-        _normalize(query), [_normalize(n) for n in names], n=limit, cutoff=0.5
+        _normalize(query), [_normalize(n) for n in names], n=limit, cutoff=0.7
     )
     normalized = {_normalize(name): topic for name, topic in names.items()}
     # dict.fromkeys preserves closeness order while dropping alias duplicates
@@ -200,7 +200,8 @@ def explain(query: tuple[str, ...], as_json: bool) -> None:
 
     entry = find_topic(query_str, entries)
     if entry is None:
-        suggestions = suggest_topics(query_str, entries) or [e.topic for e in entries]
+        close = suggest_topics(query_str, entries)
+        suggestions = close or [e.topic for e in entries]
         if as_json:
             click.echo(
                 json.dumps(
@@ -209,8 +210,10 @@ def explain(query: tuple[str, ...], as_json: bool) -> None:
             )
         else:
             click.echo(f"No topic matches {query_str!r}.", err=True)
-            if suggestions:
-                click.echo(f"Did you mean: {', '.join(suggestions)}?", err=True)
+            if close:
+                click.echo(f"Did you mean: {', '.join(close)}?", err=True)
+            elif suggestions:
+                click.echo(f"Topics: {', '.join(suggestions)}", err=True)
             else:
                 click.echo("No topics available.", err=True)
         raise SystemExit(1)

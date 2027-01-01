@@ -24,7 +24,8 @@ warning, unless you set ``GPTME_GUARDRAILS=enforce`` (see `Inside gptme`_).
    * - ``shell-denylist``
      - Bulk git staging (``git add .``/``-A``, ``git commit -a``), destructive git
        (``reset --hard``, ``clean -f``, force-push without ``--force-with-lease``,
-       ``filter-branch``), ``rm -rf`` of ``/`` or ``*``, ``chmod 777``,
+       ``filter-branch``), recursive ``rm`` of ``/``, a home folder or
+       ``*``, ``chmod 777``,
        ``pkill``/``killall``, and piping into ``bash``/``sh`` (or into
        ``python``, ``perl``, ``ruby`` or ``node`` when the pipe would be the
        program).

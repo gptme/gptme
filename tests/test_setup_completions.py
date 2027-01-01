@@ -152,6 +152,33 @@ def test_custom_provider_requires_default_for_first_run(monkeypatch):
     assert prompt.call_count == 5
 
 
+@pytest.mark.parametrize(
+    ("answers", "says"),
+    [
+        (["a/b", "relay", "http://localhost:1/v1"], "can't contain '/'"),
+        (["openai", "relay", "http://localhost:1/v1"], "built-in provider"),
+        ([" ", "relay", "http://localhost:1/v1"], "Enter a name"),
+        (["relay", "localhost:1/v1", "http://localhost:1/v1"], "http://"),
+        (["relay", "", "http://localhost:1/v1"], "http://"),
+    ],
+)
+def test_custom_provider_asks_again_for_an_answer_that_cannot_work(
+    monkeypatch, capsys, answers, says
+):
+    """Saying "saved!" here would only move the error to the first message."""
+    save_provider = MagicMock()
+    monkeypatch.setattr(
+        "gptme.cli.setup.Prompt.ask", MagicMock(side_effect=[*answers, "", "m"])
+    )
+    monkeypatch.setattr("gptme.cli.setup.save_provider_config", save_provider)
+
+    _setup_custom_provider()
+
+    saved = save_provider.call_args.args[0]
+    assert (saved.name, saved.base_url) == ("relay", "http://localhost:1/v1")
+    assert says in capsys.readouterr().out
+
+
 def test_custom_provider_strips_matching_provider_prefix(monkeypatch):
     prompt = MagicMock(
         side_effect=["custom", "http://localhost:8000/v1", "", "custom/llama3"]

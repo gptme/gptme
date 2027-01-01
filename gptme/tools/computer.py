@@ -98,6 +98,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import logging
+import math
 import os
 import platform
 import re
@@ -282,29 +283,42 @@ MAX_SCALING_TARGETS: dict[str, _Resolution] = {
     "FWXGA": _Resolution(width=1366, height=768),  # ~16:9
 }
 
+# Older Claude models shrink an image with a longer edge than this.
+MAX_PORTRAIT_HEIGHT = 1568
+
 
 class _ScalingSource(Enum):
     COMPUTER = "computer"
     API = "api"
 
 
+def _portrait_resolution(width: int, height: int) -> _Resolution:
+    """Shrink a screen that is taller than wide without changing its shape.
+
+    All the targets above are landscape: a portrait or stacked desktop squashed
+    into one loses most of its height, and small text becomes unreadable. This
+    uses as many pixels as the largest target. Wide desktops keep the targets,
+    because there the extra height makes up for the squashing.
+    """
+    pixels = max(res["width"] * res["height"] for res in MAX_SCALING_TARGETS.values())
+    scale = min(1, MAX_PORTRAIT_HEIGHT / height, math.sqrt(pixels / (width * height)))
+    return _Resolution(
+        width=max(1, round(width * scale)), height=max(1, round(height * scale))
+    )
+
+
 def _get_api_resolution() -> tuple[int, int]:
     """Return the configured API-space resolution (WIDTH/HEIGHT env or display-ratio defaults)."""
     display_width, display_height = _get_display_resolution()
-    display_ratio = display_width / display_height
-    default_resolution: _Resolution | None = None
-    closest_ratio_diff = float("inf")
-    for res in MAX_SCALING_TARGETS.values():
-        ratio = res["width"] / res["height"]
-        ratio_diff = abs(ratio - display_ratio)
-        if ratio_diff < closest_ratio_diff:
-            closest_ratio_diff = ratio_diff
-            default_resolution = res
-    if default_resolution is None:
-        default_resolution = MAX_SCALING_TARGETS["XGA"]
-    return _get_env_resolution(
-        default_resolution["width"], default_resolution["height"]
-    )
+    if display_height > display_width:
+        target = _portrait_resolution(display_width, display_height)
+    else:
+        display_ratio = display_width / display_height
+        target = min(
+            MAX_SCALING_TARGETS.values(),
+            key=lambda res: abs(res["width"] / res["height"] - display_ratio),
+        )
+    return _get_env_resolution(target["width"], target["height"])
 
 
 # Invalid values already warned about. computer() and the native screenshot
@@ -529,7 +543,11 @@ def _scale_coordinates(
 
 
 def _run_xdotool(cmd: str, display: str | None = None) -> str:
-    """Run an xdotool command with optional display setting and wait for completion."""
+    """Run an xdotool command with optional display setting and wait for completion.
+
+    Don't use ``mousemove --sync``: it waits for the pointer to move, so it hangs
+    when the pointer is already there. X handles the requests in order without it.
+    """
     if IS_MACOS:
         raise RuntimeError("xdotool is not supported on macOS")
 
@@ -796,7 +814,7 @@ def _linux_scroll(
     button = button_map.get(direction)
     if button is None:
         raise ValueError(f"Invalid scroll direction: {direction!r}")
-    _run_xdotool(f"mousemove --sync {x} {y}", display)
+    _run_xdotool(f"mousemove {x} {y}", display)
     _run_xdotool(f"click --repeat {amount} {button}", display)
 
 
@@ -965,7 +983,7 @@ def _linux_click_accessible_element(
 
     Looks up the element via AT-SPI2, computes its bounding box, and returns the
     center (x, y) in screen coordinates.  The caller should then use
-    ``xdotool mousemove --sync x y click 1`` or a transport-layer click to
+    ``xdotool mousemove x y click 1`` or a transport-layer click to
     actually interact with it.
 
     Args:
@@ -1352,6 +1370,8 @@ def _macos_click(button: int) -> None:
 
     if button not in (1, 2, 3):
         raise ValueError("Invalid button number")
+    if button == 2:
+        raise RuntimeError("Middle click is not supported on macOS: cliclick has none")
 
     # Get current position
     try:
@@ -1365,7 +1385,7 @@ def _macos_click(button: int) -> None:
         raise RuntimeError(f"Failed to get cursor position: {e.stderr}") from e
 
     # Map buttons to cliclick commands
-    button_map = {1: "c", 2: "m", 3: "rc"}
+    button_map = {1: "c", 3: "rc"}
     cmd = f"{button_map[button]}:{pos}"
 
     try:
@@ -1656,36 +1676,7 @@ def computer(
         return _dispatch_transport(transport, action, text, coordinate)
 
     display = os.getenv("DISPLAY") or ":1"
-    # Default API space resolution
-    # Get actual display resolution and calculate aspect ratio
-    display_width, display_height = _get_display_resolution()
-    display_ratio = display_width / display_height
-    logger.info(
-        f"Physical display resolution: {display_width}x{display_height} (ratio: {display_ratio:.3f})"
-    )
-
-    # Choose default resolution based on display ratio
-    default_resolution = None
-    closest_ratio_diff = float("inf")
-    for name, res in MAX_SCALING_TARGETS.items():
-        ratio = res["width"] / res["height"]
-        ratio_diff = abs(ratio - display_ratio)
-        if ratio_diff < closest_ratio_diff:
-            closest_ratio_diff = ratio_diff
-            default_resolution = res
-            logger.info(
-                f"Selected {name} as closest match: {res['width']}x{res['height']} (ratio diff: {ratio_diff:.3f})"
-            )
-
-    # Use environment variables if set, otherwise use chosen defaults
-    # Fallback to XGA (4:3) if no resolution matched (shouldn't happen)
-    if default_resolution is None:
-        default_resolution = MAX_SCALING_TARGETS["XGA"]
-        logger.info("Fallback to XGA resolution")
-
-    width, height = _get_env_resolution(
-        default_resolution["width"], default_resolution["height"]
-    )
+    width, height = _get_api_resolution()
     logger.info(f"Using API space resolution: {width}x{height}")
 
     if action in ("mouse_move", "left_click_drag"):
@@ -1702,9 +1693,9 @@ def computer(
                 _macos_drag(x, y)
         else:
             if action == "mouse_move":
-                _run_xdotool(f"mousemove --sync {x} {y}", display)
+                _run_xdotool(f"mousemove {x} {y}", display)
             else:  # left_click_drag
-                _run_xdotool(f"mousedown 1 mousemove --sync {x} {y} mouseup 1", display)
+                _run_xdotool(f"mousedown 1 mousemove {x} {y} mouseup 1", display)
 
         # Show the API space coordinates in the output, not the physical ones
         print(f"Moved mouse to {coordinate[0]},{coordinate[1]}")
@@ -1729,6 +1720,20 @@ def computer(
                 _linux_type(text, display)
                 print(f"Typed text: {text}")
         return None
+    move = ""  # xdotool arguments that take the pointer to the coordinate first
+    if coordinate and action in (
+        "left_click",
+        "right_click",
+        "middle_click",
+        "double_click",
+    ):
+        x, y = _scale_coordinates(
+            _ScalingSource.API, coordinate[0], coordinate[1], width, height
+        )
+        if IS_MACOS:
+            _macos_mouse_move(x, y)
+        else:
+            move = f"mousemove {x} {y} "
     if action == "double_click":
         if IS_MACOS:
             # Get current position and double-click using cliclick's dc command
@@ -1753,7 +1758,7 @@ def computer(
             except subprocess.CalledProcessError as e:
                 raise RuntimeError(f"Failed to double-click: {e.stderr}") from e
         else:
-            _run_xdotool("click --repeat 2 --delay 100 1", display)
+            _run_xdotool(f"{move}click --repeat 2 --delay 100 1", display)
         print("Performed double_click")
         return None
     if action == "triple_click":
@@ -1776,7 +1781,7 @@ def computer(
                     raise RuntimeError(f"Failed to triple-click: {e.stderr}") from e
             else:
                 _run_xdotool(
-                    f"mousemove --sync {sx} {sy} click --repeat 3 --delay 100 1",
+                    f"mousemove {sx} {sy} click --repeat 3 --delay 100 1",
                     display,
                 )
         else:
@@ -1822,7 +1827,7 @@ def computer(
                 "middle_click": "2",
                 "double_click": "--repeat 2 --delay 500 1",
             }[action]
-            _run_xdotool(f"click {click_arg}", display)
+            _run_xdotool(f"{move}click {click_arg}", display)
 
         print(f"Performed {action}")
         return None
@@ -2001,7 +2006,7 @@ def computer(
                 role_name.strip(), element_name.strip(), display
             )
             # AT-SPI2 DESKTOP_COORDS are already physical screen pixels — no scaling needed.
-            _run_xdotool(f"mousemove --sync {x} {y} click 1", display)
+            _run_xdotool(f"mousemove {x} {y} click 1", display)
         print(
             f"Clicked accessible element {role_name!r}: {element_name!r} at ({x}, {y})"
         )

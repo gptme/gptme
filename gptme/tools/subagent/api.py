@@ -640,6 +640,8 @@ def _spawn_subagent(
             Legacy subprocess values like "files", "cmd", and "all" are still accepted.
         use_subprocess: If True, run subagent in subprocess for output isolation.
             Subprocess mode captures stdout/stderr separately from the parent.
+            In planner mode an explicit True/False applies to every subtask and
+            overrides its role default; None keeps each role's default.
         use_acp: If True, run subagent via ACP (Agent Client Protocol).
             This enables multi-harness support — the subagent can be any
             ACP-compatible agent (gptme, Claude Code, Cursor, etc.).
@@ -677,7 +679,8 @@ def _spawn_subagent(
             Falls back to a temporary directory when not in a git repository.
             Equivalent to ``isolated=True`` but adds smart cleanup behaviour.
         timeout: Maximum seconds before the subprocess monitor kills the
-            subagent (default 1800 = 30 min). Only applies to subprocess mode.
+            subagent (default 1800 = 30 min). Only applies to subprocess mode;
+            in planner mode, to each subprocess executor.
         redact_secrets: If True (default), scrub common secret patterns from
             workspace context messages before they are passed to the subagent.
             Redacts values from lines where the variable name matches patterns
@@ -912,6 +915,7 @@ def _spawn_subagent(
 
     # Planner children resolve their own roles, not the planner's role defaults.
     planner_isolated = isolated
+    planner_use_subprocess = use_subprocess
     # Role-based defaults: explicit caller args > role defaults > agent_id auto-detection
     if role is not None:
         use_sub, use_iso, role_profile = resolve_role_defaults(
@@ -976,18 +980,32 @@ def _spawn_subagent(
                 "context_mode='fork' set but planner mode does not forward parent "
                 "context; parameter is ignored"
             )
+        if output_schema is not None:
+            logger.warning(
+                "output_schema set but planner mode does not check subtask or "
+                "planner results against it; parameter is ignored"
+            )
         if not subtasks:
             raise ValueError("Planner mode requires subtasks parameter")
 
-        # Register the planner as a subagent and launch the watchdog timer.
-        # The planner runs synchronously in the parent thread, so the timer
-        # logs and marks the result as "timeout" on expiry — same pattern as
-        # thread-mode watchdog.
-        logdir = get_logdir(f"subagent-{agent_id}")
+        # Dispatch stays in the parent's context. A monitor tracks the exact
+        # executor runs so the planner ID remains waitable until they finish.
+        from .planner import finish_planner, monitor_planner
+        from .stop import STOPPED_BY_USER
+
+        dispatched = threading.Event()
+        children: list[Subagent] = []
+        monitor = threading.Thread(
+            target=lambda: monitor_planner(sa, dispatched, children, _timer),
+            daemon=True,
+        )
+        # Agent IDs are only unique within a conversation, so the ID alone would
+        # let two conversations overwrite each other's saved planner.
+        logdir = get_logdir(f"subagent-{agent_id}-{uuid.uuid4().hex[:4]}")
         sa = Subagent(
             agent_id=agent_id,
             prompt=prompt,
-            thread=None,
+            thread=monitor,
             logdir=logdir,
             model=model_name,
             context_mode=context_mode,
@@ -1002,11 +1020,8 @@ def _spawn_subagent(
             parent_logdir=parent_logdir,
             parent_branch=parent_branch,
         )
-        with _subagents_lock:
-            _subagents.append(sa)
-            with _subagent_results_lock:
-                _subagent_results.pop(agent_id, None)
-        persist_subagent_meta(sa)
+        # A planner has no chat loop to consume steering messages.
+        sa.prompt_queue_closed.set()
 
         _timer = None
         if max_time is not None:
@@ -1014,9 +1029,17 @@ def _spawn_subagent(
                 max_time, _timeout_subagent, args=(agent_id, max_time, sa)
             )
             _timer.daemon = True
-            _timer.start()
 
         try:
+            with _subagents_lock:
+                _subagents.append(sa)
+                with _subagent_results_lock:
+                    _subagent_results.pop(agent_id, None)
+                # Readers cannot observe a registered planner without a live monitor.
+                monitor.start()
+            persist_subagent_meta(sa)
+            if _timer is not None:
+                _timer.start()
             play_tool_sound("dispatch")
             _exec._run_planner(
                 agent_id,
@@ -1033,15 +1056,30 @@ def _spawn_subagent(
                 parent_logdir=parent_logdir,
                 parent_branch=parent_branch,
                 reasoning_effort=reasoning_effort,
+                children=children,
+                planner=sa,
                 isolated=planner_isolated,
+                use_subprocess=planner_use_subprocess,
+                timeout=timeout,
                 isolation=isolation,
                 retain_worktree=retain_worktree,
                 retention_deadline=retention_deadline,
             )
             return None
+        except KeyboardInterrupt:
+            _cancel_run(sa, reason=STOPPED_BY_USER)
+            raise
+        except Exception as error:
+            finish_planner(sa, "failure", str(error))
+            raise
         finally:
-            if _timer is not None:
-                _timer.cancel()
+            dispatched.set()
+            if execution_mode == "sequential":
+                try:
+                    _exec._wait_while_alive(monitor)
+                except KeyboardInterrupt:
+                    _cancel_run(sa, reason=STOPPED_BY_USER)
+                    raise
 
     # Validate context_mode parameters
     if context_mode == "selective" and not context_include:
@@ -1757,8 +1795,16 @@ def _timeout_subagent(
     if not set_subagent_result_if_absent(agent_id, timeout_result, attempt=sa):
         return  # Another result was set concurrently (subagent finished at the same time)
 
-    if sa.execution_mode == "subprocess" and sa.process:
-        _exec._terminate_subprocess(sa.process, sa.logdir / _exec._SHELL_PGIDS_FILENAME)
+    process = None
+    if sa.execution_mode == "subprocess":
+        # Same handshake as a cancel: without a process yet, the launcher sees the
+        # event and doesn't start one, or ends the one it is starting.
+        with sa._cancel_lock:
+            process = sa.process
+            if process is None:
+                sa.cancel_event.set()
+    if process is not None:
+        _exec._terminate_subprocess(process, sa.logdir / _exec._SHELL_PGIDS_FILENAME)
         logger.info(
             f"Subagent '{agent_id}' subprocess killed after {max_time}s (max_time)."
         )
@@ -2227,12 +2273,10 @@ def subagent_steer(
         set by the parent launcher after the process exits — a second-level
         catch here too.
 
-        Stale-sentinel guard: planner-mode subagents reuse the same logdir
-        across runs (same ``agent_id`` → same ``subagent-{agent_id}``
-        directory).  A sentinel written by a *previous* run persists on
-        disk.  We ignore it by requiring the file's mtime to be no earlier
-        than ``sa.started_at`` (seconds since epoch, set when the Subagent
-        object is created at spawn time).
+        Stale-sentinel guard: a resumed run reuses its logdir.  A sentinel
+        written by a *previous* run persists on disk.  We ignore it by requiring
+        the file's mtime to be no earlier than ``sa.started_at`` (seconds since
+        epoch, set when the Subagent object is created at spawn time).
         """
         sentinel = sa.logdir / "prompt-queue-closed"
         sentinel_is_current = (
@@ -3198,7 +3242,8 @@ def _wait_subagent(
 
     # Compact result: truncate long outputs so they don't flood the parent's context.
     # The complete block is meant to be a brief summary; if it's longer than
-    # max_result_chars the parent agent can call subagent_read_log() to get details.
+    # max_result_chars the parent can repeat the wait with no truncation. This
+    # also works for planners, which have a saved result but no conversation log.
     result_text = result_dict.get("result")
     if (
         isinstance(result_text, str)
@@ -3207,7 +3252,7 @@ def _wait_subagent(
     ):
         result_dict["result"] = (
             result_text[:max_result_chars]
-            + f"\n... [truncated — call subagent_read_log('{agent_id}') for full output]"
+            + f"\n... [truncated — call subagent_wait('{agent_id}', max_result_chars=0) for full output]"
         )
 
     return result_dict

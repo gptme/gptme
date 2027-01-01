@@ -1344,7 +1344,8 @@ def _generate_schemas(model_classes: set[type[BaseModel]]) -> dict[str, Any]:
     """Generate schemas for all collected models."""
     all_schemas: dict[str, Any] = {}
 
-    for cls in model_classes:
+    # Sorted, so that the specification is the same on every run.
+    for cls in sorted(model_classes, key=lambda cls: cls.__name__):
         try:
             # BaseModel has model_json_schema() method directly
             schema = cls.model_json_schema()
@@ -1626,7 +1627,7 @@ def _add_flask_routes_to_spec(spec: dict[str, Any]) -> None:
         if path not in paths_dict:
             paths_dict[path] = {}
 
-        for method in methods:
+        for method in sorted(methods):
             method_spec = _create_method_spec(doc, method, final_parameters)
             paths_dict[path][method.lower()] = method_spec
 

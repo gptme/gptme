@@ -1,7 +1,7 @@
 """CLI commands for lesson management."""
 
 import logging
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -9,6 +9,7 @@ if TYPE_CHECKING:
     from ..message import Message
 
 from .index import LessonIndex
+from .parser import Lesson
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +145,24 @@ def _lesson_search(query: str) -> str:
         return f"Error searching lessons: {e}"
 
 
+def _find_by_name(
+    items: list[Lesson], name: str, *names_of: Callable[[Lesson], str | None]
+) -> Lesson | None:
+    """The first of ``items`` called ``name``, or else with ``name`` in its name.
+
+    ``names_of`` are tried in order, and a whole name wins over a part of one: "git"
+    is the skill "git" and not "git-worktree", whichever comes first.
+    """
+    name = name.lower()
+    for whole in (True, False):
+        for name_of in names_of:
+            for item in items:
+                candidate = (name_of(item) or "").lower()
+                if name == candidate if whole else name in candidate:
+                    return item
+    return None
+
+
 def _lesson_show(lesson_name: str) -> str:
     """Show a specific lesson."""
     try:
@@ -152,19 +171,18 @@ def _lesson_show(lesson_name: str) -> str:
         if not index.lessons:
             return "No lessons found."
 
-        # Try to find by title or filename
-        lesson_name_lower = lesson_name.lower()
-
-        for lesson in index.lessons:
-            title_match = lesson_name_lower in lesson.title.lower()
-            file_match = lesson_name_lower in lesson.path.stem.lower()
-
-            if title_match or file_match:
-                if lesson.is_stub:
-                    lesson = index.materialize_lesson(lesson)
-                return f"# {lesson.title}\n\n{lesson.body}"
-
-        return f"Lesson not found: {lesson_name}"
+        lesson = _find_by_name(
+            index.lessons,
+            lesson_name,
+            lambda x: x.title,
+            # A skill's file is always called SKILL.md.
+            lambda x: None if x.path.name == "SKILL.md" else x.path.stem,
+        )
+        if lesson is None:
+            return f"Lesson not found: {lesson_name}"
+        if lesson.is_stub:
+            lesson = index.materialize_lesson(lesson)
+        return f"# {lesson.title}\n\n{lesson.body}"
 
     except Exception as e:
         logger.error(f"Failed to show lesson: {e}")
@@ -282,26 +300,19 @@ def _skills_read(name: str) -> str:
         if not index.lessons:
             return "No skills or lessons found."
 
-        name_lower = name.lower()
-
-        # First check skills (by metadata.name)
-        for item in index.lessons:
-            if item.metadata.name and name_lower in item.metadata.name.lower():
-                if item.is_stub:
-                    item = index.materialize_lesson(item)
-                return f"# {item.metadata.name}\n\n{item.body}"
-
-        # Then check lessons (by title or filename)
-        for item in index.lessons:
-            title_match = name_lower in item.title.lower()
-            file_match = name_lower in item.path.stem.lower()
-
-            if title_match or file_match:
-                if item.is_stub:
-                    item = index.materialize_lesson(item)
-                return f"# {item.title}\n\n{item.body}"
-
-        return f"Skill or lesson not found: {name}"
+        item = _find_by_name(
+            index.lessons,
+            name,
+            lambda x: x.metadata.name,
+            lambda x: x.title,
+            # A skill's file is always called SKILL.md.
+            lambda x: None if x.path.name == "SKILL.md" else x.path.stem,
+        )
+        if item is None:
+            return f"Skill or lesson not found: {name}"
+        if item.is_stub:
+            item = index.materialize_lesson(item)
+        return f"# {item.metadata.name or item.title}\n\n{item.body}"
 
     except Exception as e:
         logger.error(f"Failed to read skill: {e}")

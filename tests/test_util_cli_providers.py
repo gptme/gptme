@@ -13,7 +13,7 @@ import pytest
 from click.testing import CliRunner
 
 from gptme.cli.util import main
-from gptme.config import ProviderConfig
+from gptme.config import Config, ProviderConfig, UserConfig
 from gptme.llm.local_discovery import (
     DiscoveryResult,
     LocalProviderCandidate,
@@ -29,8 +29,7 @@ def _disable_real_local_discovery(monkeypatch):
 @pytest.fixture
 def mock_config(mocker):
     """Mock configuration with provider settings."""
-    config = Mock()
-    config.user.providers = []
+    config = Config(user=UserConfig())
     mocker.patch("gptme.cli.util.get_config", return_value=config)
     return config
 
@@ -118,6 +117,13 @@ class TestProvidersList:
 class TestProvidersTest:
     """Tests for 'providers test' command."""
 
+    def test_address_without_http_is_named(self, mock_config, make_provider):
+        """The SDK only says "Connection error."."""
+        mock_config.user.providers = [make_provider(base_url="localhost:1/v1")]
+        result = CliRunner().invoke(main, ["providers", "test", "test-provider"])
+        assert result.exit_code == 1
+        assert "must start with http:// or https://" in result.output
+
     def test_provider_not_found(self, mock_config):
         """Test when provider name doesn't match any config."""
         runner = CliRunner()
@@ -150,6 +156,41 @@ class TestProvidersTest:
         result = runner.invoke(main, ["providers", "test", "test-provider"])
         assert result.exit_code == 1
         assert "not set" in result.output
+
+    @pytest.mark.parametrize("key_env", ["GW_KEY", None])
+    @pytest.mark.parametrize("is_set", [True, False])
+    def test_key_from_the_env_table_of_the_config(
+        self, mock_config, make_provider, monkeypatch, key_env, is_set
+    ):
+        """A conversation reads the key there too, so the test has to."""
+        name = key_env or "TEST_PROVIDER_API_KEY"
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(f"GPTME_{name}", raising=False)
+        mock_config.user.providers = [make_provider(api_key_env=key_env)]
+        mock_config.user.env = {name: "config-key"} if is_set else {}
+        mock_client = Mock()
+        mock_client.models.list.return_value = []
+
+        with patch("openai.OpenAI", return_value=mock_client) as mock_cls:
+            result = CliRunner().invoke(main, ["providers", "test", "test-provider"])
+
+        if is_set:
+            assert result.exit_code == 0, result.output
+            assert mock_cls.call_args.kwargs["api_key"] == "config-key"
+            assert f"API Key: ${name}" in result.output
+        elif key_env:
+            # Named in the config, so the server needs it.
+            assert result.exit_code == 1
+            assert "$GW_KEY is not set" in result.output
+            mock_cls.assert_not_called()
+        else:
+            # Not named: taken for a server without a key, and says so.
+            assert result.exit_code == 0, result.output
+            assert mock_cls.call_args.kwargs["api_key"] == "default-key"
+            assert (
+                "API Key: none ($TEST_PROVIDER_API_KEY is not set), sending a placeholder"
+                in result.output
+            )
 
     def test_successful_connection(self, mock_config, make_provider):
         """Test successful provider connection listing models."""

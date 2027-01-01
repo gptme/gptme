@@ -84,7 +84,7 @@ from ..constants import (
 )
 from ..dirs import get_pt_history_file
 from ..hooks import HookType, register_hook, trigger_hook, unregister_hook
-from ..hooks.cli_confirm import _get_lang_for_tool
+from ..hooks.cli_confirm import _get_lang_for_tool, confirmation_question
 from ..hooks.confirm import ConfirmationResult, set_confirmation_waived
 from ..hooks.elicitation import (
     ElicitationRequest,
@@ -100,6 +100,7 @@ from ..lessons.skill_events import (
     record_skill_phase,
     skill_invocation_owner,
 )
+from ..llm import is_provider_error
 from ..llm.credential_errors import describe_provider_failure
 from ..llm.models import ModelMeta, get_default_model
 from ..llm.partial_reply import save_partial_reply
@@ -2808,8 +2809,8 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
         self.confirmation_header = tool_use.confirmation_header if tool_use else None
         self.confirmation_default = tool_use.confirmation_default if tool_use else True
         self.confirmation_question = (
-            tool_use.confirmation_question if tool_use else None
-        ) or f"Execute {self.tool_name}?"
+            confirmation_question(tool_use) if tool_use else "Execute tool?"
+        )
         content = preview or (tool_use.preview_content if tool_use else "") or ""
         self.preview_content = content
         self.lang = _get_lang_for_tool(self.tool_name, content)
@@ -5645,7 +5646,8 @@ class GptmeApp(App):
             )
         except Exception as e:
             logger.exception("Command failed")
-            return _CommandResult(error=f"Command failed: {e}")
+            reason = describe_provider_failure(e) if is_provider_error(e) else str(e)
+            return _CommandResult(error=f"Command failed: {reason}")
         finally:
             sys.stdin = real_stdin
         return _CommandResult(handled=handled, output=_plain_output(buf.getvalue()))
@@ -6781,6 +6783,12 @@ class GptmeApp(App):
         threading.Thread(
             target=kill_processes, args=(set(self._step_processes),), daemon=True
         ).start()
+
+    def stop_turn(self) -> None:
+        """Stop a running turn without touching the UI, which may be gone."""
+        self._quitting = True
+        self._interrupt_event.set()
+        self._interrupt_step()
 
     def action_interrupt_or_quit(self) -> None:
         if self._child_view is not None:

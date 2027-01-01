@@ -183,6 +183,7 @@ def _step_config_error(chat_config: ChatConfig) -> tuple[flask.Response, int] | 
     try:
         from ..tools import resolve_tool_allowlist_spec
         from ..tools._allowlist import (
+            excludes_complete,
             is_tool_file_path,
             relative_spec_additions,
             relative_tool_selector,
@@ -200,6 +201,12 @@ def _step_config_error(chat_config: ChatConfig) -> tuple[flask.Response, int] | 
                     include_mcp=False,
                     strict=False,
                 )
+                if (
+                    not chat_config.interactive
+                    and not excludes_complete(spec)
+                    and "complete" not in chat_config.tools
+                ):
+                    chat_config.tools.append("complete")
                 # init_tools() skips a tool the selector adds that cannot run
                 # here by the names after the sign, not the raw "+x" entry.
                 chat_config._saved_tools = relative_spec_additions(spec)

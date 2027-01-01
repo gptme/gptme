@@ -321,6 +321,18 @@ Field              Required Description
 2. ``api_key_env = "MY_API_KEY"``
 3. ``${PROVIDER_NAME}_API_KEY`` (e.g. ``VLLM_API_KEY`` for a provider named ``vllm``)
 
+If none of these gives a key, gptme takes the server for one that needs no key, such as
+Ollama, LM Studio or a server on your own network. So for a provider that does need a
+key, always set ``api_key_env``, even to the name that gptme would try by itself. gptme
+can then tell you that the key is missing, instead of sending requests that the server
+refuses.
+
+To check the address and the key:
+
+.. code-block:: sh
+
+    gptme-util providers test azure-gpt4
+
 **Listing configured providers:**
 
 .. code-block:: sh

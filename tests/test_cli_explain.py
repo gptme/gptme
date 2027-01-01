@@ -89,6 +89,8 @@ def test_normalized_aliases_are_unique(entries):
         # Natural-language model query should beat "context" (whose question
         # says "how do I" too) because "model" is in the models aliases.
         ("how do I change the model", "models"),
+        ("skills", "lessons"),
+        ("what is a lesson", "lessons"),
     ],
 )
 def test_find_topic(query, expected, entries):
@@ -122,6 +124,22 @@ def test_explain_unknown_topic_suggests_and_fails(runner):
     result = runner.invoke(explain, ["branchez"])
     assert result.exit_code == 1
     assert "Did you mean" in result.output
+
+
+@pytest.mark.parametrize("query", ["plugins", "permissions", "hooks"])
+def test_explain_does_not_guess_an_unrelated_topic(runner, query):
+    """Weak likeness is not a typo: "plugins" used to come back as "logs"."""
+    result = runner.invoke(explain, [query])
+    assert result.exit_code == 1
+    assert "Did you mean" not in result.output
+    assert "Topics: branches, " in result.output
+
+
+@pytest.mark.parametrize(
+    ("typo", "topic"), [("modle", "models"), ("toosl", "tools"), ("confg", "config")]
+)
+def test_suggest_topics_still_finds_typos(typo, topic, entries):
+    assert topic in suggest_topics(typo, entries)
 
 
 def test_explain_json_output(runner):

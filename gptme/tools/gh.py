@@ -55,6 +55,7 @@ from ..util.gh import (
 )
 from ..util.workspace import get_workspace_cwd
 from . import Parameter, ToolSpec, ToolUse
+from .base import get_current_tool_use
 
 logger = logging.getLogger(__name__)
 
@@ -1317,6 +1318,18 @@ def _apply_repo_flag(args: list[str]) -> tuple[list[str], str | None]:
     return [*args[:2], *positional], None
 
 
+def _typed_arguments() -> bool:
+    """Whether the running call has its arguments as the model typed them.
+
+    A fence line arrives cut at every space, with its quotes, and an XML ``args``
+    attribute as one string. Arguments from anywhere else are already split.
+    """
+    use = get_current_tool_use()
+    if use is None or use.kwargs:
+        return False
+    return use._format == "xml" or (use._format == "markdown" and use.start is not None)
+
+
 def execute_gh(
     code: str | None,
     args: list[str] | None,
@@ -1334,6 +1347,12 @@ def execute_gh(
     if not args and kwargs and kwargs.get("command"):
         try:
             args = shlex.split(kwargs["command"])
+        except ValueError as e:
+            yield Message("system", f"Error parsing command: {e}")
+            return
+    elif args and _typed_arguments():
+        try:
+            args = shlex.split(" ".join(args))
         except ValueError as e:
             yield Message("system", f"Error parsing command: {e}")
             return

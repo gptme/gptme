@@ -16,6 +16,8 @@ import { setupWizard$ } from '@/stores/setupWizard';
 import { serverRegistry$ } from '@/stores/servers';
 import { useApi } from '@/contexts/ApiContext';
 import { MessageFiles } from './MessageFiles';
+import { ToolApprovalBadge } from './ToolApprovalBadge';
+import type { ToolApproval } from '@/types/conversation';
 import { ViewedImageThumbnails } from './ViewedImageThumbnails';
 import { viewedImages } from '@/utils/viewedImages';
 import { useSettings } from '@/contexts/SettingsContext';
@@ -228,6 +230,7 @@ interface Props {
  * rows are open and `display: contents`, laying their children out as before.
  */
 const ResultRow: FC<{
+  approval?: ToolApproval;
   /** The message carries tool provenance, so pairing may still arrive. */
   stable?: boolean;
   tool?: string;
@@ -240,6 +243,7 @@ const ResultRow: FC<{
   onOpenChange?: (key: string, open: boolean) => void;
   children: ReactNode;
 }> = ({
+  approval,
   stable = false,
   tool,
   summary,
@@ -269,7 +273,7 @@ const ResultRow: FC<{
       <summary
         className={
           paired
-            ? 'flex min-w-0 cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground'
+            ? 'flex min-w-0 cursor-pointer select-none flex-wrap items-center gap-2 text-xs text-muted-foreground'
             : 'hidden'
         }
       >
@@ -281,6 +285,7 @@ const ResultRow: FC<{
               {failed ? 'failed · ' : denied ? 'not run · ' : '→ '}
               {lines} line{lines === 1 ? '' : 's'}
             </span>
+            <ToolApprovalBadge approval={approval} />
           </>
         )}
       </summary>
@@ -905,6 +910,7 @@ const ChatMessageComponent: FC<Props> = ({
                       ) : (
                         <>
                           <ResultRow
+                            approval={message$.metadata.get()}
                             stable={isFromTool()}
                             tool={resultTool}
                             summary={resultSummary}

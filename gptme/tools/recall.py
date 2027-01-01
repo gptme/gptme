@@ -93,7 +93,7 @@ def execute_recall(
             return default
         try:
             return int(raw)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):  # 1e400 is valid JSON
             return default
 
     result_id = _int("result_id", 0, 0)

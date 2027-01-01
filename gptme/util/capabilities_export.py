@@ -358,6 +358,7 @@ def _collect_live_impl(
         raw_allowlist = tools_from_setting(
             env_allowlist,
             lambda: get_toolchain(None, strict=False, include_mcp=connect_mcp),
+            include_mcp=connect_mcp,
         )
     elif chat_cfg is not None and chat_cfg.tools:
         raw_allowlist = list(chat_cfg.tools)
@@ -670,7 +671,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Connect to configured MCP servers and live-enumerate their tools "
         "(off by default; the default path never connects)",
     )
-    parser.add_argument("-o", "--output", type=Path, default=None)
+    parser.add_argument("-o", "--output", default=None)
     args = parser.parse_args(argv)
 
     if args.from_json:
@@ -690,8 +691,8 @@ def main(argv: list[str] | None = None) -> int:
         text = render(snapshot, args.format, show_all=args.show_all)
     except ValueError as exc:
         parser.error(str(exc))
-    if args.output:
-        args.output.write_text(text, encoding="utf-8")
+    if args.output and args.output != "-":
+        Path(args.output).write_text(text, encoding="utf-8")
     else:
         sys.stdout.write(text)
     return 0
