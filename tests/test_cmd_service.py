@@ -176,6 +176,43 @@ def test_health_check_error_uses_stable_json_schema(tmp_path: Path) -> None:
     assert "error" in payload
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize("failed_unit", ["testagent.service", "testagent.timer"])
+@pytest.mark.parametrize("stderr", ["Failed to connect to bus: No medium found", ""])
+def test_health_check_reports_systemctl_query_errors(
+    tmp_path: Path, failed_unit: str, stderr: str
+) -> None:
+    _run_init(tmp_path, "--platform", "linux", "--enable-health-check")
+    systemctl = tmp_path / "bin" / "systemctl"
+    systemctl.parent.mkdir()
+    systemctl.write_text(
+        f'#!/bin/sh\nif [ "$3" = {shlex.quote(failed_unit)} ]; then\n'
+        f"  printf '%s\\n' {shlex.quote(stderr)} >&2\n  exit 1\nfi\n"
+        "printf 'LoadState=loaded\\nActiveState=active\\nResult=success\\n'\n"
+    )
+    systemctl.chmod(0o755)
+
+    proc = subprocess.run(
+        [str(tmp_path / "health-check.py")],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={
+            **os.environ,
+            "PATH": f"{systemctl.parent}{os.pathsep}{os.environ['PATH']}",
+        },
+    )
+
+    assert proc.returncode == 1
+    payload = json.loads(proc.stdout)
+    assert payload["status"] == "error"
+    assert failed_unit in payload["error"]
+    assert (stderr or "exit status 1") in payload["error"]
+    assert payload["service"] == "testagent.service"
+    assert payload["load_state"] == "unknown"
+    assert payload["active_state"] == "unknown"
+
+
 def test_health_check_does_not_chmod_skipped_file(tmp_path: Path) -> None:
     health_check = tmp_path / "health-check.py"
     health_check.write_text("user-owned\n")
@@ -1707,8 +1744,11 @@ def test_force_explicit_schedule_and_work_dir_override(tmp_path: Path) -> None:
     assert "OnCalendar=*-*-* 00:00:00" in timer_text
 
 
-def test_force_preserves_on_demand_when_no_timer_exists(tmp_path: Path) -> None:
-    """--force without --timer-schedule on an on-demand service must not create a timer."""
+@pytest.mark.parametrize("force", [False, True])
+def test_repeated_init_preserves_on_demand_when_no_timer_exists(
+    tmp_path: Path, force: bool
+) -> None:
+    """Adding a probe without --timer-schedule must not create a timer."""
     out_dir = tmp_path / "systemd"
     work = tmp_path / "mine"
     runner = CliRunner()
@@ -1740,13 +1780,16 @@ def test_force_preserves_on_demand_when_no_timer_exists(tmp_path: Path) -> None:
             "testagent",
             "--output-dir",
             str(out_dir),
-            "--force",
+            *(["--force"] if force else []),
+            "--enable-health-check",
             "--platform",
             "linux",
         ],
     )
     assert result.exit_code == 0, result.output
     assert not (out_dir / "testagent.timer").exists()
+    assert (work / "health-check.py").exists()
+    assert "enable --now testagent.timer" not in result.output
 
 
 def test_force_preserves_custom_on_calendar(tmp_path: Path) -> None:

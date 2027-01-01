@@ -382,7 +382,8 @@ def unit_properties(unit: str) -> dict[str, str]:
         check=False,
     )
     if result.returncode != 0:
-        return {{}}
+        detail = result.stderr.strip() or f"exit status {{result.returncode}}"
+        raise RuntimeError(f"systemctl --user show {{unit}}: {{detail}}")
     return dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
 
 
@@ -405,7 +406,7 @@ def check_service_status(name: str) -> dict[str, str]:
     try:
         service = unit_properties(service_name)
         timer = unit_properties(f"{{name}}.timer")
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except (OSError, subprocess.TimeoutExpired, RuntimeError) as exc:
         return {{**health, "status": "error", "error": str(exc)}}
 
     health["load_state"] = service.get("LoadState", "unknown")
@@ -833,10 +834,9 @@ def init(
         else:
             output_dir = "~/.config/systemd/user"
 
-    # Preserve an existing service's work_dir when not explicitly passed on the
-    # command line, and with --force its timer_schedule too (matching --model
-    # preservation). Without --force the unit is left alone, so files written to
-    # any other directory would never be read.
+    # Preserve an existing service's work_dir and timer_schedule when not
+    # explicitly passed on the command line. Without --force the unit is left
+    # alone, so files written to any other directory would never be read.
     preserved_on_calendar: str | None = None
     if platform_choice == "linux":
         ctx = click.get_current_context(silent=True)
@@ -878,8 +878,7 @@ def init(
                 )
 
         schedule_is_default = (
-            force
-            and ctx is not None
+            ctx is not None
             and ctx.get_parameter_source("timer_schedule")
             == click.core.ParameterSource.DEFAULT
         )
