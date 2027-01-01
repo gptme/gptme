@@ -92,6 +92,11 @@ class Config:
     _cli_resume_model_changed: bool | None = field(default=None, repr=False)
     # Runtime-only, set with it: the tool format saved before this resume.
     _cli_resume_saved_format: str | None = field(default=None, repr=False)
+    # Runtime-only, set with it: the profile saved before this resume.
+    # None is a real value (the conversation had none), so a missing field and
+    # a conversation without a profile look the same. Callers only read it on
+    # a resume, after setup_config_from_cli() has set it.
+    _cli_resume_saved_profile: str | None = field(default=None, repr=False)
     # Runtime-only, set by setup_config_from_cli() on a resume: True if the
     # workspace or agent differs from the saved one (-w, --agent-path).
     _cli_resume_place_changed: bool | None = field(default=None, repr=False)
@@ -346,6 +351,7 @@ def reload_config() -> Config:
         config._cli_resume_model_changed if config is not None else None
     )
     saved_format = config._cli_resume_saved_format if config is not None else None
+    saved_profile = config._cli_resume_saved_profile if config is not None else None
     resume_prompt = config._cli_resume_prompt if config is not None else None
     place_changed = config._cli_resume_place_changed if config is not None else None
     resume_undo = config._cli_resume_undo if config is not None else None
@@ -363,6 +369,7 @@ def reload_config() -> Config:
     config.env_overrides = env_overrides
     config._cli_resume_model_changed = resume_model_changed
     config._cli_resume_saved_format = saved_format
+    config._cli_resume_saved_profile = saved_profile
     config._cli_resume_prompt = resume_prompt
     config._cli_resume_place_changed = place_changed
     config._cli_resume_undo = resume_undo

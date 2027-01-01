@@ -788,5 +788,7 @@ def setup_config_from_cli(
             or _get_model_default_tool_format(existing_chat_config.model)
             or "markdown"
         )
+        # Before this run's save: repeating it is not a profile change.
+        config._cli_resume_saved_profile = existing_chat_config.agent_profile
     set_config(config)
     return config

@@ -1774,14 +1774,17 @@ def main(
                 else (None, None)
             ),
             tools_given=not tools_for_this_run
-            and given_by_flag("tool_allowlist", "agent_profile"),
+            and (
+                given_by_flag("tool_allowlist")
+                or persisted_agent_profile != config._cli_resume_saved_profile
+                and given_by_flag("agent_profile")
+            ),
             profile_given=persisted_agent_profile,
             tools_for_this_run=tools_for_this_run,
         )
-        # Re-apply the profile's system prompt on resume. An explicit --agent-profile
-        # wins; otherwise fall back to the one persisted with the conversation, so a
-        # resume or interface switch keeps the same identity without the flag.
-        # One that only GPTME_AGENT_PROFILE selected is for this run.
+        # Re-apply the profile on resume. The typed flag wins; otherwise the saved
+        # one, so a resume keeps the same identity. A profile selected only by
+        # GPTME_AGENT_PROFILE is for this run.
         if selected_profile:
             resume_msgs = [
                 profile_resume_message(

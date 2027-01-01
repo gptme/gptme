@@ -36,8 +36,10 @@ class ResumePromptArgs:
     system_prompt: str | None = None
     context_mode: "ContextMode | None" = None
     context_include: list[str] | None = None
-    # Whether this run chose the conversation's tools (``--tools``,
-    # ``--agent-profile``). About the run, not the prompt, so it is not recorded.
+    # Whether this run chose the conversation's tools (``--tools``, or an
+    # ``--agent-profile`` that is not the one already saved). Repeating the
+    # saved profile is not a new choice. About the run, not the prompt, so it
+    # is not recorded.
     tools_given: bool = field(default=False, compare=False)
     # A replacement may describe an environment-only tool override. Restore its
     # tool instructions when a later resume loads the saved conversation's tools.
@@ -186,16 +188,22 @@ def _prompt_has_other_tools(
     return not only_transient
 
 
-def _prompt_has_other_profile(log: "Iterable[Message]", profile: str) -> bool:
+def _prompt_has_other_profile(
+    log: "Iterable[Message]", profile: str, *, saved_profile: str | None
+) -> bool:
     """Whether the newest startup prompt in ``log`` was made with another profile.
 
-    A prompt from before the profile was stamped counts as another one.
+    A prompt from before the profile was stamped uses the profile saved with
+    the conversation. Repeating that one is not a change: the prompt has no
+    recorded ``--system``, and rebuilding it would drop that text.
     """
     for msg in reversed(list(log)):
         meta = msg.metadata or {}
         if "prompt_tool_format" in meta:
-            return meta.get("prompt_profile") != profile
-    return True
+            if "prompt_profile" in meta:
+                return meta.get("prompt_profile") != profile
+            return saved_profile != profile
+    return saved_profile != profile
 
 
 # Saved together by a resume that switches them, so restored together.
@@ -279,7 +287,9 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
         manager.log, only_transient=not args.tools_given
     )
     other_profile = bool(args.profile_given) and _prompt_has_other_profile(
-        manager.log, args.profile_given or ""
+        manager.log,
+        args.profile_given or "",
+        saved_profile=config._cli_resume_saved_profile,
     )
     stale = _prompt_is_stale(manager.log, full_model, tool_format, fallback=fallback)
     # -w or --agent-path: the prompt carries the old workspace's or agent's files.

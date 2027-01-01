@@ -702,3 +702,98 @@ def test_profile_edited_before_a_model_switch_is_sent_once(tmp_path):
         context = _provider_context(tmp_path)
         assert context.count("PLUS") == 1
         assert context.count("# Agent Profile: custom") == 1
+
+
+def _drop_profile_record(tmp_path: Path, *, everything: bool) -> None:
+    """A conversation saved before prompts recorded which profile made them."""
+    path = tmp_path / "logs" / "resume-fmt" / "conversation.jsonl"
+    rows = _log_rows(tmp_path)
+    for row in rows:
+        if everything:
+            row["metadata"] = None
+            continue
+        meta = dict(row.get("metadata") or {})
+        meta.pop("prompt_profile", None)
+        meta.pop("prompt_profile_text", None)
+        row["metadata"] = meta or None
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+
+@pytest.mark.parametrize("record", ["profile key missing", "no metadata"])
+def test_repeating_saved_profile_keeps_unstamped_custom_system(tmp_path, record):
+    """The profile already saved with the conversation is not a new one.
+
+    A prompt from before ``prompt_profile`` has no stamp. Resuming with that
+    same ``--agent-profile`` used to rebuild the prompt anyway. Nothing
+    recorded the custom ``--system``, so the rebuild dropped it and ran
+    ``context_cmd`` again. A new prompt generation is that rebuild.
+    """
+    custom = "MY RULES stay"
+    first = _run_cli(
+        tmp_path,
+        "-m",
+        "mock/echo",
+        "--system",
+        custom,
+        "--agent-profile",
+        "explorer",
+        "hi",
+        tools=None,
+    )
+    assert first.returncode == 0, first.stderr
+    assert custom in _provider_context(tmp_path)
+    assert "EXPLORER mode" in _provider_context(tmp_path)
+    _drop_profile_record(tmp_path, everything=record == "no metadata")
+    generations = _generations(_log_rows(tmp_path))
+
+    again = _run_cli(tmp_path, "--agent-profile", "explorer", "again", tools=None)
+    assert again.returncode == 0, again.stderr
+    assert _generations(_log_rows(tmp_path)) == generations
+    context = _provider_context(tmp_path)
+    assert custom in context
+    assert "EXPLORER mode" in context
+
+
+def test_switching_profile_on_an_unstamped_log_still_replaces_it(tmp_path):
+    """A different ``--agent-profile`` still replaces a prompt without the stamp."""
+    custom = "MY RULES stay"
+    first = _run_cli(
+        tmp_path,
+        "-m",
+        "mock/echo",
+        "--system",
+        custom,
+        "--agent-profile",
+        "explorer",
+        "hi",
+        tools=None,
+    )
+    assert first.returncode == 0, first.stderr
+    _drop_profile_record(tmp_path, everything=True)
+
+    switched = _run_cli(tmp_path, "--agent-profile", "default", "again", tools=None)
+    assert switched.returncode == 0, switched.stderr
+    assert len(_generations(_log_rows(tmp_path))) == 1
+    assert "EXPLORER mode" not in _provider_context(tmp_path)
+
+
+def test_explicit_tools_still_replace_an_unstamped_prompt(tmp_path):
+    """``--tools`` is its own choice, even when the saved profile is repeated."""
+    first = _run_cli(
+        tmp_path,
+        "-m",
+        "mock/echo",
+        "--system",
+        "MY RULES stay",
+        "--agent-profile",
+        "explorer",
+        "hi",
+        tools=None,
+    )
+    assert first.returncode == 0, first.stderr
+    _drop_profile_record(tmp_path, everything=True)
+
+    chosen = _run_cli(tmp_path, "--agent-profile", "explorer", "again", tools="read")
+    assert chosen.returncode == 0, chosen.stderr
+    assert len(_generations(_log_rows(tmp_path))) == 1
+    assert "MY RULES stay" not in _provider_context(tmp_path)
