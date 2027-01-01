@@ -21,6 +21,8 @@ def home(monkeypatch: pytest.MonkeyPatch) -> None:
         *["/", "//", "/*", "/./", "/..", "'/'", '/""', "*", "*/", "-- /"],
         *["~", "~/", "~/*", "~/.*", "~/.[!.]*", "~/{*,.*}", "~/x/..", "~nobody-here"],
         *["$HOME", "${HOME}", '"$HOME"', '"$HOME"/*', '"${HOME:?}/"', "$HOME/."],
+        *["${HOME:-/x}", "${HOME-/x}", "${HOME:=/x}", '"${HOME?}"'],
+        *["?*", "[!.]*", "*/*", "build ?*/"],
         *["/home/sam", "/home/sam/", "'/home/sam'", "/home/sam/*", "/home", "/home/*/"],
         # The slip that matters: a harmless list with one word too many.
         *["build dist ~/", "-- build $HOME", "build 2>/dev/null ~/"],
@@ -129,6 +131,12 @@ def test_many_words_before_git_rm_are_read_quickly(words: str) -> None:
         "rm -rf '~'",
         'rm -rf "~" ./~ \\~',
         "rm -rf '$HOME' '*'",
+        # a quoted character behind `~` makes it an ordinary name
+        "rm -rf ~\\* ~'*' ~'$'/x",
+        'rm -rf ~"*" ~"?"/*',
+        "rm -rf ~*",
+        'rm -rf "${HOME:+/tmp/scratch}" ${HOME+/tmp/x}',
+        "rm -rf ./?* .[!.]* build/?*",
         'rm -rf ""',
         "rm -f ~/*",
         "rm ~/notes.txt",

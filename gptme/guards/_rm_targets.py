@@ -29,7 +29,10 @@ _WORD_RE = re.compile(
     rf"|(?P<word>(?!\#)(?:{_PIECE})+))",
     re.DOTALL,
 )
-_HOME_VARIABLE_RE = re.compile(r"\$(?:HOME(?!\w)|\{HOME(?:[:?=+-][^}]*)?\})")
+# Not `${HOME:+word}`: that is the word, not the home folder.
+_HOME_VARIABLE_RE = re.compile(r"\$(?:HOME(?!\w)|\{HOME(?::?[?=-][^}]*)?\})")
+# `~` or `~name`, up to the first slash. With any other character it is an ordinary name.
+_TILDE_RE = re.compile(r"~[\w.+-]*(?=/|\Z)")
 # `*`, `.*`, `.[!.]*`: a last part that takes everything in the folder.
 # Not `*~` or `.#*`, the backup and lock files of an editor.
 _TAKES_ALL_RE = re.compile(r"[.?!^\[\]]*\*[.?!^\[\]*]*")
@@ -109,16 +112,15 @@ def _is_everything(target: str) -> bool:
     home = posixpath.normpath(os.path.expanduser("~").replace("\\", "/"))
     homes = [home]
     path = _HOME_VARIABLE_RE.sub(lambda _: home, target)
-    if path.startswith("~"):
+    if tilde := _TILDE_RE.match(path):
         # `~name` is somebody's home folder, whether this computer knows them or not.
-        name = path.split("/", 1)[0]
-        owner = os.path.expanduser(name).replace("\\", "/")
+        owner = os.path.expanduser(tilde[0]).replace("\\", "/")
         homes.append(posixpath.normpath(owner))
-        path = owner + path[len(name) :]
+        path = owner + path[tilde.end() :]
     path = path.rstrip("/") or path[:1]
     while _TAKES_ALL_RE.fullmatch(posixpath.basename(path)):
-        if path.startswith("*"):
-            return True
+        if "/" not in path and not path.startswith("."):
+            return True  # `*`, `?*` or `[!.]*`, right here
         path = posixpath.dirname(path).rstrip("/") or path[:1]
     if not path:
         return False  # an empty name deletes nothing
