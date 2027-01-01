@@ -992,22 +992,18 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         """
         deadline = time.monotonic() + _RENEWED_ELSEWHERE_WAIT_S
         while True:
-            try:
-                stored = await self.context.storage.get_tokens()
-                if stored is None:
-                    return False
-                if (
-                    stored.refresh_token != self._sent_refresh_token
-                    or stored.access_token != self._sent_access_token
-                ):
-                    await self._load_stored_sign_in()
-                    self._refused_refresh_token = None
-                    return True
-            except OSError:
-                # This is an opportunistic recovery after a rejected refresh.
-                # A failed cache read must not replace the full sign-in path.
-                logger.debug("MCP OAuth: cannot read a renewed sign-in", exc_info=True)
+            # Unknown saved credentials must not become a fresh sign-in, even
+            # after this session's refresh was refused. Retry on the next call.
+            stored = await self.context.storage.get_tokens()
+            if stored is None:
                 return False
+            if (
+                stored.refresh_token != self._sent_refresh_token
+                or stored.access_token != self._sent_access_token
+            ):
+                await self._load_stored_sign_in()
+                self._refused_refresh_token = None
+                return True
             if time.monotonic() >= deadline:
                 return False
             await asyncio.sleep(0.05)
