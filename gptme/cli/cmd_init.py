@@ -342,7 +342,7 @@ def _scaffold_project(
             (target / subdir).mkdir(parents=True, exist_ok=True)
 
     # Project files. A project with a README.rst keeps it as its only README.
-    readme = (None if overwrite else _existing_readme(target)) or "README.md"
+    readme = _existing_readme(target) or "README.md"
     _create_file(
         target / "gptme.toml",
         GPTME_TOML_TEMPLATE.format(
@@ -361,7 +361,8 @@ def _scaffold_project(
         target / readme,
         README_TEMPLATE.format(name=name, description=description),
         target=target,
-        overwrite=overwrite,
+        # The template is Markdown: never write it into a README.rst.
+        overwrite=overwrite and readme == "README.md",
     )
     if with_tasks:
         _create_file(

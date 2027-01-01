@@ -3017,6 +3017,11 @@ def test_a_long_prompt_is_not_looked_up_as_a_command():
 class TestPluginDiscovery:
     """Tests for gptme-<cmd> PATH-based plugin dispatch."""
 
+    @pytest.fixture(autouse=True)
+    def _nothing_beside_the_interpreter(self, monkeypatch, tmp_path):
+        """Don't find the gptme-<cmd> scripts that this environment really has."""
+        monkeypatch.setattr("gptme.cli.main._env_bin_dir", lambda: tmp_path / "none")
+
     def test_dispatches_to_external_binary(self, runner, monkeypatch, tmp_path):
         """gptme <cmd> delegates to gptme-<cmd> when found in PATH."""
         fake_bin = str(tmp_path / "gptme-sessions")
@@ -3052,8 +3057,6 @@ class TestPluginDiscovery:
             "gptme.cli.main.shutil.which",
             lambda x: fake_bin if x == "gptme-service" else None,
         )
-        # gptme-service is also installed beside this interpreter.
-        monkeypatch.setattr("gptme.cli.main._env_bin_dir", lambda: tmp_path / "none")
         monkeypatch.setattr(
             "gptme.cli.main.subprocess.call",
             lambda args: _record_subprocess_call(args, subprocess_calls),

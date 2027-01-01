@@ -132,10 +132,12 @@ def test_init_force_still_overwrites(tmp_path):
     assert (tmp_path / "README.md").read_text().startswith("# new\n")
 
 
-def test_init_uses_a_readme_in_another_format(tmp_path):
+@pytest.mark.parametrize("flags", [[], ["--force"]])
+def test_init_uses_a_readme_in_another_format(tmp_path, flags):
     (tmp_path / "README.rst").write_text("Mine\n====\n")
-    result = CliRunner().invoke(main, [str(tmp_path)])
+    result = CliRunner().invoke(main, [str(tmp_path), *flags])
     assert result.exit_code == 0, result.output
+    assert (tmp_path / "README.rst").read_text() == "Mine\n====\n"
     assert not (tmp_path / "README.md").exists()
     assert '"README.rst"' in (tmp_path / "gptme.toml").read_text()
 
