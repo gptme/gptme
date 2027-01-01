@@ -101,6 +101,14 @@ def test_record_event_storm_coalesce():
         "[20+ events in 20s coalesced; first was: line 0]",
         *(f"line {i}" for i in range(20, 30)),
     ]
+    # The next marker starts where the first one stopped.
+    for i in range(30, 42):
+        _record_event(w, f"line {i}")
+    assert list(w.events) == [
+        "[20+ events in 20s coalesced; first was: line 20]",
+        "line 40",
+        "line 41",
+    ]
 
 
 def test_coalesce_resets_window_so_trickle_resumes():
@@ -121,10 +129,10 @@ def test_coalesce_resets_window_so_trickle_resumes():
 def test_burst_delivers_every_line_and_the_end(end):
     w = Watch(id="w4", kind="stream", description="test", created=time.time())
     lines = [f"line {i}" for i in range(20)] + ["ERROR: disk full"]
-    lines += [f"line {i}" for i in range(20, 40)]
+    lines += [f"line {i}" for i in range(20, 39)]
     for line in lines:
         _watch_mod._fire(w, line, once=False)
-    # 20 lines since the log was last shortened: the end is the next one over.
+    # 20 lines since the log was shortened (at the error): the end is one over.
     if end == "expired":
         _watch_mod._expire(w, end)
     else:

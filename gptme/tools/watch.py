@@ -261,7 +261,9 @@ def _record_event(watch: Watch, text: str, final: bool = False) -> bool:
                 f"[{_COALESCE_COUNT}+ events in {_COALESCE_WINDOW:.0f}s "
                 f"coalesced; first was: {first}]"
             )
+            # This event stays in the log, so it is the first of the next window.
             watch.events.append(text)
+            watch.event_times.append(now)
         return True
 
 
