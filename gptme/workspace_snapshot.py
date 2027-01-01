@@ -89,7 +89,15 @@ class Shadow:
         check: bool = True,
         capture: bool = True,
         env: dict[str, str] | None = None,
+        errors: str = "backslashreplace",
     ) -> subprocess.CompletedProcess:
+        """Run git in the shadow repository.
+
+        Git prints paths, and a name in the workspace does not have to be valid
+        UTF-8. ``errors`` escapes such a name instead of raising, so one of them
+        cannot break a snapshot; a caller that parses names back out of the
+        output passes ``surrogateescape`` to keep their bytes intact.
+        """
         run_env = self.env(env)
         return subprocess.run(
             [GIT_CMD, *args],
@@ -97,6 +105,7 @@ class Shadow:
             cwd=self.workspace,
             check=check,
             text=True,
+            errors=errors,
             capture_output=capture,
         )
 
@@ -115,7 +124,14 @@ class Shadow:
         """
         seeded: set[str] = set()
         while True:
-            result = self.run("add", "-A", check=False, env={"LC_ALL": "C"})
+            # The refusal names the folder, so keep its bytes to seed it below.
+            result = self.run(
+                "add",
+                "-A",
+                check=False,
+                env={"LC_ALL": "C"},
+                errors="surrogateescape",
+            )
             if result.returncode == 0:
                 return
             refused = set(_NO_COMMIT_RE.findall(result.stderr)) - seeded

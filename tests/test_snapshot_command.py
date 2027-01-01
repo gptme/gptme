@@ -736,6 +736,24 @@ class TestNestedRepositories:
         assert "Not part of snapshots" in out
         assert out.rstrip().endswith("app")
 
+    def test_names_a_repository_with_a_name_git_prints_as_raw_bytes(
+        self, workspace, isolated_state_dir, capsys
+    ):
+        """A gitlink name that is not UTF-8 used to raise ``UnicodeDecodeError``."""
+        # A lone surrogate encodes back to the raw bytes git prints, 0xe9 alone.
+        name = "caf\udce9"
+        _git_init(workspace / name)
+        _first_commit(workspace / name)
+        shadow = init_shadow(workspace)
+        snapshot(shadow)
+
+        assert "caf\\xe9" in shadow.separate_repos()
+
+        _run_cmd(_make_manager(workspace), "create")
+        out = capsys.readouterr().out
+        assert "Not part of snapshots" in out
+        assert "caf\\xe9" in out
+
 
 def test_list_shows_the_label_alone(workspace, isolated_state_dir, capsys):
     shadow = init_shadow(workspace)
@@ -761,9 +779,14 @@ def test_restore_of_an_unknown_id_records_nothing(workspace, isolated_state_dir)
     assert list_snapshots(shadow) == before
 
 
-@pytest.mark.skipif(
-    os.geteuid() == 0, reason="root reads a mode-0000 file, so git does not fail"
+# Windows has no geteuid, and it does not refuse reads of a mode-0000 file either.
+_UNREADABLE_IS_UNREADABLE = pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="root reads a mode-0000 file, so git does not fail",
 )
+
+
+@_UNREADABLE_IS_UNREADABLE
 def test_unreadable_file_fails_the_snapshot_instead_of_escaping(
     workspace, isolated_state_dir, caplog
 ):
@@ -784,9 +807,7 @@ def test_unreadable_file_fails_the_snapshot_instead_of_escaping(
     assert "cannot read the workspace" in caplog.text
 
 
-@pytest.mark.skipif(
-    os.geteuid() == 0, reason="root reads a mode-0000 file, so git does not fail"
-)
+@_UNREADABLE_IS_UNREADABLE
 def test_diff_reports_a_workspace_it_cannot_read(workspace, isolated_state_dir, capsys):
     """The ``/snapshot diff`` staging error is printed, not raised."""
     shadow = init_shadow(workspace)
