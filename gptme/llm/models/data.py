@@ -404,10 +404,10 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
         "gemini-3.8-flash": {
             "context": 1_048_576,
             "max_output": 65_536,
-            # Promotional standard rates through 2026-12-31; then $1.50/$7.50.
-            "price_input": 0.75,
-            "price_output": 3.75,
-            "price_cache_read": 0.075,
+            # Standard rates since 2027-01-01 (introductory pricing ended).
+            "price_input": 1.50,
+            "price_output": 7.50,
+            "price_cache_read": 0.15,
             "supports_vision": True,
             "supports_reasoning": True,
             "preferred_edit_format": "diff",
@@ -545,9 +545,9 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
         "gemini-2.5-pro": {
             "context": 1_048_576,
             "max_output": 65_536,
-            "price_input": 0.75,
-            "price_output": 3.75,
-            "price_cache_read": 0.075,
+            "price_input": 1.50,
+            "price_output": 7.50,
+            "price_cache_read": 0.15,
             "supports_vision": True,
             "supports_reasoning": True,
             "preferred_edit_format": "diff",
