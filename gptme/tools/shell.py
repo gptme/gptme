@@ -1789,9 +1789,7 @@ class ShellSession:
         # `set -v` prints every line that is read after it.
         full_command += '{ builtin : "${__gptme_last_arg:-}"; } 2>/dev/null'
         if "PIPESTATUS" in command:
-            # As the left side of `&&`, a failed pipeline neither ends the shell under
-            # `set -e` nor runs an ERR trap. If it succeeds, the right side repeats it.
-            full_command += f"; {_RESTORE_PIPESTATUS} && {_RESTORE_PIPESTATUS}"
+            full_command += f"; {_RESTORE_PIPESTATUS}"
         full_command += f"\n{command}\n"
         full_command += (
             '{ __gptme_rc=$? __gptme_last_arg=$_ __gptme_pipe=("${PIPESTATUS[@]}"); '
@@ -3501,7 +3499,7 @@ _FAST_BASH_BUILTINS = (
 # gptme's own commands run between two lines of a script and overwrite PIPESTATUS.
 # Bash ignores assignments to it, so only a pipeline of the same length, with the
 # saved exit codes, brings it back.
-_RESTORE_PIPESTATUS = (
+_PIPELINE = (
     "{ case ${#__gptme_pipe[@]} in "
     + " ".join(
         f"{n}) "
@@ -3509,7 +3507,15 @@ _RESTORE_PIPESTATUS = (
         + " ;;"
         for n in range(1, 17)
     )
-    + " esac; } 2>/dev/null"
+    + " esac; }"
+)
+# `$?` can differ from the pipeline's own status, as after `! false`. If it does, the
+# pipeline runs again with `!`, which leaves PIPESTATUS alone. On the left side of `||`
+# or `&&`, a failure neither ends the shell under `set -e` nor runs an ERR trap. That is
+# all the `|| :` is for: up to Bash 5.0, `!` alone doesn't stop the trap.
+_RESTORE_PIPESTATUS = (
+    f"{{ case $__gptme_rc in 0) {_PIPELINE} || ! {_PIPELINE} || : ;; "
+    f"*) {_PIPELINE} && ! {_PIPELINE} ;; esac; }} 2>/dev/null"
 )
 
 

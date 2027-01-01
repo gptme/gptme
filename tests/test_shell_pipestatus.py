@@ -36,6 +36,27 @@ def test_a_check_of_pipestatus_sees_the_failure(
     assert result == (0, "1 error\nfailed", "")
 
 
+@pytest.mark.parametrize(
+    ("statement", "expected"),
+    [
+        ("! (exit 3)", "0 3"),
+        ("if (exit 3); then :; fi", "0 3"),
+        ("set -o pipefail\n! (exit 3) | true | true", "0 3 0 0"),
+    ],
+)
+def test_a_success_keeps_the_failed_pipestatus(
+    shell: ShellSession, statement: str, expected: str
+) -> None:
+    result = shell.run(f'{statement}\necho "$? ${{PIPESTATUS[*]}}"')
+    assert result == (0, expected, "")
+
+
+def test_a_failure_keeps_the_successful_pipestatus(shell: ShellSession) -> None:
+    # A failed statement ends the call, so only the next one can look at it.
+    assert shell.run("! true")[0] == 1
+    assert shell.run('echo "$? ${PIPESTATUS[*]}"') == (0, "1 0", "")
+
+
 def test_no_debug_trap_where_it_would_lose_pipestatus(
     shell: ShellSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
