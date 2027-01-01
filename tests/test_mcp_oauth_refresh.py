@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
 
@@ -632,7 +633,9 @@ def test_another_process_in_consent_is_named_when_the_wait_ends(
     server.access.clear()
     path = token_storage_path("srv", URL, config_dir=tmp_path)
     note = path.with_name(f".{path.name}.sign-in.json")
-    note.write_text(json.dumps({"pid": 1, "since": 0, "until": 0}))  # stale
+    note.write_text(json.dumps({"pid": os.getpid(), "since": 0, "until": 2e9}))
+    gone = subprocess.Popen([sys.executable, "-c", ""])
+    gone.wait()
     script = """
 import asyncio, sys
 from pathlib import Path
@@ -663,6 +666,16 @@ asyncio.run(main())
                 waiter = session(can_prompt=False, sign_in_wait=0.3)
                 with pytest.raises(OAuthSignInBusy, match="renewing its sign-in"):
                     await asyncio.wait_for(waiter.call(), timeout=5)
+                # A note left by a killed session, next to an older holder
+                # that never removes notes, does not name that session.
+                for stale in (
+                    {"pid": child.pid, "since": 0, "until": 0},
+                    {"pid": gone.pid, "since": 0, "until": time.time() + 300},
+                ):
+                    note.write_text(json.dumps(stale))
+                    with pytest.raises(OAuthSignInBusy, match="renewing its sign-in"):
+                        await asyncio.wait_for(waiter.call(), timeout=5)
+                note.unlink()
                 stdin.write("\n")
                 stdin.flush()
                 assert stdout.readline() == "consent\n"

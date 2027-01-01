@@ -174,12 +174,28 @@ def _note_consent(path: Path, timeout: float) -> None:
 
 
 def _read_consent_note(path: Path) -> dict[str, Any] | None:
+    """The consent note of the session holding the lock, if it is still current.
+
+    A killed session leaves its note behind when the next holder is an older
+    gptme that does not remove it, so an ended consent window or (on POSIX) a
+    process that is gone means no note.
+    """
     try:
         note = json.loads(_consent_note_path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if not isinstance(note, dict) or not isinstance(note.get("pid"), int):
         return None
+    until = note.get("until")
+    if not isinstance(until, (int, float)) or until < time.time():
+        return None
+    if _fcntl is not None:  # os.kill would end the process on Windows
+        try:
+            os.kill(note["pid"], 0)
+        except ProcessLookupError:
+            return None
+        except OSError:
+            pass  # exists, owned by someone else
     return note
 
 
@@ -197,15 +213,11 @@ def _sign_in_busy_message(note: dict[str, Any] | None, waited: float) -> str:
             f"renewing its sign-in for over {waited:g} s. Try again when it is "
             "done, or close it."
         )
-    until = note.get("until")
-    left = (
-        f" (it gives up at {time.strftime('%H:%M:%S', time.localtime(until))})"
-        if isinstance(until, (int, float))
-        else ""
-    )
+    until = time.strftime("%H:%M:%S", time.localtime(note["until"]))
     return (
         f"another gptme session (pid {note['pid']}) is waiting for you to "
-        f"approve its sign-in to this MCP server in the browser{left}. Approve "
+        f"approve its sign-in to this MCP server in the browser (it gives up at "
+        f"{until}). Approve "
         "or cancel that sign-in, or stop that session, then try again; once it "
         "has signed in, this session uses its sign-in."
     )
