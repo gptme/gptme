@@ -1756,7 +1756,9 @@ request can reuse the parent’s prompt cache.</p></li>
 - Subprocess mode also supports “workspace”, which maps to the CLI’s “files” context
 Legacy subprocess values like “files”, “cmd”, and “all” are still accepted.</p></li>
 <li><p><strong>use_subprocess</strong> – If True, run subagent in subprocess for output isolation.
-Subprocess mode captures stdout/stderr separately from the parent.</p></li>
+Subprocess mode captures stdout/stderr separately from the parent.
+In planner mode an explicit True/False applies to every subtask and
+overrides its role default; None keeps each role’s default.</p></li>
 <li><p><strong>use_acp</strong> – If True, run subagent via ACP (Agent Client Protocol).
 This enables multi-harness support — the subagent can be any
 ACP-compatible agent (gptme, Claude Code, Cursor, etc.).
@@ -1795,7 +1797,8 @@ The working-tree directory is still removed.</p></li>
 Equivalent to <code class="docutils literal notranslate"><span class="pre">isolated=True</span></code> but adds smart cleanup behaviour.</p>
 </p></li>
 <li><p><strong>timeout</strong> – Maximum seconds before the subprocess monitor kills the
-subagent (default 1800 = 30 min). Only applies to subprocess mode.</p></li>
+subagent (default 1800 = 30 min). Only applies to subprocess mode;
+in planner mode, to each subprocess executor.</p></li>
 <li><p><strong>redact_secrets</strong> – <p>If True (default), scrub common secret patterns from
 workspace context messages before they are passed to the subagent.
 Redacts values from lines where the variable name matches patterns
