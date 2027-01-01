@@ -1092,7 +1092,7 @@ large-scale changes or when experimenting with destructive operations.</p>
 /checkpoint list                    # List all recorded checkpoints
 /checkpoint diff &lt;id&gt;               # Diff current state vs a checkpoint
 /checkpoint restore &lt;id&gt;                    # Restore workspace to a checkpoint
-/checkpoint restore &lt;id&gt; --include-dirty    # Restore even with uncommitted changes (discards them)
+/checkpoint restore &lt;id&gt; --include-dirty    # Restore even with uncommitted changes (discards them, deletes untracked files)
 </pre></div>
 </div>
 <p>The <code class="docutils literal notranslate"><span class="pre">&lt;id&gt;</span></code> can be a checkpoint number (1-based index) from <code class="docutils literal notranslate"><span class="pre">/checkpoint</span> <span class="pre">list</span></code> or a HEAD SHA prefix.</p>

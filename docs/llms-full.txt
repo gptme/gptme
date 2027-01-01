@@ -8412,7 +8412,7 @@ Requires a git workspace to be configured for the session (``--workspace``).
    /checkpoint list                    # List all recorded checkpoints
    /checkpoint diff <id>               # Diff current state vs a checkpoint
    /checkpoint restore <id>                    # Restore workspace to a checkpoint
-   /checkpoint restore <id> --include-dirty    # Restore even with uncommitted changes (discards them)
+   /checkpoint restore <id> --include-dirty    # Restore even with uncommitted changes (discards them, deletes untracked files)
 
 The ``<id>`` can be a checkpoint number (1-based index) from ``/checkpoint list`` or a HEAD SHA prefix.
 
@@ -23920,7 +23920,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 418,491 source lines · 666,697 test lines · generated 2027-01-01T09:34:37+00:00
+Profile: **monorepo** · 418,559 source lines · 666,788 test lines · generated 2027-01-01T09:40:39+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23973,7 +23973,7 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 160,704 | 12,095 | 7% | 2027-01-01 |
+| Core | 160,772 | 12,095 | 7% | 2027-01-01 |
 | Tools | 74,337 | 0 | 0% | 2027-01-01 |
 | Web UI | 70,178 | 83,020 | 54% | 2027-01-01 |
 | Server | 34,947 | 0 | 0% | 2027-01-01 |
@@ -23984,7 +23984,7 @@ Counts exclude prose and configuration files.
 | site | 3,467 | 433 | 11% | 2026-12-31 |
 | docs | 734 | 0 | 0% | 2027-01-01 |
 | .github | 88 | 0 | 0% | 2027-01-01 |
-| Tests | 0 | 570,729 | 100% | 2027-01-01 |
+| Tests | 0 | 570,820 | 100% | 2027-01-01 |
 
 # Trend (weekly git samples)
 
@@ -23997,7 +23997,7 @@ Counts exclude prose and configuration files.
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
 | 2026-W52 | 38b893ea56 | 401,373 | 622,740 | `gptme/server/api_v2.py` (6,983) |
-| 2026-W53 | 3dafb30c17 | 418,491 | 666,697 | `gptme/server/api_v2.py` (7,179) |
+| 2026-W53 | 1def1fdabc | 418,559 | 666,788 | `gptme/server/api_v2.py` (7,179) |
 
 
    :parser: myst_parser.parsers.docutils_
