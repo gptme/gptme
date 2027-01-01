@@ -1,4 +1,4 @@
-import type { Message } from '@/types/conversation';
+import type { Message, ToolApproval } from '@/types/conversation';
 import { segmentToolRuns } from './toolResultRows';
 
 /**
@@ -7,6 +7,7 @@ import { segmentToolRuns } from './toolResultRows';
  * indices; `key` carries the absolute start so it survives a window shift.
  */
 export interface ToolFold {
+  approval?: ToolApproval;
   key: string;
   kind: 'unit' | 'run';
   tool: string;
@@ -62,6 +63,7 @@ export function buildInlineToolFolds(
         folds.push({
           key: keyOf('unit', unit.indices[0]),
           kind: 'unit',
+          ...(unit.approval && { approval: unit.approval }),
           tool: unit.tool,
           summary: unit.summary,
           calls: unit.calls,

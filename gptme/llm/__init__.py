@@ -34,6 +34,7 @@ from ..util.unrun_results import (
     cut_marker,
     cut_while_streaming,
 )
+from ._tool_break import ToolBreakGate
 from .models import (
     MODELS,
     PROVIDERS_OPENAI,
@@ -69,29 +70,11 @@ def _tooluse_break_check_char(char: str) -> bool:
     return char == "\n"
 
 
-def _may_complete_tooluse(output: str, char: str) -> bool:
-    """Cheap pre-check before re-parsing the whole reply for a runnable tool use.
-
-    In markdown format a streamed tool call can only become complete when a
-    fence line has just been finished, or when a blank line follows a fence
-    line (a block may need that blank line to be confirmed). Re-parsing the
-    whole reply on every other newline (quadratic in line count) is wasted
-    work. Other formats are always checked.
-    """
-    if char != "\n" or get_tool_format() != "markdown":
-        return True
-    end = len(output) - 1  # index of the newline just appended
-    last = output[output.rfind("\n", 0, end) + 1 : end].rstrip()
-    if not last.strip():
-        # Blank line: it can only confirm a fence line, past any earlier blanks.
-        body = output.rstrip()
-        last = body[body.rfind("\n") + 1 :]
-    # The parser also ends a line at a lone "\r", so that line may hold a fence.
-    return "\r" in last or last.lstrip().startswith("```")
-
-
 def _drain_toolbreak_stream(stream: "_StreamWithMetadata") -> None:
-    """Drain the generator after a break_on_tooluse to capture message_delta.
+    """Drain the generator after the reply was ended early, to capture message_delta.
+
+    The reply ends early at a tool call (break_on_tooluse) or before a tool
+    result that the model wrote itself.
 
     When break_on_tooluse fires before message_delta, the output tokens and
     cost ($0.0000) are lost from the per-step breakdown.  Draining the
@@ -100,7 +83,11 @@ def _drain_toolbreak_stream(stream: "_StreamWithMetadata") -> None:
 
     This is safe because after the tool-use break, we discard the drained
     content — it's only the side-effects (metadata capture) we care about.
+    For the same reason a connection lost here doesn't cost the reply: nothing
+    in the lost part could have changed it (gptme/gptme#8018).
     """
+    from .recovery import stream_tail_lost
+
     discarded = 0
     try:
         while True:
@@ -114,6 +101,14 @@ def _drain_toolbreak_stream(stream: "_StreamWithMetadata") -> None:
         # breakdown shows accurate output tokens and cost.
         if e.value:
             stream.metadata = e.value
+    except Exception as e:
+        if not stream_tail_lost(e):
+            raise
+        logger.warning(
+            "Connection lost after the end of the reply (%s); keeping the reply."
+            " Its token count may be incomplete.",
+            type(e).__name__,
+        )
     if discarded:
         logger.debug("Drained %d chunks after tool-use break", discarded)
 
@@ -1082,6 +1077,7 @@ def _reply_stream(
             on_token(text)
 
     output = ""
+    tool_break_gate = ToolBreakGate()
     start_time = time.time()
     first_token_time = None
     are_thinking = False
@@ -1334,7 +1330,7 @@ def _reply_stream(
             if (
                 break_on_tooluse
                 and _tooluse_break_check_char(char)
-                and _may_complete_tooluse(output, char)
+                and tool_break_gate.may_complete(output, char)
             ):
                 # TODO: make this more robust/general, maybe with a callback that runs on each char/chunk
                 # pause inference on finished code-block, letting user run the command before continuing
@@ -1512,7 +1508,15 @@ def _summarize_str(content: str) -> str:
             f"Cannot summarize more than {model.context} tokens, got {len_tokens(messages, model.model)}"
         )
 
-    summary, metadata = _chat_complete(messages, model.full, None)
+    try:
+        summary, metadata = _chat_complete(messages, model.full, None)
+    except Exception as e:
+        from .credential_errors import tag_provider  # fmt: skip
+
+        # As reply() does, so that describe_provider_failure() can explain it.
+        mark_llm_reply_origin(e)
+        tag_provider(e, model.full)
+        raise
     if metadata and metadata.get("incomplete"):
         raise RuntimeError(
             "Summarization was cut off at the output token limit; retry with "

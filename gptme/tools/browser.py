@@ -876,22 +876,26 @@ def _is_pdf_url(url: str) -> bool:
     """Check if URL points to a PDF file."""
     _validate_url_scheme(url)
 
-    # Check URL extension
-    if url.lower().endswith(".pdf"):
-        return True
-
-    # Check Content-Type header
+    # A .pdf suffix can name an HTML wrapper (for example a wiki file page).
+    # Prefer a web-page content type; generic download types keep the suffix fallback.
     try:
         # Manual redirect following: every hop is allowlist-checked
         # before the request is made.
         response = _request_allowlisted("HEAD", url, timeout=10)
         # If HEAD is refused, don't probe with a GET: that could use up a link
         # that works only once. Both backends notice a PDF during the real load.
-        content_type = response.headers.get("Content-Type", "").lower()
-        return "application/pdf" in content_type
-    except requests.RequestException:
-        # If we can't check headers, rely on URL extension
-        return False
+        content_type = (
+            response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+        )
+        if content_type == "application/pdf":
+            return True
+        if response.ok and (
+            content_type.startswith("text/") or content_type == "application/xhtml+xml"
+        ):
+            return False
+    except (requests.RequestException, RuntimeError):
+        pass
+    return url.lower().endswith(".pdf")
 
 
 # Default max pages for PDF reading
@@ -1108,6 +1112,9 @@ def read_url(url: str, max_pages: int | None = None) -> str:
         max_pages: For PDFs only - maximum pages to read (default: 10).
                    Set to 0 to read all pages. Ignored for web pages.
     """
+    # Fetch a GitHub file's raw content, not its HTML blob view, including PDFs.
+    url = transform_github_url(url)
+
     # Check if it's a PDF first
     if _is_pdf_url(url):
         return _read_pdf_url(url, max_pages)
@@ -1129,12 +1136,6 @@ def read_url(url: str, max_pages: int | None = None) -> str:
     # GitHub: repo root
     if _is_github_repo_url(url):
         return _read_github_repo(url)
-
-    # GitHub: blob URLs → convert to raw content URL
-    raw_url = transform_github_url(url)
-    if raw_url != url:
-        url = raw_url
-        # Note: will be served as raw content without browser rendering
 
     # Otherwise use normal browser reading (max_pages ignored)
     try:

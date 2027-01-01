@@ -164,7 +164,9 @@ class TestPluginDispatch:
         ):
             result = runner.invoke(main, ["--version", "sessions"])
         assert result.exit_code == 0
-        mock_call.assert_not_called()
+        # --version may run git to find the version, so look at what was called.
+        commands = [Path(c.args[0][0]).stem for c in mock_call.call_args_list]
+        assert not [c for c in commands if c.startswith("gptme")]
 
     def test_plugin_dispatch_suppressed_after_double_dash(self, runner: CliRunner):
         """gptme -- sessions treats sessions as a prompt, not a plugin."""
@@ -361,7 +363,9 @@ class TestUtilSubcommandMirroring:
         with patch("gptme.cli.main.subprocess.call") as mock_call:
             result = runner.invoke(main, ["--version", "chats"])
         assert result.exit_code == 0
-        mock_call.assert_not_called()
+        # --version may run git to find the version, so look at what was called.
+        commands = [Path(c.args[0][0]).stem for c in mock_call.call_args_list]
+        assert not [c for c in commands if c.startswith("gptme")]
 
     def test_util_subcommands_all_known(self):
         """UTIL_SUBCOMMANDS contains expected gptme-util subcommands."""

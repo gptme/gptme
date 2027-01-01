@@ -95,10 +95,13 @@ import threading
 import time
 from contextlib import ExitStack
 from typing import TYPE_CHECKING, Any, cast
-from urllib.parse import parse_qsl, urlencode
+from urllib.parse import parse_qsl, quote, urlencode
 
 import flask
 import requests as req_lib
+from requests.adapters import HTTPAdapter
+from urllib3 import HTTPConnectionPool
+from urllib3.connection import HTTPConnection
 from werkzeug.wsgi import ClosingIterator
 
 if TYPE_CHECKING:
@@ -736,10 +739,52 @@ def _websocket_tunnel(
     return flask.Response(status=101)
 
 
+# How long an app may take to accept a connection and to start its answer.
+_ANSWER_TIMEOUT = 30.0
+# How long a started answer may be silent. A model thinks for minutes and an event
+# stream can be quiet for longer, but a page that is gone must not hold its
+# request thread for ever: that is only noticed when there is something to send.
+_BODY_IDLE_TIMEOUT = 3600.0
+
+
+class _PreviewConnection(HTTPConnection):
+    """Waits longer for the body than ``requests``, which has one limit for both."""
+
+    def getresponse(self) -> Any:
+        # http.client lets go of the socket if the answer ends by closing it.
+        sock = self.sock
+        response = super().getresponse()
+        sock.settimeout(_BODY_IDLE_TIMEOUT)
+        return response
+
+
+class _PreviewPool(HTTPConnectionPool):
+    ConnectionCls = _PreviewConnection
+
+
+class _PreviewAdapter(HTTPAdapter):
+    def init_poolmanager(self, *args: Any, **kwargs: Any) -> None:
+        super().init_poolmanager(*args, **kwargs)
+        self.poolmanager.pool_classes_by_scheme = {"http": _PreviewPool}
+
+
+def _iter_body(upstream: req_lib.Response) -> Iterator[bytes]:
+    """The body, passed on as it arrives."""
+    # urllib3 has read1() from 2.3 on.
+    if upstream.raw.chunked or not hasattr(upstream.raw, "read1"):
+        yield from upstream.iter_content(chunk_size=65536)
+        return
+    # iter_content() would wait for 64 KB or the end, so an event stream that
+    # isn't chunked would show nothing until then.
+    while chunk := upstream.raw.read1(65536, decode_content=True):
+        yield chunk
+
+
 def _http_stream_proxy(port: int, subpath: str) -> flask.Response:
     """Forward an HTTP request to ``127.0.0.1:{port}`` and stream the response."""
     qs = _sanitize_query_string(flask.request.query_string.decode("latin-1"))
-    target_path = "/" + subpath.lstrip("/")
+    # Flask has decoded the path: a "#", "?" or "%" in a file name needs quoting.
+    target_path = "/" + quote(subpath.lstrip("/"), safe="/:@!$&'()*+,;=~")
     if qs:
         target_path = f"{target_path}?{qs}"
     target_url = f"http://127.0.0.1:{port}{target_path}"
@@ -753,15 +798,18 @@ def _http_stream_proxy(port: int, subpath: str) -> flask.Response:
     )
 
     try:
-        upstream = req_lib.request(
-            method=flask.request.method,
-            url=target_url,
-            headers=fwd_headers,
-            data=flask.request.get_data(),
-            stream=True,
-            timeout=30,
-            allow_redirects=False,
-        )
+        with req_lib.Session() as session:
+            session.trust_env = False  # no http_proxy: the app is on this machine
+            session.mount("http://", _PreviewAdapter())
+            upstream = session.request(
+                method=flask.request.method,
+                url=target_url,
+                headers=fwd_headers,
+                data=flask.request.get_data(),
+                stream=True,
+                timeout=_ANSWER_TIMEOUT,
+                allow_redirects=False,
+            )
     except req_lib.exceptions.ConnectionError as exc:
         logger.debug("preview_proxy: upstream %s unreachable: %s", target_url, exc)
         return _unreachable_response(port, exc)
@@ -778,9 +826,7 @@ def _http_stream_proxy(port: int, subpath: str) -> flask.Response:
 
     def _generate() -> Iterator[bytes]:
         try:
-            for chunk in upstream.iter_content(chunk_size=65536):
-                if chunk:
-                    yield chunk
+            yield from _iter_body(upstream)
         finally:
             upstream.close()
 

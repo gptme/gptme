@@ -503,6 +503,31 @@ class TestAnthropicCacheColdWarning:
 
         assert warning is None
 
+    def test_recent_unprefixed_turn_supersedes_old_prefixed_turn(self) -> None:
+        CostTracker.start_session("test")
+        for model, timestamp in [
+            ("anthropic/claude-sonnet-4-6", 0),
+            ("claude-sonnet-4-6", 600),
+        ]:
+            CostTracker.record(
+                CostEntry(
+                    timestamp=timestamp,
+                    model=model,
+                    input_tokens=100,
+                    output_tokens=50,
+                    cache_read_tokens=0,
+                    cache_creation_tokens=100,
+                    cost=0.01,
+                )
+            )
+
+        assert (
+            anthropic_cache_cold_warning(
+                CostTracker.get_session_costs(), model="claude-sonnet-4-6", now=660
+            )
+            is None
+        )
+
     def test_warning_after_ttl(self):
         """Anthropic cache is likely cold once the prior turn is older than TTL."""
         CostTracker.start_session("test")

@@ -252,6 +252,8 @@ def execute_cmd(
                     responses.append(resp)
         except Exception as e:
             from ..config.trust import sanitize_for_prompt  # fmt: skip
+            from ..llm import is_provider_error  # fmt: skip
+            from ..llm.credential_errors import describe_provider_failure  # fmt: skip
             from ..message import is_output_json  # fmt: skip
             from ..tools.complete import SessionCompleteException  # fmt: skip
 
@@ -260,7 +262,11 @@ def execute_cmd(
                 raise
             logger.debug("Command failed", exc_info=True)
             name = msg.content.split()[0]
-            reason = str(e).strip()
+            # A refused key, for one: says which key, and doesn't repeat it.
+            failed_request = is_provider_error(e)
+            reason = (
+                describe_provider_failure(e) if failed_request else str(e)
+            ).strip()
             if isinstance(e, EOFError) and reason in ("", "EOF when reading a line"):
                 # Ctrl-D at the command's own question, like Ctrl-C there. Another
                 # text is a real error, such as a compressed file cut short.

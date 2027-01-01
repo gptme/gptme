@@ -19,6 +19,8 @@ from ..checkpoint import (
     diff_checkpoint,
     list_checkpoints,
     restore_checkpoint,
+    uncommitted_note,
+    untracked_note,
 )
 
 
@@ -66,6 +68,8 @@ def cmd_create(
         click.echo(
             f"Checkpoint created: {record.head_sha[:12]} (session={record.session_id})"
         )
+    if include_dirty and (note := uncommitted_note(target)):
+        click.echo(note)
 
 
 @main.command("list")
@@ -106,14 +110,20 @@ def cmd_diff(identifier: str, path: Path | None) -> None:
     target = path or Path.cwd()
     try:
         output = diff_checkpoint(target, identifier)
+        note = untracked_note(target)
     except CheckpointError as exc:
         click.echo(f"checkpoint: {exc}", err=True)
         sys.exit(1)
 
     if output:
         click.echo(output, nl=False)
+    elif note:
+        click.echo("No changes to tracked files since checkpoint.")
     else:
         click.echo("No changes since checkpoint.")
+    if note:
+        # Not on stdout, which may be piped into a patch.
+        click.echo(note, err=True)
 
 
 @main.command("restore")

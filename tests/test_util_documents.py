@@ -34,14 +34,14 @@ def _docx(path: Path) -> Path:
     return _zip(path, {"word/document.xml": body})
 
 
-def _xlsx(path: Path) -> Path:
+def _xlsx(path: Path, first_sheet_target: str = "worksheets/sheet1.xml") -> Path:
     return _zip(
         path,
         {
             "xl/workbook.xml": f'<workbook {S} {R}><sheets><sheet name="Costs" sheetId="1" r:id="rId1"/>'
             f'<sheet name="Empty" sheetId="2" r:id="rId2"/></sheets></workbook>',
             "xl/_rels/workbook.xml.rels": '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-            '<Relationship Id="rId1" Target="worksheets/sheet1.xml"/>'
+            f'<Relationship Id="rId1" Target="{first_sheet_target}"/>'
             '<Relationship Id="rId2" Target="worksheets/sheet2.xml"/></Relationships>',
             "xl/sharedStrings.xml": f"<sst {S}><si><t>Date</t></si><si><t>Amount</t></si></sst>",
             "xl/styles.xml": f'<styleSheet {S}><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>',
@@ -103,6 +103,24 @@ def test_xlsx_dates_shown_as_dates_and_columns_kept(tmp_path):
     # C3 keeps its column: an empty B3 between
     assert "| 2026-10-01 |  | 10 |" in doc.text
     assert doc.summary == "2 sheets"
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "./worksheets/sheet1.xml",
+        "../xl/worksheets/sheet1.xml",
+        "/xl/worksheets/sheet1.xml",
+    ],
+)
+def test_xlsx_resolves_worksheet_relationship_targets(
+    tmp_path: Path, target: str
+) -> None:
+    path = _xlsx(tmp_path / "costs.xlsx", first_sheet_target=target)
+    doc = document_to_text(path)
+    assert "| Date | Amount |" in doc.text
+    assert "| 2026-09-30 | 10 |" in doc.text
+    assert "(sheet data missing)" not in doc.text
 
 
 def test_xlsx_formulas_on_request(tmp_path):

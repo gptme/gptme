@@ -36,7 +36,9 @@ Paths below are relative to the repository root.
 - `GPTME_LLM_MAX_RETRIES` supplies the allowance (default 11, including initial
   attempt). The **600-second monotonic deadline bounds admission and backoff,
   not an already-blocking provider request**. It is not a hard in-flight timeout;
-  adapter network timeouts remain relevant.
+  adapter network timeouts remain relevant. They are capped to the time left, or
+  to `LLM_API_TIMEOUT` if that is set to more than 600 seconds: a request that
+  starts before the deadline may take that long, and none starts after it.
 - `chat._reply_with_overflow_recovery()` establishes the scope outside
   `tools/autocompact/recovery.py::recover_reply`: smaller context views must not
   reset the send allowance or deadline. Overflow recovery remains a separate
@@ -63,10 +65,15 @@ Paths below are relative to the repository root.
 
 ## Completion and side-effect safety
 
-`llm._reply_stream()` can break on a complete runnable tool and drain remaining
-provider events for metadata before returning. A drain failure must not execute
-the failed attempt's tool. Server custom streaming has a separate early-break
-path; it does not inherit this safety contract automatically.
+`llm._reply_stream()` can break on a complete runnable tool, or before a tool
+result that the model wrote itself, and drain remaining provider events for
+metadata before returning. The drained text is always dropped, so nothing in it
+can change the reply or its call. If only the connection is lost during the
+drain (`recovery.stream_tail_lost`), the reply is kept without the final token
+usage, instead of paying for the generation again.
+A failure that the provider reports, any other error, and a connection cut by
+Stop or a cancel still discard the attempt, and its tool must not run. Server
+custom streaming has a separate early-break path that doesn't read the rest.
 
 `ToolUse._iter_from_tool` requires a complete JSON boundary before parsing;
 Responses native calls are withheld until reconciliation. Neither syntactic

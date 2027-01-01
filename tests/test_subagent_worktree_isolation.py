@@ -102,6 +102,419 @@ def _wait_for_agent(agent_id: str, timeout: float = 5.0) -> None:
         sa.thread.join(timeout=timeout)
 
 
+@pytest.mark.parametrize("deadline_delta", [None, -60, 3600])
+@pytest.mark.parametrize("retain_worktree", [False, True])
+@pytest.mark.parametrize("string_mode", [False, True], ids=["isolated", "isolation"])
+def test_planner_inherits_isolation(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    git_repo: Path,
+    string_mode: bool,
+    retain_worktree: bool,
+    deadline_delta: int | None,
+) -> None:
+    """Planner children preserve the parent tree and report their output branches."""
+    import re
+    import time
+
+    from gptme.logmanager import Log
+    from gptme.message import Message
+    from gptme.tools.subagent.api import (
+        subagent_continue,
+        subagent_release,
+        subagent_status,
+        subagent_wait,
+    )
+
+    # Test-repository commits must not depend on the operator's global Git hooks.
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    _patch_subagent_env(monkeypatch, tmp_path)
+    workspaces: list[Path] = []
+
+    def write_output(**kwargs: object) -> None:
+        workspace = Path(str(kwargs["workspace"]))
+        workspaces.append(workspace)
+        (workspace / "child.txt").write_text("child output\n")
+        subprocess.run(["git", "add", "child.txt"], cwd=workspace, check=True)
+        subprocess.run(
+            ["git", "commit", "-qm", "save child output"], cwd=workspace, check=True
+        )
+        logdir = Path(str(kwargs["logdir"]))
+        logdir.mkdir(parents=True, exist_ok=True)
+        Log([Message("assistant", "```complete\nchild output saved\n```")]).write_jsonl(
+            logdir / "conversation.jsonl"
+        )
+
+    monkeypatch.setattr(subagent_execution, "_create_subagent_thread", write_output)
+    deadline = None if deadline_delta is None else time.time() + deadline_delta
+    subagent(
+        "planner-isolation",
+        "write output",
+        mode="planner",
+        execution_mode="sequential",
+        isolated=None if string_mode else True,
+        isolation="worktree" if string_mode else None,
+        retain_worktree=retain_worktree,
+        retention_deadline=deadline,
+        workdir=git_repo,
+        subtasks=[
+            {"id": "first", "description": "write a file"},
+            {"id": "second", "description": "write another file"},
+        ],
+    )
+
+    assert len(workspaces) == 2
+    assert len(set(workspaces)) == 2
+    assert all(ws.resolve() != git_repo.resolve() for ws in workspaces)
+    assert not (git_repo / "child.txt").exists()
+    with _subagents_lock:
+        children = [
+            sa for sa in _subagents if sa.agent_id.startswith("planner-isolation-")
+        ]
+    assert len(children) == 2
+    for child in children:
+        assert child.isolated is True
+        assert child.isolation_mode == ("worktree" if string_mode else None)
+        assert child.base_workdir == git_repo
+        assert child.worktree_path is not None
+        assert child.retain_worktree is retain_worktree
+        assert child.retention_deadline == deadline
+        assert child.worktree_path.exists() is retain_worktree
+        if retain_worktree:
+            if deadline_delta is not None and deadline_delta < 0:
+                with pytest.raises(ValueError, match="retained workspace has expired"):
+                    subagent_continue(child.agent_id, "must not run after expiry")
+            else:
+                assert child.continuation_blocker() is None
+    branches = subprocess.check_output(
+        ["git", "branch", "--format=%(refname:short)", "--list", "subagent-*"],
+        cwd=git_repo,
+        text=True,
+    ).splitlines()
+    assert len(branches) == 2
+    reported_branches = set()
+    for child in children:
+        assert child.worktree_path is not None
+        for result in (subagent_wait(child.agent_id), subagent_status(child.agent_id)):
+            assert result["status"] == "success"
+            assert "child output saved" in result["result"]
+            if retain_worktree:
+                branch = subprocess.check_output(
+                    ["git", "branch", "--show-current"],
+                    cwd=child.worktree_path,
+                    text=True,
+                ).strip()
+                assert branch.startswith(f"subagent-{child.agent_id}-")
+                reported_branches.add(branch)
+                continue
+            match = re.search(r"git merge (subagent-\S+)", result["result"])
+            assert match is not None, result["result"]
+            assert match[1].startswith(f"subagent-{child.agent_id}-")
+            reported_branches.add(match[1])
+        if retain_worktree:
+            assert subagent_release(child.agent_id)["status"] == "cleanup_required"
+            assert child.worktree_path.exists()
+            released = subagent_release(child.agent_id, force=True)
+            assert released["status"] == "released"
+            assert released["preserved"] in reported_branches
+            assert not child.worktree_path.exists()
+    assert reported_branches == set(branches)
+    for branch in reported_branches:
+        assert (
+            subprocess.check_output(
+                ["git", "show", f"{branch}:child.txt"], cwd=git_repo, text=True
+            )
+            == "child output\n"
+        )
+
+
+@pytest.mark.parametrize("release_previous", [False, True])
+@pytest.mark.parametrize("retain_worktree", [False, True])
+@pytest.mark.parametrize("string_mode", [False, True], ids=["isolated", "isolation"])
+def test_planner_repeated_ids_execute_new_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    git_repo: Path,
+    string_mode: bool,
+    retain_worktree: bool,
+    release_previous: bool,
+) -> None:
+    """A second public planner call executes and can release its own isolated output."""
+    from gptme.logmanager import Log
+    from gptme.message import Message
+    from gptme.tools.subagent.api import (
+        subagent_release,
+        subagent_status,
+        subagent_wait,
+    )
+
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    _patch_subagent_env(monkeypatch, tmp_path)
+    workspaces: list[Path] = []
+
+    def write_output(**kwargs: object) -> None:
+        workspace = Path(str(kwargs["workspace"]))
+        workspaces.append(workspace)
+        output = f"attempt {len(workspaces)}"
+        (workspace / "output.txt").write_text(output)
+        subprocess.run(["git", "add", "output.txt"], cwd=workspace, check=True)
+        subprocess.run(["git", "commit", "-qm", output], cwd=workspace, check=True)
+        logdir = Path(str(kwargs["logdir"]))
+        logdir.mkdir(parents=True, exist_ok=True)
+        Log([Message("assistant", f"```complete\n{output}\n```")]).write_jsonl(
+            logdir / "conversation.jsonl"
+        )
+
+    monkeypatch.setattr(subagent_execution, "_create_subagent_thread", write_output)
+    results = []
+    for attempt in (1, 2):
+        subagent(
+            "repeat-planner",
+            "write output again",
+            mode="planner",
+            execution_mode="sequential",
+            isolated=None if string_mode else True,
+            isolation="worktree" if string_mode else None,
+            retain_worktree=retain_worktree,
+            workdir=git_repo,
+            subtasks=[{"id": "t", "description": "write output"}],
+        )
+        assert len(workspaces) == attempt
+        for result in (
+            subagent_wait("repeat-planner-t"),
+            subagent_status("repeat-planner-t"),
+        ):
+            assert result["status"] == "success"
+            assert f"attempt {attempt}" in result["result"]
+            if not retain_worktree:
+                assert "git merge subagent-repeat-planner-t-" in result["result"]
+        results.append(result["result"])
+        if retain_worktree and (release_previous or attempt == 2):
+            assert subagent_release("repeat-planner-t")["status"] == "cleanup_required"
+            released = subagent_release("repeat-planner-t", force=True)
+            assert released["status"] == "released"
+            assert released["preserved"].startswith("subagent-repeat-planner-t-")
+            assert not workspaces[-1].exists()
+        elif not retain_worktree:
+            assert not workspaces[-1].exists()
+    if retain_worktree and not release_previous:
+        # Releasing the current child must not remove the earlier attempt's output.
+        assert workspaces[0].exists()
+        subprocess.run(
+            ["git", "worktree", "remove", str(workspaces[0])], cwd=git_repo, check=True
+        )
+    assert results[0] != results[1]
+    assert workspaces[0] != workspaces[1]
+    assert not (git_repo / "output.txt").exists()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("string_mode", [False, True], ids=["isolated", "isolation"])
+def test_repeated_planner_subprocess_cancel_reports_branch(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    git_repo: Path,
+    string_mode: bool,
+) -> None:
+    """Cancel the second verify child after its CLI commits real isolated output."""
+    import sys
+    import time
+
+    from gptme.tools.subagent.api import (
+        subagent_cancel,
+        subagent_status,
+        subagent_wait,
+    )
+
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    _patch_subagent_env(monkeypatch, tmp_path)
+    processes: list[subprocess.Popen] = []
+    workspaces: list[Path] = []
+
+    def launch(**kwargs: object) -> subprocess.Popen:
+        workspace = Path(str(kwargs["workspace"]))
+        workspaces.append(workspace)
+        # Substitute only the model-driven CLI: registration, monitor, cancellation,
+        # worktree cleanup and result reporting all run their production paths.
+        script = (
+            "from pathlib import Path; import subprocess, time; "
+            "Path('output.txt').write_text('saved output'); "
+            "subprocess.run(['git', 'add', 'output.txt'], check=True); "
+            "subprocess.run(['git', 'commit', '-qm', 'save output'], check=True); "
+            "Path('ready').touch(); "
+            f"time.sleep({60 if len(workspaces) == 2 else 0})"
+        )
+        process = subprocess.Popen([sys.executable, "-c", script], cwd=workspace)
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(subagent_execution, "_run_subagent_subprocess", launch)
+    try:
+        for attempt in (1, 2):
+            subagent(
+                "repeat-verify",
+                "verify output",
+                mode="planner",
+                execution_mode="sequential" if attempt == 1 else "parallel",
+                isolated=None if string_mode else True,
+                isolation="worktree" if string_mode else None,
+                workdir=git_repo,
+                subtasks=[{"id": "t", "description": "verify", "role": "verify"}],
+            )
+        child = subagent_api._find_subagent("repeat-verify-t")
+        assert child is not None and child.thread is not None
+        assert child.workdir is not None
+        deadline = time.monotonic() + 10
+        while not (child.workdir / "ready").exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert (child.workdir / "ready").exists()
+        branch = subprocess.check_output(
+            ["git", "branch", "--show-current"], cwd=child.workdir, text=True
+        ).strip()
+        assert subagent_cancel(child.agent_id).endswith("cancelled.")
+        child.thread.join(timeout=10)
+        assert not child.thread.is_alive()
+        assert not child.workdir.exists()
+        for result in (subagent_wait(child.agent_id), subagent_status(child.agent_id)):
+            assert result["status"] == "cancelled"
+            assert f"git merge {branch}" in result["result"]
+        assert (
+            subprocess.check_output(
+                ["git", "show", f"{branch}:output.txt"], cwd=git_repo, text=True
+            )
+            == "saved output"
+        )
+        assert not (git_repo / "output.txt").exists()
+    finally:
+        for process in processes:
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=10)
+        with _subagents_lock:
+            children = list(_subagents)
+        for child in children:
+            if child.thread is not None:
+                child.thread.join(timeout=10)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("role", [None, "verify"], ids=["thread", "subprocess"])
+def test_retained_planner_continuation_preserves_effort(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, git_repo: Path, role: str | None
+) -> None:
+    """A public continuation uses the planner's explicit effort, not the default."""
+    import sys
+    from typing import BinaryIO
+
+    from gptme.logmanager import Log
+    from gptme.message import Message
+    from gptme.tools.subagent.api import (
+        subagent_continue,
+        subagent_release,
+        subagent_wait,
+    )
+    from gptme.tools.subagent.types import SubtaskDef
+
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    monkeypatch.setenv("GPTME_THINKING_EFFORT", "high")
+    _patch_subagent_env(monkeypatch, tmp_path)
+    efforts: list[object] = []
+
+    def execute(**kwargs: object) -> None:
+        efforts.append(kwargs.get("reasoning_effort"))
+        logdir = Path(str(kwargs["logdir"]))
+        logdir.mkdir(parents=True, exist_ok=True)
+        Log([Message("assistant", "```complete\nfinished\n```")]).write_jsonl(
+            logdir / "conversation.jsonl"
+        )
+
+    def launch(
+        *, writer_lease: BinaryIO | None = None, **kwargs: object
+    ) -> subprocess.Popen:
+        execute(**kwargs)
+        if writer_lease is not None:
+            writer_lease.close()
+        return subprocess.Popen([sys.executable, "-c", "pass"])
+
+    monkeypatch.setattr(subagent_execution, "_create_subagent_thread", execute)
+    monkeypatch.setattr(subagent_execution, "_run_subagent_subprocess", launch)
+    task: SubtaskDef = {"id": "t", "description": "produce output"}
+    if role:
+        task["role"] = "verify"
+    subagent(
+        "effort-planner",
+        "produce output",
+        mode="planner",
+        execution_mode="sequential",
+        isolation="worktree",
+        retain_worktree=True,
+        reasoning_effort="low",
+        workdir=git_repo,
+        subtasks=[task],
+    )
+    assert subagent_wait("effort-planner-t")["status"] == "success"
+    subagent_continue("effort-planner-t", "follow up")
+    child = subagent_api._find_subagent("effort-planner-t")
+    assert child is not None and child.thread is not None
+    child.thread.join(timeout=10)
+    assert not child.thread.is_alive()
+    assert subagent_wait(child.agent_id)["status"] == "success"
+    assert subagent_release(child.agent_id)["status"] == "released"
+    assert efforts == ["low", "low"]
+    assert child.reasoning_effort == "low"
+
+
+@pytest.mark.parametrize("outcome", ["success", "failure", "timeout"])
+def test_planner_reports_non_git_output(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, outcome: str
+) -> None:
+    """Preserved fallback paths reach wait/status, including cached error outcomes."""
+    from gptme.logmanager import Log
+    from gptme.message import Message
+    from gptme.tools.subagent.api import subagent_status, subagent_wait
+
+    workspace = tmp_path / "not-git"
+    workspace.mkdir()
+    _patch_subagent_env(monkeypatch, tmp_path)
+
+    def write_output(**kwargs: object) -> None:
+        child_workspace = Path(str(kwargs["workspace"]))
+        (child_workspace / "output.txt").write_text("recover this work")
+        if outcome == "failure":
+            raise RuntimeError("executor failed after writing")
+        if outcome == "timeout":
+            with _subagent_results_lock:
+                _subagent_results["fallback-t1"] = ReturnType("timeout", "timed out")
+            return
+        logdir = Path(str(kwargs["logdir"]))
+        logdir.mkdir(parents=True, exist_ok=True)
+        Log([Message("assistant", "```complete\nsaved\n```")]).write_jsonl(
+            logdir / "conversation.jsonl"
+        )
+
+    monkeypatch.setattr(subagent_execution, "_create_subagent_thread", write_output)
+    subagent(
+        "fallback",
+        "preserve output",
+        mode="planner",
+        subtasks=[{"id": "t1", "description": "write output"}],
+        isolated=True,
+        workdir=workspace,
+    )
+    child = next(s for s in _subagents if s.agent_id == "fallback-t1")
+    assert child.worktree_path is not None
+    for result in (subagent_wait(child.agent_id), subagent_status(child.agent_id)):
+        assert result["status"] == outcome
+        assert f"isolated workspace {str(child.worktree_path)!r}" in result["result"]
+        assert {
+            "success": "saved",
+            "failure": "executor failed",
+            "timeout": "timed out",
+        }[outcome] in result["result"]
+    assert (child.worktree_path / "output.txt").read_text() == "recover this work"
+    assert not (workspace / "output.txt").exists()
+
+
 # ---------------------------------------------------------------------------
 # isolation="worktree" parameter validation
 # ---------------------------------------------------------------------------
@@ -190,6 +603,9 @@ def test_subagent_parallel_isolation_worktree_creates_per_agent_worktree(
 
     tasks = [("agent-x", "task x"), ("agent-y", "task y")]
     subagent_parallel(tasks, isolation="worktree", workdir=git_repo)
+    # The mocked wait above returns before the real workers finish persisting.
+    for agent_id, _ in tasks:
+        _wait_for_agent(agent_id)
 
     assert len(created) == len(tasks), (
         f"Expected {len(tasks)} worktrees created, got {len(created)}"
@@ -465,7 +881,10 @@ def test_concurrent_worktrees_are_isolated(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_subprocess_monitor_patches_branch_when_result_already_cached(tmp_path):
+@pytest.mark.parametrize("registry", ["single", "reused", "superseded"])
+def test_subprocess_monitor_patches_branch_when_result_already_cached(
+    tmp_path, registry
+):
     """Subprocess mode: a preserved branch is patched onto a result that a
     timeout/cancel watchdog already cached before cleanup completed.
 
@@ -473,6 +892,7 @@ def test_subprocess_monitor_patches_branch_when_result_already_cached(tmp_path):
     monitor discarded ``preserved_branch`` when ``set_subagent_result_if_absent``
     lost the race, unlike the thread-mode fallback.
     """
+    from dataclasses import replace
     from unittest.mock import MagicMock
 
     from gptme.tools.subagent.types import Subagent
@@ -503,7 +923,11 @@ def test_subprocess_monitor_patches_branch_when_result_already_cached(tmp_path):
         repo_path=repo,
     )
     with _subagents_lock:
+        if registry == "reused":
+            _subagents.append(replace(sa))
         _subagents.append(sa)
+        if registry == "superseded":
+            _subagents.append(replace(sa))
 
     # Simulate the timeout/cancel watchdog winning the cache race before
     # _monitor_subprocess reaches its own set_subagent_result_if_absent call.
@@ -519,10 +943,13 @@ def test_subprocess_monitor_patches_branch_when_result_already_cached(tmp_path):
         result = _subagent_results["subprocess-race"]
     assert result.status == "timeout", "Cached status should be left untouched"
     assert result.result is not None
-    assert "Changes preserved on branch" in result.result, (
-        "Preserved branch must be patched onto the already-cached result"
-    )
-    assert "subprocess-race-wt" in result.result
+    if registry == "superseded":
+        assert result.result == "Auto-cancelled after 5s (max_time exceeded)"
+    else:
+        assert "Changes preserved on branch" in result.result, (
+            "Preserved branch must be patched onto the already-cached result"
+        )
+        assert "subprocess-race-wt" in result.result
 
 
 def test_acp_cleanup_patches_branch_onto_cached_result(tmp_path, monkeypatch):

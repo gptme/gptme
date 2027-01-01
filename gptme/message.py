@@ -1,4 +1,5 @@
 import dataclasses
+import hashlib
 import json
 import logging
 import re
@@ -423,6 +424,10 @@ class MessageMetadata(TypedDict, total=False):
     panel_hints: list[PanelHint]
     sources: list[SourceDescriptor]  # external context this tool result holds
     tool: str  # tool that produced this result message
+    # Server decision that let this call run without prompting, kept for clients.
+    approval_source: str
+    risk_class: str
+    approval_reason: str
     # "denied": the call did not run (policy block, user skip, aborted edit);
     # "failed": the tool ran and raised or reported failure.
     # Structured signals, never inferred from text.
@@ -811,6 +816,21 @@ class Message:
     def print(self, oneline: bool = False, highlight: bool = True) -> None:
         print_msg(self, oneline=oneline, highlight=highlight)
 
+    def _unknown_fields_toml(self) -> str:
+        """The unknown fields for :meth:`to_toml`, if they still apply.
+
+        They are JSON in a string, because TOML has no null, and carry a digest of
+        the content, so that :func:`_unknown_fields_from_toml` can tell whether it
+        was edited.
+        """
+        if not self.unknown_fields or self._unknown_fields_content != self.content:
+            return ""
+        fields = escape_string(json.dumps(self.unknown_fields))
+        return (
+            f'unknown_fields = "{fields}"\n'
+            f'unknown_fields_for = "{_content_digest(self.content)}"'
+        )
+
     def to_toml(self) -> str:
         """Converts a message to a TOML string, for easy editing by hand in editor to then be parsed back."""
         flags = []
@@ -859,6 +879,8 @@ class Message:
             + "\n"
             + call_id_toml
             + ("\ntimestamp_fold = 1" if self.timestamp.fold else "")
+            + "\n"
+            + self._unknown_fields_toml()
         ).strip()
 
         # Escape each real line separately: replacing escaped \\n globally also
@@ -907,6 +929,7 @@ timestamp = "{self.timestamp.isoformat()}"
             ),
             call_id=msg.get("call_id"),
             metadata=metadata,
+            **_unknown_fields_from_toml(msg),
         )
 
     def get_codeblocks(self) -> list[Codeblock]:
@@ -1363,6 +1386,28 @@ def _fix_toml_content(content: str) -> str:
     return content
 
 
+def _content_digest(content: str) -> str:
+    # surrogatepass: a truncated emoji can leave half of one in a message.
+    return hashlib.sha256(content.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _unknown_fields_from_toml(msg: dict) -> dict[str, Any]:
+    """Message arguments for the unknown fields, none if the content was edited.
+
+    Their line can be edited too: without a JSON object in it there are none.
+    """
+    content = _fix_toml_content(msg["content"])
+    if msg.get("unknown_fields_for") != _content_digest(content):
+        return {}
+    try:
+        fields = json.loads(msg["unknown_fields"])
+    except (KeyError, TypeError, ValueError):
+        return {}
+    if not isinstance(fields, dict):
+        return {}
+    return {"unknown_fields": fields, "_unknown_fields_content": content}
+
+
 def toml_to_msgs(toml: str) -> list[Message]:
     """
     Converts a TOML string to a list of messages.
@@ -1393,6 +1438,7 @@ def toml_to_msgs(toml: str) -> list[Message]:
             metadata=_migrate_metadata(dict(msg["metadata"]))
             if msg.get("metadata")
             else None,
+            **_unknown_fields_from_toml(msg),
         )
         for msg in msgs
     ]

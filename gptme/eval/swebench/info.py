@@ -40,7 +40,11 @@ class SWEBenchInfo:
         """Create from dictionary, handling optional fields."""
         if "timestamp" in d:
             d = d.copy()
-            d["timestamp"] = datetime.fromisoformat(d["timestamp"])
+            timestamp = d["timestamp"]
+            if timestamp is None:
+                d.pop("timestamp")
+            elif isinstance(timestamp, str):
+                d["timestamp"] = datetime.fromisoformat(timestamp)
         return cls(**d)
 
     @classmethod

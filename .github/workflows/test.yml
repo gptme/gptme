@@ -112,6 +112,7 @@ jobs:
     - uses: actions/checkout@v7
       if: github.event_name == 'pull_request'
       with:
+        persist-credentials: false
         # The PR merge commit and its first parent (the base), for the test selection.
         fetch-depth: 2
     - uses: dorny/paths-filter@v4
@@ -191,6 +192,10 @@ jobs:
             - 'gptme/guards/**'
             - 'tests/test_guards_grep_filter_reading.py'
             - 'tests/test_guards_grep_on_a_mac.py'
+            - 'gptme/tools/shell.py'
+            - 'gptme/util/macos_proc.py'
+            - 'tests/test_shell_stderr_sync.py'
+            - 'tests/test_util_macos_proc.py'
             - 'uv.lock'
             - 'pyproject.toml'
             - '.github/workflows/test.yml'
@@ -296,6 +301,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
+        persist-credentials: false
         submodules: 'recursive'
     - name: Install apt dependencies
       # zsh/fish: the real-shell completion tests skip without them (gptme/gptme#5118).
@@ -440,6 +446,8 @@ jobs:
     timeout-minutes: 10
     steps:
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
       if: needs.test-no-api-shard.result != 'skipped'
 
     - name: Download shard coverage and test results
@@ -540,6 +548,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
+        persist-credentials: false
         submodules: 'recursive'
     - name: Install apt dependencies
       # zsh/fish: the real-shell completion tests skip without them (gptme/gptme#5118).
@@ -639,6 +648,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
+        persist-credentials: false
         submodules: 'recursive'
     - name: Install apt dependencies
       uses: ./.github/actions/apt-install
@@ -689,6 +699,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
+        persist-credentials: false
         submodules: 'recursive'
 
     - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -732,7 +743,8 @@ jobs:
         PATH="$PWD/.venv/Scripts:$PATH" bash scripts/smoke_first_tool_call.sh
 
   # macOS has no O_PATH, so instruction-file reads take a different descriptor
-  # walk than Linux (gptme/gptme#5538). A narrow slice, not a full matrix.
+  # walk than Linux (gptme/gptme#5538), and no /proc, so the shell tool asks
+  # libproc who still holds its stderr. A narrow slice, not a full matrix.
   test-macos:
     needs: changes
     # Skip draft PRs so review-round pushes do not occupy the 20-job org pool.
@@ -749,6 +761,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
+        persist-credentials: false
         submodules: 'recursive'
 
     - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -765,7 +778,7 @@ jobs:
         TERM: xterm
         MODEL: local/test
       run: |
-        uv run pytest -v tests/test_prompt_agent_file_walk.py tests/test_guards_grep_filter_reading.py tests/test_guards_grep_on_a_mac.py tests/test_guards_grep_options.py
+        uv run pytest -v tests/test_prompt_agent_file_walk.py tests/test_guards_grep_filter_reading.py tests/test_guards_grep_on_a_mac.py tests/test_guards_grep_options.py tests/test_shell_stderr_sync.py tests/test_util_macos_proc.py
 
   # Quick lockfile health check: verifies that [dependency-groups] resolves
   # and the installed env satisfies the two most basic CLI smoke tests.
@@ -789,6 +802,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
+        persist-credentials: false
         submodules: 'recursive'
 
     - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -844,6 +858,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
+        persist-credentials: false
         submodules: 'recursive'
     - name: Install apt dependencies
       uses: ./.github/actions/apt-install

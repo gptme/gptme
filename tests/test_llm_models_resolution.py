@@ -967,6 +967,21 @@ class TestGetModelIntegration:
         assert model.model == "gemini-2.5-pro"
         assert not model.deprecated
 
+    @pytest.mark.parametrize(
+        "model_id",
+        # gemini-2.5-pro is served by gemini-3.8-flash since 2026-12-01
+        # (gptme/gptme#5557), so it carries the same rates.
+        ["gemini-3.8-flash", "gemini-2.5-pro"],
+    )
+    def test_gemini_flash_carries_2027_standard_rates(self, model_id):
+        """Google's introductory rate ended 2027-01-01; standard is 1.50/7.50/0.15."""
+        model = get_model(f"gemini/{model_id}")
+        assert model.effective_prices(200_000) == (1.50, 7.50, 0.15)
+        # The cache rate stays at a tenth of the input rate.
+        assert model.effective_prices(200_000)[2] == pytest.approx(
+            model.effective_prices(200_000)[0] / 10
+        )
+
     def test_xai_model(self):
         """xAI/Grok models resolve correctly."""
         model = get_model("xai/grok-4")

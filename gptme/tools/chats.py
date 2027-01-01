@@ -34,7 +34,8 @@ def _get_matching_messages(
     if not query.strip():
         return []
     matching = []
-    for i, msg in enumerate(log_manager.log):
+    # Not .log: after a compaction, that is a summary and what came after it.
+    for i, msg in enumerate(log_manager.full_log):
         if msg.role == "system" and not system:
             continue
         if not isinstance(msg.content, str):
@@ -52,12 +53,131 @@ def _label(conv: ConversationMeta) -> str:
     return conv.name if conv.name == conv.id else conv.format()
 
 
-def _print_summary(log_manager: "LogManager") -> None:
-    """Have the LLM summarize a conversation and print it."""
-    from ..llm import summarize  # fmt: skip
+# Bounds on the note put ahead of a summary's input. The summarizer keeps only
+# the first and last 400 words of a long input, so the note has to fit well
+# inside the first 400 to leave the conversation any room at all. Both a word
+# and a character budget are needed: a word count says nothing about one long
+# token (a pasted blob, a long URL), and a character count says nothing about
+# many very short ones ("a a a …").
+_SUMMARY_EXCERPT_CHARS = 300
+_SUMMARY_EXCERPT_WORDS = 250
+# The heading and the note are capped in characters too, so neither can be
+# filled by a single long token. The heading is a frame, not content: it never
+# takes the room the excerpts need, so a long value in it (a search query)
+# cannot push them out of the head.
+_SUMMARY_HEADING_CHARS = 200
+_SUMMARY_HEADING_WORDS = 40
+_SUMMARY_CONTEXT_CHARS = 1200
 
+
+def _clip(text: str, chars: int, words: int) -> str:
+    """``text`` on one line, cut to ``chars`` characters or ``words`` words.
+
+    The result is never longer than ``chars``: one character is held back for
+    the ellipsis of a cut.
+    """
+    if chars <= 0 or words <= 0:
+        return ""
+    parts = " ".join(text.split()).split(" ")
+    cut = len(parts) > words
+    out = " ".join(parts[:words]).strip()
+    if cut or len(out) > chars:
+        return out[: chars - 1].rstrip() + "…"
+    return out
+
+
+def _summary_context(heading: str, excerpts: list[tuple[int, Message, str]]) -> str:
+    """A bounded note of the given messages, to put ahead of a summary's input.
+
+    Each excerpt is ``(index, message, text)`` with a 0-based full-history index.
+    The whole note stays within ``_SUMMARY_EXCERPT_WORDS`` words and
+    ``_SUMMARY_CONTEXT_CHARS`` characters whatever the heading and excerpt texts
+    are, so a caller may pass a search query and a match as long as it likes:
+    the heading is cut first, and the first excerpt is kept to whatever room is
+    left. Later excerpts are added only while they fit whole, since a cut one
+    may lose the match it is in the note for.
+    """
+    lines = [_clip(heading, _SUMMARY_HEADING_CHARS, _SUMMARY_HEADING_WORDS)]
+    words = len(lines[0].split())
+    used = len(lines[0]) + 1
+    for n, (idx, msg, text) in enumerate(excerpts):
+        collapsed = " ".join(text.split())
+        prefix = f"[message {idx + 1}, {msg.role}] "
+        room_chars = _SUMMARY_CONTEXT_CHARS - used - len(prefix)
+        room_words = _SUMMARY_EXCERPT_WORDS - words - len(prefix.split())
+        body = _clip(collapsed, room_chars, room_words)
+        if not body:
+            break
+        if n and body != collapsed:
+            break
+        lines.append(prefix + body)
+        words += len(body.split()) + len(prefix.split())
+        used += len(prefix) + len(body) + 1
+    return "\n".join(lines)
+
+
+def _opening_request_context(log_manager: "LogManager") -> str | None:
+    """The earliest request in the history that the active view no longer holds."""
+    # Same text alone is not the same message: a short opener such as
+    # "continue" can be typed again after the compaction.
+    shown = {
+        (msg.timestamp, msg.content)
+        for msg in log_manager.log.messages
+        if isinstance(msg.content, str)
+    }
+    for i, msg in enumerate(log_manager.full_log):
+        if msg.role != "user" or not isinstance(msg.content, str):
+            continue
+        if (msg.timestamp, msg.content) in shown:
+            continue
+        return _summary_context(
+            "A request from before a compaction, which the active view no longer"
+            " holds:",
+            [(i, msg, msg.content[:_SUMMARY_EXCERPT_CHARS])],
+        )
+    return None
+
+
+def _matches_context(query: str, matches: list[tuple[int, Message]]) -> str | None:
+    """Excerpts of the messages a search matched, from the full history."""
+    if not matches:
+        return None
+    return _summary_context(
+        f"The search for {query!r} matched these messages"
+        " (some may predate a compaction):",
+        [
+            (i, msg, _matching_excerpt(msg.content, query, _SUMMARY_EXCERPT_CHARS))
+            for i, msg in matches
+        ],
+    )
+
+
+def _print_summary(log_manager: "LogManager", context: str | None = None) -> None:
+    """Have the LLM summarize a conversation and print it.
+
+    The summary reads the active view: after a compaction that is a summary of
+    the earlier messages plus what came after. ``context`` is put first, where
+    the summarizer's truncation of long input keeps it.
+    """
+    from ..llm import summarize  # fmt: skip
+    from ..llm.credential_errors import describe_provider_failure  # fmt: skip
+
+    messages = log_manager.log.messages
+    if context:
+        messages = [Message("system", context), *messages]
+    # One chat that can't be summarized (a rate limit, a cut-off answer) must not
+    # take the rest of the listing with it.
+    try:
+        summary = summarize(messages).content
+    except Exception as e:
+        logger.debug("Failed to summarize %s", log_manager.logdir, exc_info=True)
+        # Explains a refused key, and leaves the key itself out.
+        reason = strip_terminal_controls(describe_provider_failure(e))
+        reason = textwrap.indent(reason or type(e).__name__, "    ").strip()
+        print(f"\n    Summary failed: {reason}\n")
+        return
     # The model may repeat escape sequences from tool output in the conversation.
-    summary = strip_terminal_controls(summarize(log_manager.log.messages).content)
+    summary = strip_terminal_controls(summary)
     print(
         f"\n    Summary:\n{textwrap.indent(summary, '    > ', predicate=lambda _: True)}"
     )
@@ -97,7 +217,7 @@ def list_chats(
         # Use the LLM to generate a summary if requested
         if include_summary:
             log_manager = LogManager.load(Path(conv.path), lock=False)
-            _print_summary(log_manager)
+            _print_summary(log_manager, _opening_request_context(log_manager))
 
 
 def search_chats(
@@ -217,7 +337,9 @@ def search_chats(
             )
             print(f"     {match_str}")
         if include_summary:
-            _print_summary(result["log_manager"])
+            # With no matches shown, the summary still has to say what was found.
+            noted = matches or result["matching_messages"][:1]
+            _print_summary(result["log_manager"], _matches_context(query, noted))
 
 
 # ---------------------------------------------------------------------------
@@ -753,11 +875,12 @@ def print_chat(
         return
 
     log_path = Path(conv.path)
-    logmanager = LogManager.load(log_path, lock=False)
+    # Not .log: after a compaction, that is a summary and what came after it.
+    log = LogManager.load(log_path, lock=False).full_log
     print(f"Reading conversation: {conv.name} ({conv.id})")
     messages = [
         (number, msg)
-        for number, msg in enumerate(logmanager.log, 1)
+        for number, msg in enumerate(log, 1)
         if msg.role != "system" or incl_system
     ]
     start = start_message or 1
@@ -766,7 +889,7 @@ def print_chat(
         len(messages),
     )
     # An out-of-range start is an empty page, even if context was requested.
-    if start > len(logmanager.log):
+    if start > len(log):
         return
     first = max(0, anchor - context_messages)
     for number, msg in messages[first : first + max_results]:
@@ -861,7 +984,8 @@ def _conversation_detail(conversation_id: str) -> dict:
         raise ValueError(f"Conversation '{conversation_id}' not found.")
 
     log_manager = LogManager.load(Path(conv.path), lock=False)
-    messages = list(log_manager.log)
+    # Not .log: after a compaction, that is a summary and what came after it.
+    messages = list(log_manager.full_log)
 
     role_counts: Counter[str] = Counter()
     tool_counts: Counter[str] = Counter()

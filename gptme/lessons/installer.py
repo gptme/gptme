@@ -682,24 +682,19 @@ def uninstall_skill(name: str) -> tuple[bool, str]:
 
     # Check manifest first
     if safe_name in manifest.skills:
-        raw_path = Path(manifest.skills[safe_name].install_path)
+        recorded = Path(manifest.skills[safe_name].install_path)
+        # Installing always records skills_dir/<name>. Anything else is a changed
+        # manifest: the skills directory itself, another skill, or a path outside.
         if (
-            raw_path.is_symlink()
-            and raw_path.name != ".."
-            and raw_path.parent.resolve() == skills_dir.resolve()
+            recorded.name != safe_name
+            or recorded.parent.resolve() != skills_dir.resolve()
         ):
-            # A symlinked skill entry: move the link, never its target.
-            install_path = raw_path
-        else:
-            install_path = raw_path.resolve()
-            # Validate install_path is within skills_dir to prevent manifest-tampering attacks
-            try:
-                install_path.relative_to(skills_dir.resolve())
-            except ValueError:
-                return (
-                    False,
-                    f"Refusing to delete '{install_path}': not within skills directory",
-                )
+            return (
+                False,
+                f"Refusing to delete '{recorded}': not the directory of skill '{safe_name}'",
+            )
+        # Not resolved: for a symlinked skill, move the link, never its target.
+        install_path = skills_dir / safe_name
         # Keep the entry recoverable until the atomic manifest write succeeds.
         # In particular, a single-file bind mount cannot be replaced with rename.
         staging: Path | None = None

@@ -3,6 +3,7 @@
 import sys
 from unittest.mock import MagicMock
 
+import click
 import pytest
 from click.testing import CliRunner
 
@@ -118,12 +119,14 @@ def test_doctor_keeps_health_code_when_subscription_switch_declined(
     )
 
 
+@pytest.mark.parametrize("cancel", [click.Abort, KeyboardInterrupt, EOFError])
 def test_doctor_keeps_health_code_when_provider_repair_cancelled(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    cancel: type[BaseException],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    import click
-
-    confirm = MagicMock(side_effect=click.Abort)
+    # Ctrl-D at one of setup's own questions is an EOFError with no text.
+    confirm = MagicMock(side_effect=cancel)
     _patch_interactive_repair(monkeypatch, confirm=confirm)
 
     assert doctor_mod.doctor(fix=True) == 1

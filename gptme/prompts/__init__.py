@@ -346,11 +346,11 @@ def _build_prompt_sections(
 
     cacheable_sections: list[tuple[str, list[Message]]] = []
     loaded_paths: set[str] = set()
-    distinct_workspace = bool(
-        include_workspace
-        and workspace
-        and not _same_resolved_path(workspace, agent_path)
+    # With one directory for both, the agent's sections already cover it
+    separate_workspace = bool(
+        workspace and not _same_resolved_path(workspace, agent_path)
     )
+    distinct_workspace = include_workspace and separate_workspace
     # A project's instruction target may also be selected as ordinary context
     # by the agent config or user prompt files. Reserve it for the project walk
     # so the earlier attachment cannot strip its directive framing and metadata.
@@ -429,7 +429,7 @@ def _build_prompt_sections(
                 "prompt_context_cmd_agent",
             ),
             (
-                workspace if distinct_workspace else None,
+                workspace if separate_workspace else None,
                 "Project",
                 "prompt_context_cmd_project",
             ),

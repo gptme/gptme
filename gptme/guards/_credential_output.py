@@ -13,6 +13,12 @@ from functools import partial
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
+from ._command_start import (
+    env_command_index,
+    is_only_a_setting,
+    starts_in_expansion,
+    sudo_command_index,
+)
 from ._credential_budget import budgeted_reading
 from ._credential_captured_stdin import (
     _herestring_offsets,
@@ -930,35 +936,24 @@ def _unwrap(
             # Several actions all run: stop here so the caller checks each one
             # (`find . -exec true \; -exec env \;`), rather than keeping the first.
             return words
-        if name in _WRAPPER_VALUE_OPTIONS:
+        if name == "sudo":
+            start = sudo_command_index(args, _wrapper_command_index)
+            if start is None:
+                return words
+            if is_only_a_setting(args, start) or starts_in_expansion(
+                args, start, lambda a: sudo_command_index(a, _wrapper_command_index)
+            ):
+                return ["env"]  # as for env: what it expands to can be a dump
+            words = args[start:]
+        elif name in _WRAPPER_VALUE_OPTIONS:
             inner = _unwrap_wrapper(name, args)
             if inner is None:
                 return words
             words = inner
         elif name == "env":
-            i = 0
-            options = True
-            while i < len(args):
-                arg = args[i]
-                if options and arg == "--":
-                    options = False
-                    i += 1
-                elif options and arg in {"-u", "--unset", "-C", "--chdir"}:
-                    i += 2
-                elif options and (
-                    arg in {"-i", "--ignore-environment", "-0", "--null"}
-                    or arg.startswith(("--unset=", "--chdir="))
-                    or (arg.startswith(("-u", "-C")) and len(arg) > 2)
-                ):
-                    i += 1
-                elif set("=*?[") & set(arg) and not (options and arg.startswith("-")):
-                    # env takes any word with a `=`, such as `a-b=1`, and a glob can
-                    # match a file with such a name.
-                    i += 1
-                else:
-                    break
-            if not args[i:]:
-                return ["env"]  # no utility: environment dump
+            i = env_command_index(args)
+            if not args[i:] or starts_in_expansion(args, i, env_command_index):
+                return ["env"]  # no utility: environment dump, or it is unclear
             if args[i].startswith("-"):
                 return words  # unsupported env option; do not guess operands
             words = args[i:]

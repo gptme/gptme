@@ -74,7 +74,8 @@ tools stay changed unless you take them back when asked.
 
 If the undone turns changed files with gptme's own file tools (save, append,
 patch, patch_many, morph, hashline edit), ``/undo`` names them and offers to take
-them back too; without a terminal it only names them. Files go back only with a
+them back too (answer ``d`` to see the differences first); without a terminal it
+only names them. Files go back only with a
 whole turn: a plain ``/undo`` that removes only its last message says which
 ``/undo N`` takes all of it back. A file you changed since is not overwritten
 unless you say so, and a file gptme created is removed. Commands and MCP tools
@@ -109,6 +110,10 @@ Create a copy of the current conversation with a new name.
 .. code-block:: text
 
    /fork my-experiment
+
+You continue in the copy, and the original can be opened in another terminal. If the
+conversation keeps its files in its own folder (``-w @log``), the copy gets its own
+copy of them.
 
 /delete
 ^^^^^^^
@@ -507,6 +512,12 @@ This is **different** from ``/checkpoint``:
 
 - ``/snapshot`` records any state (including uncommitted changes) into a
   dedicated shadow repo.  No clean-tree requirement.
+
+A folder in the workspace that already was a git repository with commits when
+snapshots first saw it is not saved; ``create`` and ``restore`` name such folders.
+A repository without commits is saved like any other folder. It still is after its
+first commit if a snapshot had already saved a file from it; otherwise it counts as
+a repository with commits.
 
 Requires a workspace to be configured for the session (``--workspace``).
 

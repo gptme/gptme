@@ -1432,6 +1432,7 @@ def llm_generate(
     prev_quiet = console.quiet
     try:
         with redirect_stderr(stderr_capture):
+            from ..credentials import MissingKeyError  # fmt: skip
             from ..init import init  # fmt: skip
             from ..llm import (  # fmt: skip
                 _chat_complete,
@@ -1439,6 +1440,7 @@ def llm_generate(
                 get_provider_from_model,
                 init_llm,
             )
+            from ..llm.llm_gptme import GptmeAuthError  # fmt: skip
             from ..llm.models import get_default_model  # fmt: skip
             from ..message import Message  # fmt: skip
 
@@ -1449,7 +1451,7 @@ def llm_generate(
                 init(
                     model, interactive=False, tool_allowlist=[], tool_format="markdown"
                 )
-            except ValueError as e:
+            except (ValueError, MissingKeyError, GptmeAuthError) as e:
                 raise click.UsageError(str(e)) from e
 
             # Get model or use default
@@ -1465,7 +1467,7 @@ def llm_generate(
             try:
                 provider = get_provider_from_model(model)
                 init_llm(provider)
-            except ValueError as e:
+            except (ValueError, MissingKeyError, GptmeAuthError) as e:
                 raise click.UsageError(str(e)) from e
     finally:
         console.quiet = prev_quiet
@@ -1501,7 +1503,18 @@ def llm_generate(
             )
             print(response)
     except Exception as e:
-        print(f"Error generating response: {e}", file=sys.stderr)
+        from ..llm import mark_llm_reply_origin  # fmt: skip
+        from ..llm.credential_errors import (  # fmt: skip
+            describe_provider_failure,
+            tag_provider,
+        )
+
+        mark_llm_reply_origin(e)
+        tag_provider(e, model)
+        print(
+            f"Error generating response: {describe_provider_failure(e)}",
+            file=sys.stderr,
+        )
         sys.exit(1)
 
 
@@ -2203,20 +2216,34 @@ def models_test(model_name: str | None, as_json: bool):
         gptme-util models test --json anthropic   # machine-readable output
     """
     _init_model_plugins()
+    from ..config import resolve_model_source
+    from ..credentials import STORED_CREDENTIALS_SOURCE, get_stored_api_key
     from ..llm import (
         PROVIDER_API_KEYS,
         get_provider_from_model,
         init_llm,
+        list_available_providers,
     )
     from ..llm import (
         PROVIDER_DEFAULT_MODELS as _PROVIDER_DEFAULT_MODELS,
     )
+    from ..llm.models.recommended import RECOMMENDED_MODELS
+    from ..llm.provider_plugins import get_provider_plugin
     from ..message import Message
 
     # Resolve model name
     if model_name is None:
+        # The model a chat would use, or else one of the provider that has a key.
         config = get_config()
-        model_name = config.get_env("MODEL") or _PROVIDER_DEFAULT_MODELS["anthropic"]
+        if configured := resolve_model_source(config):
+            model_name = configured[0]
+        else:
+            available = list_available_providers(config)
+            found = str(available[0][0]) if available else "anthropic"
+            model_name = _PROVIDER_DEFAULT_MODELS.get(found, found)
+            # The sign-in providers have only a recommended model.
+            if model_name == found and found in RECOMMENDED_MODELS:
+                model_name = f"{found}/{RECOMMENDED_MODELS[found]}"
         if not as_json:
             click.echo(f"No model specified, using: {model_name}")
 
@@ -2243,6 +2270,11 @@ def models_test(model_name: str | None, as_json: bool):
             model_name = f"{custom.name}/{custom.default_model}"
             if not as_json:
                 click.echo(f"Using default model for {custom.name}: {model_name}")
+        elif (plugin := get_provider_plugin(model_name)) and plugin.models:
+            # A plugin names no default, so its first model stands for it.
+            model_name = plugin.models[0].model
+            if not as_json:
+                click.echo(f"Using the first model of {plugin.name}: {model_name}")
 
     result: dict = {"model": model_name, "success": False}
 
@@ -2264,8 +2296,13 @@ def models_test(model_name: str | None, as_json: bool):
     # Check API key availability
     env_var = PROVIDER_API_KEYS.get(str(provider))
     if env_var:
-        config = get_config()
-        if not config.get_env(env_var):
+        # As init_llm() finds it: in the environment or config, or saved.
+        if get_config().get_env(env_var):
+            result["api_key_env"] = env_var
+            key_source = f"${env_var}"
+        elif get_stored_api_key(str(provider)):
+            key_source = STORED_CREDENTIALS_SOURCE
+        else:
             result["error"] = f"API key not configured: ${env_var} is not set"
             if as_json:
                 click.echo(json.dumps(result, indent=2))
@@ -2275,12 +2312,11 @@ def models_test(model_name: str | None, as_json: bool):
                 click.echo(f"Set it with: {set_env_hint(env_var, 'your-api-key')}")
                 click.echo("Or add to ~/.config/gptme/config.toml under [env]")
             sys.exit(1)
-        result["api_key_env"] = env_var
 
     if not as_json:
         click.echo(f"🔌 Testing model: {model_name}")
         if env_var:
-            click.echo(f"   API key: ${env_var} ✓")
+            click.echo(f"   API key: {key_source} ✓")
         click.echo("   Sending test message...")
 
     # Make a minimal API call

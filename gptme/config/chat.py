@@ -56,7 +56,7 @@ from .models import (
     mcp_servers_by_name,
     strip_inherited_mcp_secrets_dict,
 )
-from .project import get_project_config
+from .project import get_agent_config, get_project_config
 from .user import (
     _back_up_before_reencoding,
     _filter_known_fields,
@@ -250,8 +250,9 @@ class ChatConfig:
     # Empty string explicitly restores inheritance; None means no PATCH override.
     reasoning_effort: str | None = None
     tools: list[str] | None = None
-    # True only when the CLI added watch as an interactive default. Saved lists
-    # without this provenance are explicit; never infer intent from their shape.
+    # True only when the CLI added watch as an interactive default on a
+    # concrete saved list. Relative ``+x``/``-x`` selectors persist False and
+    # re-derive watch each run. Never infer intent from a list's shape.
     implicit_watch: bool = False
     tool_format: "ToolFormat | None" = None
     stream: bool = True
@@ -305,6 +306,33 @@ class ChatConfig:
     # removed). save() leaves those raw values on disk unless the caller changed
     # the stand-in, so a read-then-save never deletes what it could not parse.
     _preserved: dict = field(default_factory=dict, repr=False, compare=False)
+    # Live tools are expanded; this persist hint is the stored ``+x``/``-x``
+    # spec so a later save() does not freeze the expansion. Underscore-prefixed,
+    # so to_dict() omits it. Disk ``chat.tools`` is the one store.
+    _relative_tool_spec: str | None = field(default=None, repr=False, compare=False)
+    # What that spec expanded to. Once ``tools`` differs, a caller replaced it
+    # and save() writes the replacement instead of the spec.
+    _relative_tools: tuple[str, ...] = field(default=(), repr=False, compare=False)
+    # The live selection before CLI setup adds run-mode tools such as complete.
+    # Paired with _relative_tools so an intentional replacement wins. None
+    # means this object did not pass through CLI setup. Never persisted.
+    _tools_before_mode_adjustment: tuple[str, ...] | None = field(
+        default=None, repr=False, compare=False
+    )
+    # A resumed conversation whose tools this run's environment limited keeps
+    # its own saved value here, so a later save() writes that back instead of
+    # this run's expansion. The baseline records the live tools it was captured
+    # from, so a deliberate ``/tools load`` still wins.
+    _saved_tools_to_persist: tuple[list[str] | None, bool] | None = field(
+        default=None, repr=False, compare=False
+    )
+    _saved_tools_baseline: tuple[str, ...] = field(
+        default=(), repr=False, compare=False
+    )
+    # True for a resumed conversation whose tools this run's environment limited.
+    # Runtime tool changes (``/tools load``) then apply to this run only: the
+    # saved selection is not rewritten from this run's expansion.
+    _tools_for_this_run: bool = field(default=False, repr=False, compare=False)
 
     # The ``tools`` list as read from disk. An entry from it that cannot run on
     # this machine is skipped at tool init; a newly requested one is an error.
@@ -313,12 +341,7 @@ class ChatConfig:
     @property
     def agent_config(self) -> AgentConfig | None:
         """Get the agent configuration if available."""
-        if not self.agent:
-            return None
-        agent_project_config = get_project_config(self.agent)
-        if agent_project_config and agent_project_config.agent:
-            return agent_project_config.agent
-        return None
+        return get_agent_config(self.agent) if self.agent else None
 
     @classmethod
     def from_dict(
@@ -541,10 +564,17 @@ class ChatConfig:
         # `gear` was removed; discard it from older saved configs instead of
         # refusing to load the conversation.
         chat_data.pop("gear", None)
+        chat_data.pop("_relative_tool_spec", None)
         _known_chat_fields = {f.name for f in fields(cls)} - {
             "_logdir",
             "_preserved",
             "_degraded",
+            "_relative_tool_spec",
+            "_relative_tools",
+            "_tools_before_mode_adjustment",
+            "_saved_tools_to_persist",
+            "_saved_tools_baseline",
+            "_tools_for_this_run",
             "_saved_tools",
             "_load_failure",
             "agent",
@@ -901,6 +931,30 @@ class ChatConfig:
         self._declare_run_kind()
 
         config_dict = self.to_dict()
+        if (
+            self._relative_tool_spec is not None
+            and tuple(self.tools or ()) == self._relative_tools
+        ):
+            chat = config_dict.setdefault("chat", {})
+            chat["tools"] = [self._relative_tool_spec]
+            chat.pop("implicit_watch", None)
+        elif (
+            self._saved_tools_to_persist is not None
+            and tuple(self.tools or ()) == self._saved_tools_baseline
+        ):
+            # No relative selector to write back (plain defaults or a concrete
+            # list): keep the conversation's own value rather than this run's
+            # environment-limited expansion.
+            saved_tools, saved_implicit_watch = self._saved_tools_to_persist
+            chat = config_dict.setdefault("chat", {})
+            if saved_tools is None:
+                chat.pop("tools", None)
+            else:
+                chat["tools"] = list(saved_tools)
+            if saved_implicit_watch:
+                chat["implicit_watch"] = True
+            else:
+                chat.pop("implicit_watch", None)
         mcp_dict = config_dict.get("mcp")
         if isinstance(mcp_dict, dict) and mcp_dict_has_secret_values(mcp_dict):
             try:

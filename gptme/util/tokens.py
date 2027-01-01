@@ -15,7 +15,11 @@ if typing.TYPE_CHECKING:
 # Global cache mapping hashes to token counts
 _token_cache: dict[tuple[str, str], int] = {}
 _token_cache_lock = threading.Lock()
-_TOKEN_CACHE_MAX = 1000
+
+# A conversation is counted from its first message to its last. With more messages
+# than entries here, each lookup finds that its entry was just dropped, and every
+# count starts from nothing. An entry takes about 300 bytes.
+_TOKEN_CACHE_MAX = 20_000
 
 # Cache for successfully loaded tokenizers (keyed by model name).
 # Unlike @lru_cache, failed loads (timeout / offline) are NOT stored here,
@@ -295,7 +299,7 @@ def has_known_tokenizer(model: str) -> bool:
 
 def _hash_content(content: str) -> str:
     """Create a hash of the content"""
-    return hashlib.sha256(content.encode()).hexdigest()
+    return hashlib.sha256(content.encode("utf-8", errors="surrogatepass")).hexdigest()
 
 
 def encode_text(tokenizer: "tiktoken.Encoding", text: str) -> list[int]:

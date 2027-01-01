@@ -238,10 +238,10 @@ def test_cli_rename_invalid_toml_is_clean_error(tmp_path: Path, bad_toml: str):
     assert (conv_dir / "config.toml").read_text() == bad_toml
 
 
-def test_cli_rename_broken_agent_config_names_agent_file(
+def test_cli_rename_works_with_a_broken_agent_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    """A broken agent gptme.toml is reported as that file, not the chat config."""
+    """The rename does not need the agent's gptme.toml, so a typo there is no obstacle."""
     agent = tmp_path / "agent"
     agent.mkdir()
     (agent / "gptme.toml").write_text("this is = = broken\n")
@@ -257,7 +257,7 @@ def test_cli_rename_broken_agent_config_names_agent_file(
 
     result = CliRunner().invoke(chats_rename, ["my-chat", "New"])
 
-    assert result.exit_code == 1
-    assert str(agent / "gptme.toml") in result.output
-    assert "its config.toml is not valid TOML" not in result.output
-    assert (conv_dir / "config.toml").read_text() == config
+    assert result.exit_code == 0, result.output
+    saved = (conv_dir / "config.toml").read_text()
+    assert 'name = "New"' in saved
+    assert agent.as_posix() in saved

@@ -29,6 +29,10 @@ _ANSI_C = 2  # $'...' — a backslash escapes the next character
 _DOUBLE = 3
 _COMMENT = 4
 
+# The only blanks that end a word in bash. ``str.isspace()`` and ``\s`` also accept
+# ``\r``, ``\v``, ``\f`` and the Unicode spaces, which bash keeps inside the word.
+_BASH_BLANKS = " \t\n"
+
 
 def _starts_shell_comment(cmd: str, i: int) -> bool:
     """Return True when the ``#`` at ``i`` begins an unquoted shell comment.
@@ -65,7 +69,7 @@ def _starts_shell_comment(cmd: str, i: int) -> bool:
                 continue
             return True
         char = cmd[j]
-        if not char.isspace() and char not in ";&|":
+        if char not in _BASH_BLANKS + ";&|":
             # A normal word character: the ``#`` is mid-word and literal.
             return False
         # Whitespace and control operators separate words unless a backslash
@@ -259,7 +263,7 @@ def _heredoc_delimiter(cmd: str, start: int) -> tuple[str, int, bool] | None:
     n = len(cmd)
     while i < n:
         c = cmd[i]
-        if c.isspace() or c in ";&|<>)\n":
+        if c in _BASH_BLANKS + ";&|<>)":
             break
         if c == "`":
             return None
@@ -480,7 +484,7 @@ def _find_heredoc_regions(cmd: str) -> list[tuple[int, int]]:
         prefix_quotes = _find_quotes(prefix)
         if any(
             char == "#"
-            and (i == 0 or prefix[i - 1].isspace() or prefix[i - 1] in ";&|")
+            and (i == 0 or prefix[i - 1] in _BASH_BLANKS + ";&|")
             and not _is_in_quoted_region(i, prefix_quotes)
             for i, char in enumerate(prefix)
         ):
