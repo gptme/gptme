@@ -4,14 +4,13 @@ import asyncio
 import errno
 from functools import partial
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 from mcp.shared.auth import OAuthToken
 
-from gptme.config import MCPServerConfig
+from gptme.config import Config, MCPConfig, MCPServerConfig, UserConfig
 from gptme.mcp import client as client_module
 from gptme.mcp.oauth import (
     FileTokenStorage,
@@ -134,7 +133,7 @@ def test_connect_reports_unreadable_sign_in(
             httpx_client_factory=partial(httpx.AsyncClient, transport=mock_transport),
         ),
     )
-    config = SimpleNamespace(mcp=SimpleNamespace(enabled=True, servers=[server]))
+    config = Config(user=UserConfig(mcp=MCPConfig(enabled=True, servers=[server])))
     client = client_module.MCPClient(config=config, cwd=tmp_path)
     try:
         with pytest.raises(
