@@ -1626,8 +1626,8 @@ def _cleanup_isolation(
             and subagent.repo_path is not None
             and worktree_path.exists()
             and (
-                unfinished_operation(worktree_path) is not None
-                or has_uncommitted_changes(worktree_path)
+                has_uncommitted_changes(worktree_path)
+                or unfinished_operation(worktree_path) is not None
             )
             and not commit_leftovers(worktree_path)
         ):

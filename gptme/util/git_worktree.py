@@ -167,12 +167,13 @@ _SAVED_WHAT = {_SAVED_STAGED: "staged files", _SAVED_WORKING: "working files"}
 
 # Files git keeps in the worktree's admin directory while an operation waits.
 _OPERATIONS = (
-    ("MERGE_HEAD", "merge"),
-    ("CHERRY_PICK_HEAD", "cherry-pick"),
-    ("REVERT_HEAD", "revert"),
+    # A rebase can pause inside a merge or pick; name the enclosing operation.
     ("rebase-merge", "rebase"),
     ("rebase-apply/applying", "am"),
     ("rebase-apply", "rebase"),
+    ("MERGE_HEAD", "merge"),
+    ("CHERRY_PICK_HEAD", "cherry-pick"),
+    ("REVERT_HEAD", "revert"),
     # A series of picks or reverts, between two of its commits.
     ("sequencer", "cherry-pick"),
 )

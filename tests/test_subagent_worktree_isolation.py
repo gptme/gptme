@@ -1429,6 +1429,72 @@ def test_cleanup_keeps_clean_unfinished_operation(
     assert f"git {operation} --abort" in notice
 
 
+def test_cleanup_reports_work_when_git_pointer_was_deleted(
+    unfinished: Subagent,
+) -> None:
+    """A child can remove .git without making its edited output disposable."""
+    from gptme.tools.subagent.types import preserved_notice
+
+    worktree = unfinished.worktree_path
+    assert worktree is not None
+    (worktree / ".git").unlink()
+
+    kept = subagent_execution._cleanup_isolation(unfinished)
+
+    assert kept == str(worktree)
+    assert (worktree / "README.md").read_text() == "# Edited\n"
+    assert (worktree / "new.py").read_text() == "x = 1\n"
+    assert "Work preserved in isolated workspace" in preserved_notice(kept)
+
+
+def test_notice_for_conflicting_recreated_merge_names_enclosing_rebase(
+    unfinished: Subagent,
+    git_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """--rebase-merges can leave both MERGE_HEAD and rebase-merge present."""
+    from gptme.tools.subagent.types import preserved_notice
+
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    _git(git_repo, "config", "core.hooksPath", str(tmp_path / "no-hooks"))
+    worktree = unfinished.worktree_path
+    assert worktree is not None
+    _git(worktree, "add", "-A")
+    _git(worktree, "commit", "-qm", "mine")
+    _git(git_repo, "checkout", "-qb", "side")
+    (git_repo / "README.md").write_text("# Side\n")
+    _git(git_repo, "add", "README.md")
+    _git(git_repo, "commit", "-qm", "side")
+    with pytest.raises(subprocess.CalledProcessError):
+        _git(worktree, "merge", "--no-ff", "side")
+    (worktree / "README.md").write_text("# Resolved\n")
+    _git(worktree, "add", "README.md")
+    _git(worktree, "commit", "-qm", "resolved merge")
+    _git(git_repo, "checkout", "-qb", "new-base", "main")
+    (git_repo / "base.txt").write_text("new base\n")
+    _git(git_repo, "add", "base.txt")
+    _git(git_repo, "commit", "-qm", "new base")
+    with pytest.raises(subprocess.CalledProcessError):
+        _git(worktree, "rebase", "--rebase-merges", "new-base")
+    admin = Path(_git(worktree, "rev-parse", "--absolute-git-dir").strip())
+    assert (admin / "MERGE_HEAD").exists()
+    assert (admin / "rebase-merge").is_dir()
+    head = _git(worktree, "rev-parse", "HEAD")
+
+    kept = subagent_execution._cleanup_isolation(unfinished)
+
+    assert kept == str(worktree)
+    assert (admin / "MERGE_HEAD").exists()
+    assert (admin / "rebase-merge").is_dir()
+    assert _git(worktree, "rev-parse", "HEAD") == head
+    notice = preserved_notice(kept)
+    assert "A rebase is still in progress there" in notice
+    assert "git rebase --continue" in notice
+    assert "git rebase --abort" in notice
+    assert "git merge --abort" not in notice
+
+
 @pytest.mark.skipif(
     sys.platform == "win32" or os.geteuid() == 0,
     reason="needs a file its owner can't read",
