@@ -446,6 +446,7 @@ def test_restore_names_the_untracked_files_it_deletes(clean_repo, capsys, surfac
 
     out, err = _checkpoint(surface, clean_repo, capsys, "restore", "1")
     assert "also deletes untracked files: scratch/né w.py\n" in out + err
+    assert "ignored now can be deleted too" in out + err
     assert (clean_repo / "scratch" / "né w.py").exists()
 
     out, _ = _checkpoint(surface, clean_repo, capsys, "restore", "1", "--include-dirty")
@@ -475,6 +476,10 @@ def test_restore_says_when_it_cannot_list_untracked_files(clean_repo):
 def test_restore_names_no_files_when_it_deletes_none(clean_repo):
     create_checkpoint(clean_repo)
     (clean_repo / "README.md").write_text("edited\n")
+    for identifier in ("1", "99"):
+        with pytest.raises(CheckpointError, match="--include-dirty") as exc:
+            restore_checkpoint(clean_repo, identifier)
+        assert "delete" not in str(exc.value)
     assert "ntracked" not in restore_checkpoint(clean_repo, "1", include_dirty=True)
 
 

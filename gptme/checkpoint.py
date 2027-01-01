@@ -497,6 +497,11 @@ def restore_checkpoint(
         # A name that ends in "/" is a repository of its own, which is kept.
         elif doomed := [name for name in untracked if not name.endswith("/")]:
             message += f"\nThat also deletes untracked files: {_name_list(doomed)}"
+        if decision.repo_root and _ignore_rules_differ(decision.repo_root, identifier):
+            message += (
+                "\nThe checkpoint has other .gitignore rules, so files that are "
+                "ignored now can be deleted too."
+            )
         raise CheckpointError(message)
     else:
         raise CheckpointError(
@@ -557,6 +562,19 @@ def restore_checkpoint(
         f"  Reset HEAD from {current_sha[:12]} -> {record.head_sha[:12]}"
         f"{deleted_note}"
     )
+
+
+def _ignore_rules_differ(repo: Path, identifier: str) -> bool:
+    """Whether restoring the checkpoint changes a ``.gitignore``."""
+    try:
+        sha = _resolve_checkpoint(repo, identifier).head_sha
+        return bool(
+            _git(repo, "diff", "--name-only", sha, "--", ":(glob)**/.gitignore")
+        )
+    except CheckpointError:
+        return False  # no such checkpoint, so nothing would be restored
+    except (subprocess.SubprocessError, UnicodeError, OSError):
+        return True  # can't tell, so warn
 
 
 def _untracked_names(repo: Path) -> list[str] | None:
