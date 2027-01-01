@@ -185,14 +185,14 @@ LATE_TURN = """
 import atexit, os, signal, sys, threading, time
 from pathlib import Path
 
-from gptme.tui import main as tui_main
+from gptme.util import interrupt
 
 mode, log = sys.argv[1], Path(sys.argv[2])
 signal.signal(signal.SIGHUP, signal.SIG_DFL)
 signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGHUP})
-tui_main.TERMINATION_GRACE_S = 0.3
+interrupt.TERMINATION_GRACE_S = 0.3
 if mode == "blocked":
-    tui_main.TERMINATION_CLEANUP_S = 0.5
+    interrupt.TERMINATION_CLEANUP_S = 0.5
 
 def callback(name, seconds):
     with log.open("a") as f:
@@ -204,14 +204,10 @@ def callback(name, seconds):
 atexit.register(callback, "second", 0.2)
 atexit.register(callback, "first", 60 if mode == "blocked" else 1)
 
-class App:
-    def stop_turn(self):
-        pass
-
 if mode == "thread":  # Python waits for it before the atexit callbacks
     threading.Thread(target=time.sleep, args=(60,)).start()
 
-with tui_main._ending_on_termination(App()):
+with interrupt.ending_on_termination():
     try:
         os.kill(os.getpid(), signal.SIGHUP)
         time.sleep(60)
@@ -322,19 +318,15 @@ def test_the_signal_handler_starts_no_thread(monkeypatch: pytest.MonkeyPatch) ->
         handlers.append(on_signal)
         return lambda: None
 
-    class App:
-        def stop_turn(self) -> None:
-            pass
-
-    monkeypatch.setattr(tui_main, "handle_termination_signals", handle)
-    monkeypatch.setattr(tui_main, "_register_shutdown_hook", lambda fn: None)
-    monkeypatch.setattr(tui_main.atexit, "register", lambda fn: None)
+    monkeypatch.setattr(interrupt, "handle_termination_signals", handle)
+    monkeypatch.setattr(interrupt.threading, "_register_atexit", lambda fn: None)
+    monkeypatch.setattr(interrupt.atexit, "register", lambda fn: None)
     with (
-        tui_main._ending_on_termination(App()),  # type: ignore[arg-type]
+        interrupt.ending_on_termination(),
         monkeypatch.context() as m,
     ):
         m.setattr(
-            tui_main.threading.Thread,
+            interrupt.threading.Thread,
             "start",
             lambda self: pytest.fail("started a thread"),
         )

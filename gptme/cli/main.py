@@ -1270,8 +1270,9 @@ def main(
     from ..tools.mcp_adapter import close_mcp_clients
     from ..util.context import md_codeblock
     from ..util.interrupt import (
+        TERMINATION_CLEANUP_S,
+        ending_on_termination,
         handle_keyboard_interrupt,
-        handle_termination_signals,
         set_interruptible,
     )
     from ..util.tokens import len_tokens
@@ -1767,33 +1768,32 @@ def main(
     set_interruptible()  # prepare, user should be able to Ctrl+C until user prompt ready
     signal.signal(signal.SIGINT, handle_keyboard_interrupt)
 
-    # Scope graceful termination to CLI chat; library/server hosts own signals.
-    restore_termination_signals = handle_termination_signals()
-
     _freeze_startup_heap(interactive=config.chat.interactive)
 
     try:
-        interrupted = chat(
-            prompt_msgs,
-            initial_msgs,
-            logdir,
-            config.chat.workspace,
-            config.chat.model,
-            config.chat.stream,
-            config.chat.no_confirm
-            if config.chat.no_confirm is not None
-            else no_confirm,
-            config.chat.interactive,
-            show_hidden,
-            config.chat.tools,
-            config.chat.tool_format,
-            output_schema_type,
-            output_format,
-            resume_msgs=resume_msgs,
-            stop_on_answer=stop_on_answer,
-            piped_input=piped_input,
-            on_open=on_open,
-        )
+        # Scope graceful termination to CLI chat; library/server hosts own signals.
+        with ending_on_termination(unwind_s=TERMINATION_CLEANUP_S):
+            interrupted = chat(
+                prompt_msgs,
+                initial_msgs,
+                logdir,
+                config.chat.workspace,
+                config.chat.model,
+                config.chat.stream,
+                config.chat.no_confirm
+                if config.chat.no_confirm is not None
+                else no_confirm,
+                config.chat.interactive,
+                show_hidden,
+                config.chat.tools,
+                config.chat.tool_format,
+                output_schema_type,
+                output_format,
+                resume_msgs=resume_msgs,
+                stop_on_answer=stop_on_answer,
+                piped_input=piped_input,
+                on_open=on_open,
+            )
         show_resume_hint_on_exit = True
         if interrupted:
             sys.exit(130)  # 128 + SIGINT, like a shell; the resume hint still prints
@@ -1833,7 +1833,6 @@ def main(
             show_resume_hint_on_exit = True
         sys.exit(exit_code)
     finally:
-        restore_termination_signals()
         shutdown_telemetry()
         if get_config().get_env_bool("GPTME_EXIT_STATS"):
             try:
