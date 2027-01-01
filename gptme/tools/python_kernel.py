@@ -500,6 +500,14 @@ _gptme_hook_wrapper = _GptmeDisplayHookWrapper()
 _gptme_ip.displayhook = _gptme_hook_wrapper
 _gptme_ip.display_trap.hook = _gptme_hook_wrapper
 _gptme_sys.displayhook = _gptme_hook_wrapper
+
+# ipykernel's exit/quit end the kernel, and the variables with it, some cells
+# later. End the cell like sys.exit() does.
+_gptme_ip.ask_exit = _gptme_sys.exit
+
+# ipykernel leaves the help of `name?` to a notebook's pager. Show it as output.
+from IPython.core import page as _gptme_page
+_gptme_ip.set_hook('show_in_pager', _gptme_page.as_hook(_gptme_page.display_page))
 """
 
 _STUB_TEMPLATE = (
@@ -1164,7 +1172,7 @@ class KernelBackend:
             elif msg_type == "error":
                 import re
 
-                tb_lines = content.get("traceback", [])
+                tb_lines = _shorten_traceback(content.get("traceback", []))
                 clean_tb = [
                     re.sub(r"\x1b\[[0-9;]*[a-zA-Z]", "", line) for line in tb_lines
                 ]
@@ -1377,6 +1385,18 @@ class KernelBackend:
                 # This also runs on a second Ctrl-C.
                 logger.warning("Kernel did not acknowledge interrupt; shutting it down")
                 self._reset_after_interrupt("Kernel interrupt was not acknowledged.")
+
+
+def _shorten_traceback(entries: list[str]) -> list[str]:
+    """Leave out the middle of a long traceback; it has one entry per frame.
+
+    Endless recursion has about a thousand, and nobody reads them.
+    """
+    first, last = 10, 20
+    omitted = len(entries) - first - last
+    if omitted <= 1:
+        return entries
+    return [*entries[:first], f"[... {omitted} frames omitted ...]\n", *entries[-last:]]
 
 
 def _cap_kernel_text(text: str) -> str:
