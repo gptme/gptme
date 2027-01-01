@@ -456,6 +456,22 @@ def test_restore_names_the_untracked_files_it_deletes(clean_repo, capsys, surfac
     assert (nested / ".git").is_dir()
 
 
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="needs a file name that is not text"
+)
+def test_restore_says_when_it_cannot_list_untracked_files(clean_repo):
+    create_checkpoint(clean_repo)
+    unreadable = os.fsencode(clean_repo) + b"/caf\xe9"
+    with open(unreadable, "wb"):
+        pass
+    with pytest.raises(CheckpointError, match="could not be listed"):
+        restore_checkpoint(clean_repo, "1")
+    assert os.path.exists(unreadable)
+    message = restore_checkpoint(clean_repo, "1", include_dirty=True)
+    assert "could not be listed" in message
+    assert not os.path.exists(unreadable)
+
+
 def test_restore_names_no_files_when_it_deletes_none(clean_repo):
     create_checkpoint(clean_repo)
     (clean_repo / "README.md").write_text("edited\n")

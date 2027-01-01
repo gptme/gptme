@@ -490,8 +490,12 @@ def restore_checkpoint(
             "changes first, or pass --include-dirty to discard them."
         )
         untracked = _untracked_names(decision.repo_root) if decision.repo_root else None
+        if untracked is None:
+            message += (
+                "\nThat also deletes any untracked files; they could not be listed."
+            )
         # A name that ends in "/" is a repository of its own, which is kept.
-        if doomed := [name for name in untracked or [] if not name.endswith("/")]:
+        elif doomed := [name for name in untracked if not name.endswith("/")]:
             message += f"\nThat also deletes untracked files: {_name_list(doomed)}"
         raise CheckpointError(message)
     else:
