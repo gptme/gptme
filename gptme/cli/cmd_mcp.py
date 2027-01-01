@@ -925,8 +925,11 @@ def mcp_search(query: str, registry: str, limit: int):
     """Search for MCP servers in registries."""
     from ..mcp.registry import MCPRegistry, format_server_list, short_query_error
 
-    if registry != "mcp.so" and (error := short_query_error(query)):
-        raise click.UsageError(error)
+    if error := short_query_error(query):
+        if registry == "official":
+            raise click.UsageError(error)
+        if registry == "all":
+            click.echo(f"Skipping official registry: {error}")
     if registry == "all":
         click.echo(f"🔍 Searching all registries for '{query}'...")
     else:

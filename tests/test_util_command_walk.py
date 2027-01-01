@@ -7,7 +7,7 @@ import pytest
 from click.testing import CliRunner
 
 from gptme.cli.util import main
-from gptme.mcp.registry import MCPRegistry
+from gptme.mcp.registry import MCPRegistry, MCPServerInfo
 from gptme.tools.mcp_adapter import search_mcp_servers
 
 
@@ -46,8 +46,8 @@ def test_journal_is_found_outside_a_git_repository(tmp_path, monkeypatch) -> Non
 @pytest.mark.parametrize("query", ["s3", " ai "])
 def test_short_mcp_search_says_what_is_wrong(query: str) -> None:
     with patch("requests.get") as get:
-        result = CliRunner().invoke(main, ["mcp", "search", query])
-        answer = search_mcp_servers(query)
+        result = CliRunner().invoke(main, ["mcp", "search", query, "-r", "official"])
+        answer = search_mcp_servers(query, registry="official")
         assert MCPRegistry().get_server_details(query) is None
 
     get.assert_not_called()
@@ -55,6 +55,44 @@ def test_short_mcp_search_says_what_is_wrong(query: str) -> None:
     for text in (result.output, answer):
         assert f"'{query.strip()}' is too short" in text
         assert "No servers found" not in text
+
+
+@pytest.mark.parametrize("query", ["s3", " ai "])
+@pytest.mark.parametrize("registry", ["all", "mcp.so"])
+def test_short_search_still_reaches_other_registries(query: str, registry: str) -> None:
+    entry = MCPServerInfo(name="example/s3", description="Other registry result")
+    with (
+        patch("requests.get") as get,
+        patch.object(MCPRegistry, "search_mcp_so", return_value=[entry]) as search,
+    ):
+        result = CliRunner().invoke(main, ["mcp", "search", query, "-r", registry])
+        answer = search_mcp_servers(query, registry=registry)
+
+    get.assert_not_called()
+    assert search.call_count == 2
+    for call in search.call_args_list:
+        assert call.args == (query, 10)
+    assert result.exit_code == 0, result.output
+    for text in (result.output, answer):
+        assert "example/s3" in text
+        if registry == "all":
+            assert "Skipping official registry" in text
+            assert f"'{query.strip()}' is too short" in text
+        else:
+            assert "too short" not in text
+
+
+def test_short_combined_search_explains_empty_results() -> None:
+    with patch("requests.get") as get:
+        result = CliRunner().invoke(main, ["mcp", "search", "s3"])
+        answer = search_mcp_servers("s3")
+
+    get.assert_not_called()
+    assert result.exit_code == 0, result.output
+    for text in (result.output, answer):
+        assert "Skipping official registry" in text
+        assert "'s3' is too short" in text
+        assert "No servers found" in text
 
 
 def test_blank_mcp_search_lists_servers() -> None:
