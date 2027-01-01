@@ -60,6 +60,9 @@ def _base62_encode(data: bytes, *, min_length: int = 1) -> str:
     return "".join(reversed(chars)).rjust(min_length, _BASE62_ALPHABET[0])
 
 
+_NO_REASON = "git command failed"
+
+
 def _run_git(repo_root: Path, args: list[str]) -> str:
     try:
         result = subprocess.run(
@@ -81,7 +84,7 @@ def _run_git(repo_root: Path, args: list[str]) -> str:
         raise AttestationError(f"git command failed: {exc}") from None
 
     if result.returncode != 0:
-        stderr = result.stderr.strip() or result.stdout.strip() or "git command failed"
+        stderr = result.stderr.strip() or result.stdout.strip() or _NO_REASON
         raise AttestationError(stderr)
     return result.stdout.strip()
 
@@ -89,12 +92,22 @@ def _run_git(repo_root: Path, args: list[str]) -> str:
 def resolve_workspace_root(workspace: str | Path | None = None) -> Path:
     root = get_git_root(Path(workspace) if workspace is not None else None)
     if root is None:
-        raise AttestationError("Current directory is not inside a git repository.")
+        where = Path(workspace).resolve() if workspace is not None else Path.cwd()
+        raise AttestationError(f"{where} is not inside a git repository.")
     return root
 
 
 def get_workspace_commit(workspace_root: Path) -> str:
-    return _run_git(workspace_root, ["rev-parse", "HEAD"])
+    try:
+        return _run_git(workspace_root, ["rev-parse", "--verify", "--quiet", "HEAD"])
+    except AttestationError as exc:
+        # With --quiet, git gives no reason only when HEAD names no commit
+        if str(exc) != _NO_REASON:
+            raise
+        raise AttestationError(
+            f"{workspace_root} has no commit yet. An attestation names a commit, "
+            "so make one first."
+        ) from exc
 
 
 def get_agent_id() -> str:
