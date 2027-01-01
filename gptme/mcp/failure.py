@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
+import shutil
 import ssl
 from builtins import BaseExceptionGroup
 from typing import TYPE_CHECKING
@@ -13,6 +15,7 @@ import httpx
 from .imports import needs_scrub, scrub_error
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from logging import Logger
 
     from ..config import Config, MCPServerConfig
@@ -51,6 +54,49 @@ def log_server_failure(
     )
     if hint:  # otherwise the error above has the traceback
         logger.debug("MCP connection failure", exc_info=not needs_scrub(name))
+
+
+# What to install when one of the usual launchers of MCP servers is missing.
+_LAUNCHER_PACKAGES = {
+    "node": "Node.js",
+    "npm": "Node.js",
+    "npx": "Node.js",
+    "uv": "uv",
+    "uvx": "uv",
+    "docker": "Docker",
+}
+
+
+def describe_start_error(
+    error: OSError, command: str, env: Mapping[str, str] | None = None
+) -> str:
+    """Say what to change when a stdio server's ``command`` could not be run.
+
+    The command's own arguments are never quoted: they can hold a credential.
+    """
+    # A bare name is looked up on PATH, whatever this folder holds.
+    is_path = os.path.dirname(command) != ""
+    if is_path and os.path.isdir(command):
+        return f"`command` is a folder, not a program: {command}"
+    if isinstance(error, PermissionError):
+        return f"{command} may not be run: check that it is marked as executable"
+    if not isinstance(error, FileNotFoundError):
+        return str(error)
+    if is_path and os.path.isfile(command):
+        # The system reports a script's missing interpreter as the script.
+        return f"{command} exists, but the program that should run it was not found"
+    path = (env if env is not None else os.environ).get("PATH")
+    program, *rest = command.split(maxsplit=1) or [command]
+    if rest and shutil.which(program, path=path):
+        return (
+            f"`command` must be the program alone: keep {program} there and "
+            "move the rest to `args`"
+        )
+    if rest:
+        program = command
+    package = _LAUNCHER_PACKAGES.get(program)
+    install = f"install {package}" if package else "install it"
+    return f"{program} was not found: {install}, or put its full path in `command`"
 
 
 def leaf_errors(error: BaseException) -> list[BaseException]:

@@ -44,6 +44,7 @@ from .failure import (
     _http_auth_failure_message,
     _is_tls_verification_error,
     _www_authenticate_field,  # noqa: F401 - imported from here by the tests
+    describe_start_error,
     leaf_errors,
 )
 from .imports import _session_workspace, needs_scrub, scrub_error
@@ -897,7 +898,8 @@ class MCPClient:
                     f"{scrub_error(e, self._server_name)}"
                 )
             else:
-                logger.error(
+                # The caller reports it; at error level users read it twice.
+                logger.debug(
                     f"Unexpected MCP error: {scrub_error(e, self._server_name)}"
                 )
             raise
@@ -1079,11 +1081,16 @@ class MCPClient:
         await self.stack.__aenter__()
 
         try:
-            transport = await self.stack.enter_async_context(
-                stdio_client(server_params)
-                if errlog is None
-                else stdio_client(server_params, errlog=errlog)
-            )
+            try:
+                transport = await self.stack.enter_async_context(
+                    stdio_client(server_params)
+                    if errlog is None
+                    else stdio_client(server_params, errlog=errlog)
+                )
+            except OSError as e:
+                raise RuntimeError(
+                    describe_start_error(e, server_params.command, server_params.env)
+                ) from e
             read, write = transport
             self._read_stream = read
 
