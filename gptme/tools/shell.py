@@ -837,6 +837,8 @@ class ShellSession:
     # Whether the current or last statement of this run() went to the persistent
     # Bash; False while it runs on the TTY path's own ``bash -c``.
     _statement_in_shell: bool = False
+    # Whether a command of the current call mentions PIPESTATUS.
+    _reads_pipestatus: bool = False
     _command_deadline: float | None = None
     _active_output: tuple[list[str], list[str]] | None
     # Every command's (stdout, stderr) chunk lists for the ``run()`` in flight,
@@ -1300,6 +1302,7 @@ class ShellSession:
         res_stdout, res_stderr = "", ""
         self._restart_failed = False
         self._skipped_notice = None
+        self._reads_pipestatus = any("PIPESTATUS" in cmd for cmd in commands)
         reset_errexit = True
         for i, cmd in enumerate(commands):
             res_cur = self._run(
@@ -1771,7 +1774,9 @@ class ShellSession:
         restore_trap = ""
         if self._state_path:
             snapshot = _shell_state_snapshot_cmd(self._state_path) + "; "
-            snapshot_trap = _inflight_state_trap(self._state_path)
+            snapshot_trap = _inflight_state_trap(
+                self._state_path, keep_pipestatus=self._reads_pipestatus
+            )
             restore_trap = (
                 'eval "${__gptme_old_debug:-trap - DEBUG}"; unset __gptme_old_debug; '
             )
@@ -1792,10 +1797,12 @@ class ShellSession:
         # The wrapper's own commands changed `$_`: give the user's command the last
         # argument of the user's previous one. On the same line as the above, because
         # `set -v` prints every line that is read after it.
-        full_command += '{ builtin : "${__gptme_last_arg:-}"; } 2>/dev/null\n'
-        full_command += f"{command}\n"
+        full_command += '{ builtin : "${__gptme_last_arg:-}"; } 2>/dev/null'
+        if "PIPESTATUS" in command:
+            full_command += f"; {_RESTORE_PIPESTATUS}"
+        full_command += f"\n{command}\n"
         full_command += (
-            "{ __gptme_rc=$? __gptme_last_arg=$_; "
+            '{ __gptme_rc=$? __gptme_last_arg=$_ __gptme_pipe=("${PIPESTATUS[@]}"); '
             "__gptme_trace=${-//[!vx]/}; builtin set +vx; } "
             "2>/dev/null; "
             f"{restore_trap}"
@@ -3499,6 +3506,29 @@ _FAST_BASH_BUILTINS = (
 )
 
 
+# gptme's own commands run between two lines of a script and overwrite PIPESTATUS.
+# Bash ignores assignments to it, so only a pipeline of the same length, with the
+# saved exit codes, brings it back.
+_PIPELINE = (
+    "{ case ${#__gptme_pipe[@]} in "
+    + " ".join(
+        f"{n}) "
+        + " | ".join(f"(builtin exit ${{__gptme_pipe[{i}]}})" for i in range(n))
+        + " ;;"
+        for n in range(1, 17)
+    )
+    + " esac; }"
+)
+# `$?` can differ from the pipeline's own status, as after `! false`. If it does, the
+# pipeline runs again with `!`, which leaves PIPESTATUS alone. On the left side of `||`
+# or `&&`, a failure neither ends the shell under `set -e` nor runs an ERR trap. That is
+# all the `|| :` is for: up to Bash 5.0, `!` alone doesn't stop the trap.
+_RESTORE_PIPESTATUS = (
+    f"{{ case $__gptme_rc in 0) {_PIPELINE} || ! {_PIPELINE} || : ;; "
+    f"*) {_PIPELINE} && ! {_PIPELINE} ;; esac; }} 2>/dev/null"
+)
+
+
 def _shell_state_snapshot_cmd(state_path: str) -> str:
     """Write cwd + exported env to ``state_path`` (best-effort, never fatal)."""
     quoted = shlex.quote(state_path)
@@ -3509,7 +3539,12 @@ def _shell_state_snapshot_cmd(state_path: str) -> str:
     )
 
 
-def _inflight_state_trap(state_path: str) -> str:
+# Before this version (macOS has 3.2), a DEBUG trap can lose PIPESTATUS: 3.2 does not
+# put it back, and up to 5.0 a fork in the trap breaks the pipeline it runs in.
+_BASH_KEEPS_PIPESTATUS_IN_TRAPS = 501  # 5.1
+
+
+def _inflight_state_trap(state_path: str, keep_pipestatus: bool = False) -> str:
     """Install a DEBUG trap that snapshots before a command that may block.
 
     DEBUG runs *before* each simple command. Snapshotting then captures prefix
@@ -3518,6 +3553,8 @@ def _inflight_state_trap(state_path: str) -> str:
 
     The trap puts ``$_`` back. The snapshot's ``mv`` would otherwise leave the
     state file there, and ``mkdir d && mv f $_`` would move ``f`` onto it.
+
+    With ``keep_pipestatus``, a Bash whose traps lose PIPESTATUS gets no trap.
     """
     skip = "|".join(_FAST_BASH_BUILTINS)
     body = (
@@ -3527,10 +3564,13 @@ def _inflight_state_trap(state_path: str) -> str:
         f"*) {_shell_state_snapshot_cmd(state_path)} ;; "
         'esac; builtin : "$__gptme_trap_arg"; } 2>/dev/null'
     )
-    return (
-        "__gptme_old_debug=$(trap -p DEBUG 2>/dev/null || true)\n"
-        f"trap {shlex.quote(body)} DEBUG\n"
-    )
+    install = f"trap {shlex.quote(body)} DEBUG\n"
+    if keep_pipestatus:
+        install = (
+            "((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] "
+            f"< {_BASH_KEEPS_PIPESTATUS_IN_TRAPS})) || {install}"
+        )
+    return f"__gptme_old_debug=$(trap -p DEBUG 2>/dev/null || true)\n{install}"
 
 
 def _snapshot_promoted_state(shell: ShellSession) -> str | None:
