@@ -57,6 +57,11 @@ def test_a_failure_keeps_the_successful_pipestatus(shell: ShellSession) -> None:
     assert shell.run('echo "$? ${PIPESTATUS[*]}"') == (0, "1 0", "")
 
 
+def test_a_function_named_exit_does_not_change_pipestatus(shell: ShellSession) -> None:
+    script = 'exit() { echo mine; }\nfalse | true\necho "${PIPESTATUS[*]}"'
+    assert shell.run(script) == (0, "1 0", "")
+
+
 def test_no_debug_trap_where_it_would_lose_pipestatus(
     shell: ShellSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:

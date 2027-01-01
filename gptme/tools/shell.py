@@ -3503,7 +3503,7 @@ _PIPELINE = (
     "{ case ${#__gptme_pipe[@]} in "
     + " ".join(
         f"{n}) "
-        + " | ".join(f"(exit ${{__gptme_pipe[{i}]}})" for i in range(n))
+        + " | ".join(f"(builtin exit ${{__gptme_pipe[{i}]}})" for i in range(n))
         + " ;;"
         for n in range(1, 17)
     )
