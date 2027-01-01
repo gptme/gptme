@@ -122,6 +122,10 @@ conversation. An apparent positional conversation ID is rejected with
 guidance instead of silently sending it to a different conversation; use
 ``gptme --resume -- my-refactor`` if you really intend the ID as prompt text.
 
+A resumed conversation keeps its system prompt. Pass ``--system`` with another
+value to replace it from then on; the earlier messages stay. The same goes for
+``--tools``: the model is told about the tools you resume with.
+
 Resuming with ``-w`` or ``--agent-path`` moves the conversation to that
 workspace or agent, and the model gets its instructions (``AGENTS.md`` and the
 rest of the project or agent context). The previous workspace's context is

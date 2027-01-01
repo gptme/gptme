@@ -1,14 +1,15 @@
-"""Replacement startup prompt for a CLI/TUI resume that switched model or place.
+"""Replacement startup prompt for a CLI/TUI resume that asks for another one.
 
 A resume keeps the persisted system prompt, which names the model and tool
 format the conversation was created with. ``-m <other-model>`` switches both,
-so the frontend appends a fresh prompt generation, as ``/model`` does. ``-w``
-and ``--agent-path`` do the same: the old prompt carries the files of the
-previous workspace or agent, and the new generation supersedes it.
+so the frontend appends a fresh prompt generation, as ``/model`` does. An
+explicit ``--system`` or tool choice that differs from the conversation's own
+does the same. ``-w`` and ``--agent-path`` replace the old workspace's or agent's
+instructions with those of the new place.
 """
 
 import logging
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -33,6 +34,9 @@ class ResumePromptArgs:
     system_prompt: str | None = None
     context_mode: "ContextMode | None" = None
     context_include: list[str] | None = None
+    # Whether this run chose the conversation's tools (``--tools``,
+    # ``--agent-profile``). About the run, not the prompt, so it is not recorded.
+    tools_given: bool = field(default=False, compare=False)
 
 
 def stamp_prompt_args(
@@ -42,9 +46,11 @@ def stamp_prompt_args(
     if not messages or args == ResumePromptArgs():
         return messages
     first = messages[0]
+    prompt_args = asdict(args)
+    del prompt_args["tools_given"]
     metadata: MessageMetadata = {
         **(first.metadata or {}),
-        "prompt_args": {**asdict(args), "source": "cli"},
+        "prompt_args": {**prompt_args, "source": "cli"},
     }
     return [first.replace(metadata=metadata), *messages[1:]]
 
@@ -150,6 +156,20 @@ def _prompt_is_elsewhere(
     return fallback
 
 
+def _prompt_has_other_tools(log: "Iterable[Message]") -> bool:
+    """Whether the newest startup prompt in ``log`` describes other tools than loaded.
+
+    A prompt from before the tools were stamped counts as another one.
+    """
+    from ..tools import get_tools  # fmt: skip
+
+    for msg in reversed(list(log)):
+        meta = msg.metadata or {}
+        if "prompt_tool_format" in meta:
+            return meta.get("prompt_tools") != sorted(t.name for t in get_tools())
+    return True
+
+
 def undo_unfinished_model_switch() -> None:
     """Put the saved chat config back if a ``-m`` switch never took effect.
 
@@ -178,8 +198,7 @@ def undo_unfinished_model_switch() -> None:
 
 
 def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) -> None:
-    """Append a replacement prompt when ``-m``, ``-w`` or ``--agent-path`` switched
-    an existing conversation."""
+    """Append a replacement prompt when this run's flags ask for another one."""
     from ..config import get_config  # fmt: skip
     from ..prompts import _full_model_name  # fmt: skip
     from .llm import _replacement_prompt  # fmt: skip
@@ -191,12 +210,21 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
     # Used once: a nested chat() in this process must not see it.
     config._cli_resume_prompt = None
     # A log from before the stamps may hold a custom --system nobody recorded.
-    # Replace its prompt only when the tool format changed and it has to go.
+    # Keep it unless the format changed or an explicit prompt/tool choice replaces it.
     saved_format = config._cli_resume_saved_format
     fallback = bool(changed) and saved_format != tool_format
     # Without -m the saved config already holds any model a failed earlier start
     # persisted, so the stamp check still catches the stale prompt on a retry.
     full_model = _full_model_name(model or config.chat.model)
+    # Repeating the recorded --system changes nothing. One that was never recorded
+    # replaces the prompt once: gptme.toml may have changed since, so its value
+    # does not tell which prompt the conversation has.
+    saved = saved_prompt_args(
+        manager.log, chat_system_prompt=config.chat.system_prompt
+    ).system_prompt
+    other_system = bool(args.system_prompt) and args.system_prompt != saved
+    other_tools = args.tools_given and _prompt_has_other_tools(manager.log)
+    stale = _prompt_is_stale(manager.log, full_model, tool_format, fallback=fallback)
     # -w or --agent-path: the prompt carries the old workspace's or agent's files.
     elsewhere = _prompt_is_elsewhere(
         manager.log,
@@ -204,23 +232,18 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
         config.chat.agent,
         fallback=bool(config._cli_resume_place_changed),
     )
-    stale = _prompt_is_stale(manager.log, full_model, tool_format, fallback=fallback)
     if not any("prompt_tool_format" in (m.metadata or {}) for m in manager.log):
-        # Same log from before the stamps: don't drop a --system nobody recorded,
-        # unless this run names the prompt it wants.
-        if elsewhere and not stale and not args.system_prompt:
+        # Don't drop a custom --system nobody recorded just because the place moved.
+        if elsewhere and not (stale or other_system or other_tools):
             logger.warning(
                 "This conversation is from an older gptme, so its system prompt is "
                 "kept: the model is not given the instructions of the new workspace "
                 "or agent. To load them, resume with --system full."
             )
-        elsewhere = bool(args.system_prompt)
-    if not elsewhere and not stale:
-        # The prompt choice main() acted on: --system, else gptme.toml [prompt] system.
+        elsewhere = False
+    if not (other_system or other_tools or elsewhere or stale):
         project = config.project
-        if (args.system_prompt or (project.system if project else None)) == (
-            "full-noexamples"
-        ):
+        if not args.system_prompt and project and project.system == "full-noexamples":
             logger.warning(
                 "System prompt full-noexamples has no effect when resuming an "
                 "existing conversation; the persisted system prompt is kept unchanged"

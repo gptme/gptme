@@ -702,7 +702,13 @@ def repair_a2a_reservation(task_id: str, grant_id: str | None):
 
 
 @main.command("openapi")
-@click.option("-o", "--output", default="openapi.json", help="Output file path")
+@click.option(
+    "-o",
+    "--output",
+    default="openapi.json",
+    show_default=True,
+    help="Output file path, or - to print the specification.",
+)
 def generate_openapi(output: str):
     """Generate OpenAPI specification without starting server."""
     from .app import create_app
@@ -712,6 +718,10 @@ def generate_openapi(output: str):
         from .openapi_docs import generate_openapi_spec
 
         spec = generate_openapi_spec()
+
+        if output == "-":
+            click.echo(json.dumps(spec, indent=2))
+            return
 
         with open(output, "w", encoding="utf-8") as f:
             json.dump(spec, f, indent=2)
