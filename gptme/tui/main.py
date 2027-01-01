@@ -39,6 +39,7 @@ from ..util.conversation_ids import (
     conversation_id_lookup_error,
 )
 from ..util.install import get_extras_install_command
+from ..util.interrupt import ending_on_termination
 from ..util.multiprompt import group_prompt_args, parse_args_keeping_dash_text
 from ..util.useredit import split_command
 
@@ -654,17 +655,18 @@ def main(
         experimental_jelly_errors=experimental_jelly_errors,
         initial_prompts=group_prompt_args(prompts),
     )
-    if inline:
-        _print_history(manager)
-        # mouse=False leaves wheel scrolling to the terminal (native scrollback)
-        app.run(inline=True, inline_no_clear=True, mouse=False)
-    else:
-        app.run()
-    with _quiet_sigint_during_shutdown():
-        # SESSION_END before re-exec: _do_restart never returns
-        _finish_session(app, logdir.name)
-        print(f"Conversation saved: {logdir.name}")
-        print(f"Resume with: gptme-tui -n {logdir.name}  (or gptme -r in the CLI)")
+    with ending_on_termination(app.stop_turn):
+        if inline:
+            _print_history(manager)
+            # mouse=False leaves wheel scrolling to the terminal (native scrollback)
+            app.run(inline=True, inline_no_clear=True, mouse=False)
+        else:
+            app.run()
+        with _quiet_sigint_during_shutdown():
+            # SESSION_END before re-exec: _do_restart never returns
+            _finish_session(app, logdir.name)
+            print(f"Conversation saved: {logdir.name}")
+            print(f"Resume with: gptme-tui -n {logdir.name}  (or gptme -r in the CLI)")
     sys.exit(0)
 
 

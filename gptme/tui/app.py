@@ -6784,6 +6784,12 @@ class GptmeApp(App):
             target=kill_processes, args=(set(self._step_processes),), daemon=True
         ).start()
 
+    def stop_turn(self) -> None:
+        """Stop a running turn without touching the UI, which may be gone."""
+        self._quitting = True
+        self._interrupt_event.set()
+        self._interrupt_step()
+
     def action_interrupt_or_quit(self) -> None:
         if self._child_view is not None:
             if isinstance(self.screen, WorkOverviewScreen):
