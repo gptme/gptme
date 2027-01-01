@@ -1370,10 +1370,23 @@ def test_protected_pids_walks_ancestors_without_proc(monkeypatch):
 
     from gptme.tools import shell_selfkill
 
-    parents = {os.getppid(): 4242, 4242: 4141, 4141: 1}
+    # Above Linux's highest PID: the walk stops early at our own PID, so a fake
+    # ancestor that equals it (4242 did, once in CI) cuts the chain short.
+    grandparent, great_grandparent = 2**22 + 1, 2**22 + 2
+    parents = {
+        os.getppid(): grandparent,
+        grandparent: great_grandparent,
+        great_grandparent: 1,
+    }
     monkeypatch.setattr(shell_selfkill.sys, "platform", "darwin")
     monkeypatch.setattr(shell_selfkill, "_ps_ppid", parents.get)
-    assert {os.getppid(), 4242, 4141, 1, os.getpid()} <= shell_selfkill.protected_pids()
+    assert shell_selfkill.protected_pids() == {
+        1,
+        os.getpid(),
+        os.getppid(),
+        grandparent,
+        great_grandparent,
+    }
 
 
 def test_ps_ppid_reads_the_parent_from_ps():

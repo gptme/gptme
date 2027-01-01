@@ -3,9 +3,9 @@
 A resume keeps the persisted system prompt, which names the model and tool
 format the conversation was created with. ``-m <other-model>`` switches both,
 so the frontend appends a fresh prompt generation, as ``/model`` does. An
-explicit ``--system`` or tool choice that differs from the conversation's own
-does the same. ``-w`` and ``--agent-path`` replace the old workspace's or agent's
-instructions with those of the new place.
+explicit ``--system``, ``--context``, ``--no-workspace`` or tool choice that
+differs from the conversation's own does the same. ``-w`` and ``--agent-path``
+replace the old workspace's or agent's instructions with those of the new place.
 """
 
 import logging
@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Iterable
     from pathlib import Path
+
+    from click import Context
 
     from ..message import Message, MessageMetadata
     from ..prompts import ContextMode
@@ -37,6 +39,47 @@ class ResumePromptArgs:
     # Whether this run chose the conversation's tools (``--tools``,
     # ``--agent-profile``). About the run, not the prompt, so it is not recorded.
     tools_given: bool = field(default=False, compare=False)
+    # Likewise for ``--context``/``--no-workspace`` typed for this run.
+    context_given: bool = field(default=False, compare=False)
+
+
+def cli_resume_prompt_args(
+    ctx: "Context",
+    system_prompt: str | None,
+    context_include: tuple[str, ...],
+    no_workspace: bool,
+    tools_for_this_run: bool,
+) -> ResumePromptArgs:
+    """Select explicit CLI choices; environment values must not change a resume.
+
+    With -m, -w, --agent-path, another --system, context or other tools, chat()
+    appends a replacement prompt, from this run's choices or else the recorded
+    ones. GPTME_PROMPT_SYSTEM, GPTME_NO_WORKSPACE and GPTME_CONTEXT don't
+    count: the environment never changes a resumed conversation for good.
+    """
+    from click.core import ParameterSource
+
+    system_given = (
+        ctx.get_parameter_source("prompt_system") == ParameterSource.COMMANDLINE
+    )
+    context_given = any(
+        ctx.get_parameter_source(param) == ParameterSource.COMMANDLINE
+        for param in ("context_include", "no_workspace")
+    )
+    return ResumePromptArgs(
+        system_prompt if system_given else None,
+        *(
+            context_selection(context_include, no_workspace)
+            if context_given
+            else (None, None)
+        ),
+        context_given=context_given,
+        tools_given=not tools_for_this_run
+        and any(
+            ctx.get_parameter_source(param) == ParameterSource.COMMANDLINE
+            for param in ("tool_allowlist", "agent_profile")
+        ),
+    )
 
 
 def stamp_prompt_args(
@@ -47,7 +90,7 @@ def stamp_prompt_args(
         return messages
     first = messages[0]
     prompt_args = asdict(args)
-    del prompt_args["tools_given"]
+    del prompt_args["tools_given"], prompt_args["context_given"]
     metadata: MessageMetadata = {
         **(first.metadata or {}),
         "prompt_args": {**prompt_args, "source": "cli"},
@@ -219,10 +262,14 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
     # Repeating the recorded --system changes nothing. One that was never recorded
     # replaces the prompt once: gptme.toml may have changed since, so its value
     # does not tell which prompt the conversation has.
-    saved = saved_prompt_args(
-        manager.log, chat_system_prompt=config.chat.system_prompt
-    ).system_prompt
-    other_system = bool(args.system_prompt) and args.system_prompt != saved
+    saved = saved_prompt_args(manager.log, chat_system_prompt=config.chat.system_prompt)
+    other_system = (
+        bool(args.system_prompt) and args.system_prompt != saved.system_prompt
+    )
+    other_context = args.context_given and (
+        (args.context_mode, args.context_include)
+        != (saved.context_mode, saved.context_include)
+    )
     other_tools = args.tools_given and _prompt_has_other_tools(manager.log)
     stale = _prompt_is_stale(manager.log, full_model, tool_format, fallback=fallback)
     # -w or --agent-path: the prompt carries the old workspace's or agent's files.
@@ -234,14 +281,14 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
     )
     if not any("prompt_tool_format" in (m.metadata or {}) for m in manager.log):
         # Don't drop a custom --system nobody recorded just because the place moved.
-        if elsewhere and not (stale or other_system or other_tools):
+        if elsewhere and not (stale or other_system or other_context or other_tools):
             logger.warning(
                 "This conversation is from an older gptme, so its system prompt is "
                 "kept: the model is not given the instructions of the new workspace "
                 "or agent. To load them, resume with --system full."
             )
         elsewhere = False
-    if not (other_system or other_tools or elsewhere or stale):
+    if not (other_system or other_context or other_tools or elsewhere or stale):
         project = config.project
         if not args.system_prompt and project and project.system == "full-noexamples":
             logger.warning(

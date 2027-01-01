@@ -37,6 +37,10 @@ def isolate(tmp_path_factory, monkeypatch):
             "GPTME_TOOL_FORMAT",
             "TOOL_ALLOWLIST",
             "GPTME_TOOL_ALLOWLIST",
+            "NO_WORKSPACE",
+            "GPTME_NO_WORKSPACE",
+            "CONTEXT",
+            "GPTME_CONTEXT",
         ):
             monkeypatch.delenv(k, raising=False)
     import gptme.config as config_module
@@ -207,7 +211,14 @@ def _run_cli(
         "XDG_STATE_HOME": str(tmp_path / "state"),
         "GPTME_LOGS_HOME": str(tmp_path / "logs"),
     }
-    for k in ("MODEL", "TOOL_FORMAT", "TOOL_ALLOWLIST", "AGENT_PROFILE"):
+    for k in (
+        "MODEL",
+        "TOOL_FORMAT",
+        "TOOL_ALLOWLIST",
+        "AGENT_PROFILE",
+        "NO_WORKSPACE",
+        "CONTEXT",
+    ):
         env.pop(f"GPTME_{k}", None)
         env.pop(k, None)
     env.update(extra_env or {})
@@ -1369,3 +1380,116 @@ def test_prompt_is_elsewhere(tmp_path, stamp, workspace, agent, fallback, elsewh
     log = [Message("system", "startup", metadata=metadata)]
     result = _prompt_is_elsewhere(log, path(workspace), path(agent), fallback=fallback)
     assert result == elsewhere
+
+
+# --- --no-workspace and --context on resume, and --tools in the TUI ---
+
+
+def test_cli_resume_applies_no_workspace_and_context(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "AGENTS.md").write_text("WORKSPACE-MARKER\n")
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi")
+    assert first.returncode == 0, first.stderr
+    assert "WORKSPACE-MARKER" in _provider_context(tmp_path)
+
+    # The environment never changes a resumed conversation for good.
+    env = _run_cli(tmp_path, "again", extra_env={"GPTME_NO_WORKSPACE": "1"})
+    assert env.returncode == 0, env.stderr
+    assert _generations(_log_rows(tmp_path)) == []
+
+    without = _run_cli(tmp_path, "--no-workspace", "again")
+    assert without.returncode == 0, without.stderr
+    assert "WORKSPACE-MARKER" not in _provider_context(tmp_path)
+    assert _newest_prompt_is_marked_no_workspace(tmp_path)
+
+    # It stays that way, and repeating the flag changes nothing.
+    for args in ([], ["--no-workspace"]):
+        same = _run_cli(tmp_path, *args, "again")
+        assert same.returncode == 0, same.stderr
+        assert len(_generations(_log_rows(tmp_path))) == 1
+
+    back = _run_cli(tmp_path, "--context", "files", "again")
+    assert back.returncode == 0, back.stderr
+    assert "WORKSPACE-MARKER" in _provider_context(tmp_path)
+
+
+def test_context_regression_ignores_inherited_no_workspace(tmp_path, monkeypatch):
+    """`_run_cli` isolates the parent's GPTME_NO_WORKSPACE.
+
+    The control passes the variable to the CLI on purpose and must lose the
+    workspace files; the polluted-parent run must keep them.
+    """
+    monkeypatch.setenv("GPTME_NO_WORKSPACE", "1")
+
+    def start(name: str, **kwargs) -> str:
+        root = tmp_path / name
+        (root / "ws").mkdir(parents=True)
+        (root / "ws" / "AGENTS.md").write_text("WORKSPACE-MARKER\n")
+        first = _run_cli(root, "-m", "mock/echo", "hi", **kwargs)
+        assert first.returncode == 0, first.stderr
+        return _provider_context(root)
+
+    assert "WORKSPACE-MARKER" in start("inherited")
+    assert "WORKSPACE-MARKER" not in start(
+        "passed", extra_env={"GPTME_NO_WORKSPACE": "1"}
+    )
+
+
+_TUI_WITHOUT_A_SCREEN = """
+import contextlib
+from gptme.tui import main as tui
+from gptme.tui.app import GptmeApp
+GptmeApp.run = lambda self, **kwargs: None
+tui._quiet_sigint_during_shutdown = contextlib.nullcontext
+tui._finish_session = lambda *args: None
+tui.main()
+"""
+
+
+def test_tui_resume_tells_the_model_about_tools(tmp_path):
+    """gptme-tui loaded and saved ``--tools``, but the prompt kept the old ones."""
+    pytest.importorskip("textual")
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi")
+    assert first.returncode == 0, first.stderr
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path / "home"),
+        "XDG_CONFIG_HOME": str(tmp_path / "config"),
+        "XDG_STATE_HOME": str(tmp_path / "state"),
+        "GPTME_LOGS_HOME": str(tmp_path / "logs"),
+    }
+    args = ["--name", "resume-fmt", "--tools", "read", "-m", "mock/echo"]
+    for _ in range(2):  # the same tools again need no new prompt
+        # Its own process: the tools this test run has loaded would be added.
+        result = subprocess.run(
+            [sys.executable, "-c", _TUI_WITHOUT_A_SCREEN, *args],
+            env=env,
+            cwd=tmp_path / "ws",
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+        assert result.returncode == 0, result.stderr
+        assert len(_generations(_log_rows(tmp_path))) == 1
+    context = _provider_context(tmp_path)
+    assert "## read" in context
+    assert "## save" not in context
+
+
+def test_model_switch_ignores_no_workspace_from_the_environment(tmp_path):
+    """GPTME_NO_WORKSPACE must not reshape a prompt replaced for another reason."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "AGENTS.md").write_text("WORKSPACE-MARKER\n")
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi")
+    assert first.returncode == 0, first.stderr
+
+    switched = _run_cli(
+        tmp_path, "-m", "mock/static", "again", extra_env={"GPTME_NO_WORKSPACE": "1"}
+    )
+    assert switched.returncode == 0, switched.stderr
+    assert len(_generations(_log_rows(tmp_path))) == 1
+    assert "WORKSPACE-MARKER" in _provider_context(tmp_path)
