@@ -128,7 +128,7 @@ PROVIDER_DEFAULT_MODELS: dict[str, str] = {
     "gemini": "gemini/gemini-4-hydrogen",
     "groq": "groq/openai/gpt-oss-120b",
     "xai": "xai/grok-4.3",
-    "grok-subscription": "grok-subscription/grok-4.6",
+    "grok-subscription": "grok-subscription/grok-4.7",
     "deepseek": "deepseek/deepseek-flash",
     "moonshot": "moonshot/kimi-k3.1-pro",
 }

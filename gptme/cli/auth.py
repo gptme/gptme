@@ -619,7 +619,7 @@ def auth_grok_subscription(no_browser: bool):
                 f"[green]✓ Found valid grok CLI tokens at {escape(str(_get_grok_cli_auth_path()))}[/green]"
             )
             console.print(
-                "\nYou can now use models like: [cyan]grok-subscription/grok-4.6[/cyan]"
+                "\nYou can now use models like: [cyan]grok-subscription/grok-4.7[/cyan]"
             )
             return
 
@@ -781,7 +781,7 @@ def auth_grok_subscription(no_browser: bool):
 
     console.print("\n[green bold]✓ Authentication successful![/green bold]")
     console.print(
-        "\nYou can now use models like: [cyan]grok-subscription/grok-4.6[/cyan]"
+        "\nYou can now use models like: [cyan]grok-subscription/grok-4.7[/cyan]"
     )
 
 

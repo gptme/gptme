@@ -482,11 +482,18 @@ def test_gpt_5_5_subscription_cache_read_price() -> None:
 
 @pytest.mark.parametrize(
     "model",
-    ["xai/grok-4.6", "grok-subscription/grok-4.6", "openrouter/x-ai/grok-4.6"],
+    [
+        f"{route}/{name}"
+        for route in ("xai", "grok-subscription", "openrouter/x-ai")
+        for name in ("grok-4.7", "grok-4.6")
+    ],
 )
-def test_grok_4_6_prices_are_the_same_on_every_route(model: str) -> None:
-    from gptme.llm.models import get_model
+def test_grok_prices_are_the_same_on_every_route(model: str) -> None:
+    from gptme.llm.models import MODELS, get_model
 
+    provider, name = model.split("/", 1)
+    static = {str(p): models for p, models in MODELS.items()}
+    assert name in static[provider]  # listed, not borrowed from a neighbour
     meta = get_model(model)
     assert meta.effective_prices(199_999) == (2, 6, 0.5)
     assert meta.effective_prices(200_000) == (4, 12, 1)

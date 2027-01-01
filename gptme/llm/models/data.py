@@ -112,9 +112,10 @@ PARALLEL_TOOL_PROVIDERS: frozenset[str] = frozenset(
     }
 )
 
-# https://docs.x.ai/developers/models/grok-4.6 — 500K context, vision, reasoning;
-# the whole request costs more from 200K prompt tokens.
-_GROK_4_6: _ModelDictMeta = {
+# https://docs.x.ai/developers/models/grok-4.7 — 500K context, vision, reasoning;
+# the whole request costs more from 200K prompt tokens. Grok 4.6 has the same limits
+# and prices: https://docs.x.ai/developers/models/grok-4.6
+_GROK_4_7: _ModelDictMeta = {
     "context": 500_000,
     "max_output": 128_000,
     "price_input": 2,
@@ -757,10 +758,10 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
     # request field, so that flag stays unset.
     "grok-subscription": _mark_subscription(
         {
-            # grok-4.6 — current frontier model on SuperGrok subscription and
-            # the grok CLI default (grok CLI 0.2.117, 2026-08).
-            "grok-4.6": _GROK_4_6,
-            # grok-4.5 — previous frontier model available on SuperGrok subscription
+            # grok-4.7 — the grok CLI's default (grok CLI 1.0.46, 2027-01).
+            "grok-4.7": _GROK_4_7,
+            "grok-4.6": _GROK_4_7,
+            # grok-4.5 — older frontier model still served on the subscription
             # https://x.ai/blog/grok-4-5 (500K context, reasoning support)
             "grok-4.5": {
                 "context": 500_000,
@@ -774,7 +775,8 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
         }
     ),
     "xai": {
-        "grok-4.6": _GROK_4_6,
+        "grok-4.7": _GROK_4_7,
+        "grok-4.6": _GROK_4_7,
         # https://docs.x.ai/developers/models/grok-4.3 — the cheapest listed one.
         "grok-4.3": _GROK_4_3,
         # No longer on xAI's list of models. Since 2026-05-15 xAI answers these
@@ -1010,8 +1012,9 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_parallel_tool_calls": True,
             "preferred_edit_format": "diff",
         },
-        # https://openrouter.ai/x-ai/grok-4.6 (same prices, verified 2027-01-01)
-        "x-ai/grok-4.6": {**_GROK_4_6, "supports_parallel_tool_calls": True},
+        # https://openrouter.ai/x-ai/grok-4.7 (same prices, verified 2027-01-01)
+        "x-ai/grok-4.7": {**_GROK_4_7, "supports_parallel_tool_calls": True},
+        "x-ai/grok-4.6": {**_GROK_4_7, "supports_parallel_tool_calls": True},
     },
     "moonshot": {
         # https://platform.kimi.ai/docs/models
