@@ -101,12 +101,13 @@ def get_workspace_commit(workspace_root: Path) -> str:
     try:
         return _run_git(workspace_root, ["rev-parse", "--verify", "--quiet", "HEAD"])
     except AttestationError as exc:
-        # With --quiet, git gives no reason only when HEAD names no commit
+        # With --quiet, git gives no reason only when HEAD names no commit: a new
+        # repository, or a damaged branch file
         if str(exc) != _NO_REASON:
             raise
         raise AttestationError(
-            f"{workspace_root} has no commit yet. An attestation names a commit, "
-            "so make one first."
+            f"HEAD in {workspace_root} names no commit, and an attestation needs "
+            "one. In a new repository, make a commit first."
         ) from exc
 
 

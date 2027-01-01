@@ -57,7 +57,9 @@ def get_project_config(
 def load_project_config_file(
     config_path: Path, workspace: Path, *, quiet: bool = False
 ) -> ProjectConfig | None:
-    """Load one project config file, with the ``gptme.local.toml`` beside it.
+    """Load one project config file.
+
+    A ``gptme.local.toml`` beside it is merged only into a ``gptme.toml``.
 
     Returns None if *config_path* is not a readable file, and raises
     :class:`InvalidConfigError` if its content is invalid.
@@ -66,7 +68,9 @@ def load_project_config_file(
     if config_text is None:
         return None
     local_config_path = config_path.parent / "gptme.local.toml"
-    local_text = _read_optional_config(local_config_path)
+    local_text = None
+    if config_path.name == "gptme.toml":
+        local_text = _read_optional_config(local_config_path)
 
     # Use the same text snapshot for the cache key and parsing. A separate
     # digest read could cache a concurrent edit under the previous content's

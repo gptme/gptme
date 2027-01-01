@@ -515,7 +515,7 @@ def test_attest_sign_says_that_a_commit_is_missing(tmp_path, monkeypatch):
     result = CliRunner().invoke(main, ["attest", "sign", "--text", "hi"])
 
     assert result.exit_code == 1
-    assert "has no commit yet" in result.output
+    assert "In a new repository, make a commit first." in result.output
     assert "fatal:" not in result.output
 
 

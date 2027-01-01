@@ -388,3 +388,15 @@ def test_context_files_names_a_config_it_cannot_read():
     result = CliRunner().invoke(main, ["context", "files", "--config", os.devnull])
     assert result.exit_code == 1
     assert f"Error: Can't read {os.devnull} as a config file." in result.output
+
+
+def test_context_files_reads_another_config_without_the_local_one(tmp_path: Path):
+    config = tmp_path / "gptme.ci.toml"
+    config.write_text('[prompt]\nfiles = ["a.md"]\n')
+    (tmp_path / "gptme.local.toml").write_text('[prompt]\nfiles = ["b.md"]\n')
+    (tmp_path / "a.md").write_text("from a\n")
+    (tmp_path / "b.md").write_text("from b\n")
+    result = CliRunner().invoke(main, ["context", "files", "--config", str(config)])
+    assert result.exit_code == 0, result.output
+    assert "from a" in result.output
+    assert "from b" not in result.output
