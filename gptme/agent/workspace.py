@@ -182,6 +182,24 @@ def _can_create_at(path: Path, with_fork_script: bool) -> bool:
         return False
 
 
+def _move_clone_to(clone: Path, path: Path) -> None:
+    """Move the finished clone to *path*, which must still be free.
+
+    Something can be made at *path* after the last check. ``shutil.move`` would
+    nest the clone into a directory made there, and history set up afterwards
+    would commit the files in it (gptme/gptme#8187). ``os.rename`` refuses a
+    file or a directory with files in it (on Windows anything that exists), so
+    what was made there is left as it is. POSIX does let it replace an empty
+    directory; nothing in it is lost then, since it is empty.
+    """
+    try:
+        os.rename(clone, path)
+    except OSError as e:
+        if os.path.lexists(path):
+            raise _destination_taken(path, with_fork_script=False) from e
+        raise WorkspaceError(f"Failed to move the workspace to {path}: {e}") from e
+
+
 def create_workspace_from_template(
     path: Path,
     agent_name: str,
@@ -288,11 +306,11 @@ def create_workspace_from_template(
         claimed = True
         if not _can_create_at(path, with_fork_script):
             raise _destination_taken(path, with_fork_script)
-        keep_dir = path.exists()  # only with a fork script, which fills it
-        owns_path = True
 
         # Run the allowlisted template fork script if provided
         if fork_script:
+            keep_dir = path.exists()  # the script fills it in place
+            owns_path = True
             argv = _fork_script_argv(fork_script, path, agent_name, temp_dir)
             logger.info(f"Running fork command: {argv}")
 
@@ -315,15 +333,17 @@ def create_workspace_from_template(
             if result.returncode != 0:
                 error_msg = result.stderr.decode() or result.stdout.decode()
                 raise WorkspaceError(f"Fork command failed: {error_msg}")
+            # Merge project config with template config
+            _merge_project_config(path, agent_name, project_config)
         else:
-            # No fork command - move the clone and create clean git history
-            # (without this, the full template repo history would be included)
-            shutil.move(str(temp_dir), str(path))
-            _replace_template_strings(path, agent_name)
-            _reset_git_history(path, agent_name)
-
-        # Merge project config with template config
-        _merge_project_config(path, agent_name, project_config)
+            # No fork command - finish the workspace in the clone, with clean
+            # git history (without this, the full template repo history would
+            # be included), and only then move it to the destination.
+            _replace_template_strings(temp_dir, agent_name)
+            _reset_git_history(temp_dir, agent_name)
+            _merge_project_config(temp_dir, agent_name, project_config)
+            _move_clone_to(temp_dir, path)
+            owns_path = True
 
         _success = True
         return path
