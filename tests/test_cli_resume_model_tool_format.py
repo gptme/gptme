@@ -1319,14 +1319,18 @@ def test_cli_resume_elsewhere_keeps_a_custom_system_nobody_recorded(tmp_path):
     rows = [{**row, "metadata": None} for row in _log_rows(tmp_path)]
     path.write_text("".join(json.dumps(row) + "\n" for row in rows))
 
-    moved = _run_cli(tmp_path, "-w", str(other), "again")
+    # The helper normally passes --tools; an explicit tool choice now replaces
+    # an unstamped prompt, independently of moving the workspace. Keep saved tools.
+    moved = _run_cli(tmp_path, "-w", str(other), "again", tools=None)
     assert moved.returncode == 0, moved.stderr
     assert "MY-OWN-PROMPT" in _provider_context(tmp_path)
     assert _generations(_log_rows(tmp_path)) == []
     assert "--system full" in " ".join((moved.stdout + moved.stderr).split())
 
     # What the warning says works, although the new workspace is saved by now.
-    asked = _run_cli(tmp_path, "-w", str(other), "--system", "full", "once more")
+    asked = _run_cli(
+        tmp_path, "-w", str(other), "--system", "full", "once more", tools=None
+    )
     assert asked.returncode == 0, asked.stderr
     assert "WORKSPACE-B" in _provider_context(tmp_path)
     assert "MY-OWN-PROMPT" not in _provider_context(tmp_path)
