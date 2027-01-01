@@ -146,6 +146,7 @@ from .base import (
 )
 from .pruner import plan_tool_output_prune
 from .shell_background import (
+    MAX_SHELL_STATE_BYTES,
     BackgroundJob,
     _current_conversation_id,
     _legacy_pointer_shown,
@@ -329,11 +330,9 @@ Stateful Bash: foreground `cd`, exports and variables persist.
 Inspect files/git; run tests/commands. Prefer repo evidence.
 Available programs:
 {shell_programs_str}
-{_python_package_hint}Use `background: true` for long work: a separate shell inherits
-Python parent's cwd and environment, not foreground exports/variables.
-Do not rely on prior foreground `cd` for a separate background shell:
-each job must `cd` to an absolute path with `&&`, set variables and verify
-its checkout.
+{_python_package_hint}Use `background: true` for long work: a separate shell that starts
+with the foreground's cwd and variables, not its functions, aliases or options.
+What a job changes stays in that job.
 Soft-timeout automatic promotion preserves the running command/state.
 Bash `&` inherits shell state. Managed jobs report exit/output automatically.
 `timeout DURATION` keeps work foreground that long.
@@ -898,6 +897,19 @@ class ShellSession:
 
         # close on exit
         atexit.register(self.close)
+
+    def variables(self) -> str | None:
+        """Return the shell's variables as ``declare`` commands, if it is alive.
+
+        Don't call it while a command runs in this shell.
+        """
+        if self.process.poll() is not None:
+            return None
+        # The second command keeps `$_` as the user's last command left it.
+        rc, out, _ = self.run(
+            'builtin declare -p; builtin : "${__gptme_last_arg:-}"', output=False
+        )
+        return out if rc == 0 else None
 
     def get_cwd(self) -> Path:
         """Return the persistent shell's effective working directory."""
@@ -4934,8 +4946,21 @@ def execute_shell(
             yield Message("system", edited_self_kill)
             return
         if background:
+            state = get_shell().variables()
+            state_note = ""
+            if state is None or len(state.encode()) > MAX_SHELL_STATE_BYTES:
+                state = None
+                state_note = (
+                    "The foreground shell's variables could not be passed on "
+                    "(too large, or the shell has ended): this job has those "
+                    "gptme was started with.\n\n"
+                )
             try:
-                job = start_background_job(command, memory_limit=_get_memory_limit())
+                job = start_background_job(
+                    command,
+                    memory_limit=_get_memory_limit(),
+                    shell_state=state,
+                )
             except (OSError, RuntimeError) as exc:
                 # RuntimeError: the configured sandbox backend is unavailable.
                 yield Message("system", f"Error: Failed to start background job: {exc}")
@@ -4943,6 +4968,7 @@ def execute_shell(
             yield Message(
                 "system",
                 f"Started background shell job #{job.id}: `{command}`\n\n"
+                f"{state_note}"
                 "Its exit code and output will be reported automatically when "
                 "it finishes. It is stopped when this gptme session ends.\n\n"
                 f"{control_commands_help(job.id)}",
@@ -5184,10 +5210,9 @@ tool = ToolSpec(
             name="background",
             type="boolean",
             description=(
-                "Run the whole tool call in a separate shell with the Python "
-                "parent's cwd/environment. Do not rely on prior foreground "
-                "cd/export or shell-local variables; initialize paths and variables "
-                "in this call. Defaults to false (foreground execution)."
+                "Run the whole tool call in a separate shell that starts with the "
+                "foreground shell's cwd and variables. Defaults to false "
+                "(foreground execution)."
             ),
             required=False,
         ),

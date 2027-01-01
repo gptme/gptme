@@ -2025,15 +2025,40 @@ def complete_adopted_job(
         _notify_completion(job)
 
 
+_SHELL_STATE_ENV = "__GPTME_SHELL_STATE"
+# Linux refuses a single environment string of 128 KiB or more, Windows one of
+# 32,767 characters or more.
+MAX_SHELL_STATE_BYTES = 30_000 if _is_windows else 120_000
+# Replaces the inherited environment, so that a variable the shell has unset is
+# gone here too. Bash's own readonly variables refuse the assignment, silently.
+# SECONDS is the one special variable whose old value would mislead a job.
+_RESTORE_SHELL_STATE = (
+    f"__gptme_state=${_SHELL_STATE_ENV}; "
+    '{ builtin unset $(builtin compgen -e); builtin eval "$__gptme_state"; '
+    'SECONDS=0; builtin cd -- "$PWD" || builtin cd -P .; '
+    f"builtin unset {_SHELL_STATE_ENV} ${{!__gptme_@}}; }} 2>/dev/null\n"
+)
+
+
 def start_background_job(
-    command: str, memory_limit: int | None = None
+    command: str,
+    memory_limit: int | None = None,
+    *,
+    shell_state: str | None = None,
 ) -> BackgroundJob:
-    """Start a command as a background job (thread-safe)."""
+    """Start a command as a background job (thread-safe).
+
+    ``shell_state`` is the output of ``declare -p`` in the shell whose variables
+    and working directory the job starts with (see ``ShellSession.variables``).
+    It can have at most ``MAX_SHELL_STATE_BYTES``. Without it, the job inherits
+    those of the gptme process.
+    """
     conversation_id = _current_conversation_id()
 
     # Start process with separate stdout/stderr pipes
     popen_kwargs: dict = {}
-    shell_cmd: list[str] = [bash_cmd(), "-c", command]
+    script = _RESTORE_SHELL_STATE + command if shell_state else command
+    shell_cmd: list[str] = [bash_cmd(), "-c", script]
     if _is_windows:  # pragma: no cover - Windows only
         popen_kwargs.update(process_tree_kwargs())
     else:
@@ -2048,6 +2073,12 @@ def start_background_job(
     # the pinned session workspace, never ``cwd``: binding the live cwd lets
     # ``cd /home`` widen the sandbox to the host's real /home.
     shell_cmd, env = sandbox_shell_cmd(shell_cmd)
+    if shell_state:
+        # In the environment, not the script: `ps` shows arguments to everyone.
+        env = {
+            **(os.environ if env is None else env),
+            _SHELL_STATE_ENV: shell_state,
+        }
     process = subprocess.Popen(
         shell_cmd,
         stdout=subprocess.PIPE,

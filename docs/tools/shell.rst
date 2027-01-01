@@ -30,12 +30,10 @@ remain fixed.
 There are three distinct ways for work to continue in the background:
 
 - **Explicit background calls** (the structured ``background: true`` parameter)
-  start a separate Bash process. It inherits the Python parent's current working
-  directory and environment, not the persistent foreground shell's state.
-  Foreground ``cd`` and ``export`` changes are therefore not a reliable setup
-  step for these jobs; shell-local variables and functions do not transfer.
-  The Python process's directory can differ between CLI and workspace/server
-  sessions, so specify the directory inside every explicit background call.
+  start a separate Bash process with the working directory and the variables,
+  exported or not, that the foreground shell has at that moment. Functions,
+  aliases and shell options do not transfer, and nothing a job changes comes
+  back.
 - **Automatic foreground promotion** leaves the already-running command in its
   existing shell when it exceeds the soft timeout. It does not relaunch that
   command using the explicit-background inheritance rules. It keeps the hard

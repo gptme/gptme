@@ -2,27 +2,33 @@
 
 import os
 import shlex
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
-from gptme.tools.shell import ShellSession, _workspace_cwd, instructions, tool
-from gptme.tools.shell_background import reset_background_jobs, start_background_job
+from gptme.tools.shell import (
+    ShellSession,
+    _shell_var,
+    _workspace_cwd,
+    execute_shell,
+    instructions,
+    tool,
+)
+from gptme.tools.shell_background import (
+    list_background_jobs,
+    reset_background_jobs,
+    start_background_job,
+)
 
 
-def test_shell_guidance_explains_explicit_background_isolation() -> None:
-    assert "Python parent's cwd and environment" in instructions
-    assert "Do not rely on prior foreground `cd` for a separate background shell" in (
-        instructions
-    )
-    assert "workspace/server sessions" not in instructions
-    assert "Between server requests" not in instructions
+def test_shell_guidance_says_what_a_background_job_starts_with() -> None:
+    assert "the foreground's cwd and variables" in instructions
     assert "automatic promotion" in instructions
     assert "Bash `&`" in instructions
     background = next(p for p in tool.parameters if p.name == "background")
     assert background.description is not None
-    assert "separate shell" in background.description
-    assert "cd/export" in background.description
+    assert "foreground shell's cwd and variables" in background.description
 
 
 @pytest.mark.slow
@@ -74,18 +80,23 @@ def test_foreground_and_background_state_contract(
         assert Path.cwd() == expected_job_cwd
         job = start_background_job(
             'printf "%s|%s|%s|%s" "$PWD" "$GPTME_TEST_PARENT_STATE" '
-            '"${GPTME_TEST_FOREGROUND_STATE-unset}" "${GPTME_TEST_LOCAL_STATE-unset}"'
+            '"${GPTME_TEST_FOREGROUND_STATE-unset}" "${GPTME_TEST_LOCAL_STATE-unset}"',
+            shell_state=shell.variables(),
         )
         assert job.process.wait(timeout=5) == 0
         assert job._reader_thread is not None
         job._reader_thread.join(timeout=5)
-        assert job.get_output() == (f"{expected_job_cwd}|parent-value|unset|unset", "")
-        # An explicit job must carry its own path/state and validate its target.
+        assert job.get_output() == (
+            f"{foreground}|parent-value|foreground-value|local-value",
+            "",
+        )
+        # A job can go elsewhere; nothing of that reaches the foreground.
         job = start_background_job(
             f"cd {shlex.quote(str(checkout))} && "
             "test -f checkout-marker && "
             "export GPTME_TEST_JOB_STATE=job-value && "
-            'printf "%s|%s|" "$PWD" "$GPTME_TEST_JOB_STATE" && cat checkout-marker'
+            'printf "%s|%s|" "$PWD" "$GPTME_TEST_JOB_STATE" && cat checkout-marker',
+            shell_state=shell.variables(),
         )
         assert job.process.wait(timeout=5) == 0
         assert job._reader_thread is not None
@@ -99,3 +110,78 @@ def test_foreground_and_background_state_contract(
         reset_background_jobs()
         shell.close()
         _workspace_cwd.reset(worker_token)
+
+
+def _run_in_background(command: str) -> tuple[str, str]:
+    """Start ``command`` the way a model does and return the job's output."""
+    messages = list(
+        execute_shell(None, None, {"command": command, "background": "true"})
+    )
+    assert "Started background shell job" in messages[0].content, messages
+    job = list_background_jobs()[-1]
+    job.process.wait(timeout=10)
+    assert job._reader_thread is not None
+    job._reader_thread.join(timeout=5)
+    return job.get_output()
+
+
+@pytest.fixture
+def foreground(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[ShellSession]:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GPTME_TEST_GONE", "inherited")
+    reset_background_jobs()
+    shell = ShellSession()
+    token = _shell_var.set(shell)
+    try:
+        yield shell
+    finally:
+        reset_background_jobs()
+        shell.close()
+        _shell_var.reset(token)
+
+
+def test_background_call_sees_what_the_foreground_set(
+    foreground: ShellSession, tmp_path: Path
+) -> None:
+    (tmp_path / "check out").mkdir()
+    foreground.run(
+        "cd 'check out'; ROOT=$PWD; export EXPORTED=$'two\\nlines \"$x\"'; "
+        "LIST=(one 'two three'); unset GPTME_TEST_GONE; SECONDS=500",
+        output=False,
+    )
+    out, err = _run_in_background(
+        'printf "%s|" "$ROOT" "$PWD" "$EXPORTED" "${LIST[1]}" '
+        '"${GPTME_TEST_GONE-unset}" "$((SECONDS < 60))"; '
+        'env | grep -c "^EXPORTED="; env | grep -ci "__gptme" || :'
+    )
+    here = tmp_path / "check out"
+    assert (out, err) == (
+        f'{here}|{here}|two\nlines "$x"|two three|unset|1|1\n0\n',
+        "",
+    )
+
+
+def test_starting_a_job_leaves_the_foreground_as_it_was(
+    foreground: ShellSession,
+) -> None:
+    foreground.run("X=1; : last-argument", output=False)
+    _run_in_background("X=2; cd /; export NEW=1")
+    assert foreground.run('echo "$_|$X|${NEW-unset}"', output=False)[1] == (
+        "last-argument|1|unset"
+    )
+
+
+def test_variables_too_large_for_a_job_are_not_dropped_silently(
+    foreground: ShellSession,
+) -> None:
+    foreground.run("SMALL=1; printf -v BIG '%200000s' x", output=False)
+    call = {"command": 'echo "${SMALL-unset}"', "background": "true"}
+    message = next(iter(execute_shell(None, None, call))).content
+    assert "variables could not be passed on" in message
+    job = list_background_jobs()[-1]
+    job.process.wait(timeout=10)
+    assert job._reader_thread is not None
+    job._reader_thread.join(timeout=5)
+    assert job.get_output() == ("unset\n", "")
