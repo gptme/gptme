@@ -880,12 +880,34 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
             logger.debug("MCP OAuth: registered redirect URI is stale, re-registering")
             self.context.client_info = None
 
+    @asynccontextmanager
+    async def _provider_flow_lock(self) -> AsyncGenerator[None, None]:
+        # Calls sharing one provider wait here before reaching the file lock.
+        # Browser consent must not make that earlier wait unbounded either.
+        try:
+            async with asyncio.timeout(self._sign_in_wait):
+                await self._flow_lock.acquire()
+        except TimeoutError:
+            storage = self.context.storage
+            note = (
+                _read_consent_note(storage.path)
+                if isinstance(storage, FileTokenStorage)
+                else None
+            )
+            raise OAuthSignInBusy(
+                _sign_in_busy_message(note, self._sign_in_wait)
+            ) from None
+        try:
+            yield
+        finally:
+            self._flow_lock.release()
+
     async def async_auth_flow(
         self, request: httpx.Request
     ) -> AsyncGenerator[httpx.Request, httpx.Response]:
         storage = self.context.storage
         try:
-            async with self._flow_lock, AsyncExitStack() as locks:
+            async with self._provider_flow_lock(), AsyncExitStack() as locks:
                 if not self._initialized:
                     await self._initialize()
                 # A working access token needs neither a cache reload nor the
