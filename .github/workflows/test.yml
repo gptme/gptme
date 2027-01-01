@@ -417,8 +417,9 @@ jobs:
     # CONTRIBUTING asks a fix for a test that fails without it. Run the changed
     # test files with the PR's other files put back to the base commit, and write
     # the verdict to the job summary (gptme/gptme#8162). Informational only.
+    # Run once, on the last shard, for any size of the consecutive 1..N matrix.
     - name: Check the changed tests fail without the fix (PRs)
-      if: matrix.shard == (strategy.job-total > 2 && 3 || strategy.job-total) && github.event_name == 'pull_request' && needs.changes.outputs.changed-tests != '' && needs.changes.outputs.changed-tests != '[]'
+      if: matrix.shard == strategy.job-total && github.event_name == 'pull_request' && needs.changes.outputs.changed-tests != '' && needs.changes.outputs.changed-tests != '[]'
       continue-on-error: true
       # Two runs of up to 5 minutes, then the report. The shard itself takes up to
       # 16 minutes, and this must not push it over the job's 30.
@@ -427,8 +428,12 @@ jobs:
         TERM: xterm
         MODEL: local/test
       run: |
-        # HEAD is the PR's merge commit; its first parent is the base.
-        git fetch --no-tags --depth=2 origin "$GITHUB_SHA"
+        # HEAD is the PR's merge commit; its first parent is the base. Depth two
+        # includes both parent trees even when checkout started at depth one.
+        if ! git fetch --no-tags --depth=2 origin "$GITHUB_SHA"; then
+          echo '### Inconclusive: could not fetch the merge commit parents; no tests were run.' | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 2
+        fi
         uv run python scripts/ci_test_fails_without_fix.py --base HEAD^1 --timeout 300
 
     - name: Run performance tests serially

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 _SCRIPT = (
     Path(__file__).resolve().parent.parent / "scripts" / "ci_test_fails_without_fix.py"
@@ -98,6 +100,127 @@ def test_verified_and_files_put_back(repo) -> None:
     report = fw.render(result)
     assert "Verified" in report
     assert "`tests.test_calc::test_add` (added by this PR)" in report
+
+
+def _workflow_step() -> dict:
+    workflow = yaml.safe_load(
+        (_SCRIPT.parent.parent / ".github/workflows/test.yml").read_text()
+    )
+    return next(
+        step
+        for step in workflow["jobs"]["test-no-api-shard"]["steps"]
+        if step.get("name") == "Check the changed tests fail without the fix (PRs)"
+    )
+
+
+def test_workflow_selects_the_last_shard_without_a_numeric_ternary() -> None:
+    # The matrix contains consecutive numbers starting at one. Selecting its
+    # last entry needs no &&/|| pseudo-ternary or special case for 1/2/4 shards.
+    assert _workflow_step()["if"].split(" && ", 1)[0] == (
+        "matrix.shard == strategy.job-total"
+    )
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("fetch_fails", [False, True])
+def test_workflow_shell_on_a_shallow_merge(repo, tmp_path, fetch_fails) -> None:
+    root = repo(
+        {
+            "calc.py": FIXED,
+            "tests/test_calc.py": CATCHES,
+            "scripts/ci_test_fails_without_fix.py": _SCRIPT.read_text(),
+        }
+    )
+    _git(root, "branch", "pr")
+    _git(root, "checkout", "-q", "-B", "master", "base")
+    _write(root, {"base_advanced.txt": "a later base commit\n"})
+    _git(root, "add", "base_advanced.txt")
+    _git(root, "commit", "-q", "-m", "advance base")
+    _git(root, "merge", "--no-ff", "-m", "PR merge", "pr")
+    checkout = tmp_path / "checkout"
+    _git(tmp_path, "clone", "--depth=1", root.as_uri(), str(checkout))
+    assert (checkout / ".git/shallow").is_file()
+    assert (
+        subprocess.run(
+            ["git", "rev-parse", "--verify", "HEAD^1"],
+            cwd=checkout,
+            capture_output=True,
+            check=False,
+        ).returncode
+        != 0
+    )
+    sha = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=checkout, text=True
+    ).strip()
+    if fetch_fails:
+        _git(checkout, "remote", "set-url", "origin", str(tmp_path / "missing"))
+    summary = tmp_path / "summary.md"
+    env = dict(os.environ)
+    env.update(
+        GITHUB_SHA=sha,
+        GITHUB_STEP_SUMMARY=str(summary),
+        # uv uses the interpreter running this test, not a downloaded Python.
+        VIRTUAL_ENV=sys.prefix,
+        UV_OFFLINE="1",
+    )
+    proc = subprocess.run(
+        [
+            "bash",
+            "--noprofile",
+            "--norc",
+            "-e",
+            "-o",
+            "pipefail",
+            "-c",
+            _workflow_step()["run"],
+        ],
+        cwd=checkout,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert proc.returncode == (2 if fetch_fails else 0), proc.stdout + proc.stderr
+    report = summary.read_text()
+    if fetch_fails:
+        assert "Inconclusive" in report
+        assert "fetch" in report
+    else:
+        assert "Verified:" in report
+        assert "tests.test_calc::test_add" in report
+        assert "1 passed" in report and "1 failed" in report
+        assert subprocess.check_output(
+            ["git", "merge-base", "HEAD^1", "HEAD"], cwd=checkout
+        ) == subprocess.check_output(["git", "rev-parse", "HEAD^1"], cwd=checkout)
+    assert (checkout / "calc.py").read_text() == FIXED
+    assert (
+        subprocess.check_output(["git", "status", "--porcelain"], cwd=checkout) == b""
+    )
+
+
+@pytest.mark.slow
+def test_renamed_tests_are_run_and_renamed_source_is_put_back(repo) -> None:
+    root = repo({"tests/test_calc.py": CATCHES})
+    _git(root, "branch", "-f", "base", "HEAD")
+    _git(root, "mv", "tests/test_calc.py", "tests/test_renamed.py")
+    _git(root, "mv", "calc.py", "renamed.py")
+    repo(
+        {
+            "renamed.py": FIXED,
+            "tests/test_renamed.py": CATCHES.replace("from calc", "from renamed"),
+        }
+    )
+
+    result = _check(root)
+
+    assert result.verdict == fw.VERIFIED
+    assert result.tests == ["tests/test_renamed.py"]
+    assert result.reverted == ["calc.py", "renamed.py"]
+    assert result.without_fix.failed == ["tests.test_renamed::test_add"]
+    assert not (root / "calc.py").exists()
+    assert (root / "renamed.py").read_text() == FIXED
+    assert subprocess.check_output(["git", "status", "--porcelain"], cwd=root) == b""
 
 
 @pytest.mark.slow
