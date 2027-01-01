@@ -244,11 +244,8 @@ match:
 # Test Lesson
 This is a test lesson." > ~/.config/gptme/lessons/test.md
 
-# 2. Start gptme and use keyword
-gptme "test my lesson inclusion"
-
-# 3. Check logs
-gptme --show-hidden  # Look for "Including lesson: test"
+# 2. Use a keyword, then list the hidden messages
+gptme -n "test my lesson inclusion" - '/log --hidden' | grep "# Test Lesson"
 ```
 
 ### Automated Testing

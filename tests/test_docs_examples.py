@@ -1,8 +1,10 @@
 """The names of gptme that the docs tell people to import must exist."""
 
+import ast
 import importlib
 import importlib.util
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -22,14 +24,44 @@ IMPORT = re.compile(
 )
 
 
+def _defined_in_source(module: str, name: str) -> bool:
+    """Whether ``module``'s source defines or imports ``name``, without running it."""
+    spec = importlib.util.find_spec(module)
+    assert spec and spec.origin
+    defined: set[str] = set()
+    for node in ast.walk(ast.parse(Path(spec.origin).read_text(encoding="utf-8"))):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            defined.add(node.name)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            defined.add(node.id)
+        elif isinstance(node, ast.alias):
+            defined.add(node.asname or node.name)
+    return name in defined
+
+
 def _exists(module: str, name: str) -> bool:
     try:
         if hasattr(importlib.import_module(module), name):
             return True
         return importlib.util.find_spec(f"{module}.{name}") is not None
     except ModuleNotFoundError as e:
-        # An optional dependency that isn't installed says nothing about the docs
-        return not (e.name or "").startswith("gptme")
+        if (e.name or "").startswith("gptme"):
+            return False
+        # The module needs an optional dependency that isn't installed
+        return _defined_in_source(module, name)
+
+
+def test_names_are_checked_without_optional_dependencies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = "gptme.eval.dspy.experiments"
+    for loaded in [m for m in sys.modules if m.startswith("gptme.eval.dspy.")]:
+        monkeypatch.delitem(sys.modules, loaded)
+    monkeypatch.setitem(sys.modules, "dspy", None)  # import dspy now fails
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module(module)
+    assert _exists(module, "quick_prompt_test")
+    assert not _exists(module, "does_not_exist")
 
 
 @pytest.mark.parametrize("doc", DOCS, ids=lambda p: str(p.relative_to(ROOT)))

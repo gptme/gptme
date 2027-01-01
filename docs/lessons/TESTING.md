@@ -141,7 +141,8 @@ def test_lesson_priority():
 pytest tests/test_lesson_inclusion.py -v
 
 # Test with real gptme session (integration)
-gptme --show-hidden "test message with bash keyword" | grep "Including lesson"
+# Lessons are hidden messages, so list those after the reply
+gptme -n "test message with bash keyword" - '/log --hidden' | grep -A 2 "# Relevant Lessons"
 ```
 
 ## Integration Testing
@@ -156,8 +157,8 @@ Test lessons in real gptme sessions:
 
 # Test 1: Lesson included when keyword present
 echo "Test 1: Keyword matching"
-output=$(gptme -n "I need to use bash variables" --show-hidden 2>&1)
-if echo "$output" | grep -q "shell-variable-syntax"; then
+output=$(gptme -n "I need to use bash variables" - '/log --hidden' 2>&1)
+if echo "$output" | grep -q "# Shell Variable Syntax"; then  # the lesson's title
     echo "✓ Pass: Lesson included"
 else
     echo "✗ Fail: Lesson not included"
@@ -166,8 +167,8 @@ fi
 
 # Test 2: Lesson not included when keywords absent
 echo "Test 2: No false positives"
-output=$(gptme -n "Hello world" --show-hidden 2>&1)
-if echo "$output" | grep -q "shell-variable-syntax"; then
+output=$(gptme -n "Hello world" - '/log --hidden' 2>&1)
+if echo "$output" | grep -q "# Shell Variable Syntax"; then
     echo "✗ Fail: Lesson incorrectly included"
     exit 1
 else
@@ -176,8 +177,8 @@ fi
 
 # Test 3: Multiple lessons can be included
 echo "Test 3: Multiple lessons"
-output=$(gptme -n "I'm using bash and tmux for long processes" --show-hidden 2>&1)
-lesson_count=$(echo "$output" | grep -c "Including lesson")
+output=$(gptme -n "I'm using bash and tmux for long processes" - '/log --hidden' 2>&1)
+lesson_count=$(echo "$output" | grep -c "^\*Path:")
 if [ "$lesson_count" -ge 2 ]; then
     echo "✓ Pass: Multiple lessons included ($lesson_count)"
 else
@@ -278,7 +279,7 @@ python3 /path/to/gptme-contrib/cursorrules/cursorrules_parser.py \
   to-lesson .cursorrules .gptme/lessons/project-rules.md
 
 # Verify lesson works
-gptme -n "test project-specific rule" --show-hidden | grep "project-rules"
+gptme -n "test project-specific rule" - '/log --hidden' | grep "# Title of your rules"
 ```
 
 #### VS Code
@@ -486,7 +487,7 @@ Before releasing new lessons:
 
 ```bash
 # 1. Check lesson is indexed
-gptme --show-hidden "test" 2>&1 | grep "Indexed.*lessons"
+gptme -v -n "test" 2>&1 | grep "Indexed.*lessons"
 
 # 2. Check keywords
 cat lessons/path/to/lesson.md | head -10
