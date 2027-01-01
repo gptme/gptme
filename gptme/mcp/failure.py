@@ -115,6 +115,11 @@ _HTTP_AUTH_OAUTH_FAILED_DETAIL = (
     "request was still rejected; the cached token may be expired, revoked, or "
     "issued for a different resource."
 )
+_HTTP_AUTH_FORBIDDEN_DETAIL = (
+    "The server refused access without asking for a sign-in. Check that your "
+    "account is allowed to use it, and whether it needs an API key in "
+    "[mcp.servers.headers]."
+)
 _HTTP_OAUTH_METADATA_NOTE = (
     " The server advertised OAuth protected-resource metadata in WWW-Authenticate."
 )
@@ -125,14 +130,16 @@ def _http_auth_failure_message(
 ) -> str | None:
     if status not in (401, 403):
         return None
-    message = _HTTP_AUTH_FAILURE_MESSAGE.format(
-        status=status,
-        detail=(
-            _HTTP_AUTH_OAUTH_FAILED_DETAIL
-            if oauth_attempted
-            else _HTTP_AUTH_NO_OAUTH_DETAIL
-        ),
-    )
+    if not oauth_attempted:
+        detail = _HTTP_AUTH_NO_OAUTH_DETAIL
+    elif status == 403 and (
+        _www_authenticate_field(www_auth or "", "error") != "insufficient_scope"
+    ):
+        # The SDK starts a sign-in only for a 401 or a missing scope.
+        detail = _HTTP_AUTH_FORBIDDEN_DETAIL
+    else:
+        detail = _HTTP_AUTH_OAUTH_FAILED_DETAIL
+    message = _HTTP_AUTH_FAILURE_MESSAGE.format(status=status, detail=detail)
     if www_auth and _www_authenticate_field(www_auth, "resource_metadata"):
         message += _HTTP_OAUTH_METADATA_NOTE
     return message
@@ -157,6 +164,7 @@ def _describe_http_error(error: BaseException, oauth_attempted: bool) -> str:
                 f"the server answered {response.status_code} {response.reason_phrase}"
             ).rstrip()
         )
+    text = re.sub(r"\b[a-z]+://[^\s'\"]+", "[URL]", str(error), flags=re.IGNORECASE)
     if _is_tls_verification_error(error):
-        return _TLS_VERIFICATION_MESSAGE.format(reason=error)
-    return f"{type(error).__name__}: {error}" if str(error) else type(error).__name__
+        return _TLS_VERIFICATION_MESSAGE.format(reason=text)
+    return f"{type(error).__name__}: {text}" if text else type(error).__name__

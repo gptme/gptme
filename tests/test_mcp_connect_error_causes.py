@@ -13,6 +13,7 @@ import pytest
 
 from gptme.config import Config, MCPConfig, MCPServerConfig, UserConfig
 from gptme.mcp import client as client_module
+from gptme.mcp.failure import _describe_http_error
 from gptme.mcp.oauth import MCPOAuthError, OAuthHandler
 
 URL = "https://mcp.example.com/sse?key=hunter2"
@@ -172,3 +173,29 @@ def test_streamable_http_failure_is_named(
     assert expected in str(raised.value)
     assert "cancelled while connecting" not in str(raised.value)
     assert "hunter2" not in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("status", "challenge", "expected"),
+    [
+        (401, "Bearer", "ran the MCP OAuth authorization-code flow"),
+        (403, 'Bearer error="insufficient_scope"', "ran the MCP OAuth"),
+        (403, "", "refused access without asking for a sign-in"),
+    ],
+)
+def test_a_plain_403_does_not_claim_a_sign_in(
+    status: int, challenge: str, expected: str
+) -> None:
+    request = httpx.Request("GET", URL)
+    response = httpx.Response(
+        status, headers={"WWW-Authenticate": challenge}, request=request
+    )
+    error = httpx.HTTPStatusError("", request=request, response=response)
+    assert expected in _describe_http_error(error, oauth_attempted=True)
+
+
+def test_a_url_in_the_error_text_is_left_out() -> None:
+    error = ValueError(f"Endpoint origin does not match: {URL}")
+    assert _describe_http_error(error, oauth_attempted=False) == (
+        "ValueError: Endpoint origin does not match: [URL]"
+    )
