@@ -15,6 +15,7 @@ from click.testing import CliRunner
 
 from gptme.tui import main as tui_main
 from gptme.tui.app import GptmeApp
+from gptme.util import interrupt
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX signals")
 
@@ -102,8 +103,12 @@ def _running(pid: int) -> bool:
     return bool(state) and not state.startswith("Z")
 
 
-def test_closing_the_window_during_a_turn_stops_background_jobs(tmp_path: Path) -> None:
+@pytest.mark.parametrize("name", ["SIGHUP", "SIGTERM"])
+def test_ending_during_a_turn_stops_jobs_and_restores_the_terminal(
+    tmp_path: Path, name: str
+) -> None:
     import pty
+    import termios
     import threading
 
     ready = tmp_path / "ready"
@@ -121,11 +126,13 @@ def test_closing_the_window_during_a_turn_stops_background_jobs(tmp_path: Path) 
         TERM="xterm-256color",
     )
     window, terminal = pty.openpty()
+    settings = termios.tcgetattr(terminal)
+    output = bytearray()
 
     def drain() -> None:  # or the app blocks on a full terminal
         try:
-            while os.read(window, 65536):
-                pass
+            while data := os.read(window, 65536):
+                output.extend(data)
         except OSError:
             pass
 
@@ -139,7 +146,6 @@ def test_closing_the_window_during_a_turn_stops_background_jobs(tmp_path: Path) 
         stderr=terminal,
         start_new_session=True,
     ) as process:
-        os.close(terminal)
         threading.Thread(target=drain, daemon=True).start()
         try:
             deadline = time.monotonic() + 40
@@ -149,8 +155,15 @@ def test_closing_the_window_during_a_turn_stops_background_jobs(tmp_path: Path) 
                 time.sleep(0.05)
             job = int(ready.read_text())
             assert _running(job)
-            process.send_signal(signal.SIGHUP)
+            assert termios.tcgetattr(terminal) != settings
+            process.send_signal(getattr(signal, name))
             process.wait(timeout=20)
+            # After SIGTERM the shell goes on in this terminal.
+            assert termios.tcgetattr(terminal) == settings
+            deadline = time.monotonic() + 5
+            while b"\x1b[?1049l" not in output:  # leaves the alternate screen
+                assert time.monotonic() < deadline, "terminal not restored"
+                time.sleep(0.05)
             deadline = time.monotonic() + 5
             while _running(job):
                 assert time.monotonic() < deadline, "background job still running"
@@ -159,6 +172,7 @@ def test_closing_the_window_during_a_turn_stops_background_jobs(tmp_path: Path) 
             process.kill()
             if job is not None and _running(job):
                 os.kill(job, signal.SIGKILL)
+            os.close(terminal)
             os.close(window)
 
 
@@ -251,3 +265,24 @@ print("not stopped", flush=True)
     )
     assert result.stdout.split("\n") == ["still here", ""], result.stderr
     assert result.returncode == -signal.SIGTERM
+
+
+def test_a_repeated_signal_does_not_cut_the_unwinding_short(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = 100.0
+    monkeypatch.setattr(interrupt.time, "monotonic", lambda: now)
+    previous = signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    mask = signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
+    try:
+        interrupt.handle_termination_signals()
+        with pytest.raises(interrupt.CliTermination):
+            signal.raise_signal(signal.SIGTERM)
+        now += interrupt.TERMINATION_CLEANUP_S - 1
+        signal.raise_signal(signal.SIGTERM)  # ignored
+        now += 1
+        with pytest.raises(interrupt.CliTermination):  # the cleanup is stuck
+            signal.raise_signal(signal.SIGTERM)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        signal.signal(signal.SIGTERM, previous)

@@ -42,8 +42,10 @@ def handle_termination_signals(
         nonlocal ended_at
         now = time.monotonic()
         # Closing a window sends SIGHUP more than once (the kernel and the shell).
-        # Raising again at once would cut short the cleanup the first one started.
-        if ended_at is not None and (on_signal is not None or now - ended_at < 1):
+        # Raising again would cut short the cleanup the first one started.
+        if ended_at is not None and (
+            on_signal is not None or now - ended_at < TERMINATION_CLEANUP_S
+        ):
             return
         ended_at = now
         if on_signal is not None:
