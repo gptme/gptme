@@ -761,7 +761,7 @@
 <dl class="std option">
 <dt class="sig sig-object std" id="cmdoption-gptme-server-serve-default-profile">
 <span class="sig-name descname"><span class="pre">--default-profile</span></span><span class="sig-prename descclassname"> <span class="pre">&lt;default_profile&gt;</span></span><a class="headerlink" href="#cmdoption-gptme-server-serve-default-profile" title="Link to this definition">#</a></dt>
-<dd><p>Default agent profile to apply to new conversations that don’t specify a system prompt. Useful for specialized deployments such as the computer-use Docker container where every session should use the ‘computer-use’ backend-selection policy. Must be a valid profile name (e.g. ‘computer-use’, ‘browser-use’). Can also be set via the GPTME_SERVER_DEFAULT_PROFILE environment variable.</p>
+<dd><p>Default agent profile to apply to new conversations that don’t specify a system prompt. Useful for specialized deployments such as the computer-use Docker container where every session should use the ‘computer-use’ backend-selection policy. Must be a valid profile name (e.g. ‘computer-use’, ‘browser-use’). Applies the profile’s system prompt only; limit the tools with –tools. Can also be set via the GPTME_SERVER_DEFAULT_PROFILE environment variable.</p>
 </dd></dl>
 
 <dl class="std option">

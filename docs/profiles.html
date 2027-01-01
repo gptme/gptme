@@ -665,8 +665,31 @@ gptme-util<span class="w"> </span>profile<span class="w"> </span>show<span class
 </div>
 <p>Tool restrictions are hard-enforced in the CLI (<code class="docutils literal notranslate"><span class="pre">--agent-profile</span></code>) and for
 subagents in thread mode: only the allowed tools are loaded, so the model can’t
-call the others. Behavior rules such as <code class="docutils literal notranslate"><span class="pre">read_only</span></code> and <code class="docutils literal notranslate"><span class="pre">no_network</span></code> are soft —
-they’re expressed in the system prompt, not enforced at the tool level.</p>
+call the others. <code class="docutils literal notranslate"><span class="pre">read_only</span></code> is enforced too: it drops the tools that can write
+(<code class="docutils literal notranslate"><span class="pre">save</span></code>, <code class="docutils literal notranslate"><span class="pre">patch</span></code>, <code class="docutils literal notranslate"><span class="pre">append</span></code>, <code class="docutils literal notranslate"><span class="pre">shell</span></code>, <code class="docutils literal notranslate"><span class="pre">ipython</span></code>, <code class="docutils literal notranslate"><span class="pre">computer</span></code> and others), even
+if the profile lists them. <code class="docutils literal notranslate"><span class="pre">no_network</span></code> is soft: it is expressed in the system
+prompt, not enforced at the tool level.</p>
+<p><code class="docutils literal notranslate"><span class="pre">--tools</span></code> changes the profile’s tools for a session. <code class="docutils literal notranslate"><span class="pre">--tools</span> <span class="pre">+chats</span></code> adds to the
+profile’s list, <code class="docutils literal notranslate"><span class="pre">--tools=-chats</span></code> removes a tool it names, and an exact list replaces it.
+A subtraction is rejected if a surviving glob can still select that tool, or a
+hint or tool-file selector makes its removal uncertain. Use exact tool names in
+that case; the CLI does not silently retain a requested exclusion.
+A profile that omits <code class="docutils literal notranslate"><span class="pre">tools</span></code> uses the default tools, so <code class="docutils literal notranslate"><span class="pre">+tool</span></code> and <code class="docutils literal notranslate"><span class="pre">-tool</span></code>
+still add to and remove from the defaults. An explicit <code class="docutils literal notranslate"><span class="pre">tools</span> <span class="pre">=</span> <span class="pre">[]</span></code> starts
+with no tools instead. A profile’s list can itself be relative to the defaults,
+such as <code class="docutils literal notranslate"><span class="pre">[&quot;-shell&quot;]</span></code>; <code class="docutils literal notranslate"><span class="pre">--tools</span> <span class="pre">+watch</span></code> then gives the defaults without
+<code class="docutils literal notranslate"><span class="pre">shell</span></code> and with <code class="docutils literal notranslate"><span class="pre">watch</span></code>. A bare <code class="docutils literal notranslate"><span class="pre">--tools</span> <span class="pre">+</span></code> keeps either starting selection
+unchanged; a bare <code class="docutils literal notranslate"><span class="pre">--tools</span> <span class="pre">-</span></code> is invalid. If the profile’s list is a preset
+such as <code class="docutils literal notranslate"><span class="pre">[&quot;read-only&quot;]</span></code>, a relative option expands it first: <code class="docutils literal notranslate"><span class="pre">--tools=-read</span></code>
+removes <code class="docutils literal notranslate"><span class="pre">read</span></code> and saves the resulting empty list. The saved profile name
+remains unchanged, so its behavior rules still apply when the conversation is
+resumed without <code class="docutils literal notranslate"><span class="pre">--agent-profile</span></code>. A <code class="docutils literal notranslate"><span class="pre">read_only</span></code> profile still drops the
+tools that can write:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>gptme<span class="w"> </span>--agent-profile<span class="w"> </span>isolated<span class="w"> </span>--tools<span class="w"> </span>+chats<span class="w"> </span><span class="s2">"find where we discussed this file"</span>
+</pre></div>
+</div>
+<p><code class="docutils literal notranslate"><span class="pre">gptme-server</span> <span class="pre">serve</span> <span class="pre">--default-profile</span></code> applies only the profile’s system prompt to
+new conversations. Limit the server’s tools with its own <code class="docutils literal notranslate"><span class="pre">--tools</span></code> option.</p>
 </section>
 <section id="built-in-profiles">
 <h2>Built-in profiles<a class="headerlink" href="#built-in-profiles" title="Link to this heading">#</a></h2>
@@ -716,12 +739,12 @@ they’re expressed in the system prompt, not enforced at the tool level.</p>
 <td><p>Processing potentially untrusted content</p></td>
 </tr>
 <tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">computer-use</span></code></p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">computer</span></code>, <code class="docutils literal notranslate"><span class="pre">browser</span></code>, <code class="docutils literal notranslate"><span class="pre">vision</span></code>, <code class="docutils literal notranslate"><span class="pre">ipython</span></code>, <code class="docutils literal notranslate"><span class="pre">shell</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">computer</span></code>, <code class="docutils literal notranslate"><span class="pre">browser</span></code>, <code class="docutils literal notranslate"><span class="pre">vision</span></code>, <code class="docutils literal notranslate"><span class="pre">ipython</span></code>, <code class="docutils literal notranslate"><span class="pre">shell</span></code>, <code class="docutils literal notranslate"><span class="pre">jobs</span></code></p></td>
 <td></td>
 <td><p>UI automation: structured browser interaction for web, screenshots for native apps</p></td>
 </tr>
 <tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">browser-use</span></code></p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">browser</span></code>, <code class="docutils literal notranslate"><span class="pre">screenshot</span></code>, <code class="docutils literal notranslate"><span class="pre">vision</span></code>, <code class="docutils literal notranslate"><span class="pre">ipython</span></code>, <code class="docutils literal notranslate"><span class="pre">shell</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">browser</span></code>, <code class="docutils literal notranslate"><span class="pre">screenshot</span></code>, <code class="docutils literal notranslate"><span class="pre">vision</span></code>, <code class="docutils literal notranslate"><span class="pre">ipython</span></code>, <code class="docutils literal notranslate"><span class="pre">shell</span></code>, <code class="docutils literal notranslate"><span class="pre">jobs</span></code></p></td>
 <td></td>
 <td><p>Web browsing and testing</p></td>
 </tr>
@@ -767,7 +790,7 @@ name: reviewer
 description: Careful code reviewer
 tools:
 <span class="w">  </span><span class="k">-</span><span class="w"> </span>read
-<span class="w">  </span><span class="k">-</span><span class="w"> </span>shell
+<span class="w">  </span><span class="k">-</span><span class="w"> </span>chats
 behavior:
 <span class="gu">  read_only: true</span>
 <span class="gu">---</span>
@@ -779,14 +802,14 @@ You are a careful code reviewer. Focus on correctness and test coverage.
 <div class="highlight-toml notranslate"><div class="highlight"><pre><span></span><span class="n">name</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"reviewer"</span>
 <span class="n">description</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"Careful code reviewer"</span>
 <span class="n">system_prompt</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"You are a careful code reviewer. Focus on correctness and test coverage."</span>
-<span class="n">tools</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"read"</span><span class="p">,</span><span class="w"> </span><span class="s2">"shell"</span><span class="p">]</span>
+<span class="n">tools</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"read"</span><span class="p">,</span><span class="w"> </span><span class="s2">"chats"</span><span class="p">]</span>
 
 <span class="k">[behavior]</span>
 <span class="n">read_only</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
 </pre></div>
 </div>
-<p><code class="docutils literal notranslate"><span class="pre">name</span></code> and <code class="docutils literal notranslate"><span class="pre">description</span></code> are required. Omit <code class="docutils literal notranslate"><span class="pre">tools</span></code> to allow all tools; an
-empty list allows none.</p>
+<p><code class="docutils literal notranslate"><span class="pre">name</span></code> and <code class="docutils literal notranslate"><span class="pre">description</span></code> are required. Omit <code class="docutils literal notranslate"><span class="pre">tools</span></code> to use the default
+tools; an empty list allows none.</p>
 </section>
 </section>
 
