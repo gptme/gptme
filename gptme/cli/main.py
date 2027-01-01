@@ -1344,7 +1344,7 @@ def main(
             # automatically switch to non-interactive mode to avoid termios errors
             if prompts:
                 logger.info(
-                    "stdin is not a TTY and prompts provided, switching to non-interactive mode"
+                    "stdin is not a TTY and prompts provided, so tools run without asking first"
                 )
                 interactive = False
                 no_confirm = True
