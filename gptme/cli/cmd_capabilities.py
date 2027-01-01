@@ -45,7 +45,13 @@ import click
     help="Connect to configured MCP servers and live-enumerate their tools "
     "(off by default; the default path never connects)",
 )
-@click.option("-o", "--output", type=click.Path(path_type=Path), default=None)
+@click.option(
+    "-o",
+    "--output",
+    type=click.Path(path_type=Path, allow_dash=True),
+    default=None,
+    help="Output file path (default, or -: stdout).",
+)
 def capabilities(
     fmt: str,
     workspace: Path | None,
@@ -79,7 +85,7 @@ def capabilities(
         text = render(snapshot, fmt, show_all=show_all)
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
-    if output:
+    if output and str(output) != "-":
         try:
             output.write_text(text, encoding="utf-8")
         except OSError as exc:

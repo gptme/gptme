@@ -659,3 +659,28 @@ def test_main_argparse_malformed_snapshot_exits_cleanly(tmp_path, capsys):
         main(["--from-json", str(bad)])
     assert exc_info.value.code == 2
     assert "invalid capabilities snapshot" in capsys.readouterr().err
+
+
+def test_dash_output_is_stdout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``-o -`` prints what no ``-o`` prints, and writes no file named ``-``."""
+    from click.testing import CliRunner
+
+    from gptme.cli.cmd_capabilities import capabilities
+    from gptme.util import capabilities_export
+
+    def fake_render(*_args: object, **_kwargs: object) -> str:
+        return "the snapshot\n"
+
+    source = tmp_path / "in.json"
+    source.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(capabilities_export, "render", fake_render)
+    monkeypatch.chdir(tmp_path)
+
+    args = ["--from-json", str(source), "-o", "-"]
+    result = CliRunner().invoke(capabilities, args)
+    assert (result.exit_code, result.stdout) == (0, "the snapshot\n")
+    assert capabilities_export.main(args) == 0
+    assert capsys.readouterr().out == "the snapshot\n"
+    assert list(tmp_path.iterdir()) == [source]

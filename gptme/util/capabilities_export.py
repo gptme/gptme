@@ -691,7 +691,7 @@ def main(argv: list[str] | None = None) -> int:
         text = render(snapshot, args.format, show_all=args.show_all)
     except ValueError as exc:
         parser.error(str(exc))
-    if args.output:
+    if args.output and str(args.output) != "-":
         args.output.write_text(text, encoding="utf-8")
     else:
         sys.stdout.write(text)
