@@ -913,3 +913,56 @@ def test_restore_can_bring_back_an_ignored_file_it_overwrote(
         assert conf.read_text() == "new\n"
     else:
         assert conf.is_symlink()
+
+
+def test_restore_over_an_ignored_folder_leaves_out_what_is_never_saved(
+    workspace, isolated_state_dir
+):
+    shadow = init_shadow(workspace)
+    (workspace / "app").write_text("a file\n")
+    sha = snapshot(shadow, label="before")
+    assert sha
+    (workspace / "app").unlink()
+    (workspace / ".gitignore").write_text("app\n")
+    (workspace / "app" / "node_modules").mkdir(parents=True)
+    (workspace / "app" / "node_modules" / "big.js").write_text("x\n")
+    (workspace / "app" / "notes.txt").write_text("mine\n")
+
+    undo = restore(shadow, sha)
+    assert undo
+    assert (workspace / "app").read_text() == "a file\n"
+    saved = shadow.run("ls-tree", "-r", "--name-only", undo).stdout.splitlines()
+    assert [name for name in saved if name.startswith("app")] == ["app/notes.txt"]
+
+    assert restore(shadow, undo)
+    assert (workspace / "app" / "notes.txt").read_text() == "mine\n"
+
+
+@pytest.mark.parametrize("fails", ["commit", "read-tree"])
+def test_a_failed_restore_does_not_make_later_snapshots_save_ignored_files(
+    workspace, isolated_state_dir, monkeypatch, fails
+):
+    shadow = init_shadow(workspace)
+    (workspace / "local.cfg").write_text("old\n")
+    sha = snapshot(shadow, label="before it was ignored")
+    assert sha
+    (workspace / "local.cfg").unlink()
+    (workspace / ".gitignore").write_text("local.cfg\n")
+    snapshot(shadow, label="without it")
+    (workspace / "local.cfg").write_text("new\n")
+
+    real_run = type(shadow).run
+
+    def run(self, *args, **kwargs):
+        if args[0] == fails:
+            return subprocess.CompletedProcess(args, 1, "", "no space left")
+        return real_run(self, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(type(shadow), "run", run)
+        assert restore(shadow, sha) is None
+    assert (workspace / "local.cfg").read_text() == "new\n"
+
+    later = snapshot(shadow, label="later")
+    assert later
+    assert "local.cfg" not in shadow.run("ls-tree", "-r", "--name-only", later).stdout

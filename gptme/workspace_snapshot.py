@@ -187,16 +187,43 @@ class Shadow:
                 paths=paths,
             )
 
-    def stage_overwritten(self, tree: str) -> None:
+    def stage_overwritten(self, tree: str) -> list[str]:
         """Stage the ignored files that checking out ``tree`` would overwrite.
 
         ``git add -A`` leaves them out, and ``read-tree -u`` replaces them
         without a word. ``tree`` can have such a file from before it was ignored.
+
+        Returns their names, for :meth:`unstage`.
         """
         found = {
             in_the_way(self.workspace, name) for name in self._missing_from_index(tree)
         }
-        self._run_for(sorted(path for path in found if path), "add", "-f")
+        names = {path for path in found if path}
+        folders = {
+            path
+            for path in names
+            if (full := self.workspace / path).is_dir() and not full.is_symlink()
+        }
+        if folders:
+            # ``tree`` has a file there. Leave out what snapshots never save, such
+            # as node_modules.
+            exclude = self.git_dir / "info" / "exclude"
+            listing = self.run(
+                *("--literal-pathspecs", "ls-files", "--others", "-z"),
+                *(f"--exclude-from={exclude}", "--", *sorted(folders)),
+                errors="surrogateescape",
+            ).stdout
+            names = names - folders | {name for name in listing.split("\0") if name}
+        paths = sorted(names)
+        self._run_for(paths, "add", "-f")
+        return paths
+
+    def unstage(self, paths: list[str]) -> None:
+        """Take ``paths`` out of the index; git saves them from then on otherwise."""
+        try:
+            self._run_for(paths, *("rm", "-r", "-f", "-q", "--cached"))
+        except subprocess.CalledProcessError as exc:
+            logger.warning("cannot take ignored files out of the index: %s", exc.stderr)
 
     def keep_ignored(self, previous: str) -> None:
         """Put back files of ``previous`` that the restored rules ignore.
@@ -521,7 +548,7 @@ def restore(shadow: Shadow, snapshot_id: str) -> str | None:
     target = tree.stdout.strip()
     try:
         shadow.stage_all()
-        shadow.stage_overwritten(target)
+        ignored = shadow.stage_overwritten(target)
     except subprocess.CalledProcessError as exc:
         logger.warning("restore: cannot save the workspace first: %s", exc.stderr)
         return None
@@ -530,10 +557,12 @@ def restore(shadow: Shadow, snapshot_id: str) -> str | None:
         logger.warning(
             "restore: safety pre-restore snapshot failed; aborting to protect working tree"
         )
+        shadow.unstage(ignored)
         return None
     result = shadow.run("read-tree", "--reset", "-u", target, check=False)
     if result.returncode != 0:
         logger.warning("restore read-tree failed: %s", result.stderr)
+        shadow.unstage(ignored)
         return None
     try:
         shadow.keep_ignored(safety_sha)
