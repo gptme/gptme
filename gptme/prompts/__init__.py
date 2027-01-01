@@ -786,6 +786,7 @@ def get_prompt(
             metadata["prompt_workspace"] = _stamp_path(workspace)
             metadata["prompt_agent"] = _stamp_path(agent_path)
             metadata["prompt_tools"] = sorted(tool.name for tool in tools)
+            metadata["prompt_profile"] = profile.name if profile else None
         if prompt_generation is not None:
             metadata["prompt_generation"] = prompt_generation
         result[i] = msg.replace(

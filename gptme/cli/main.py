@@ -1272,6 +1272,7 @@ def main(
     from ..commands.resume_prompt import (
         ResumePromptArgs,
         context_selection,
+        profile_resume_message,
         stamp_prompt_args,
         undo_unfinished_model_switch,
     )
@@ -1285,7 +1286,7 @@ def main(
     from ..llm import get_provider_from_model, is_custom_provider
     from ..llm.models import get_model
     from ..logmanager.manager import UnreadableConversationError
-    from ..message import RUN_SCOPE, Message
+    from ..message import Message
     from ..profiles import get_profile
     from ..prompts import (
         PromptSectionStat,
@@ -1740,7 +1741,7 @@ def main(
     if is_existing_conversation:
         logger.debug("Existing conversation found, skipping initial prompt generation")
         initial_msgs = []
-        # With -m, -w, --agent-path, another --system or other tools, chat() appends
+        # With -m, -w, --agent-path, another --system, profile or tools, chat() appends
         # a replacement prompt, from this run's choices or else the recorded ones.
         # GPTME_PROMPT_SYSTEM doesn't count: the environment never changes a
         # resumed conversation for good.
@@ -1749,12 +1750,23 @@ def main(
         )
         config._cli_resume_prompt = ResumePromptArgs(
             explicit_system if system_from_flag else None,
-            *context_selection(context_include, no_workspace),
+            # Like GPTME_PROMPT_SYSTEM, GPTME_NO_WORKSPACE and GPTME_CONTEXT don't
+            # reshape a replacement that something else (-m, a profile) asked for.
+            *(
+                context_selection(context_include, no_workspace)
+                if any(
+                    ctx.get_parameter_source(param) == ParameterSource.COMMANDLINE
+                    for param in ("context_include", "no_workspace")
+                )
+                else (None, None)
+            ),
             tools_given=not tools_for_this_run
             and any(
                 ctx.get_parameter_source(param) == ParameterSource.COMMANDLINE
                 for param in ("tool_allowlist", "agent_profile")
             ),
+            profile_given=persisted_agent_profile,
+            tools_for_this_run=tools_for_this_run,
         )
         # Re-apply the profile's system prompt on resume: the persisted log has no
         # profile message when first created without a profile (or with an older
@@ -1765,22 +1777,14 @@ def main(
         # the application idempotent across resumes without content sniffing.
         # A profile that only GPTME_AGENT_PROFILE selected is for this run:
         # ``run_scope`` keeps the saved message from reaching later runs.
-        if selected_profile and selected_profile.system_prompt:
-            this_run_only = (
-                bool(agent_profile)
-                and persisted_agent_profile is None
-                and agent_profile != config.chat.agent_profile
-            )
+        # A profile without a prompt of its own only has to end an earlier one's.
+        if selected_profile:
             resume_msgs = [
-                Message(
-                    "system",
-                    f"# Agent Profile: {selected_profile.name}\n\n{selected_profile.system_prompt}",
-                    hide=True,
-                    pinned=True,
-                    metadata={
-                        "resume_key": "agent_profile",
-                        **({"run_scope": RUN_SCOPE} if this_run_only else {}),
-                    },
+                profile_resume_message(
+                    selected_profile,
+                    this_run_only=bool(agent_profile)
+                    and persisted_agent_profile is None
+                    and agent_profile != config.chat.agent_profile,
                 )
             ]
     else:
