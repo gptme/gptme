@@ -275,6 +275,30 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
     other_profile = bool(args.profile_given) and _prompt_has_other_profile(
         manager.log, args.profile_given or ""
     )
+    from ..profiles import get_profile  # fmt: skip
+
+    profile = (
+        get_profile(config.chat.agent_profile) if config.chat.agent_profile else None
+    )
+    if profile is not None and not profile.system_prompt:
+        from ..chat import _leading_system_messages  # fmt: skip
+        from ..logmanager.manager import (  # fmt: skip
+            _active_prompt_generation,
+            _hoist_resume_msgs,
+        )
+
+        # A clearing resume message cannot replace instructions embedded in the
+        # startup prompt without a resume_key. Regenerate that prompt instead.
+        other_profile |= any(
+            not (msg.metadata or {}).get("resume_key")
+            and isinstance(msg.content, str)
+            and any(
+                line.startswith("# Agent Profile:") for line in msg.content.splitlines()
+            )
+            for msg in _leading_system_messages(
+                _hoist_resume_msgs(_active_prompt_generation(list(manager.log)))
+            )
+        )
     stale = _prompt_is_stale(manager.log, full_model, tool_format, fallback=fallback)
     # -w or --agent-path: the prompt carries the old workspace's or agent's files.
     elsewhere = _prompt_is_elsewhere(

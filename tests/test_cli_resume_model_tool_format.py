@@ -1611,6 +1611,33 @@ def test_cli_resume_leaves_interactive_profile_tools(
     assert "## save" in _provider_context(tmp_path)
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize("repeat_profile", [False, True])
+def test_cli_resume_clears_removed_embedded_profile_instructions(
+    tmp_path: Path, repeat_profile: bool
+) -> None:
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    profile = profiles / "custom.toml"
+    definition = 'name = "custom"\ndescription = "CLI regression"\ntools = ["read"]\n'
+    profile.write_text(definition + 'system_prompt = "OLD-INSTRUCTIONS"\n')
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "custom", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    assert "OLD-INSTRUCTIONS" in _provider_context(tmp_path)
+
+    profile.write_text(definition)
+    for args in (
+        ["--agent-profile", "custom"] if repeat_profile else [],
+        [],
+    ):
+        resumed = _run_cli(tmp_path, *args, "again", tools=None)
+        assert resumed.returncode == 0, resumed.stderr
+        assert "OLD-INSTRUCTIONS" not in _provider_context(tmp_path)
+        assert _saved(tmp_path / "logs" / "resume-fmt")["tools"] == ["read"]
+
+
 @pytest.mark.parametrize(
     ("change", "saved_in_profile", "present", "absent"),
     [
