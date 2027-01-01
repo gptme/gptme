@@ -8433,6 +8433,12 @@ This is **different** from ``/checkpoint``:
 - ``/snapshot`` records any state (including uncommitted changes) into a
   dedicated shadow repo.  No clean-tree requirement.
 
+A folder in the workspace that already was a git repository with commits when
+snapshots first saw it is not saved; ``create`` and ``restore`` name such folders.
+A repository without commits is saved like any other folder. It still is after its
+first commit if a snapshot had already saved a file from it; otherwise it counts as
+a repository with commits.
+
 Requires a workspace to be configured for the session (``--workspace``).
 
 .. code-block:: text
@@ -23886,7 +23892,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 417,873 source lines · 664,660 test lines · generated 2027-01-01T07:35:20+00:00
+Profile: **monorepo** · 418,032 source lines · 664,909 test lines · generated 2027-01-01T07:39:34+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23939,7 +23945,7 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 160,129 | 12,095 | 7% | 2027-01-01 |
+| Core | 160,288 | 12,095 | 7% | 2027-01-01 |
 | Tools | 74,136 | 0 | 0% | 2027-01-01 |
 | Web UI | 70,178 | 83,020 | 54% | 2027-01-01 |
 | Server | 34,946 | 0 | 0% | 2026-12-31 |
@@ -23950,7 +23956,7 @@ Counts exclude prose and configuration files.
 | site | 3,467 | 433 | 11% | 2026-12-31 |
 | docs | 734 | 0 | 0% | 2027-01-01 |
 | .github | 88 | 0 | 0% | 2027-01-01 |
-| Tests | 0 | 568,692 | 100% | 2027-01-01 |
+| Tests | 0 | 568,941 | 100% | 2027-01-01 |
 
 # Trend (weekly git samples)
 
@@ -23963,7 +23969,7 @@ Counts exclude prose and configuration files.
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
 | 2026-W52 | 38b893ea56 | 401,373 | 622,740 | `gptme/server/api_v2.py` (6,983) |
-| 2026-W53 | 1f209ac563 | 417,873 | 664,660 | `gptme/server/api_v2.py` (7,179) |
+| 2026-W53 | ecf9fadc72 | 418,032 | 664,909 | `gptme/server/api_v2.py` (7,179) |
 
 
    :parser: myst_parser.parsers.docutils_

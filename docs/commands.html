@@ -1112,6 +1112,11 @@ default.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">/snapshot</span></code> records any state (including uncommitted changes) into a
 dedicated shadow repo.  No clean-tree requirement.</p></li>
 </ul>
+<p>A folder in the workspace that already was a git repository with commits when
+snapshots first saw it is not saved; <code class="docutils literal notranslate"><span class="pre">create</span></code> and <code class="docutils literal notranslate"><span class="pre">restore</span></code> name such folders.
+A repository without commits is saved like any other folder. It still is after its
+first commit if a snapshot had already saved a file from it; otherwise it counts as
+a repository with commits.</p>
 <p>Requires a workspace to be configured for the session (<code class="docutils literal notranslate"><span class="pre">--workspace</span></code>).</p>
 <div class="highlight-text notranslate"><div class="highlight"><pre><span></span>/snapshot create [label]     # Record current workspace state (default label: "manual")
 /snapshot list [--limit N]   # List recent snapshots, newest first (default: 20)
