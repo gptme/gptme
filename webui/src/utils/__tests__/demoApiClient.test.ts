@@ -16,6 +16,7 @@ const createEventCallbacks = () => ({
   onToolExecuting: jest.fn(),
   onToolOutput: jest.fn(),
   onToolComplete: jest.fn(),
+  onStepComplete: jest.fn(),
   onInterrupted: jest.fn(),
   onError: jest.fn(),
   onConnectionState: jest.fn(),
@@ -189,6 +190,8 @@ describe('createDemoApiClient', () => {
     expect(callbacks.onMessageAdded).toHaveBeenCalledWith(
       expect.objectContaining({ role: 'tool' })
     );
+    // The turn ends once, after everything else.
+    expect(callbacks.onStepComplete).toHaveBeenCalledTimes(1);
 
     const conv = await client.getConversation('chat-1');
     expect(conv.log.map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'assistant']);
