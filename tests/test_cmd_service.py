@@ -492,7 +492,15 @@ def test_repeated_init_uses_the_work_dir_of_the_existing_service(
     other = tmp_path / "other"
     result = _init("alpha", "--work-dir", str(other), *out)
     assert result.exit_code == 2
-    assert "Pass --force to move it" in result.output
+    assert "Pass --force to make it use this --work-dir" in result.output
+    assert not other.exists()
+
+    # gptme can't tell where this one runs, so it can't tell that it stays there.
+    unit = units / "alpha.service"
+    unit.write_text("[Service]\nWorkingDirectory=/srv/%i\n")
+    result = _init("alpha", "--work-dir", str(other), *out)
+    assert result.exit_code == 2
+    assert "Pass --force to make it use this --work-dir" in result.output
     assert not other.exists()
 
 
