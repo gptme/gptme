@@ -125,11 +125,14 @@ def test_init_twice_changes_nothing(tmp_path):
     assert _tree(target) == before
 
 
-def test_init_force_still_overwrites(tmp_path):
-    (tmp_path / "README.md").write_text("# Mine\n")
+@pytest.mark.parametrize("name", ["README.md", "Readme.md"])
+def test_init_force_still_overwrites(tmp_path, name):
+    (tmp_path / name).write_text("# Mine\n")
     result = CliRunner().invoke(main, [str(tmp_path), "--force", "--name", "new"])
     assert result.exit_code == 0, result.output
-    assert (tmp_path / "README.md").read_text().startswith("# new\n")
+    assert (tmp_path / name).read_text().startswith("# new\n")
+    readmes = [p.name for p in tmp_path.iterdir() if p.stem.lower() == "readme"]
+    assert readmes == [name]
 
 
 @pytest.mark.parametrize("flags", [[], ["--force"]])

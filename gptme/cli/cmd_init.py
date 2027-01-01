@@ -362,7 +362,7 @@ def _scaffold_project(
         README_TEMPLATE.format(name=name, description=description),
         target=target,
         # The template is Markdown: never write it into a README.rst.
-        overwrite=overwrite and readme == "README.md",
+        overwrite=overwrite and Path(readme).suffix.lower() == ".md",
     )
     if with_tasks:
         _create_file(
