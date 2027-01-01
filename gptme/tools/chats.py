@@ -81,10 +81,9 @@ def _clip(text: str, chars: int, words: int) -> str:
     parts = " ".join(text.split()).split(" ")
     cut = len(parts) > words
     out = " ".join(parts[:words]).strip()
-    if len(out) > chars - 1:
-        out = out[: chars - 1].rstrip()
-        cut = True
-    return out + "…" if cut else out
+    if cut or len(out) > chars:
+        return out[: chars - 1].rstrip() + "…"
+    return out
 
 
 def _summary_context(heading: str, excerpts: list[tuple[int, Message, str]]) -> str:
@@ -109,7 +108,7 @@ def _summary_context(heading: str, excerpts: list[tuple[int, Message, str]]) -> 
         body = _clip(collapsed, room_chars, room_words)
         if not body:
             break
-        if n and len(body) < len(collapsed):
+        if n and body != collapsed:
             break
         lines.append(prefix + body)
         words += len(body.split()) + len(prefix.split())

@@ -153,6 +153,50 @@ def test_search_summary_context_is_bounded_for_a_long_query(
     assert len(note.split()) <= 260
 
 
+@pytest.mark.parametrize("overflow", [0, 1], ids=["exact-fit", "one-over"])
+def test_search_summary_keeps_only_whole_later_matches_at_character_boundary(
+    logs, summarizer_input, overflow
+):
+    m = LogManager.load(logs / "boundary", create=True)
+    query = "zebracode-42"
+    first = "x" * (299 - len(query)) + query
+    for _ in range(3):
+        m.append(Message("user", first, quiet=True))
+    heading = (
+        f"The search for {query!r} matched these messages"
+        " (some may predate a compaction):"
+    )
+    used = (
+        len(heading)
+        + 1
+        + sum(len(f"[message {i}, user] {first}") + 1 for i in range(1, 4))
+    )
+    room = _SUMMARY_CONTEXT_CHARS - used - len("[message 4, user] ")
+    assert len(query) < room < 300
+    boundary = "y" * (room + overflow - len(query)) + query
+    m.append(Message("user", boundary, quiet=True))
+    m.append(Message("user", f"later {query}", quiet=True))
+    m.create_view("compacted-001", [Message("system", "Summary.", quiet=True)])
+    m.switch_view("compacted-001")
+    m.write()
+
+    out = _run("search", query, "--summarize", "--matches", "5")
+    assert "Match 4 (message 4, user)" in out
+    [sent] = summarizer_input
+    assert "Summary." in sent
+    assert "[message 3, user]" in sent
+    if overflow:
+        assert "[message 4, user]" not in sent
+    else:
+        assert f"[message 4, user] {boundary}" in sent
+    assert "[message 5, user]" not in sent
+
+
+@pytest.mark.parametrize(("chars", "words"), [(5, 2), (5, 3), (6, 2)])
+def test_clip_preserves_text_that_fits(chars, words):
+    assert _clip("aa bb", chars, words) == "aa bb"
+
+
 def test_clip_never_exceeds_its_character_budget():
     """The ellipsis is held back, so a word-cut cannot overshoot the budget."""
     assert _clip("aa bb cc", 5, 2) == "aa b…"
