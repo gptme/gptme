@@ -36,13 +36,16 @@ def child(tmp_path: Path) -> Generator[Subagent, None, None]:
             _subagents.remove(sa)
 
 
-def test_read_log_recovers_truncated_wait_result(child: Subagent) -> None:
-    """Follow the wait result's hint and recover the complete final report."""
+def test_truncated_wait_result_can_be_recovered(child: Subagent) -> None:
+    """The wait result's hint and the child's log both give the complete report."""
     result = subagent_wait(child.agent_id, timeout=0)
     assert result["status"] == "success"
     assert "truncated" in result["result"]
-    assert "subagent_read_log('long-report')" in result["result"]
+    assert "subagent_wait('long-report', max_result_chars=0)" in result["result"]
     assert "THE-END" not in result["result"]
+
+    full = subagent_wait(child.agent_id, timeout=0, max_result_chars=0)
+    assert full["result"].startswith(REPORT)
 
     output = subagent_read_log(child.agent_id)
     assert REPORT in output

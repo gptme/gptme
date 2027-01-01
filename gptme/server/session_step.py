@@ -3820,6 +3820,15 @@ def start_tool_execution(
                     raise
 
                 claimed_tool_id = current_tool_id
+                approval_metadata: MessageMetadata = (
+                    {
+                        "approval_source": SOURCE_RISK_CLASS,
+                        "risk_class": tool_exec.risk_class or "",
+                        "approval_reason": tool_exec.approval_reason or "",
+                    }
+                    if tool_exec.approval_source == SOURCE_RISK_CLASS
+                    else {}
+                )
                 try:
                     # Execute the tool
                     try:
@@ -3880,6 +3889,7 @@ def start_tool_execution(
                         if stopped:
                             tool_exec.status = ToolStatus.FAILED
                         duration_ms = (time.monotonic() - tool_exec.started_at) * 1000
+                        timing_stamped = False
                         for i in range(len(tool_outputs) - 1, -1, -1):
                             output = tool_outputs[i]
                             if (
@@ -3889,10 +3899,24 @@ def start_tool_execution(
                                 and (output.metadata or {}).get("tool_call")
                                 == call_index
                             ):
-                                tool_outputs[i] = stamp_tool_result_timing(
-                                    output, duration_ms
-                                )
-                                break
+                                if not timing_stamped:
+                                    tool_outputs[i] = stamp_tool_result_timing(
+                                        output, duration_ms
+                                    )
+                                    timing_stamped = True
+                                if (
+                                    approval_metadata
+                                    and (output.metadata or {}).get("tool_status")
+                                    != "denied"
+                                ):
+                                    tool_outputs[i] = replace(
+                                        tool_outputs[i],
+                                        metadata={
+                                            **(tool_outputs[i].metadata or {}),
+                                            "tool": tooluse.tool,
+                                            **approval_metadata,
+                                        },
+                                    )
                         if tool_exec.status not in (
                             ToolStatus.DENIED,
                             ToolStatus.FAILED,
@@ -3950,6 +3974,7 @@ def start_tool_execution(
                                         metadata={
                                             "tool": tooluse.tool,
                                             "tool_status": "failed",
+                                            **approval_metadata,
                                             **(
                                                 {"tool_call": call_index}
                                                 if call_index is not None

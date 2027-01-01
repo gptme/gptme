@@ -153,6 +153,17 @@ def systemd_path_line() -> str:
     return f'Environment="PATH={path}"'
 
 
+def systemd_exec_path(path: str) -> str:
+    """``path`` as the quoted program of an ``ExecStart=`` line.
+
+    systemd splits the line at spaces and expands ``%`` itself. A ``$`` in the
+    program name is left alone (``$$`` would name a folder with two).
+    """
+    for char, escaped in (("\\", "\\\\"), ('"', '\\"'), ("%", "%%")):
+        path = path.replace(char, escaped)
+    return f'"{path}"'
+
+
 class SystemdManager(ServiceManager):
     """Systemd service manager for Linux."""
 
@@ -195,6 +206,8 @@ class SystemdManager(ServiceManager):
             ]
         )
 
+        # A trailing slash keeps whitespace or a backslash in the workspace name
+        # away from the end of WorkingDirectory's line (trimmed or continued).
         # Service file content. The template's run script stops a session itself
         # after 50 minutes and records it; systemd must not kill it before that.
         service_content = f"""[Unit]
@@ -203,8 +216,8 @@ After=network.target
 
 [Service]
 Type=oneshot
-WorkingDirectory={workspace}
-ExecStart={workspace}/scripts/runs/autonomous/autonomous-run.sh
+WorkingDirectory={str(workspace).replace("%", "%%")}/
+ExecStart={systemd_exec_path(str(workspace / "scripts/runs/autonomous/autonomous-run.sh"))}
 {env_lines}
 TimeoutStartSec=3600
 

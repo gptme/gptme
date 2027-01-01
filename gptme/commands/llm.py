@@ -647,8 +647,10 @@ def cmd_tokens(ctx: CommandContext) -> None:
     )
 
     session = gather_session_costs()
-    conversation = gather_conversation_costs(ctx.manager.log.messages)
-    per_step = gather_per_step_costs(ctx.manager.log.messages)
+    # Not .log: after a compaction, that is a summary and what came after it.
+    messages = ctx.manager.history_log.messages
+    conversation = gather_conversation_costs(messages)
+    per_step = gather_per_step_costs(messages)
     display_costs(session, conversation, per_step=per_step)
 
 

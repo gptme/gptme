@@ -92,6 +92,7 @@ from ..config.models import (
     mcp_servers_by_name,
 )
 from ..config.user import (
+    InvalidConfigError,
     _back_up_before_reencoding,
     _parse_mcp_config,
     _read_config_text,
@@ -1580,9 +1581,11 @@ def api_sessions_list():
 
     Returns a snapshot of all in-memory sessions with basic metadata useful
     for the admin panel (session ID, conversation ID, model, message count,
-    generating status, elapsed time).
+    generating status, elapsed time). ``running_job_since`` is the start of the
+    newest shell command still running in the background, or null.
     """
     from ..dirs import get_logs_dir
+    from ..tools.shell_background import running_job_since
     from .api_v2_sessions import SessionManager
 
     now = datetime.now(tz=timezone.utc)
@@ -1607,6 +1610,8 @@ def api_sessions_list():
         if session.generating and session.generating_since:
             elapsed_seconds = (now - session.generating_since).total_seconds()
 
+        job_since = running_job_since(conversation_id) if conversation_id else None
+
         result.append(
             {
                 "id": session_id,
@@ -1617,6 +1622,11 @@ def api_sessions_list():
                 "elapsed_seconds": elapsed_seconds,
                 "created_at": session.created_at.isoformat(),
                 "last_activity": session.last_activity.isoformat(),
+                "running_job_since": (
+                    datetime.fromtimestamp(job_since, tz=timezone.utc).isoformat()
+                    if job_since is not None
+                    else None
+                ),
             }
         )
 
@@ -5485,7 +5495,11 @@ def _serve_agent_avatar(agent_path_str: str):
     from pathlib import Path
 
     agent_path = Path(agent_path_str)
-    project_config = get_project_config(agent_path, quiet=True)
+    try:
+        project_config = get_project_config(agent_path, quiet=True)
+    except InvalidConfigError as exc:
+        logger.warning("No avatar for %s: %s", agent_path, exc)
+        project_config = None
     if not project_config or not project_config.agent:
         return flask.jsonify({"error": "Agent not found"}), 404
 

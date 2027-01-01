@@ -345,10 +345,14 @@ export function removeMessage(id: string, timestamp: string) {
  * result) would leave its placeholder saying "Thinking...".
  */
 export function removeEmptyPlaceholder(id: string) {
-  const unanswered = [...(conversations$.get(id)?.data.log.peek() ?? [])]
+  showMainForLiveEvent(id); // same reason as setMessageStatus
+  const log$ = conversations$.get(id)?.data.log;
+  const log = log$?.peek() ?? [];
+  const unanswered = [...log]
     .reverse()
     .find((message) => 'isComplete' in message && !message.isComplete);
-  if (unanswered?.timestamp && unanswered.content === '') removeMessage(id, unanswered.timestamp);
+  // Not by timestamp: the prompt before it can be from the same millisecond.
+  if (unanswered?.content === '') log$?.splice(log.indexOf(unanswered), 1);
 }
 
 /** Steering messages the server accepted but has not added to the log yet. */

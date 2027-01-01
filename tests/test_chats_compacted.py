@@ -1,6 +1,7 @@
 """Commands about past chats see what was said before a compaction."""
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -9,9 +10,11 @@ from click.testing import CliRunner
 from gptme.cli.util import main
 from gptme.commands.base import CommandContext
 from gptme.commands.export import cmd_export
+from gptme.commands.snapshot import cmd_snapshot
 from gptme.dirs import get_logs_dir
 from gptme.logmanager import LogManager
 from gptme.message import Message
+from gptme.prompts.chat_history import prompt_chat_history
 
 
 @pytest.fixture
@@ -19,8 +22,9 @@ def compacted(tmp_path: Path, monkeypatch) -> LogManager:
     """A chat whose third message is only in the full history, not in the view."""
     monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
     m = LogManager.load(get_logs_dir() / "demo", create=True)
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    m.append(Message("system", "You are gptme.", quiet=True, timestamp=start))
     for role, text in [
-        ("system", "You are gptme."),
         ("user", "hello"),
         ("user", "the db is zebracode-42"),
     ]:
@@ -72,3 +76,30 @@ def test_export_command_has_the_whole_chat(compacted, tmp_path, mocker):
     out = tmp_path / "out.html"
     cmd_export(CommandContext([str(out)], str(out), compacted))
     assert "zebracode-42" in out.read_text(encoding="utf-8")
+
+
+def test_stats_count_the_whole_chat(compacted):
+    stats = json.loads(_run("stats", "demo", "--json"))
+    assert stats["messages"] == {"total": 4, "by_role": {"system": 1, "user": 3}}
+    assert stats["started"] == "2026-01-01T00:00:00+00:00"
+
+
+def test_snapshot_diff_counts_messages_across_a_compaction(
+    compacted, tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    n_before = len(compacted.full_log)
+    cmd_snapshot(CommandContext(["create"], "create", compacted))
+    sha = capsys.readouterr().out.split("Snapshot recorded: ")[1].split()[0]
+    compacted.create_view("compacted-002", [Message("system", "Shorter.")])
+    compacted.switch_view("compacted-002")
+    compacted.append(Message("user", "one more", quiet=True))
+    assert len(compacted.full_log) == n_before + 1
+    cmd_snapshot(CommandContext(["diff", sha], f"diff {sha}", compacted))
+    assert "+1 message since snapshot" in capsys.readouterr().out
+
+
+def test_chat_history_prompt_starts_with_the_first_request(compacted, monkeypatch):
+    monkeypatch.setenv("GPTME_CHAT_HISTORY", "true")
+    [msg] = prompt_chat_history()
+    assert "User: hello" in msg.content
