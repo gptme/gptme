@@ -132,3 +132,43 @@ def test_sign_in_and_network_errors_are_both_named(
         "srv: MCP OAuth failed: consent was denied\n"
         "The connection also failed: ConnectError: network refused"
     )
+
+
+def _refuse(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError("network refused", request=request)
+
+
+def _redirect(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(302, headers={"location": "https://other.example/hunter2"})
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        (_refuse, "ConnectError: network refused"),
+        (lambda request: httpx.Response(500), "answered 500 Internal Server Error"),
+        (_redirect, "answered 302 with a redirect to another origin or method"),
+    ],
+)
+def test_streamable_http_failure_is_named(
+    client: client_module.MCPClient,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: Any,
+    expected: str,
+) -> None:
+    """The SDK only cancels here, so the cause comes from gptme's own client."""
+    client.config.mcp.servers[0].transport = "streamable-http"
+    monkeypatch.setattr(
+        client_module,
+        "_StreamableHTTPClient",
+        partial(
+            client_module._StreamableHTTPClient, transport=httpx.MockTransport(answer)
+        ),
+    )
+    monkeypatch.setattr(client_module, "_diagnose_https_tls_failure", lambda url: None)
+    monkeypatch.setattr(client_module, "_diagnose_http_auth_failure", lambda *a: None)
+    with pytest.raises(RuntimeError) as raised:
+        client.connect("srv")
+    assert expected in str(raised.value)
+    assert "cancelled while connecting" not in str(raised.value)
+    assert "hunter2" not in str(raised.value)

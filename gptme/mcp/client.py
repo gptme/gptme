@@ -5,7 +5,6 @@ import logging
 import os
 import re
 import socket
-import ssl
 import threading
 import time
 from builtins import ExceptionGroup
@@ -39,7 +38,14 @@ from gptme.dirs import get_state_dir
 from gptme.util.output_scope import detach_output
 
 from .connectors import with_stored_secrets
-from .failure import leaf_errors
+from .failure import (
+    _TLS_VERIFICATION_MESSAGE,
+    _describe_http_error,
+    _http_auth_failure_message,
+    _is_tls_verification_error,
+    _www_authenticate_field,  # noqa: F401 - imported from here by the tests
+    leaf_errors,
+)
 from .imports import _session_workspace, needs_scrub, scrub_error
 from .oauth import (
     DEFAULT_FLOW_TIMEOUT_S,
@@ -233,6 +239,8 @@ class _StreamableHTTPClient(httpx.AsyncClient):
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._tool_status: asyncio.Future[int] | None = None
+        # How the last POST failed, for a connection the SDK only cancels.
+        self.post_error: httpx.HTTPError | None = None
 
     async def send(self, request: httpx.Request, **kwargs: Any) -> httpx.Response:
         # send() returns after HTTPX has finished handling auth, so an OAuth
@@ -257,7 +265,18 @@ class _StreamableHTTPClient(httpx.AsyncClient):
                 is_tool_request = (
                     isinstance(payload, dict) and payload.get("method") == "tools/call"
                 )
-        response = await super().send(request, **kwargs)
+        try:
+            response = await super().send(request, **kwargs)
+        except httpx.HTTPError as error:
+            if request.method == "POST":
+                self.post_error = error
+            raise
+        if request.method == "POST":
+            self.post_error = (
+                httpx.HTTPStatusError("", request=request, response=response)
+                if response.is_error
+                else None
+            )
         if (
             status is not None
             and not status.done()
@@ -349,29 +368,6 @@ def _is_connection_error(error: Exception) -> bool:
     )
 
 
-def _is_tls_verification_error(error: BaseException) -> bool:
-    """True if this exception (or a nested cause) is a TLS cert verify failure."""
-    seen: set[int] = set()
-    current: BaseException | None = error
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        if isinstance(current, ssl.SSLCertVerificationError):
-            return True
-        text = str(current).upper()
-        if "CERTIFICATE_VERIFY_FAILED" in text or "CERTIFICATE VERIFY FAILED" in text:
-            return True
-        current = current.__cause__ or current.__context__
-    return False
-
-
-_TLS_VERIFICATION_MESSAGE = (
-    "MCP HTTPS TLS verification failed: {reason}. Check the certificate's "
-    "validity and that its hostname matches the URL. If the certificate is "
-    "self-signed or issued by a private CA, set SSL_CERT_FILE to a CA bundle "
-    "that includes the issuing CA."
-)
-
-
 def _httpx_connects_directly(url: str) -> bool:
     """Whether httpx would connect to ``url`` without a proxy, per its own env rules.
 
@@ -428,43 +424,6 @@ def _diagnose_https_tls_failure(url: str) -> str | None:
             )
             return _TLS_VERIFICATION_MESSAGE.format(reason=reason)
         return None
-
-
-def _www_authenticate_field(header: str, field_name: str) -> str | None:
-    """Return a WWW-Authenticate parameter value, quoted or unquoted."""
-    # Consume whole quoted strings even for unrelated parameters, so a field
-    # name inside a realm/error description cannot masquerade as a parameter.
-    quoted = r'"(?:\\.|[^"\\])*"'
-    for match in re.finditer(
-        rf"(?:^|[\s,]){re.escape(field_name)}\s*=\s*"
-        rf'(?:({quoted})|([^\s,"]+))|{quoted}',
-        header,
-        re.IGNORECASE,
-    ):
-        if match.group(1) is not None:
-            return re.sub(r"\\(.)", r"\1", match.group(1)[1:-1])
-        if match.group(2) is not None:
-            return match.group(2)
-    return None
-
-
-_HTTP_AUTH_FAILURE_MESSAGE = (
-    "MCP HTTP authentication failed ({status}): the server rejected the request "
-    "before MCP initialization. {detail}"
-)
-_HTTP_AUTH_NO_OAUTH_DETAIL = (
-    "gptme sent only the configured [mcp.servers.headers] values (for example "
-    'Authorization = "Bearer <token>") and did not run the MCP OAuth '
-    "authorization-code flow."
-)
-_HTTP_AUTH_OAUTH_FAILED_DETAIL = (
-    "gptme ran the MCP OAuth authorization-code flow for this server and the "
-    "request was still rejected; the cached token may be expired, revoked, or "
-    "issued for a different resource."
-)
-_HTTP_OAUTH_METADATA_NOTE = (
-    " The server advertised OAuth protected-resource metadata in WWW-Authenticate."
-)
 
 
 def _refused_headers_note(error: Exception, headers: dict[str, str] | None) -> str:
@@ -578,43 +537,6 @@ def _diagnose_http_auth_failure(
     except (httpx.HTTPError, OSError):
         return None
     return _http_auth_failure_message(status, www_auth, oauth_attempted)
-
-
-def _http_auth_failure_message(
-    status: int, www_auth: str | None, oauth_attempted: bool
-) -> str | None:
-    if status not in (401, 403):
-        return None
-    message = _HTTP_AUTH_FAILURE_MESSAGE.format(
-        status=status,
-        detail=(
-            _HTTP_AUTH_OAUTH_FAILED_DETAIL
-            if oauth_attempted
-            else _HTTP_AUTH_NO_OAUTH_DETAIL
-        ),
-    )
-    if www_auth and _www_authenticate_field(www_auth, "resource_metadata"):
-        message += _HTTP_OAUTH_METADATA_NOTE
-    return message
-
-
-def _describe_http_error(error: BaseException, oauth_attempted: bool) -> str:
-    """Say why an HTTP connection failed, without the URL: it may hold a secret."""
-    if isinstance(error, httpx.HTTPStatusError):
-        response = error.response
-        return (
-            _http_auth_failure_message(
-                response.status_code,
-                response.headers.get("www-authenticate"),
-                oauth_attempted,
-            )
-            or (
-                f"the server answered {response.status_code} {response.reason_phrase}"
-            ).rstrip()
-        )
-    if _is_tls_verification_error(error):
-        return _TLS_VERIFICATION_MESSAGE.format(reason=error)
-    return f"{type(error).__name__}: {error}" if str(error) else type(error).__name__
 
 
 def content_item_text(
@@ -1342,6 +1264,10 @@ class MCPClient:
             )
             if auth_message:
                 raise RuntimeError(auth_message) from None
+            failed = cast("_StreamableHTTPClient | None", self._streamable_http_client)
+            if failed is not None and failed.post_error is not None:
+                reason = _describe_http_error(failed.post_error, auth is not None)
+                raise RuntimeError(f"MCP connection failed: {reason}") from None
             raise RuntimeError(
                 "MCP connection failed before initialization: the HTTP transport "
                 "cancelled while connecting, which discards the underlying HTTP "
