@@ -35,6 +35,7 @@ import site
 import sys
 import tempfile
 import threading
+import traceback
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -780,6 +781,9 @@ def _new_ipython():
     shell = Shell(displayhook_class=ResultDisplayHook)
     shell.colors = "NoColor"
     shell.push(registered_functions)
+    # IPython's own exit/quit need a terminal app and fail here with an
+    # AttributeError. The cell ends, the session stays.
+    shell.push({"exit": sys.exit, "quit": sys.exit})
     shell.gptme_messages = []
     shell.ast_transformers.append(_ShowMessages())
     return shell
@@ -1297,6 +1301,30 @@ def _execute_python_kernel(code: str) -> Generator[Message, None, None]:
     )
 
 
+def _cell_line(error: BaseException) -> int | None:
+    """The line of the cell that raised ``error``, directly or in what it called.
+
+    The innermost frame is often in a library, and its line number means nothing
+    to someone who reads the cell.
+    """
+    cell = line = None
+    for frame, lineno in traceback.walk_tb(error.__traceback__):
+        filename = frame.f_code.co_filename
+        if cell is None and filename.startswith("<ipython-input-"):
+            cell = filename
+        if cell is not None and filename == cell:
+            line = lineno
+    return line
+
+
+def _str_or_error(value: object) -> str:
+    """``str(value)``, or why there is none: it must not cost the cell's output."""
+    try:
+        return str(value)
+    except Exception as e:
+        return f"<{type(value).__name__} object, str() raised {type(e).__name__}>"
+
+
 def execute_python(
     code: str | None,
     args: list[str] | None,
@@ -1480,7 +1508,7 @@ def execute_python(
             # Cap large stdout
             captured_stdout = _cap_output(captured_stdout)
             output += md_codeblock("stdout", captured_stdout.rstrip()) + "\n\n"
-        result_str = str(result.result)
+        result_str = _str_or_error(result.result)
         # Cap large result representations
         result_str = _cap_output(result_str)
         result_output = f"Result:\n{md_codeblock('', result_str)}\n\n"
@@ -1496,20 +1524,17 @@ def execute_python(
         captured_stderr = _cap_output(captured_stderr)
         output += md_codeblock("stderr", captured_stderr.rstrip()) + "\n\n"
     if result.error_in_exec:
-        tb = result.error_in_exec.__traceback__
-        while tb and tb.tb_next:
-            tb = tb.tb_next
-        if tb:
-            exception_output = (
-                f"Exception during execution on line {tb.tb_lineno}:\n"
-                f"  {result.error_in_exec.__class__.__name__}: "
-                f"{_cap_output(str(result.error_in_exec))}"
-            )
-            output += exception_output
-            # Do NOT add to terminal_output: the live IPython stream already
-            # shows the full traceback (including the exception message) in the
-            # foreground. Adding a synthesized summary here would produce an
-            # extra duplicate occurrence in non-live replay contexts.
+        line = _cell_line(result.error_in_exec)
+        where = f" on line {line}" if line else ""
+        output += (
+            f"Exception during execution{where}:\n"
+            f"  {result.error_in_exec.__class__.__name__}: "
+            f"{_cap_output(_str_or_error(result.error_in_exec))}"
+        )
+        # Do NOT add to terminal_output: the live IPython stream already
+        # shows the full traceback (including the exception message) in the
+        # foreground. Adding a synthesized summary here would produce an
+        # extra duplicate occurrence in non-live replay contexts.
 
     # strip terminal control sequences: colors are disabled at the source via
     # NO_COLOR=1 and IPython's NoColor setting, but libraries may still emit them,
