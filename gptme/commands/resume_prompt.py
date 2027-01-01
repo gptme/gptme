@@ -3,8 +3,8 @@
 A resume keeps the persisted system prompt, which names the model and tool
 format the conversation was created with. ``-m <other-model>`` switches both,
 so the frontend appends a fresh prompt generation, as ``/model`` does. An
-explicit ``--system`` or tool choice that differs from the conversation's own
-does the same.
+explicit ``--system``, ``--context``, ``--no-workspace``, agent profile or
+tool choice that differs from the conversation's own does the same.
 """
 
 import logging
@@ -35,6 +35,10 @@ class ResumePromptArgs:
     # Whether this run chose the conversation's tools (``--tools``,
     # ``--agent-profile``). About the run, not the prompt, so it is not recorded.
     tools_given: bool = field(default=False, compare=False)
+    # Likewise for ``--context``/``--no-workspace`` typed for this run.
+    context_given: bool = field(default=False, compare=False)
+    # The ``--agent-profile`` typed for this run.
+    profile_given: str | None = field(default=None, compare=False)
 
 
 def stamp_prompt_args(
@@ -45,7 +49,8 @@ def stamp_prompt_args(
         return messages
     first = messages[0]
     prompt_args = asdict(args)
-    del prompt_args["tools_given"]
+    for about_the_run in ("tools_given", "context_given", "profile_given"):
+        del prompt_args[about_the_run]
     metadata: MessageMetadata = {
         **(first.metadata or {}),
         "prompt_args": {**prompt_args, "source": "cli"},
@@ -140,6 +145,18 @@ def _prompt_has_other_tools(log: "Iterable[Message]") -> bool:
     return True
 
 
+def _prompt_has_other_profile(log: "Iterable[Message]", profile: str) -> bool:
+    """Whether the newest startup prompt in ``log`` was made with another profile.
+
+    A prompt from before the profile was stamped counts as another one.
+    """
+    for msg in reversed(list(log)):
+        meta = msg.metadata or {}
+        if "prompt_tool_format" in meta:
+            return meta.get("prompt_profile") != profile
+    return True
+
+
 def undo_unfinished_model_switch() -> None:
     """Put the saved chat config back if a ``-m`` switch never took effect.
 
@@ -189,14 +206,21 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
     # Repeating the recorded --system changes nothing. One that was never recorded
     # replaces the prompt once: gptme.toml may have changed since, so its value
     # does not tell which prompt the conversation has.
-    saved = saved_prompt_args(
-        manager.log, chat_system_prompt=config.chat.system_prompt
-    ).system_prompt
-    other_system = bool(args.system_prompt) and args.system_prompt != saved
+    saved = saved_prompt_args(manager.log, chat_system_prompt=config.chat.system_prompt)
+    other_system = (
+        bool(args.system_prompt) and args.system_prompt != saved.system_prompt
+    )
+    other_context = args.context_given and (
+        (args.context_mode, args.context_include)
+        != (saved.context_mode, saved.context_include)
+    )
     other_tools = args.tools_given and _prompt_has_other_tools(manager.log)
-    if not (other_system or other_tools) and not _prompt_is_stale(
-        manager.log, full_model, tool_format, fallback=fallback
-    ):
+    other_profile = bool(args.profile_given) and _prompt_has_other_profile(
+        manager.log, args.profile_given or ""
+    )
+    if not (
+        other_system or other_context or other_tools or other_profile
+    ) and not _prompt_is_stale(manager.log, full_model, tool_format, fallback=fallback):
         project = config.project
         if not args.system_prompt and project and project.system == "full-noexamples":
             logger.warning(

@@ -1728,9 +1728,9 @@ def main(
     if is_existing_conversation:
         logger.debug("Existing conversation found, skipping initial prompt generation")
         initial_msgs = []
-        # With -m, another --system or other tools, chat() appends a replacement
-        # prompt, from this run's prompt choices or else the recorded ones.
-        # GPTME_PROMPT_SYSTEM doesn't count: the environment never changes a
+        # With -m, another --system, context, profile or tools, chat() appends a
+        # replacement prompt, from this run's prompt choices or else the recorded
+        # ones. GPTME_PROMPT_SYSTEM doesn't count: the environment never changes a
         # resumed conversation for good.
         system_from_flag = (
             ctx.get_parameter_source("prompt_system") == ParameterSource.COMMANDLINE
@@ -1743,6 +1743,11 @@ def main(
                 ctx.get_parameter_source(param) == ParameterSource.COMMANDLINE
                 for param in ("tool_allowlist", "agent_profile")
             ),
+            context_given=any(
+                ctx.get_parameter_source(param) == ParameterSource.COMMANDLINE
+                for param in ("context_include", "no_workspace")
+            ),
+            profile_given=persisted_agent_profile,
         )
         # Re-apply the profile's system prompt on resume: the persisted log has no
         # profile message when first created without a profile (or with an older
@@ -1753,7 +1758,8 @@ def main(
         # the application idempotent across resumes without content sniffing.
         # A profile that only GPTME_AGENT_PROFILE selected is for this run:
         # ``run_scope`` keeps the saved message from reaching later runs.
-        if selected_profile and selected_profile.system_prompt:
+        # A profile without a prompt of its own only has to end an earlier one's.
+        if selected_profile:
             this_run_only = (
                 bool(agent_profile)
                 and persisted_agent_profile is None
@@ -1762,11 +1768,20 @@ def main(
             resume_msgs = [
                 Message(
                     "system",
-                    f"# Agent Profile: {selected_profile.name}\n\n{selected_profile.system_prompt}",
+                    f"# Agent Profile: {selected_profile.name}\n\n"
+                    + (
+                        selected_profile.system_prompt
+                        or "This profile adds no instructions."
+                    ),
                     hide=True,
                     pinned=True,
                     metadata={
                         "resume_key": "agent_profile",
+                        **(
+                            {}
+                            if selected_profile.system_prompt
+                            else {"resume_only_replaces": True}
+                        ),
                         **({"run_scope": RUN_SCOPE} if this_run_only else {}),
                     },
                 )

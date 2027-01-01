@@ -1251,3 +1251,76 @@ def test_first_start_that_works_on_another_model_keeps_that_model(tmp_path):
     retry = _run_cli(tmp_path, "-m", "mock/echo", "hi")
     assert retry.returncode == 0, retry.stderr
     assert _saved(logdir)["model"] == "mock/echo"
+
+
+# --- --no-workspace, --context and --agent-profile on resume ---
+
+
+def test_cli_resume_applies_no_workspace_and_context(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "AGENTS.md").write_text("WORKSPACE-MARKER\n")
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi")
+    assert first.returncode == 0, first.stderr
+    assert "WORKSPACE-MARKER" in _provider_context(tmp_path)
+
+    # The environment never changes a resumed conversation for good.
+    env = _run_cli(tmp_path, "again", extra_env={"GPTME_NO_WORKSPACE": "1"})
+    assert env.returncode == 0, env.stderr
+    assert _generations(_log_rows(tmp_path)) == []
+
+    without = _run_cli(tmp_path, "--no-workspace", "again")
+    assert without.returncode == 0, without.stderr
+    assert "WORKSPACE-MARKER" not in _provider_context(tmp_path)
+    assert _newest_prompt_is_marked_no_workspace(tmp_path)
+
+    # It stays that way, and repeating the flag changes nothing.
+    for args in ([], ["--no-workspace"]):
+        same = _run_cli(tmp_path, *args, "again")
+        assert same.returncode == 0, same.stderr
+        assert len(_generations(_log_rows(tmp_path))) == 1
+
+    back = _run_cli(tmp_path, "--context", "files", "again")
+    assert back.returncode == 0, back.stderr
+    assert "WORKSPACE-MARKER" in _provider_context(tmp_path)
+
+
+@pytest.mark.parametrize("applied", ["at the start", "on a resume"])
+def test_cli_resume_can_leave_a_profile(tmp_path, applied):
+    explorer = ["--agent-profile", "explorer"]
+    start = explorer if applied == "at the start" else []
+    first = _run_cli(tmp_path, "-m", "mock/echo", *start, "hi", tools=None)
+    assert first.returncode == 0, first.stderr
+    if not start:
+        second = _run_cli(tmp_path, *explorer, "hi", tools=None)
+        assert second.returncode == 0, second.stderr
+    assert "EXPLORER mode" in _provider_context(tmp_path)
+    logdir = tmp_path / "logs" / "resume-fmt"
+    assert _saved(logdir)["tools"] == ["read", "chats"]
+
+    default = ["--agent-profile", "default"]
+    left = _run_cli(tmp_path, *default, "again", tools=None)
+    assert left.returncode == 0, left.stderr
+    context = _provider_context(tmp_path)
+    assert "EXPLORER mode" not in context
+    assert "## save" in context
+    gens = _generations(_log_rows(tmp_path))
+
+    for args in ([], default):
+        same = _run_cli(tmp_path, *args, "once more", tools=None)
+        assert same.returncode == 0, same.stderr
+        assert "EXPLORER mode" not in _provider_context(tmp_path)
+        assert _generations(_log_rows(tmp_path)) == gens
+
+
+def test_cli_resume_leaving_a_profile_keeps_tools_chosen_by_hand(tmp_path):
+    explorer = ["--agent-profile", "explorer"]
+    first = _run_cli(tmp_path, "-m", "mock/echo", *explorer, "hi", tools="read")
+    assert first.returncode == 0, first.stderr
+
+    left = _run_cli(tmp_path, "--agent-profile", "default", "again", tools=None)
+    assert left.returncode == 0, left.stderr
+    context = _provider_context(tmp_path)
+    assert "EXPLORER mode" not in context
+    assert "## save" not in context
+    assert _saved(tmp_path / "logs" / "resume-fmt")["tools"] == ["read"]

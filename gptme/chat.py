@@ -309,6 +309,9 @@ def _apply_resume_msgs(manager: LogManager, resume_msgs: list[Message]) -> None:
         )
         if latest is not None and latest.content == content:
             continue
+        # Nothing of its own to say: needed only where an earlier one still applies.
+        if latest is None and (msg.metadata or {}).get("resume_only_replaces"):
+            continue
 
         # Already part of the persisted startup prompt (exact match only)?
         # Substring matching is intentionally avoided: a profile edit that

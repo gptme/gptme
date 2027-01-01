@@ -15,6 +15,7 @@ import click
 
 from ..context.config import parse_context_budget
 from ..dirs import create_logs_dir
+from ..profiles import get_profile
 from ..tools import (
     ToolSettingError,
     get_available_tools,
@@ -325,6 +326,14 @@ def setup_config_from_cli(
     # Saved tools of a resumed conversation; [] (saved --tools none) is a real
     # choice and must stay distinct from None (never set).
     saved_tools = existing_chat_config.tools if existing_chat_config else None
+    left_profile_tools = False
+    if tool_allowlist is None and existing_chat_config and agent_profile:
+        # Leaving a profile for one that names no tools: the saved list is the old
+        # profile's, not a choice of this conversation.
+        old_name = existing_chat_config.agent_profile
+        old = get_profile(old_name) if old_name and old_name != agent_profile else None
+        if old and old.tools is not None and saved_tools == old.tools:
+            saved_tools, left_profile_tools = None, True
     # TOOL_ALLOWLIST (env or [env]) is documented to accept the same syntax as
     # --tools ("+x", "-x", "none"), so parse it with the same parser. It still
     # ranks below the CLI flag and below a resumed conversation's tools.
@@ -544,6 +553,7 @@ def setup_config_from_cli(
         config.chat.tools is None
         or tool_allowlist is not None
         or persist_relative_spec is not None
+        or left_profile_tools
     ):
         config.chat.tools = _normalize_tool_allowlist(resolved_tool_allowlist)
         if saved_additions:
