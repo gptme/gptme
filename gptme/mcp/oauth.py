@@ -845,7 +845,10 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         self._sent_access_token: str | None = None
         # Whether the holder of _flow_lock waits for a resource response.
         self._resource_in_flight = False
+        # The refresh token the server refused, and the access token stored
+        # with it then. Not sent again while the stored pair is the same.
         self._refused_refresh_token: str | None = None
+        self._refused_access_token: str | None = None
 
     async def _load_stored_sign_in(self) -> None:
         """Take over the stored tokens: another session may have renewed them.
@@ -856,6 +859,15 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         stored = await self.context.storage.get_tokens()
         info = await self.context.storage.get_client_info()
         if info:
+            if stored is not None and (
+                stored.refresh_token != self._refused_refresh_token
+                or stored.access_token != self._refused_access_token
+            ):
+                # Another session saved a sign-in since the refusal. A server
+                # that keeps refresh tokens may have renewed with the refused
+                # one, so it gets one more try, as after a takeover (#8191).
+                self._refused_refresh_token = None
+                self._refused_access_token = None
             current = self.context.current_tokens
             if (
                 stored is None
@@ -936,6 +948,7 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
             self.context.storage = storage
         if 400 <= response.status_code < 500 and response.status_code != 429:
             self._refused_refresh_token = self._sent_refresh_token
+            self._refused_access_token = self._sent_access_token
             return await self._take_over_renewed_sign_in()
         return refreshed
 
