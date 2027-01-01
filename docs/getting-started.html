@@ -650,6 +650,22 @@
   <section id="getting-started">
 <h1>Getting Started<a class="headerlink" href="#getting-started" title="Link to this heading">#</a></h1>
 <p>This guide will help you get started with gptme.</p>
+<div class="admonition important">
+<p class="admonition-title">Important</p>
+<p>gptme runs commands and edits files on your computer, with your permissions.
+With default confirmation settings at a terminal, it asks before it runs a command
+or changes a file, except for commands that only read, such as <code class="docutils literal notranslate"><span class="pre">ls</span></code>.
+It does <strong>not</strong> ask with <code class="docutils literal notranslate"><span class="pre">-y</span></code> or <code class="docutils literal notranslate"><span class="pre">-n</span></code>. Supplying a prompt without a terminal,
+as in a script, CI or another agent’s shell, also skips confirmations when stdin
+supplies no text. Nonempty piped input follows the interactive path instead;
+do not rely on scripts asking. Redirecting stdin
+from an empty file or <code class="docutils literal notranslate"><span class="pre">/dev/null</span></code> also disables confirmations for a supplied
+prompt, even when launched at a terminal. Saved confirmation settings and
+<code class="docutils literal notranslate"><span class="pre">GPTME_NO_CONFIRM</span></code>/<code class="docutils literal notranslate"><span class="pre">GPTME_NON_INTERACTIVE</span></code> can also disable asking.</p>
+<p>For a first try, use an empty folder or a copy of your files. The folder is only a
+starting point and doesn’t lock gptme in; <a class="reference internal" href="docker.html"><span class="doc">Docker</span></a> does. More in
+<a class="reference internal" href="security.html"><span class="doc">Security</span></a>.</p>
+</div>
 <section id="installation">
 <h2>Installation<a class="headerlink" href="#installation" title="Link to this heading">#</a></h2>
 <p>The quickest way to install gptme is with the one-line installer:</p>
@@ -711,7 +727,14 @@ What changed is in the <a class="reference internal" href="changelog.html"><span
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>gptme
 </pre></div>
 </div>
-<p>This will start an interactive chat session with the AI assistant.</p>
+<p>This will start an interactive chat session with the AI assistant. With the
+default confirmation settings in a terminal, gptme previews a command and asks
+before running it, for example:</p>
+<div class="highlight-text notranslate"><div class="highlight"><pre><span></span>Execute shell? [Y/n/c/e/a/?]
+</pre></div>
+</div>
+<p>Read the preview first: <code class="docutils literal notranslate"><span class="pre">y</span></code> or Enter runs it, <code class="docutils literal notranslate"><span class="pre">n</span></code> declines it, and <code class="docutils literal notranslate"><span class="pre">?</span></code>
+explains the other choices. Read-only commands can run without asking.</p>
 <p>If no <a class="reference internal" href="providers.html"><span class="doc">LLM provider</span></a> is configured in the environment or
 <a class="reference internal" href="config.html"><span class="doc">configuration</span></a>, gptme first asks how you want to connect: a
 browser sign-in (ChatGPT Plus/Pro, SuperGrok, OpenRouter), gptme.ai device
@@ -732,7 +755,10 @@ still repairs a corrupted config file, keeping a timestamped backup.</p>
 </section>
 <section id="quick-examples">
 <h2>Quick Examples<a class="headerlink" href="#quick-examples" title="Link to this heading">#</a></h2>
-<p>Here are some compelling examples to get you started:</p>
+<p>With the default confirmation settings, the piped examples below still ask before
+running commands when typed at a terminal. Piping stdin alone does not mean
+non-interactive mode. Do not assume the same when launching from a script or
+another agent: see the confirmation warning above.</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Create applications and games</span>
 gptme<span class="w"> </span><span class="s1">'write a web app to particles.html which shows off an impressive and colorful particle effect using three.js'</span>
 gptme<span class="w"> </span><span class="s1">'create a performant n-body simulation in rust'</span>
@@ -830,9 +856,19 @@ On an already configured installation, you can instead run
 <p>Both sign-in paths save gptme’s recommended OpenRouter model as your default,
 and that model is <strong>not free</strong>: requests to it use OpenRouter credits. If
 setup drops you into a chat, exit it without sending
-a message. Then pass the free router explicitly with <code class="docutils literal notranslate"><span class="pre">-m</span></code> as shown below,
-or set it as <code class="docutils literal notranslate"><span class="pre">[models].default</span></code> in your <a class="reference internal" href="config.html"><span class="doc">configuration</span></a>.</p>
+a message. Then pass the free router explicitly with <code class="docutils literal notranslate"><span class="pre">-m</span></code> as shown below.
+Forgetting <code class="docutils literal notranslate"><span class="pre">-m</span></code> in a new session can consume your OpenRouter credits, or
+fail if your account cannot pay for the request.</p>
 </div>
+<p>To make the free router the default for new sessions, set <code class="docutils literal notranslate"><span class="pre">default</span></code> under
+<code class="docutils literal notranslate"><span class="pre">[models]</span></code> in <code class="docutils literal notranslate"><span class="pre">~/.config/gptme/config.toml</span></code> (edit the existing section if
+present):</p>
+<div class="highlight-toml notranslate"><div class="highlight"><pre><span></span><span class="k">[models]</span>
+<span class="n">default</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"openrouter/openrouter/free"</span>
+</pre></div>
+</div>
+<p>Explicit model flags, saved chat models, and environment/workspace model
+settings can override this global default; see <a class="reference internal" href="config.html#how-model-selection-works"><span class="std std-ref">How model selection works</span></a>.</p>
 <p>Then use the free router:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># OpenRouter model id is openrouter/free</span>
 gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>openrouter/openrouter/free

@@ -432,6 +432,19 @@ gptme service init --name Ada --work-dir ~/ada --timer-schedule hourly --force
 <li>🏆 Advanced evals for testing frontier capabilities</li>
 </ul>
 <h2 id="-getting-started" class="group relative"><a class="absolute -left-[1.1em] font-normal text-muted opacity-0 group-hover:opacity-100" href="#-getting-started" aria-hidden="true" tabindex="-1">#</a>🚀 Getting Started</h2>
+<blockquote>
+<p>[!IMPORTANT]
+gptme runs commands and edits files on your computer, with your permissions.
+With default confirmation settings at a terminal, it asks before it runs a command or changes a file, except for commands that only read, such as <code>ls</code>.
+It does <strong>not</strong> ask with <code>-y</code> or <code>-n</code>. Supplying a prompt without a terminal, as in a script,
+CI or another agent's shell, also skips confirmations when stdin supplies no text.
+Nonempty piped input follows the interactive path instead; do not rely on scripts asking.
+Redirecting stdin from an empty file
+or <code>/dev/null</code> also disables confirmations for a supplied prompt, even when launched at a terminal.
+Saved confirmation settings and <code>GPTME_NO_CONFIRM</code>/<code>GPTME_NON_INTERACTIVE</code> can also disable asking.
+For a first try, use an empty folder or a copy of your files. The folder is only a starting point and
+doesn't lock gptme in; <a href="https://gptme.org/docs/docker.html">Docker</a> does. More in <a href="https://gptme.org/docs/security.html">Security</a>.</p>
+</blockquote>
 <h3 id="prerequisites" class="group relative"><a class="absolute -left-[1.1em] font-normal text-muted opacity-0 group-hover:opacity-100" href="#prerequisites" aria-hidden="true" tabindex="-1">#</a>Prerequisites</h3>
 <ul>
 <li>Python 3.11.5 or newer</li>
@@ -439,9 +452,14 @@ gptme service init --name Ada --work-dir ~/ada --timer-schedule hourly --force
 <li>Fastest no-credit-card path: start <code>gptme</code>, choose <strong>OpenRouter</strong> in the
 startup provider setup (browser OAuth), then run
 <code>gptme "hello" -m openrouter/openrouter/free</code>. On an existing setup, use
-<code>/account setup openrouter</code> inside a session. Sign-in saves a paid
-default model, so keep the <code>-m</code> flag (or set <code>[models].default</code>). See
-<a href="https://gptme.org/docs/getting-started.html">Getting Started</a>.</li>
+<code>/account setup openrouter</code> inside a session. Sign-in saves a <strong>paid</strong>
+default model: forgetting <code>-m</code> in a new session can consume OpenRouter
+credits, or fail if your account cannot pay for the request. To avoid
+relying on the flag, set <code>[models].default</code> to
+<code>"openrouter/openrouter/free"</code> in <code>~/.config/gptme/config.toml</code>.
+Explicit model flags, saved chat models, and environment/workspace model
+settings can override it; see <a href="https://gptme.org/docs/config.html#how-model-selection-works">model selection</a>.
+See <a href="https://gptme.org/docs/getting-started.html">Getting Started</a> for the full setup.</li>
 <li>Subscriptions work too: sign in with your ChatGPT Plus/Pro or SuperGrok plan
 via <code>gptme-auth openai-subscription</code> or <code>gptme-auth grok-subscription</code>,
 no API key needed (see <a href="https://gptme.org/docs/providers.html">providers docs</a>).</li>
@@ -473,8 +491,18 @@ uv tool install 'git+https://github.com/gptme/gptme.git[all]'
 <h3 id="quick-start" class="group relative"><a class="absolute -left-[1.1em] font-normal text-muted opacity-0 group-hover:opacity-100" href="#quick-start" aria-hidden="true" tabindex="-1">#</a>Quick Start</h3>
 <pre><code class="language-sh">gptme
 </code></pre>
-<p>You'll be greeted with a prompt. Type your request and gptme will respond, using tools as needed.</p>
+<p>You'll be greeted with a prompt. Type your request and gptme will respond, using tools as needed.
+With the default confirmation settings in a terminal, it previews a command and
+asks before running it, for example:</p>
+<pre><code class="language-text">Execute shell? [Y/n/c/e/a/?]
+</code></pre>
+<p>Read the preview first: <code>y</code> or Enter runs it, <code>n</code> declines it, and <code>?</code> explains
+the other choices. Read-only commands can run without asking.</p>
 <h3 id="example-commands" class="group relative"><a class="absolute -left-[1.1em] font-normal text-muted opacity-0 group-hover:opacity-100" href="#example-commands" aria-hidden="true" tabindex="-1">#</a>Example Commands</h3>
+<p>With the default confirmation settings, the piped examples below still ask before
+running commands when typed at a terminal. Piping stdin alone does not mean
+non-interactive mode. Do not assume the same when launching from a script or
+another agent: see the confirmation warning above.</p>
 <pre><code class="language-sh"># Create a particle effect visualization
 gptme 'write an impressive and colorful particle effect using three.js to particles.html'
 
