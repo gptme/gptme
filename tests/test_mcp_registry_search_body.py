@@ -75,3 +75,15 @@ def test_valid_object_search_body_still_works():
     assert all_results[0].name == "io.github.example/demo"
     assert exact is not None and exact.name == "io.github.example/demo"
     assert details is not None and details.name == "io.github.example/demo"
+
+
+def _names(servers: object) -> list[str]:
+    with patch("requests.get", return_value=_mock_response({"servers": servers})):
+        return [s.name for s in MCPRegistry().search_official_registry("demo")]
+
+
+def test_one_unusable_field_does_not_hide_the_other_servers():
+    good = {"server": {"name": "io.example/good"}}
+    bad = {"server": {"name": "io.example/bad", "remotes": 1, "packages": 1}}
+    assert _names([bad, good]) == ["io.example/bad", "io.example/good"]
+    assert _names(5) == []

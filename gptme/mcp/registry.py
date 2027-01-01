@@ -66,6 +66,13 @@ def _string_list(value: object) -> list[str]:
     return [item for item in value if isinstance(item, str)]
 
 
+def _dict_list(value: object) -> list[dict[str, Any]]:
+    """A registry list field as objects; the same rules as `_string_list`."""
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
+
+
 def package_command(
     package: dict[str, Any], *, require_version: bool = False
 ) -> tuple[str, list[str]]:
@@ -575,11 +582,9 @@ class MCPRegistry:
             results = []
 
             # The API returns servers in a 'servers' array
-            servers = data.get("servers") or []
+            servers = _dict_list(data.get("servers"))
 
             for item in servers:
-                if not isinstance(item, dict):
-                    continue
                 # The actual server data is nested under a 'server' key
                 server_data = item.get("server")
                 if not isinstance(server_data, dict):
@@ -602,12 +607,7 @@ class MCPRegistry:
                     repository = str(repo_info) if repo_info else ""
 
                 # Extract package information (for installation)
-                packages = server_data.get("packages", [])
-                packages = (
-                    [package for package in packages if isinstance(package, dict)]
-                    if isinstance(packages, list)
-                    else []
-                )
+                packages = _dict_list(server_data.get("packages"))
                 command = ""
                 args: list[str] = []
                 server_url = ""
@@ -657,9 +657,7 @@ class MCPRegistry:
 
                 # Keep the package command when both installation options exist.
                 if not command:
-                    for remote in server_data.get("remotes", []) or []:
-                        if not isinstance(remote, dict):
-                            continue
+                    for remote in _dict_list(server_data.get("remotes")):
                         resolved = _resolve_remote(remote, name)
                         if resolved is None:
                             continue
