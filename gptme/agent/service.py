@@ -356,7 +356,8 @@ WantedBy=timers.target
         result = self._run_systemctl(
             "show",
             f"gptme-agent-{name}.service",
-            "--property=ActiveState,SubState,MainPID,ExecMainExitTimestamp,ExecMainStatus",
+            "--property=LoadState,ActiveState,SubState,MainPID,"
+            "ExecMainExitTimestamp,ExecMainStatus",
         )
         if result.returncode != 0:
             return None
@@ -366,6 +367,9 @@ WantedBy=timers.target
             for line in result.stdout.strip().split("\n")
             if "=" in line
         )
+        # `systemctl show` succeeds for a unit that doesn't exist, too
+        if props.get("LoadState") == "not-found":
+            return None
 
         # Check timer
         timer_result = self._run_systemctl(
