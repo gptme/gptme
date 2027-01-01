@@ -122,14 +122,17 @@ def changed_paths(root: Path, base: str, head: str) -> dict[str, str]:
     return {parts[i + 1]: parts[i][0] for i in range(0, len(parts) - 1, 2)}
 
 
-def new_test_names(root: Path, base: str, head: str, files: list[str]) -> set[str]:
-    """Names of test functions whose ``def`` line the PR adds."""
-    if not files:
-        return set()
-    diff = _git(root, "diff", "-U0", f"{base}...{head}", "--", *files).decode(
-        errors="replace"
-    )
-    return set(_NEW_TEST_RE.findall(diff))
+def new_test_names(
+    root: Path, base: str, head: str, files: list[str]
+) -> set[tuple[str, str]]:
+    """``(module, name)`` of each test function whose ``def`` line the PR adds."""
+    names = set()
+    for file in files:
+        diff = _git(root, "diff", "-U0", f"{base}...{head}", "--", file)
+        module = file.removesuffix(".py").replace("/", ".")
+        for name in _NEW_TEST_RE.findall(diff.decode(errors="replace")):
+            names.add((module, name))
+    return names
 
 
 @dataclass
@@ -367,7 +370,7 @@ class Result:
     base_sha: str = ""
     head: Run | None = None
     without_fix: Run | None = None
-    new_tests: set[str] = field(default_factory=set)
+    new_tests: set[tuple[str, str]] = field(default_factory=set)
     #: Tests that pass with the fix and fail without it.
     caught: list[str] = field(default_factory=list)
     note: str = ""
@@ -480,8 +483,14 @@ def _describe(run: Run | None) -> str:
     return ", ".join(parts)
 
 
-def _test_name(test_id: str) -> str:
-    return test_id.rsplit("::", 1)[-1].split("[", 1)[0]
+def _is_new(test_id: str, new_tests: set[tuple[str, str]]) -> bool:
+    """Whether the PR adds this test; its id is ``module[.Class]::name[params]``."""
+    classname, _, name = test_id.partition("::")
+    name = name.split("[", 1)[0]
+    return any(
+        name == new and f"{classname}.".startswith(f"{module}.")
+        for module, new in new_tests
+    )
 
 
 def render(result: Result, max_list: int = 15) -> str:
@@ -502,15 +511,13 @@ def render(result: Result, max_list: int = 15) -> str:
     if result.caught:
         lines += ["Failing without the fix, passing with it:", ""]
         for test_id in result.caught[:max_list]:
-            new = (
-                " (added by this PR)" if _test_name(test_id) in result.new_tests else ""
-            )
+            new = " (added by this PR)" if _is_new(test_id, result.new_tests) else ""
             lines.append(f"- `{test_id}`{new}")
         if len(result.caught) > max_list:
             lines.append(f"- ... and {len(result.caught) - max_list} more")
         lines.append("")
         if result.new_tests and not any(
-            _test_name(t) in result.new_tests for t in result.caught
+            _is_new(t, result.new_tests) for t in result.caught
         ):
             lines += [
                 "None of the tests this PR adds is among them: check that the new "
