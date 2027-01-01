@@ -108,8 +108,10 @@ class Shadow:
         the folder like any other once the index has an entry below it, so add a
         placeholder there. ``git add -A`` drops it again, as no such file exists.
 
-        The folder's files stay in the index, so later snapshots keep saving them
-        after its first commit too.
+        Files of the folder that are staged here stay in the index, so later
+        snapshots keep saving it after its first commit too. A folder that was
+        empty until that commit has no such entry: git then records only the
+        commit, see :meth:`separate_repos`.
         """
         seeded: set[str] = set()
         while True:
