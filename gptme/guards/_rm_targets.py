@@ -118,16 +118,21 @@ def _unquote(word: str) -> str:
     return _PIECE_RE.sub(piece, _HOME_VARIABLE_RE.sub("$HOME", word))
 
 
+def _normal(path: str) -> str:
+    """`normpath`, but `//home/sam` is `/home/sam` too: it keeps two slashes in front."""
+    return re.sub(r"^//", "/", posixpath.normpath(path))
+
+
 def _is_everything(target: str) -> bool:
     """Whether the target is `/`, a home folder, a folder above it, all that is in
     one of them, or a bare `*`."""
-    home = posixpath.normpath(os.path.expanduser("~").replace("\\", "/"))
+    home = _normal(os.path.expanduser("~").replace("\\", "/"))
     homes = [home]
     path = _HOME_VARIABLE_RE.sub(lambda _: home, target)
     if tilde := _TILDE_RE.match(path):
         # `~name` is somebody's home folder, whether this computer knows them or not.
         owner = os.path.expanduser(tilde[0]).replace("\\", "/")
-        homes.append(posixpath.normpath(owner))
+        homes.append(_normal(owner))
         path = owner + path[tilde.end() :]
     path = path.rstrip("/") or path[:1]
     while _TAKES_ALL_RE.fullmatch(posixpath.basename(path)):
@@ -136,8 +141,8 @@ def _is_everything(target: str) -> bool:
         path = posixpath.dirname(path).rstrip("/") or path[:1]
     if not path:
         return False  # an empty name deletes nothing
-    path = posixpath.normpath(path)
-    if not path.strip("/") or _ANY_HOME_RE.fullmatch(path):
+    path = _normal(path)
+    if path == "/" or _ANY_HOME_RE.fullmatch(path):
         return True
     return any(path == home or home.startswith(path + "/") for home in homes)
 

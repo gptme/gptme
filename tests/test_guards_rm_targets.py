@@ -24,6 +24,8 @@ def home(monkeypatch: pytest.MonkeyPatch) -> None:
         *["${HOME:-/x}", "${HOME-/x}", "${HOME:=/x}", '"${HOME?}"'],
         *["?*", "[!.]*", "*/*", "build ?*/"],
         *["/home/sam", "/home/sam/", "'/home/sam'", "/home/sam/*", "/home", "/home/*/"],
+        # Two slashes in front are one. `/$HOME` is an easy slip.
+        *["//home/sam", "//home/sam/*", "//home", "//root", "/$HOME", "/${HOME}/*"],
         # The slip that matters: a harmless list with one word too many.
         *["build dist ~/", "-- build $HOME", "build 2>/dev/null ~/"],
         # The same slip in braces, which bash expands before `~`.
@@ -160,6 +162,7 @@ def test_many_words_before_git_rm_are_read_quickly(words: str) -> None:
         'rm -rf "${HOME:+/tmp/scratch}" ${HOME+/tmp/x}',
         "rm -rf ./?* .[!.]* build/?*",
         'rm -rf ""',
+        "rm -rf //home/sam/build /$HOME/build/* '\\home'",
         "rm -f ~/*",
         "rm ~/notes.txt",
         "docker run --rm -r ~ x",
