@@ -350,7 +350,8 @@ def setup_config_from_cli(
         and agent_profile
     ):
         # Leaving a profile for one that names no tools: the saved list is the old
-        # profile's, not a choice of this conversation.
+        # profile's. An identical list typed with --tools is indistinguishable
+        # in saved configs and is deliberately treated the same (see usage docs).
         old_name = existing_chat_config.agent_profile
         old = get_profile(old_name) if old_name and old_name != agent_profile else None
         if old and old.tools is not None and saved_tools == _saved_form(old.tools):

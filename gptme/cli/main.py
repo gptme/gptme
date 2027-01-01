@@ -1748,6 +1748,7 @@ def main(
                 for param in ("context_include", "no_workspace")
             ),
             profile_given=persisted_agent_profile,
+            tools_for_this_run=tools_for_this_run,
         )
         # Re-apply the profile's system prompt on resume: the persisted log has no
         # profile message when first created without a profile (or with an older

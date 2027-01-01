@@ -128,7 +128,8 @@ value to replace it from then on; the earlier messages stay. The same goes for
 ``--no-workspace`` and ``--context`` also replace the project files in the prompt,
 but not what earlier messages already contain. ``--agent-profile default`` ends
 another profile: its instructions go, and so do its tools. Other tools you chose
-with ``--tools`` stay.
+with ``--tools`` stay. A list identical to the profile's own tools counts as the
+profile's: saved conversations do not record which of those two ways chose it.
 
 Separate invocations in the same terminal can create separate conversations.
 Check the startup ``Using logdir`` line when choosing which history to resume.

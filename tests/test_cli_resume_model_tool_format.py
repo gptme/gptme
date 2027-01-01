@@ -1383,6 +1383,7 @@ def test_cli_resume_leaving_profile_with_env_tools(
     resumed = _run_cli(tmp_path, "once more", tools=None)
     assert resumed.returncode == 0, resumed.stderr
     assert _saved(logdir).get("tools") == expected
+    assert ("## save" in _provider_context(tmp_path)) == (chosen_tools is None)
     assert "EXPLORER mode" not in _provider_context(tmp_path)
 
 

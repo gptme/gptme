@@ -35,6 +35,9 @@ class ResumePromptArgs:
     # Whether this run chose the conversation's tools (``--tools``,
     # ``--agent-profile``). About the run, not the prompt, so it is not recorded.
     tools_given: bool = field(default=False, compare=False)
+    # A replacement may describe an environment-only tool override. Restore its
+    # tool instructions when a later resume loads the saved conversation's tools.
+    tools_for_this_run: bool = field(default=False, compare=False)
     # Likewise for ``--context``/``--no-workspace`` typed for this run.
     context_given: bool = field(default=False, compare=False)
     # The ``--agent-profile`` typed for this run.
@@ -49,7 +52,12 @@ def stamp_prompt_args(
         return messages
     first = messages[0]
     prompt_args = asdict(args)
-    for about_the_run in ("tools_given", "context_given", "profile_given"):
+    for about_the_run in (
+        "tools_given",
+        "tools_for_this_run",
+        "context_given",
+        "profile_given",
+    ):
         del prompt_args[about_the_run]
     metadata: MessageMetadata = {
         **(first.metadata or {}),
@@ -131,7 +139,9 @@ def _prompt_is_stale(
     return fallback
 
 
-def _prompt_has_other_tools(log: "Iterable[Message]") -> bool:
+def _prompt_has_other_tools(
+    log: "Iterable[Message]", *, only_transient: bool = False
+) -> bool:
     """Whether the newest startup prompt in ``log`` describes other tools than loaded.
 
     A prompt from before the tools were stamped counts as another one.
@@ -141,8 +151,10 @@ def _prompt_has_other_tools(log: "Iterable[Message]") -> bool:
     for msg in reversed(list(log)):
         meta = msg.metadata or {}
         if "prompt_tool_format" in meta:
+            if only_transient and not meta.get("prompt_tools_transient"):
+                return False
             return meta.get("prompt_tools") != sorted(t.name for t in get_tools())
-    return True
+    return not only_transient
 
 
 def _prompt_has_other_profile(log: "Iterable[Message]", profile: str) -> bool:
@@ -214,7 +226,9 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
         (args.context_mode, args.context_include)
         != (saved.context_mode, saved.context_include)
     )
-    other_tools = args.tools_given and _prompt_has_other_tools(manager.log)
+    other_tools = _prompt_has_other_tools(
+        manager.log, only_transient=not args.tools_given
+    )
     other_profile = bool(args.profile_given) and _prompt_has_other_profile(
         manager.log, args.profile_given or ""
     )
@@ -240,6 +254,10 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
         context_mode=args.context_mode,
         context_include=args.context_include,
     ):
+        if args.tools_for_this_run and "prompt_tool_format" in (msg.metadata or {}):
+            msg = msg.replace(
+                metadata={**(msg.metadata or {}), "prompt_tools_transient": True}
+            )
         manager.append(msg)
     # Both the saved config and the prompt are for the new model now.
     get_config()._cli_resume_undo = None

@@ -443,6 +443,7 @@ class MessageMetadata(TypedDict, total=False):
     prompt_model: str
     prompt_tool_format: str
     prompt_tools: list[str]
+    prompt_tools_transient: bool
     prompt_profile: str | None
     # Explicit --system/--no-workspace/--context-include choices behind a startup
     # prompt (gptme.commands.resume_prompt.ResumePromptArgs as a dict).
