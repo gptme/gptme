@@ -2,6 +2,7 @@
 
 import asyncio
 import errno
+from builtins import ExceptionGroup
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -151,5 +152,48 @@ def test_connect_reports_unreadable_sign_in(
         assert isinstance(handlers[0].last_error, OSError)
         assert handlers[0].receiver._closed
         assert path.read_bytes() == before
+    finally:
+        client.close()
+
+
+@pytest.mark.slow
+def test_sse_network_failure_is_not_rewritten_as_a_stale_oauth_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only an OAuth error in the actual exception tree explains this failure."""
+    monkeypatch.delenv("GPTME_MCP_OAUTH", raising=False)
+    server = MCPServerConfig(
+        name="srv", url="https://mcp.example.com/mcp", transport="sse"
+    )
+    stale = OSError(errno.EIO, "a previous request's disk error")
+
+    def build(name: str, endpoint: str, **kwargs: Any) -> OAuthHandler:
+        handler = build_oauth_provider(
+            name, endpoint, config_dir=tmp_path, can_prompt=False, **kwargs
+        )
+        assert handler is not None
+        handler.errors.append(stale)
+        return handler
+
+    def network_failure(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("network refused", request=request)
+
+    monkeypatch.setattr(client_module, "build_oauth_provider", build)
+    monkeypatch.setattr(
+        client_module,
+        "sse_client",
+        partial(
+            client_module.sse_client,
+            httpx_client_factory=partial(
+                httpx.AsyncClient, transport=httpx.MockTransport(network_failure)
+            ),
+        ),
+    )
+    config = Config(user=UserConfig(mcp=MCPConfig(enabled=True, servers=[server])))
+    client = client_module.MCPClient(config=config, cwd=tmp_path)
+    try:
+        with pytest.raises(ExceptionGroup) as raised:
+            client.connect("srv")
+        assert raised.value.subgroup(httpx.ConnectError) is not None
     finally:
         client.close()
