@@ -211,6 +211,7 @@ def undo_unfinished_model_switch() -> None:
     doesn't work, and a retry would see no switch and keep the old prompt.
     """
     from ..config import ChatConfig, _config_var  # fmt: skip
+    from ..config.chat import chat_config_lock  # fmt: skip
 
     # Not get_config(): this also runs when the config file could not be read,
     # and loading it again would raise in place of the error already shown.
@@ -225,21 +226,23 @@ def undo_unfinished_model_switch() -> None:
     if logdir is None:
         return
     try:
-        saved = ChatConfig.from_logdir(logdir)
-        # Put back only what is still as this run saved it: another process
-        # may have switched the model or profile since, and its choice stays.
-        restored = False
-        for fields in (_MODEL_FIELDS, _PROFILE_FIELDS):
-            # A key that save() leaves out has the field's default.
-            ours = {f: written.get(f, getattr(ChatConfig, f)) for f in fields}
-            if any(getattr(before, f) != ours[f] for f in fields) and all(
-                getattr(saved, f) == ours[f] for f in fields
-            ):
-                for f in fields:
-                    setattr(saved, f, getattr(before, f))
-                restored = True
-        if restored:
-            saved.save()
+        # No other process saves between the comparison and the write.
+        with chat_config_lock(logdir):
+            saved = ChatConfig.from_logdir(logdir)
+            # Put back only what is still as this run saved it: another process
+            # may have switched the model or profile since, and its choice stays.
+            restored = False
+            for fields in (_MODEL_FIELDS, _PROFILE_FIELDS):
+                # A key that save() leaves out has the field's default.
+                ours = {f: written.get(f, getattr(ChatConfig, f)) for f in fields}
+                if any(getattr(before, f) != ours[f] for f in fields) and all(
+                    getattr(saved, f) == ours[f] for f in fields
+                ):
+                    for f in fields:
+                        setattr(saved, f, getattr(before, f))
+                    restored = True
+            if restored:
+                saved.save()
     except (OSError, ValueError) as e:
         logger.warning("Could not restore the conversation's model: %s", e)
 

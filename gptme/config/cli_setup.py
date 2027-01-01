@@ -6,7 +6,7 @@ resolving precedence between CLI args, saved configs, env vars, and defaults.
 
 import errno
 import logging
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -37,7 +37,7 @@ from ..tools._allowlist import (
     tool_allowlist_deferral,
 )
 from ..tools._allowlist import is_tool_file_path as _is_tool_file_path
-from .chat import ChatConfig
+from .chat import ChatConfig, chat_config_lock
 from .core import (
     Config,
     get_config,
@@ -710,7 +710,9 @@ def setup_config_from_cli(
             _relative_tool_spec=None,
         )
     try:
-        persist_chat.save()
+        # Not in the middle of another process's read-modify-write of this config.
+        with chat_config_lock(logdir) if existing_chat_config else nullcontext():
+            persist_chat.save()
     except OSError as e:
         if e.errno != errno.ENOSPC:
             raise

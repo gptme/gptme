@@ -383,10 +383,12 @@ def chat(
 
         # ``initial_msgs`` is ignored when the log already has history, so
         # resume-only injections (e.g. a re-applied agent profile) must be
-        # applied after load to actually reach the model.
-        _apply_resume_msgs(manager, resume_msgs or [])
+        # applied after load to actually reach the model. The prompt goes first: if
+        # generating it fails, the saved profile is undone, so no message of the new
+        # one may be in the log yet.
         if tool_format:
             append_cli_resume_prompt(manager, model=model, tool_format=tool_format)
+        _apply_resume_msgs(manager, resume_msgs or [])
 
         from .lessons.skill_events import skill_session
 
