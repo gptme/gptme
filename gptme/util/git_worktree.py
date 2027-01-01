@@ -160,15 +160,113 @@ def has_uncommitted_changes(worktree_path: Path) -> bool:
         return True
 
 
+# Subjects of the commits commit_leftovers makes, and what each one holds.
+_SAVED_STAGED = "Staged work of a subagent, saved by gptme"
+_SAVED_WORKING = "Uncommitted work of a subagent, saved by gptme"
+_SAVED_WHAT = {_SAVED_STAGED: "staged files", _SAVED_WORKING: "working files"}
+
+# Files git keeps in the worktree's admin directory while an operation waits.
+_OPERATIONS = (
+    ("MERGE_HEAD", "merge"),
+    ("CHERRY_PICK_HEAD", "cherry-pick"),
+    ("REVERT_HEAD", "revert"),
+    ("rebase-merge", "rebase"),
+    ("rebase-apply/applying", "am"),
+    ("rebase-apply", "rebase"),
+    # A series of picks or reverts, between two of its commits.
+    ("sequencer", "cherry-pick"),
+)
+
+
+def _admin_dir(worktree_path: Path) -> Path:
+    return _worktree_branch_marker(worktree_path).parent
+
+
+def _next_step(todo: Path) -> str:
+    try:
+        return next(
+            iter(todo.read_text(encoding="utf-8", errors="replace").split()), ""
+        )
+    except OSError:
+        return ""
+
+
+def unfinished_operation(worktree_path: Path) -> tuple[str, str, str] | None:
+    """Return the merge, cherry-pick, revert or rebase that waits in the worktree.
+
+    As (name, command that finishes it, command that undoes it); None if there
+    is none. It waits even when its conflicts are resolved, or it had none
+    (``git merge --no-commit``). Raises when git can't locate the admin directory.
+    """
+    admin = _admin_dir(worktree_path)
+    operation = next((op for name, op in _OPERATIONS if (admin / name).exists()), None)
+    if operation is None:
+        return None
+    if (
+        operation == "cherry-pick"
+        and _next_step(admin / "sequencer" / "todo") == "revert"
+    ):
+        operation = "revert"
+    finish = "git commit" if operation == "merge" else f"git {operation} --continue"
+    return operation, finish, f"git {operation} --abort"
+
+
+def describe_kept_worktree(worktree_path: Path) -> str:
+    """Explain what cleanup left in a worktree it kept, for the parent agent.
+
+    Names an operation that waits there, and commits :func:`commit_leftovers`
+    already made before saving the rest failed. Returns '' when there is neither,
+    or when the path is not a git worktree.
+    """
+    if not (worktree_path / ".git").exists():
+        return ""  # a plain folder: an enclosing repository is not its state
+    lines = []
+    try:
+        operation = unfinished_operation(worktree_path)
+        if operation:
+            name, finish, undo = operation
+            lines.append(
+                f"A {name} is still in progress there; gptme left it unfinished. "
+                f"Finish it with `{finish}` or undo it with `{undo}` in that folder."
+            )
+        log = subprocess.run(
+            [*git_inspect_cmd(), "log", "-z", "-n", "2", "--format=%h %s", "HEAD"],
+            env=git_inspect_env(),
+            cwd=worktree_path,
+            capture_output=True,
+            encoding="utf-8",
+            errors="surrogateescape",
+            check=False,
+            timeout=10,
+        )
+        saved = []
+        for entry in log.stdout.split("\0") if log.returncode == 0 else []:
+            sha, _, subject = entry.strip("\n").partition(" ")
+            if subject not in _SAVED_WHAT:
+                break
+            saved.append(f"{sha} ({_SAVED_WHAT[subject]})")
+        if saved:
+            branch = _worktree_branch_marker(worktree_path).read_text(encoding="utf-8")
+            lines.append(
+                f"gptme already committed part of the work to branch "
+                f"{branch.strip()!r}: {', '.join(reversed(saved))}. Saving the "
+                "rest failed, so what is not in those commits is only in this "
+                "folder, in its working files and index."
+            )
+    except (subprocess.SubprocessError, OSError) as e:
+        logger.debug(f"Could not describe {worktree_path}: {e}")
+    return "\n".join(lines)
+
+
 def commit_leftovers(worktree_path: Path) -> bool:
     """Commit uncommitted files to the branch gptme created for the worktree.
 
     Removing the directory keeps only what that branch has. Returns False if
     something would still be lost, for example because another branch is checked
     out, git has no name and email to commit with, a submodule has files, a
-    merge has conflicts, or a file needs a filter such as git-lfs.
+    merge, cherry-pick or revert is unfinished, or a file needs a filter such as
+    git-lfs. :func:`describe_kept_worktree` explains a folder this keeps.
     """
-    message = "Uncommitted work of a subagent, saved by gptme"
 
     def git(*args: str, stdin: str | None = None) -> str:
         # The subagent could change the repository's config, so none of the
@@ -192,6 +290,9 @@ def commit_leftovers(worktree_path: Path) -> bool:
         if head != f"refs/heads/{branch.strip()}" or _submodules_have_files(
             worktree_path
         ):
+            return False
+        # Committing would complete the operation the subagent left unfinished.
+        if unfinished_operation(worktree_path):
             return False
         status = git(
             "status",
@@ -222,11 +323,18 @@ def commit_leftovers(worktree_path: Path) -> bool:
                 "--no-verify",
                 "--no-gpg-sign",
                 "-m",
-                "Staged work of a subagent, saved by gptme",
+                _SAVED_STAGED,
             )
         git("add", "-A")
         if git("diff", "--cached", "--name-only", "-z"):
-            git("commit", "--quiet", "--no-verify", "--no-gpg-sign", "-m", message)
+            git(
+                "commit",
+                "--quiet",
+                "--no-verify",
+                "--no-gpg-sign",
+                "-m",
+                _SAVED_WORKING,
+            )
     except (subprocess.SubprocessError, OSError) as e:
         logger.warning(
             f"Could not commit what is left in {worktree_path}: "
