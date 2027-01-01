@@ -632,6 +632,9 @@ def test_empty_pipe_keeps_asking_somebody_at_a_terminal(
     assert seen["interactive"] is typed
     assert seen["no_confirm"] is not typed
     assert ("wrote nothing into the pipe" in result.output) is typed
+    # the log may wrap the line
+    said = "tools run without asking first" in " ".join(result.output.split())
+    assert said is not typed
 
 
 @pytest.mark.skipif(
