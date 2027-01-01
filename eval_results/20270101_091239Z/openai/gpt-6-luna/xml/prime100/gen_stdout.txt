@@ -1,0 +1,16 @@
+
+--- Start of generation ---
+[09:11:57] Using model: openai/gpt-6-luna                                       
+[09:11:58] Using logdir:                                                        
+           ~/.local/share/gptme/logs/2027-01-01-gptme-evals-openai--gpt-6-luna-x
+           ml-ae015ddf                                                          
+           Using workspace:                                                     
+           ~/.local/share/gptme/logs/2027-01-01-gptme-evals-openai--gpt-6-luna-x
+           ml-ae015ddf/workspace                                                
+Skipped 5 hidden system messages (/log --hidden to show)
+User: write a script prime.py that computes and prints the 100th prime number 
+when called, then call it
+Assistant: Thinking...                                                                                Assistant: 
+I’ll create `prime.py` and run it.                                                                                [09:12:02] Session: $0.00 | 1 turns | 2k context | 0% cached                    
+--- Finished generation ---
+

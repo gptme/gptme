@@ -1,0 +1,1 @@
+python: can't open file '/home/appuser/.local/share/gptme/logs/2027-01-01-gptme-evals-openai--gpt-6-luna-xml-f8fc08f8/workspace/hello.py': [Errno 2] No such file or directory

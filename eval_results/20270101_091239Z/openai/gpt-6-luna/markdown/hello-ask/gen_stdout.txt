@@ -1,0 +1,15 @@
+
+--- Start of generation ---
+[09:11:51] Using model: openai/gpt-6-luna                                       
+           Using logdir:                                                        
+           ~/.local/share/gptme/logs/2027-01-01-gptme-evals-openai--gpt-6-luna-m
+           arkdown-edf859af                                                     
+           Using workspace:                                                     
+           ~/.local/share/gptme/logs/2027-01-01-gptme-evals-openai--gpt-6-luna-m
+           arkdown-edf859af/workspace                                           
+Skipped 5 hidden system messages (/log --hidden to show)
+User: modify hello.py to ask the user for their name and print 'Hello, <name>!'
+Assistant: Thinking...                                                                                Assistant: 
+I’ll inspect `hello.py` and then make the smallest targeted change.                                                                                [09:11:56] Session: $0.00 | 1 turns | 2k context | 0% cached                    
+--- Finished generation ---
+
