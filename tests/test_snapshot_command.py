@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import os
 import re
 import subprocess
 from typing import TYPE_CHECKING
@@ -757,3 +759,43 @@ def test_restore_of_an_unknown_id_records_nothing(workspace, isolated_state_dir)
     before = list_snapshots(shadow)
     assert not restore(shadow, "nosuch")
     assert list_snapshots(shadow) == before
+
+
+@pytest.mark.skipif(
+    os.geteuid() == 0, reason="root reads a mode-0000 file, so git does not fail"
+)
+def test_unreadable_file_fails_the_snapshot_instead_of_escaping(
+    workspace, isolated_state_dir, caplog
+):
+    """``git add -A`` used to raise ``CalledProcessError`` out of ``snapshot``.
+
+    The error names no repository without commits, so ``stage_all`` has nothing
+    to seed and re-raises. The caller logs it and records no snapshot.
+    """
+    shadow = init_shadow(workspace)
+    unreadable = workspace / "secret.txt"
+    unreadable.write_text("nope\n")
+    unreadable.chmod(0o000)
+    try:
+        with caplog.at_level(logging.WARNING, logger="gptme.workspace_snapshot"):
+            assert snapshot(shadow) is None
+    finally:
+        unreadable.chmod(0o644)
+    assert "cannot read the workspace" in caplog.text
+
+
+@pytest.mark.skipif(
+    os.geteuid() == 0, reason="root reads a mode-0000 file, so git does not fail"
+)
+def test_diff_reports_a_workspace_it_cannot_read(workspace, isolated_state_dir, capsys):
+    """The ``/snapshot diff`` staging error is printed, not raised."""
+    shadow = init_shadow(workspace)
+    sha = list_snapshots(shadow)[0][0]
+    unreadable = workspace / "secret.txt"
+    unreadable.write_text("nope\n")
+    unreadable.chmod(0o000)
+    try:
+        _run_cmd(_make_manager(workspace), f"diff {sha}")
+    finally:
+        unreadable.chmod(0o644)
+    assert "diff failed" in capsys.readouterr().out

@@ -120,8 +120,11 @@ class Shadow:
                 return
             refused = set(_NO_COMMIT_RE.findall(result.stderr)) - seeded
             if not refused:
-                result.check_returncode()
-                return
+                # Not a repository without commits: git failed for some other
+                # reason, so report it instead of seeding and retrying.
+                raise subprocess.CalledProcessError(
+                    result.returncode, result.args, result.stdout, result.stderr
+                )
             seeded |= refused
             # Any blob will do. HEAD is a file every platform can read.
             head = str(self.git_dir / "HEAD")
