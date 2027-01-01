@@ -1149,7 +1149,11 @@ def _launch_tracer() -> str | None:
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    return exe if out.returncode == 0 and "--only-agents" in out.stdout else None
+    return (
+        str(Path(exe).absolute())
+        if out.returncode == 0 and "--only-agents" in out.stdout
+        else None
+    )
 
 
 # The wrapper stops its child with SIGTERM, then SIGKILL after this many seconds.
@@ -1171,7 +1175,7 @@ _SHELL_COMMANDS = frozenset(
 )
 
 
-def _starts_an_external_program(command: str) -> bool:
+def _starts_an_external_program(command: str, cwd: Path | None = None) -> bool:
     """True if the command's first word is a program the wrapper can exec.
 
     The wrapper receives the command as arguments, so a leading ``FOO=1``, ``!``
@@ -1182,14 +1186,16 @@ def _starts_an_external_program(command: str) -> bool:
         words = shlex.split(command)
     except ValueError:
         return False
-    return (
-        bool(words)
-        and words[0] not in _SHELL_COMMANDS
-        and shutil.which(words[0]) is not None
-    )
+    if not words or words[0] in _SHELL_COMMANDS:
+        return False
+    directory = cwd or Path.cwd()
+    # Match Popen's cwd for both ./program and relative/empty PATH entries.
+    program = str(directory / words[0]) if os.path.dirname(words[0]) else words[0]
+    search_path = os.pathsep.join(str(directory / part) for part in os.get_exec_path())
+    return shutil.which(program, path=search_path) is not None
 
 
-def _traced_command(command: str, logdir: Path | None) -> str:
+def _traced_command(command: str, logdir: Path | None, cwd: Path | None = None) -> str:
     """Prefix *command* so a launched agent (``claude``, ``codex``, ``ssh host claude``...)
     is recorded in the gptme-sessions launch ledger under this conversation.
 
@@ -1198,7 +1204,7 @@ def _traced_command(command: str, logdir: Path | None) -> str:
     description and the safety checks keep the plain command.
     """
     exe = _launch_tracer()
-    if exe is None or not _starts_an_external_program(command):
+    if exe is None or not _starts_an_external_program(command, cwd):
         return command
     caller = ["--caller-harness", "gptme"]
     if logdir is not None:
@@ -1585,7 +1591,7 @@ def _watch(
             return _spawn(w, _poll_until, command, every)
         if verb == "run":
             proc = subprocess.Popen(
-                _traced_command(command, logdir),
+                _traced_command(command, logdir, w.cwd),
                 shell=True,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
@@ -1597,7 +1603,7 @@ def _watch(
             w.proc = proc
             return _spawn(w, _poll_run, proc)
         proc = subprocess.Popen(
-            _traced_command(command, logdir),
+            _traced_command(command, logdir, w.cwd),
             shell=True,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,

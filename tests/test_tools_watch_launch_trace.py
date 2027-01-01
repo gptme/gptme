@@ -61,9 +61,9 @@ def _install_stub(
 
 
 def _wait_fired(w, seconds: float = 10.0) -> None:
-    deadline = time.time() + seconds
-    while not w.fired and time.time() < deadline:
-        time.sleep(0.05)
+    assert w.thread is not None
+    w.thread.join(timeout=seconds)
+    assert not w.thread.is_alive(), "watch worker did not finish"
     assert w.fired
 
 
@@ -189,3 +189,51 @@ def test_builtin_with_a_path_binary_is_not_wrapped(monkeypatch, word: str):
     monkeypatch.setattr(watch_mod, "_launch_tracer", lambda: "/bin/gptme-sessions")
     monkeypatch.setattr(watch_mod.shutil, "which", lambda name: f"/usr/bin/{name}")
     assert _traced_command(f"{word} argument", None) == f"{word} argument"
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("verb", ["run", "stream"])
+@pytest.mark.parametrize("relative_path", [False, True])
+def test_trace_lookup_uses_watch_workspace(
+    tmp_path: Path, monkeypatch, verb: str, relative_path: bool
+):
+    log = _install_stub(tmp_path, monkeypatch)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    program = workspace / ("bin/claude" if relative_path else "claude")
+    program.parent.mkdir(exist_ok=True)
+    program.write_text("#!/bin/sh\necho workspace-agent\n", encoding="utf-8")
+    program.chmod(0o700)
+    process_dir = tmp_path / "server"
+    process_dir.mkdir()
+    monkeypatch.chdir(process_dir)
+    monkeypatch.setattr(watch_mod, "current_workspace", lambda: workspace)
+    if relative_path:
+        monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:bin:/usr/bin:/bin")
+    command = "claude" if relative_path else "./claude"
+    watch_mod._watch(f"{verb} {command}", None, None)
+    w = next(iter(_watches.values()))
+    _wait_fired(w)
+    assert any("workspace-agent" in event for event in w.events)
+    assert log.exists(), "workspace executable must reach the launch tracer"
+    assert log.read_text(encoding="utf-8").splitlines()[-1] == command
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("verb", ["run", "stream"])
+def test_wait_includes_terminal_event_recording(tmp_path: Path, monkeypatch, verb: str):
+    _install_stub(tmp_path, monkeypatch)
+    record_event = watch_mod._record_event
+
+    def delayed_record(watch, text):
+        if watch.fired:
+            time.sleep(0.2)  # deterministically expose fired-before-event ordering
+        return record_event(watch, text)
+
+    monkeypatch.setattr(watch_mod, "_record_event", delayed_record)
+    watch_mod._watch(f"{verb} /bin/echo terminal-output", None, None)
+    w = next(iter(_watches.values()))
+    _wait_fired(w)
+    assert w.events
+    assert w.thread is not None and not w.thread.is_alive()
+    assert any("terminal-output" in event for event in w.events)
