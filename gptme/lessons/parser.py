@@ -145,6 +145,7 @@ def _glob_to_keywords(glob_pattern: str) -> list[str]:
         '**/*.ts' -> ['typescript', 'typescript code']
         'src/api/**/*.js' -> ['javascript', 'api', 'backend']
         '**/*.{ts,tsx}' -> ['typescript', 'typescript code', 'react', 'frontend']
+        '**/*.test.ts' -> ['test', 'typescript', 'typescript code']
     """
     keywords: list[str] = []
 
@@ -192,6 +193,12 @@ def _glob_to_keywords(glob_pattern: str) -> list[str]:
         for name in (ext_match.group(1) or ext_match.group(2)).split(","):
             if name := name.strip():
                 keywords.extend(ext_map.get(f".{name}", [name]))
+
+    # The file type is at the end of the name, also in '*.test.ts', '*_test.go'
+    # and 'Cargo.toml'. Only known ones, any dotted name could end there.
+    for ext_match in re.finditer(r"\.(?:(\w+)|\{([^{}]*)\})(?=$|[,}])", flat_pattern):
+        for name in (ext_match.group(1) or ext_match.group(2)).split(","):
+            keywords.extend(ext_map.get(f".{name.strip().rpartition('.')[2]}", []))
 
     # Extract directory names for context
     # e.g., 'src/api/**/*.js' or '{src,api}/**' -> add 'src', 'api'

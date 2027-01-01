@@ -639,6 +639,25 @@ class TestGlobToKeywords:
         """Every directory in a brace list gives a keyword."""
         assert _glob_to_keywords("{src,tests}/**") == ["src", "tests"]
 
+    @pytest.mark.parametrize(
+        ("glob", "expected"),
+        [
+            ("**/*.test.ts", ["test", "typescript", "typescript code"]),
+            ("*.{test,spec}.{js,py}", ["test", "spec", "javascript", "python"]),
+            ("**/*_test.go", ["go", "golang"]),
+            ("src/main.rs", ["rust", "src"]),
+            ("{Cargo.toml,**/*_test.rb}", ["toml", "ruby"]),
+        ],
+    )
+    def test_extension_at_the_end_of_the_name(self, glob: str, expected: list[str]):
+        """The file type counts wherever the `*` of the name is."""
+        assert set(expected) <= set(_glob_to_keywords(glob))
+
+    @pytest.mark.parametrize("glob", ["Dockerfile", ".github/**", "v1.ts/**"])
+    def test_no_extension_at_the_end_of_the_name(self, glob: str):
+        """A folder or a name without a known extension gives no file type."""
+        assert _glob_to_keywords(glob) == []
+
 
 class TestTranslateCursorMetadata:
     """Tests for _translate_cursor_metadata function."""
