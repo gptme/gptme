@@ -399,7 +399,9 @@ Sessions sharing the cache sign in and renew one at a time. A session that needs
 to renew while another one waits for approval in the browser waits at most 60
 seconds, then fails with an error naming the other session's process ID: approve
 or cancel that sign-in, then try again, and the waiting session uses the new
-sign-in. A session whose token still works never waits.
+sign-in. A session whose token still works never waits for another session.
+Requests of one session to the same server still go one at a time; a request
+queued behind a slow tool call waits for it, and that time is not counted.
 
 Limit: a token is renewed only at the endpoint recorded when it was issued. If a
 sign-in server answers its token endpoint with a redirect, that recorded address never

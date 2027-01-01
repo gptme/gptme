@@ -206,20 +206,35 @@ def _remove_consent_note(path: Path) -> None:
         logger.debug("MCP OAuth: could not remove the consent note", exc_info=True)
 
 
-def _sign_in_busy_message(note: dict[str, Any] | None, waited: float) -> str:
+def _sign_in_busy_message(
+    note: dict[str, Any] | None, waited: float, *, same_process: bool = False
+) -> str:
+    """Why a request gave up waiting for the sign-in lock.
+
+    ``same_process`` means the holder is another request in this process; it
+    may itself be waiting for another session's lock, which the note names.
+    """
     if note is None:
+        who = (
+            "another request in this gptme process"
+            if same_process
+            else "another gptme session"
+        )
         return (
-            f"another gptme session has been signing in to this MCP server or "
-            f"renewing its sign-in for over {waited:g} s. Try again when it is "
-            "done, or close it."
+            f"{who} has been signing in to this MCP server or renewing its "
+            f"sign-in for over {waited:g} s. Try again when it is done, or "
+            "close it."
         )
     until = time.strftime("%H:%M:%S", time.localtime(note["until"]))
+    who = (
+        f"a sign-in in this gptme process (pid {note['pid']})"
+        if note["pid"] == os.getpid()
+        else f"another gptme session (pid {note['pid']})"
+    )
     return (
-        f"another gptme session (pid {note['pid']}) is waiting for you to "
-        f"approve its sign-in to this MCP server in the browser (it gives up at "
-        f"{until}). Approve "
-        "or cancel that sign-in, or stop that session, then try again; once it "
-        "has signed in, this session uses its sign-in."
+        f"{who} is waiting for you to approve it in the browser (it gives up "
+        f"at {until}). Approve or cancel that sign-in, or stop that session, "
+        "then try again; once it has signed in, this request uses its sign-in."
     )
 
 
@@ -719,6 +734,8 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         self._refreshing = False
         self._sent_refresh_token: str | None = None
         self._sent_access_token: str | None = None
+        # Whether the holder of _flow_lock waits for a resource response.
+        self._resource_in_flight = False
         self._refused_refresh_token: str | None = None
 
     async def _load_stored_sign_in(self) -> None:
@@ -883,25 +900,39 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
     @asynccontextmanager
     async def _provider_flow_lock(self) -> AsyncGenerator[float, None]:
         # Calls sharing one provider wait here before reaching the file lock.
-        # Both waits spend the same budget, excluding network/browser time.
-        started = time.monotonic()
+        # Both waits spend the same budget. The holder keeps this lock (and the
+        # SDK its own) while its resource request waits for response headers, so
+        # only time the holder spends on credentials is charged: a slow tool
+        # call queues the next request as it always did, a consent page does not.
+        acquiring = asyncio.ensure_future(self._flow_lock.acquire())
+        charged = 0.0
         try:
-            async with asyncio.timeout(self._sign_in_wait):
-                await self._flow_lock.acquire()
-        except TimeoutError:
-            storage = self.context.storage
-            note = (
-                _read_consent_note(storage.path)
-                if isinstance(storage, FileTokenStorage)
-                else None
-            )
-            raise OAuthSignInBusy(
-                _sign_in_busy_message(note, self._sign_in_wait)
-            ) from None
+            while not acquiring.done():
+                started = time.monotonic()
+                await asyncio.wait({acquiring}, timeout=0.05)
+                if not self._resource_in_flight:
+                    charged += time.monotonic() - started
+                if not acquiring.done() and charged >= self._sign_in_wait:
+                    raise OAuthSignInBusy(self._busy_message())
+        except BaseException:
+            acquiring.cancel()
+            if acquiring.done() and not acquiring.cancelled():
+                if acquiring.exception() is None:
+                    self._flow_lock.release()
+            raise
         try:
-            yield max(0.0, self._sign_in_wait - (time.monotonic() - started))
+            yield max(0.0, self._sign_in_wait - charged)
         finally:
             self._flow_lock.release()
+
+    def _busy_message(self) -> str:
+        storage = self.context.storage
+        note = (
+            _read_consent_note(storage.path)
+            if isinstance(storage, FileTokenStorage)
+            else None
+        )
+        return _sign_in_busy_message(note, self._sign_in_wait, same_process=True)
 
     async def async_auth_flow(
         self, request: httpx.Request
@@ -937,7 +968,11 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
                             # Token writes are complete. Never hold the credential
                             # lock while a tool call waits for response headers.
                             await locks.aclose()
-                        response = yield next_request
+                        self._resource_in_flight = next_request is request
+                        try:
+                            response = yield next_request
+                        finally:
+                            self._resource_in_flight = False
                         if next_request is request and (
                             response.status_code == 401
                             or (

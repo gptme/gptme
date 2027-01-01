@@ -519,6 +519,43 @@ def test_a_waiting_tool_request_does_not_block_another_session(
 
 
 @pytest.mark.slow
+def test_a_slow_tool_request_does_not_time_out_the_next_one(
+    server, session, monkeypatch
+):
+    """Requests on one provider queue behind a slow resource response, as the
+    SDK makes them; only time spent signing in counts against the wait."""
+
+    async def run() -> None:
+        a = session(sign_in_wait=0.2)
+        assert await a.call() == 200
+        entered, release = asyncio.Event(), asyncio.Event()
+        original_send = a._send
+        slow_once = True
+
+        async def slow(request: httpx.Request) -> httpx.Response:
+            nonlocal slow_once
+            if str(request.url) == URL and slow_once:
+                slow_once = False
+                entered.set()
+                await release.wait()
+            return await original_send(request)
+
+        monkeypatch.setattr(a, "_send", slow)
+        waiting = asyncio.create_task(a.call())
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        queued = asyncio.create_task(a.call())
+        await asyncio.sleep(0.5)  # well past sign_in_wait
+        assert not queued.done()
+        release.set()
+        assert await asyncio.wait_for(waiting, timeout=2) == 200
+        assert await asyncio.wait_for(queued, timeout=2) == 200
+        assert a.handler.last_error is None
+        assert server.sent_refresh == []
+
+    asyncio.run(run())
+
+
+@pytest.mark.slow
 def test_another_process_holds_the_sign_in_lock_until_it_finishes(
     server, session, tmp_path: Path
 ):
