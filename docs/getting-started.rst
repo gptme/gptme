@@ -5,6 +5,19 @@ Getting Started
 
 This guide will help you get started with gptme.
 
+.. important::
+
+   gptme runs commands and edits files on your computer, with your permissions.
+   With default confirmation settings at a terminal, it asks before it runs a command
+   or changes a file, except for commands that only read, such as ``ls``.
+   It does **not** ask with ``-y`` or ``-n``, and not in most scripts, CI jobs and other
+   agents' shells: see :ref:`when-it-asks`. Saved confirmation settings and
+   ``GPTME_NO_CONFIRM``/``GPTME_NON_INTERACTIVE`` can also disable asking.
+
+   For a first try, use an empty folder or a copy of your files. The folder is only a
+   starting point and doesn't lock gptme in; :doc:`Docker <docker>` does. More in
+   :doc:`security`.
+
 Installation
 ------------
 
@@ -84,7 +97,16 @@ To start your first chat, simply run:
 
     gptme
 
-This will start an interactive chat session with the AI assistant.
+This will start an interactive chat session with the AI assistant. With the
+default confirmation settings in a terminal, gptme previews a command and asks
+before running it, for example:
+
+.. code-block:: text
+
+    Execute shell? [Y/n/c/e/a/?]
+
+Read the preview first: ``y`` or Enter runs it, ``n`` declines it, and ``?``
+explains the other choices. Read-only commands can run without asking.
 
 If no :doc:`LLM provider <providers>` is configured in the environment or
 :doc:`configuration <config>`, gptme first asks how you want to connect: a
@@ -111,7 +133,7 @@ You can also try the :doc:`examples`.
 Quick Examples
 --------------
 
-Here are some compelling examples to get you started:
+Here are some examples to get you started:
 
 .. code-block:: bash
 
@@ -134,6 +156,34 @@ Here are some compelling examples to get you started:
 
     # Resume conversations
     gptme -r
+
+.. _when-it-asks:
+
+When it asks
+------------
+
+This is what happens before a command runs or a file changes when you give gptme a
+prompt on the command line, without ``-y``, ``-n`` or a setting that turns
+confirmations off. "Terminal" means that gptme's output goes to one.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 65 35
+
+   * - How you start it
+     - What gptme does
+   * - At a terminal, also as ``git diff | gptme '...'``, even if the pipe is empty
+     - asks
+   * - Empty pipe, output not to a terminal: ``git diff | gptme '...' > out.txt``
+       without a diff, many scripts and CI jobs
+     - **goes ahead without asking**
+   * - Input from an empty file or ``/dev/null``, even at a terminal
+     - **goes ahead without asking**
+   * - Text in the pipe, output not to a terminal
+     - can't ask, so it declines
+
+Commands that only read can run without asking in every row. In a script, say what
+you want: ``-n`` to go ahead, or ``--tools`` to limit what gptme can use.
 
 .. _subscriptions:
 
@@ -230,8 +280,21 @@ On an already configured installation, you can instead run
    Both sign-in paths save gptme's recommended OpenRouter model as your default,
    and that model is **not free**: requests to it use OpenRouter credits. If
    setup drops you into a chat, exit it without sending
-   a message. Then pass the free router explicitly with ``-m`` as shown below,
-   or set it as ``[models].default`` in your :doc:`configuration <config>`.
+   a message. Then pass the free router explicitly with ``-m`` as shown below.
+   Forgetting ``-m`` in a new session can consume your OpenRouter credits, or
+   fail if your account cannot pay for the request.
+
+To make the free router the default for new sessions, set ``default`` under
+``[models]`` in ``~/.config/gptme/config.toml`` (edit the existing section if
+present):
+
+.. code-block:: toml
+
+    [models]
+    default = "openrouter/openrouter/free"
+
+Explicit model flags, saved chat models, and environment/workspace model
+settings can override this global default; see :ref:`how-model-selection-works`.
 
 Then use the free router:
 

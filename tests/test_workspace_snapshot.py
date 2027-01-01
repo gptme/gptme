@@ -253,7 +253,7 @@ def test_restore_aborts_when_safety_snapshot_fails(
     with patch("gptme.workspace_snapshot.snapshot", return_value=None):
         result = restore(shadow, sha)
 
-    assert result is False
+    assert result is None
     # Working tree must be untouched.
     assert (workspace / "a.txt").read_text() == "modified\n"
 

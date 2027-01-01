@@ -27,6 +27,7 @@ except ImportError:
     termios = None  # type: ignore[assignment]
 import threading
 import time
+from functools import partial
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any, TypeVar, cast
 from uuid import uuid4
@@ -64,6 +65,7 @@ from textual.widgets import (
     Static,
     TextArea,
 )
+from textual.widgets.markdown import MarkdownBlock
 from textual.widgets.text_area import Edit, EditResult, Selection
 from textual.worker import Worker, WorkerState
 
@@ -148,6 +150,7 @@ from ..util.terminal import (
 )
 from ..util.tokens import len_tokens
 from ..util.unrun_results import correction_after_step
+from .gc_policy import TurnGC
 from .statusline import LogStats, build_payload, run_statusline
 from .work import (
     _build_work_sections,
@@ -1337,6 +1340,18 @@ class SystemMessage(Vertical):
         )
 
 
+class _ContinuedMarkdownIt(MarkdownIt):
+    """Parses the rest of a text whose start defined these link addresses."""
+
+    def __init__(self, references: dict) -> None:
+        super().__init__("gfm-like")  # what Textual's Markdown uses
+        self._references = references
+
+    def parse(self, src, env=None):
+        # a copy: an address defined in src may still be coming in
+        return super().parse(src, {"references": dict(self._references)})
+
+
 class StreamProse(Vertical):
     """Streamed prose, double-buffered.
 
@@ -1344,6 +1359,10 @@ class StreamProse(Vertical):
     which shows blank or half-built rows for a frame or more. Each update
     instead renders into a hidden widget that replaces the shown one in a
     single frame once ready; text arriving meanwhile is rendered next.
+
+    Only the end of the text is rendered again: later lines can't change a
+    block once the next one has begun, so finished blocks stay as they are.
+    Rendering all of a long answer at each update blocks typing for seconds.
     """
 
     DEFAULT_CSS = "StreamProse { height: auto; }"
@@ -1351,8 +1370,13 @@ class StreamProse(Vertical):
     def __init__(self, text: str, **kwargs) -> None:
         super().__init__(**kwargs)
         self._wanted = text
-        self._shown: ChatMarkdown | None = None
+        self._finished = ""  # the start of the text, in widgets that stay
+        self._references: dict = {}  # link addresses defined in it: "[1]: https://…"
+        self._shown: ChatMarkdown | None = None  # the text after it
         self._pending: ChatMarkdown | None = None
+        # the last of the widgets that stay, and the space its last block wants
+        self._above: ChatMarkdown | None = None
+        self._space_below = 0
 
     @property
     def text(self) -> str:
@@ -1372,14 +1396,58 @@ class StreamProse(Vertical):
         if self._pending is None and self.is_mounted:
             self._render_next()
 
+    def _up_to_date(self) -> bool:
+        return (
+            self._shown is not None
+            and self._finished + self._shown._markdown == self._wanted
+        )
+
+    def _first_open_block(self) -> tuple[int, int]:
+        """Index of the first shown block that can still change, and where its
+        text starts. (0, 0) when nothing is finished yet."""
+        if self._shown is None or "\r" in self._shown._markdown:
+            return 0, 0
+        lines = self._shown._markdown.split("\n")
+        blocks = self._shown.children
+        for index in range(len(blocks) - 1, 0, -1):
+            block = blocks[index]
+            if not isinstance(block, MarkdownBlock):
+                break
+            line = block.source_range[0]
+            # A last line that is still coming in may turn out to belong to the
+            # block before: "*" starts a list, "**bold**" continues a paragraph
+            if 0 < line < len(lines) - 1:
+                return index, len("\n".join(lines[:line])) + 1
+        return 0, 0
+
     def _render_next(self) -> None:
-        if self._shown is not None and self._shown._markdown == self._wanted:
+        if self._up_to_date():
             return
-        markdown = ChatMarkdown(self._wanted)
+        keep = 0
+        replaced = [child for child in self.children if isinstance(child, ChatMarkdown)]
+        if self._shown is not None and self._wanted.startswith(
+            self._finished + self._shown._markdown
+        ):
+            replaced = [self._shown]
+            keep, start = self._first_open_block()
+            finished = self._shown._markdown[:start]
+            self._finished += finished
+            if "]:" in finished:
+                env = {"references": self._references}
+                MarkdownIt("gfm-like").parse(finished, env)  # adds the new ones
+        else:  # not a continuation: start over
+            self._finished = ""
+            self._references = {}
+            self._above = None
+        markdown = ChatMarkdown(
+            self._wanted[len(self._finished) :],
+            parser_factory=partial(_ContinuedMarkdownIt, dict(self._references)),
+            classes="continues" if self._finished else None,
+        )
         _stage(markdown)
         self._pending = markdown
         self.mount(markdown)
-        task = asyncio.create_task(self._swap_in(markdown))
+        task = asyncio.create_task(self._swap_in(markdown, replaced, keep))
         # held by the app (asyncio keeps only weak references to tasks), which
         # also lets GptmeApp.wait_rendered() wait for it
         tasks: set[asyncio.Task] | None = getattr(self.app, "_render_tasks", None)
@@ -1387,7 +1455,11 @@ class StreamProse(Vertical):
             tasks.add(task)
             task.add_done_callback(tasks.discard)
 
-    async def _swap_in(self, markdown: ChatMarkdown) -> None:
+    async def _swap_in(
+        self, markdown: ChatMarkdown, replaced: list[ChatMarkdown], keep: int
+    ) -> None:
+        """Show ``markdown`` instead of ``replaced``, or, with ``keep``, instead
+        of what follows the first ``keep`` blocks of the one shown."""
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(
                 _rendered(markdown, [markdown.rendered.wait()]), REVEAL_TIMEOUT
@@ -1396,13 +1468,29 @@ class StreamProse(Vertical):
             return
         with self.app.batch_update():
             _unstage(markdown)
-            if self._shown is not None:
-                self._shown.remove()
+            if keep and self._shown is not None:
+                blocks = list(self._shown.children)
+                last = blocks[keep - 1]
+                # The last block that stays gets no space of its own below it:
+                # how much there is depends on the block that follows (below)
+                top, right, bottom, left = last.styles.margin
+                last.styles.margin = (top, right, 0, left)
+                self._above, self._space_below = self._shown, bottom
+                for block in blocks[keep:]:
+                    block.display = False
+                    block.remove()
+            elif replaced:
+                for old in replaced:
+                    old.remove()
             elif isinstance(self.parent, StreamingMessage):
                 # first text: replaces the "Generating…" line in this frame
                 self.parent._sync_body(shown=True)
+            if self._above is not None and markdown.children:
+                # two blocks are as far apart as the larger of their margins
+                top = markdown.children[0].styles.margin.top
+                self._above.styles.margin = (0, 0, max(0, self._space_below - top), 0)
         self._shown, self._pending = markdown, None
-        if markdown._markdown != self._wanted:
+        if not self._up_to_date():
             self._render_next()
 
 
@@ -3752,6 +3840,10 @@ class GptmeApp(App):
     .message MarkdownHeader:first-child {
         margin-top: 0;
     }
+    /* the rest of a streamed text (StreamProse): not the first block there */
+    .message .continues > MarkdownHeader:first-child {
+        margin-top: 1;
+    }
     .message Static {
         background: transparent;
     }
@@ -4044,7 +4136,8 @@ class GptmeApp(App):
         # a queued prompt's widget, popped from the queue and waiting to be
         # replaced in place by the user message it becomes
         self._delivered_widget: Widget | None = None
-        self.generating = False
+        self._turn_gc = TurnGC()
+        self._generating = False
         # While a form asks for a secret, Enter doesn't send the message: between
         # two of its questions no dialog is open, and a password typed then lands
         # in the composer. A set, because forms from two threads can overlap.
@@ -4535,9 +4628,35 @@ class GptmeApp(App):
         # Retry the mount-time inbox; busy/modal/shutdown guards still apply.
         await self._deliver_notifications()
 
+    @property
+    def generating(self) -> bool:
+        return self._generating
+
+    @generating.setter
+    def generating(self, value: bool) -> None:
+        self._generating = value
+        # Full garbage collections stall typing for ~0.5 s each in a long
+        # conversation: keep them out of a turn, run one after it (#7857).
+        if value:
+            self._turn_gc.turn_started()
+        else:
+            self._turn_gc.turn_ended()
+            self._gc_tick_later(self._turn_gc.idle)
+
+    def _gc_tick_later(self, delay: float) -> None:
+        if self._quitting or not self.is_running:
+            return
+        self.set_timer(delay, self._gc_tick)
+
+    def _gc_tick(self) -> None:
+        wait = self._turn_gc.collect_if_idle()
+        if wait is not None:
+            self._gc_tick_later(wait)
+
     async def on_event(self, event: events.Event) -> None:
         if isinstance(event, (events.Key, events.MouseDown)):
             self.pressed_at = event.time
+            self._turn_gc.note_input()
         # A click can land on a widget removed since the last frame (e.g. the
         # "Generating…" placeholder on interrupt). Textual would start a text
         # selection in its parent, which is None, and crash: drop the click.
@@ -4553,6 +4672,7 @@ class GptmeApp(App):
             with contextlib.suppress(OSError):
                 self._driver.write(POP_TITLE)
         self._quitting = True
+        self._turn_gc.close()
         self._unsubscribe_notifications()
         self._restore_inline_resize_handler()
         self._interrupt_event.set()
@@ -6783,6 +6903,12 @@ class GptmeApp(App):
         threading.Thread(
             target=kill_processes, args=(set(self._step_processes),), daemon=True
         ).start()
+
+    def stop_turn(self) -> None:
+        """Stop a running turn without touching the UI, which may be gone."""
+        self._quitting = True
+        self._interrupt_event.set()
+        self._interrupt_step()
 
     def action_interrupt_or_quit(self) -> None:
         if self._child_view is not None:

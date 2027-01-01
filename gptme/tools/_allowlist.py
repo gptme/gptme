@@ -235,6 +235,62 @@ def expand_tool_allowlist_presets(allowlist: list[str] | None) -> list[str] | No
     return list(TOOL_PRESETS[presets[0]])
 
 
+def apply_spec_to_profile_tools(spec: str | None, profile_tools: list[str]) -> str:
+    """Resolve a ``+a``/``-a`` spec against a profile's tools.
+
+    Raises:
+        ValueError: if the profile's list is invalid, or an exclusion cannot be
+            applied without a surviving selector potentially re-adding the tool.
+    """
+    # Returning '' for an empty profile means no tools, not defaults (None).
+    base = parse_tool_specs(profile_tools) or ""
+    # parse_tool_specs deliberately treats a bare '+' as a no-op.
+    if spec is None:
+        return base
+    added = relative_spec_additions(spec)
+    excluded = relative_spec_exclusions(spec)
+    if base.startswith(("+", "-")):
+        # The profile is relative to the defaults too; --tools wins on a conflict
+        out = [t for t in relative_spec_exclusions(base) if t not in added]
+        out += [t for t in excluded if t not in out]
+        extra = [t for t in relative_spec_additions(base) if t not in excluded]
+        extra += [t for t in added if t not in extra]
+        _reject_overlapping_profile_exclusions(extra, out)
+        if not out:
+            return "+" + ",".join(extra)
+        return "-" + ",".join([*out, *(f"+{t}" for t in extra)])
+    names = expand_tool_allowlist_presets(base.split(",") if base else []) or []
+    # Names only: a pattern such as "p*" in the profile would keep loading the tool
+    # 'complete' is mode-added even when the profile does not name it.
+    if absent := [t for t in excluded if t not in names and t != "complete"]:
+        raise ValueError(
+            f"Cannot exclude {', '.join(absent)}: not in the profile's tools "
+            f"({', '.join(names) or 'none'})"
+        )
+    tools = [tool for tool in names if tool not in excluded]
+    tools += [tool for tool in added if tool not in tools]
+    _reject_overlapping_profile_exclusions(tools, excluded)
+    return ",".join(tools)
+
+
+def _reject_overlapping_profile_exclusions(
+    selectors: list[str], excluded: Iterable[str]
+) -> None:
+    for name in excluded:
+        for selector in selectors:
+            # Hints and file exports need discovery to determine their names.
+            # Reject uncertainty rather than start with an ineffective exclusion.
+            if (
+                fnmatchcase(name, selector)
+                or is_hint_pattern(selector)
+                or is_tool_file_path(selector)
+            ):
+                raise ValueError(
+                    f"Cannot exclude {name}: selector {selector!r} may still include it; "
+                    "use exact tool names instead"
+                )
+
+
 def is_hint_pattern(pattern: str) -> bool:
     """Return True if the pattern is a hint-based filter (e.g. 'hint:read-only')."""
     return pattern.startswith(_HINT_PREFIX)

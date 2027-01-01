@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import subprocess
+import sys
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
@@ -808,6 +809,24 @@ def test_unreadable_file_fails_the_snapshot_instead_of_escaping(
 
 
 @_UNREADABLE_IS_UNREADABLE
+def test_failed_staging_leaves_no_placeholder_behind(workspace, isolated_state_dir):
+    shadow = init_shadow(workspace)
+    before = shadow.run("ls-files").stdout
+    _git_init(workspace / "app")
+    unreadable = workspace / "secret.txt"
+    unreadable.write_text("nope\n")
+    unreadable.chmod(0o000)
+    try:
+        # Git names the repository first, and the unreadable file on the retry.
+        with pytest.raises(subprocess.CalledProcessError) as exc:
+            shadow.stage_all()
+    finally:
+        unreadable.chmod(0o644)
+    assert "secret.txt" in exc.value.stderr
+    assert shadow.run("ls-files").stdout == before
+
+
+@_UNREADABLE_IS_UNREADABLE
 def test_diff_reports_a_workspace_it_cannot_read(workspace, isolated_state_dir, capsys):
     """The ``/snapshot diff`` staging error is printed, not raised."""
     shadow = init_shadow(workspace)
@@ -820,3 +839,297 @@ def test_diff_reports_a_workspace_it_cannot_read(workspace, isolated_state_dir, 
     finally:
         unreadable.chmod(0o644)
     assert "diff failed" in capsys.readouterr().out
+
+
+def test_restore_says_what_it_removed_and_how_to_undo_it(
+    workspace, isolated_state_dir, capsys
+):
+    sha = snapshot(init_shadow(workspace), label="before")
+    (workspace / "new.txt").write_text("made after\n")
+    manager = _make_manager(workspace)
+
+    _run_cmd(manager, f"restore {sha}")
+    out = capsys.readouterr().out
+    assert not (workspace / "new.txt").exists()
+    assert "no such file: new.txt\n" in out
+    undo = out.split("To undo this: /snapshot restore ")[1].split()[0]
+
+    _run_cmd(manager, f"restore {undo}")
+    assert (workspace / "new.txt").read_text() == "made after\n"
+    assert "Removed" not in capsys.readouterr().out
+
+
+def test_restore_keeps_a_file_that_was_ignored_then(
+    workspace, isolated_state_dir, capsys
+):
+    """It existed all along, but the snapshot could not know that."""
+    (workspace / ".gitignore").write_text("*.db\nlogs/\n")
+    names = ["data.db", "a [1].db", "sub/x.db", "logs/a.log", "sub/logs/b/c.log"]
+    for name in names:
+        (workspace / name).parent.mkdir(parents=True, exist_ok=True)
+        (workspace / name).write_text("rows\n")
+    sha = snapshot(init_shadow(workspace), label="before")
+    (workspace / ".gitignore").write_text("")
+
+    _run_cmd(_make_manager(workspace), f"restore {sha}")
+    assert (workspace / ".gitignore").read_text() == "*.db\nlogs/\n"
+    for name in names:
+        assert (workspace / name).read_text() == "rows\n"
+    assert "Removed" not in capsys.readouterr().out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no * in a file name")
+@pytest.mark.parametrize("now", ["file", "folder", "link"])
+def test_restore_can_bring_back_an_ignored_file_it_overwrote(
+    workspace, isolated_state_dir, now
+):
+    """A restore replaced an ignored file without saving it anywhere."""
+    shadow = init_shadow(workspace)
+    old = workspace / "conf" / "*.env"  # also a pathspec, if taken as one
+    old.parent.mkdir()
+    old.write_text("old\n")
+    sha = snapshot(shadow, label="before it was ignored")
+    assert sha
+    old.unlink()
+    old.parent.rmdir()
+    (workspace / ".gitignore").write_text("conf\n")
+    snapshot(shadow, label="without it")
+    conf = workspace / "conf"
+    if now == "folder":
+        conf.mkdir()
+        old.write_text("new\n")
+        (conf / "other.env").write_text("stays\n")
+    elif now == "file":
+        conf.write_text("new\n")
+    else:
+        conf.symlink_to("hello.txt")
+
+    assert restore(shadow, sha)
+    assert old.read_text() == "old\n"
+
+    assert restore(shadow, list_snapshots(shadow)[0][0])
+    if now == "folder":
+        assert old.read_text() == "new\n"
+        assert (conf / "other.env").read_text() == "stays\n"
+    elif now == "file":
+        assert conf.read_text() == "new\n"
+    else:
+        assert conf.is_symlink()
+
+
+@pytest.mark.parametrize("unsaved", ["node_modules/big.js", "nested/.git"])
+def test_restore_refuses_to_replace_a_folder_it_cannot_save(
+    workspace, isolated_state_dir, unsaved
+):
+    shadow = init_shadow(workspace)
+    (workspace / "app").write_text("a file\n")
+    sha = snapshot(shadow, label="before")
+    assert sha
+    (workspace / "app").unlink()
+    (workspace / ".gitignore").write_text("app\n")
+    path = workspace / "app" / unsaved
+    path.parent.mkdir(parents=True)
+    if path.name == ".git":
+        subprocess.run(["git", "init", "-q", str(path.parent)], check=True)
+    else:
+        path.write_text("x\n")
+
+    assert restore(shadow, sha) is None
+    assert path.exists()
+
+
+def test_restore_names_the_undo_when_it_cannot_list_what_it_removed(
+    workspace, isolated_state_dir, capsys
+):
+    sha = snapshot(init_shadow(workspace), label="before")
+    error = subprocess.CalledProcessError(128, "git")
+    with patch("gptme.workspace_snapshot.Shadow.removed_since", side_effect=error):
+        _run_cmd(_make_manager(workspace), f"restore {sha}")
+    assert "To undo this: /snapshot restore " in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("fails", ["commit", "read-tree"])
+def test_a_failed_restore_does_not_make_later_snapshots_save_ignored_files(
+    workspace, isolated_state_dir, monkeypatch, fails
+):
+    shadow = init_shadow(workspace)
+    (workspace / "local.cfg").write_text("old\n")
+    sha = snapshot(shadow, label="before it was ignored")
+    assert sha
+    (workspace / "local.cfg").unlink()
+    (workspace / ".gitignore").write_text("local.cfg\n")
+    snapshot(shadow, label="without it")
+    (workspace / "local.cfg").write_text("new\n")
+
+    real_run = type(shadow).run
+
+    def run(self, *args, **kwargs):
+        if args[0] == fails:
+            return subprocess.CompletedProcess(args, 1, "", "no space left")
+        return real_run(self, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(type(shadow), "run", run)
+        assert restore(shadow, sha) is None
+    assert (workspace / "local.cfg").read_text() == "new\n"
+
+    later = snapshot(shadow, label="later")
+    assert later
+    assert "local.cfg" not in shadow.run("ls-tree", "-r", "--name-only", later).stdout
+
+
+def test_undoing_a_restore_does_not_make_later_snapshots_save_ignored_files(
+    workspace, isolated_state_dir
+):
+    shadow = init_shadow(workspace)
+    (workspace / "local.cfg").write_text("old\n")
+    sha = snapshot(shadow, label="before it was ignored")
+    assert sha
+    (workspace / "local.cfg").unlink()
+    (workspace / ".gitignore").write_text("local.cfg\n")
+    snapshot(shadow, label="without it")
+    (workspace / "local.cfg").write_text("new\n")
+
+    undo = restore(shadow, sha)
+    assert undo
+    assert restore(shadow, undo)
+    assert (workspace / "local.cfg").read_text() == "new\n"
+
+    later = snapshot(shadow, label="later")
+    assert later
+    assert "local.cfg" not in shadow.run("ls-tree", "-r", "--name-only", later).stdout
+
+
+def test_a_restore_that_cannot_put_ignored_files_back_still_unstages_them(
+    workspace, isolated_state_dir, monkeypatch
+):
+    shadow = init_shadow(workspace)
+    (workspace / "local.cfg").write_text("old\n")
+    sha = snapshot(shadow, label="before it was ignored")
+    assert sha
+    (workspace / "local.cfg").unlink()
+    (workspace / ".gitignore").write_text("local.cfg\n")
+    snapshot(shadow, label="without it")
+    (workspace / "local.cfg").write_text("new\n")
+
+    undo = restore(shadow, sha)
+    assert undo
+
+    def fail(self, *args, **kwargs):
+        raise subprocess.CalledProcessError(128, "git", stderr="unsupported")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(type(shadow), "keep_ignored", fail)
+        assert restore(shadow, undo)
+
+    later = snapshot(shadow, label="later")
+    assert later
+    assert "local.cfg" not in shadow.run("ls-tree", "-r", "--name-only", later).stdout
+
+
+def test_restore_names_a_file_that_the_snapshot_replaced_with_a_folder(
+    workspace, isolated_state_dir, capsys
+):
+    shadow = init_shadow(workspace)
+    (workspace / "x").mkdir()
+    (workspace / "x" / "y").write_text("in a folder\n")
+    sha = snapshot(shadow, label="folder")
+    assert sha
+    (workspace / "x" / "y").unlink()
+    (workspace / "x").rmdir()
+    (workspace / "x").write_text("a file\n")
+
+    _run_cmd(_make_manager(workspace), f"restore {sha}")
+
+    assert (workspace / "x" / "y").is_file()
+    assert "Removed, as the snapshot has no such file: x" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no CR in a file name")
+def test_restore_keeps_an_ignored_file_with_a_carriage_return_in_its_name(
+    workspace, isolated_state_dir
+):
+    shadow = init_shadow(workspace)
+    name = "local\rcfg"
+    (workspace / name).write_text("old\n")
+    sha = snapshot(shadow, label="before it was ignored")
+    assert sha
+    (workspace / name).unlink()
+    (workspace / ".gitignore").write_text("local?cfg\n")
+    snapshot(shadow, label="without it")
+    (workspace / name).write_text("new\n")
+
+    undo = restore(shadow, sha)
+    assert undo
+    assert (workspace / name).read_text() == "old\n"
+
+    assert restore(shadow, undo)
+    assert (workspace / name).read_text() == "new\n"
+
+
+def test_restore_checks_many_folders_in_the_way_in_batches(
+    workspace, isolated_state_dir, monkeypatch
+):
+    shadow = init_shadow(workspace)
+    folders = [f"dir{i:04}" for i in range(450)]
+    for folder in folders:
+        (workspace / folder).write_text("a file\n")
+    sha = snapshot(shadow, label="files")
+    assert sha
+    for folder in folders:
+        (workspace / folder).unlink()
+        (workspace / folder).mkdir()
+        (workspace / folder / "f").write_text("inside\n")
+
+    real_run = type(shadow).run
+    sizes: list[int] = []
+
+    def run(self, *args, **kwargs):
+        if "ls-files" in args:
+            sizes.append(len(args))
+        return real_run(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(shadow), "run", run)
+    assert restore(shadow, sha)
+    assert all((workspace / folder).is_file() for folder in folders[::50])
+    assert sizes and max(sizes) < 250
+
+
+def test_restore_keeps_saving_a_file_that_was_tracked_before_it_was_ignored(
+    workspace, isolated_state_dir
+):
+    shadow = init_shadow(workspace)
+    (workspace / "local.cfg").write_text("one\n")
+    snapshot(shadow, label="tracked")
+    (workspace / ".gitignore").write_text("local.cfg\n")
+    sha = snapshot(shadow, label="ignored now, but saved as before")
+    assert sha
+    (workspace / "local.cfg").write_text("two\n")
+
+    assert restore(shadow, sha)
+    (workspace / "local.cfg").write_text("three\n")
+
+    later = snapshot(shadow, label="later")
+    assert later
+    assert "local.cfg" in shadow.run("ls-tree", "-r", "--name-only", later).stdout
+
+
+def test_restore_keeps_saving_a_tracked_ignored_file_of_the_snapshot(
+    workspace, isolated_state_dir
+):
+    shadow = init_shadow(workspace)
+    (workspace / "local.cfg").write_text("one\n")
+    snapshot(shadow, label="tracked")
+    (workspace / ".gitignore").write_text("local.cfg\n")
+    sha = snapshot(shadow, label="ignored now, but saved as before")
+    assert sha
+    (workspace / "local.cfg").unlink()
+    assert snapshot(shadow, label="deleted")
+    (workspace / "local.cfg").write_text("two\n")
+
+    assert restore(shadow, sha)
+    (workspace / "local.cfg").write_text("three\n")
+
+    later = snapshot(shadow, label="later")
+    assert later
+    assert "local.cfg" in shadow.run("ls-tree", "-r", "--name-only", later).stdout

@@ -79,3 +79,17 @@ def test_call_starting_with_a_tty_command_resets_the_persistent_shell(
     assert status == 0
     assert stdout == "next_call"
     assert shell.process is process
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("setup", ["set -eo pipefail", "trap 'echo ERR' ERR"])
+def test_restoring_pipestatus_is_no_failure_of_its_own(
+    shell: ShellSession, setup: str
+) -> None:
+    """Bringing back a failed pipeline must not end the shell or run a trap."""
+    process = shell.process
+
+    result = shell.run(f'{setup}\n: kept; ! (exit 3)\necho "$_ ${{PIPESTATUS[*]}}"')
+
+    assert result == (0, "kept 3", "")
+    assert shell.process is process

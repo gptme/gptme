@@ -8,6 +8,7 @@ import os
 import queue
 import shutil
 import socket
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -56,6 +57,10 @@ logger = logging.getLogger(__name__)
 
 # From here on no test can signal a process that this test run didn't start.
 kill_guard.install()
+
+# ``shutdown()`` waits until ``serve_forever`` looks for it, by default every half
+# second. Tests start and stop hundreds of local servers.
+socketserver.BaseServer.serve_forever.__defaults__ = (0.02,)
 
 # Set at session start if Anthropic API quota is exhausted or API key is invalid
 _anthropic_quota_exhausted = False
@@ -337,6 +342,24 @@ def download_model():
 def manual_approval(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make the server ask about every tool, including read-only ones."""
     monkeypatch.setenv("GPTME_TOOL_AUTO_APPROVE", "off")
+
+
+@pytest.fixture
+def git_signing_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every git commit and tag in the test unsigned.
+
+    Code under test may commit with only its own ``-c`` flags, and then inherits
+    the developer's ``commit.gpgsign``. Git reads ``GIT_CONFIG_COUNT`` entries
+    like ``-c``, above the global and repository config, so this wins over both
+    without changing what the code itself asks for (gptme/gptme#8188). Entries
+    already in the environment (a container's ``safe.directory``) are kept.
+    """
+    base = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    pairs = [("commit.gpgsign", "false"), ("tag.gpgsign", "false")]
+    for i, (key, value) in enumerate(pairs, start=base):
+        monkeypatch.setenv(f"GIT_CONFIG_KEY_{i}", key)
+        monkeypatch.setenv(f"GIT_CONFIG_VALUE_{i}", value)
+    monkeypatch.setenv("GIT_CONFIG_COUNT", str(base + len(pairs)))
 
 
 @pytest.fixture

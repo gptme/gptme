@@ -274,8 +274,10 @@ jobs:
     runs-on: ubuntu-latest
     # About 3x p95 per shard (~4-5 min PR, ~8-9 min with SLOW=true); catches
     # hung xdist workers faster than the old 75m unsharded cap while leaving
-    # comfortable headroom for the merge queue.
-    timeout-minutes: 30
+    # comfortable headroom for the merge queue. PRs get the advisory check's
+    # full 11-minute budget on top: on 1/2 shards it shares slow/perf work, and
+    # continue-on-error cannot catch a job-level timeout.
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 41 || 30 }}
     strategy:
       # On PRs/nightly keep running all shards so every failure surfaces at once.
       # In the merge queue one failed shard dooms the entry and blocks every PR
@@ -405,6 +407,29 @@ jobs:
         uv run pytest "${files[@]}" -v --no-cov -n 4 \
           -m "slow and not eval and not perf" \
           --timeout 60 --retries 2 --retry-delay 5 || [ $? -eq 5 ]
+
+    # CONTRIBUTING asks a fix for a test that fails without it. Run the changed
+    # test files with the PR's other files put back to the base commit, and write
+    # the verdict to the job summary (gptme/gptme#8162). Informational only.
+    # Run once, on the last shard, for any size of the consecutive 1..N matrix.
+    - name: Check the changed tests fail without the fix (PRs)
+      if: matrix.shard == strategy.job-total && github.event_name == 'pull_request' && needs.changes.outputs.changed-tests != '' && needs.changes.outputs.changed-tests != '[]'
+      continue-on-error: true
+      # Two runs of up to 5 minutes, then the report. The PR job reserves these
+      # 11 minutes in addition to its existing 30-minute test/setup budget.
+      timeout-minutes: 11
+      env:
+        TERM: xterm
+        MODEL: local/test
+      run: |
+        # HEAD is the PR's merge commit; its first parent is the base. Depth two
+        # includes both parent trees even when checkout started at depth one.
+        if ! git fetch --no-tags --depth=2 origin "$GITHUB_SHA"; then
+          echo '### Inconclusive: could not fetch the merge commit parents; no tests were run.' | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 2
+        fi
+        uv run python scripts/ci_test_fails_without_fix.py --base HEAD^1 --timeout 300 \
+          -- --no-cov -m "not eval and not perf"
 
     - name: Run performance tests serially
       if: matrix.shard == 1

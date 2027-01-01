@@ -112,10 +112,16 @@ def oauth_get_api_key(
 
             qs = parse_qs(parsed.query)
             code_list = qs.get("code", [])
-            if not code_list:
-                _result["error"] = Exception("No 'code' in OAuth callback URL")
+            if code_list:
+                # The first code counts, not one from a later request.
+                _result.setdefault("code", code_list[0])
+            elif "error" in qs:
+                # Anybody can send such a request, so don't show its text.
+                _result.setdefault("error", "the sign-in was refused or cancelled")
             else:
-                _result["code"] = code_list[0]
+                # Not from OpenRouter: the real callback may still arrive.
+                self._respond(400, "No authorization code received")
+                return
 
             self._respond(
                 200,

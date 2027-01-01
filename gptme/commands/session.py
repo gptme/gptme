@@ -91,7 +91,8 @@ def _follow_fork(source: Path, dest: Path) -> None:
 @command("fork", completer=_complete_fork)
 def cmd_fork(ctx: CommandContext) -> None:
     """Fork the conversation."""
-    new_name = ctx.args[0] if ctx.args else input("New name: ")
+    # Every word, like /rename: a name may contain spaces
+    new_name = " ".join(ctx.args) or input("New name: ").strip()
     source = ctx.manager.logdir
     try:
         ctx.manager.fork(new_name)
@@ -253,8 +254,15 @@ def cmd_undo(ctx: CommandContext) -> None:
     # if int, undo n messages. Restrict to ASCII decimals: str.isdigit() is also
     # true for non-ASCII digits such as '²' or '३', where int() either raises or
     # silently reads a different count than the user wrote.
-    arg = ctx.args[0] if ctx.args else ""
-    n = int(arg) if arg.isascii() and arg.isdecimal() else 1
+    arg = " ".join(ctx.args)
+    if arg and not (arg.isascii() and arg.isdecimal()):
+        # Guessing a count would remove messages nobody asked to remove
+        print(
+            f"Nothing undone: {sanitize_for_prompt(arg)!r} is not a number of "
+            "messages. Usage: /undo [N]"
+        )
+        return
+    n = int(arg) if arg else 1
     from ..util import file_history
     from ..util.content import is_message_command  # fmt: skip
 

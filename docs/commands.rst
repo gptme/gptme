@@ -110,6 +110,7 @@ Create a copy of the current conversation with a new name.
 .. code-block:: text
 
    /fork my-experiment
+   /fork My experiment    # The name may contain spaces
 
 You continue in the copy, and the original can be opened in another terminal. If the
 conversation keeps its files in its own folder (``-w @log``), the copy gets its own
@@ -184,14 +185,19 @@ system prompt are not.
 /export
 ^^^^^^^
 
-Export the conversation as an HTML file from the terminal client. This command
+Export the conversation to a file, HTML unless the name says otherwise, from the terminal client. This command
 is not available in server mode; use the Web UI's conversation export instead.
+The page holds what the chat shows, including the output of tools. Hidden messages,
+such as the system prompt with your profile and project files, are left out.
 
 .. code-block:: text
 
    /export                   # Export to <conversation-name>.html
    /export my-chat.html      # Export to specific filename
    /export ~/my chat.html    # ~ and spaces work, without quotes
+   /export my-chat.md        # Markdown; .jsonl writes one message per line
+
+It asks before it overwrites a file that isn't an earlier HTML export of gptme.
 
 
 Model & Token Management
@@ -218,6 +224,7 @@ List the models available from your configured providers.
 .. code-block:: text
 
    /models
+   /models anthropic    # Only this provider
 
 /tokens
 ^^^^^^^
@@ -490,7 +497,7 @@ Requires a git workspace to be configured for the session (``--workspace``).
    /checkpoint list                    # List all recorded checkpoints
    /checkpoint diff <id>               # Diff current state vs a checkpoint
    /checkpoint restore <id>                    # Restore workspace to a checkpoint
-   /checkpoint restore <id> --include-dirty    # Restore even with uncommitted changes (discards them)
+   /checkpoint restore <id> --include-dirty    # Restore even with uncommitted changes (discards them, deletes untracked files)
 
 The ``<id>`` can be a checkpoint number (1-based index) from ``/checkpoint list`` or a HEAD SHA prefix.
 
@@ -529,6 +536,10 @@ Requires a workspace to be configured for the session (``--workspace``).
    /snapshot diff <sha>         # Show diff between current workspace and a snapshot
 
 The ``<sha>`` is the short SHA shown by ``/snapshot list``.
+
+Restoring removes files made since the snapshot and names them. It saves the
+workspace first and prints the command that undoes it. Files that were ignored
+by ``.gitignore`` when the snapshot was made are kept.
 
 **Example — agent tree-search**:
 

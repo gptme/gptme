@@ -94,7 +94,7 @@ python -m gptme.eval.dspy optimize --name "my_experiment"
 ### Python API
 
 ```python
-from gptme.eval.dspy import run_prompt_optimization_experiment
+from gptme.eval.dspy.experiments import run_prompt_optimization_experiment
 
 # Run optimization experiment
 experiment = run_prompt_optimization_experiment(
@@ -147,7 +147,7 @@ High-level experiment management:
 ### Compare Prompt Variations
 
 ```python
-from gptme.eval.dspy import quick_prompt_test
+from gptme.eval.dspy.experiments import quick_prompt_test
 
 prompts = {
     "original": "You are gptme, a helpful assistant...",
@@ -161,7 +161,7 @@ results = quick_prompt_test(prompts, num_examples=10)
 ### Custom Optimization
 
 ```python
-from gptme.eval.dspy import PromptOptimizer
+from gptme.eval.dspy.prompt_optimizer import PromptOptimizer, get_current_gptme_prompt
 
 optimizer = PromptOptimizer(
     model="anthropic/claude-haiku-4-5",
@@ -170,7 +170,7 @@ optimizer = PromptOptimizer(
     num_trials=15,
 )
 
-base_prompt = get_current_gptme_prompt()
+base_prompt = get_current_gptme_prompt(interactive=True, model="anthropic/claude-haiku-4-5")
 optimized_prompt, results = optimizer.optimize_prompt(
     base_prompt=base_prompt, train_size=20, val_size=10
 )

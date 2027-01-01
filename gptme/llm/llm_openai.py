@@ -99,6 +99,7 @@ from .subagent_deadline import (
 )
 from .utils import (
     apply_cache_control,
+    encodable,
     extract_tool_uses_from_assistant_message,
     parameters2dict,
     process_image_file,
@@ -3551,6 +3552,7 @@ def _merge_tool_results_with_same_call_id(
 
 def _not_shown_warning(file: Any, model: ModelMeta) -> str:
     """Say why a picture is missing: the model has no vision, or the file is unusable."""
+    file = encodable(str(file))
     if not model.supports_vision:
         return f"[WARNING: Model doesn't support viewing file: {file}]"
     return (
@@ -3918,12 +3920,29 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
     if is_custom_provider(provider):
         custom = next((p for p in config.user.providers if p.name == provider), None)
         if custom:
-            return _get_openai_compatible_models(config, provider, custom.base_url)
+            # The key a conversation uses, but no placeholder when there is none:
+            # a server may list its models without a key and refuse a wrong one.
+            api_key = custom.api_key or config.get_env(
+                custom.api_key_env or custom.default_api_key_env
+            )
+            return _get_openai_compatible_models(
+                config, provider, custom.base_url, api_key
+            )
         # Fall through to local if custom provider not found in config
         return _get_openai_compatible_models(config, provider)
 
     if provider == "local":
-        return _get_openai_compatible_models(config, provider)
+        # The address and key of a conversation: only a server that the user
+        # named gets their key.
+        base_url = config.get_env("OPENAI_API_BASE") or config.get_env(
+            "OPENAI_BASE_URL"
+        )
+        return _get_openai_compatible_models(
+            config,
+            provider,
+            base_url,
+            api_key=config.get_env("OPENAI_API_KEY") if base_url else None,
+        )
 
     if provider == "gptme":
         from .llm_gptme import get_api_key, get_models_url
@@ -4038,16 +4057,14 @@ def _get_openai_compatible_models(
     if base_url is None:
         base_url = config.get_env("OPENAI_BASE_URL", OLLAMA_DEFAULT_BASE_URL)
 
-    # Ensure we're hitting the /models endpoint
-    if base_url.endswith("/v1"):
-        models_url = f"{base_url}/models"
-    elif base_url.endswith("/v1/"):
-        models_url = f"{base_url}models"
-    else:
-        # Try to construct a reasonable URL
-        models_url = f"{base_url.rstrip('/')}/v1/models"
-
     try:
+        # Below the same address as a conversation: not every server uses /v1, for
+        # example https://generativelanguage.googleapis.com/v1beta/openai/. Only an
+        # address without any path gets it added.
+        models_url = base_url.rstrip("/")
+        if not urlsplit(models_url).path:
+            models_url += "/v1"
+        models_url += "/models"
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
         # Short connect timeout: an unreachable host should not stall listing.
         response = requests.get(models_url, headers=headers, timeout=(3, 10))

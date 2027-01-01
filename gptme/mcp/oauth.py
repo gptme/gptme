@@ -25,6 +25,8 @@ import json
 import logging
 import os
 import re
+import selectors
+import socket
 import sys
 import tempfile
 import threading
@@ -45,8 +47,16 @@ from mcp.client.auth import (
     OAuthTokenError,
     TokenStorage,
 )
-from mcp.client.auth.utils import extract_field_from_www_auth
-from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
+from mcp.client.auth.utils import (
+    extract_field_from_www_auth,
+    handle_auth_metadata_response,
+)
+from mcp.shared.auth import (
+    OAuthClientInformationFull,
+    OAuthClientMetadata,
+    OAuthMetadata,
+    OAuthToken,
+)
 from pydantic import AnyUrl, ValidationError
 
 from ..dirs import get_config_dir
@@ -679,6 +689,35 @@ class _CallbackServer(ThreadingMixIn, LoopbackHTTPServer):
     # Elsewhere SO_REUSEADDR only skips TIME_WAIT.
     allow_reuse_port = False
     allow_reuse_address = sys.platform != "win32"
+    # ``handle_request`` must not wait for a browser that has hung up again.
+    timeout = 0
+
+    def __init__(self, *args, **kwargs) -> None:
+        # First: on a taken port the base class calls ``server_close``.
+        self._stop_reader, self._stop_writer = socket.socketpair()
+        super().__init__(*args, **kwargs)
+
+    def serve_forever(self, poll_interval: float = 0) -> None:
+        """Serve until ``shutdown``, without polling for it.
+
+        The base class looks every half second, and closing a server waited for that.
+        """
+        with selectors.DefaultSelector() as selector:
+            selector.register(self, selectors.EVENT_READ)
+            selector.register(self._stop_reader, selectors.EVENT_READ)
+            while True:
+                ready = {key.fileobj for key, _ in selector.select()}
+                if self._stop_reader in ready:
+                    return
+                self.handle_request()
+
+    def shutdown(self) -> None:
+        self._stop_writer.close()
+
+    def server_close(self) -> None:
+        super().server_close()
+        self._stop_reader.close()
+        self._stop_writer.close()
 
 
 class LoopbackReceiver:
@@ -712,7 +751,9 @@ class LoopbackReceiver:
                 if error:
                     outer._error = params.get("error_description", [error])[0] or error
                 elif not code:
-                    outer._error = "the authorization server returned no code"
+                    # A stray request: the real callback may still arrive.
+                    self._respond(400, "gptme: no authorization code received.")
+                    return
                 else:
                     outer._result = (code, params.get("state", [None])[0])
                 self._respond(
@@ -799,8 +840,8 @@ class LoopbackReceiver:
         # for the remainder of the OAuth timeout.
         self._done.set()
         self._httpd.shutdown()
-        self._httpd.server_close()
         self._thread.join(timeout=2)
+        self._httpd.server_close()
 
 
 def _can_prompt_for_browser() -> bool:
@@ -887,7 +928,10 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         self._sent_access_token: str | None = None
         # Whether the holder of _flow_lock waits for a resource response.
         self._resource_in_flight = False
+        # The refresh token the server refused, and the access token stored
+        # with it then. Not sent again while the stored pair is the same.
         self._refused_refresh_token: str | None = None
+        self._refused_access_token: str | None = None
 
     async def _load_stored_sign_in(self) -> None:
         """Take over the stored tokens: another session may have renewed them.
@@ -898,6 +942,15 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         stored = await self.context.storage.get_tokens()
         info = await self.context.storage.get_client_info()
         if info:
+            if stored is not None and (
+                stored.refresh_token != self._refused_refresh_token
+                or stored.access_token != self._refused_access_token
+            ):
+                # Another session saved a sign-in since the refusal. A server
+                # that keeps refresh tokens may have renewed with the refused
+                # one, so it gets one more try, as after a takeover (#8191).
+                self._refused_refresh_token = None
+                self._refused_access_token = None
             current = self.context.current_tokens
             if (
                 stored is None
@@ -917,7 +970,7 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
                 update={"refresh_token": None}
             )
 
-    def _refresh_endpoint(self) -> str | None:
+    def _refresh_endpoint(self, metadata: OAuthMetadata | None = None) -> str | None:
         """Where the stored refresh token may be sent, or None if nowhere.
 
         Only the endpoint that issued it. A sign-in without a recorded endpoint
@@ -934,7 +987,7 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
             if isinstance(storage, FileTokenStorage)
             else None
         )
-        metadata = self.context.oauth_metadata
+        metadata = metadata or self.context.oauth_metadata
         if saved and metadata and metadata.token_endpoint:
             return saved if _normalized_url(metadata.token_endpoint) == saved else None
         return saved
@@ -982,6 +1035,7 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
             self.context.storage = storage
         if 400 <= response.status_code < 500 and response.status_code != 429:
             self._refused_refresh_token = self._sent_refresh_token
+            self._refused_access_token = self._sent_access_token
             return await self._take_over_renewed_sign_in()
         return refreshed
 
@@ -1038,6 +1092,20 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         else:
             with self._issuing(response):
                 await super()._handle_token_response(response)
+
+    async def _check_moved_endpoint(self, response: httpx.Response) -> None:
+        """Give up a planned refresh once the server names another token endpoint.
+
+        A full sign-in follows, and the SDK registers right after reading this
+        description: a registration for another session's port must go before.
+        """
+        if response.status_code != 200:
+            return
+        # The SDK stores this only once it gets the response.
+        _, metadata = await handle_auth_metadata_response(response)
+        if metadata and self._refresh_endpoint(metadata) is None:
+            self._refresh_on_401 = False
+            self._drop_unusable_registration()
 
     def _drop_unusable_registration(self) -> None:
         info = self.context.client_info
@@ -1239,7 +1307,9 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
                         # Refresh cannot add scopes, even after a 401 refresh.
                         self._refresh_on_401 = self._refreshing = False
                     if self._refresh_on_401:
-                        pass  # the refresh token belongs to this registration
+                        # The refresh token belongs to this registration.
+                        if next_request is not request and not self._refreshing:
+                            await self._check_moved_endpoint(response)
                     elif refused:
                         self._drop_unusable_registration()
                     if missing_scope and may_refresh:

@@ -26,6 +26,7 @@ from ..logmanager.conv_checkpoints import (
     resolve_conv_checkpoint,
     save_conv_checkpoint,
 )
+from ..util.clock import format_stored
 from .base import CommandContext, command
 
 # Separator used in /backtrack help output
@@ -113,7 +114,7 @@ def cmd_backtrack(ctx: CommandContext) -> Generator[Message, None, None]:
             return
         print(f"{'#':>3}  {'Label':<16}  {'Index':>5}  Timestamp")
         for i, r in enumerate(records, start=1):
-            ts = r.timestamp[:19].replace("T", " ")
+            ts = format_stored(r.timestamp)
             print(f"{i:>3}  {r.label:<16}  {r.index:>5}  {ts}")
         return
 

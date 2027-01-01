@@ -50,6 +50,7 @@ from .provider_plugins import (
     get_provider_plugin,
     is_plugin_provider,
 )
+from .utils import encodable_messages
 
 if TYPE_CHECKING:
     from .recovery import EmptyStreamError as EmptyStreamError
@@ -128,7 +129,7 @@ PROVIDER_DEFAULT_MODELS: dict[str, str] = {
     "gemini": "gemini/gemini-4-hydrogen",
     "groq": "groq/openai/gpt-oss-120b",
     "xai": "xai/grok-4.3",
-    "grok-subscription": "grok-subscription/grok-4.6",
+    "grok-subscription": "grok-subscription/grok-4.7",
     "deepseek": "deepseek/deepseek-flash",
     "moonshot": "moonshot/kimi-k3.1-pro",
 }
@@ -738,6 +739,7 @@ def _chat_complete(
 ) -> tuple[str, MessageMetadata | None]:
     if max_tokens is not None and max_tokens <= 0:
         raise ValueError(f"max_tokens must be a positive integer, got {max_tokens}")
+    messages = encodable_messages(messages)
     max_tokens_explicit = _max_tokens_is_explicit(model, max_tokens)
     max_tokens = _resolve_max_tokens(model, max_tokens)
     provider = get_provider_from_model(model)
@@ -913,6 +915,7 @@ def _stream(
 ) -> _StreamWithMetadata:
     if max_tokens is not None and max_tokens <= 0:
         raise ValueError(f"max_tokens must be a positive integer, got {max_tokens}")
+    messages = encodable_messages(messages)
     max_tokens_explicit = _max_tokens_is_explicit(model, max_tokens)
     max_tokens = _resolve_max_tokens(model, max_tokens)
     provider = get_provider_from_model(model)

@@ -765,8 +765,6 @@ def api_conversation_step(conversation_id: str):
                     "changed_fields": changed_fields,
                 },
             )
-        if stream is None:
-            stream = chat_config.stream
         # bool is a subclass of int: True grants one call, False none.
         session.auto_confirm_count = -1 if auto_confirm is False else int(auto_confirm)
         auto_confirm_enabled = session.auto_confirm_count > 0
@@ -1141,6 +1139,7 @@ def api_conversation_tool_confirm(conversation_id: str):
                     max_tokens=tool_exec.max_tokens,
                     temperature=tool_exec.temperature,
                     top_p=tool_exec.top_p,
+                    stream=tool_exec.stream,
                 )
             except Exception:
                 # Dispatch failed before the worker could claim the pending call.
@@ -1301,6 +1300,7 @@ def api_conversation_tool_confirm(conversation_id: str):
                 max_tokens=current_tool.max_tokens,
                 temperature=current_tool.temperature,
                 top_p=current_tool.top_p,
+                stream=current_tool.stream,
             )
         finally:
             if not continuation_dispatched:

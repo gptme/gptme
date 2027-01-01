@@ -479,3 +479,86 @@ base_url = "https://api.groq.com/openai/v1"
 api_key_env = "GROQ_API_KEY"
 default_model = "llama-3.1-70b-versatile"
 """
+
+
+def _models_request(provider: str, config: Config) -> tuple[str, str | None]:
+    """The address and Authorization header that listing the models sends."""
+    from gptme.llm import llm_openai
+
+    with (
+        patch("gptme.llm.llm_openai.get_config", return_value=config),
+        patch("gptme.llm.llm_openai.is_custom_provider", lambda p: p != "local"),
+        patch("gptme.llm.llm_openai.requests.get") as get,
+    ):
+        get.return_value.json.return_value = {"data": [{"id": "m1"}]}
+        models = llm_openai.get_available_models.__wrapped__(provider)
+    assert [m.model for m in models] == ["m1"]
+    return get.call_args.args[0], (get.call_args.kwargs["headers"] or {}).get(
+        "Authorization"
+    )
+
+
+@pytest.mark.parametrize(
+    ("entry", "env", "expected"),
+    [
+        ({"api_key": "direct"}, {}, "Bearer direct"),
+        ({"api_key_env": "GW_KEY"}, {"GW_KEY": "named"}, "Bearer named"),
+        ({}, {"MY_GW_API_KEY": "by-name"}, "Bearer by-name"),
+        # No key: no placeholder either, and the listing is still tried.
+        ({}, {}, None),
+        ({"api_key_env": "GW_KEY"}, {}, None),
+    ],
+)
+def test_listing_models_sends_the_provider_key(
+    monkeypatch: pytest.MonkeyPatch,
+    entry: dict[str, str],
+    env: dict[str, str],
+    expected: str | None,
+) -> None:
+    for name in ("GW_KEY", "MY_GW_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(f"GPTME_{name}", raising=False)
+    provider = ProviderConfig(name="my-gw", base_url="http://gw.example/v1", **entry)
+    config = Config(user=UserConfig(providers=[provider], env=env))
+
+    url, authorization = _models_request("my-gw", config)
+    assert (url, authorization) == ("http://gw.example/v1/models", expected)
+
+
+@pytest.mark.parametrize(
+    ("base_url", "models_url"),
+    [
+        ("http://gw.example/v1", "http://gw.example/v1/models"),
+        ("http://gw.example/v1/", "http://gw.example/v1/models"),
+        ("http://gw.example/v1beta/openai/", "http://gw.example/v1beta/openai/models"),
+        ("http://gw.example/api/paas/v4", "http://gw.example/api/paas/v4/models"),
+        ("http://gw.example:8000", "http://gw.example:8000/v1/models"),
+        ("http://gw.example:8000/", "http://gw.example:8000/v1/models"),
+    ],
+)
+def test_models_are_listed_below_the_address_of_the_provider(
+    base_url: str, models_url: str
+) -> None:
+    provider = ProviderConfig(name="my-gw", base_url=base_url)
+    url, _ = _models_request("my-gw", Config(user=UserConfig(providers=[provider])))
+    assert url == models_url
+
+
+@pytest.mark.parametrize("address", ["OPENAI_BASE_URL", "OPENAI_API_BASE", None])
+def test_listing_local_models_sends_the_key_only_to_a_named_server(
+    monkeypatch: pytest.MonkeyPatch, address: str | None
+) -> None:
+    """The same address and key as a conversation with ``local/MODEL``."""
+    for name in ("OPENAI_BASE_URL", "OPENAI_API_BASE", "OPENAI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(f"GPTME_{name}", raising=False)
+    env = {"OPENAI_API_KEY": "the-key"}
+    if address:
+        env[address] = "http://gw.example/v1"
+
+    url, authorization = _models_request("local", Config(user=UserConfig(env=env)))
+    if address:
+        assert (url, authorization) == ("http://gw.example/v1/models", "Bearer the-key")
+    else:
+        assert "gw.example" not in url
+        assert authorization is None
