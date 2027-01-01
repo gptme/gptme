@@ -29,6 +29,9 @@ _COMMAND_START = (
     rf"(?:(?:\w+=(?:{_PIECE})*|sudo|env|time|then|do|else|!)[ \t]+)*"
 )
 _COMMAND_START_RE = re.compile(_COMMAND_START, re.DOTALL)
+# Commands that run none of their arguments, so `rm` among them deletes nothing.
+# Not `rg`: `rg --pre rm` runs `rm` on every file it searches.
+_RUNS_NO_ARGUMENT = frozenset({"echo", "printf", "grep", "egrep", "fgrep"})
 # `git` as the command itself, with its options: not `sudo -u git` or `find .git -exec`.
 _GIT_RE = re.compile(
     rf"{_COMMAND_START}git[ \t]+"
@@ -192,16 +195,35 @@ def _find_rms(words: str, code: str) -> list[tuple[int, int]]:
     """Where `rm` stands in the command. `code` is `words` without what is in quotes.
 
     In quotes it counts only as the name of the command: `"rm" -r ~` deletes,
-    `grep "rm" -r ~` does not."""
-    found = [match.span() for match in _RM_RE.finditer(code)]
-    for start in _COMMAND_START_RE.finditer(code):
-        name = _NAME_RE.match(words, start.end())
-        if (
-            name
-            and re.search(r"[\\'\"]", name[0])
-            and re.search(r"(?:^|/)rm\Z", _unquote(name[0]), re.IGNORECASE)
-        ):
-            found.append(name.span())
+    `grep "rm" -r ~` does not. Without quotes it counts anywhere, as in
+    `find -exec rm` or `xargs rm`, but not as an argument of a command that runs
+    none of its arguments: `grep rm -r ~`."""
+    # each command's name with where it stands
+    starts = _COMMAND_START_RE.finditer(code)
+    names = [name for s in starts if (name := _NAME_RE.match(words, s.end()))]
+    found = []
+    i = -1  # the last name before the `rm`
+    read = -1  # the name that `harmless` is about
+    harmless = range(0)  # where `rm` is an argument of a command that runs none
+    for rm in _RM_RE.finditer(code):
+        while i + 1 < len(names) and names[i + 1].start() <= rm.start():
+            i += 1
+        if i != read:
+            read, name = i, names[i]
+            harmless = range(0)
+            if posixpath.basename(_unquote(name[0])) in _RUNS_NO_ARGUMENT:
+                end = names[i + 1].start() if i + 1 < len(names) else len(code)
+                # not `echo)` in `case $x in a) ls;; echo) rm -rf ~`: no command
+                paren = code.find(")", name.end(), end)
+                harmless = range(name.end(), end if paren < 0 else paren)
+        if rm.start() not in harmless:
+            found.append(rm.span())
+    found.extend(
+        name.span()
+        for name in names
+        if re.search(r"[\\'\"]", name[0])
+        and re.search(r"(?:^|/)rm\Z", _unquote(name[0]), re.IGNORECASE)
+    )
     return sorted(found)
 
 

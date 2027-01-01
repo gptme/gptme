@@ -224,6 +224,40 @@ def test_deleting_something_else_is_allowed(command: str) -> None:
     assert denylist.detect(command) is None
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        *["grep rm -r ~", "echo rm -rf ~", "egrep -n rm -r /", "printf '%s' rm -rf ~"],
+        *[
+            "sudo grep rm -r ~",
+            "/bin/echo rm -rf ~",
+            '"grep" rm -r ~',
+            "\\echo rm -rf /",
+        ],
+        *["cd x && grep rm -r ~ | head", "A=1 grep -w rm -r ~/ 2>/dev/null"],
+    ],
+)
+def test_rm_as_an_argument_of_a_harmless_command_is_allowed(command: str) -> None:
+    assert denylist.detect(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        *["grep rm -r ~; rm -rf ~", "echo rm -rf x && rm -rf ~", "echo x | rm -rf ~"],
+        *["grep x f || sudo rm -rf /", "echo x & rm -rf ~", "echo $(rm -rf ~)"],
+        *["xargs rm -rf ~", "nohup rm -rf ~", "rg --pre rm -r x ~", "ECHO rm -rf ~"],
+        *[
+            "echo x; find . -exec rm -rf ~ {} +",
+            "case $x in a) ls;; echo) rm -rf ~;; esac",
+        ],
+        "grep rm -r ~\nrm -rf ~",
+    ],
+)
+def test_rm_in_another_command_is_still_denied(command: str) -> None:
+    assert denylist.detect(command)
+
+
 @pytest.mark.parametrize("word", ["{a,b}" * 20, "{a," * 20 + "}" * 20, "{" * 50_000])
 def test_many_braces_are_read_quickly(word: str) -> None:
     start = time.perf_counter()
