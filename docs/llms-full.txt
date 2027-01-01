@@ -6982,9 +6982,11 @@ specific command-text patterns, not every equivalent spelling:
 
 - ``git add .`` / ``git add -A`` / ``git commit -a`` — bulk staging
 - Destructive git: ``git reset --hard``, ``git clean -f``, ``git push -f``
-- ``rm -rf /`` (also ``/./``, ``/*``, quoted ``/``), ``sudo rm -rf /``, and
-  ``rm -rf *``. Flag-order variants such as ``rm -fr /`` or ``rm -r -f /``
-  are **not** hard-denied; they reach the confirmation prompt.
+- A recursive ``rm`` (``-rf``, ``-fr``, ``-r -f``, ``--recursive``) of ``/``, a
+  home folder (``~``, ``$HOME``, or a full path such as ``/home/bob``, also another
+  user's), a folder above it, everything in one of them (``~/*``), or a bare ``*``,
+  also as one of several targets: ``rm -rf build ~/``. Anything more specific, such as ``rm -rf *.tmp`` or
+  ``rm -rf ~/.cache/thumbnails``, reaches the confirmation prompt.
 - ``chmod 777``
 - ``pkill`` / ``killall``
 - Piping to shell interpreters: ``... | bash``, ``... | python3``
@@ -9449,9 +9451,9 @@ your model provider, and tools like the shell and browser can send it anywhere e
   ``set -x``). By default gptme only warns about them: in the terminal, and in
   ``gptme-tui``, the web UI, the browser extension and editors connected over
   :doc:`ACP <acp>` where they ask you to approve the call.
-- Clearly destructive commands (``rm -rf /``, ``curl … | bash``) are refused by the
-  shell tool in every mode. Sent through tmux, watch or ipython, they are only
-  blocked with ``enforce``, and get a warning by default.
+- Clearly destructive commands (``rm -rf /``, ``rm -rf ~``, ``curl … | bash``) are
+  refused by the shell tool in every mode. Sent through tmux, watch or ipython,
+  they are only blocked with ``enforce``, and get a warning by default.
 - With a router such as OpenRouter, "your model provider" can be any of several
   third-party hosts, with different data policies, jurisdictions, and
   trustworthiness. Pin hosts you trust for sensitive work; see
@@ -17119,7 +17121,8 @@ warning, unless you set ``GPTME_GUARDRAILS=enforce`` (see `Inside gptme`_).
    * - ``shell-denylist``
      - Bulk git staging (``git add .``/``-A``, ``git commit -a``), destructive git
        (``reset --hard``, ``clean -f``, force-push without ``--force-with-lease``,
-       ``filter-branch``), ``rm -rf`` of ``/`` or ``*``, ``chmod 777``,
+       ``filter-branch``), recursive ``rm`` of ``/``, a home folder or
+       ``*``, ``chmod 777``,
        ``pkill``/``killall``, and piping into ``bash``/``sh`` (or into
        ``python``, ``perl``, ``ruby`` or ``node`` when the pipe would be the
        program).
@@ -23925,7 +23928,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 418,867 source lines · 668,284 test lines · generated 2027-01-01T13:00:20+00:00
+Profile: **monorepo** · 419,288 source lines · 668,675 test lines · generated 2027-01-01T13:07:33+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23978,7 +23981,7 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 161,022 | 12,095 | 7% | 2027-01-01 |
+| Core | 161,443 | 12,095 | 7% | 2027-01-01 |
 | Tools | 74,337 | 0 | 0% | 2027-01-01 |
 | Web UI | 70,180 | 83,046 | 54% | 2027-01-01 |
 | Server | 34,964 | 0 | 0% | 2027-01-01 |
@@ -23989,7 +23992,7 @@ Counts exclude prose and configuration files.
 | site | 3,467 | 433 | 11% | 2027-01-01 |
 | docs | 734 | 0 | 0% | 2027-01-01 |
 | .github | 88 | 0 | 0% | 2027-01-01 |
-| Tests | 0 | 572,290 | 100% | 2027-01-01 |
+| Tests | 0 | 572,681 | 100% | 2027-01-01 |
 
 # Trend (weekly git samples)
 
@@ -24002,7 +24005,7 @@ Counts exclude prose and configuration files.
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
 | 2026-W52 | 38b893ea56 | 401,373 | 622,740 | `gptme/server/api_v2.py` (6,983) |
-| 2026-W53 | ffc62ec9f5 | 418,867 | 668,284 | `gptme/server/api_v2.py` (7,179) |
+| 2026-W53 | 509bdf104e | 419,288 | 668,675 | `gptme/server/api_v2.py` (7,179) |
 
 
    :parser: myst_parser.parsers.docutils_

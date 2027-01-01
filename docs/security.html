@@ -827,9 +827,9 @@ fine-grained tokens and a dedicated account for agent work.</p></li>
 <code class="docutils literal notranslate"><span class="pre">set</span> <span class="pre">-x</span></code>). By default gptme only warns about them: in the terminal, and in
 <code class="docutils literal notranslate"><span class="pre">gptme-tui</span></code>, the web UI, the browser extension and editors connected over
 <a class="reference internal" href="acp.html"><span class="doc">ACP</span></a> where they ask you to approve the call.</p></li>
-<li><p>Clearly destructive commands (<code class="docutils literal notranslate"><span class="pre">rm</span> <span class="pre">-rf</span> <span class="pre">/</span></code>, <code class="docutils literal notranslate"><span class="pre">curl</span> <span class="pre">…</span> <span class="pre">|</span> <span class="pre">bash</span></code>) are refused by the
-shell tool in every mode. Sent through tmux, watch or ipython, they are only
-blocked with <code class="docutils literal notranslate"><span class="pre">enforce</span></code>, and get a warning by default.</p></li>
+<li><p>Clearly destructive commands (<code class="docutils literal notranslate"><span class="pre">rm</span> <span class="pre">-rf</span> <span class="pre">/</span></code>, <code class="docutils literal notranslate"><span class="pre">rm</span> <span class="pre">-rf</span> <span class="pre">~</span></code>, <code class="docutils literal notranslate"><span class="pre">curl</span> <span class="pre">…</span> <span class="pre">|</span> <span class="pre">bash</span></code>) are
+refused by the shell tool in every mode. Sent through tmux, watch or ipython,
+they are only blocked with <code class="docutils literal notranslate"><span class="pre">enforce</span></code>, and get a warning by default.</p></li>
 <li><p>With a router such as OpenRouter, “your model provider” can be any of several
 third-party hosts, with different data policies, jurisdictions, and
 trustworthiness. Pin hosts you trust for sensitive work; see
