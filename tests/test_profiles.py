@@ -466,6 +466,29 @@ class TestMarkdownProfiles:
         assert profile.tools is None  # default: all tools
         assert profile.system_prompt == "Just a basic prompt."
 
+    @pytest.mark.parametrize("newline", ["\n", "\r\n"])
+    @pytest.mark.parametrize("closing", ["---", "--- # end"])
+    def test_parse_markdown_profile_fence_comments(self, tmp_path, newline, closing):
+        """Use on-disk input, including Windows newlines and commented fences."""
+        profile_md = tmp_path / "commented.md"
+        profile_md.write_bytes(
+            newline.join(
+                [
+                    "--- # start",
+                    "name: commented",
+                    "description: Fence compatibility",
+                    "tools: []",
+                    closing,
+                    "Body",
+                    "",
+                ]
+            ).encode()
+        )
+        profiles = _load_markdown_profiles(tmp_path)
+        assert "commented" in profiles
+        assert profiles["commented"].tools == []
+        assert profiles["commented"].system_prompt == "Body"
+
     def test_parse_markdown_profile_empty_body(self, tmp_path):
         """Markdown profile with no body has empty system_prompt."""
         profile_md = tmp_path / "empty.md"

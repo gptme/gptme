@@ -336,9 +336,10 @@ def _parse_markdown_profile(path: Path) -> Profile:
     if not content.startswith("---"):
         raise ValueError(f"Markdown profile must start with YAML frontmatter: {path}")
 
-    # Only a line of its own ends the front matter, not a "---" inside a value
+    # Only a fence line (optionally commented) ends the front matter, not a
+    # "---" inside a value. read_text() normalizes Windows newlines above.
     _, _, rest = content.partition("\n")
-    parts = re.split(r"^---[ \t]*$", rest, maxsplit=1, flags=re.MULTILINE)
+    parts = re.split(r"^---[ \t]*(?:#.*)?$", rest, maxsplit=1, flags=re.MULTILINE)
     if len(parts) < 2:
         raise ValueError(f"Invalid YAML frontmatter in: {path}")
 
