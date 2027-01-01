@@ -3918,12 +3918,29 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
     if is_custom_provider(provider):
         custom = next((p for p in config.user.providers if p.name == provider), None)
         if custom:
-            return _get_openai_compatible_models(config, provider, custom.base_url)
+            # The key a conversation uses, but no placeholder when there is none:
+            # a server may list its models without a key and refuse a wrong one.
+            api_key = custom.api_key or config.get_env(
+                custom.api_key_env or custom.default_api_key_env
+            )
+            return _get_openai_compatible_models(
+                config, provider, custom.base_url, api_key
+            )
         # Fall through to local if custom provider not found in config
         return _get_openai_compatible_models(config, provider)
 
     if provider == "local":
-        return _get_openai_compatible_models(config, provider)
+        # The address and key of a conversation: only a server that the user
+        # named gets their key.
+        base_url = config.get_env("OPENAI_API_BASE") or config.get_env(
+            "OPENAI_BASE_URL"
+        )
+        return _get_openai_compatible_models(
+            config,
+            provider,
+            base_url,
+            api_key=config.get_env("OPENAI_API_KEY") if base_url else None,
+        )
 
     if provider == "gptme":
         from .llm_gptme import get_api_key, get_models_url
