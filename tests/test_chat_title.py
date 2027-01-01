@@ -309,6 +309,32 @@ def test_settings_save_keeps_the_title_when_tomlkit_cannot_parse(logs, monkeypat
         assert saved.title == before
 
 
+def test_cli_reads_a_title_that_tomlkit_cannot_parse(logs, monkeypatch):
+    import tomlkit
+
+    from gptme.config import chat as chat_module
+
+    if chat_module.tomllib is None:
+        pytest.skip("no other parser on this Python")
+    logdir = _chat(logs)
+    rename_conversation(logdir.name, "Mine")
+    before = _title(logdir)
+
+    def refuse(text):
+        raise chat_module.TOMLKitError("unparseable for tomlkit")
+
+    with monkeypatch.context() as m:
+        m.setattr(tomlkit, "loads", refuse)
+        result = CliRunner().invoke(chats_rename, [logdir.name, "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["revision"] == before.revision
+
+    (logdir / "config.toml").write_text("[chat\n")
+    result = CliRunner().invoke(chats_rename, [logdir.name, "--json"])
+    assert result.exit_code == 1
+    assert "not valid TOML" in result.output
+
+
 @pytest.mark.parametrize("pinned", [False, True])
 @pytest.mark.parametrize("named", [False, True])
 def test_cli_repeated_pin_choice_keeps_revision(logs, pinned, named):

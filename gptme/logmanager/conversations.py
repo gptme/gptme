@@ -25,7 +25,7 @@ from typing import Any, BinaryIO
 import tomlkit
 
 from ..config import ChatConfig
-from ..config.chat import chat_config_lock
+from ..config.chat import _title_from_text, chat_config_lock
 from ..config.project import get_agent_config
 from ..config.title import ChatTitle, read_title, write_title
 from ..config.user import _back_up_before_reencoding, _read_config_text
@@ -945,7 +945,10 @@ def get_conversation_title(conv_id: str) -> ChatTitle | None:
     config_path = Path(conv.path).parent / "config.toml"
     if not config_path.exists():
         return ChatTitle()
-    return read_title(tomlkit.loads(_read_config_text(config_path)))
+    text = _read_config_text(config_path)
+    title = _title_from_text(text)
+    # None: not valid TOML. Parse again for the error that says where.
+    return title if title is not None else read_title(tomlkit.loads(text))
 
 
 def update_conversation_title(

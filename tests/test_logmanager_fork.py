@@ -13,8 +13,16 @@ from gptme.config import ChatConfig
 from gptme.logmanager import LogManager
 from gptme.message import Message
 from gptme.tools.shell import ShellSession
-from gptme.util.program_status import _conversation, session_status
+from gptme.util.program_status import _conversation, _current, session_status
 from gptme.util.workspace import _shell_var
+
+
+@pytest.fixture(autouse=True)
+def outside_any_session():
+    """Tests that run a turn leave its end state; a session then counts as nested."""
+    token = _current.set(("clear", None))
+    yield
+    _current.reset(token)
 
 
 @pytest.mark.parametrize("branch", ["main", "feature"])
