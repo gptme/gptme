@@ -180,6 +180,8 @@ site-assemble: site-next docs
 	cp -a site/next/dist/. site/dist/
 	cp -a docs/_build/html site/dist/docs
 	cp site/badge.svg site/dist/badge.svg
+	# Agents look for llms.txt at the site root; Sphinx writes it with absolute links.
+	cp docs/_build/html/llms.txt site/dist/llms.txt
 	mkdir -p site/dist/media
 	cp -a media/. site/dist/media/
 	echo "gptme.org" > site/dist/CNAME
@@ -202,6 +204,7 @@ site-check:  ## Verify the assembled gptme.org tree before deploy
 	test -f site/dist/badge.svg
 	test -f site/dist/.nojekyll
 	grep -Fxq "Sitemap: https://gptme.org/docs/sitemap.xml" site/dist/robots.txt
+	grep -F -q "](https://gptme.org/docs/" site/dist/llms.txt
 	# An incremental Sphinx rebuild once shrank the sitemap to one page (docs/conf.py).
 	test $$(grep -o "<loc>" site/dist/docs/sitemap.xml | wc -l) -ge 50
 	! grep -q 'name="generator" content="pandoc"' site/dist/index.html
