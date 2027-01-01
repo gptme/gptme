@@ -14815,26 +14815,30 @@ Hooks (Lifecycle Integration)
 
 **Hook Types**:
 
-- **Message hooks**: ``PRE_PROCESS``, ``POST_PROCESS``, ``TRANSFORM``
-- **Tool hooks**: ``PRE_EXECUTE``, ``POST_EXECUTE``, ``TRANSFORM``
-- **File hooks**: ``PRE_SAVE``, ``POST_SAVE``, ``PRE_PATCH``, ``POST_PATCH``
-- **Session hooks**: ``START``, ``END``
-- **Generation hooks**: ``PRE``, ``POST``, ``INTERRUPT``
+- **Turn hooks**: ``TURN_PRE``, ``TURN_POST``, ``STEP_PRE``, ``STEP_POST``
+- **Tool hooks**: ``TOOL_EXECUTE_PRE``, ``TOOL_EXECUTE_POST``, ``TOOL_CONFIRM``
+- **File hooks**: ``FILE_SAVE_PRE``, ``FILE_SAVE_POST``, ``FILE_PATCH_PRE``, ``FILE_PATCH_POST``
+- **Session hooks**: ``SESSION_START``, ``SESSION_END``
+- **Generation hooks**: ``GENERATION_PRE``, ``GENERATION_POST``, ``GENERATION_CHUNK``
 
 **Example**:
 
 .. code-block:: python
 
+   import ast
+
    from gptme.hooks import HookType, register_hook
+   from gptme.message import Message
 
-   def lint_before_save(path: str, content: str) -> str:
-       """Run linter on code before saving."""
-       if path.endswith('.py'):
-           # Run linting logic
-           return content  # TODO: implement linting logic
-       return content
+   def check_syntax(log, workspace, path, content, created):
+       """Tell the assistant when it saved Python that doesn't parse."""
+       if path.suffix == ".py":
+           try:
+               ast.parse(path.read_text())
+           except SyntaxError as e:
+               yield Message("system", f"{path} has a syntax error: {e}")
 
-   register_hook(HookType.FILE_PRE_SAVE, lint_before_save)
+   register_hook("check_syntax", HookType.FILE_SAVE_POST, check_syntax)
 
 **When to use**:
 
@@ -14950,7 +14954,7 @@ These concepts complement each other to create a flexible extensibility system:
 
    .. code-block:: python
 
-      register_hook(HookType.FILE_PRE_SAVE, auto_lint)
+      register_hook("auto_lint", HookType.FILE_SAVE_POST, auto_lint)
 
 4. **Command**: Manual lint trigger
 
@@ -15357,8 +15361,8 @@ Create ``tools/__init__.py`` and gptme will import ``my_plugin.tools`` as a pack
    # my_plugin/tools/__init__.py
    from gptme.tools.base import ToolSpec
 
-   tool1 = ToolSpec(...)
-   tool2 = ToolSpec(...)
+   tool1 = ToolSpec(name="tool1", desc="What tool1 does")
+   tool2 = ToolSpec(name="tool2", desc="What tool2 does")
 
 Option 2: Individual Tool Files
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -24004,7 +24008,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 420,857 source lines · 672,362 test lines · generated 2027-01-01T18:58:23+00:00
+Profile: **monorepo** · 420,857 source lines · 672,463 test lines · generated 2027-01-01T19:08:45+00:00
 
 Counts exclude prose and configuration files.
 
@@ -24068,7 +24072,7 @@ Counts exclude prose and configuration files.
 | site | 3,467 | 433 | 11% | 2027-01-01 |
 | docs | 734 | 0 | 0% | 2027-01-01 |
 | .github | 88 | 0 | 0% | 2027-01-01 |
-| Tests | 0 | 576,294 | 100% | 2027-01-01 |
+| Tests | 0 | 576,395 | 100% | 2027-01-01 |
 
 # Trend (weekly git samples)
 
@@ -24081,7 +24085,7 @@ Counts exclude prose and configuration files.
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
 | 2026-W52 | 38b893ea56 | 401,373 | 622,740 | `gptme/server/api_v2.py` (6,983) |
-| 2026-W53 | 4a4e3d7460 | 420,857 | 672,362 | `gptme/server/api_v2.py` (7,194) |
+| 2026-W53 | 757368e35c | 420,857 | 672,463 | `gptme/server/api_v2.py` (7,194) |
 
 
    :parser: myst_parser.parsers.docutils_

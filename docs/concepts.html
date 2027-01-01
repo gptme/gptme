@@ -1123,23 +1123,27 @@ Example:
 <p><strong>Purpose</strong>: Intercept and modify gptme’s behavior at runtime - validate inputs, transform outputs, manage state, etc.</p>
 <p><strong>Hook Types</strong>:</p>
 <ul class="simple">
-<li><p><strong>Message hooks</strong>: <code class="docutils literal notranslate"><span class="pre">PRE_PROCESS</span></code>, <code class="docutils literal notranslate"><span class="pre">POST_PROCESS</span></code>, <code class="docutils literal notranslate"><span class="pre">TRANSFORM</span></code></p></li>
-<li><p><strong>Tool hooks</strong>: <code class="docutils literal notranslate"><span class="pre">PRE_EXECUTE</span></code>, <code class="docutils literal notranslate"><span class="pre">POST_EXECUTE</span></code>, <code class="docutils literal notranslate"><span class="pre">TRANSFORM</span></code></p></li>
-<li><p><strong>File hooks</strong>: <code class="docutils literal notranslate"><span class="pre">PRE_SAVE</span></code>, <code class="docutils literal notranslate"><span class="pre">POST_SAVE</span></code>, <code class="docutils literal notranslate"><span class="pre">PRE_PATCH</span></code>, <code class="docutils literal notranslate"><span class="pre">POST_PATCH</span></code></p></li>
-<li><p><strong>Session hooks</strong>: <code class="docutils literal notranslate"><span class="pre">START</span></code>, <code class="docutils literal notranslate"><span class="pre">END</span></code></p></li>
-<li><p><strong>Generation hooks</strong>: <code class="docutils literal notranslate"><span class="pre">PRE</span></code>, <code class="docutils literal notranslate"><span class="pre">POST</span></code>, <code class="docutils literal notranslate"><span class="pre">INTERRUPT</span></code></p></li>
+<li><p><strong>Turn hooks</strong>: <code class="docutils literal notranslate"><span class="pre">TURN_PRE</span></code>, <code class="docutils literal notranslate"><span class="pre">TURN_POST</span></code>, <code class="docutils literal notranslate"><span class="pre">STEP_PRE</span></code>, <code class="docutils literal notranslate"><span class="pre">STEP_POST</span></code></p></li>
+<li><p><strong>Tool hooks</strong>: <code class="docutils literal notranslate"><span class="pre">TOOL_EXECUTE_PRE</span></code>, <code class="docutils literal notranslate"><span class="pre">TOOL_EXECUTE_POST</span></code>, <code class="docutils literal notranslate"><span class="pre">TOOL_CONFIRM</span></code></p></li>
+<li><p><strong>File hooks</strong>: <code class="docutils literal notranslate"><span class="pre">FILE_SAVE_PRE</span></code>, <code class="docutils literal notranslate"><span class="pre">FILE_SAVE_POST</span></code>, <code class="docutils literal notranslate"><span class="pre">FILE_PATCH_PRE</span></code>, <code class="docutils literal notranslate"><span class="pre">FILE_PATCH_POST</span></code></p></li>
+<li><p><strong>Session hooks</strong>: <code class="docutils literal notranslate"><span class="pre">SESSION_START</span></code>, <code class="docutils literal notranslate"><span class="pre">SESSION_END</span></code></p></li>
+<li><p><strong>Generation hooks</strong>: <code class="docutils literal notranslate"><span class="pre">GENERATION_PRE</span></code>, <code class="docutils literal notranslate"><span class="pre">GENERATION_POST</span></code>, <code class="docutils literal notranslate"><span class="pre">GENERATION_CHUNK</span></code></p></li>
 </ul>
 <p><strong>Example</strong>:</p>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">gptme.hooks</span><span class="w"> </span><span class="kn">import</span> <span class="n">HookType</span><span class="p">,</span> <span class="n">register_hook</span>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">ast</span>
 
-<span class="k">def</span><span class="w"> </span><span class="nf">lint_before_save</span><span class="p">(</span><span class="n">path</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">content</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Run linter on code before saving."""</span>
-    <span class="k">if</span> <span class="n">path</span><span class="o">.</span><span class="n">endswith</span><span class="p">(</span><span class="s1">'.py'</span><span class="p">):</span>
-        <span class="c1"># Run linting logic</span>
-        <span class="k">return</span> <span class="n">content</span>  <span class="c1"># TODO: implement linting logic</span>
-    <span class="k">return</span> <span class="n">content</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">gptme.hooks</span><span class="w"> </span><span class="kn">import</span> <span class="n">HookType</span><span class="p">,</span> <span class="n">register_hook</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">gptme.message</span><span class="w"> </span><span class="kn">import</span> <span class="n">Message</span>
 
-<span class="n">register_hook</span><span class="p">(</span><span class="n">HookType</span><span class="o">.</span><span class="n">FILE_PRE_SAVE</span><span class="p">,</span> <span class="n">lint_before_save</span><span class="p">)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">check_syntax</span><span class="p">(</span><span class="n">log</span><span class="p">,</span> <span class="n">workspace</span><span class="p">,</span> <span class="n">path</span><span class="p">,</span> <span class="n">content</span><span class="p">,</span> <span class="n">created</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Tell the assistant when it saved Python that doesn't parse."""</span>
+    <span class="k">if</span> <span class="n">path</span><span class="o">.</span><span class="n">suffix</span> <span class="o">==</span> <span class="s2">".py"</span><span class="p">:</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="n">ast</span><span class="o">.</span><span class="n">parse</span><span class="p">(</span><span class="n">path</span><span class="o">.</span><span class="n">read_text</span><span class="p">())</span>
+        <span class="k">except</span> <span class="ne">SyntaxError</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
+            <span class="k">yield</span> <span class="n">Message</span><span class="p">(</span><span class="s2">"system"</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">path</span><span class="si">}</span><span class="s2"> has a syntax error: </span><span class="si">{</span><span class="n">e</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+
+<span class="n">register_hook</span><span class="p">(</span><span class="s2">"check_syntax"</span><span class="p">,</span> <span class="n">HookType</span><span class="o">.</span><span class="n">FILE_SAVE_POST</span><span class="p">,</span> <span class="n">check_syntax</span><span class="p">)</span>
 </pre></div>
 </div>
 <p><strong>When to use</strong>:</p>
@@ -1236,7 +1240,7 @@ Always run linting before committing code.
 </div>
 </li>
 <li><p><strong>Hook</strong>: Automatic linting on save</p>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">register_hook</span><span class="p">(</span><span class="n">HookType</span><span class="o">.</span><span class="n">FILE_PRE_SAVE</span><span class="p">,</span> <span class="n">auto_lint</span><span class="p">)</span>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">register_hook</span><span class="p">(</span><span class="s2">"auto_lint"</span><span class="p">,</span> <span class="n">HookType</span><span class="o">.</span><span class="n">FILE_SAVE_POST</span><span class="p">,</span> <span class="n">auto_lint</span><span class="p">)</span>
 </pre></div>
 </div>
 </li>

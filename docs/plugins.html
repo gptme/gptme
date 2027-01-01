@@ -873,8 +873,8 @@ Hello<span class="w"> </span>from<span class="w"> </span>my<span class="w"> </sp
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="c1"># my_plugin/tools/__init__.py</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">gptme.tools.base</span><span class="w"> </span><span class="kn">import</span> <span class="n">ToolSpec</span>
 
-<span class="n">tool1</span> <span class="o">=</span> <span class="n">ToolSpec</span><span class="p">(</span><span class="o">...</span><span class="p">)</span>
-<span class="n">tool2</span> <span class="o">=</span> <span class="n">ToolSpec</span><span class="p">(</span><span class="o">...</span><span class="p">)</span>
+<span class="n">tool1</span> <span class="o">=</span> <span class="n">ToolSpec</span><span class="p">(</span><span class="n">name</span><span class="o">=</span><span class="s2">"tool1"</span><span class="p">,</span> <span class="n">desc</span><span class="o">=</span><span class="s2">"What tool1 does"</span><span class="p">)</span>
+<span class="n">tool2</span> <span class="o">=</span> <span class="n">ToolSpec</span><span class="p">(</span><span class="n">name</span><span class="o">=</span><span class="s2">"tool2"</span><span class="p">,</span> <span class="n">desc</span><span class="o">=</span><span class="s2">"What tool2 does"</span><span class="p">)</span>
 </pre></div>
 </div>
 </section>
