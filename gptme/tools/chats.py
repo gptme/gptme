@@ -63,19 +63,23 @@ def _without_visible(
 
     What a compaction took out of the active view stays findable.
     """
-    visible = {(msg.timestamp, msg.content) for msg in manager.log}
+    visible = {
+        (msg.timestamp, msg.content)
+        for msg in manager.log
+        if isinstance(msg.content, str)
+    }
     return [
         (i, msg) for i, msg in matching if (msg.timestamp, msg.content) not in visible
     ]
 
 
 def _get_word_matches(
-    log_manager, words: list[str], system=False
+    words: list[str], find: Callable[[str], list[tuple[int, Message]]]
 ) -> list[tuple[int, Message]]:
-    """Messages with any of the words, most words first, if the chat has them all."""
+    """Messages with any of the words, most words first, if ``find`` finds them all."""
     found: dict[int, tuple[Message, set[str]]] = {}
     for word in words:
-        matching = _get_matching_messages(log_manager, word, system)
+        matching = find(word)
         if not matching:
             return []
         for i, msg in matching:
@@ -349,17 +353,20 @@ def search_chats(
         log_path = Path(conv.path)
         log_manager = _load_log(log_path)
 
-        is_current = current is not None and current.logdir == log_path.parent
-        matching_messages = _get_matching_messages(log_manager, query, system)
-        if is_current and current:
-            matching_messages = _without_visible(matching_messages, current)
-        elif (
+        def find(text: str, manager=log_manager) -> list[tuple[int, Message]]:
+            matching = _get_matching_messages(manager, text, system)
+            if current is not None and current.logdir == manager.logdir:
+                return _without_visible(matching, current)
+            return matching
+
+        matching_messages = find(query)
+        if (
             not matching_messages
             and not results
             and len(words) > 1
             # Ranking by count needs them all, as for the exact phrase below.
             and (sort == "count" or len(word_results) < max_results)
-            and (word_matches := _get_word_matches(log_manager, words, system))
+            and (word_matches := _get_word_matches(words, find))
         ):
             word_results.append(
                 {

@@ -1,6 +1,7 @@
 """Asking about an old chat from a new one: find it, and read it to its end."""
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 from click.testing import CliRunner
@@ -55,6 +56,29 @@ def test_search_finds_what_a_compaction_removed_from_the_current_chat(chats, cap
     chats.switch_view("compacted-001")
     search_chats("zebra-42")
     assert "1. now" in capsys.readouterr().out
+
+
+def test_all_words_in_what_a_compaction_removed(chats, capsys):
+    chats.append(Message("user", "the code is zebra", quiet=True))
+    chats.append(Message("user", "the door is green", quiet=True))
+    chats.create_view("compacted-001", [Message("system", "Summary.", quiet=True)])
+    chats.switch_view("compacted-001")
+    chats.append(Message("assistant", "search_chats('zebra green')", quiet=True))
+    search_chats("zebra green")
+    out = capsys.readouterr().out
+    assert "1. now (2 matches)" in out
+    assert "the code is **zebra**" in out
+    # A word that only the search call itself has doesn't count.
+    chats.append(Message("assistant", "search_chats('zebra purple')", quiet=True))
+    search_chats("zebra purple")
+    assert capsys.readouterr().out.startswith("No results found")
+
+
+def test_search_with_a_message_that_is_not_text(chats, capsys):
+    parts: Any = [{"type": "text", "text": "x"}]
+    chats.log.messages.append(Message("user", parts, quiet=True))
+    search_chats("Lisbon")
+    assert "1. trip" in capsys.readouterr().out
 
 
 def test_search_falls_back_to_all_words(chats, capsys):
