@@ -11,7 +11,7 @@ interface Scenario {
   /** How far the reader is above the end, in pixels. */
   up: number;
   /** What happens in the moment the log is replaced. */
-  meanwhile?: 'wheel' | 'streaming';
+  meanwhile?: 'wheel' | 'streaming' | 'bottom button' | 'next match';
 }
 
 async function replaceWhileReading(page: Page, scenario: Scenario) {
@@ -19,6 +19,10 @@ async function replaceWhileReading(page: Page, scenario: Scenario) {
   await page.goto('/?demo=1');
   await page.getByText('Introduction to gptme').click();
   await expect(page.locator('[data-message-index]').first()).toBeVisible();
+  if (scenario.meanwhile === 'next match') {
+    await page.keyboard.press('ControlOrMeta+f');
+    await expect(page.locator('[data-search-input]')).toBeVisible();
+  }
 
   return page.evaluate(async ({ size, logOffset, up, meanwhile }) => {
     const { replaceLogWindow, addMessage, setGenerating, conversations$ } =
@@ -43,7 +47,8 @@ async function replaceWhileReading(page: Page, scenario: Scenario) {
     const timestamp = '2026-01-01T00:00:00Z';
     const log = Array.from({ length: meanwhile === 'streaming' ? 86 : 85 }, (_, i) => {
       const sentences = typeof size === 'number' ? size : (i * 7) % 40;
-      const text = `Message ${i}. ${'We talked about the budget. '.repeat(sentences)}`;
+      const found = meanwhile === 'next match' && (i === 40 || i === 60) ? 'Find me. ' : '';
+      const text = `Message ${i}. ${found}${'We talked about the budget. '.repeat(sentences)}`;
       if (size === 'steps' && i % 5 !== 0) {
         return i % 5 === 4
           ? { role: 'assistant' as const, content: text, timestamp }
@@ -61,6 +66,15 @@ async function replaceWhileReading(page: Page, scenario: Scenario) {
       await frames(5);
     }
     if (meanwhile === 'streaming') setGenerating('introduction', true);
+    const search = document.querySelector<HTMLInputElement>('[data-search-input]');
+    if (search) {
+      // Finds messages 40 and 60 and goes to 40; the next match is 60.
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+        search,
+        'find me'
+      );
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    }
     await frames(20);
     const before = place();
     replaceLogWindow('introduction', log.slice(logOffset), logOffset, logOffset > 0);
@@ -68,6 +82,13 @@ async function replaceWhileReading(page: Page, scenario: Scenario) {
       await frames(2);
       viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -300, bubbles: true }));
       viewport.scrollTop -= 300;
+    } else if (meanwhile === 'bottom button') {
+      await frames(2);
+      // What Enter on the focused button does: a click without a pointer.
+      document.querySelector<HTMLElement>('[aria-label="Scroll to bottom"]')!.click();
+    } else if (meanwhile === 'next match') {
+      await frames(2);
+      search!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     } else if (meanwhile === 'streaming') {
       // The reply goes on while the rows of the new log are being measured.
       const reply = conversations$.get('introduction')!.data.log[85 - logOffset].content;
@@ -81,10 +102,18 @@ async function replaceWhileReading(page: Page, scenario: Scenario) {
     }
     await frames(40);
     const after = place();
+    const view = viewport.getBoundingClientRect();
+    const shown = [...viewport.querySelectorAll<HTMLElement>('[data-message-index]')]
+      .filter((row) => {
+        const rect = row.getBoundingClientRect();
+        return rect.bottom > view.top && rect.top < view.bottom;
+      })
+      .map((row) => Number(row.dataset.messageIndex));
+    const toEnd = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
     // A message that arrives later must not pull the reader to the end either.
     addMessage('introduction', { role: 'user', content: 'One more.', timestamp });
     await frames(20);
-    return { before, after, later: place() };
+    return { before, after, shown, toEnd, later: place() };
   }, scenario);
 }
 
@@ -143,5 +172,34 @@ test(
     });
     expect(Number(after!.message)).toBeLessThan(Number(before!.message));
     expect(Number(after!.message)).toBeGreaterThan(Number(before!.message) - 5);
+  }
+);
+
+// Both leave the hold in place unless the app ends it: they come from the keyboard.
+test(
+  'the bottom button works right after the replacement',
+  { tag: '@dev-only' },
+  async ({ page }) => {
+    const { toEnd } = await replaceWhileReading(page, {
+      size: 20,
+      logOffset: 0,
+      up: 1600,
+      meanwhile: 'bottom button',
+    });
+    expect(toEnd).toBeLessThanOrEqual(1);
+  }
+);
+
+test(
+  'the next search match is shown right after the replacement',
+  { tag: '@dev-only' },
+  async ({ page }) => {
+    const { shown } = await replaceWhileReading(page, {
+      size: 20,
+      logOffset: 0,
+      up: 1600,
+      meanwhile: 'next match',
+    });
+    expect(shown).toContain(60);
   }
 );

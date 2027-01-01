@@ -1070,6 +1070,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       if (virtualIndex === -1) return;
       const rowIndex = logOff + localIndex;
 
+      readingAnchor.release();
       virtualizerRef.current.scrollToIndex(virtualIndex, { align: 'center' });
 
       // Variable-height rendering can take more than a fixed number of frames.
@@ -1091,7 +1092,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       };
       searchHighlightRAFRef.current = requestAnimationFrame(applyHighlight);
     },
-    [clearSearchHighlights, conversation$]
+    [clearSearchHighlights, conversation$, readingAnchor]
   );
 
   // The target may be virtualized out of the DOM. Reuse the search jump's
@@ -1238,6 +1239,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   const handleScrollToBottom = () => {
     const count = visibleMessageIndicesRef.current.length;
     if (count > 0) {
+      // The keyboard presses this button too, and that alone doesn't end the hold.
+      readingAnchor.release();
       isAutoScrolling$.set(true);
       virtualizerRef.current.scrollToEnd({ behavior: 'smooth' });
       const container = scrollContainerRef.current;
