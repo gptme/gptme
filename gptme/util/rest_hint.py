@@ -18,20 +18,22 @@ def _pages_stopped_at(text: str) -> str | None:
 def _with_rest_hint(block: str) -> str:
     """Point at ``convert`` when it can read past what this block shows.
 
-    The length cap used to delete the page-limit line and then append its own
-    note, so the hint fired with no ``pdftotext`` and ``convert`` stopped on
-    the same pages. With the line kept, the hint waits for ``pdftotext``. A
-    document read to the end and then cut for length still gets the hint:
-    ``convert`` writes that whole extraction.
+    Cut for length: ``convert`` writes the whole extraction. Stopped at the page
+    or time limit: it reads on only with ``pdftotext``. With both and without
+    ``pdftotext`` it still has more than is shown here, but not the last pages.
     """
     end = block[-400:]
-    if _PAGES_STOPPED.search(end):
-        more = shutil.which("pdftotext") is not None
-    else:
-        more = "[Content truncated from " in end
-    if not more or not has_tool("convert"):
+    cut = "[Content truncated from " in end
+    stopped = _PAGES_STOPPED.search(end) is not None
+    reads_on = stopped and shutil.which("pdftotext") is not None
+    if not (cut or reads_on) or not has_tool("convert"):
         return block
+    rest = (
+        "the rest of the pages that were read"
+        if stopped and not reads_on
+        else "the rest"
+    )
     return block + (
-        "\n\nThis is only the beginning. For the rest, call the `convert` tool "
+        f"\n\nThis is only the beginning. For {rest}, call the `convert` tool "
         "with a temporary `.txt` file as `output_path`, and search that file."
     )

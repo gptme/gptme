@@ -125,19 +125,13 @@ def test_a_pdf_over_the_page_limit_names_convert_only_if_it_reads_on(
 
 
 @pytest.mark.parametrize("pdftotext", ["/usr/bin/pdftotext", None])
-def test_a_size_cap_does_not_hide_a_page_limit(ws, monkeypatch, pdftotext):
-    """Pages read can be long enough that the length cap deletes the page-limit line.
-
-    The hint must still see that line: without pdftotext, convert stops there too.
-    """
-    from pypdf import PdfWriter
-
-    writer = PdfWriter()
-    for _ in range(3):
-        writer.add_blank_page(width=72, height=72)
-    writer.write(ws / "guide.pdf")
-    monkeypatch.setattr(documents, "MAX_PAGES", 2)
-    monkeypatch.setattr(context, "CONTENT_SIZE_WARN_THRESHOLD", 80)
+def test_a_pdf_over_both_limits_says_how_far_convert_gets(ws, monkeypatch, pdftotext):
+    """Without pdftotext, convert has more than is shown, but not the last pages."""
+    stopped = "[... pages 3-3 not read: the page limit was reached]"
+    text = "\n".join(f"line {i} of the guide" for i in range(20_000))
+    doc = documents.DocumentText(f"{text}\n\n{stopped}", "3 pages", truncated=True)
+    monkeypatch.setattr(documents, "document_to_text", lambda path, **kwargs: doc)
+    (ws / "guide.pdf").write_bytes(b"%PDF-1.4")
     which = shutil.which
     monkeypatch.setattr(
         shutil,
@@ -151,8 +145,10 @@ def test_a_size_cap_does_not_hide_a_page_limit(ws, monkeypatch, pdftotext):
     finally:
         clear_tools()
     assert "[Content truncated from " in block
-    assert "pages 3-3 not read: the page limit was reached]" in block
-    assert ("call the `convert` tool" in block) is (pdftotext is not None)
+    assert stopped in block
+    assert "call the `convert` tool" in block
+    only_read_pages = "For the rest of the pages that were read, call" in block
+    assert only_read_pages is (pdftotext is None)
 
 
 def test_a_stored_copy_of_a_long_document_names_convert(ws, monkeypatch):
