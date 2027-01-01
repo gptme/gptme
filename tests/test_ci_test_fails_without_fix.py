@@ -508,6 +508,32 @@ def test_a_test_skipped_with_the_fix_is_no_witness(repo) -> None:
     assert "`tests.test_calc::test_regression`" in result.note
 
 
+def test_an_assertion_message_is_not_a_collection_error(repo) -> None:
+    worded = CATCHES.replace("== 4", "== 4, 'collection failure'")
+    result = _check(repo({"calc.py": FIXED, "tests/test_calc.py": worded}))
+
+    assert result.verdict == fw.VERIFIED
+    assert result.caught == ["tests.test_calc::test_add"]
+
+
+def test_a_directory_made_where_a_file_was_taken_out_is_replaced(repo) -> None:
+    test = (
+        "import pathlib\n\n\ndef test_made():\n"
+        "    made = pathlib.Path('a_made.py')\n"
+        "    if not made.exists():\n"
+        "        made.mkdir()\n"
+        "        (made / 'x').write_text('x')\n"
+        "    assert made.is_file()\n"
+    )
+    root = repo({"a_made.py": "X = 1\n", "calc.py": FIXED, "tests/test_made.py": test})
+
+    result = _check(root)
+
+    assert result.verdict == fw.VERIFIED
+    assert (root / "a_made.py").read_text() == "X = 1\n"
+    assert (root / "calc.py").read_text() == FIXED
+
+
 @pytest.mark.usefixtures("no_pytest")
 def test_windows_is_refused_before_anything_runs(monkeypatch, capsys) -> None:
     monkeypatch.setattr(sys, "platform", "win32")

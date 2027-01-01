@@ -40,6 +40,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -161,7 +162,9 @@ def parse_junit(path: Path) -> tuple[list[str], list[str], list[str]]:
             if case.find("skipped") is None:
                 passed.append(f"{classname}::{name}")
             continue
-        if "collection failure" in (bad.get("message") or "") or not classname:
+        # pytest's own words, on an <error>; a test's assertion is a <failure>.
+        unloaded = bad.tag == "error" and bad.get("message") == "collection failure"
+        if unloaded or not classname:
             collection.append(name or classname)
         else:
             failed.append(f"{classname}::{name}")
@@ -332,6 +335,8 @@ class Reverted:
     def _put_back(self) -> None:
         for rel, saved in self.saved.items():
             path = self.root / rel
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)  # a test made it where the file was taken out
             if saved is None:
                 path.unlink(missing_ok=True)
                 continue
