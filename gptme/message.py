@@ -442,6 +442,9 @@ class MessageMetadata(TypedDict, total=False):
     # stamped on its first message so a resume can tell a stale prompt apart.
     prompt_model: str
     prompt_tool_format: str
+    # Resolved workspace and agent directory (None: none) the prompt was made with.
+    prompt_workspace: str | None
+    prompt_agent: str | None
     # Explicit --system/--no-workspace/--context-include choices behind a startup
     # prompt (gptme.commands.resume_prompt.ResumePromptArgs as a dict).
     prompt_args: dict[str, Any]

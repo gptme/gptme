@@ -122,6 +122,11 @@ conversation. An apparent positional conversation ID is rejected with
 guidance instead of silently sending it to a different conversation; use
 ``gptme --resume -- my-refactor`` if you really intend the ID as prompt text.
 
+Resuming with ``-w`` or ``--agent-path`` moves the conversation to that
+workspace or agent, and the model gets its instructions (``AGENTS.md`` and the
+rest of the project or agent context). The previous workspace's context is
+no longer sent; the earlier messages stay.
+
 Separate invocations in the same terminal can create separate conversations.
 Check the startup ``Using logdir`` line when choosing which history to resume.
 

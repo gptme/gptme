@@ -625,6 +625,7 @@ def main(
             interactive=True,
             model=config.chat.model,
             workspace=workspace_path,
+            agent_path=config.chat.agent,
         )
     )
 

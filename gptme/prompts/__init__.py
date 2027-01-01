@@ -629,6 +629,11 @@ def _full_model_name(model: str | None) -> str:
         return model or ""
 
 
+def _stamp_path(path: Path | None) -> str | None:
+    """``path`` as recorded on a startup prompt: resolved, or None for none."""
+    return str(Path(path).resolve()) if path else None
+
+
 def get_prompt(
     tools: list[ToolSpec],
     tool_format: ToolFormat = "markdown",
@@ -776,6 +781,10 @@ def get_prompt(
             metadata["checkout_trust"] = checkout_trust
             metadata["prompt_tool_format"] = tool_format
             metadata["prompt_model"] = _full_model_name(model)
+            # Which workspace and agent the prompt loaded files from, so a resume
+            # with -w or --agent-path can tell it needs a new one.
+            metadata["prompt_workspace"] = _stamp_path(workspace)
+            metadata["prompt_agent"] = _stamp_path(agent_path)
         if prompt_generation is not None:
             metadata["prompt_generation"] = prompt_generation
         result[i] = msg.replace(

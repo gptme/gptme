@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import cast
 
 import pytest
 import tomllib
@@ -1140,3 +1141,90 @@ def test_first_start_that_works_on_another_model_keeps_that_model(tmp_path):
     retry = _run_cli(tmp_path, "-m", "mock/echo", "hi")
     assert retry.returncode == 0, retry.stderr
     assert _saved(logdir)["model"] == "mock/echo"
+
+
+# --- -w and --agent-path on resume (gptme/gptme#8205) ---
+
+
+def _place_dirs(tmp_path: Path) -> tuple[Path, Path]:
+    ws = tmp_path / "ws"
+    ws.mkdir(exist_ok=True)
+    (ws / "AGENTS.md").write_text("WORKSPACE-A\n")
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "AGENTS.md").write_text("WORKSPACE-B\n")
+    return ws, other
+
+
+@pytest.mark.parametrize("flag", ["-w", "--agent-path"])
+def test_cli_resume_elsewhere_gives_the_model_its_instructions(tmp_path, flag):
+    _, other = _place_dirs(tmp_path)
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi")
+    assert first.returncode == 0, first.stderr
+    assert "WORKSPACE-B" not in _provider_context(tmp_path)
+
+    second = _run_cli(tmp_path, flag, str(other), "again")
+    assert second.returncode == 0, second.stderr
+    context = _provider_context(tmp_path)
+    assert "WORKSPACE-B" in context
+    # -w leaves the old project; an agent works on in the same workspace.
+    assert ("WORKSPACE-A" in context) == (flag == "--agent-path")
+    gens = _generations(_log_rows(tmp_path))
+    assert len(gens) == 1, second.stderr
+
+    # The same place again needs no new prompt.
+    third = _run_cli(tmp_path, flag, str(other), "once more")
+    assert third.returncode == 0, third.stderr
+    assert _generations(_log_rows(tmp_path)) == gens
+
+
+def test_cli_resume_elsewhere_replaces_a_prompt_from_before_the_stamp(tmp_path):
+    _, other = _place_dirs(tmp_path)
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi")
+    assert first.returncode == 0, first.stderr
+    path = tmp_path / "logs" / "resume-fmt" / "conversation.jsonl"
+    rows = _log_rows(tmp_path)
+    for row in rows:
+        for key in ("prompt_workspace", "prompt_agent"):
+            (row.get("metadata") or {}).pop(key, None)
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    same = _run_cli(tmp_path, "again")
+    assert same.returncode == 0, same.stderr
+    assert _generations(_log_rows(tmp_path)) == []
+
+    moved = _run_cli(tmp_path, "-w", str(other), "once more")
+    assert moved.returncode == 0, moved.stderr
+    assert len(_generations(_log_rows(tmp_path))) == 1
+    assert "WORKSPACE-B" in _provider_context(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("stamp", "workspace", "agent", "fallback", "elsewhere"),
+    [
+        ({"prompt_workspace": "ws", "prompt_agent": None}, "ws", None, True, False),
+        ({"prompt_workspace": "ws", "prompt_agent": None}, "other", None, False, True),
+        ({"prompt_workspace": "ws", "prompt_agent": "ag"}, "ws", "ag", False, False),
+        ({"prompt_workspace": "ws", "prompt_agent": "ag"}, "ws", "new", False, True),
+        ({"prompt_workspace": "ws", "prompt_agent": "ag"}, "ws", None, False, True),
+        # No agent in the prompt, but the conversation has one now.
+        ({"prompt_workspace": "ws", "prompt_agent": None}, "ws", "ag", False, True),
+        # Made by a frontend without a workspace: unknown, not stale.
+        ({"prompt_workspace": None, "prompt_agent": None}, "other", None, False, False),
+        # From before the stamp: whatever the saved config says.
+        ({}, "other", None, True, True),
+        ({}, "other", None, False, False),
+    ],
+)
+def test_prompt_is_elsewhere(tmp_path, stamp, workspace, agent, fallback, elsewhere):
+    from gptme.commands.resume_prompt import _prompt_is_elsewhere
+    from gptme.message import Message, MessageMetadata
+
+    def path(name: str | None) -> Path | None:
+        return tmp_path / name if name else None
+
+    meta = {k: (str(tmp_path.resolve() / v) if v else v) for k, v in stamp.items()}
+    metadata = cast("MessageMetadata", {**meta, "prompt_tool_format": "markdown"})
+    log = [Message("system", "startup", metadata=metadata)]
+    result = _prompt_is_elsewhere(log, path(workspace), path(agent), fallback=fallback)
+    assert result == elsewhere

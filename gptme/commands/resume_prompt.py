@@ -1,8 +1,10 @@
-"""Replacement startup prompt for a CLI/TUI resume that switched models with ``-m``.
+"""Replacement startup prompt for a CLI/TUI resume that switched model or place.
 
 A resume keeps the persisted system prompt, which names the model and tool
 format the conversation was created with. ``-m <other-model>`` switches both,
-so the frontend appends a fresh prompt generation, as ``/model`` does.
+so the frontend appends a fresh prompt generation, as ``/model`` does. ``-w``
+and ``--agent-path`` do the same: the old prompt carries the files of the
+previous workspace or agent, and the new generation supersedes it.
 """
 
 import logging
@@ -11,6 +13,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
+    from pathlib import Path
 
     from ..message import Message, MessageMetadata
     from ..prompts import ContextMode
@@ -119,6 +122,34 @@ def _prompt_is_stale(
     return fallback
 
 
+def _prompt_is_elsewhere(
+    log: "Iterable[Message]",
+    workspace: "Path | None",
+    agent: "Path | None",
+    *,
+    fallback: bool,
+) -> bool:
+    """Whether the newest startup prompt in ``log`` was made for another place.
+
+    ``-w`` and ``--agent-path`` change the workspace and agent whose files
+    (``AGENTS.md``, context_cmd, ...) the prompt carries. A prompt made without
+    a workspace is unknown, not stale. Prompts from before the stamp fall back
+    to ``fallback``.
+    """
+    from ..prompts import _stamp_path  # fmt: skip
+
+    for msg in reversed(list(log)):
+        meta = msg.metadata or {}
+        if "prompt_tool_format" in meta:
+            if "prompt_workspace" not in meta:
+                return fallback
+            prompt_workspace = meta.get("prompt_workspace")
+            return meta.get("prompt_agent") != _stamp_path(agent) or bool(
+                prompt_workspace and prompt_workspace != _stamp_path(workspace)
+            )
+    return fallback
+
+
 def undo_unfinished_model_switch() -> None:
     """Put the saved chat config back if a ``-m`` switch never took effect.
 
@@ -147,7 +178,8 @@ def undo_unfinished_model_switch() -> None:
 
 
 def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) -> None:
-    """Append a replacement prompt when ``-m`` switched an existing conversation."""
+    """Append a replacement prompt when ``-m``, ``-w`` or ``--agent-path`` switched
+    an existing conversation."""
     from ..config import get_config  # fmt: skip
     from ..prompts import _full_model_name  # fmt: skip
     from .llm import _replacement_prompt  # fmt: skip
@@ -165,7 +197,16 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
     # Without -m the saved config already holds any model a failed earlier start
     # persisted, so the stamp check still catches the stale prompt on a retry.
     full_model = _full_model_name(model or config.chat.model)
-    if not _prompt_is_stale(manager.log, full_model, tool_format, fallback=fallback):
+    # -w or --agent-path: the prompt carries the old workspace's or agent's files.
+    elsewhere = _prompt_is_elsewhere(
+        manager.log,
+        config.chat.workspace,
+        config.chat.agent,
+        fallback=bool(config._cli_resume_place_changed),
+    )
+    if not elsewhere and not _prompt_is_stale(
+        manager.log, full_model, tool_format, fallback=fallback
+    ):
         # The prompt choice main() acted on: --system, else gptme.toml [prompt] system.
         project = config.project
         if (args.system_prompt or (project.system if project else None)) == (
