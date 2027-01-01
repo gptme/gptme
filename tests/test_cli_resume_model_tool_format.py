@@ -459,6 +459,53 @@ def test_cli_profile_file_relative_tools_survive_restart(
     assert not (tmp_path / "ws" / "ran.txt").exists()
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "tools", [None, "+", "+chats", "+watch", "-shell", "-complete"]
+)
+def test_cli_profile_without_tools_keeps_default_relative_selection(
+    tmp_path: Path, tools: str | None
+) -> None:
+    """An omitted tools key uses the same relative selection as no profile."""
+    profiles = tmp_path / "profile" / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    (profiles / "custom.toml").write_text(
+        'name = "custom"\ndescription = "Prompt-only profile"\n'
+        'system_prompt = "Keep answers short."\n'
+    )
+    baseline = tmp_path / "baseline"
+    baseline.mkdir()
+    selections = []
+    for root, args in (
+        (baseline, []),
+        (tmp_path / "profile", ["--agent-profile", "custom"]),
+    ):
+        first = _run_cli(root, "-m", "mock/echo", *args, "hi", tools=tools)
+        assert first.returncode == 0, first.stderr
+        logdir = root / "logs" / "resume-fmt"
+        saved = _saved(logdir)
+        selections.append(saved.get("tools"))
+        if args:
+            assert saved["agent_profile"] == "custom"
+        system = "\n".join(
+            row["content"] for row in _log_rows(root) if row["role"] == "system"
+        )
+        assert "## chats\n" in system
+        assert ("## watch\n" in system) == (tools == "+watch")
+        assert ("## shell\n" in system) == (tools != "-shell")
+        assert ("## complete\n" in system) == (tools != "-complete")
+        # Execute the affected tool path again after restart without re-supplying
+        # either the profile or --tools, rather than only inspecting config.
+        call = "run:\n```shell\necho ran > ran.txt\n```"
+        resumed = _run_cli(root, call, tools=None)
+        assert resumed.returncode == 0, resumed.stderr
+        assert _saved(logdir).get("tools") == saved.get("tools")
+        assert (root / "ws" / "ran.txt").exists() == (tools != "-shell")
+    assert selections[0] == selections[1]
+    if tools and tools != "+":
+        assert selections[1] == [tools]
+
+
 def test_cli_tools_added_to_an_env_profile_are_for_one_resume(tmp_path):
     """The profile from the variable is not saved, so neither are its tools."""
     logdir = tmp_path / "logs" / "resume-fmt"

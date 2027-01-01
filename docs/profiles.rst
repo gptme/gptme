@@ -39,8 +39,15 @@ prompt, not enforced at the tool level.
 
 ``--tools`` changes the profile's tools for a session. ``--tools +chats`` adds to the
 profile's list, ``--tools=-chats`` removes a tool it names, and an exact list replaces it.
-A bare ``--tools +`` keeps the profile's list unchanged; a bare ``--tools -`` is
-invalid. A ``read_only`` profile still drops the tools that can write:
+A profile that omits ``tools`` uses the default tools, so ``+tool`` and ``-tool``
+still add to and remove from the defaults. An explicit ``tools = []`` starts
+with no tools instead. A bare ``--tools +`` keeps either starting selection
+unchanged; a bare ``--tools -`` is invalid. If the profile's list is a preset
+such as ``["read-only"]``, a relative option expands it first: ``--tools=-read``
+removes ``read`` and saves the resulting empty list. The saved profile name
+remains unchanged, so its behavior rules still apply when the conversation is
+resumed without ``--agent-profile``. A ``read_only`` profile still drops the
+tools that can write:
 
 .. code-block:: bash
 
@@ -159,5 +166,5 @@ A TOML profile uses the same fields, with ``system_prompt`` as a key:
     [behavior]
     read_only = true
 
-``name`` and ``description`` are required. Omit ``tools`` to allow all tools; an
-empty list allows none.
+``name`` and ``description`` are required. Omit ``tools`` to use the default
+tools; an empty list allows none.
