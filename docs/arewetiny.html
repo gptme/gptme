@@ -671,20 +671,20 @@ This is a major goal of the project, and it is important to keep in mind that th
 make[2]: Entering directory '/home/runner/work/gptme/gptme'
 Benchmarking import time for gptme
 time uv run python -X importtime -m gptme --model openai --non-interactive 2&gt;&amp;1 | grep "import time" | cut -d'|' -f 2- | sort -n | tail -n 10
-      30599 |       httpx._client
-      31318 |     httpx._api
-      32822 |   gptme.tools.complete
-      35106 |     gptme.llm.llm_gptme
-      37514 |   gptme.commands
-      37809 |     gptme.cli.setup
-      45718 |   httpx
-      47646 | gptme.cli.main
-      81321 |   gptme.init
-     258313 | gptme.chat
+      46020 |       gptme.llm
+      48865 |       httpx._client
+      49166 |   gptme.tools.complete
+      50017 |     httpx._api
+      62669 |     gptme.cli.setup
+      63400 |   gptme.commands
+      72971 |   httpx
+      76650 | gptme.cli.main
+      78737 |   gptme.init
+     365614 | gptme.chat
 
-real	0m0.628s
-user	0m0.418s
-sys	0m0.069s
+real	0m0.721s
+user	0m0.650s
+sys	0m0.073s
 make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </pre></div>
 </div>
@@ -692,28 +692,30 @@ make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 make[2]: Entering directory '/home/runner/work/gptme/gptme'
 Benchmarking startup time for gptme
 Benchmark 1: import gptme.cli.main
-  Time (mean ± σ):      64.0 ms ±   3.7 ms    [User: 53.4 ms, System: 10.5 ms]
-  Range (min … max):    59.2 ms …  71.8 ms    10 runs
+  Time (mean ± σ):      88.6 ms ±   1.1 ms    [User: 76.8 ms, System: 11.6 ms]
+  Range (min … max):    87.0 ms …  90.1 ms    10 runs
  
 Benchmark 2: gptme --help
-  Time (mean ± σ):     321.7 ms ±   7.8 ms    [User: 288.2 ms, System: 33.4 ms]
-  Range (min … max):   314.1 ms … 341.2 ms    10 runs
+  Time (mean ± σ):     472.1 ms ±  10.8 ms    [User: 439.6 ms, System: 32.3 ms]
+  Range (min … max):   462.0 ms … 498.3 ms    10 runs
  
 Benchmark 3: full start/exit cycle
-  Time (mean ± σ):     473.6 ms ±  22.5 ms    [User: 379.6 ms, System: 97.5 ms]
-  Range (min … max):   431.4 ms … 495.5 ms    10 runs
+  Time (mean ± σ):     730.9 ms ± 173.7 ms    [User: 577.6 ms, System: 85.0 ms]
+  Range (min … max):   637.1 ms … 1196.2 ms    10 runs
+ 
+  Warning: Statistical outliers were detected. Consider re-running this benchmark on a quiet system without any interferences from other programs. It might help to use the '--warmup' or '--prepare' options.
  
 Summary
   import gptme.cli.main ran
-    5.03 ± 0.31 times faster than gptme --help
-    7.40 ± 0.55 times faster than full start/exit cycle
+    5.33 ± 0.14 times faster than gptme --help
+    8.25 ± 1.96 times faster than full start/exit cycle
 make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </pre></div>
 </div>
 </section>
 <section id="code-size">
 <h2>Code size<a class="headerlink" href="#code-size" title="Link to this heading">#</a></h2>
-<p>Profile: <strong>monorepo</strong> · 419,948 source lines · 669,881 test lines · generated 2027-01-01T13:31:53+00:00</p>
+<p>Profile: <strong>monorepo</strong> · 419,948 source lines · 669,881 test lines · generated 2027-01-01T13:37:00+00:00</p>
 <p>Counts exclude prose and configuration files.</p>
 <section id="largest-source-files">
 <h3>Largest source files<a class="headerlink" href="#largest-source-files" title="Link to this heading">#</a></h3>
@@ -3137,7 +3139,7 @@ Clone found (python)
 │ Total:     │ 783            │ 372708      │ 2008702      │ 237          │ 2972 (0.80%)     │ 16419 (0.82%)     │
 └────────────┴────────────────┴─────────────┴──────────────┴──────────────┴──────────────────┴───────────────────┘
 Found 237 clones.
-time: 318.123ms
+time: 538.471ms
 make[3]: Leaving directory '/home/runner/work/gptme/gptme'
 make[2]: Leaving directory '/home/runner/work/gptme/gptme'
 </pre></div>
