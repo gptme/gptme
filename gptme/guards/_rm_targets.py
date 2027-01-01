@@ -55,7 +55,8 @@ _HOME_VARIABLE_RE = re.compile(r"\$(?:HOME(?!\w)|\{HOME(?:(?::?[?=-]|%)[^}]*)?\}
 # `~` or `~name`, up to the first slash. With any other character it is an ordinary name.
 _TILDE_RE = re.compile(r"~[\w.+-]*(?=/|\Z)")
 # Home folders by where they are. As root, `~` is not where the users' files are.
-_ANY_HOME_RE = re.compile(r"/root|/(?:home|Users)(?:/[^/]+)?")
+# In lower case, as `_is_everything` compares them.
+_ANY_HOME_RE = re.compile(r"/root|/(?:home|users)(?:/[^/]+)?")
 # `*`, `.*`, `.[!.]*`: a last part that takes everything in the folder.
 # Not `*~` or `.#*`, the backup and lock files of an editor.
 _TAKES_ALL_RE = re.compile(r"[.?!^\[\]]*\*[.?!^\[\]*]*")
@@ -168,10 +169,11 @@ def _is_everything(target: str) -> bool:
         path = posixpath.dirname(path).rstrip("/") or path[:1]
     if not path:
         return False  # an empty name deletes nothing
-    path = _normal(path)
+    # macOS and Windows find `/Users/sam` under `/users/sam` too.
+    path = _normal(path).lower()
     if path == "/" or _ANY_HOME_RE.fullmatch(path):
         return True
-    return any(path == home or home.startswith(path + "/") for home in homes)
+    return any((home.lower() + "/").startswith(path + "/") for home in homes)
 
 
 def _words(cmd: str, pos: int) -> Iterator[tuple[str, int]]:
@@ -209,7 +211,7 @@ def _read_rm(cmd: str, code: str, start: int, end: int) -> tuple[str | None, int
 
     Options count wherever they stand, as in GNU rm: also behind the target.
     """
-    recursive = force = options_ended = False
+    recursive = force = cached = options_ended = False
     target_end = None
     for word, word_end in _words(cmd, end):
         end = word_end
@@ -218,6 +220,7 @@ def _read_rm(cmd: str, code: str, start: int, end: int) -> tuple[str | None, int
             if word.startswith("--"):
                 recursive |= len(word) > 2 and "--recursive".startswith(word.lower())
                 force |= len(word) > 2 and "--force".startswith(word.lower())
+                cached |= word == "--cached"
             else:
                 recursive |= "r" in word.lower()
                 force |= "f" in word.lower()
@@ -226,7 +229,8 @@ def _read_rm(cmd: str, code: str, start: int, end: int) -> tuple[str | None, int
     if target_end is None or not recursive:
         return None, end
     # `git rm` only takes files that git knows, and keeps changed ones without `-f`.
-    if not force and _GIT_RE.search(code[:start]):
+    # With `--cached` it deletes no file at all.
+    if (cached or not force) and _GIT_RE.search(code[:start]):
         return None, end
     return cmd[start:target_end], end
 

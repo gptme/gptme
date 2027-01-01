@@ -113,6 +113,20 @@ def test_full_paths_of_home_folders_are_denied_for_every_user(
     assert denylist.detect(f"rm -rf {allowed}") is None
 
 
+def test_home_folders_are_denied_in_upper_and_lower_case(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On macOS, `/users/sam` is the folder `/Users/sam`."""
+    for own in ["/Users/sam", "/Volumes/Data/Sam"]:
+        monkeypatch.setenv("HOME", own)
+        monkeypatch.setenv("USERPROFILE", own)
+        for target in [own, own.lower(), own.upper(), f"{own.lower()}/*"]:
+            assert denylist.detect(f"rm -rf {target}"), target
+        assert denylist.detect(f"rm -rf {own.lower()}/build") is None
+    for target in ["/users", "/HOME/bob", "/Root"]:
+        assert denylist.detect(f"rm -rf {target}"), target
+
+
 @pytest.mark.parametrize(
     "command",
     [
@@ -130,6 +144,8 @@ def test_full_paths_of_home_folders_are_denied_for_every_user(
         "git -c x; rm -r ~",
         "git --version \nrm -r ~",
         "git rm -rf *",
+        "git rm -rf -- * --cached",
+        "sudo rm -rf --cached *",
         # bash knows no `\\'` in single quotes: they end there.
         "A='; git -\\' rm -r ~",
         "echo 'x\ngit -\\' ; rm -r ~",
@@ -147,6 +163,8 @@ def test_the_word_git_does_not_excuse_another_rm(command: str) -> None:
         "if true; then sudo git rm -r *; fi",
         "GIT_DIR=x git rm -r --cached *",
         "GIT_DIR='my repo' A= git rm -r --cached *",
+        "git rm -rf --cached *",
+        "git rm -r --cached --force *",
     ],
 )
 def test_git_rm_is_allowed(command: str) -> None:
