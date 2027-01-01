@@ -5244,6 +5244,10 @@ def api_conversation_config_patch(conversation_id: str):
             if env_in_patch:
                 chat_config = replace(chat_config, env=request_config.env)
             old_title = existing_config.title
+            # The web UI sends the title it read along with a rename, so an
+            # unchanged pin is not a choice.
+            if pin_patch == old_title.pinned:
+                pin_patch = None
             name = (
                 chat_patch.get("name", chat_config.name)
                 if isinstance(chat_patch, dict)
@@ -5255,7 +5259,7 @@ def api_conversation_config_patch(conversation_id: str):
                     origin="manual",
                     pinned=bool(name) if pin_patch is None else pin_patch,
                 )
-            elif pin_patch is not None and pin_patch != old_title.pinned:
+            elif pin_patch is not None:
                 chat_config.set_title(
                     chat_config.name, origin=old_title.origin, pinned=pin_patch
                 )

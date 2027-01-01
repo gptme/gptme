@@ -953,6 +953,8 @@ class ConversationConfigPatchRequest(BaseModel):
         None,
         description=(
             "Send `pinned` to protect the name or allow automatic naming again. "
+            "An unchanged `pinned` sent with a new `chat.name` is not a choice: a "
+            "rename pins, clearing the name unpins. "
             "With an outdated `revision`, `chat.name` and `pinned` are ignored and "
             "the newer title stays"
         ),
