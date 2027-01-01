@@ -15,8 +15,11 @@ def folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
-@pytest.fixture(params=["append-only", "fresh-context", "auto-include"])
+@pytest.fixture(autouse=True, params=["append-only", "fresh-context", "auto-include"])
 def mode(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A shell that sets one of these would make a case pass without testing it
+    monkeypatch.delenv("GPTME_DISABLE_PATH_INCLUDE", raising=False)
+    monkeypatch.delenv("GPTME_AUTO_INCLUDE_PATHS", raising=False)
     fresh = request.param == "fresh-context"
     monkeypatch.setattr("gptme.util.context.use_fresh_context", lambda: fresh)
     if request.param == "auto-include":
@@ -33,7 +36,6 @@ def _attached(text: str, name: str, content: str) -> bool:
     return content in expanded or name in files
 
 
-@pytest.mark.usefixtures("mode")
 @pytest.mark.parametrize(
     "ref",
     [
@@ -74,7 +76,7 @@ def test_a_file_with_such_a_character_in_its_name_wins(folder: Path, name: str) 
         "ask (@main) about it",
         "mail (me@main.py) about it",
         "(@)",
-        "@" + ")" * 50_000,
+        "@main.py" + '"' * 100,  # only a few marks are tried, each costs a file lookup
     ],
 )
 def test_pasted_names_that_are_no_file_stay_text(folder: Path, text: str) -> None:
