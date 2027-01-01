@@ -684,6 +684,82 @@ def test_interrupt_between_prompt_messages_keeps_config_and_prompt_together(tmp_
     assert "## save" in context
 
 
+def test_repeating_profile_after_a_narrower_tool_list_updates_the_prompt(tmp_path):
+    """Repeating the profile without ``--tools`` loads the profile's tools again.
+
+    Start with ``--agent-profile explorer --tools read``. Resume with
+    ``--agent-profile explorer`` and no ``--tools``. The profile's ``chats``
+    tool is back in the saved list, so the prompt has to describe it too.
+    """
+    first = _run_cli(
+        tmp_path,
+        "-m",
+        "mock/echo",
+        "--agent-profile",
+        "explorer",
+        "hi",
+        tools="read",
+    )
+    assert first.returncode == 0, first.stderr
+    assert "chats" not in (_saved(tmp_path / "logs" / "resume-fmt").get("tools") or [])
+    assert "## chats" not in _provider_context(tmp_path)
+
+    again = _run_cli(tmp_path, "--agent-profile", "explorer", "again", tools=None)
+    assert again.returncode == 0, again.stderr
+    assert "chats" in (_saved(tmp_path / "logs" / "resume-fmt").get("tools") or [])
+    assert "## chats" in _provider_context(tmp_path)
+
+
+def _interrupt_before_second_prompt_message(tmp_path: Path) -> dict[str, str]:
+    patch = tmp_path / "patch"
+    patch.mkdir()
+    (patch / "sitecustomize.py").write_text(
+        "from gptme.logmanager import LogManager\n"
+        "append = LogManager.append\n"
+        "def interrupt(self, msg, *args, **kwargs):\n"
+        "    new = 'prompt_generation' in (msg.metadata or {})\n"
+        "    if new and any('prompt_generation' in (m.metadata or {}) for m in self.log):\n"
+        "        raise KeyboardInterrupt\n"
+        "    append(self, msg, *args, **kwargs)\n"
+        "LogManager.append = interrupt\n"
+    )
+    return {"PYTHONPATH": str(patch)}
+
+
+def test_interrupted_replacement_is_finished_on_the_next_resume(tmp_path):
+    """A prompt cut off after its first message is not treated as complete.
+
+    The first message already carries the new profile, tools and workspace.
+    The workspace file is a later message. Stopping there used to leave the
+    model without that file, because the next plain resume saw matching stamps.
+    """
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "AGENTS.md").write_text("WORKSPACE-MARKER\n")
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "explorer", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    assert "WORKSPACE-MARKER" in _provider_context(tmp_path)
+
+    stopped = _run_cli(
+        tmp_path,
+        "--agent-profile",
+        "default",
+        "two",
+        extra_env=_interrupt_before_second_prompt_message(tmp_path),
+        tools=None,
+    )
+    assert stopped.returncode != 0
+    assert "WORKSPACE-MARKER" not in _provider_context(tmp_path)
+
+    plain = _run_cli(tmp_path, "three", tools=None)
+    assert plain.returncode == 0, plain.stderr
+    context = _provider_context(tmp_path)
+    assert "WORKSPACE-MARKER" in context
+    assert "EXPLORER mode" not in context
+
+
 def test_profile_edited_before_a_model_switch_is_sent_once(tmp_path):
     """The new prompt has the edited section, so no message replaces the old one."""
     profiles = tmp_path / "config" / "gptme" / "profiles"

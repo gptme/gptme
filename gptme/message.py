@@ -441,6 +441,9 @@ class MessageMetadata(TypedDict, total=False):
     # Identifies one generated startup-prompt generation. A newer generation
     # supersedes older ones in provider context while all remain on disk.
     prompt_generation: str
+    # How many messages that generation has. A resume cut off mid-write saved
+    # fewer, and the next resume must finish it.
+    prompt_generation_len: int
     # Model (full name), tool format, tools and agent profile of a startup prompt;
     # stamped on its first message so a resume can tell a stale prompt apart.
     prompt_model: str

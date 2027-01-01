@@ -790,5 +790,10 @@ def setup_config_from_cli(
         )
         # Before this run's save: repeating it is not a profile change.
         config._cli_resume_saved_profile = existing_chat_config.agent_profile
+        # Repeating the profile with no --tools still loads that profile's
+        # tools, which can replace a narrower list saved earlier.
+        config._cli_resume_tools_changed = not tools_for_this_run and tuple(
+            persist_chat.tools or ()
+        ) != tuple(existing_chat_config.tools or ())
     set_config(config)
     return config

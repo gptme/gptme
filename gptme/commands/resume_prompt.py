@@ -39,10 +39,11 @@ class ResumePromptArgs:
     system_prompt: str | None = None
     context_mode: "ContextMode | None" = None
     context_include: list[str] | None = None
-    # Whether this run chose the conversation's tools (``--tools``, or an
-    # ``--agent-profile`` that is not the one already saved). Repeating the
-    # saved profile is not a new choice. About the run, not the prompt, so it
-    # is not recorded.
+    # Whether this run chose the conversation's tools (``--tools``, an
+    # ``--agent-profile`` that is not the one already saved, or the same
+    # profile when it replaces the saved tool list). Repeating the saved
+    # profile without changing its tools is not a new choice. About the run,
+    # not the prompt, so it is not recorded.
     tools_given: bool = field(default=False, compare=False)
     # A replacement may describe an environment-only tool override. Restore its
     # tool instructions when a later resume loads the saved conversation's tools.
@@ -82,6 +83,7 @@ def cli_resume_prompt_args(
         ctx.params.get("agent_profile") if command_line("agent_profile") else None
     )
     saved_profile = get_config()._cli_resume_saved_profile
+    tools_changed = get_config()._cli_resume_tools_changed
     return ResumePromptArgs(
         system_prompt if system_given else None,
         *(
@@ -92,6 +94,7 @@ def cli_resume_prompt_args(
         tools_given=not tools_for_this_run
         and (
             command_line("tool_allowlist")
+            or tools_changed
             or profile_given is not None
             and profile_given != saved_profile
         ),
@@ -260,6 +263,35 @@ def _prompt_has_other_profile(
     return saved_profile != profile
 
 
+def _prompt_generation_is_incomplete(log: "Iterable[Message]") -> bool:
+    """Whether the newest replacement prompt was saved before all of it.
+
+    The first message carries ``prompt_generation_len``. Fewer messages than
+    that means an interrupt landed between them. A prompt from before the
+    length was recorded has no such key and is left alone.
+    """
+    messages = list(log)
+    latest: str | None = None
+    for msg in reversed(messages):
+        generation = (msg.metadata or {}).get("prompt_generation")
+        if generation:
+            latest = generation
+            break
+    if latest is None:
+        return False
+    count = 0
+    expected: int | None = None
+    for msg in messages:
+        meta = msg.metadata or {}
+        if meta.get("prompt_generation") != latest:
+            continue
+        count += 1
+        length = meta.get("prompt_generation_len")
+        if isinstance(length, int):
+            expected = length
+    return expected is not None and count < expected
+
+
 # Saved together by a resume that switches them, so restored together.
 _MODEL_FIELDS = ("model", "tool_format")
 _PROFILE_FIELDS = ("agent_profile", "tools", "implicit_watch", "profile_tool_spec")
@@ -350,6 +382,7 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
         saved_profile=config._cli_resume_saved_profile,
     )
     stale = _prompt_is_stale(manager.log, full_model, tool_format, fallback=fallback)
+    incomplete = _prompt_generation_is_incomplete(manager.log)
     # -w or --agent-path: the prompt carries the old workspace's or agent's files.
     elsewhere = _prompt_is_elsewhere(
         manager.log,
@@ -360,7 +393,12 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
     if not any("prompt_tool_format" in (m.metadata or {}) for m in manager.log):
         # Don't drop a custom --system nobody recorded just because the place moved.
         if elsewhere and not (
-            stale or other_system or other_context or other_tools or other_profile
+            stale
+            or incomplete
+            or other_system
+            or other_context
+            or other_tools
+            or other_profile
         ):
             logger.warning(
                 "This conversation is from an older gptme, so its system prompt is "
@@ -375,6 +413,7 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
         or other_profile
         or elsewhere
         or stale
+        or incomplete
     ):
         project = config.project
         if not args.system_prompt and project and project.system == "full-noexamples":
@@ -386,15 +425,25 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
         return
     # The live chat config carries this run's modes; the saved one is the
     # conversation's original, so a headless run would get an interactive prompt.
-    for msg in _replacement_prompt(
-        config.chat,
-        model=full_model,
-        tool_format=tool_format,  # type: ignore[arg-type]
-        previous_messages=manager.log,
-        system_prompt=args.system_prompt,
-        context_mode=args.context_mode,
-        context_include=args.context_include,
-    ):
+    messages = list(
+        _replacement_prompt(
+            config.chat,
+            model=full_model,
+            tool_format=tool_format,  # type: ignore[arg-type]
+            previous_messages=manager.log,
+            system_prompt=args.system_prompt,
+            context_mode=args.context_mode,
+            context_include=args.context_include,
+        )
+    )
+    if messages:
+        messages[0] = messages[0].replace(
+            metadata={
+                **(messages[0].metadata or {}),
+                "prompt_generation_len": len(messages),
+            }
+        )
+    for msg in messages:
         if args.tools_for_this_run and "prompt_tool_format" in (msg.metadata or {}):
             msg = msg.replace(
                 metadata={**(msg.metadata or {}), "prompt_tools_transient": True}
