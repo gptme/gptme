@@ -196,7 +196,12 @@ def _glob_to_keywords(glob_pattern: str) -> list[str]:
 
     # The file type is at the end of the name, also in '*.test.ts', '*_test.go'
     # and 'Cargo.toml'. Only known ones, any dotted name could end there.
-    for ext_match in re.finditer(r"\.(?:(\w+)|\{([^{}]*)\})(?=$|[,}])", flat_pattern):
+    # A brace list followed by a '/' holds folders: '{core,next.js}/**'.
+    for ext_match in re.finditer(
+        r"\.(?:(\w+)|\{([^{}]*)\})(?=$|[,}])"
+        r"(?!(?:[^{}]|\{[^{}]*\})*\}[^,{}]*/)",
+        flat_pattern,
+    ):
         for name in (ext_match.group(1) or ext_match.group(2)).split(","):
             keywords.extend(ext_map.get(f".{name.strip().rpartition('.')[2]}", []))
 
