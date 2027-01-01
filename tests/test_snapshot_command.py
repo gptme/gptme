@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import subprocess
+import sys
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
@@ -877,6 +878,7 @@ def test_restore_keeps_a_file_that_was_ignored_then(
     assert "Removed" not in capsys.readouterr().out
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no * in a file name")
 @pytest.mark.parametrize("now", ["file", "folder", "link"])
 def test_restore_can_bring_back_an_ignored_file_it_overwrote(
     workspace, isolated_state_dir, now
@@ -1043,6 +1045,7 @@ def test_restore_names_a_file_that_the_snapshot_replaced_with_a_folder(
     assert "Removed, as the snapshot has no such file: x" in capsys.readouterr().out
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no CR in a file name")
 def test_restore_keeps_an_ignored_file_with_a_carriage_return_in_its_name(
     workspace, isolated_state_dir
 ):
@@ -1090,3 +1093,22 @@ def test_restore_checks_many_folders_in_the_way_in_batches(
     assert restore(shadow, sha)
     assert all((workspace / folder).is_file() for folder in folders[::50])
     assert sizes and max(sizes) < 250
+
+
+def test_restore_keeps_saving_a_file_that_was_tracked_before_it_was_ignored(
+    workspace, isolated_state_dir
+):
+    shadow = init_shadow(workspace)
+    (workspace / "local.cfg").write_text("one\n")
+    snapshot(shadow, label="tracked")
+    (workspace / ".gitignore").write_text("local.cfg\n")
+    sha = snapshot(shadow, label="ignored now, but saved as before")
+    assert sha
+    (workspace / "local.cfg").write_text("two\n")
+
+    assert restore(shadow, sha)
+    (workspace / "local.cfg").write_text("three\n")
+
+    later = snapshot(shadow, label="later")
+    assert later
+    assert "local.cfg" in shadow.run("ls-tree", "-r", "--name-only", later).stdout

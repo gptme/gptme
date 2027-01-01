@@ -263,17 +263,16 @@ class Shadow:
             *("restore", f"--source={previous}", "--worktree"),
         )
 
-    def unstage_ignored(self) -> None:
-        """Take files out of the index that the workspace's rules ignore.
+    def ignored_entries(self) -> set[str]:
+        """Files in the index that the workspace's rules ignore.
 
-        The copy from before a restore has some, and git would save them in every
-        snapshot after going back to it.
+        Git keeps saving a file it already tracks, even after it is ignored.
         """
         listing = self.run(
             *("ls-files", "--cached", "--ignored", "--exclude-standard", "-z"),
             errors="surrogateescape",
         ).stdout
-        self.unstage([name for name in listing.split("\0") if name])
+        return {name for name in listing.split("\0") if name}
 
     def removed_since(self, previous: str) -> list[str]:
         """Files of ``previous`` that the restore after it removed."""
@@ -580,6 +579,7 @@ def restore(shadow: Shadow, snapshot_id: str) -> str | None:
     target = tree.stdout.strip()
     try:
         shadow.stage_all()
+        tracked = shadow.ignored_entries()
         ignored = shadow.stage_overwritten(target)
     except (subprocess.CalledProcessError, ValueError) as exc:
         logger.warning(
@@ -606,7 +606,10 @@ def restore(shadow: Shadow, snapshot_id: str) -> str | None:
         logger.warning("restore: cannot put ignored files back: %s", exc.stderr)
     try:
         # Also when the files could not be put back: later snapshots must not save them.
-        shadow.unstage_ignored()
+        # The copy from before a restore has files that were only added to save them,
+        # and git would save them in every snapshot after going back to it. Those
+        # that were tracked all along stay.
+        shadow.unstage(sorted(shadow.ignored_entries() - tracked))
     except subprocess.CalledProcessError as exc:
         logger.warning("restore: cannot unstage ignored files: %s", exc.stderr)
     return safety_sha
