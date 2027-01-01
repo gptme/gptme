@@ -5,14 +5,17 @@ from __future__ import annotations
 import os.path
 import posixpath
 import re
+from dataclasses import dataclass, field
 from itertools import product
 from typing import TYPE_CHECKING
 
+from ._shell_heredoc import _heredoc_delimiter, _starts_shell_comment
+
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Iterator
 
 # `--rm` and `a.rm` are no commands; `/bin/rm` and `\rm` are.
-_RM_RE = re.compile(r"(?<![\w.$-])rm(?=[ \t])", re.IGNORECASE)
+_RM_RE = re.compile(r"(?<![\w.$-])rm(?=[ \t]|\\\n)", re.IGNORECASE)
 
 _PIECE = r"""\\.|'[^']*'|"(?:[^"\\]|\\.)*"|[^\s;&|<>()'"\\]"""
 _PIECE_RE = re.compile(_PIECE, re.DOTALL)
@@ -23,8 +26,14 @@ _GIT_RE = re.compile(
     rf"(?:(?:-[Cc][ \t]+(?:{_PIECE})+|(?!-[Cc][ \t])-(?:{_PIECE})+)[ \t]+)*\Z",
     re.DOTALL,
 )
-# What opens or closes a command inside of a command. An escaped character is none.
-_NESTING_RE = re.compile(r"\\.|[$<>]\(|[()`]", re.DOTALL)
+# What matters for where a command ends and what in it is text, outside of quotes ...
+_COMMAND_TOKEN_RE = re.compile(
+    r"""\\.|\$\$|\$?'|"|[$<>]\(|<<<|<<-?|\$\{|[()`#\n[\]}]""", re.DOTALL
+)
+# ... and in double quotes or the body of a heredoc, where substitutions still run.
+_TEXT_TOKEN_RE = re.compile(r"""\\.|\$\(|["`]""", re.DOTALL)
+_ANSI_C_REST_RE = re.compile(r"(?:[^'\\]|\\.)*'", re.DOTALL)
+_BACKTICKS_REST_RE = re.compile(r"((?:[^`\\]|\\.)*)`", re.DOTALL)
 _MAX_NESTING = 20
 # A redirect with its target, or a word. Everything else ends the command.
 _WORD_RE = re.compile(
@@ -107,7 +116,10 @@ def _unquote(word: str) -> str:
 
     def piece(match: re.Match[str]) -> str:
         text = match[0]
+        if text == "\\\n":
+            return ""  # a continued line
         if text[0] == '"':
+            text = text.replace("\\\n", "")
             # `$HOME` is still the variable in here, `\$HOME` is not.
             text = re.sub(r"\\(.)", lambda m: m[1].replace("$", "\0"), text[1:-1])
             return re.sub(r"[~*?\[{]", "\0", text)
@@ -190,65 +202,190 @@ def _read_rm(cmd: str, start: int, end: int) -> tuple[str | None, int]:
     return cmd[start:target_end], end
 
 
-def _split_substitutions(
-    cmd: str, is_text: Callable[[int], bool]
-) -> Iterator[tuple[int, str]]:
-    """The command, and each one in `$(...)`, `<(...)` or backticks, with its position.
+@dataclass
+class _Command:
+    """A command, or one in a substitution: `source[start:end]`."""
 
-    Where one stood in another there are NULs, as many as it had characters: part of a
-    word that nobody can know before it runs. Raises OverflowError if they are nested
-    too deep to read."""
-    # For each that is open: what closes it, its start and its parts. A plain `(` has none.
-    levels: list[tuple[str, int, list[str]]] = [("", 0, [])]
-    open_groups = [0]
-    pos = 0
-    for match in _NESTING_RE.finditer(cmd):
-        token, (start, end) = match[0], match.span()
-        if token[0] == "\\" or is_text(end - 1):
-            continue
-        closer, begin, parts = levels[-1]
-        if token == "(":
-            open_groups[-1] += 1
-        elif token == ")" and open_groups[-1]:
-            open_groups[-1] -= 1
-        elif token == closer:
-            yield begin, "".join(parts) + cmd[pos:start]
-            levels.pop()
-            open_groups.pop()
-            opener = 1 if token == "`" else 2
-            levels[-1][2].append("\0" * (end - begin + opener))
-            pos = end
-        elif token != ")":
-            if len(levels) > _MAX_NESTING:
-                raise OverflowError
-            parts.append(cmd[pos:start])
-            levels.append(("`" if token == "`" else ")", end, []))
-            open_groups.append(0)
-            pos = end
-    for _, begin, parts in reversed(levels):
-        yield begin, "".join(parts) + cmd[pos:]
-        pos = len(cmd)
+    source: str
+    start: int
+    end: int = 0
+    # Where others stand in it, and where it is text: quotes, comments, heredocs.
+    substitutions: list[tuple[int, int]] = field(default_factory=list)
+    texts: list[tuple[int, int]] = field(default_factory=list)
+
+    def without(self, spans: list[tuple[int, int]]) -> str:
+        """The command with NULs for the spans, as many as they had characters: part
+        of a word that nobody can know before it runs."""
+        parts = []
+        pos = self.start
+        for start, end in sorted(spans):
+            start, end = max(start, pos), min(end, self.end)
+            if start < end:
+                parts += [self.source[pos:start], "\0" * (end - start)]
+                pos = end
+        return "".join(parts) + self.source[pos : self.end]
 
 
-def find_rm_of_everything(cmd: str, is_text: Callable[[int], bool]) -> str | None:
-    """The first dangerous `rm` in the command. `is_text` says whether a position is
-    inside of quotes or a heredoc."""
-    if not _RM_RE.search(cmd):
+def _heredoc_end(
+    cmd: str, pos: int, heredoc: tuple[str, bool, bool], in_substitution: bool
+) -> int:
+    """Where the body from `pos` ends, with the line that ends it."""
+    delimiter, quoted, strip_tabs = heredoc
+    while pos < len(cmd):
+        line = ""
+        while True:
+            newline = cmd.find("\n", pos)
+            end = len(cmd) if newline < 0 else newline
+            line += cmd[pos:end]
+            pos = end + 1
+            backslashes = len(line) - len(line.rstrip("\\"))
+            if quoted or backslashes % 2 == 0 or newline < 0:
+                break
+            line = line[:-1]
+        if strip_tabs:
+            line = line.lstrip("\t")
+        if line == delimiter:
+            return end
+        # bash also takes `EOF)` for the end of both.
+        if in_substitution and line.startswith(delimiter + ")"):
+            return end - len(line) + len(delimiter)
+    return len(cmd)
+
+
+def _read_backticks(
+    cmd: str, pos: int, commands: list[_Command], depth: int, escapes: str
+) -> int:
+    """Read what is in the backticks from `pos` on, and return where they end."""
+    match = _BACKTICKS_REST_RE.match(cmd, pos)
+    if not match:
+        return pos  # never closed: an ordinary character
+    body = re.sub(rf"\\([{escapes}])", r"\1", match[1])
+    _read_command(body, 0, "", commands, depth + 1)
+    return match.end()
+
+
+def _read_text(
+    cmd: str,
+    pos: int,
+    closer: str,
+    commands: list[_Command],
+    depth: int,
+    substitutions: list[tuple[int, int]],
+) -> int | None:
+    """Read double quotes or a heredoc, and add where the substitutions in it stand.
+    Returns where the text ends, None if it is never closed."""
+    while match := _TEXT_TOKEN_RE.search(cmd, pos):
+        start, pos = match.span()
+        if match[0] == closer:
+            return pos
+        if match[0] == "$(":
+            pos = _read_command(cmd, pos, ")", commands, depth + 1)
+        elif match[0] == "`":
+            pos = _read_backticks(cmd, pos, commands, depth, r"\\`$" + closer)
+        if pos > match.end():
+            substitutions.append((start, pos))
+    return None
+
+
+def _read_command(
+    cmd: str, pos: int, closer: str, commands: list[_Command], depth: int = 0
+) -> int:
+    """Add the command from `pos` up to `closer`, and each one in a substitution in it,
+    to `commands`. Returns where it ends.
+
+    Each substitution is read as bash does, with quotes and heredocs of its own:
+    `"$(echo "x")"` is one string, not two. What is never closed is not taken for text.
+    Raises OverflowError if they are nested too deep to read."""
+    if depth > _MAX_NESTING:
+        raise OverflowError
+    command = _Command(cmd, pos, len(cmd))
+    commands.append(command)
+    groups: list[bool] = []  # the open `(`, and whether each is arithmetic: `((`
+    bracket = ""  # what closes the last one on this line: `]` or `}`
+    heredocs: list[tuple[str, bool, bool]] = []
+    while match := _COMMAND_TOKEN_RE.search(cmd, pos):
+        token, (start, pos) = match[0], match.span()
+        if token in ("'", "$'"):
+            if token == "'":
+                pos = cmd.find("'", pos) + 1 or pos
+            elif ansi_c := _ANSI_C_REST_RE.match(cmd, pos):
+                pos = ansi_c.end()
+            if pos > match.end():
+                command.texts.append((start, pos))
+        elif token == '"':
+            text_end = _read_text(
+                cmd, pos, token, commands, depth, command.substitutions
+            )
+            if text_end is None:
+                break
+            pos = text_end
+            command.texts.append((start, pos))
+        elif token in ("$(", "<(", ">("):
+            pos = _read_command(cmd, pos, ")", commands, depth + 1)
+            command.substitutions.append((start, pos))
+        elif token == "`":
+            pos = _read_backticks(cmd, pos, commands, depth, r"\\`$")
+            if pos > match.end():
+                command.substitutions.append((start, pos))
+        elif token == "(":
+            is_first = start == command.start and bool(closer)
+            groups.append(is_first or cmd[pos : pos + 1] == "(")
+        elif token == ")":
+            if groups:
+                groups.pop()
+            elif closer:
+                command.end = start
+                return pos
+        elif token == "#":
+            if (
+                start == command.start
+                or cmd[start - 1] == "("
+                or _starts_shell_comment(cmd, start)
+            ):
+                newline = cmd.find("\n", pos)
+                pos = len(cmd) if newline < 0 else newline
+                command.texts.append((start, pos))
+        elif token in ("[", "${"):
+            bracket = "]" if token == "[" else "}"
+        elif token == bracket:
+            bracket = ""
+        elif token in ("<<", "<<-"):
+            while cmd[pos : pos + 1] in (" ", "\t"):
+                pos += 1
+            # `$((1 << 2))` and `a[1<<2]=x` are no heredocs.
+            in_brackets = bool(bracket) or any(groups)
+            if not in_brackets and (word := _heredoc_delimiter(cmd, pos)):
+                delimiter, pos, quoted = word
+                heredocs.append((delimiter, quoted, token == "<<-"))
+        elif token == "\n":
+            for heredoc in heredocs:
+                end = _heredoc_end(cmd, pos, heredoc, bool(closer))
+                command.texts.append((pos, end))
+                if not heredoc[1]:
+                    _read_text(cmd[pos:end], 0, "", commands, depth, [])
+                pos = end + 1 if cmd[end : end + 1] == "\n" else end
+            heredocs = []
+            bracket = ""
+    return len(cmd)
+
+
+def find_rm_of_everything(cmd: str) -> str | None:
+    """The first dangerous `rm` in the command, also in a substitution in it."""
+    if not (first := _RM_RE.search(cmd)):
         return None
+    commands: list[_Command] = []
     try:
-        commands = sorted(_split_substitutions(cmd, is_text))
+        _read_command(cmd, 0, "", commands)
     except OverflowError:
-        # It may hide anything, so expect the worst.
-        return next(
-            (m[0] for m in _RM_RE.finditer(cmd) if not is_text(m.start())), None
-        )
-    for offset, command in commands:
+        return first[0]  # it may hide anything, so expect the worst
+    for command in commands:
+        words = command.without(command.substitutions)
+        code = command.without(command.substitutions + command.texts)
         pos = 0
-        while match := _RM_RE.search(command, pos):
-            start, pos = match.span()
-            if not is_text(offset + start):
-                # Another `rm` among the words is one of them: read nothing twice.
-                found, pos = _read_rm(command, start, pos)
-                if found is not None:
-                    return cmd[offset + start : offset + start + len(found)]
+        while match := _RM_RE.search(code, pos):
+            # Another `rm` among the words is one of them: read nothing twice.
+            found, pos = _read_rm(words, *match.span())
+            if found is not None:
+                start = command.start + match.start()
+                return command.source[start : start + len(found)]
     return None

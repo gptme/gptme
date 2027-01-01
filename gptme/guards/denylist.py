@@ -421,9 +421,7 @@ def is_denylisted(cmd: str) -> tuple[bool, str | None, str | None]:
                     continue
                 return True, reason, match.group(0)
 
-    rm = find_rm_of_everything(
-        cmd, lambda start: _is_in_quoted_region(start, safe_regions)
-    )
+    rm = find_rm_of_everything(cmd)
     if rm is not None:
         return True, _RM_REASON, rm
 

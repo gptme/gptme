@@ -223,6 +223,60 @@ def test_command_substitutions_hide_no_target(command: str) -> None:
 @pytest.mark.parametrize(
     "command",
     [
+        'out="$(rm -rf ~)"',
+        'echo "`rm -rf /`"',
+        'echo "done: $(cd x; rm -rf "$HOME")"',
+        'echo "$(echo "a"; rm -rf ~)"',
+        'echo "$(echo "$(rm -rf ~)")"',
+        'echo "a $(ls) b `ls` $(rm -rf ~)"',
+        'echo "$(rm \\\n  -rf ~)"',
+        'echo "`rm -rf \\"$HOME\\"`"',
+        "echo `echo \\`rm -rf ~\\``",
+        'rm -rf "$(pwd)/build" ~',
+        'rm -rf "`x "a;b"`" ~',
+        'echo "$(ls)"; rm -rf ~; echo "$(ls)"',
+        "cat <<EOF\n$(rm -rf ~)\nEOF",
+        "cat <<EOF\nit's `rm -rf ~`\nEOF",
+        "cat <<'A' <<B\ntext\nA\n$(rm -rf ~)\nB",
+        'x="$(cat <<EOF\n$(rm -rf ~)\nEOF\n)"',
+        'x="$(cat <<\'EOF\'\nsay "hi\nEOF\n)"; rm -rf ~',
+        'x="$(cat <<EOF\nhi\nEOF)"; rm -rf ~',
+        "echo $((1 <<X))\nrm -rf ~\nX",
+        "a[1 <<X]=2\nrm -rf ~\nX",
+        "ls # don't\nrm -rf ~ # don't",
+        "echo $(ls # :)\nrm -rf ~)",
+    ],
+)
+def test_substitutions_run_in_double_quotes_and_heredocs(command: str) -> None:
+    assert denylist.detect(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo '$(rm -rf ~)'",
+        "echo $'\\'$(rm -rf ~)'",
+        'echo "\\$(rm -rf ~)"',
+        'echo "\\`rm -rf ~\\`"',
+        'echo "never run rm -rf ~"',
+        'echo "$(echo "never run rm -rf ~")"',
+        "echo \"$(echo 'rm -rf ~')\"",
+        'echo "$(rm -rf build)" ~',
+        "cat <<'EOF'\n$(rm -rf ~)\nEOF",
+        "cat <<EOF\nrm -rf ~ \\$(rm -rf ~)\nEOF",
+        # how agents write a commit message
+        'git commit -m "$(cat <<\'EOF\'\nfix: don\'t run `rm -rf ~` ("never")\nEOF\n)"',
+        'git commit -m "$(cat <<EOF\nfix: rm -rf ~ :)\nEOF\n)" && ls',
+        "ls # rm -rf ~",
+    ],
+)
+def test_text_in_quotes_and_heredocs_is_no_command(command: str) -> None:
+    assert denylist.detect(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "rm -rf $(ls -d build*) dist",
         "rm -rf `ls ~` $(ls / ~) <(ls ~)",
         "rm -rf ~/$(date +%s) /`date`",
@@ -246,7 +300,21 @@ def test_substitutions_nested_too_deep_to_read_are_denied() -> None:
     assert denylist.detect("echo " + "$(echo " * 30 + "x" + ")" * 30) is None
 
 
-@pytest.mark.parametrize("words", ["$(x) ", "`x` ", "$(", "(", ")", "$(rm a) "])
+@pytest.mark.parametrize(
+    "words",
+    [
+        "$(x) ",
+        "`x` ",
+        "$(",
+        "(",
+        ")",
+        "$(rm a) ",
+        '"$(x)" ',
+        '"$(',
+        "# ",
+        "((<<E ",
+    ],
+)
 def test_many_substitutions_are_read_quickly(words: str) -> None:
     start = time.perf_counter()
     denylist.detect("rm " + words * 5000)
