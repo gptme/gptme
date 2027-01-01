@@ -1017,7 +1017,10 @@ register again when it is taken,</p></li>
 <li><p>the issued token and client registration are cached per server under
 <code class="docutils literal notranslate"><span class="pre">mcp-oauth/</span></code> in the config directory, in a <code class="docutils literal notranslate"><span class="pre">0600</span></code> file,</p></li>
 <li><p>an expired token is renewed without the browser, also in a later session and in
-one that cannot open a browser, for as long as the server accepts the refresh.</p></li>
+one that cannot open a browser, for as long as the server accepts the refresh,</p></li>
+<li><p>a read-only cache (a read-only mount, or a folder this user cannot write) still
+serves a valid token; renewing one there fails with an error naming the folder,
+before the refresh token is spent.</p></li>
 </ul>
 <p>An <code class="docutils literal notranslate"><span class="pre">Authorization</span></code> value in <code class="docutils literal notranslate"><span class="pre">[mcp.servers.headers]</span></code> always wins over the
 flow, so existing static-token setups keep working unchanged. Set

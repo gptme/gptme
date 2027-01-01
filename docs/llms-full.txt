@@ -17674,7 +17674,10 @@ including dynamic client registration and token refresh:
 - the issued token and client registration are cached per server under
   ``mcp-oauth/`` in the config directory, in a ``0600`` file,
 - an expired token is renewed without the browser, also in a later session and in
-  one that cannot open a browser, for as long as the server accepts the refresh.
+  one that cannot open a browser, for as long as the server accepts the refresh,
+- a read-only cache (a read-only mount, or a folder this user cannot write) still
+  serves a valid token; renewing one there fails with an error naming the folder,
+  before the refresh token is spent.
 
 An ``Authorization`` value in ``[mcp.servers.headers]`` always wins over the
 flow, so existing static-token setups keep working unchanged. Set
@@ -23872,7 +23875,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 417,108 source lines · 662,383 test lines · generated 2027-01-01T03:27:29+00:00
+Profile: **monorepo** · 417,329 source lines · 663,066 test lines · generated 2027-01-01T03:54:59+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23925,8 +23928,8 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 159,637 | 12,095 | 7% | 2027-01-01 |
-| Tools | 74,030 | 0 | 0% | 2027-01-01 |
+| Core | 159,751 | 12,095 | 7% | 2027-01-01 |
+| Tools | 74,137 | 0 | 0% | 2027-01-01 |
 | Web UI | 70,081 | 82,901 | 54% | 2027-01-01 |
 | Server | 34,946 | 0 | 0% | 2026-12-31 |
 | Eval | 33,732 | 153 | 0% | 2026-12-31 |
@@ -23936,7 +23939,7 @@ Counts exclude prose and configuration files.
 | site | 3,467 | 433 | 11% | 2026-12-31 |
 | docs | 734 | 0 | 0% | 2027-01-01 |
 | .github | 88 | 0 | 0% | 2027-01-01 |
-| Tests | 0 | 566,534 | 100% | 2027-01-01 |
+| Tests | 0 | 567,217 | 100% | 2027-01-01 |
 
 # Trend (weekly git samples)
 
@@ -23949,7 +23952,7 @@ Counts exclude prose and configuration files.
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
 | 2026-W52 | 38b893ea56 | 401,373 | 622,740 | `gptme/server/api_v2.py` (6,983) |
-| 2026-W53 | 3fa8608ca6 | 417,108 | 662,383 | `gptme/server/api_v2.py` (7,179) |
+| 2026-W53 | 906c5ba7b4 | 417,329 | 663,066 | `gptme/server/api_v2.py` (7,179) |
 
 
    :parser: myst_parser.parsers.docutils_

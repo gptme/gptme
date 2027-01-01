@@ -385,7 +385,10 @@ including dynamic client registration and token refresh:
 - the issued token and client registration are cached per server under
   ``mcp-oauth/`` in the config directory, in a ``0600`` file,
 - an expired token is renewed without the browser, also in a later session and in
-  one that cannot open a browser, for as long as the server accepts the refresh.
+  one that cannot open a browser, for as long as the server accepts the refresh,
+- a read-only cache (a read-only mount, or a folder this user cannot write) still
+  serves a valid token; renewing one there fails with an error naming the folder,
+  before the refresh token is spent.
 
 An ``Authorization`` value in ``[mcp.servers.headers]`` always wins over the
 flow, so existing static-token setups keep working unchanged. Set
