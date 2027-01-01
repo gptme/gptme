@@ -258,48 +258,58 @@ def _group_left(proc: subprocess.Popen) -> bool:
     return True
 
 
-def _kill_proc(proc: subprocess.Popen | None) -> None:
-    """Best-effort terminate then kill a command, so no worker outlives cancel."""
-    if proc is None or not _group_left(proc):
-        return
-    try:
-        _signal_proc(proc)
-        end = time.monotonic() + 2
-        while _group_left(proc) and time.monotonic() < end:
-            time.sleep(0.02)
-        if proc.poll() is None:
-            _signal_proc(proc, force=True)
+def _kill_procs(procs: list[subprocess.Popen]) -> None:
+    """Best-effort terminate then kill commands, so no worker outlives cancel.
+
+    All get SIGTERM first and share one wait: one after the other, a few that
+    ignore it would take longer than a closing terminal leaves gptme.
+    """
+
+    def signal_left(*, force: bool) -> None:
+        for proc in left:
             try:
-                proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                pass
-        elif _group_left(proc):
-            # The shell is gone, a child of it ignored SIGTERM.
-            os.killpg(proc.pid, signal.SIGKILL)
-    except Exception:
-        logger.debug("failed to kill watched process", exc_info=True)
+                _signal_proc(proc, force=force)
+            except Exception:
+                logger.debug("failed to kill watched process", exc_info=True)
+
+    left = [proc for proc in procs if _group_left(proc)]
+    signal_left(force=False)
+    end = time.monotonic() + 2
+    while left and time.monotonic() < end:
+        time.sleep(0.02)
+        left = [proc for proc in left if _group_left(proc)]
+    signal_left(force=True)
+    end = time.monotonic() + 2
+    for proc in left:
+        try:
+            proc.wait(timeout=max(0, end - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def _kill_proc(proc: subprocess.Popen | None) -> None:
+    if proc is not None:
+        _kill_procs([proc])
+
+
+def _mark_cancelled(watch: Watch) -> list[subprocess.Popen]:
+    """Let no further command start; returns those that may still run."""
+    with watch.lock:
+        watch.cancelled = True
+        watch.cancel_event.set()
+        return list(watch.procs)
 
 
 def _cancel(watch: Watch) -> None:
     """Cancel a watch and stop everything its commands left running."""
-    with watch.lock:
-        watch.cancelled = True
-        watch.cancel_event.set()
-        procs = list(watch.procs)
-    for proc in procs:
-        _kill_proc(proc)
+    _kill_procs(_mark_cancelled(watch))
 
 
 def _stop_watches() -> None:
     """Stop what the watches started, as gptme does with background shell jobs."""
     with _watches_lock:
         watches = list(_watches.values())
-    for w in watches:  # all at once: stopping a command can take seconds
-        with w.lock:
-            w.cancelled = True
-            w.cancel_event.set()
-    for w in watches:
-        _cancel(w)
+    _kill_procs([proc for w in watches for proc in _mark_cancelled(w)])
 
 
 atexit.register(_stop_watches)

@@ -22,6 +22,7 @@ pytestmark = pytest.mark.skipif(
     [
         "terminate",
         "hangup",
+        "hangup-again",
         "hangup-ignored",
         "python-terminate",
         "python-exit",
@@ -79,6 +80,16 @@ def fake_chat(*args, **kwargs):
         code, stdout, stderr = shell.run("sleep 300 & echo $!", output=False)
         assert code == 0, stderr
         child_pid = int(stdout.strip())
+    elif mode == "hangup-again":  # a watched command that takes time to stop
+        import time
+        from gptme.tools.watch import _watch
+        pidfile = ready.with_suffix(".pid")
+        command = ready.with_suffix(".sh")
+        command.write_text(f"trap '' TERM; echo $$ > {pidfile}; exec sleep 300")
+        _watch(f"run exec bash {command}", None, None)
+        while not (pidfile.exists() and pidfile.read_text().strip()):
+            time.sleep(0.02)
+        child_pid = int(pidfile.read_text())
     else:
         job = start_background_job("exec sleep 300")
         child_pid = job.process.pid
@@ -98,7 +109,7 @@ def fake_chat(*args, **kwargs):
         return
     temporary.write_text(f"{child_pid} {os.getpgid(child_pid)}")
     temporary.replace(ready)
-    if mode in {"terminate", "hangup"} or mode.startswith("subagent-timeout"):
+    if mode in {"terminate", "hangup", "hangup-again"} or mode.startswith("subagent-timeout"):
         signal.pause()
     elif mode == "hangup-ignored":  # as under nohup
         os.kill(os.getpid(), signal.SIGHUP)
@@ -155,6 +166,10 @@ assert signal.getsignal(signal.SIGHUP) == previous_hangup_handler
             elif mode == "hangup":  # the terminal window is closed
                 os.kill(child_pid, 0)
                 process.send_signal(signal.SIGHUP)
+            elif mode == "hangup-again":  # by the kernel, then by the shell
+                for pause in (0.05, 0.7, 0):
+                    process.send_signal(signal.SIGHUP)
+                    time.sleep(pause)
             elif mode.startswith("subagent-timeout"):
                 os.kill(child_pid, 0)
                 subagent = Subagent(
@@ -173,7 +188,7 @@ assert signal.getsignal(signal.SIGHUP) == previous_hangup_handler
                 os.kill(child_pid, 0)
             expected_code = (
                 128 + signal.SIGHUP
-                if mode == "hangup"
+                if mode in {"hangup", "hangup-again"}
                 else 128 + signal.SIGTERM
                 if mode in {"terminate", "python-terminate"}
                 or mode.startswith("subagent-timeout")

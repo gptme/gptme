@@ -101,6 +101,24 @@ def test_cancel_stops_a_child_that_ignores_sigterm(tmp_path: Path):
     assert _wait_until(lambda: _gone(child)), "cancelled, but still running"
 
 
+def test_exit_stops_what_finished_commands_left_at_the_same_time(tmp_path: Path):
+    """A closing terminal doesn't wait two seconds for each of them."""
+    pidfiles = [tmp_path / f"pid{i}" for i in range(4)]
+    for pidfile in pidfiles:
+        script = pidfile.with_suffix(".sh")
+        script.write_text(
+            f"(trap '' TERM; exec sleep 60) >/dev/null 2>&1 &\necho $! > {pidfile}\n"
+        )
+        _watch(f"run bash {shlex.quote(str(script))}")
+    assert _wait_until(lambda: all(w.fired for w in watch._watches.values()))
+    children = [int(pidfile.read_text()) for pidfile in pidfiles]
+    start = time.monotonic()
+    watch._stop_watches()
+    assert time.monotonic() - start < 5, "stopped one after the other"
+    for child in children:
+        assert _wait_until(lambda pid=child: _gone(pid)), "still running"
+
+
 @pytest.mark.parametrize("verb", ["run", "stream", "until"])
 def test_ctrl_c_while_arming_leaves_no_unknown_command(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verb: str

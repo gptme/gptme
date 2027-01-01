@@ -37,7 +37,11 @@ def test_termination_unwinds_so_cleanup_runs(
         signal.raise_signal(signum)
 
     monkeypatch.setattr(GptmeApp, "run", run)
-    previous = signal.signal(signum, signal.SIG_DFL)
+    # Both: after one of them gptme ignores the other too, and a process started
+    # by a later test would inherit that.
+    previous = {
+        s: signal.signal(s, signal.SIG_DFL) for s in (signal.SIGHUP, signal.SIGTERM)
+    }
     # Whoever started pytest may have blocked it.
     mask = signal.pthread_sigmask(signal.SIG_UNBLOCK, {signum})
     try:
@@ -45,10 +49,12 @@ def test_termination_unwinds_so_cleanup_runs(
             tui_main.main, ["--name", "closed-window", "--workspace", str(tmp_path)]
         )
         assert result.exit_code == 128 + signum, result.output
-        assert signal.getsignal(signum) == signal.SIG_DFL, "handler left behind"
+        # A second one must not end the process before its atexit cleanup.
+        assert signal.getsignal(signum) == signal.SIG_IGN
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, mask)
-        signal.signal(signum, previous)
+        for s, handler in previous.items():
+            signal.signal(s, handler)
 
 
 # The real app in a real terminal, with a background job and a busy turn thread.

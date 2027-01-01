@@ -27,10 +27,19 @@ def handle_termination_signals(
     By default both end the process at once and leave detached background jobs
     alive, with their ports taken. Only the default action is replaced: under
     nohup SIGHUP is ignored and stays so. ``on_signal`` gets the exit code before
-    the main thread unwinds. Returns a function that undoes it.
+    the main thread unwinds. Returns a function that undoes it. Once a signal has
+    come, that function ignores further ones: the atexit cleanup still has to run.
     """
+    ended_at: float | None = None
 
     def terminate(signum: int, frame: FrameType | None) -> None:
+        nonlocal ended_at
+        now = time.monotonic()
+        # Closing a window sends SIGHUP more than once (the kernel and the shell).
+        # Raising again at once would cut short the cleanup the first one started.
+        if ended_at is not None and now - ended_at < 1:
+            return
+        ended_at = now
         if on_signal is not None:
             on_signal(128 + signum)
         raise CliTermination(128 + signum)
@@ -49,7 +58,9 @@ def handle_termination_signals(
     def restore() -> None:
         for signum in handled:
             if signal.getsignal(signum) is terminate:
-                signal.signal(signum, signal.SIG_DFL)
+                signal.signal(
+                    signum, signal.SIG_DFL if ended_at is None else signal.SIG_IGN
+                )
 
     return restore
 
