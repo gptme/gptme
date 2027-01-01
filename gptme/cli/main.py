@@ -1271,6 +1271,7 @@ def main(
     from ..chat import chat
     from ..commands.resume_prompt import (
         ResumePromptArgs,
+        cli_resume_prompt_args,
         context_selection,
         stamp_prompt_args,
         undo_unfinished_model_switch,
@@ -1338,7 +1339,13 @@ def main(
 
             # Attempt to switch to interactive mode
             # https://github.com/prompt-toolkit/python-prompt-toolkit/issues/502#issuecomment-466591259
-            sys.stdin = sys.stdout
+            # Without a terminal there is nobody to ask, and reading from a pipe that is
+            # our own output would wait forever. End of input declines commands instead.
+            sys.stdin = (
+                sys.stdout
+                if sys.stdout.isatty()
+                else open(os.devnull, encoding="utf-8")
+            )
         else:
             # If stdin is not a tty and we have prompts provided as arguments,
             # automatically switch to non-interactive mode to avoid termios errors
@@ -1740,30 +1747,9 @@ def main(
     if is_existing_conversation:
         logger.debug("Existing conversation found, skipping initial prompt generation")
         initial_msgs = []
-        # With -m, -w, --agent-path, another --system, context or other tools, chat()
-        # appends a replacement prompt, from this run's choices or else the recorded
-        # ones. GPTME_PROMPT_SYSTEM, GPTME_NO_WORKSPACE and GPTME_CONTEXT don't
-        # count: the environment never changes a resumed conversation for good.
-        system_from_flag = (
-            ctx.get_parameter_source("prompt_system") == ParameterSource.COMMANDLINE
-        )
-        context_given = any(
-            ctx.get_parameter_source(param) == ParameterSource.COMMANDLINE
-            for param in ("context_include", "no_workspace")
-        )
-        config._cli_resume_prompt = ResumePromptArgs(
-            explicit_system if system_from_flag else None,
-            *(
-                context_selection(context_include, no_workspace)
-                if context_given
-                else (None, None)
-            ),
-            context_given=context_given,
-            tools_given=not tools_for_this_run
-            and any(
-                ctx.get_parameter_source(param) == ParameterSource.COMMANDLINE
-                for param in ("tool_allowlist", "agent_profile")
-            ),
+        # chat() appends a replacement prompt for explicit choices, not ambient env.
+        config._cli_resume_prompt = cli_resume_prompt_args(
+            ctx, explicit_system, context_include, no_workspace, tools_for_this_run
         )
         # Re-apply the profile's system prompt on resume: the persisted log has no
         # profile message when first created without a profile (or with an older

@@ -16,6 +16,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
     from pathlib import Path
 
+    from click import Context
+
     from ..message import Message, MessageMetadata
     from ..prompts import ContextMode
 
@@ -39,6 +41,45 @@ class ResumePromptArgs:
     tools_given: bool = field(default=False, compare=False)
     # Likewise for ``--context``/``--no-workspace`` typed for this run.
     context_given: bool = field(default=False, compare=False)
+
+
+def cli_resume_prompt_args(
+    ctx: "Context",
+    system_prompt: str | None,
+    context_include: tuple[str, ...],
+    no_workspace: bool,
+    tools_for_this_run: bool,
+) -> ResumePromptArgs:
+    """Select explicit CLI choices; environment values must not change a resume.
+
+    With -m, -w, --agent-path, another --system, context or other tools, chat()
+    appends a replacement prompt, from this run's choices or else the recorded
+    ones. GPTME_PROMPT_SYSTEM, GPTME_NO_WORKSPACE and GPTME_CONTEXT don't
+    count: the environment never changes a resumed conversation for good.
+    """
+    from click.core import ParameterSource
+
+    system_given = (
+        ctx.get_parameter_source("prompt_system") == ParameterSource.COMMANDLINE
+    )
+    context_given = any(
+        ctx.get_parameter_source(param) == ParameterSource.COMMANDLINE
+        for param in ("context_include", "no_workspace")
+    )
+    return ResumePromptArgs(
+        system_prompt if system_given else None,
+        *(
+            context_selection(context_include, no_workspace)
+            if context_given
+            else (None, None)
+        ),
+        context_given=context_given,
+        tools_given=not tools_for_this_run
+        and any(
+            ctx.get_parameter_source(param) == ParameterSource.COMMANDLINE
+            for param in ("tool_allowlist", "agent_profile")
+        ),
+    )
 
 
 def stamp_prompt_args(
