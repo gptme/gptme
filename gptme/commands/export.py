@@ -183,12 +183,24 @@ def _replay_tool(log, tool_name: str) -> None:
 _EXPORT_USAGE = "Usage: /export [file.html | file.md | file.jsonl]"
 
 
-def _may_write_export(path: Path) -> bool:
-    """Whether ``path`` is free, an earlier HTML export, or may be overwritten."""
+def _may_write_export(path: Path, html_export: bool) -> bool:
+    """Whether ``path`` is free, an earlier HTML export, or may be overwritten.
+
+    Only an HTML export replaces an earlier one without asking, and only a file that
+    is a page of ours: a Markdown or JSONL target, or an HTML file that merely
+    quotes the title, is asked about.
+    """
     if not path.is_file():
         return True
-    with path.open("rb") as f:
-        if b" - gptme</title>" in f.read(4096):
+    if html_export:
+        page = path.read_bytes()
+        # The doctype, the title and the data script our export writes: a page that
+        # only quotes one of them, in a comment or an example, is not ours.
+        if (
+            page.lstrip().lower().startswith(b"<!doctype html")
+            and b" - gptme</title>" in page[:4096]
+            and b"window.CHAT_DATA = " in page
+        ):
             return True
     try:
         answer = input(f"{path} already exists. Overwrite it? [y/N] ")
@@ -223,7 +235,9 @@ def cmd_export(ctx: CommandContext) -> None:
         if suffix not in ("", ".html", ".htm", ".md", ".markdown", ".jsonl"):
             print(f"❌ Can't export to a {suffix!r} file. {_EXPORT_USAGE}")
             return
-        if not _may_write_export(output_path):
+        if not _may_write_export(
+            output_path, suffix not in (".md", ".markdown", ".jsonl")
+        ):
             print(f"Nothing exported: {output_path} was left as it is.")
             return
         # Not .log: after a compaction, that is a summary and what came after it.

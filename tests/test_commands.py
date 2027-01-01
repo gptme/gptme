@@ -919,6 +919,32 @@ class TestBuiltinCommands:
         assert (readme.read_text() != "# My project\n") is overwritten
         assert ("Nothing exported" in capsys.readouterr().out) is not overwritten
 
+    @pytest.mark.parametrize(
+        ("name", "content"),
+        [
+            ("README.md", "Example:\n<title>chat - gptme</title>\n"),
+            ("notes.jsonl", "Example:\n<title>chat - gptme</title>\n"),
+            ("page.html", "Example:\n<title>chat - gptme</title>\n"),
+            (
+                "quoted.html",
+                "<!doctype html><html><!-- <title>chat - gptme</title> -->"
+                "<body>Keep me</body></html>",
+            ),
+        ],
+    )
+    def test_export_command_keeps_a_file_that_only_quotes_the_title(
+        self, mock_manager, tmp_path, name, content
+    ):
+        """Only a real HTML export is replaced without asking: a README that shows
+        an export's <title> as an example, or a page that merely quotes it, is not."""
+        target = tmp_path / name
+        target.write_text(content)
+        mock_manager.log = mock_manager.full_log = Log([Message("user", "hello")])
+        mock_manager.name = "chat"
+        with patch("builtins.input", side_effect=EOFError):
+            list(handle_cmd(f"/export {target}", mock_manager))
+        assert target.read_text() == content
+
     def test_plain_export_keeps_a_file_of_the_same_name(
         self, mock_manager, tmp_path, monkeypatch
     ):
