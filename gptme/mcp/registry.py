@@ -608,6 +608,7 @@ class MCPRegistry:
 
                 # Extract package information (for installation)
                 packages = _dict_list(server_data.get("packages"))
+                remotes = _dict_list(server_data.get("remotes"))
                 command = ""
                 args: list[str] = []
                 server_url = ""
@@ -657,7 +658,7 @@ class MCPRegistry:
 
                 # Keep the package command when both installation options exist.
                 if not command:
-                    for remote in _dict_list(server_data.get("remotes")):
+                    for remote in remotes:
                         resolved = _resolve_remote(remote, name)
                         if resolved is None:
                             continue
@@ -695,7 +696,8 @@ class MCPRegistry:
                         missing_requirements=missing_requirements,
                         required_headers=required_headers,
                         public_headers=public_headers,
-                        raw=server_data,
+                        # Adding and loading the server read these lists again.
+                        raw={**server_data, "packages": packages, "remotes": remotes},
                     )
                 )
             return results
