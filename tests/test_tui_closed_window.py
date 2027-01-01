@@ -37,8 +37,7 @@ def test_termination_unwinds_so_cleanup_runs(
         signal.raise_signal(signum)
 
     monkeypatch.setattr(GptmeApp, "run", run)
-    # Both: after one of them gptme ignores the other too, and a process started
-    # by a later test would inherit that.
+    # Both: after one of them gptme handles the other too.
     previous = {
         s: signal.signal(s, signal.SIG_DFL) for s in (signal.SIGHUP, signal.SIGTERM)
     }
@@ -50,7 +49,9 @@ def test_termination_unwinds_so_cleanup_runs(
         )
         assert result.exit_code == 128 + signum, result.output
         # A second one must not end the process before its atexit cleanup.
-        assert signal.getsignal(signum) == signal.SIG_IGN
+        signal.raise_signal(signum)
+        # But a host that goes on can be stopped again, and so can its children.
+        assert signal.getsignal(signum) not in (signal.SIG_DFL, signal.SIG_IGN)
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, mask)
         for s, handler in previous.items():
@@ -159,3 +160,94 @@ def test_closing_the_window_during_a_turn_stops_background_jobs(tmp_path: Path) 
             if job is not None and _running(job):
                 os.kill(job, signal.SIGKILL)
             os.close(window)
+
+
+# A turn that outlasts the grace period, and an exit callback that takes a while.
+LATE_TURN = """
+import atexit, os, signal, sys, time
+from pathlib import Path
+
+from gptme.tui import main as tui_main
+
+mode, log = sys.argv[1], Path(sys.argv[2])
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
+signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGHUP})
+tui_main.TERMINATION_GRACE_S = 0.3
+if mode == "blocked":
+    tui_main.TERMINATION_CLEANUP_S = 0.5
+
+def callback(name, seconds):
+    with log.open("a") as f:
+        f.write(name + " starts\\n")
+    time.sleep(seconds)
+    with log.open("a") as f:
+        f.write(name + " ends\\n")
+
+atexit.register(callback, "second", 0.2)
+atexit.register(callback, "first", 60 if mode == "blocked" else 1)
+
+class App:
+    def stop_turn(self):
+        pass
+
+with tui_main._ending_on_termination(App()):
+    try:
+        os.kill(os.getpid(), signal.SIGHUP)
+        time.sleep(60)
+    finally:
+        time.sleep(0.6)  # the turn ends while the helper thread cleans up
+"""
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [
+        ("late", ["first starts", "first ends", "second starts", "second ends"]),
+        ("blocked", ["first starts"]),
+    ],
+)
+def test_exit_cleanup_runs_once_and_has_a_time_limit(
+    tmp_path: Path, mode: str, expected: list[str]
+) -> None:
+    log = tmp_path / "log"
+    result = subprocess.run(
+        [sys.executable, "-c", LATE_TURN, mode, str(log)],
+        env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 128 + signal.SIGHUP, result.stderr
+    assert log.read_text().splitlines() == expected
+
+
+def test_a_host_can_be_stopped_again_after_the_cleanup_time() -> None:
+    code = """
+import signal
+from gptme.util import interrupt
+
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
+restore = interrupt.handle_termination_signals()
+try:
+    signal.raise_signal(signal.SIGTERM)
+except SystemExit:
+    pass
+restore()
+signal.raise_signal(signal.SIGTERM)
+print("still here", flush=True)
+interrupt.TERMINATION_CLEANUP_S = 0
+signal.raise_signal(signal.SIGTERM)
+print("not stopped", flush=True)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.stdout.split("\n") == ["still here", ""], result.stderr
+    assert result.returncode == -signal.SIGTERM

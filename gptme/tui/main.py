@@ -39,7 +39,7 @@ from ..util.conversation_ids import (
     conversation_id_lookup_error,
 )
 from ..util.install import get_extras_install_command
-from ..util.interrupt import handle_termination_signals
+from ..util.interrupt import TERMINATION_CLEANUP_S, handle_termination_signals
 from ..util.multiprompt import group_prompt_args, parse_args_keeping_dash_text
 from ..util.useredit import split_command
 
@@ -300,25 +300,28 @@ def _ending_on_termination(app: "GptmeApp") -> Iterator[None]:
     ``app.run()`` waits for the turn's thread before it lets the exception from
     the signal handler through, and a model request or a tool can keep that
     thread for minutes. So stop the turn, and if it doesn't end in time, run the
-    atexit cleanup (background jobs, watches, shells) from here and exit.
+    atexit cleanup (background jobs, watches, shells) from here and exit. Only
+    one of the two threads does that cleanup, and here it has a time limit.
     """
     unwound = threading.Event()
-    started = False
+    cleanup = threading.Lock()  # never released: whoever gets it ends the process
+    ending: threading.Thread | None = None
 
     def end(code: int) -> None:
         app.stop_turn()
-        if not unwound.wait(TERMINATION_GRACE_S):
-            try:
-                atexit._run_exitfuncs()
-            finally:
-                os._exit(code)
+        if unwound.wait(TERMINATION_GRACE_S) or not cleanup.acquire(blocking=False):
+            return
+        # A callback may wait for a lock that the stuck turn holds.
+        callbacks = threading.Thread(target=atexit._run_exitfuncs, daemon=True)
+        callbacks.start()
+        callbacks.join(TERMINATION_CLEANUP_S)
+        os._exit(code)
 
     def on_signal(code: int) -> None:
-        nonlocal started
-        if not started:  # closing a window can send more than one
-            started = True
-            # A thread: the signal may have interrupted a holder of the locks.
-            threading.Thread(target=end, args=(code,), daemon=True).start()
+        nonlocal ending
+        # A thread: the signal may have interrupted a holder of the locks.
+        ending = threading.Thread(target=end, args=(code,), daemon=True)
+        ending.start()
 
     restore = handle_termination_signals(on_signal)
     try:
@@ -326,6 +329,8 @@ def _ending_on_termination(app: "GptmeApp") -> Iterator[None]:
     finally:
         unwound.set()
         restore()
+        if ending is not None and not cleanup.acquire(blocking=False):
+            ending.join()  # It is cleaning up and then ends the process.
 
 
 def _finish_session(app: "GptmeApp", conversation_name: str) -> None:

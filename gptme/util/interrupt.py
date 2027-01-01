@@ -19,6 +19,10 @@ class CliTermination(SystemExit):
     """External CLI termination that must escape tool error capture."""
 
 
+# How long the exit cleanup may take after a termination signal.
+TERMINATION_CLEANUP_S = 10.0
+
+
 def handle_termination_signals(
     on_signal: Callable[[int], None] | None = None,
 ) -> Callable[[], None]:
@@ -27,8 +31,10 @@ def handle_termination_signals(
     By default both end the process at once and leave detached background jobs
     alive, with their ports taken. Only the default action is replaced: under
     nohup SIGHUP is ignored and stays so. ``on_signal`` gets the exit code before
-    the main thread unwinds. Returns a function that undoes it. Once a signal has
-    come, that function ignores further ones: the atexit cleanup still has to run.
+    the main thread unwinds, and then has to end the process itself: further
+    signals don't interrupt the unwinding. Returns a function that undoes it. Once
+    a signal has come, further ones are ignored for ``TERMINATION_CLEANUP_S``,
+    because the atexit cleanup still has to run, and then end the process again.
     """
     ended_at: float | None = None
 
@@ -37,12 +43,19 @@ def handle_termination_signals(
         now = time.monotonic()
         # Closing a window sends SIGHUP more than once (the kernel and the shell).
         # Raising again at once would cut short the cleanup the first one started.
-        if ended_at is not None and now - ended_at < 1:
+        if ended_at is not None and (on_signal is not None or now - ended_at < 1):
             return
         ended_at = now
         if on_signal is not None:
             on_signal(128 + signum)
         raise CliTermination(128 + signum)
+
+    def ignore_during_cleanup(signum: int, frame: FrameType | None) -> None:
+        # Not SIG_IGN: child processes would inherit it, and a host that catches
+        # the SystemExit could never be stopped again.
+        if ended_at is None or time.monotonic() - ended_at >= TERMINATION_CLEANUP_S:
+            signal.signal(signum, signal.SIG_DFL)
+            signal.raise_signal(signum)
 
     handled = [
         getattr(signal, name)
@@ -59,7 +72,8 @@ def handle_termination_signals(
         for signum in handled:
             if signal.getsignal(signum) is terminate:
                 signal.signal(
-                    signum, signal.SIG_DFL if ended_at is None else signal.SIG_IGN
+                    signum,
+                    signal.SIG_DFL if ended_at is None else ignore_during_cleanup,
                 )
 
     return restore
