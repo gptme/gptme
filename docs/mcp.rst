@@ -398,6 +398,9 @@ cache, or keep using static headers.
 Limit: a token is renewed only at the endpoint recorded when it was issued. If a
 sign-in server answers its token endpoint with a redirect, that recorded address never
 matches, so you sign in again each session (nothing is sent elsewhere).
+A cache whose recorded endpoint is damaged or was edited by hand into something
+other than an ``http(s)://`` address is treated the same way: gptme logs a warning,
+never sends the refresh token, and signs you in again, which records the endpoint anew.
 
 Some servers do not support dynamic client registration and expect an OAuth app
 you create in their developer settings. Register it with the redirect URI
