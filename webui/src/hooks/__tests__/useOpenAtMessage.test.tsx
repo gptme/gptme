@@ -63,6 +63,9 @@ describe('useOpenAtMessage', () => {
   });
 
   it('drops a hit still waiting for its frames when an older one is clicked', async () => {
+    // As the real loader: settled only once the page is in the window.
+    let finish: () => void = () => {};
+    loadOlder.mockImplementationOnce(() => new Promise<void>((resolve) => (finish = resolve)));
     const { rerender } = renderHook((props) => useOpenAtMessage(props), {
       initialProps: { ...base, messageCount: 50, logOffset: 0 },
     });
@@ -73,6 +76,7 @@ describe('useOpenAtMessage', () => {
     expect(open).not.toHaveBeenCalledWith(openAt);
     expect(loadOlder).toHaveBeenCalledWith(0);
     rerender({ ...base, messageCount: 60, logOffset: 0 });
+    await act(async () => finish());
     await frames();
     expect(open).toHaveBeenCalledTimes(1);
     expect(open).toHaveBeenCalledWith(expect.objectContaining({ id: '2' }));
@@ -130,11 +134,28 @@ describe('useOpenAtMessage', () => {
     expect(loadOlder).not.toHaveBeenCalled();
     expect(open).not.toHaveBeenCalled();
     expect(toast.error).toHaveBeenCalledTimes(1);
-    // Dropped from the entry, but the click still opens once the message arrives.
+    // That ended the request. What the stream brings later is another message, and
+    // a switch to a backup branch must not be undone.
+    location = { key: 'a', state: { openAt: undefined } };
+    rerender({ ...base, messageCount: 3 });
+    await frames();
+    rerender({ ...base, branch: 'backup-1', messageCount: 3 });
+    await frames();
+    expect(loadNewer).toHaveBeenCalledTimes(2);
+    expect(open).not.toHaveBeenCalled();
+    expect(showMain).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens a message that the fetch brings', async () => {
+    const { rerender } = renderHook((props) => useOpenAtMessage(props), {
+      initialProps: { ...base, messageCount: 2 },
+    });
+    expect(loadNewer).toHaveBeenCalledTimes(1);
     rerender({ ...base, messageCount: 3 });
     await frames();
     expect(open).toHaveBeenCalledWith(openAt);
-    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.error).not.toHaveBeenCalled();
   });
 
   it('does not spend a retry while the page it asked for is on its way', async () => {
@@ -146,7 +167,7 @@ describe('useOpenAtMessage', () => {
     await frames();
     expect(loadNewer).toHaveBeenCalledTimes(1);
     // A message streams in while that page is in flight: no second request, and
-    // above all no "no longer in this conversation" for a page still coming.
+    // above all no "could not find" for a page still coming.
     rerender({ ...base, messageCount: 3 });
     await frames();
     expect(loadNewer).toHaveBeenCalledTimes(1);

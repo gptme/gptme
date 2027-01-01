@@ -43,11 +43,6 @@ export function useOpenAtMessage({
   const loadsRef = useRef({ key: '', count: 0 });
   const [loadsEnded, setLoadsEnded] = useState(0);
   const cancelRef = useRef<(() => void) | null>(null);
-  // A place the loaded window never reached: dropped from the entry (a reload or
-  // Back must not fetch again) but kept here, so a message the stream brings
-  // later still opens. `toldRef` keeps the notice to one per click.
-  const pendingRef = useRef<OpenAt | null>(null);
-  const toldRef = useRef<string | null>(null);
   // A page this hook asked for that has not settled. A rerun while it is on its
   // way (a message streaming in) must not spend another retry. A page the user
   // asked for is waited on by `loadOlder` itself, so it settles when that one does.
@@ -61,9 +56,7 @@ export function useOpenAtMessage({
   callbacksRef.current = { loadOlder, loadNewer, open, forget, showMain };
 
   useEffect(() => {
-    const request = openAt ?? pendingRef.current;
-    // A new click replaces one that is still waiting.
-    if (openAt) pendingRef.current = null;
+    const request = openAt;
     // Leaving the entry that holds the request ends one that waits for its frames.
     if (!request) {
       cancelRef.current?.();
@@ -97,13 +90,11 @@ export function useOpenAtMessage({
       if (inFlightRef.current) return;
       if (loadsRef.current.count++ >= MAX_LOADS) {
         // Out of reach after the retries: the message was edited away, or the
-        // page did not come. Say so instead of leaving the click silent.
-        if (toldRef.current !== request.id) {
-          toldRef.current = request.id;
-          pendingRef.current = request;
-          toast.error('That message is no longer in this conversation.');
-          callbacksRef.current.forget();
-        }
+        // page did not come. Say so and end the request: kept, it would fetch on
+        // every new message and jump to whatever takes that position later.
+        openedRef.current = request.id;
+        toast.error('Could not find that message in this conversation.');
+        callbacksRef.current.forget();
         return;
       }
       const { loadOlder, loadNewer } = callbacksRef.current;
@@ -134,8 +125,6 @@ export function useOpenAtMessage({
     () => () => {
       cancelRef.current?.();
       openedRef.current = null;
-      pendingRef.current = null;
-      toldRef.current = null;
       inFlightRef.current = false;
     },
     [conversationId]
