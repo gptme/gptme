@@ -255,6 +255,10 @@ class FileTokenStorage(TokenStorage):
     ``os.replace`` so a crash cannot leave half a token file behind. The
     directory is synced best effort after the replace for power-loss durability
     on filesystems where directory fsync is supported and succeeds.
+
+    The async methods do their file work in a worker thread. The event loop
+    also serves other MCP servers and heartbeats, so it must not wait on a
+    slow disk, the cross-process write lock, or the pauses between reads.
     """
 
     def __init__(self, path: Path) -> None:
@@ -397,8 +401,26 @@ class FileTokenStorage(TokenStorage):
         except OSError:
             pass
 
+    async def _load_sign_in(self) -> dict:
+        """:meth:`_read_sign_in`, off the event loop."""
+        return await asyncio.to_thread(self._read_sign_in)
+
+    async def _store(
+        self, key: str, value: dict, token_endpoint: str | None = None
+    ) -> None:
+        """:meth:`_write`, off the event loop.
+
+        A cancelled caller does not stop a write already under way: it still
+        finishes, so a refresh token the provider has rotated is not lost.
+        """
+        await asyncio.to_thread(self._write, key, value, token_endpoint)
+
+    async def load_token_endpoint(self) -> str | None:
+        """:meth:`saved_token_endpoint`, off the event loop."""
+        return await asyncio.to_thread(self.saved_token_endpoint)
+
     async def get_tokens(self) -> OAuthToken | None:
-        raw = self._read_sign_in().get("tokens")
+        raw = (await self._load_sign_in()).get("tokens")
         if not isinstance(raw, dict):
             return None
         try:
@@ -408,7 +430,7 @@ class FileTokenStorage(TokenStorage):
             return None
 
     async def set_tokens(self, tokens: OAuthToken) -> None:
-        self._write(
+        await self._store(
             "tokens",
             tokens.model_dump(mode="json", exclude_none=True),
             token_endpoint=self.issuing_endpoint,
@@ -434,7 +456,7 @@ class FileTokenStorage(TokenStorage):
         return usable
 
     async def get_client_info(self) -> OAuthClientInformationFull | None:
-        raw = self._read_sign_in().get("client_info")
+        raw = (await self._load_sign_in()).get("client_info")
         if not isinstance(raw, dict):
             return None
         try:
@@ -450,7 +472,7 @@ class FileTokenStorage(TokenStorage):
         self._client_id = client_info.client_id
         dumped = client_info.model_dump(mode="json", exclude_none=True)
         self._client_info = dumped
-        self._write("client_info", dumped)
+        await self._store("client_info", dumped)
 
     def registered_port(self) -> int | None:
         """Port of the loopback redirect URI in the stored registration, if any."""
@@ -510,7 +532,7 @@ class StaticClientTokenStorage(FileTokenStorage):
     async def get_tokens(self) -> OAuthToken | None:
         # The SDK reads tokens before client info. Check both from one snapshot
         # so a changed configured client cannot receive the old client's tokens.
-        data = self._read_sign_in()
+        data = await self._load_sign_in()
         info = data.get("client_info")
         if (
             not isinstance(info, dict)
@@ -531,12 +553,12 @@ class StaticClientTokenStorage(FileTokenStorage):
         dumped = info.model_dump(
             mode="json", exclude_none=True, exclude={"client_secret"}
         )
-        stored = self._read_sign_in().get("client_info")
+        stored = (await self._load_sign_in()).get("client_info")
         self._client_id = info.client_id
         self._client_info = dumped
         if self._record_client and (not isinstance(stored, dict) or stored != dumped):
             try:
-                self._write("client_info", dumped)
+                await self._store("client_info", dumped)
             except OSError as e:
                 if e.errno not in _READ_ONLY_ERRNOS or os.access(
                     self.path.parent, os.W_OK
@@ -785,13 +807,13 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         current = self.context.current_tokens
         # A file that can't be read right now raises here, before the refresh
         # token is dropped: that would ask for a browser sign-in needlessly.
-        if current and current.refresh_token and self._refresh_endpoint() is None:
+        if current and current.refresh_token and await self._refresh_endpoint() is None:
             # Also when the file is gone: sign in again instead of failing.
             self.context.current_tokens = current.model_copy(
                 update={"refresh_token": None}
             )
 
-    def _refresh_endpoint(self) -> str | None:
+    async def _refresh_endpoint(self) -> str | None:
         """Where the stored refresh token may be sent, or None if nowhere.
 
         Only the endpoint that issued it. A sign-in without a recorded endpoint
@@ -804,7 +826,7 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         """
         storage = self.context.storage
         saved = (
-            storage.saved_token_endpoint()
+            await storage.load_token_endpoint()
             if isinstance(storage, FileTokenStorage)
             else None
         )
@@ -813,18 +835,18 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
             return saved if _normalized_url(metadata.token_endpoint) == saved else None
         return saved
 
-    def _can_refresh(self) -> bool:
+    async def _can_refresh(self) -> bool:
         tokens = self.context.current_tokens
         return (
             self.context.can_refresh_token()
             and tokens is not None
             and tokens.refresh_token != self._refused_refresh_token
-            and self._refresh_endpoint() is not None
+            and await self._refresh_endpoint() is not None
         )
 
     async def _refresh_token(self) -> httpx.Request:
         await self._load_stored_sign_in()
-        endpoint = self._refresh_endpoint()
+        endpoint = await self._refresh_endpoint()
         if endpoint is None:
             raise OAuthTokenError("The refresh token is not for this sign-in server")
         request = await super()._refresh_token()
@@ -877,7 +899,7 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
 
     async def _perform_authorization(self) -> httpx.Request:
         # Checked again: the SDK drops tokens of a changed sign-in server.
-        if self._refresh_on_401 and self._can_refresh():
+        if self._refresh_on_401 and await self._can_refresh():
             self._refreshing = True
             return await self._refresh_token()
         return await super()._perform_authorization()
@@ -1048,7 +1070,7 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
                             self._add_auth_header(next_request)
                             response = yield next_request
                         self._refresh_on_401 = (
-                            response.status_code == 401 and self._can_refresh()
+                            response.status_code == 401 and await self._can_refresh()
                         )
                     missing_scope = (
                         response.status_code == 403

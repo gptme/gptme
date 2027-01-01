@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import errno
+import inspect
 import itertools
 import json
 import os
@@ -22,9 +24,11 @@ from mcp.client.auth import OAuthFlowError
 if TYPE_CHECKING:
     from pathlib import Path
 
+from gptme.mcp import oauth
 from gptme.mcp.oauth import (
     FileTokenStorage,
     OAuthLoginUnavailable,
+    StaticClientTokenStorage,
     StaticOAuthClient,
     build_oauth_provider,
     close_oauth_provider,
@@ -965,6 +969,10 @@ class _FlakyRead:
     Only reads made by *reader* fail, as when a disk error lasts a moment: by
     default those that find where the refresh token may go, while reading the
     tokens themselves works.
+
+    The disk read runs in a worker thread, whose stack does not show the
+    coroutine that asked for it. So *reader* is wrapped to mark its context,
+    which ``asyncio.to_thread`` carries over to the thread.
     """
 
     def __init__(
@@ -977,23 +985,50 @@ class _FlakyRead:
         self.fail = 0
         self.failed = 0
         real = pathlib.Path.read_text
+        active: contextvars.ContextVar[bool] = contextvars.ContextVar(
+            f"flaky-{reader}", default=False
+        )
 
         def read_text(p: pathlib.Path, *args, **kwargs) -> str:
-            if p == path and self.fail and self._by_reader():
+            if p == path and self.fail and active.get():
                 self.fail -= 1
                 self.failed += 1
                 raise OSError(5, "Input/output error")
             return real(p, *args, **kwargs)
 
         monkeypatch.setattr(pathlib.Path, "read_text", read_text)
+        owners = [
+            cls
+            for cls in (
+                StaticClientTokenStorage,
+                FileTokenStorage,
+                oauth._RecordingOAuthClientProvider,
+            )
+            if reader in vars(cls)
+        ]
+        assert owners, f"no reader named {reader}"
+        for owner in owners:
+            original = vars(owner)[reader]
+            if inspect.iscoroutinefunction(original):
 
-    def _by_reader(self) -> bool:
-        frame = sys._getframe(2)
-        while frame is not None:
-            if frame.f_code.co_name == self.reader:
-                return True
-            frame = frame.f_back  # type: ignore[assignment]
-        return False
+                async def marked_async(*args, _original=original, **kwargs):
+                    token = active.set(True)
+                    try:
+                        return await _original(*args, **kwargs)
+                    finally:
+                        active.reset(token)
+
+                monkeypatch.setattr(owner, reader, marked_async)
+            else:
+
+                def marked(*args, _original=original, **kwargs):
+                    token = active.set(True)
+                    try:
+                        return _original(*args, **kwargs)
+                    finally:
+                        active.reset(token)
+
+                monkeypatch.setattr(owner, reader, marked)
 
 
 @pytest.mark.parametrize("renewed_elsewhere", [True, False])
@@ -1185,6 +1220,130 @@ def test_unreadable_sign_in_starts_no_registration_or_browser(
             assert (server.browser, server.registered) == (1, registered)
         finally:
             close_oauth_provider(handler)
+
+    asyncio.run(run())
+
+
+class _StuckRead:
+    """The token file's disk hangs, then fails with EIO, while ``armed``.
+
+    The first read waits until the test lets it go, or ``timeout`` seconds:
+    a read that blocks the event loop can never be let go, so it times out.
+    Every read records how often the other task had run by then.
+    """
+
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, path: Path, timeout: float = 2
+    ) -> None:
+        self.armed = False
+        self.entered = threading.Event()
+        self.released = threading.Event()
+        self.timed_out = False
+        self.ticks = 0  # advanced by the other task
+        self.ticks_at_read: list[int] = []
+        real = pathlib.Path.read_text
+
+        def read_text(p: pathlib.Path, *args, **kwargs) -> str:
+            if p == path and self.armed:
+                self.ticks_at_read.append(self.ticks)
+                self.entered.set()
+                if not self.released.wait(timeout):
+                    self.timed_out = True
+                raise OSError(errno.EIO, "Input/output error", str(p))
+            return real(p, *args, **kwargs)
+
+        monkeypatch.setattr(pathlib.Path, "read_text", read_text)
+
+    async def heartbeat(self, stop: asyncio.Event) -> None:
+        """Another server's task on the same loop: it ticks, then lets go."""
+        while not stop.is_set():
+            self.ticks += 1
+            if self.entered.is_set() and not self.released.is_set():
+                self.released.set()
+            await asyncio.sleep(0.005)
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_unreadable_sign_in_keeps_other_tasks_on_the_loop_running(
+    server, session, tmp_path: Path, monkeypatch, running
+):
+    """Disk reads and the pauses between them happen off the event loop.
+
+    The loop also serves other MCP servers, so a hanging or failing token
+    file must not stop them, and the sign-in is still kept for later.
+    """
+    monkeypatch.setattr("gptme.mcp.oauth._READ_RETRY_S", 0.2)
+
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        path = token_storage_path("srv", URL, config_dir=tmp_path)
+        saved = path.read_bytes()
+        if running:
+            first.expire()
+            s = first
+        else:
+            close_oauth_provider(first.handler)
+            server.access.clear()
+            s = session(False)
+        stuck = _StuckRead(monkeypatch, path)
+        stuck.armed = True
+        stop = asyncio.Event()
+        beat = asyncio.create_task(stuck.heartbeat(stop))
+        try:
+            with pytest.raises(OSError, match="cache was left unchanged") as failed:
+                await s.call()
+        finally:
+            stop.set()
+            await beat
+        assert s.handler.last_error is failed.value
+        assert "no new sign-in was started" in str(failed.value)
+        # The hanging read was let go by the other task, and that task ran
+        # during each pause before the file was read again.
+        assert not stuck.timed_out
+        assert len(stuck.ticks_at_read) == oauth._READ_ATTEMPTS
+        assert stuck.ticks_at_read == sorted(set(stuck.ticks_at_read))
+        assert path.read_bytes() == saved
+        assert (server.browser, server.sent_refresh) == (1, [])
+
+        stuck.armed = False
+        assert await s.call() == 200
+        assert server.sent_refresh == ["r1"]
+        assert (server.browser, server.registered) == (1, 1)
+        assert server.misdelivered == []
+
+    asyncio.run(run())
+
+
+def test_request_cancelled_during_a_hanging_read_keeps_the_sign_in(
+    server, session, tmp_path: Path, monkeypatch
+):
+    """Cancelling does not wait for the disk, and the next request renews."""
+
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        path = token_storage_path("srv", URL, config_dir=tmp_path)
+        saved = path.read_bytes()
+        first.expire()
+        stuck = _StuckRead(monkeypatch, path)
+        stuck.armed = True
+
+        call = asyncio.create_task(first.call())
+        while not stuck.entered.is_set() and not call.done():
+            await asyncio.sleep(0.005)
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+        # Cancelled while the disk still hung: the loop did not wait for it.
+        assert not stuck.released.is_set() and not stuck.timed_out
+        stuck.armed = False
+        stuck.released.set()
+
+        assert path.read_bytes() == saved
+        assert await first.call() == 200
+        assert server.sent_refresh == ["r1"]
+        assert (server.browser, server.registered) == (1, 1)
 
     asyncio.run(run())
 
