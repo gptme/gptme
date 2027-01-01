@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { use$ } from '@legendapp/state/react';
 import { AudioLines, AudioLinesOff, ChevronDown, Loader2 } from 'lucide-react';
@@ -21,8 +21,8 @@ import type { VoiceProviderStatus } from '@/types/api';
 
 // While voice is unavailable (e.g. sidecars still starting), check again this often.
 const UNAVAILABLE_REFETCH_MS = 15_000;
-// Questions to gptme.ai before the timer there stops: about a minute for voice to start.
-const CLOUD_ASKS = 5;
+// How long after connecting gptme.ai is asked again while voice may still be starting.
+const CLOUD_START_MS = 60_000;
 // Still poll (slowly) while available: a sidecar can die or the server can
 // restart without voice, and the button should then disappear.
 const AVAILABLE_REFETCH_MS = 60_000;
@@ -89,8 +89,13 @@ export function VoiceButton({ conversationId, serverId, startConversation }: Pro
   const isConnected = use$(client.isConnected$);
   // gptme.ai counts every request as use: asking on a timer keeps an idle instance awake
   // for as long as a window is open. So ask there only when a person opens a chat or comes
-  // back to the window, and a few times more while voice may still be starting.
+  // back to the window, and for a minute after each connect (an instance that just woke up
+  // may still be starting voice).
   const isCloud = isCloudApiBaseUrl(client.baseUrl);
+  const startingUntil = useRef(0);
+  useEffect(() => {
+    if (isConnected) startingUntil.current = Date.now() + CLOUD_START_MS;
+  }, [isConnected, client.baseUrl]);
   const { data: status } = useQuery({
     queryKey: ['voice-status', client.baseUrl],
     queryFn: () => client.getVoiceStatus(),
@@ -100,11 +105,9 @@ export function VoiceButton({ conversationId, serverId, startConversation }: Pro
     ...(isCloud && { refetchOnMount: true, refetchOnWindowFocus: true }),
     refetchInterval: (query) => {
       if (client.signInEnded$?.get()) return false;
-      const { data, dataUpdateCount, errorUpdateCount } = query.state;
-      if (isCloud && (data?.available || dataUpdateCount + errorUpdateCount >= CLOUD_ASKS)) {
-        return false;
-      }
-      return data?.available ? AVAILABLE_REFETCH_MS : UNAVAILABLE_REFETCH_MS;
+      const available = query.state.data?.available;
+      if (isCloud && (available || Date.now() >= startingUntil.current)) return false;
+      return available ? AVAILABLE_REFETCH_MS : UNAVAILABLE_REFETCH_MS;
     },
   });
 

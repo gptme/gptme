@@ -8,6 +8,7 @@ import type { VoiceStatus } from '@/types/api';
 const mockGetVoiceStatus = jest.fn();
 const mockStart = jest.fn();
 const mockStop = jest.fn();
+let mockConnected = true;
 let mockCall = {
   state: 'idle' as string,
   error: null as string | null,
@@ -24,7 +25,7 @@ jest.mock('@/stores/servers', () => ({
 }));
 jest.mock('@legendapp/state/react', () => ({
   use$: (obs: { isActiveServerMock?: boolean } | undefined) =>
-    obs?.isActiveServerMock ? 'srv-primary' : true,
+    obs?.isActiveServerMock ? 'srv-primary' : mockConnected,
 }));
 
 const mockClient = {
@@ -59,13 +60,13 @@ function renderButton(props: Parameters<typeof VoiceButton>[0] = { conversationI
       queries: { retry: false, refetchOnWindowFocus: false, refetchOnMount: false },
     },
   });
-  return render(
-    <QueryClientProvider client={client}>
-      <TooltipProvider>
-        <VoiceButton {...props} />
-      </TooltipProvider>
-    </QueryClientProvider>
-  );
+  return render(<VoiceButton {...props} />, {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={client}>
+        <TooltipProvider>{children}</TooltipProvider>
+      </QueryClientProvider>
+    ),
+  });
 }
 
 describe('VoiceButton', () => {
@@ -114,17 +115,23 @@ describe('VoiceButton', () => {
         mockGetVoiceStatus.mockReset();
         if (answer) mockGetVoiceStatus.mockResolvedValue(answer);
         else mockGetVoiceStatus.mockRejectedValue(new Error('down'));
-        const { unmount } = renderButton();
+        const { unmount, rerender } = renderButton();
         await idle(10 * 60_000 + 1000);
         expect(mockGetVoiceStatus).toHaveBeenCalledTimes(times);
         if (baseUrl !== 'http://server.local') {
           // No timer asks there any more, so coming back to the window does.
           await act(async () => void window.dispatchEvent(new Event('visibilitychange')));
           expect(mockGetVoiceStatus).toHaveBeenCalledTimes(times + 1);
+          // The instance slept and woke up: again a minute for voice to start, no more.
+          await idle(10 * 60_000);
+          for (mockConnected of [false, true]) rerender(<VoiceButton conversationId="conv-1" />);
+          await idle(10 * 60_000);
+          expect(mockGetVoiceStatus).toHaveBeenCalledTimes(2 * times + 1);
         }
         unmount();
       }
     } finally {
+      mockConnected = true;
       mockClient.baseUrl = before;
       jest.useRealTimers();
     }
