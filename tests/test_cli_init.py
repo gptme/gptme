@@ -176,6 +176,59 @@ def test_init_keeps_a_dangling_symlink(tmp_path, name):
     assert result.exit_code == 0, result.output
     assert (target / name).is_symlink()
     assert not outside.exists()
+    if name == "CLAUDE.md":
+        assert "Kept CLAUDE.md (dangling symlink)" in result.output
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+@pytest.mark.parametrize(
+    "name",
+    [
+        "gptme.toml",
+        "AGENTS.md",
+        "README.md",
+        "tasks/README.md",
+        "Makefile",
+        ".github/workflows/test.yml",
+    ],
+)
+@pytest.mark.parametrize("has_content", [False, True])
+def test_init_preserves_linked_project_files(tmp_path, name, has_content):
+    target = tmp_path / "proj"
+    target.mkdir()
+    shared = tmp_path / "shared.txt"
+    content = b"existing project content\r\n"
+    if has_content:
+        shared.write_bytes(content)
+    link = target / name
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(shared)
+
+    result = CliRunner().invoke(main, [str(target), "--ci", "--makefile"])
+
+    assert result.exit_code == 0, result.output
+    assert link.is_symlink()
+    assert link.readlink() == shared
+    assert shared.exists() == has_content
+    if has_content:
+        assert shared.read_bytes() == content
+    assert f"Kept {Path(name)} (already exists)" in result.output
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+@pytest.mark.parametrize("use_home_alias", [False, True])
+def test_init_refuses_a_linked_home_directory(tmp_path, monkeypatch, use_home_alias):
+    home = tmp_path / "home"
+    home.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(home, target_is_directory=True)
+    monkeypatch.setenv("HOME", str(alias if use_home_alias else home))
+    target = home if use_home_alias else alias
+
+    result = CliRunner().invoke(main, [str(target)])
+
+    _assert_clean_error(result, "home directory")
+    assert list(home.iterdir()) == []
 
 
 def test_init_template_works_after_git_init_but_not_over_files(tmp_path, monkeypatch):

@@ -409,7 +409,12 @@ def _scaffold_project(
         logger.warning("Replacing dangling symlink: %s", claude_path)
         claude_path.unlink()
     if os.path.lexists(claude_path):
-        click.echo(f"  Kept {claude_path.name} (already exists)")
+        reason = (
+            "dangling symlink"
+            if claude_path.is_symlink() and not claude_path.exists()
+            else "already exists"
+        )
+        click.echo(f"  Kept {claude_path.name} ({reason})")
     else:
         try:
             claude_path.symlink_to("AGENTS.md")
