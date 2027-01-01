@@ -482,7 +482,7 @@ def providers_test(provider_name: str):
     click.echo()
 
     # Try to connect and list models
-    from ..llm.credential_errors import redact_keys  # fmt: skip
+    from ..llm.credential_errors import _unsendable_request, redact_keys  # fmt: skip
 
     try:
         from openai import NotFoundError, OpenAI  # fmt: skip
@@ -528,7 +528,9 @@ def providers_test(provider_name: str):
 
     except Exception as e:
         # Some servers repeat the key they refused
-        click.echo(f"   ❌ Connection failed: {redact_keys(str(e), [api_key])}")
+        unsendable = _unsendable_request(e)
+        reason = unsendable[0] if unsendable else redact_keys(str(e), [api_key])
+        click.echo(f"   ❌ Connection failed: {reason}")
         sys.exit(1)
 
 
