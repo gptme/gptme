@@ -2296,7 +2296,7 @@ def models_test(model_name: str | None, as_json: bool):
     # Check API key availability
     env_var = PROVIDER_API_KEYS.get(str(provider))
     if env_var:
-        # As init_llm() finds it: in the environment or config, else saved by setup.
+        # As init_llm() finds it: in the environment or config, or saved.
         if get_config().get_env(env_var):
             result["api_key_env"] = env_var
             key_source = f"${env_var}"

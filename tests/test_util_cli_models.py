@@ -171,6 +171,10 @@ class TestModelsTest:
         mock_config.user.models.default = None
         with (
             patch("gptme.cli.util.get_config", return_value=mock_config),
+            patch(
+                "gptme.llm.list_available_providers",
+                return_value=[("anthropic", "ANTHROPIC_API_KEY")],
+            ),
             patch("gptme.llm.init_llm"),
             patch("gptme.llm._chat_complete", return_value=("OK", {})) as complete,
         ):
@@ -216,8 +220,8 @@ class TestModelsTest:
         assert complete.call_args[0][1] == expected
 
     @pytest.mark.parametrize("args", [[], ["openrouter"]])
-    def test_a_key_saved_by_setup_counts(self, args):
-        """`gptme setup` saves the key in credentials.toml, not in a variable."""
+    def test_a_saved_key_counts(self, args):
+        """`/account setup` saves the key in credentials.toml, not in a variable."""
         mock_config = Mock()
         mock_config.get_env.return_value = None
         mock_config.user.models.default = None
