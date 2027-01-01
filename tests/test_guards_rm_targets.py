@@ -64,6 +64,9 @@ def test_the_home_folder_of_another_user_is_denied(
         "sudo --user git rm -r ~",
         "find . -name .git -exec rm -r ~ {} \\;",
         "find git -exec rm -r ~ {} \\;",
+        "A=1;find git -exec rm -r ~ {} +",
+        "A=1&&find git -exec rm -r / {} +",
+        "A=1|sudo -u git rm -r ~",
         "git status; rm -r ~",
         "git --version; rm -r ~",
         "git --version; rm -r /",
@@ -84,6 +87,7 @@ def test_the_word_git_does_not_excuse_another_rm(command: str) -> None:
         "cd x && git -C 'my repo' -c a.b=c --no-pager rm -r --cached *",
         "if true; then sudo git rm -r *; fi",
         "GIT_DIR=x git rm -r --cached *",
+        "GIT_DIR='my repo' A= git rm -r --cached *",
     ],
 )
 def test_git_rm_is_allowed(command: str) -> None:

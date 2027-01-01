@@ -17,7 +17,8 @@ _PIECE = r"""\\.|'[^']*'|"(?:[^"\\]|\\.)*"|[^\s;&|<>()'"\\]"""
 _PIECE_RE = re.compile(_PIECE, re.DOTALL)
 # `git` as the command itself, with its options: not `sudo -u git` or `find .git -exec`.
 _GIT_RE = re.compile(
-    r"(?:^|[\n;&|({])[ \t]*(?:(?:\w+=\S*|sudo|env|time|then|do|else|!)[ \t]+)*git[ \t]+"
+    rf"(?:^|[\n;&|({{])[ \t]*(?:(?:\w+=(?:{_PIECE})*|sudo|env|time|then|do|else|!)[ \t]+)*"
+    r"git[ \t]+"
     rf"(?:(?:-[Cc][ \t]+(?:{_PIECE})+|(?!-[Cc][ \t])-(?:{_PIECE})+)[ \t]+)*\Z",
     re.DOTALL,
 )
