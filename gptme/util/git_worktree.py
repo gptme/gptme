@@ -109,6 +109,26 @@ def _has_files(directory: Path) -> bool:
         return False  # left out by a sparse checkout
 
 
+def _submodules_have_files(worktree_path: Path) -> bool:
+    """Return True if a submodule has files in it, or when git can't tell."""
+    index = subprocess.run(
+        [*git_inspect_cmd(), "ls-files", "--stage", "-z"],
+        env=git_inspect_env(),
+        cwd=worktree_path,
+        capture_output=True,
+        encoding="utf-8",
+        errors="surrogateescape",
+        check=False,
+        timeout=10,
+    )
+    # Mode 160000 is a submodule.  `git worktree add` leaves it empty.
+    return index.returncode != 0 or any(
+        _has_files(worktree_path / entry.split("\t", 1)[1])
+        for entry in index.stdout.split("\0")
+        if entry.startswith("160000 ")
+    )
+
+
 def has_uncommitted_changes(worktree_path: Path) -> bool:
     """Return True if the worktree has staged/unstaged/untracked files.
 
@@ -135,22 +155,7 @@ def has_uncommitted_changes(worktree_path: Path) -> bool:
         )
         if result.returncode != 0 or result.stdout:
             return True
-        index = subprocess.run(
-            [*git_inspect_cmd(), "ls-files", "--stage", "-z"],
-            env=git_inspect_env(),
-            cwd=worktree_path,
-            capture_output=True,
-            encoding="utf-8",
-            errors="surrogateescape",
-            check=False,
-            timeout=10,
-        )
-        # Mode 160000 is a submodule.  `git worktree add` leaves it empty.
-        return index.returncode != 0 or any(
-            _has_files(worktree_path / entry.split("\t", 1)[1])
-            for entry in index.stdout.split("\0")
-            if entry.startswith("160000 ")
-        )
+        return _submodules_have_files(worktree_path)
     except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
         return True
 
@@ -160,31 +165,49 @@ def commit_leftovers(worktree_path: Path) -> bool:
 
     Removing the directory keeps only what that branch has. Returns False if
     something would still be lost, for example because another branch is checked
-    out, git has no name and email to commit with, or a submodule has files.
+    out, git has no name and email to commit with, a submodule has files, or a
+    file needs a filter such as git-lfs.
     """
-    git = [GIT_CMD, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
     message = "Uncommitted work of a subagent, saved by gptme"
+
+    def git(*args: str, stdin: str | None = None) -> str:
+        # The subagent could change the repository's config, so none of the
+        # programs named there may run here.
+        return subprocess.run(
+            [*git_inspect_cmd(worktree_path), *args],
+            env=git_inspect_env(),
+            cwd=worktree_path,
+            input=stdin,
+            capture_output=True,
+            encoding="utf-8",
+            errors="surrogateescape",
+            check=True,
+            timeout=60,
+        ).stdout
+
     try:
         branch = _worktree_branch_marker(worktree_path).read_text(encoding="utf-8")
-        for args in (
-            ["symbolic-ref", "--quiet", "HEAD"],
-            ["add", "-A"],
-            ["commit", "--quiet", "--no-verify", "--no-gpg-sign", "-m", message],
+        head = git("symbolic-ref", "--quiet", "HEAD").strip()
+        # `git add` runs `git status` in a submodule, under its own config.
+        if head != f"refs/heads/{branch.strip()}" or _submodules_have_files(
+            worktree_path
         ):
-            result = subprocess.run(
-                [*git, *args],
-                cwd=worktree_path,
-                capture_output=True,
-                encoding="utf-8",
-                errors="backslashreplace",
-                check=True,
-                timeout=60,
-            )
-            if (
-                args[0] == "symbolic-ref"
-                and result.stdout.strip() != f"refs/heads/{branch.strip()}"
-            ):
-                return False
+            return False
+        status = git(
+            "status",
+            "--porcelain",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+            "--ignore-submodules=dirty",
+        )
+        names = "".join(f"{entry[3:]}\0" for entry in status.split("\0") if entry)
+        # Filters are off, so a git-lfs file would be committed whole.
+        attributes = git("check-attr", "-z", "--stdin", "filter", stdin=names)
+        if set(attributes.split("\0")[2::3]) - {"unspecified", "unset"}:
+            return False
+        git("add", "-A")
+        git("commit", "--quiet", "--no-verify", "--no-gpg-sign", "-m", message)
     except (subprocess.SubprocessError, OSError) as e:
         logger.warning(
             f"Could not commit what is left in {worktree_path}: "

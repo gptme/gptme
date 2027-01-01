@@ -1183,7 +1183,9 @@ def unfinished(tmp_path, git_repo):
     """An isolated subagent that edited files and committed none of them."""
     from gptme.util.git_worktree import create_worktree
 
-    worktree = create_worktree(git_repo, branch_name="sub-1")
+    worktree = create_worktree(
+        git_repo, branch_name="sub-1", worktree_base=tmp_path / "wts"
+    )
     (worktree / "README.md").write_text("# Edited\n")
     (worktree / "new.py").write_text("x = 1\n")
     hooks = git_repo / ".git" / "hooks"
@@ -1219,19 +1221,26 @@ def test_uncommitted_work_is_on_the_branch_the_notice_names(unfinished, git_repo
     assert (git_repo / "README.md").read_text() == "# Edited\n"
 
 
-@pytest.mark.parametrize("why", ["other branch", "detached", "no identity"])
-def test_work_that_cannot_be_committed_keeps_the_folder(unfinished, monkeypatch, why):
+@pytest.mark.parametrize("why", ["other branch", "detached", "no identity", "filter"])
+def test_work_that_cannot_be_committed_keeps_the_folder(
+    unfinished, monkeypatch, tmp_path, why
+):
     worktree = unfinished.worktree_path
+    ran = tmp_path / "filter-ran"
     if why == "other branch":
         _git(worktree, "switch", "-q", "-c", "elsewhere")
     elif why == "detached":
         _git(worktree, "checkout", "-q", "--detach")
+    elif why == "filter":
+        (worktree / ".gitattributes").write_text("*.py filter=x\n")
+        _git(worktree, "config", "filter.x.clean", f"touch '{ran.as_posix()}'; cat")
     else:
         for name in ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"):
             monkeypatch.setenv(name, "")
 
     assert subagent_execution._cleanup_isolation(unfinished) == str(worktree)
     assert (worktree / "new.py").read_text() == "x = 1\n"
+    assert not ran.exists()
 
 
 def test_forced_release_still_discards_uncommitted_work(unfinished, git_repo):
