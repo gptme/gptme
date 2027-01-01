@@ -532,6 +532,25 @@ def _looks_like_tool_file_path(value: str) -> bool:
     )
 
 
+def _apply_spec_to_profile_tools(spec: str | None, profile_tools: list[str]) -> str:
+    """Resolve a ``+a``/``-a`` spec against a profile's tools; keep an exact list."""
+    from ..tools._allowlist import relative_spec_additions, relative_spec_exclusions
+
+    if spec is None:  # a lone "+" adds nothing
+        return ",".join(profile_tools)
+    if not spec.startswith(("+", "-")):
+        return spec
+    excluded = relative_spec_exclusions(spec)
+    if absent := [t for t in excluded if t not in profile_tools and t != "complete"]:
+        logger.warning(
+            "Tool(s) %s are not in the profile's tools and cannot be excluded",
+            ", ".join(absent),
+        )
+    tools = [tool for tool in profile_tools if tool not in excluded]
+    tools += [tool for tool in relative_spec_additions(spec) if tool not in tools]
+    return ",".join(tools)
+
+
 def _validate_custom_tool_paths(tool_allowlist: str | None) -> None:
     """Fail fast on missing custom tool files before config/logging init."""
     if not tool_allowlist:
@@ -1143,7 +1162,8 @@ def main(
             ctx.get_parameter_source("tool_allowlist") == ParameterSource.DEFAULT
             and selected_profile.tools is not None
         ):
-            tool_allowlist = tuple(selected_profile.tools)
+            # An empty list allows no tools, it does not mean "use the defaults"
+            tool_allowlist = tuple(selected_profile.tools) or ("none",)
 
     # Convert tool_allowlist from tuple to string or None
     # Use get_parameter_source to distinguish between default (None) and explicit empty list
@@ -1163,6 +1183,15 @@ def main(
             tool_allowlist_str = parse_tool_specs(tool_allowlist)
         except ValueError as e:
             raise click.UsageError(str(e)) from e
+        # With a profile, +tool and -tool change the profile's list
+        if (
+            ctx.get_parameter_source("tool_allowlist") != ParameterSource.DEFAULT
+            and selected_profile
+            and selected_profile.tools is not None
+        ):
+            tool_allowlist_str = _apply_spec_to_profile_tools(
+                tool_allowlist_str, selected_profile.tools
+            )
     else:
         # User explicitly provided empty list (e.g., no -t flags with multiple=True)
         tool_allowlist_str = None

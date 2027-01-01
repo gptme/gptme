@@ -419,6 +419,7 @@ def main():
         "computer-use Docker container where every session should use the "
         "'computer-use' backend-selection policy. "
         "Must be a valid profile name (e.g. 'computer-use', 'browser-use'). "
+        "Applies the profile's system prompt only; limit the tools with --tools. "
         "Can also be set via the GPTME_SERVER_DEFAULT_PROFILE environment variable."
     ),
 )

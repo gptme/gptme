@@ -3297,6 +3297,55 @@ def test_read_only_agent_profile_cannot_message_peers(
     assert "list_peers" in functions
 
 
+@pytest.mark.parametrize(
+    ("profile_tools", "args", "expected"),
+    [
+        ([], [], set()),
+        ([], ["--tools", "+read"], {"read"}),
+        (["read"], [], {"read"}),
+        (["read"], ["--tools", "+chats"], {"read", "chats"}),
+        (["read", "chats"], ["--tools=-chats"], {"read"}),
+        (["read"], ["--tools=-read"], set()),
+        (["read"], ["--tools", "chats"], {"chats"}),
+        (["read"], ["--tools", "none"], set()),
+    ],
+)
+def test_agent_profile_tools_are_the_base_for_tools_option(
+    runner: CliRunner,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    profile_tools: list[str],
+    args: list[str],
+    expected: set[str],
+) -> None:
+    """An empty profile list means no tools, and +x/-x change the profile's list."""
+    from gptme.config import get_config
+    from gptme.profiles import Profile
+
+    profile = Profile(name="custom", description="d", tools=profile_tools)
+    monkeypatch.setattr("gptme.profiles.get_profile", lambda name: profile)
+    monkeypatch.setattr("gptme.telemetry.init_telemetry", lambda **kwargs: None)
+    seen: list[list[str] | None] = []
+
+    def fake_chat(*args: Any, **kwargs: Any) -> None:
+        chat_config = get_config().chat
+        assert chat_config is not None
+        seen.append(chat_config.tools)
+
+    monkeypatch.setattr(importlib.import_module("gptme.chat"), "chat", fake_chat)
+    result = runner.invoke(
+        cli.main,
+        ["--workspace", str(tmp_path), "--agent-profile", "custom"]
+        + [*args, "--non-interactive", "hello"],
+        catch_exceptions=False,
+    )
+    assert result.exit_code == 0, result.output
+    # Non-interactive runs get `complete` to end the turn
+    assert len(seen) == 1
+    assert seen[0] is not None
+    assert set(seen[0]) - {"complete"} == expected
+
+
 def test_resumed_read_only_profile_cannot_message_peers(
     runner: CliRunner, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

@@ -3,7 +3,7 @@
 Profiles combine:
 
 - System prompt customization (behavioral guidance)
-- Tool access restrictions (hard-enforced when used via subagent tool)
+- Tool access restrictions (hard-enforced)
 - Behavior rules (read-only, no-network, etc.)
 
 Tool restrictions are hard-enforced in subagent thread mode: only allowed
@@ -25,8 +25,9 @@ User profiles can be defined in ~/.config/gptme/profiles/ as either:
 """
 
 import logging
+import re
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 if sys.version_info >= (3, 11):
@@ -84,7 +85,23 @@ class Profile:
 
         Note: This method does not mutate the input dictionary.
         """
-        behavior_data = data.get("behavior", {})
+        label = f"Profile '{data.get('name', '?')}'"
+        behavior_data = data.get("behavior") or {}
+        if not isinstance(behavior_data, dict):
+            raise TypeError(
+                f"{label}: 'behavior' must be a table (e.g. read_only: true), "
+                f"got {type(behavior_data).__name__}"
+            )
+        if missing := [key for key in ("name", "description") if not data.get(key)]:
+            raise ValueError(f"{label}: missing {' and '.join(missing)}")
+        known = {f.name for f in fields(cls)}
+        known_behavior = {f.name for f in fields(ProfileBehavior)}
+        unknown = sorted(str(key) for key in data if key not in known)
+        unknown += sorted(
+            f"behavior.{key}" for key in behavior_data if key not in known_behavior
+        )
+        if unknown:
+            raise ValueError(f"{label}: unknown setting: {', '.join(unknown)}")
         behavior = ProfileBehavior(**behavior_data)
         profile_data = {k: v for k, v in data.items() if k != "behavior"}
 
@@ -317,7 +334,8 @@ def _parse_markdown_profile(path: Path) -> Profile:
     if not content.startswith("---"):
         raise ValueError(f"Markdown profile must start with YAML frontmatter: {path}")
 
-    parts = content.split("---", 2)
+    # Only a line of its own ends the front matter, not a "---" inside a value
+    parts = re.split(r"^---[ \t]*$", content, maxsplit=2, flags=re.MULTILINE)
     if len(parts) < 3:
         raise ValueError(f"Invalid YAML frontmatter in: {path}")
 

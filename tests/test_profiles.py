@@ -287,6 +287,40 @@ class TestInvalidToolsType:
         with pytest.raises(TypeError, match="must be a list"):
             Profile.from_dict(data)
 
+    @pytest.mark.parametrize(
+        ("data", "message"),
+        [
+            ({"name": "p"}, "Profile 'p': missing description"),
+            ({}, "missing name and description"),
+            ({"name": "p", "description": "d", "model": "x"}, "unknown setting: model"),
+            (
+                {"name": "p", "description": "d", "behavior": {"readonly": True}},
+                "unknown setting: behavior.readonly",
+            ),
+            (
+                {"name": "p", "description": "d", "behavior": "read_only"},
+                "'behavior' must be a table",
+            ),
+        ],
+    )
+    def test_invalid_settings_are_named(self, data, message):
+        with pytest.raises((TypeError, ValueError), match=message):
+            Profile.from_dict(data)
+
+    def test_empty_behavior_is_the_default(self):
+        profile = Profile.from_dict({"name": "p", "description": "d", "behavior": None})
+        assert profile.behavior == ProfileBehavior()
+
+    def test_dashes_inside_a_value_do_not_end_the_front_matter(self, tmp_path):
+        path = tmp_path / "p.md"
+        path.write_text(
+            "---\nname: p\ndescription: a --- b\ntools: [read]\n---\nBody\n---\nMore\n"
+        )
+        profile = _parse_markdown_profile(path)
+        assert profile.description == "a --- b"
+        assert profile.tools == ["read"]
+        assert profile.system_prompt == "Body\n---\nMore"
+
     def test_tools_as_int_raises(self):
         """Passing tools as an int should raise TypeError."""
         data = {
