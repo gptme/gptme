@@ -48,10 +48,22 @@ def get_project_config(
         return None
 
     for config_path in (workspace / "gptme.toml", workspace / ".github" / "gptme.toml"):
-        config_text = _read_optional_config(config_path)
-        if config_text is not None:
-            break
-    else:
+        config = load_project_config_file(config_path, workspace, quiet=quiet)
+        if config is not None:
+            return config
+    return None
+
+
+def load_project_config_file(
+    config_path: Path, workspace: Path, *, quiet: bool = False
+) -> ProjectConfig | None:
+    """Load one project config file, with the ``gptme.local.toml`` beside it.
+
+    Returns None if *config_path* is not a readable file, and raises
+    :class:`InvalidConfigError` if its content is invalid.
+    """
+    config_text = _read_optional_config(config_path)
+    if config_text is None:
         return None
     local_config_path = config_path.parent / "gptme.local.toml"
     local_text = _read_optional_config(local_config_path)

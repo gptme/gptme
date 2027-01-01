@@ -323,3 +323,60 @@ def test_context_files_survives_a_prompt_file_in_the_old_codec(tmp_path: Path):
     assert result.exit_code == 0, result.output + result.stderr
     assert "## FILE: old.md" in result.output
     assert "still here" in result.output
+
+
+def _invoke_in(folder: Path, monkeypatch: pytest.MonkeyPatch) -> Result:
+    monkeypatch.chdir(folder)
+    return CliRunner().invoke(main, ["context", "files"])
+
+
+def test_context_files_names_the_file_with_a_syntax_error(tmp_path: Path, monkeypatch):
+    (tmp_path / "gptme.toml").write_text("[prompt\n")
+    result = _invoke_in(tmp_path, monkeypatch)
+    assert result.exit_code == 1
+    assert f"Error: Invalid project config {tmp_path / 'gptme.toml'}" in result.output
+
+
+def test_context_files_uses_the_local_config(tmp_path: Path, monkeypatch):
+    (tmp_path / "gptme.toml").write_text('[prompt]\nfiles = ["a.md"]\n')
+    (tmp_path / "gptme.local.toml").write_text('[prompt]\nfiles = ["b.md"]\n')
+    (tmp_path / "b.md").write_text("from b\n")
+    result = _invoke_in(tmp_path, monkeypatch)
+    assert result.exit_code == 0, result.output
+    assert "from b" in result.output
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+def test_context_files_reads_the_config_in_dot_github(
+    tmp_path: Path, monkeypatch, explicit: bool
+):
+    (tmp_path / ".github").mkdir()
+    config = tmp_path / ".github" / "gptme.toml"
+    config.write_text('[prompt]\nfiles = ["README.md"]\n')
+    (tmp_path / "README.md").write_text("from the root\n")
+    if explicit:
+        args = ["context", "files", "--config", str(config)]
+        result = CliRunner().invoke(main, args)
+    else:
+        result = _invoke_in(tmp_path, monkeypatch)
+    assert result.exit_code == 0, result.output
+    assert "from the root" in result.output
+
+
+def test_context_files_goes_on_after_an_unreadable_file(tmp_path: Path, monkeypatch):
+    read_bytes = Path.read_bytes
+
+    def deny(self: Path) -> bytes:
+        if self.name == "secret.md":
+            raise PermissionError(13, "Permission denied")
+        return read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", deny)
+    result = _invoke(
+        tmp_path,
+        'files = ["secret.md", "next.md"]\n',
+        {"secret.md": "x\n", "next.md": "still here\n"},
+    )
+    assert result.exit_code == 0, result.output
+    assert "secret.md (not readable: Permission denied)" in result.output
+    assert "still here" in result.output
