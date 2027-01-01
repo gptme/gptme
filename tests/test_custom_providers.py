@@ -525,6 +525,25 @@ def test_listing_models_sends_the_provider_key(
     assert (url, authorization) == ("http://gw.example/v1/models", expected)
 
 
+@pytest.mark.parametrize(
+    ("base_url", "models_url"),
+    [
+        ("http://gw.example/v1", "http://gw.example/v1/models"),
+        ("http://gw.example/v1/", "http://gw.example/v1/models"),
+        ("http://gw.example/v1beta/openai/", "http://gw.example/v1beta/openai/models"),
+        ("http://gw.example/api/paas/v4", "http://gw.example/api/paas/v4/models"),
+        ("http://gw.example:8000", "http://gw.example:8000/v1/models"),
+        ("http://gw.example:8000/", "http://gw.example:8000/v1/models"),
+    ],
+)
+def test_models_are_listed_below_the_address_of_the_provider(
+    base_url: str, models_url: str
+) -> None:
+    provider = ProviderConfig(name="my-gw", base_url=base_url)
+    url, _ = _models_request("my-gw", Config(user=UserConfig(providers=[provider])))
+    assert url == models_url
+
+
 @pytest.mark.parametrize("address", ["OPENAI_BASE_URL", "OPENAI_API_BASE", None])
 def test_listing_local_models_sends_the_key_only_to_a_named_server(
     monkeypatch: pytest.MonkeyPatch, address: str | None

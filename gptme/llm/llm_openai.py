@@ -4055,16 +4055,14 @@ def _get_openai_compatible_models(
     if base_url is None:
         base_url = config.get_env("OPENAI_BASE_URL", OLLAMA_DEFAULT_BASE_URL)
 
-    # Ensure we're hitting the /models endpoint
-    if base_url.endswith("/v1"):
-        models_url = f"{base_url}/models"
-    elif base_url.endswith("/v1/"):
-        models_url = f"{base_url}models"
-    else:
-        # Try to construct a reasonable URL
-        models_url = f"{base_url.rstrip('/')}/v1/models"
-
     try:
+        # Below the same address as a conversation: not every server uses /v1, for
+        # example https://generativelanguage.googleapis.com/v1beta/openai/. Only an
+        # address without any path gets it added.
+        models_url = base_url.rstrip("/")
+        if not urlsplit(models_url).path:
+            models_url += "/v1"
+        models_url += "/models"
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
         # Short connect timeout: an unreachable host should not stall listing.
         response = requests.get(models_url, headers=headers, timeout=(3, 10))
