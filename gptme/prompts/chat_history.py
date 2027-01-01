@@ -5,6 +5,7 @@ from pathlib import Path
 
 from ..config import get_config
 from ..message import Message
+from ..util.clock import format_timestamp
 from ..util.content import extract_content_summary
 
 logger = logging.getLogger(__name__)
@@ -85,7 +86,7 @@ def prompt_chat_history() -> Generator[Message, None, None]:
                 # Add conversation metadata
                 summary_parts.append(f"## {conv.name}")
                 summary_parts.append(
-                    f"Modified: {datetime.fromtimestamp(conv.modified, tz=timezone.utc).strftime('%Y-%m-%d %H:%M')}"
+                    f"Modified: {format_timestamp(datetime.fromtimestamp(conv.modified, tz=timezone.utc))}"
                 )
 
                 # Always show first exchange to establish context.

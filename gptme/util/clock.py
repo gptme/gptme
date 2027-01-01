@@ -55,6 +55,18 @@ def format_timestamp(dt: datetime) -> str:
     return f"{dt.strftime('%Y-%m-%d %H:%M')} {format_tz(dt)}"
 
 
+def format_stored(timestamp: str) -> str:
+    """Show a stored ISO timestamp in a list, as local time to the second.
+
+    One that can't be parsed (an edited file) is shown as it is stored.
+    """
+    try:
+        dt = to_local(datetime.fromisoformat(timestamp))
+    except (ValueError, OverflowError):
+        return timestamp[:19].replace("T", " ")
+    return dt.strftime("%Y-%m-%d %H:%M:%S")
+
+
 def format_duration(delta: timedelta) -> str:
     """Format a duration as e.g. ``45min``, ``2h 5min``, ``1d 3h``."""
     total_minutes = max(0, int(delta.total_seconds() // 60))
