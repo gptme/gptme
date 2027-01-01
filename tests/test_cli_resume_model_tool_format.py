@@ -1546,13 +1546,25 @@ def test_failed_start_after_leaving_a_profile_restores_it(tmp_path):
 
 
 def test_context_regression_ignores_inherited_no_workspace(tmp_path, monkeypatch):
+    """`_run_cli` isolates the parent's GPTME_NO_WORKSPACE.
+
+    The control passes the variable to the CLI on purpose and must lose the
+    workspace files; the polluted-parent run must keep them.
+    """
     monkeypatch.setenv("GPTME_NO_WORKSPACE", "1")
-    ws = tmp_path / "ws"
-    ws.mkdir()
-    (ws / "AGENTS.md").write_text("WORKSPACE-MARKER\n")
-    first = _run_cli(tmp_path, "-m", "mock/echo", "hi")
-    assert first.returncode == 0, first.stderr
-    assert "WORKSPACE-MARKER" in _provider_context(tmp_path)
+
+    def start(name: str, **kwargs) -> str:
+        root = tmp_path / name
+        (root / "ws").mkdir(parents=True)
+        (root / "ws" / "AGENTS.md").write_text("WORKSPACE-MARKER\n")
+        first = _run_cli(root, "-m", "mock/echo", "hi", **kwargs)
+        assert first.returncode == 0, first.stderr
+        return _provider_context(root)
+
+    assert "WORKSPACE-MARKER" in start("inherited")
+    assert "WORKSPACE-MARKER" not in start(
+        "passed", extra_env={"GPTME_NO_WORKSPACE": "1"}
+    )
 
 
 def test_cli_resume_entering_a_profile_with_tools_from_none_keeps_them(tmp_path):
