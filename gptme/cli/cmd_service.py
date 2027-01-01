@@ -375,6 +375,7 @@ def unit_properties(unit: str) -> dict[str, str]:
             "--property=LoadState",
             "--property=ActiveState",
             "--property=Result",
+            "--property=UnitFileState",
         ],
         capture_output=True,
         text=True,
@@ -392,7 +393,8 @@ def check_service_status(name: str) -> dict[str, str]:
 
     A session ends when its work is done, so between two runs the service is
     inactive. That is healthy as long as the last run succeeded and the timer,
-    if there is one, is still going to start the next run.
+    if there is one, is still going to start the next run. An on-demand agent
+    may instead retain an explicitly disabled, inactive timer.
     """
     service_name = f"{{name}}.service"
     health = {{
@@ -421,11 +423,13 @@ def check_service_status(name: str) -> dict[str, str]:
     waiting = (
         health["active_state"] == "inactive" and health["last_result"] == "success"
     )
-    healthy = (
-        health["load_state"] == "loaded"
-        and (running or waiting)
-        and health["timer_state"] in ("active", "none")
+    timer_expected = {timer_expected}
+    timer_ok = health["timer_state"] in ("active", "none") or (
+        not timer_expected
+        and health["timer_state"] == "inactive"
+        and timer.get("UnitFileState") == "disabled"
     )
+    healthy = health["load_state"] == "loaded" and (running or waiting) and timer_ok
     return {{**health, "status": "healthy" if healthy else "unhealthy"}}
 
 
@@ -453,7 +457,11 @@ The command prints JSON and exits 0 while a session is running, and between runs
 if the last one succeeded. It exits 1 if the last run failed, the service is
 missing, `{name}.timer` is installed but not started (so no next run will come),
 or systemd doesn't answer. That makes it suitable for local monitoring and cron
-checks. An on-demand agent has no timer, so only its service is checked.
+checks. An on-demand agent may have no timer, or retain an inactive timer after
+`systemctl --user disable --now {name}.timer`. A scheduled probe still requires
+an installed timer to be active, even if it is disabled. The probe uses the
+schedule selected when it was generated; use `--force --enable-health-check`
+to regenerate an existing probe after changing schedules.
 
 Useful companion commands:
 
@@ -1088,7 +1096,9 @@ def init(
         health_script = work / "health-check.py"
         if _write_file(
             health_script,
-            HEALTH_CHECK_TEMPLATE.format(name=name),
+            HEALTH_CHECK_TEMPLATE.format(
+                name=name, timer_expected=timer_schedule != "on-demand"
+            ),
             force=force,
         ):
             health_script.chmod(0o755)
