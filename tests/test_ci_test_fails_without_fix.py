@@ -125,6 +125,22 @@ def test_workflow_selects_the_last_shard_without_a_numeric_ternary() -> None:
     )
 
 
+def test_workflow_reserves_job_time_for_the_advisory_check() -> None:
+    workflow = yaml.safe_load(
+        (_SCRIPT.parent.parent / ".github/workflows/test.yml").read_text()
+    )
+    job = workflow["jobs"]["test-no-api-shard"]
+    step = _workflow_step()
+    # The existing 30 minutes cover setup, the main shard, slow tests and perf.
+    # With 1/2 shards those share a job with the entire advisory step; its time
+    # must be additional, since continue-on-error cannot catch a job timeout.
+    pr_budget = 30 + step["timeout-minutes"]
+    assert job["timeout-minutes"] == (
+        "${{ github.event_name == 'pull_request' && " + str(pr_budget) + " || 30 }}"
+    )
+    assert step["continue-on-error"] is True
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("fetch_fails", [False, True])
 def test_workflow_shell_on_a_shallow_merge(repo, tmp_path, fetch_fails) -> None:

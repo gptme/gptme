@@ -282,8 +282,10 @@ jobs:
     runs-on: ubuntu-latest
     # About 3x p95 per shard (~4-5 min PR, ~8-9 min with SLOW=true); catches
     # hung xdist workers faster than the old 75m unsharded cap while leaving
-    # comfortable headroom for the merge queue.
-    timeout-minutes: 30
+    # comfortable headroom for the merge queue. PRs get the advisory check's
+    # full 11-minute budget on top: on 1/2 shards it shares slow/perf work, and
+    # continue-on-error cannot catch a job-level timeout.
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 41 || 30 }}
     strategy:
       # On PRs/nightly keep running all shards so every failure surfaces at once.
       # In the merge queue one failed shard dooms the entry and blocks every PR
@@ -421,8 +423,8 @@ jobs:
     - name: Check the changed tests fail without the fix (PRs)
       if: matrix.shard == strategy.job-total && github.event_name == 'pull_request' && needs.changes.outputs.changed-tests != '' && needs.changes.outputs.changed-tests != '[]'
       continue-on-error: true
-      # Two runs of up to 5 minutes, then the report. The shard itself takes up to
-      # 16 minutes, and this must not push it over the job's 30.
+      # Two runs of up to 5 minutes, then the report. The PR job reserves these
+      # 11 minutes in addition to its existing 30-minute test/setup budget.
       timeout-minutes: 11
       env:
         TERM: xterm
