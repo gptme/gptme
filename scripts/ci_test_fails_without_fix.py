@@ -85,7 +85,13 @@ def _git(root: Path, *args: str) -> bytes:
 
 
 def is_test_path(path: str) -> bool:
-    """Tests and their fixtures: everything in a ``tests`` directory."""
+    """Tests and their fixtures: everything in a ``tests`` directory.
+
+    Membership of a directory named literally ``tests``, at any depth, is the
+    whole rule (``tests/data/case.json``, ``gptme/tools/tests/helpers.py``). Any
+    other path is the fix and is reverted; a helper named like a test, or a
+    ``conftest.py`` outside such a directory, is reverted with it.
+    """
     return "tests" in PurePosixPath(path).parts[:-1]
 
 

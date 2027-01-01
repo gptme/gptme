@@ -330,6 +330,70 @@ def test_top_level_import_of_new_name_cannot_import(repo) -> None:
     assert "Import it inside the test" in fw.render(result)
 
 
+@pytest.mark.slow
+def test_a_fix_across_two_interdependent_modules_goes_back_together(tmp_path) -> None:
+    # A fix can span two non-test modules where one uses the other. Reverting only
+    # one would run the base tree with an import into PR-only code, so the failing
+    # run would be an artifact of the halved revert rather than of the bug. Both
+    # changed modules go back together, and the test then fails on behaviour.
+    root = tmp_path / "repo"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "master")
+    _git(root, "config", "user.email", "t@example.com")
+    _git(root, "config", "user.name", "t")
+    _git(root, "config", "commit.gpgsign", "false")
+    _write(
+        root,
+        {
+            ".gitignore": "__pycache__/\n",
+            "pkg/__init__.py": "",
+            "pkg/core.py": "def base():\n    return 1\n",
+            "pkg/wrap.py": (
+                "from pkg.core import base\n\n\ndef value():\n    return base()\n"
+            ),
+            "tests/test_other.py": "def test_x():\n    pass\n",
+        },
+    )
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "base")
+    _git(root, "branch", "base")
+    fixed_wrap = "from pkg.core import base\n\n\ndef value():\n    return base() * 10\n"
+    _write(
+        root,
+        {
+            "pkg/core.py": "def base():\n    return 2\n",
+            "pkg/wrap.py": fixed_wrap,
+            "tests/test_wrap.py": (
+                "from pkg.wrap import value\n\n\ndef test_value():\n"
+                "    assert value() == 20\n"
+            ),
+        },
+    )
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "pr")
+
+    result = _check(root)
+
+    assert result.verdict == fw.VERIFIED
+    assert result.reverted == ["pkg/core.py", "pkg/wrap.py"]
+    assert result.without_fix is not None
+    # A real assertion failure at base, not an ImportError from a half revert.
+    assert result.without_fix.failed == ["tests.test_wrap::test_value"]
+    assert result.without_fix.collection_errors == []
+    report = fw.render(result)
+    assert "Verified" in report
+    # Both modules are back as the PR wrote them, and the checkout is clean.
+    assert (root / "pkg" / "wrap.py").read_text() == fixed_wrap
+    status = subprocess.run(
+        ["git", "status", "--porcelain"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert status == ""
+
+
 @pytest.fixture
 def no_pytest(monkeypatch):
     monkeypatch.setattr(fw, "run_pytest", lambda *a, **k: pytest.fail("ran pytest"))
