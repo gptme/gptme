@@ -140,22 +140,29 @@ def test_a_home_folder_from_the_passwd_database_is_denied_by_its_path(
     )
 
 
+@pytest.mark.parametrize(
+    ("platform", "mac_user"), [("linux", ()), ("darwin", ("/Volumes/Data/carol",))]
+)
 def test_the_passwd_database_gives_root_and_people_but_not_system_users(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, platform: str, mac_user: tuple[str, ...]
 ) -> None:
+    """macOS gives people uids from 501 and system users uids below that."""
     pwd = pytest.importorskip("pwd")
     users = [
         SimpleNamespace(pw_uid=0, pw_dir="/var/root"),
         SimpleNamespace(pw_uid=33, pw_dir="/var/www"),
+        SimpleNamespace(pw_uid=501, pw_dir="/Volumes/Data/carol"),
         SimpleNamespace(pw_uid=1000, pw_dir="/srv/alice/"),
         SimpleNamespace(pw_uid=1001, pw_dir=""),
         SimpleNamespace(pw_uid=65534, pw_dir="/nonexistent"),
         SimpleNamespace(pw_uid=200000, pw_dir="//data/bob"),
     ]
     monkeypatch.setattr(pwd, "getpwall", lambda: users)
+    monkeypatch.setattr(_rm_targets.sys, "platform", platform)
     _passwd_homes.cache_clear()
     try:
-        assert _passwd_homes() == ("/var/root", "/srv/alice", "/data/bob")
+        expected = ("/var/root", *mac_user, "/srv/alice", "/data/bob")
+        assert _passwd_homes() == expected
     finally:
         _passwd_homes.cache_clear()
 

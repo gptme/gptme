@@ -5,6 +5,7 @@ from __future__ import annotations
 import os.path
 import posixpath
 import re
+import sys
 from dataclasses import dataclass, field
 from functools import lru_cache
 from itertools import product
@@ -157,8 +158,8 @@ def _passwd_homes() -> tuple[str, ...]:
     """The home folders of root and the people who log in here, from the passwd
     database: also those outside `/home`, like `/srv/alice`, which `~alice` names.
 
-    Not those of system users below uid 1000: `/var/lib/nginx` or `/var/cache/man`
-    is deleted on purpose."""
+    Not those of system users, below uid 1000 (501 on macOS): `/var/lib/nginx` or
+    `/var/cache/man` is deleted on purpose."""
     try:
         import pwd
     except ImportError:  # Windows has none
@@ -167,10 +168,11 @@ def _passwd_homes() -> tuple[str, ...]:
         users = pwd.getpwall()
     except OSError:
         return ()
+    first_person = 501 if sys.platform == "darwin" else 1000
     return tuple(
         _normal(user.pw_dir)
         for user in users
-        if (user.pw_uid == 0 or 1000 <= user.pw_uid != 65534)  # 65534 is nobody
+        if (user.pw_uid == 0 or first_person <= user.pw_uid != 65534)  # 65534: nobody
         and user.pw_dir.startswith("/")
     )
 
