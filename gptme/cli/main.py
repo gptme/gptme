@@ -1728,8 +1728,8 @@ def main(
     if is_existing_conversation:
         logger.debug("Existing conversation found, skipping initial prompt generation")
         initial_msgs = []
-        # With -m, another --system or other tools, chat() appends a replacement
-        # prompt, from this run's prompt choices or else the recorded ones.
+        # With -m, -w, --agent-path, another --system or other tools, chat() appends
+        # a replacement prompt, from this run's choices or else the recorded ones.
         # GPTME_PROMPT_SYSTEM doesn't count: the environment never changes a
         # resumed conversation for good.
         system_from_flag = (
