@@ -1425,8 +1425,11 @@ def test_leaving_profile_env_tools_later_save(
     saved = ChatConfig.from_logdir(logdir)
     saved.agent_profile = "explorer"
     saved.tools = saved_tools
+    # Only explorer's own list came from the profile; the others were chosen.
+    from_profile = saved_tools == ["read", "chats"]
+    saved.profile_tool_spec = "" if from_profile else None
     saved.save()
-    expected = None if saved_tools == ["read", "chats"] else saved_tools
+    expected = None if from_profile else saved_tools
 
     cfg = setup_config_from_cli(
         workspace=ws,
@@ -1500,6 +1503,105 @@ def test_cli_resume_leaving_a_profile_keeps_tools_chosen_by_hand(tmp_path):
     assert "EXPLORER mode" not in context
     assert "## save" not in context
     assert _saved(tmp_path / "logs" / "resume-fmt")["tools"] == ["read"]
+
+
+@pytest.mark.parametrize("hand_tools", ["read,chats", "chats,read"])
+def test_cli_resume_leaving_a_profile_keeps_its_list_chosen_by_hand(
+    tmp_path, hand_tools
+):
+    """A typed list equal to the profile's is still the user's boundary."""
+    explorer = ["--agent-profile", "explorer"]
+    first = _run_cli(tmp_path, "-m", "mock/echo", *explorer, "hi", tools=hand_tools)
+    assert first.returncode == 0, first.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+    assert sorted(_saved(logdir)["tools"]) == ["chats", "read"]
+
+    for args in (["--agent-profile", "default"], []):
+        run = _run_cli(tmp_path, *args, "again", tools=None)
+        assert run.returncode == 0, run.stderr
+        context = _provider_context(tmp_path)
+        assert "EXPLORER mode" not in context
+        assert "## save" not in context
+        assert sorted(_saved(logdir)["tools"]) == ["chats", "read"]
+
+
+@pytest.mark.parametrize(
+    ("change", "saved_in_profile", "present", "absent"),
+    [
+        ("+todo", ["chats", "read", "todo"], "## todo", None),
+        ("-chats", ["read"], "## save", "## chats"),
+    ],
+)
+def test_cli_resume_leaving_a_profile_applies_a_relative_change_to_the_defaults(
+    tmp_path, change, saved_in_profile, present, absent
+):
+    """``--tools +x``/``-x`` changed the profile's list; outside it, the defaults."""
+    explorer = ["--agent-profile", "explorer"]
+    first = _run_cli(tmp_path, "-m", "mock/echo", *explorer, "hi", tools=change)
+    assert first.returncode == 0, first.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+    assert sorted(_saved(logdir)["tools"]) == saved_in_profile
+
+    left = _run_cli(tmp_path, "--agent-profile", "default", "again", tools=None)
+    assert left.returncode == 0, left.stderr
+    assert _saved(logdir)["tools"] == [change]
+    assert "profile_tool_spec" not in _saved(logdir)
+    context = _provider_context(tmp_path)
+    assert "EXPLORER mode" not in context
+    assert "## save" in context
+    assert present in context
+    assert absent is None or absent not in context
+    gens = _generations(_log_rows(tmp_path))
+
+    # A plain resume keeps that selection and the prompt that describes it.
+    same = _run_cli(tmp_path, "once more", tools=None)
+    assert same.returncode == 0, same.stderr
+    assert _saved(logdir)["tools"] == [change]
+    assert _generations(_log_rows(tmp_path)) == gens
+
+
+def test_failed_profile_change_keeps_a_newer_selection(tmp_path):
+    """A failed start restores only what no other process has changed since."""
+    from gptme.commands.resume_prompt import undo_unfinished_model_switch
+
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "explorer", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+
+    # This start leaves explorer (same model), then fails before the prompt...
+    setup_config_from_cli(
+        workspace=tmp_path / "ws", logdir=logdir, agent_profile="default"
+    )
+    assert _saved(logdir)["agent_profile"] == "default"
+    # ...while another process finishes its own change with --tools read.
+    newer = ChatConfig.from_logdir(logdir)
+    newer.tools = ["read"]
+    newer.save()
+
+    undo_unfinished_model_switch()
+    assert _saved(logdir)["agent_profile"] == "default"
+    assert _saved(logdir)["tools"] == ["read"]
+
+
+def test_failed_profile_change_alone_is_undone(tmp_path):
+    """Control for the test above: without another process, the old profile returns."""
+    from gptme.commands.resume_prompt import undo_unfinished_model_switch
+
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "explorer", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+    before = _saved(logdir)
+
+    setup_config_from_cli(
+        workspace=tmp_path / "ws", logdir=logdir, agent_profile="default"
+    )
+    assert _saved(logdir)["agent_profile"] == "default"
+    undo_unfinished_model_switch()
+    assert _saved(logdir) == before
 
 
 @pytest.mark.parametrize("profile_tools", [["re*"], ["-save"], ["{dir}/mine.py"], []])

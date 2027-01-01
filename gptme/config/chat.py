@@ -285,6 +285,11 @@ class ChatConfig:
     # Persisted so a resume or interface switch re-applies the profile's
     # system prompt even when the flag is not passed again.
     agent_profile: str | None = None
+    # Set when ``tools`` came from that profile: "" for the profile's own list,
+    # or the ``+x``/``-x`` that --tools applied to it. None when the user chose
+    # the list itself (or it predates this key). Leaving the profile drops only
+    # what the profile gave; an explicit list stays.
+    profile_tool_spec: str | None = None
 
     # What the conversation was started for: "eval", "test" or "work". Set from
     # GPTME_RUN_KIND by the first save; None when the starter didn't say.
@@ -409,6 +414,9 @@ class ChatConfig:
         agent_profile = chat_data.get("agent_profile")
         if agent_profile is not None and not isinstance(agent_profile, str):
             raise ValueError("chat.agent_profile must be a string")
+        profile_tool_spec = chat_data.get("profile_tool_spec")
+        if profile_tool_spec is not None and not isinstance(profile_tool_spec, str):
+            raise ValueError("chat.profile_tool_spec must be a string")
 
         name = chat_data.get("name")
         if name is not None and not isinstance(name, str):

@@ -99,7 +99,11 @@ class Config:
     _cli_resume_prompt: "ResumePromptArgs | None" = field(default=None, repr=False)
     # Runtime-only, set while a -m switch of an existing conversation is saved but
     # not in effect yet: the saved chat config from before it.
-    _cli_resume_undo: ChatConfig | None = field(default=None, repr=False)
+    # (saved config before this run, the one this run saved): a failed start
+    # restores only what is still as this run left it.
+    _cli_resume_undo: tuple[ChatConfig, ChatConfig] | None = field(
+        default=None, repr=False
+    )
 
     @classmethod
     def from_workspace(cls, workspace: Path) -> Self:

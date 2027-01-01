@@ -126,9 +126,11 @@ A resumed conversation keeps its system prompt. Pass ``--system`` with another
 value to replace it from then on; the earlier messages stay. The same goes for
 ``--tools``: the model is told about the tools you resume with.
 ``--agent-profile default`` ends
-another profile: its instructions go, and so do its tools. Other tools you chose
-with ``--tools`` stay. A list identical to the profile's own tools counts as the
-profile's: saved conversations do not record which of those two ways chose it.
+another profile: its instructions go, and so do the tools it brought. A list you
+typed with ``--tools`` stays, even one identical to the profile's. A change you
+made to the profile's list (``--tools +todo`` or ``-chats``) applies to the
+default tools from then on. Conversations saved by older versions don't record
+where their tools came from and keep them.
 
 Resuming with ``-w`` or ``--agent-path`` moves the conversation to that
 workspace or agent, and the model gets its instructions (``AGENTS.md`` and the

@@ -197,6 +197,11 @@ def _prompt_has_other_profile(log: "Iterable[Message]", profile: str) -> bool:
     return True
 
 
+# Saved together by a resume that switches them, so restored together.
+_MODEL_FIELDS = ("model", "tool_format")
+_PROFILE_FIELDS = ("agent_profile", "tools", "implicit_watch", "profile_tool_spec")
+
+
 def undo_unfinished_model_switch() -> None:
     """Put the saved chat config back if a ``-m`` switch never took effect.
 
@@ -211,20 +216,27 @@ def undo_unfinished_model_switch() -> None:
     config = _config_var.get()
     if config is None:
         return
-    before, config._cli_resume_undo = config._cli_resume_undo, None
-    if before is None or before._logdir is None or config.chat is None:
+    undo, config._cli_resume_undo = config._cli_resume_undo, None
+    if undo is None or config.chat is None:
+        return
+    before, written = undo
+    logdir = before._logdir
+    if logdir is None:
         return
     try:
-        saved = ChatConfig.from_logdir(before._logdir)
-        if saved.model != config.chat.model:
-            return  # someone else switched it since
-        saved.model, saved.tool_format = before.model, before.tool_format
-        if saved.agent_profile != before.agent_profile:
-            # The profile and the tools it brought were saved with the switch.
-            saved.agent_profile = before.agent_profile
-            saved.tools = before.tools
-            saved.implicit_watch = before.implicit_watch
-        saved.save()
+        saved = ChatConfig.from_logdir(logdir)
+        # Put back only what is still as this run saved it: another process
+        # may have switched the model or profile since, and its choice stays.
+        restored = False
+        for fields in (_MODEL_FIELDS, _PROFILE_FIELDS):
+            if any(getattr(before, f) != getattr(written, f) for f in fields) and all(
+                getattr(saved, f) == getattr(written, f) for f in fields
+            ):
+                for f in fields:
+                    setattr(saved, f, getattr(before, f))
+                restored = True
+        if restored:
+            saved.save()
     except (OSError, ValueError) as e:
         logger.warning("Could not restore the conversation's model: %s", e)
 

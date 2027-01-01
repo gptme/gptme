@@ -25,6 +25,7 @@ from ..tools import (
 )
 from ..tools._allowlist import (
     TOOL_PRESETS,
+    apply_spec_to_profile_tools,
     canonicalize_relative_spec,
     excludes_complete,
     expand_tool_allowlist_presets,
@@ -153,9 +154,18 @@ def _normalize_tool_allowlist(allowlist: list[str] | None) -> list[str] | None:
     return list(dict.fromkeys(normalized))
 
 
-def _saved_form_strict(profile_tools: list[str]) -> list[str] | None:
-    """:func:`_saved_form`, raising ValueError for tools that do not resolve."""
-    spec = parse_tool_specs(profile_tools or ["none"])
+def _saved_form_strict(
+    profile_tools: list[str], adjustment: str | None = None
+) -> list[str] | None:
+    """A profile's ``tools``, with a ``+x``/``-x`` from --tools applied, as saved.
+
+    Patterns become names and file paths absolute. None if they name the
+    defaults. Raises ValueError for tools that do not resolve.
+    """
+    if adjustment:
+        spec: str | None = apply_spec_to_profile_tools(adjustment, profile_tools)
+    else:
+        spec = parse_tool_specs(profile_tools or ["none"])
     if spec is None:
         return None
     if spec.startswith(("+", "-")):
@@ -163,16 +173,26 @@ def _saved_form_strict(profile_tools: list[str]) -> list[str] | None:
     return _normalize_tool_allowlist([t for t in spec.split(",") if t])
 
 
-def _saved_form(profile_tools: list[str]) -> list[str] | None:
-    """A profile's ``tools`` as a conversation started with it saves them.
+def _tools_after_leaving(
+    saved: list[str] | None, profile_tools: list[str], profile_tool_spec: str | None
+) -> tuple[bool, list[str] | None]:
+    """Whether leaving a profile changes the saved tools, and what to save then.
 
-    Patterns become names and file paths absolute. None if they name the defaults
-    or no longer resolve.
+    Only what the profile gave goes: its own list becomes the defaults, and a
+    ``+x``/``-x`` typed on top of it applies to the defaults. A list the user
+    chose (no ``profile_tool_spec``), or one replaced since (``/tools load``),
+    stays: an explicit restriction is never widened on a guess.
     """
+    if profile_tool_spec is None:
+        return False, saved
     try:
-        return _saved_form_strict(profile_tools)
+        if saved != _saved_form_strict(profile_tools, profile_tool_spec):
+            return False, saved
     except ValueError:
-        return None
+        return False, saved
+    if not profile_tool_spec:
+        return True, None
+    return True, [canonicalize_relative_spec(profile_tool_spec)]
 
 
 def _parse_tool_setting(value: str) -> str | None:
@@ -282,6 +302,9 @@ def setup_config_from_cli(
     tools_for_this_run: bool = False,
     # True when a plain text answer ends a non-interactive run.
     stop_on_answer: bool = False,
+    # How tool_allowlist came from agent_profile's tools: "" unchanged, or the
+    # ``+x``/``-x`` --tools applied to them. None when the caller chose the list.
+    profile_tool_spec: str | None = None,
 ) -> Config:
     """
     Initialize and return a complete config from CLI arguments and workspace.
@@ -357,6 +380,16 @@ def setup_config_from_cli(
     # choice and must stay distinct from None (never set).
     saved_tools = existing_chat_config.tools if existing_chat_config else None
     left_profile_tools = False
+    # Where the tools to save came from (see ChatConfig.profile_tool_spec).
+    saved_profile_tool_spec = (
+        canonicalize_relative_spec(profile_tool_spec)
+        if profile_tool_spec is not None
+        and tool_allowlist is not None
+        and not tools_for_this_run
+        else existing_chat_config.profile_tool_spec
+        if existing_chat_config
+        else None
+    )
     if (
         (tool_allowlist is None or tools_for_this_run)
         and existing_chat_config
@@ -365,9 +398,7 @@ def setup_config_from_cli(
         # Entering a profile that names tools saves them, whatever limits this
         # run: an environment override must not leave the conversation with no
         # saved tools (and so the defaults) on the next plain resume.
-        # Leaving a profile for one that names none: the saved list is the old
-        # profile's. An identical list typed with --tools is indistinguishable
-        # in saved configs and is deliberately treated the same (see usage docs).
+        # Leaving a profile for one that names none drops what the old one gave.
         old_name = existing_chat_config.agent_profile
         changed = old_name != agent_profile
         old = get_profile(old_name) if old_name and changed else None
@@ -381,9 +412,13 @@ def setup_config_from_cli(
                 raise ToolSettingError(
                     f"Invalid tools in profile {agent_profile!r}: {e}"
                 ) from e
-            left_profile_tools = True
-        elif old and old.tools is not None and saved_tools == _saved_form(old.tools):
-            saved_tools, left_profile_tools = None, True
+            left_profile_tools, saved_profile_tool_spec = True, ""
+        elif old and old.tools is not None:
+            left_profile_tools, saved_tools = _tools_after_leaving(
+                saved_tools, old.tools, existing_chat_config.profile_tool_spec
+            )
+            if left_profile_tools:
+                saved_profile_tool_spec = None
     # TOOL_ALLOWLIST (env or [env]) is documented to accept the same syntax as
     # --tools ("+x", "-x", "none"), so parse it with the same parser. It still
     # ranks below the CLI flag and below a resumed conversation's tools.
@@ -610,6 +645,7 @@ def setup_config_from_cli(
             config.chat.tools = [*(config.chat.tools or []), *not_here]
             config.chat._saved_tools = saved_additions
     config.chat.implicit_watch = implicit_watch
+    config.chat.profile_tool_spec = saved_profile_tool_spec
     # Persist hint for later save() of this live object (auto-naming, etc.).
     # Underscore field is excluded from toml; disk ``tools`` remains the store.
     config.chat._relative_tool_spec = persist_relative_spec
@@ -728,10 +764,13 @@ def setup_config_from_cli(
     )
     if (
         (cli_model_changed or profile_changed)
+        and existing_chat_config is not None
         and log_file.exists()
         and log_file.stat().st_size > 0
     ):
-        config._cli_resume_undo = existing_chat_config
+        # What this run saved, as read back: a failed start restores only what
+        # no other process has changed since.
+        config._cli_resume_undo = (existing_chat_config, ChatConfig.from_logdir(logdir))
     # The saved prompt carries the files of the workspace and agent it was made
     # for; a resume elsewhere needs a replacement (logs without the stamp).
     config._cli_resume_place_changed = (
