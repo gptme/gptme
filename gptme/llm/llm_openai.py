@@ -342,7 +342,7 @@ def _record_usage(
     """Record usage metrics as telemetry and return MessageMetadata.
 
     ``success`` is False for a response that ended incomplete (e.g. hit the
-    output token limit): its usage and cost still count, but it is not
+    output token limit) or arrived empty: its usage and cost still count, but it is not
     recorded as a completed generation.
 
     ``reasoning_effort`` is the effective level applied to the request (from
@@ -2020,13 +2020,24 @@ def chat(
     cutoff_finish = (
         choice is not None and choice.finish_reason in _CUTOFF_FINISH_REASONS
     )
+    # Checked before recording: an empty reply raises EmptyResponseError below.
+    has_reply = choice is not None and any(
+        getattr(choice.message, field, None)
+        for field in (
+            "content",
+            "reasoning_content",
+            "reasoning",
+            "refusal",
+            "tool_calls",
+        )
+    )
     metadata = _record_usage(
         response.usage,
         model,
         resolved_model=_resolved,
         reasoning_effort=reasoning_effort,
         served_model=served_model_from(response),
-        success=choice is not None and not cutoff_finish,
+        success=has_reply and not cutoff_finish,
     )
     _warn_if_prompt_was_cut(response.usage, provider, model, messages, tools_dict)
     if choice is None:
@@ -3132,13 +3143,18 @@ def _stream_with_client(
             # (interrupt/break): some providers attach cumulative usage to every
             # chunk, so the latest value still describes the partial response.
             if last_usage is not None:
+                from .recovery import empty_reply_is_final  # fmt: skip
+
                 captured_metadata = _record_usage(
                     last_usage,
                     model,
                     resolved_model=_or_resolved,
                     reasoning_effort=reasoning_effort,
                     served_model=served_model,
-                    success=not stream_failed and not cutoff_finish,
+                    success=not stream_failed
+                    and not cutoff_finish
+                    # An empty reply is an error, unless it may end the turn.
+                    and (bool(attempt_output) or empty_reply_is_final()),
                 )
                 _warn_if_prompt_was_cut(
                     last_usage, provider, model, messages, tools_dict

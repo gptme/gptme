@@ -261,6 +261,11 @@ def empty_reply_ends_turn(enabled: bool = True) -> Iterator[None]:
         _empty_reply_ends_turn.reset(token)
 
 
+def empty_reply_is_final() -> bool:
+    """Whether the caller accepts an empty reply as the end of the turn."""
+    return _empty_reply_ends_turn.get()
+
+
 def get_recovery_budget() -> RecoveryBudget | None:
     """Return the current generation's shared budget, if any."""
     return _budget.get()
@@ -765,7 +770,7 @@ def is_transient_provider_error(error: BaseException) -> bool:
         return False
     if (
         isinstance(error, EmptyStreamError)
-        and (_empty_reply_ends_turn.get() or error.empty_message)
+        and (empty_reply_is_final() or error.empty_message)
         and error.normal_finish
     ):
         # The caller accepts an empty reply as the model ending its turn (e.g.
