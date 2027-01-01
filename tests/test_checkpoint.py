@@ -772,7 +772,7 @@ def test_failed_inspection_refuses_operations(
             if failure == "decode":
                 raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
             return subprocess.CompletedProcess(
-                command, 128, "", "synthetic query error"
+                command, 128, b"", b"synthetic query error"
             )
         return real_run(command, *args, **kwargs)
 
@@ -827,7 +827,7 @@ def test_invalid_inspection_output_refuses_operations(
         if kind in {"reset", "clean"}:
             mutations.append(command)
         if kind == query:
-            return subprocess.CompletedProcess(command, 0, output, "")
+            return subprocess.CompletedProcess(command, 0, output.encode(), b"")
         return real_run(command, *args, **kwargs)
 
     monkeypatch.setattr(checkpoint.subprocess, "run", invalid_query)

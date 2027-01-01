@@ -87,24 +87,39 @@ class CheckpointRecord:
         return json.dumps(dataclasses.asdict(self), ensure_ascii=False)
 
 
+def decoded(
+    proc: subprocess.CompletedProcess[bytes], encoding: str, errors: str
+) -> subprocess.CompletedProcess[str]:
+    """Text of a finished process, with every ``\\r`` in it kept.
+
+    ``text=True`` turns a carriage return into a newline, which changes a file
+    name that has one and that is read back from a ``-z`` listing.
+    """
+
+    def text(data: bytes | None) -> str | None:
+        return None if data is None else data.decode(encoding, errors)
+
+    return subprocess.CompletedProcess(
+        proc.args, proc.returncode, text(proc.stdout), text(proc.stderr)
+    )
+
+
 def _git(repo: Path, *args: str, errors: str = "strict") -> str:
     """Inspect Git state; unsuccessful queries must never look like empty results."""
     prefix = git_inspect_cmd(repo if args[0] == "status" else None)
-    proc = subprocess.run(
+    raw = subprocess.run(
         [*prefix, *args],
         cwd=str(repo),
         capture_output=True,
-        text=True,
-        # The output can be a path. Git prints paths in the filesystem encoding,
-        # which on Windows is UTF-8 and not the locale's code page. Decoding is
-        # strict: classify() refuses a path that cannot be written to the ledger.
-        encoding=sys.getfilesystemencoding(),
-        errors=errors,
         check=False,
         timeout=30,
         # Stable discovery diagnostics; inspection must not refresh the index.
         env={**git_inspect_env(), "LC_ALL": "C", "GIT_OPTIONAL_LOCKS": "0"},
     )
+    # The output can be a path. Git prints paths in the filesystem encoding,
+    # which on Windows is UTF-8 and not the locale's code page. Decoding is
+    # strict: classify() refuses a path that cannot be written to the ledger.
+    proc = decoded(raw, sys.getfilesystemencoding(), errors)
     proc.check_returncode()
     return proc.stdout.rstrip("\n")
 

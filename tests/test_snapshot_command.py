@@ -1041,3 +1041,52 @@ def test_restore_names_a_file_that_the_snapshot_replaced_with_a_folder(
 
     assert (workspace / "x" / "y").is_file()
     assert "Removed, as the snapshot has no such file: x" in capsys.readouterr().out
+
+
+def test_restore_keeps_an_ignored_file_with_a_carriage_return_in_its_name(
+    workspace, isolated_state_dir
+):
+    shadow = init_shadow(workspace)
+    name = "local\rcfg"
+    (workspace / name).write_text("old\n")
+    sha = snapshot(shadow, label="before it was ignored")
+    assert sha
+    (workspace / name).unlink()
+    (workspace / ".gitignore").write_text("local?cfg\n")
+    snapshot(shadow, label="without it")
+    (workspace / name).write_text("new\n")
+
+    undo = restore(shadow, sha)
+    assert undo
+    assert (workspace / name).read_text() == "old\n"
+
+    assert restore(shadow, undo)
+    assert (workspace / name).read_text() == "new\n"
+
+
+def test_restore_checks_many_folders_in_the_way_in_batches(
+    workspace, isolated_state_dir, monkeypatch
+):
+    shadow = init_shadow(workspace)
+    folders = [f"dir{i:04}" for i in range(450)]
+    for folder in folders:
+        (workspace / folder).write_text("a file\n")
+    sha = snapshot(shadow, label="files")
+    assert sha
+    for folder in folders:
+        (workspace / folder).unlink()
+        (workspace / folder).mkdir()
+        (workspace / folder / "f").write_text("inside\n")
+
+    real_run = type(shadow).run
+    sizes: list[int] = []
+
+    def run(self, *args, **kwargs):
+        if "ls-files" in args:
+            sizes.append(len(args))
+        return real_run(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(shadow), "run", run)
+    assert restore(shadow, sha)
+    assert all((workspace / folder).is_file() for folder in folders[::50])
+    assert sizes and max(sizes) < 250

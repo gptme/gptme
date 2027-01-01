@@ -16,6 +16,7 @@ The hook integration lives in :mod:`gptme.hooks.auto_snapshots`.
 
 from __future__ import annotations
 
+import locale
 import logging
 import os
 import re
@@ -24,7 +25,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from .checkpoint import in_the_way, repo_fingerprint
+from .checkpoint import decoded, in_the_way, repo_fingerprint
 from .dirs import get_state_dir
 from .util.git_cmd import GIT_CMD
 
@@ -101,16 +102,21 @@ class Shadow:
         go to git's input, as there can be too many for a command line.
         """
         run_env = self.env(env)
-        return subprocess.run(
+        encoding = locale.getpreferredencoding(False)
+        raw = subprocess.run(
             [GIT_CMD, *args],
             env=run_env,
             cwd=self.workspace,
-            check=check,
-            text=True,
-            errors=errors,
+            check=False,
             capture_output=capture,
-            input=None if paths is None else "\0".join(paths),
+            input=(
+                None if paths is None else "\0".join(paths).encode(encoding, errors)
+            ),
         )
+        proc = decoded(raw, encoding, errors)
+        if check:
+            proc.check_returncode()
+        return proc
 
     def stage_all(self) -> None:
         """Stage the whole workspace (``git add -A``).
@@ -211,13 +217,16 @@ class Shadow:
             # with a slash).
             others = ("--literal-pathspecs", "ls-files", "--others", "-z")
             exclude = f"--exclude-from={self.git_dir / 'info' / 'exclude'}"
+            ordered = sorted(folders)
             for args in ([], ["--ignored", exclude]):
-                listing = self.run(
-                    *(*others, *args, "--", *sorted(folders)), errors="surrogateescape"
-                ).stdout
-                for name in listing.split("\0"):
-                    if name and (args or name.endswith("/")):
-                        raise ValueError(f"{name} is in the way and can't be saved")
+                for start in range(0, len(ordered), 200):  # a command line has a limit
+                    listing = self.run(
+                        *(*others, *args, "--", *ordered[start : start + 200]),
+                        errors="surrogateescape",
+                    ).stdout
+                    for name in listing.split("\0"):
+                        if name and (args or name.endswith("/")):
+                            raise ValueError(f"{name} is in the way and can't be saved")
         paths = sorted(names)
         self._run_for(paths, "add", "-f")
         return paths
