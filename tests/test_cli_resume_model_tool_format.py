@@ -1209,8 +1209,9 @@ def test_cli_resume_elsewhere_replaces_a_prompt_from_before_the_stamp(tmp_path):
         ({"prompt_workspace": "ws", "prompt_agent": "ag"}, "ws", None, False, True),
         # No agent in the prompt, but the conversation has one now.
         ({"prompt_workspace": "ws", "prompt_agent": None}, "ws", "ag", False, True),
-        # Made by a frontend without a workspace: unknown, not stale.
+        # Made by a frontend without a workspace: the saved config decides.
         ({"prompt_workspace": None, "prompt_agent": None}, "other", None, False, False),
+        ({"prompt_workspace": None, "prompt_agent": None}, "other", None, True, True),
         # From before the stamp: whatever the saved config says.
         ({}, "other", None, True, True),
         ({}, "other", None, False, False),

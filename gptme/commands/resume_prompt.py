@@ -132,9 +132,9 @@ def _prompt_is_elsewhere(
     """Whether the newest startup prompt in ``log`` was made for another place.
 
     ``-w`` and ``--agent-path`` change the workspace and agent whose files
-    (``AGENTS.md``, context_cmd, ...) the prompt carries. A prompt made without
-    a workspace is unknown, not stale. Prompts from before the stamp fall back
-    to ``fallback``.
+    (``AGENTS.md``, context_cmd, ...) the prompt carries. Where the prompt does
+    not name a workspace (from before the stamp, or made without one), the
+    saved config decides: ``fallback``.
     """
     from ..prompts import _stamp_path  # fmt: skip
 
@@ -143,10 +143,12 @@ def _prompt_is_elsewhere(
         if "prompt_tool_format" in meta:
             if "prompt_workspace" not in meta:
                 return fallback
+            if meta.get("prompt_agent") != _stamp_path(agent):
+                return True
             prompt_workspace = meta.get("prompt_workspace")
-            return meta.get("prompt_agent") != _stamp_path(agent) or bool(
-                prompt_workspace and prompt_workspace != _stamp_path(workspace)
-            )
+            if not prompt_workspace:
+                return fallback
+            return prompt_workspace != _stamp_path(workspace)
     return fallback
 
 
