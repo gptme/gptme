@@ -1000,6 +1000,47 @@ def test_missing_scope_after_refresh_requires_authorization(
 
 @pytest.mark.parametrize("known_expiry", [True, False])
 @pytest.mark.parametrize("rotate_refresh_token", [True, False])
+def test_own_previous_refresh_is_not_mistaken_for_external_takeover(
+    server, session, known_expiry, rotate_refresh_token
+):
+    async def run() -> None:
+        running = session()
+        assert await running.call() == 200
+        server.return_refresh_token = rotate_refresh_token
+        running.expire()
+        assert await running.call() == 200
+        tokens = running.handler.provider.context.current_tokens
+        assert tokens is not None and tokens.access_token == "a2"
+        assert server.sent_refresh == ["r1"]
+        running.expire()
+        if not known_expiry:
+            running.handler.provider.context.token_expiry_time = None
+        server.refresh_status = 400
+        original_send = running._send
+
+        async def send(request: httpx.Request) -> httpx.Response:
+            if parse_qs(request.content.decode()).get("grant_type") == [
+                "refresh_token"
+            ]:
+                # Every new attempt snapshots the token that it actually sent,
+                # not the access token from the preceding successful refresh.
+                assert running.handler.provider._sent_access_token == "a2"
+            return await original_send(request)
+
+        running._send = send
+        assert await running.call() == 200
+        assert server.sent_refresh == ["r1", "r2" if rotate_refresh_token else "r1"]
+        assert server.browser == 2  # one rejected refresh, then full sign-in
+        tokens = running.handler.provider.context.current_tokens
+        assert tokens is not None and tokens.access_token == "a3"
+        assert await session(can_prompt=False).call() == 200
+        assert server.browser == 2
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("known_expiry", [True, False])
+@pytest.mark.parametrize("rotate_refresh_token", [True, False])
 def test_refused_refresh_takes_over_external_access_token(
     server, session, tmp_path: Path, known_expiry, rotate_refresh_token
 ):
