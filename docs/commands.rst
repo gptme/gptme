@@ -513,6 +513,9 @@ This is **different** from ``/checkpoint``:
 - ``/snapshot`` records any state (including uncommitted changes) into a
   dedicated shadow repo.  No clean-tree requirement.
 
+A folder in the workspace that is a git repository with commits of its own is
+not part of a snapshot; ``create`` and ``restore`` name such folders.
+
 Requires a workspace to be configured for the session (``--workspace``).
 
 .. code-block:: text

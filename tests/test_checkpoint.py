@@ -364,7 +364,66 @@ def test_restore_accepts_four_char_sha_prefix(clean_repo):
     assert _git(clean_repo, "rev-parse", "HEAD") == first.head_sha
 
 
+def test_sha_names_a_commit_that_was_checkpointed_twice(clean_repo):
+    first, _ = create_checkpoint(clean_repo)
+    assert first is not None
+    (clean_repo / "README.md").write_text("v2\n")
+    _git(clean_repo, "commit", "-qam", "v2")
+    create_checkpoint(clean_repo)
+    restore_checkpoint(clean_repo, "1")
+    again, _ = create_checkpoint(clean_repo)
+    assert again is not None
+    _git(clean_repo, "reset", "-q", "--hard", "HEAD@{1}")
+
+    for identifier in (first.head_sha, first.head_sha[:12]):
+        assert "+v2" in diff_checkpoint(clean_repo, identifier)
+    restore_checkpoint(clean_repo, first.head_sha)
+    assert _git(clean_repo, "rev-parse", "HEAD") == first.head_sha
+
+
 # --- diff_checkpoint ---
+
+
+def _checkpoint(surface: str, repo: Path, capsys, *args: str) -> tuple[str, str]:
+    """Run a checkpoint command as the CLI or in a chat; return (stdout, stderr)."""
+    if surface == "cli":
+        result = CliRunner().invoke(checkpoint_main, [*args, str(repo)])
+        return result.stdout, result.stderr
+    manager = MagicMock()
+    manager.workspace = repo
+    capsys.readouterr()
+    list(handle_cmd(f"/checkpoint {' '.join(args)}", manager))
+    captured = capsys.readouterr()
+    return captured.out, captured.err
+
+
+@pytest.mark.parametrize("surface", ["cli", "chat"])
+def test_diff_names_new_files(clean_repo, capsys, surface):
+    create_checkpoint(clean_repo)
+    out, _ = _checkpoint(surface, clean_repo, capsys, "diff", "1")
+    assert out == "No changes since checkpoint.\n"
+
+    (clean_repo / "new.py").write_text("x = 1\n")
+    out, err = _checkpoint(surface, clean_repo, capsys, "diff", "1")
+    assert "No changes since checkpoint" not in out
+    assert "new.py" in out + err
+
+    # On the command line the diff can be piped into a patch file.
+    (clean_repo / "README.md").write_text("edited\n")
+    out, err = _checkpoint(surface, clean_repo, capsys, "diff", "1")
+    assert "+edited" in out
+    assert "new.py" in (err if surface == "cli" else out)
+
+
+@pytest.mark.parametrize("surface", ["cli", "chat"])
+def test_create_says_uncommitted_changes_are_not_saved(dirty_repo, capsys, surface):
+    out, err = _checkpoint(surface, dirty_repo, capsys, "create")
+    assert "without them" in out + err
+    for _ in range(2):  # the second time, this commit already has a checkpoint
+        out, _err = _checkpoint(
+            surface, dirty_repo, capsys, "create", "--include-dirty"
+        )
+        assert "Uncommitted changes are not saved" in out
 
 
 def test_diff_checkpoint_shows_changes(clean_repo):
@@ -640,9 +699,11 @@ def test_unusable_metadata_is_not_a_clean_or_non_git_workspace(clean_repo, damag
 
 def test_unborn_repository_refuses_checkpoint(tmp_path):
     _git(tmp_path, "init", "-q")
-    assert classify(tmp_path).kind == "inspection_failed"
-    with pytest.raises(CheckpointError, match="inspection"):
-        create_checkpoint(tmp_path)
+    assert classify(tmp_path).kind == "no_commits"
+    with pytest.raises(CheckpointError, match="no commits yet"):
+        create_checkpoint(tmp_path, include_dirty=True)
+    with pytest.raises(CheckpointError, match="no commits yet"):
+        restore_checkpoint(tmp_path, "1", include_dirty=True)
     assert not get_ledger_path(tmp_path).exists()
 
 

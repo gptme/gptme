@@ -7,12 +7,14 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..checkpoint import (
+    HEAD_ONLY_NOTE,
     CheckpointError,
     classify,
     create_checkpoint,
     diff_checkpoint,
     list_checkpoints,
     restore_checkpoint,
+    untracked_note,
 )
 from .base import CommandContext, command
 
@@ -91,6 +93,8 @@ def cmd_checkpoint(ctx: CommandContext) -> None:
                 f"Checkpoint created: {record.head_sha[:12]} "
                 f"(session={record.session_id})"
             )
+        if include_dirty:
+            print(HEAD_ONLY_NOTE)
         return
 
     if subcommand == "list":
@@ -131,13 +135,18 @@ def cmd_checkpoint(ctx: CommandContext) -> None:
             return
         try:
             output = diff_checkpoint(target, args[0])
+            note = untracked_note(target)
         except (CheckpointError, OSError) as exc:
             print(f"checkpoint: {exc}")
             return
         if output:
             print(output, end="")
+        elif note:
+            print("No changes to tracked files since checkpoint.")
         else:
             print("No changes since checkpoint.")
+        if note:
+            print(note)
         return
 
     if subcommand == "restore":

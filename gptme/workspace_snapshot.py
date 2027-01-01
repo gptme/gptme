@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import subprocess
 import time
 from dataclasses import dataclass
@@ -31,6 +32,9 @@ logger = logging.getLogger(__name__)
 
 SNAPSHOTS_SUBDIR = "workspace-snapshots"
 SNAPSHOT_REF = "refs/heads/snapshots"
+_NO_COMMIT_RE = re.compile(
+    r"^error: '(.+)/' does not have a commit checked out$", re.MULTILINE
+)
 DEFAULT_MAX_SNAPSHOTS = 50
 
 # Repository routing belongs to the shadow, not the invoking user's Git session.
@@ -95,6 +99,45 @@ class Shadow:
             text=True,
             capture_output=capture,
         )
+
+    def stage_all(self) -> None:
+        """Stage the whole workspace (``git add -A``).
+
+        Git refuses a folder that is a repository without commits, for example
+        after ``git init new-project``, and then stages nothing at all. It reads
+        the folder like any other once the index has an entry below it, so add a
+        placeholder there. ``git add -A`` drops it again, as no such file exists.
+        """
+        seeded: set[str] = set()
+        while True:
+            result = self.run("add", "-A", check=False, env={"LC_ALL": "C"})
+            if result.returncode == 0:
+                return
+            refused = _NO_COMMIT_RE.search(result.stderr)
+            if refused is None or refused[1] in seeded:
+                result.check_returncode()
+                return
+            seeded.add(refused[1])
+            # Any blob will do. HEAD is a file every platform can read.
+            head = str(self.git_dir / "HEAD")
+            blob = self.run("hash-object", "-w", "--no-filters", head).stdout.strip()
+            placeholder = f"{refused[1]}/.gptme-snapshot-placeholder"
+            self.run(
+                *("update-index", "--add", "--cacheinfo"),
+                f"100644,{blob},{placeholder}",
+            )
+
+    def separate_repos(self) -> list[str]:
+        """Folders that are git repositories with commits of their own.
+
+        A snapshot records which commit they are at, not the files in them.
+        """
+        listing = self.run("ls-files", "--stage", "-z").stdout
+        return [
+            entry.split("\t", 1)[1]
+            for entry in listing.split("\0")
+            if entry.startswith("160000 ")
+        ]
 
     def initialized(self) -> bool:
         return (self.git_dir / "HEAD").exists()
@@ -217,8 +260,13 @@ def snapshot(
     if not shadow.initialized():
         return None
     if stage:
-        shadow.run("add", "-A")
-    commit_msg = label if n_msgs is None else f"{label}\nn_msgs={n_msgs}"
+        try:
+            shadow.stage_all()
+        except subprocess.CalledProcessError as exc:
+            logger.warning("snapshot: cannot read the workspace: %s", exc.stderr)
+            return None
+    # The blank line keeps n_msgs out of the subject that git log prints.
+    commit_msg = label if n_msgs is None else f"{label}\n\nn_msgs={n_msgs}"
     # Allow empty so consecutive identical snapshots still record a ref.
     # Bypass user hooks: internal bookkeeping, not a social commit.
     result = shadow.run(
@@ -253,23 +301,7 @@ def get_snapshot_n_msgs(shadow: Shadow, sha: str) -> int | None:
 
 def list_snapshots(shadow: Shadow, limit: int = 20) -> list[tuple[str, str]]:
     """Return list of ``(short_sha, label)`` tuples, newest first."""
-    if not shadow.initialized():
-        return []
-    result = shadow.run(
-        "log",
-        "--pretty=format:%h\t%s",
-        "--no-decorate",
-        f"-{limit}",
-        check=False,
-    )
-    if result.returncode != 0 or not result.stdout:
-        return []
-    out: list[tuple[str, str]] = []
-    for line in result.stdout.splitlines():
-        if "\t" in line:
-            sha, label = line.split("\t", 1)
-            out.append((sha, label))
-    return out
+    return [(e["sha"], e["label"]) for e in list_snapshots_rich(shadow, limit)]
 
 
 def list_snapshots_rich(shadow: Shadow, limit: int = 20) -> list[dict]:
@@ -376,15 +408,15 @@ def restore(shadow: Shadow, snapshot_id: str) -> bool:
     """
     if not shadow.initialized():
         return False
+    tree = shadow.run("rev-parse", "--verify", f"{snapshot_id}^{{tree}}", check=False)
+    if tree.returncode != 0:
+        logger.warning("restore: cannot resolve tree for %s", snapshot_id)
+        return False
     safety_sha = snapshot(shadow, label=f"pre-restore-to-{snapshot_id}")
     if safety_sha is None:
         logger.warning(
             "restore: safety pre-restore snapshot failed; aborting to protect working tree"
         )
-        return False
-    tree = shadow.run("rev-parse", f"{snapshot_id}^{{tree}}", check=False)
-    if tree.returncode != 0:
-        logger.warning("restore: cannot resolve tree for %s", snapshot_id)
         return False
     result = shadow.run("read-tree", "--reset", "-u", tree.stdout.strip(), check=False)
     if result.returncode != 0:
@@ -542,7 +574,7 @@ def tree_hash(shadow: Shadow, stage: bool = True) -> str | None:
     if not shadow.initialized():
         return None
     if stage:
-        shadow.run("add", "-A")
+        shadow.stage_all()
     res = shadow.run("write-tree", check=False)
     if res.returncode != 0:
         return None
