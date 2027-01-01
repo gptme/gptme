@@ -621,6 +621,7 @@ def main(
         if is_existing
         else get_prompt(
             get_tools(),
+            prompt=(config.project.system if config.project else None) or "full",
             tool_format=config.chat.tool_format,
             interactive=True,
             model=config.chat.model,
@@ -636,11 +637,13 @@ def main(
         # UnreadableConversationError (a ValueError): the transcript has bytes
         # but no readable rows; it was left untouched.
         raise click.ClickException(str(e)) from e
-    # A resume keeps the persisted system prompt. When -m switched the model,
-    # append a replacement prompt for the new model/tool format, as /model does.
+    # A resume keeps the persisted system prompt. When -m switched the model, or
+    # --tools names other tools, append a replacement prompt, as the CLI does.
     if is_existing:
         # init() may have reloaded the config after API key entry.
-        get_config()._cli_resume_prompt = ResumePromptArgs()
+        get_config()._cli_resume_prompt = ResumePromptArgs(
+            tools_given=tool_allowlist is not None
+        )
         append_cli_resume_prompt(
             manager, model=config.chat.model, tool_format=config.chat.tool_format
         )

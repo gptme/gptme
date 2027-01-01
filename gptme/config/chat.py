@@ -281,6 +281,9 @@ class ChatConfig:
     workspace: Path = field(default_factory=Path.cwd)
     agent: Path | None = None
     system_prompt: str | None = None
+    # Explicit base-prompt selection (distinct from appended system_prompt).
+    # None inherits the workspace's [prompt] system setting.
+    prompt: str | None = None
     # Agent profile the conversation was launched with (--agent-profile).
     # Persisted so a resume or interface switch re-applies the profile's
     # system prompt even when the flag is not passed again.
@@ -489,7 +492,7 @@ class ChatConfig:
             raise ValueError("chat.tools must be a list of strings")
         if chat_data.get("run_kind") not in (None, *RUN_KINDS):
             raise ValueError(f"chat.run_kind must be one of {', '.join(RUN_KINDS)}")
-        for field_name in ("name", "model"):
+        for field_name in ("name", "model", "prompt"):
             val = chat_data.get(field_name)
             if val is not None and not isinstance(val, str):
                 raise ValueError(

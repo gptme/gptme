@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import difflib
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -30,6 +31,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
     from ..logmanager import LogManager
+    from ..message import Message
 
 logger = logging.getLogger(__name__)
 
@@ -61,13 +63,28 @@ def _hash(path: Path) -> str | None:
         return None
 
 
-def turn_id(manager: LogManager) -> str | None:
-    """Id of the turn the newest user message started; None if there is none."""
+def starts_turn(msg: Message) -> bool:
+    """Whether ``msg`` is a prompt that starts a turn.
+
+    Neither a command nor a prompt gptme wrote itself does. The checkpoint request
+    of automatic compaction comes mid-turn; counted as a start, it split the files
+    of one prompt over two turns.
+    """
+    from ..tools.complete import _is_harness_user_message
     from .content import is_message_command
 
+    return (
+        msg.role == "user"
+        and not _is_harness_user_message(msg)
+        and not is_message_command(msg.content)
+    )
+
+
+def turn_id(manager: LogManager) -> str | None:
+    """Id of the turn the newest user message started; None if there is none."""
     # Not ``log``: compaction can drop the message that started a long turn.
     for msg in reversed(manager.history_log.messages):
-        if msg.role == "user" and not is_message_command(msg.content):
+        if starts_turn(msg):
             return msg.timestamp.strftime("%Y%m%dT%H%M%S%f")
     return None
 
@@ -81,14 +98,16 @@ def turns_of_tail(messages, n: int) -> tuple[list[str], tuple[str, int] | None]:
     from .content import is_message_command
 
     cut = len(messages) - n
-    starts = [
+    prompts = [
         (i, m.timestamp.strftime("%Y%m%dT%H%M%S%f"))
         for i, m in enumerate(messages)
         if m.role == "user" and not is_message_command(m.content)
     ]
+    starts = [(i, turn) for i, turn in prompts if starts_turn(messages[i])]
+    # All ``prompts``: older versions kept files under the id of one gptme wrote.
     # Messages from before gptme stored timestamps all get the file's, so ids can
     # repeat; each is offered once.
-    whole = list(dict.fromkeys(turn for i, turn in reversed(starts) if i >= cut))
+    whole = list(dict.fromkeys(turn for i, turn in reversed(prompts) if i >= cut))
     before = [(i, turn) for i, turn in starts if i < cut]
     partial = None
     if before and 0 <= cut < len(messages) and all(i != cut for i, _ in starts):
@@ -103,8 +122,6 @@ def turn_compacted_away(history, removed) -> tuple[str, int] | None:
     ``removed`` are messages of a compacted view. Returns the turn's id and where
     the first of them is in ``history``; None if ``history`` has none of them.
     """
-    from .content import is_message_command
-
     # Matched from the end: messages from before gptme stored timestamps share one.
     start = len(history)
     for m in reversed(removed):
@@ -115,7 +132,7 @@ def turn_compacted_away(history, removed) -> tuple[str, int] | None:
     if start == len(history):
         return None
     for m in reversed(history[: start + 1]):
-        if m.role == "user" and not is_message_command(m.content):
+        if starts_turn(m):
             return m.timestamp.strftime("%Y%m%dT%H%M%S%f"), start
     return None
 
@@ -127,6 +144,19 @@ _GIT_READ = re.compile(
 _CD = re.compile(r"cd [\w./~-]+")
 # Output that goes to no file: `2>/dev/null`, `2>&1`.
 _NO_FILE_REDIRECT = re.compile(r"\s2>(?:\s?/dev/null|&1)(?=\s|$)")
+
+
+def turn_at_view_start(manager: LogManager) -> str | None:
+    """Id of the turn a compacted view begins in; None if the view has its prompt."""
+    if not manager.current_view:
+        return None
+    history = manager.history_log.messages
+    before = itertools.takewhile(lambda m: not starts_turn(m), manager.log.messages)
+    # From the end: the view begins with a copy of the system prompt and a summary.
+    for m in reversed(list(before)):
+        if away := turn_compacted_away(history, [m]):
+            return away[0]
+    return None
 
 
 def _only_reads(command: str) -> bool:
@@ -190,12 +220,11 @@ def _tool_uses_in_turn(
     from ..codeblock import Codeblock
     from ..tools import get_tools
     from ..tools.base import ToolUse
-    from .content import is_message_command
 
     tools_loaded = bool(get_tools())
     current = None
     for i, m in enumerate(messages):
-        if m.role == "user" and not is_message_command(m.content):
+        if starts_turn(m):
             current = m.timestamp.strftime("%Y%m%dT%H%M%S%f")
         elif m.role == "assistant" and current == turn and i >= from_index:
             # `/model` or `/tools` may have switched the format since.

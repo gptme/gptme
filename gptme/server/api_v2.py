@@ -77,11 +77,7 @@ from gptme.prompts.workspace import mark_no_workspace
 
 from ..commands import handle_cmd
 from ..commands.base import as_command_output
-from ..commands.resume_prompt import (
-    ResumePromptArgs,
-    saved_prompt_args,
-    stamp_prompt_args,
-)
+from ..commands.resume_prompt import saved_prompt_args, stamp_prompt_args
 from ..config import get_project_config
 from ..config.chat import chat_config_lock
 from ..config.models import (
@@ -582,12 +578,19 @@ def _append_webui_html_hint(
 
     ``preserve=True`` skips the env-var check so an already-present hint is
     kept across config PATCHes even when ``GPTME_SERVE_HTML_HINT=false``.
+    Record eligibility on the startup prompt so ``none`` can suppress the text
+    without losing provenance or opting terminal conversations into the hint.
     """
     if (
         not preserve
         and os.environ.get("GPTME_SERVE_HTML_HINT", "true").lower() == "false"
     ):
         return
+    if messages:
+        messages[0] = replace(
+            messages[0],
+            metadata={**(messages[0].metadata or {}), "webui_html_hint": True},
+        )
     if prompt == "none":
         return
     messages.append(Message("system", _WEBUI_HTML_HINT))
@@ -2981,7 +2984,7 @@ class _ConversationCreate(NamedTuple):
     messages: list[
         tuple[Literal["system", "user", "assistant"], str, datetime, list[str]]
     ]
-    prompt: str
+    prompt: str | None
     # The request asked for the default "@log" workspace, which is resolved
     # under the conversation lock (see _create_conversation).
     workspace_is_log: bool = False
@@ -3075,8 +3078,8 @@ def _parse_conversation_create(
     config_raw = req_json.get("config", {})
     if not isinstance(config_raw, dict):
         return flask.jsonify({"error": "'config' must be an object"}), 400
-    prompt = req_json.get("prompt", "full")
-    if not isinstance(prompt, str):
+    prompt = req_json.get("prompt")
+    if "prompt" in req_json and not isinstance(prompt, str):
         return flask.jsonify({"error": "'prompt' must be a string"}), 400
 
     # Load or create the chat config, overriding values from request config if provided
@@ -3219,6 +3222,13 @@ def _create_conversation(
         # Unknown tool names were rejected before the lock, in _parse_conversation_create.
         try:
             chat_config = ChatConfig.load_or_create(logdir, request_config)
+            if prompt is not None:
+                chat_config.prompt = prompt
+            elif chat_config.prompt is not None:
+                prompt = chat_config.prompt
+            else:
+                project = get_project_config(chat_config.workspace)
+                prompt = (project.system if project else None) or "full"
             # Default tools before building the prompt so it only advertises tools the
             # conversation will actually have.
             if _tools_unset(chat_config.tools):
@@ -3291,10 +3301,6 @@ def _create_conversation(
         if resolved_prompt and not chat_config.system_prompt:
             chat_config.system_prompt = resolved_prompt
         _append_conversation_system_prompt(msgs, resolved_prompt)
-        # Not part of the chat config, so a later rebuild reads it from here.
-        msgs = stamp_prompt_args(
-            msgs, ResumePromptArgs(system_prompt=prompt if prompt != "full" else None)
-        )
 
         for role, content, timestamp, files_raw in validated_msgs:
             file_paths: list[FilePath] = []
@@ -4964,6 +4970,7 @@ _PATCH_RESETTABLE_CHAT_FIELDS = frozenset(
         "stream",
         "interactive",
         "watch_autowake",
+        "prompt",
     }
 )
 
@@ -5273,6 +5280,7 @@ def api_conversation_config_patch(conversation_id: str):
 
         tools = get_tools()
 
+        prompt_changed = chat_config.prompt != existing_config.prompt
         if (
             manager.log.messages
             and manager.log.messages[0].role == "system"
@@ -5280,7 +5288,9 @@ def api_conversation_config_patch(conversation_id: str):
                 not changed_fields  # an empty patch asks for a fresh prompt
                 or _startup_prompt_affected(existing_config, chat_config)
             )
-        ):
+        ) or prompt_changed:
+            # A changed selection also initializes empty/user-only logs; an
+            # unchanged value in a settings echo leaves their transcript alone.
             # Remove leading system messages and replace with new ones
             # Use immutable Log interface instead of mutating the frozen dataclass's list
             first_non_system = 0
@@ -5333,10 +5343,21 @@ def api_conversation_config_patch(conversation_id: str):
             prompt_args = saved_prompt_args(
                 manager.log.messages, chat_system_prompt=existing_config.system_prompt
             )
+            if prompt_changed:
+                # Only a changed selection supersedes a saved CLI --system.
+                # Null resets a non-null choice; an already-null echo keeps it.
+                prompt_args = replace(prompt_args, system_prompt=None)
+            prompt = prompt_args.system_prompt
+            if prompt is None:
+                prompt = (
+                    chat_config.prompt
+                    if chat_config.prompt is not None
+                    else (config.project.system if config.project else None) or "full"
+                )
             new_system_msgs = list(
                 get_prompt(
+                    prompt=prompt,
                     tools=tools,
-                    prompt=prompt_args.system_prompt or "full",
                     context_mode=prompt_args.context_mode,
                     context_include=prompt_args.context_include,
                     profile=(
@@ -5353,8 +5374,23 @@ def api_conversation_config_patch(conversation_id: str):
                     selected_checkout_paths=selected_checkout_paths,
                 )
             )
-            if had_webui_html_hint:
-                _append_webui_html_hint(new_system_msgs, preserve=True)
+            if had_webui_html_hint or any(
+                (m.metadata or {}).get("webui_html_hint") is True
+                for m in existing_system_msgs
+            ):
+                _append_webui_html_hint(
+                    new_system_msgs, prompt=prompt, preserve=had_webui_html_hint
+                )
+                # Retain provenance even if the server currently disables hints.
+                # A prompt PATCH alone must not opt terminal conversations in.
+                if new_system_msgs:
+                    new_system_msgs[0] = replace(
+                        new_system_msgs[0],
+                        metadata={
+                            **(new_system_msgs[0].metadata or {}),
+                            "webui_html_hint": True,
+                        },
+                    )
             _append_conversation_system_prompt(
                 new_system_msgs, _resolve_conversation_system_prompt(chat_config)
             )

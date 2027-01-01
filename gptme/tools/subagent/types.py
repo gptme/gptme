@@ -290,7 +290,12 @@ def preserved_notice(preserved: str) -> str:
     absolute path of a preserved non-git isolation directory.
     """
     if Path(preserved).is_absolute():
-        return f"\n\nWork preserved in isolated workspace {preserved!r}"
+        from ...util.git_worktree import describe_kept_worktree
+
+        state = describe_kept_worktree(Path(preserved))
+        return f"\n\nWork preserved in isolated workspace {preserved!r}" + (
+            f"\n{state}" if state else ""
+        )
     return (
         f"\n\nChanges preserved on branch {preserved!r}"
         f" — merge with: git merge {preserved}"

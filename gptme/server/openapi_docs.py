@@ -17,7 +17,7 @@ from typing import (
 )
 
 from flask import Blueprint, Response, current_app, jsonify
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 from gptme.__version__ import __version__
 
@@ -198,12 +198,30 @@ class ConversationListResponse(BaseModel):
     )
 
 
+def _omit_schema_default(schema: dict[str, Any]) -> None:
+    schema.pop("default", None)
+
+
 class ConversationCreateRequest(BaseModel):
     """Request to create a new conversation."""
 
     config: dict = Field(default_factory=dict, description="Chat configuration")
-    prompt: str = Field("full", description="System prompt type")
+    prompt: str = Field(
+        default="full",
+        description="Base system prompt selection; omit to inherit the workspace default",
+        json_schema_extra=_omit_schema_default,
+    )
     messages: list[dict] = Field(default_factory=list, description="Initial messages")
+
+    @model_serializer(mode="wrap")
+    def serialize_request(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, Any]:
+        data = handler(self)
+        # Preserve omission on the wire without accepting explicit null prompts.
+        if "prompt" not in self.model_fields_set:
+            data.pop("prompt", None)
+        return data
 
 
 class GenerateResponse(BaseModel):
@@ -893,6 +911,15 @@ class ChatConfig(BaseModel):
     interactive: bool | None = Field(None, description="Interactive mode")
     agent: str | None = Field(None, description="Agent path")
     system_prompt: str | None = Field(None, description="System prompt override")
+    prompt: str | None = Field(
+        None,
+        description=(
+            "Base prompt selection (full, short, none, or custom text). "
+            "Changing a saved selection to null restores the workspace's [prompt] "
+            "system default. Unchanged values, including null, preserve startup "
+            "prompt choices."
+        ),
+    )
     approval_policy: str | None = Field(
         None,
         description=(

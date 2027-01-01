@@ -2504,7 +2504,9 @@ class DialogScreen(ModalScreen[_DialogResult]):
         raise NotImplementedError
 
     def _show_help(self, text: Text) -> None:
-        self.query_one("#confirm-help", Static).update(text)
+        # none if the dialog was closed before it was built (Ctrl+C as it opens)
+        for line in self.query("#confirm-help").results(Static):
+            line.update(text)
         self.call_after_refresh(self._settle)  # it can take more rows, or fewer
 
     def _start_answering(self) -> None:

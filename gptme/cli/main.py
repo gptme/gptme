@@ -1275,6 +1275,7 @@ def main(
     from ..chat import chat
     from ..commands.resume_prompt import (
         ResumePromptArgs,
+        cli_resume_prompt_args,
         context_selection,
         profile_resume_message,
         stamp_prompt_args,
@@ -1753,34 +1754,9 @@ def main(
     if is_existing_conversation:
         logger.debug("Existing conversation found, skipping initial prompt generation")
         initial_msgs = []
-
-        # With -m, -w, --agent-path, another --system, profile or tools, chat() appends
-        # a replacement prompt, from this run's choices or else the recorded ones.
-        # GPTME_PROMPT_SYSTEM doesn't count: the environment never changes a
-        # resumed conversation for good.
-        def given_by_flag(*params: str) -> bool:
-            return any(
-                ctx.get_parameter_source(p) == ParameterSource.COMMANDLINE
-                for p in params
-            )
-
-        config._cli_resume_prompt = ResumePromptArgs(
-            explicit_system if given_by_flag("prompt_system") else None,
-            # Like GPTME_PROMPT_SYSTEM, GPTME_NO_WORKSPACE and GPTME_CONTEXT don't
-            # reshape a replacement that something else (-m, a profile) asked for.
-            *(
-                context_selection(context_include, no_workspace)
-                if given_by_flag("context_include", "no_workspace")
-                else (None, None)
-            ),
-            tools_given=not tools_for_this_run
-            and (
-                given_by_flag("tool_allowlist")
-                or persisted_agent_profile != config._cli_resume_saved_profile
-                and given_by_flag("agent_profile")
-            ),
-            profile_given=persisted_agent_profile,
-            tools_for_this_run=tools_for_this_run,
+        # chat() appends a replacement prompt for explicit choices, not ambient env.
+        config._cli_resume_prompt = cli_resume_prompt_args(
+            ctx, explicit_system, context_include, no_workspace, tools_for_this_run
         )
         # Re-apply the profile on resume. The typed flag wins; otherwise the saved
         # one, so a resume keeps the same identity. A profile selected only by

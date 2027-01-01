@@ -59,15 +59,23 @@ validate-release-package: ## Verify built packages contain required runtime asse
 # `-n 16` on the 4-vCPU ubuntu-latest runner spent ~10 min collecting before the
 # first test ran. `auto` = one worker per CPU. Override: make test PYTEST_WORKERS=16
 PYTEST_WORKERS ?= auto
+# A worker that runs out of tests takes some from another one. With xdist's default
+# (`load`), one worker got all the slow TUI dialog tests as its last batch, and the
+# other sat idle for up to 3.5 minutes at the end of the longest CI shard.
+PYTEST_DIST ?= worksteal
 PYTEST_TARGETS ?= ${SRCDIRS}
+# List of test files for a CI shard, one per line. The plugin that reads it is found
+# through `python -m`: a PYTHONPATH would reach every process that a test starts.
+PYTEST_SHARD_FILE ?=
 JUNIT_XML ?= junit.xml
 
 # Keep perf tests out of xdist because worker contention distorts timings.
 test: ## Run fast tests
 	@# if SLOW is not set, pass `-m "not slow"` to skip slow tests
-	uv run pytest ${PYTEST_TARGETS} -v --log-level INFO --durations=5 \
+	uv run $(if $(PYTEST_SHARD_FILE),python -m )pytest ${PYTEST_TARGETS} -v --log-level INFO --durations=5 \
+		$(if $(PYTEST_SHARD_FILE),-p scripts.pytest_shard_filter --shard-file=$(PYTEST_SHARD_FILE)) \
 		$(if $(NO_COVERAGE),,--cov=gptme $(if $(COV_CONFIG),--cov-config=$(COV_CONFIG),) $(if $(NO_COV_REPORT),--cov-report=,--cov-report=xml --cov-report=term-missing $(if $(CI),,--cov-report=html))) --junitxml=$(JUNIT_XML) \
-		-n $(PYTEST_WORKERS) \
+		-n $(PYTEST_WORKERS) --dist $(PYTEST_DIST) \
 		-m "$(if $(SLOW),$(if $(EVAL),not perf,not eval and not perf),not slow and not eval and not perf)" \
 		--timeout 60 --retries 2 --retry-delay 5 \
 		$(if $(PROFILE), --profile-svg)
