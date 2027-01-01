@@ -192,8 +192,13 @@ def test_sse_network_failure_is_not_rewritten_as_a_stale_oauth_error(
     config = Config(user=UserConfig(mcp=MCPConfig(enabled=True, servers=[server])))
     client = client_module.MCPClient(config=config, cwd=tmp_path)
     try:
-        with pytest.raises(ExceptionGroup) as raised:
+        with pytest.raises(
+            RuntimeError, match="ConnectError: network refused"
+        ) as raised:
             client.connect("srv")
-        assert raised.value.subgroup(httpx.ConnectError) is not None
+        assert "previous request" not in str(raised.value)
+        cause = raised.value.__cause__
+        assert isinstance(cause, ExceptionGroup)
+        assert cause.subgroup(httpx.ConnectError) is not None
     finally:
         client.close()

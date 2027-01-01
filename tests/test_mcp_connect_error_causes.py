@@ -1,0 +1,134 @@
+"""A failed HTTP connection names its causes, not the group that held them."""
+
+import contextlib
+import ssl
+from builtins import ExceptionGroup
+from functools import partial
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
+
+import httpx
+import pytest
+
+from gptme.config import Config, MCPConfig, MCPServerConfig, UserConfig
+from gptme.mcp import client as client_module
+from gptme.mcp.oauth import MCPOAuthError, OAuthHandler
+
+URL = "https://mcp.example.com/sse?key=hunter2"
+
+
+@pytest.fixture
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("GPTME_MCP_OAUTH", "0")
+    server = MCPServerConfig(name="srv", url=URL, transport="sse")
+    config = Config(user=UserConfig(mcp=MCPConfig(enabled=True, servers=[server])))
+    client = client_module.MCPClient(config=config, cwd=tmp_path)
+    yield client
+    client.close()
+
+
+def _answer_with(monkeypatch: pytest.MonkeyPatch, handler: Any) -> None:
+    """Run the SDK's real SSE transport against ``handler``."""
+    factory = partial(httpx.AsyncClient, transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(
+        client_module,
+        "sse_client",
+        partial(client_module.sse_client, httpx_client_factory=factory),
+    )
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        (500, "the server answered 500 Internal Server Error"),
+        (401, "MCP HTTP authentication failed (401)"),
+    ],
+)
+def test_sse_error_status_is_named_without_the_url(
+    client: client_module.MCPClient,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    expected: str,
+) -> None:
+    _answer_with(monkeypatch, lambda request: httpx.Response(status))
+    with pytest.raises(RuntimeError) as raised:
+        client.connect("srv")
+    assert expected in str(raised.value)
+    assert "TaskGroup" not in str(raised.value)
+    assert "hunter2" not in str(raised.value)
+
+
+def test_sse_untrusted_certificate_is_named(
+    client: client_module.MCPClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("no trust") from ssl.SSLCertVerificationError("bad")
+
+    _answer_with(monkeypatch, refuse)
+    with pytest.raises(RuntimeError, match="TLS verification failed: no trust"):
+        client.connect("srv")
+
+
+def _transport_failing_with(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, cleanup: Exception | None = None
+) -> None:
+    @contextlib.asynccontextmanager
+    async def transport(*args: Any, **kwargs: Any):
+        try:
+            yield None, None
+        finally:
+            if cleanup:
+                raise cleanup
+
+    class Session:
+        def __init__(self, *args: Any, **kwargs: Any) -> None: ...
+
+        async def __aenter__(self):
+            raise error
+
+        async def __aexit__(self, *args: object) -> None: ...
+
+    monkeypatch.setattr(client_module, "sse_client", transport)
+    monkeypatch.setattr(client_module, "ClientSession", Session)
+
+
+def test_failing_cleanup_does_not_replace_the_connection_error(
+    client: client_module.MCPClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _transport_failing_with(
+        monkeypatch, ValueError("the real reason"), cleanup=OSError("cleanup broke")
+    )
+    with pytest.raises(ValueError, match="the real reason"):
+        client.connect("srv")
+    assert client.stack is None
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("cleanup", [None, OSError("cleanup broke")])
+def test_sign_in_and_network_errors_are_both_named(
+    client: client_module.MCPClient,
+    monkeypatch: pytest.MonkeyPatch,
+    nested: bool,
+    cleanup: Exception | None,
+) -> None:
+    sign_in = MCPOAuthError("consent was denied")
+    network: Exception = httpx.ConnectError("network refused")
+    if nested:
+        network = ExceptionGroup("inner", [network])
+    _transport_failing_with(
+        monkeypatch, ExceptionGroup("outer", [network, sign_in]), cleanup
+    )
+    handler = SimpleNamespace(provider=httpx.Auth(), last_error=sign_in)
+    monkeypatch.setattr(
+        client_module,
+        "build_oauth_provider",
+        lambda *args, **kwargs: cast("OAuthHandler", handler),
+    )
+    monkeypatch.setattr(client_module, "close_oauth_provider", lambda handler: None)
+    with pytest.raises(RuntimeError) as raised:
+        client.connect("srv")
+    assert str(raised.value) == (
+        "srv: MCP OAuth failed: consent was denied\n"
+        "The connection also failed: ConnectError: network refused"
+    )

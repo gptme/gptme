@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shlex
+from builtins import BaseExceptionGroup
 from typing import TYPE_CHECKING
 
 from .imports import needs_scrub, scrub_error
@@ -46,3 +47,10 @@ def log_server_failure(
     )
     if hint:  # otherwise the error above has the traceback
         logger.debug("MCP connection failure", exc_info=not needs_scrub(name))
+
+
+def leaf_errors(error: BaseException) -> list[BaseException]:
+    """The single errors inside an exception group, or the error itself."""
+    if isinstance(error, BaseExceptionGroup):
+        return [leaf for sub in error.exceptions for leaf in leaf_errors(sub)]
+    return [error]

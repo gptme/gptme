@@ -39,6 +39,7 @@ from gptme.dirs import get_state_dir
 from gptme.util.output_scope import detach_output
 
 from .connectors import with_stored_secrets
+from .failure import leaf_errors
 from .imports import _session_workspace, needs_scrub, scrub_error
 from .oauth import (
     DEFAULT_FLOW_TIMEOUT_S,
@@ -576,6 +577,12 @@ def _diagnose_http_auth_failure(
             # Only the status and headers matter. Never buffer an error body.
     except (httpx.HTTPError, OSError):
         return None
+    return _http_auth_failure_message(status, www_auth, oauth_attempted)
+
+
+def _http_auth_failure_message(
+    status: int, www_auth: str | None, oauth_attempted: bool
+) -> str | None:
     if status not in (401, 403):
         return None
     message = _HTTP_AUTH_FAILURE_MESSAGE.format(
@@ -589,6 +596,25 @@ def _diagnose_http_auth_failure(
     if www_auth and _www_authenticate_field(www_auth, "resource_metadata"):
         message += _HTTP_OAUTH_METADATA_NOTE
     return message
+
+
+def _describe_http_error(error: BaseException, oauth_attempted: bool) -> str:
+    """Say why an HTTP connection failed, without the URL: it may hold a secret."""
+    if isinstance(error, httpx.HTTPStatusError):
+        response = error.response
+        return (
+            _http_auth_failure_message(
+                response.status_code,
+                response.headers.get("www-authenticate"),
+                oauth_attempted,
+            )
+            or (
+                f"the server answered {response.status_code} {response.reason_phrase}"
+            ).rstrip()
+        )
+    if _is_tls_verification_error(error):
+        return _TLS_VERIFICATION_MESSAGE.format(reason=error)
+    return f"{type(error).__name__}: {error}" if str(error) else type(error).__name__
 
 
 def content_item_text(
@@ -1324,26 +1350,43 @@ class MCPClient:
                 "SSE), and that any required auth headers are configured."
             ) from None
         except Exception as error:
-            await self._close_stack()
-            # SSE can wrap an auth failure in an ExceptionGroup instead of
-            # cancelling the handshake like streamable HTTP. Report the
-            # recorded OAuth cause, but only if it caused this exception.
-            # A historical handler error must not hide a new network failure.
+            try:
+                await self._close_stack()
+            except Exception:
+                # The error that ended the connection is the one to report.
+                logger.debug(
+                    "MCP HTTP stack cleanup failed after an error",
+                    exc_info=not needs_scrub(self._server_name),
+                )
+            # SSE wraps its failures in an ExceptionGroup instead of cancelling
+            # the handshake like streamable HTTP, and the group's own text only
+            # counts them. Report the recorded OAuth cause first, but only if it
+            # is part of this failure: a historical handler error must not hide
+            # a new network failure.
             oauth_error = (
                 self._oauth_provider.last_error
                 if self._oauth_provider is not None
                 else None
             )
-            if oauth_error is not None and (
-                error is oauth_error
-                or (
-                    isinstance(error, ExceptionGroup)
-                    and error.subgroup(lambda exc: exc is oauth_error) is not None
+            leaves = leaf_errors(error)
+            others = list(
+                dict.fromkeys(
+                    _describe_http_error(leaf, auth is not None)
+                    for leaf in leaves
+                    if leaf is not oauth_error
                 )
-            ):
+            )
+            if oauth_error is not None and any(leaf is oauth_error for leaf in leaves):
+                message = _oauth_failure_message(
+                    self._server_name, oauth_error, headers
+                )
+                if others:
+                    message += f"\nThe connection also failed: {'; '.join(others)}"
+                raise RuntimeError(message) from None
+            if isinstance(error, ExceptionGroup):
                 raise RuntimeError(
-                    _oauth_failure_message(self._server_name, oauth_error, headers)
-                ) from None
+                    f"MCP connection failed: {'; '.join(others)}"
+                ) from error
             raise
 
     def connect(self, server_name: str) -> tuple[types.ListToolsResult, ClientSession]:
