@@ -229,7 +229,7 @@ class _DynamicHelpCommand(ReportLogsDirError):
             _inline_subcommands = frozenset({"search"})
             if first_positional in UTIL_SUBCOMMANDS or (
                 first_positional not in _inline_subcommands
-                and shutil.which(f"gptme-{first_positional}")
+                and _same_env_executable(f"gptme-{first_positional}")
             ):
                 # Otherwise eager or recognized top-level options such as --help,
                 # --name or --model are consumed before main() can forward them
@@ -720,9 +720,12 @@ def _same_env_executable(name: str) -> str | None:
     A PATH lookup can find a different install (e.g. ``~/.local/bin`` ahead of a
     venv), so ``gptme chats ...`` would run another version's ``gptme-util``.
     """
-    sibling = _env_bin_dir() / name
-    if sibling.is_file() and os.access(sibling, os.X_OK):
-        return str(sibling)
+    for suffix in ("", ".exe"):  # pip adds .exe on Windows
+        sibling = str(_env_bin_dir() / name) + suffix
+        # Not Path.is_file(): the name can hold a whole prompt, and that raises
+        # "File name too long".
+        if os.path.isfile(sibling) and os.access(sibling, os.X_OK):
+            return sibling
     return shutil.which(name)
 
 
@@ -1054,11 +1057,12 @@ def main(
                 sys.exit(1)
 
     # Plugin dispatch: `gptme CMD [args...]` → `gptme-CMD [args...]` if installed
-    # Enables extensibility: `gptme sessions` works if gptme-sessions is in PATH.
+    # Enables extensibility: `gptme sessions` works if gptme-sessions is installed
+    # next to gptme or is in PATH.
     # Suppressed after '--' for the same literal-prompt semantics as util dispatch.
     if prompts and not show_version and not dispatch_suppressed:
         plugin = f"gptme-{prompts[0]}"
-        if plugin_path := shutil.which(plugin):
+        if plugin_path := _same_env_executable(plugin):
             sys.exit(subprocess.call([plugin_path, *prompts[1:]]))
 
     # Defense-in-depth: handle empty/whitespace names in case Click bypasses convert()

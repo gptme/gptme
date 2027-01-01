@@ -243,15 +243,7 @@ jobs:
           echo "full-tests label: running all tests"
           sel=ALL
         else
-          touch_map_args=()
-          map="$RUNNER_TEMP/touch-map.json"
-          if git fetch --quiet --depth=1 origin refs/ci/touch-map &&
-            git show FETCH_HEAD:map.json.gz | gunzip > "$map"; then
-            touch_map_args=(--touch-map "$map" --touch-map-ref FETCH_HEAD)
-          else
-            echo "No touch map on origin refs/ci/touch-map; falling back to static selection" >&2
-          fi
-          sel=$(python3 scripts/ci_affected_tests.py --base HEAD^1 "${touch_map_args[@]}") || sel=ALL
+          sel=$(python3 scripts/ci_affected_tests.py --base HEAD^1) || sel=ALL
         fi
         if [ "$sel" = "ALL" ]; then
           { echo "run=true"; echo "shards=[1, 2, 3, 4]"; echo "files=ALL"; } >> "$GITHUB_OUTPUT"

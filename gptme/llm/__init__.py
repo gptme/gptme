@@ -1508,7 +1508,15 @@ def _summarize_str(content: str) -> str:
             f"Cannot summarize more than {model.context} tokens, got {len_tokens(messages, model.model)}"
         )
 
-    summary, metadata = _chat_complete(messages, model.full, None)
+    try:
+        summary, metadata = _chat_complete(messages, model.full, None)
+    except Exception as e:
+        from .credential_errors import tag_provider  # fmt: skip
+
+        # As reply() does, so that describe_provider_failure() can explain it.
+        mark_llm_reply_origin(e)
+        tag_provider(e, model.full)
+        raise
     if metadata and metadata.get("incomplete"):
         raise RuntimeError(
             "Summarization was cut off at the output token limit; retry with "

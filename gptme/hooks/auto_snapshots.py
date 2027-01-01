@@ -243,7 +243,7 @@ def _pre(
         _pre_tree_var.set(
             None
         )  # reset before work; exception paths must not leak stale hash
-        shadow.run("add", "-A")
+        shadow.stage_all()
         before = tree_hash(shadow, stage=False)
         snapshot(shadow, label=f"pre:{tool_name}", stage=False)
         _pre_tree_var.set(before)
@@ -271,7 +271,7 @@ def _post(
         return
     try:
         before = _pre_tree_var.get()
-        shadow.run("add", "-A")
+        shadow.stage_all()
         after = tree_hash(shadow, stage=False)
         if before is not None and after is not None and before == after:
             # No mutation actually happened; skip noise.

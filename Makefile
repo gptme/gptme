@@ -164,7 +164,7 @@ docs-linkcheck: docs/conf.py docs/*.rst ## Check docs for dead links (see docs/c
 docs-auto:
 	make -C docs livehtml
 
-.PHONY: site site-assemble site-check
+.PHONY: site site-assemble site-check site-check-llms
 site: site-assemble  ## Build gptme.org (new landing + Sphinx docs)
 	$(MAKE) site-check
 
@@ -180,13 +180,15 @@ site-assemble: site-next docs
 	cp -a site/next/dist/. site/dist/
 	cp -a docs/_build/html site/dist/docs
 	cp site/badge.svg site/dist/badge.svg
+	# Agents look for llms.txt at the site root; Sphinx writes it with absolute links.
+	cp docs/_build/html/llms.txt site/dist/llms.txt
 	mkdir -p site/dist/media
 	cp -a media/. site/dist/media/
 	echo "gptme.org" > site/dist/CNAME
 	touch site/dist/.nojekyll
 	printf 'User-agent: *\nAllow: /\n\nSitemap: https://gptme.org/docs/sitemap.xml\n' > site/dist/robots.txt
 
-site-check:  ## Verify the assembled gptme.org tree before deploy
+site-check: site-check-llms  ## Verify the assembled gptme.org tree before deploy
 	test -f site/dist/index.html
 	grep -F -q "An AI agent that lives in your terminal" site/dist/index.html
 	test -f site/dist/readme/index.html
@@ -206,6 +208,14 @@ site-check:  ## Verify the assembled gptme.org tree before deploy
 	test $$(grep -o "<loc>" site/dist/docs/sitemap.xml | wc -l) -ge 50
 	! grep -q 'name="generator" content="pandoc"' site/dist/index.html
 	node site/next/scripts/check-assets.mjs site/dist
+
+# Kept separate so the generated-link checks can be tested without building the site.
+site-check-llms:
+	grep -F -q "](https://gptme.org/docs/" site/dist/llms.txt
+	# Every generated Markdown link must remain under the absolute docs URL.
+	@if grep -o "]([^)]*" site/dist/llms.txt | grep -v "^](https://gptme[.]org/docs/"; then \
+		echo "ERROR: llms.txt contains links outside https://gptme.org/docs/"; exit 1; \
+	fi
 
 .PHONY: site-next
 site-next:  ## Build the gptme.org landing page (site/next, needs Node 22.12+)

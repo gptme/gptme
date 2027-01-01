@@ -59,7 +59,7 @@ def test_a_freeze_is_measured_and_fails_the_limit(tmp_path, monkeypatch):
         {e["index"] for e in inputs} == {e["index"] for e in visible} == set(range(20))
     )
     assert all(set(e) == {"event", "at", "sent_at", "index"} for e in inputs)
-    assert "in both tries" in report["failures"][0]
+    assert "both tries" in report["failures"][0]
     assert report["failures"][0] in summary.read_text(encoding="utf-8")
 
 
@@ -159,9 +159,9 @@ def test_scroll_reports_a_freeze_with_a_loop_gap_and_flushed_frames(tmp_path):
         text=True,
         timeout=110,
     )
-    # Scroll times have no gate until their own runner variance is measured.
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.returncode == 1, result.stdout + result.stderr
     report = json.loads(output.read_text(encoding="utf-8"))
+    assert "scrolling stood still for up to" in report["failures"][0]
     scroll = report["scenarios"]["scroll-idle"]
     assert scroll["pending_no_progress_ms_max"] >= 1400
     assert scroll["loop_gap_ms_max"] >= 1200
@@ -458,19 +458,46 @@ def test_scroll_keeps_unrendered_inputs_pending_after_a_batched_move(
     assert result["pending_no_progress_ms_max"] == pytest.approx(expected, abs=20)
 
 
-@pytest.mark.parametrize(("second_delay", "expected_exit"), [(20, 0), (2500, 1)])
-def test_retry_preserves_the_first_stalled_trace(
-    tmp_path, monkeypatch, second_delay, expected_exit
+@pytest.mark.parametrize(
+    ("scenario", "first", "second", "failure"),
+    [
+        ("idle", {"delay_ms_max": 3000}, {"delay_ms_max": 20}, None),
+        ("idle", {"delay_ms_max": 3000}, {"delay_ms_max": 2500}, "typing took"),
+        (
+            "scroll-idle",
+            {"pending_no_progress_ms_max": 3000},
+            {"pending_no_progress_ms_max": 20},
+            None,
+        ),
+        (
+            "scroll-idle",
+            {"pending_no_progress_ms_max": 3000},
+            {"pending_no_progress_ms_max": 2500},
+            "scrolling stood still",
+        ),
+        (
+            "scroll-busy",
+            {"measurement_error": "no answer"},
+            {"pending_no_progress_ms_max": 20},
+            None,
+        ),
+        (
+            "scroll-busy",
+            {"measurement_error": "no answer"},
+            {"measurement_error": "no answer"},
+            "could not be measured (no answer)",
+        ),
+    ],
+)
+def test_only_a_repeated_freeze_fails_and_the_first_trace_is_kept(
+    tmp_path, monkeypatch, scenario, first, second, failure
 ):
     output = tmp_path / "report.json"
     monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(tmp_path / "tokenizer"))
     attempts = iter(
         [
-            {"delay_ms_max": 3000, "timeline": [{"event": "loop", "gap_ms": 2990}]},
-            {
-                "delay_ms_max": second_delay,
-                "timeline": [{"event": "loop", "gap_ms": 10}],
-            },
+            first | {"timeline": [{"event": "loop", "gap_ms": 2990}]},
+            second | {"timeline": [{"event": "loop", "gap_ms": 10}]},
         ]
     )
     monkeypatch.setattr(bench, "run", lambda *args: next(attempts))
@@ -481,17 +508,18 @@ def test_retry_preserves_the_first_stalled_trace(
         [
             "bench",
             "--scenario",
-            "idle",
+            scenario,
             "--max-delay-ms",
             "2000",
             "--output",
             str(output),
         ],
     )
-    assert bench.main() == expected_exit
-    result = json.loads(output.read_text(encoding="utf-8"))["scenarios"]["idle"]
+    assert bench.main() == bool(failure)
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert [failure in f for f in report["failures"]] == ([True] if failure else [])
+    result = report["scenarios"][scenario]
     assert result["first_try"]["timeline"][0]["gap_ms"] == 2990
-    assert result["first_try_delay_ms_max"] == 3000
     assert result["timeline"][0]["gap_ms"] == 10
 
 
