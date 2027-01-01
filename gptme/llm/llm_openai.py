@@ -2698,6 +2698,26 @@ def _is_malformed_finish(native_finish: str) -> bool:
     return native_finish.upper().startswith("MALFORMED")
 
 
+def _empty_stream_ends_turn(usage: Any, model: str, native_finish: str | None) -> bool:
+    """Whether a stream without output is a valid end of turn, not an error.
+
+    Asks recovery's own rules, so telemetry and the error the user sees agree.
+    """
+    from .recovery import EmptyStreamError, empty_reply_is_final  # fmt: skip
+
+    counts = _extract_usage_token_counts(
+        usage, hides_reasoning=model.startswith("gemini/")
+    )
+    metadata: MessageMetadata = {"model": model, "usage": {}}
+    if counts.output_tokens is not None:
+        metadata["usage"]["output_tokens"] = counts.output_tokens
+    if counts.reasoning_tokens is not None:
+        metadata["usage"]["reasoning_tokens"] = counts.reasoning_tokens
+    if native_finish and _is_malformed_finish(native_finish):
+        metadata["native_finish_reason"] = native_finish
+    return empty_reply_is_final(EmptyStreamError(model, metadata))
+
+
 def _should_retry_malformed(
     native_finish: str | None,
     attempt_output: list[bool],
@@ -3143,8 +3163,6 @@ def _stream_with_client(
             # (interrupt/break): some providers attach cumulative usage to every
             # chunk, so the latest value still describes the partial response.
             if last_usage is not None:
-                from .recovery import empty_reply_is_final  # fmt: skip
-
                 captured_metadata = _record_usage(
                     last_usage,
                     model,
@@ -3153,8 +3171,10 @@ def _stream_with_client(
                     served_model=served_model,
                     success=not stream_failed
                     and not cutoff_finish
-                    # An empty reply is an error, unless it may end the turn.
-                    and (bool(attempt_output) or empty_reply_is_final()),
+                    and (
+                        bool(attempt_output)
+                        or _empty_stream_ends_turn(last_usage, model, native_finish)
+                    ),
                 )
                 _warn_if_prompt_was_cut(
                     last_usage, provider, model, messages, tools_dict

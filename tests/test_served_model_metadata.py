@@ -800,25 +800,55 @@ def test_chat_tool_call_without_content_is_not_empty(
     assert record.call_args.kwargs["success"] is True
 
 
-@pytest.mark.parametrize("ends_turn", [False, True])
-def test_empty_chat_stream_is_failed_unless_it_may_end_the_turn(
-    monkeypatch: pytest.MonkeyPatch, ends_turn: bool
+@pytest.mark.parametrize(
+    ("ends_turn", "output_tokens", "reasoning_tokens", "native_finish", "success"),
+    [
+        (False, 0, 0, None, False),
+        (True, 0, 0, None, True),
+        (True, 50, 50, None, True),
+        # Billed visible output that never arrived.
+        (True, 50, 0, None, False),
+        (True, 0, 0, "MALFORMED_RESPONSE", False),
+        (True, 0, 0, "STOP", True),
+    ],
+)
+def test_empty_chat_stream_success_matches_recovery(
+    monkeypatch: pytest.MonkeyPatch,
+    ends_turn: bool,
+    output_tokens: int,
+    reasoning_tokens: int,
+    native_finish: str | None,
+    success: bool,
 ) -> None:
-    from gptme.llm.recovery import empty_reply_ends_turn
+    from openai.types.completion_usage import CompletionUsage
 
-    _mock_stream_client(monkeypatch, [_chunk(None, usage=_chat_usage())])
+    from gptme.llm.recovery import EmptyStreamError, empty_reply_ends_turn
+
+    usage = CompletionUsage.model_validate(
+        {
+            "prompt_tokens": 100,
+            "completion_tokens": output_tokens,
+            "total_tokens": 100 + output_tokens,
+            "completion_tokens_details": {"reasoning_tokens": reasoning_tokens},
+        }
+    )
+    end = _chunk(None, finish_reason="stop")
+    end.choices[0].model_extra = {"native_finish_reason": native_finish}
+    _mock_stream_client(monkeypatch, [end, _chunk(None, usage=usage)])
     with (
         patch.object(llm_openai, "record_llm_request") as record,
         empty_reply_ends_turn(ends_turn),
     ):
-        text, _ = _drain(
+        text, meta = _drain(
             llm_openai.stream([Message("user", "hi")], "openai/gpt-4o", None)
         )
 
     assert text == ""
     record.assert_called_once()
-    assert record.call_args.kwargs["success"] is ends_turn
-    assert record.call_args.kwargs["output_tokens"] == 50
+    assert record.call_args.kwargs["success"] is success
+    assert record.call_args.kwargs["output_tokens"] == output_tokens
+    # The error raised from the real metadata agrees with the count.
+    assert (ends_turn and EmptyStreamError("m", meta).normal_finish) is success
 
 
 def test_empty_chat_choices_still_count_usage_as_failed(
