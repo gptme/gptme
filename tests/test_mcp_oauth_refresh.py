@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -21,6 +22,7 @@ if TYPE_CHECKING:
 from gptme.mcp.oauth import (
     FileTokenStorage,
     OAuthLoginUnavailable,
+    OAuthSignInBusy,
     StaticOAuthClient,
     build_oauth_provider,
     close_oauth_provider,
@@ -170,11 +172,22 @@ class Session:
     """One gptme process using the MCP server."""
 
     def __init__(
-        self, server: FakeServer, config: Path, can_prompt=True, *, timeout: float = 10
+        self,
+        server: FakeServer,
+        config: Path,
+        can_prompt=True,
+        *,
+        timeout: float = 10,
+        sign_in_wait: float = 60,
     ) -> None:
         self.server = server
         handler = build_oauth_provider(
-            "srv", URL, config_dir=config, can_prompt=can_prompt, timeout=timeout
+            "srv",
+            URL,
+            config_dir=config,
+            can_prompt=can_prompt,
+            timeout=timeout,
+            sign_in_wait=sign_in_wait,
         )
         assert handler is not None
         self.handler = handler
@@ -213,8 +226,14 @@ def session(server: FakeServer, tmp_path: Path):
     """Start sessions that share one config folder."""
     started: list[Session] = []
 
-    def start(can_prompt: bool = True, *, timeout: float = 10) -> Session:
-        started.append(Session(server, tmp_path, can_prompt, timeout=timeout))
+    def start(
+        can_prompt: bool = True, *, timeout: float = 10, sign_in_wait: float = 60
+    ) -> Session:
+        started.append(
+            Session(
+                server, tmp_path, can_prompt, timeout=timeout, sign_in_wait=sign_in_wait
+            )
+        )
         return started[-1]
 
     yield start
@@ -542,6 +561,121 @@ asyncio.run(main())
         finally:
             stdin.close()
         assert child.wait(timeout=10) == 0
+    assert server.sent_refresh == ["r1"]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("outcome", ["cancelled", "approved"])
+@pytest.mark.parametrize("known_expiry", [True, False])
+def test_waiting_behind_an_unanswered_consent_page_is_bounded(
+    server, session, monkeypatch, tmp_path: Path, known_expiry, outcome
+):
+    """A real sign-in waits for consent; another session that needs the lock to
+    refresh gives up in time, and goes on once the consent ends either way."""
+
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        close_oauth_provider(first.handler)  # free the registered redirect port
+        consenting = session()
+        waiter = session(can_prompt=False, sign_in_wait=0.3)
+        assert await waiter.call() == 200
+        urls: list[str] = []
+        opened = asyncio.Event()
+
+        def open_browser(url: str) -> bool:
+            urls.append(url)
+            opened.set()  # nobody approves yet
+            return True
+
+        monkeypatch.setattr("gptme.mcp.oauth.webbrowser.open", open_browser)
+        server.access.clear()
+        server.refresh_status = 503  # the consenting session's refresh fails
+        pending = asyncio.create_task(consenting.call())
+        path = token_storage_path("srv", URL, config_dir=tmp_path)
+        note = path.with_name(f".{path.name}.sign-in.json")
+        try:
+            await asyncio.wait_for(opened.wait(), timeout=5)
+            assert json.loads(note.read_text())["pid"] == os.getpid()
+            server.refresh_status = 200
+            if known_expiry:
+                waiter.expire()
+            with pytest.raises(OAuthSignInBusy, match=rf"pid {os.getpid()}\b"):
+                await asyncio.wait_for(waiter.call(), timeout=5)
+            assert isinstance(waiter.handler.last_error, OAuthSignInBusy)
+            assert "in the browser" in str(waiter.handler.last_error)
+            assert server.sent_refresh == ["r1"]  # only the failed one
+            assert not pending.done()  # giving up did not end the other sign-in
+            if outcome == "approved":
+                server.open_browser(urls[0])
+                assert await asyncio.wait_for(pending, timeout=5) == 200
+        finally:
+            if not pending.done():
+                pending.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await pending
+        assert not note.exists()
+        # The lock is free again: the waiter uses the new sign-in or refreshes.
+        assert await asyncio.wait_for(waiter.call(), timeout=5) == 200
+        expected = ["r1"] if outcome == "approved" else ["r1", "r1"]
+        assert server.sent_refresh == expected
+        assert server.browser == (2 if outcome == "approved" else 1)
+
+    asyncio.run(run())
+
+
+@pytest.mark.slow
+def test_another_process_in_consent_is_named_when_the_wait_ends(
+    server, session, tmp_path: Path
+):
+    asyncio.run(session().call())
+    server.access.clear()
+    path = token_storage_path("srv", URL, config_dir=tmp_path)
+    note = path.with_name(f".{path.name}.sign-in.json")
+    note.write_text(json.dumps({"pid": 1, "since": 0, "until": 0}))  # stale
+    script = """
+import asyncio, sys
+from pathlib import Path
+from gptme.mcp.oauth import _note_consent, _sign_in_lock
+async def main():
+    path = Path(sys.argv[1])
+    async with _sign_in_lock(path):
+        print("locked", flush=True)
+        await asyncio.to_thread(sys.stdin.readline)
+        _note_consent(path, 300)
+        print("consent", flush=True)
+        await asyncio.to_thread(sys.stdin.read)
+asyncio.run(main())
+"""
+    with subprocess.Popen(
+        [sys.executable, "-c", script, str(path)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as child:
+        assert child.stdout is not None and child.stdin is not None
+        stdin, stdout = child.stdin, child.stdout
+        try:
+            assert stdout.readline() == "locked\n"
+            assert not note.exists()  # the new holder removed the stale note
+
+            async def run() -> None:
+                waiter = session(can_prompt=False, sign_in_wait=0.3)
+                with pytest.raises(OAuthSignInBusy, match="renewing its sign-in"):
+                    await asyncio.wait_for(waiter.call(), timeout=5)
+                stdin.write("\n")
+                stdin.flush()
+                assert stdout.readline() == "consent\n"
+                with pytest.raises(OAuthSignInBusy, match=rf"pid {child.pid}\b"):
+                    await asyncio.wait_for(waiter.call(), timeout=5)
+                stdin.close()
+                assert await asyncio.wait_for(waiter.call(), timeout=10) == 200
+
+            asyncio.run(run())
+        finally:
+            stdin.close()
+        assert child.wait(timeout=10) == 0
+    assert not note.exists()
     assert server.sent_refresh == ["r1"]
 
 
