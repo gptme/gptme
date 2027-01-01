@@ -720,11 +720,12 @@ def _same_env_executable(name: str) -> str | None:
     A PATH lookup can find a different install (e.g. ``~/.local/bin`` ahead of a
     venv), so ``gptme chats ...`` would run another version's ``gptme-util``.
     """
-    sibling = str(_env_bin_dir() / name)
-    # Not Path.is_file(): the name can hold a whole prompt, and that raises
-    # "File name too long".
-    if os.path.isfile(sibling) and os.access(sibling, os.X_OK):
-        return sibling
+    for suffix in ("", ".exe"):  # pip adds .exe on Windows
+        sibling = str(_env_bin_dir() / name) + suffix
+        # Not Path.is_file(): the name can hold a whole prompt, and that raises
+        # "File name too long".
+        if os.path.isfile(sibling) and os.access(sibling, os.X_OK):
+            return sibling
     return shutil.which(name)
 
 

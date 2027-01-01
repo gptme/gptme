@@ -186,8 +186,8 @@ def _toml_string(value: str) -> str:
     return tomlkit.string(value).as_string()
 
 
-def _find_link(path: Path, *, target: Path) -> tuple[str, Path] | None:
-    """First symlink or junction among ``path``'s components below ``target``."""
+def _find_obstacle(path: Path, *, target: Path) -> tuple[str, Path] | None:
+    """First component of ``path`` below ``target`` that is no plain directory."""
     current = target
     for part in path.relative_to(target).parts:
         current = current / part
@@ -206,15 +206,19 @@ def _find_link(path: Path, *, target: Path) -> tuple[str, Path] | None:
         reparse_tag = getattr(component_stat, "st_reparse_tag", 0)
         if reparse_tag == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003):
             return "junction", current
+        if not stat.S_ISDIR(component_stat.st_mode):
+            return "file", current
     return None
 
 
 def _create_directory(path: Path, *, target: Path) -> None:
     """Create scaffold directories without following existing directory links."""
-    if link := _find_link(path, target=target):
-        kind, linked = link
+    if obstacle := _find_obstacle(path, target=target):
+        kind, found = obstacle
+        if kind == "file":
+            raise click.ClickException(f"Not a directory: {found}")
         raise click.ClickException(
-            f"Refusing to write through {kind} directory: {linked}"
+            f"Refusing to write through {kind} directory: {found}"
         )
     path.mkdir(parents=True, exist_ok=True)
 
@@ -273,11 +277,11 @@ def _create_file(
         if os.path.lexists(path):
             click.echo(f"  Kept {path.relative_to(target)} (already exists)")
             return
-        if link := _find_link(path.parent, target=target):
-            kind, linked = link
+        if obstacle := _find_obstacle(path.parent, target=target):
+            kind, found = obstacle
             click.echo(
                 f"  Skipped {path.relative_to(target)} "
-                f"({linked.relative_to(target)} is a {kind})"
+                f"({found.relative_to(target)} is a {kind})"
             )
             return
     _create_directory(path.parent, target=target)
@@ -349,10 +353,10 @@ def _scaffold_project(
 
     for subdir in dirs:
         if subdir in ("tasks", ".github/workflows"):
-            # Without overwrite, a linked directory is kept and not written into.
-            if overwrite or not _find_link(target / subdir, target=target):
+            # Without overwrite, a link or file in the way is kept as it is.
+            if overwrite or not _find_obstacle(target / subdir, target=target):
                 _create_directory(target / subdir, target=target)
-        else:
+        elif overwrite or not os.path.lexists(target / subdir):
             # These directories receive no scaffold files. Existing directory
             # links are safe to leave in place; only write paths need guarding.
             (target / subdir).mkdir(parents=True, exist_ok=True)

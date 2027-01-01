@@ -212,3 +212,12 @@ def test_init_leaves_a_linked_directory_alone(tmp_path, link, has_readme):
     assert (target / link).is_symlink()
     assert _tree(shared) == before
     assert list(shared.iterdir()) == [shared / "README.md"] * has_readme
+
+
+@pytest.mark.parametrize("name", ["tasks", "journal", "skills", ".github"])
+def test_init_keeps_a_file_named_like_a_scaffold_folder(tmp_path, name):
+    (tmp_path / name).write_text("my notes")
+    result = CliRunner().invoke(main, [str(tmp_path), "--ci", "--skills"])
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / name).read_text() == "my notes"
+    assert (tmp_path / "gptme.toml").is_file()

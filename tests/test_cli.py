@@ -2986,9 +2986,10 @@ def test_util_mirror_prefers_same_env_gptme_util(
     assert calls == [[expected, "chats", "peers"]]
 
 
-def test_plugin_command_runs_from_the_same_env(runner, monkeypatch, tmp_path):
+@pytest.mark.parametrize("script", ["gptme-init", "gptme-init.exe"])
+def test_plugin_command_runs_from_the_same_env(runner, monkeypatch, tmp_path, script):
     """`venv/bin/gptme init --name x` works without the venv on PATH."""
-    sibling = tmp_path / "gptme-init"
+    sibling = tmp_path / script
     sibling.write_text("#!/bin/sh\n")
     sibling.chmod(0o755)
     monkeypatch.setattr("gptme.cli.main._env_bin_dir", lambda: tmp_path)
