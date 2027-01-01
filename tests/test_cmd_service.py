@@ -16,7 +16,7 @@ import sys
 from typing import TYPE_CHECKING
 
 import pytest
-from click.testing import CliRunner
+from click.testing import CliRunner, Result
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -73,9 +73,9 @@ def test_health_check_generates_executable_local_probe(tmp_path: Path) -> None:
 
     script = health_check.read_text()
     docs = health_docs.read_text()
-    assert '"testagent.service"' in script
+    assert 'check_service_status("testagent")' in script
     assert '"--property=ActiveState"' in script
-    assert 'properties.get("ActiveState"' in script
+    assert '"--property=Result"' in script
     assert "datetime.now(timezone.utc)" in script
     assert "does **not** start an HTTP server" in docs
     assert "curl" not in docs
@@ -109,6 +109,48 @@ def test_health_check_reports_state_and_preserves_failure_exit_code(
         "active_state": "inactive",
         "status": "unhealthy",
     } == json.loads(proc.stdout)
+
+
+@pytest.mark.parametrize(
+    ("service", "timer", "status"),
+    [
+        # Between two runs a working agent is inactive.
+        ("loaded inactive success", "loaded active success", "healthy"),
+        ("loaded active success", "loaded active success", "healthy"),
+        ("loaded inactive success", "not-found inactive success", "healthy"),
+        ("loaded failed exit-code", "loaded active success", "unhealthy"),
+        # Restart= is waiting to try a failed run again.
+        ("loaded activating exit-code", "loaded active success", "unhealthy"),
+        # Installed but never started: no run will come.
+        ("loaded inactive success", "loaded inactive success", "unhealthy"),
+        ("not-found inactive success", "not-found inactive success", "unhealthy"),
+    ],
+)
+def test_health_check_verdict(
+    tmp_path: Path, service: str, timer: str, status: str
+) -> None:
+    _run_init(tmp_path, "--platform", "linux", "--enable-health-check")
+    systemctl = tmp_path / "bin" / "systemctl"
+    systemctl.parent.mkdir()
+    systemctl.write_text(
+        f'#!/bin/sh\ncase "$3" in *.timer) set -- {timer};; *) set -- {service};; esac\n'
+        "printf 'LoadState=%s\\nActiveState=%s\\nResult=%s\\n' \"$@\"\n"
+    )
+    systemctl.chmod(0o755)
+
+    proc = subprocess.run(
+        [str(tmp_path / "health-check.py")],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={
+            **os.environ,
+            "PATH": f"{systemctl.parent}{os.pathsep}{os.environ['PATH']}",
+        },
+    )
+
+    assert json.loads(proc.stdout)["status"] == status
+    assert proc.returncode == (0 if status == "healthy" else 1)
 
 
 def test_health_check_error_uses_stable_json_schema(tmp_path: Path) -> None:
@@ -393,15 +435,65 @@ def test_on_demand_force_handles_systemctl_os_error(
     )
 
 
-def test_force_overwrites_existing(tmp_path: Path) -> None:
+def test_force_regenerates_scripts_but_keeps_the_users_files(tmp_path: Path) -> None:
+    """--force changes a schedule or model; the agent's instructions must survive it."""
     _run_init(tmp_path)
-    (tmp_path / "gptme.toml").write_text("changed")
-    # Without --force, existing file is preserved.
-    _run_init(tmp_path)
-    assert (tmp_path / "gptme.toml").read_text() == "changed"
-    # With --force, it is overwritten.
-    _run_init(tmp_path, "--force")
-    assert (tmp_path / "gptme.toml").read_text() != "changed"
+    mine = ("prompt.md", "AGENTS.md", "gptme.toml")
+    for file in mine:
+        (tmp_path / file).write_text("mine")
+    (tmp_path / "gptme-agent-run.sh").write_text("old script")
+
+    output = _run_init(tmp_path, "--force", "--timer-schedule", "hourly")
+
+    for file in mine:
+        assert (tmp_path / file).read_text() == "mine"
+        assert f"Kept existing {tmp_path / file}" in output
+    assert "AGENT_NAME=" in (tmp_path / "gptme-agent-run.sh").read_text()
+
+
+def _init(name: str, *args: str) -> Result:
+    return CliRunner().invoke(
+        cli, ["init", "--name", name, "--platform", "linux", *args]
+    )
+
+
+@pytest.mark.parametrize("force", [[], ["--force"]])
+def test_second_agent_may_not_take_over_a_work_dir(
+    tmp_path: Path, force: list[str]
+) -> None:
+    """The second service would run the first agent's script and prompt."""
+    work, units = tmp_path / "agent", tmp_path / "units"
+    dirs = ["--work-dir", str(work), "--output-dir", str(units)]
+    assert _init("alpha", *dirs).exit_code == 0
+
+    result = _init("beta", *dirs, *force)
+
+    assert result.exit_code == 2
+    assert "already belongs to agent 'alpha'" in result.output
+    assert f"{work}-beta" in result.output
+    assert not (units / "beta.service").exists()
+    assert 'AGENT_NAME="alpha"' in (work / "gptme-agent-run.sh").read_text()
+
+
+def test_repeated_init_uses_the_work_dir_of_the_existing_service(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Otherwise it sends the user to edit a prompt.md the service never reads."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    work, units = tmp_path / "agent", tmp_path / "units"
+    out = ["--output-dir", str(units)]
+    assert _init("alpha", "--work-dir", str(work), *out).exit_code == 0
+
+    result = _init("alpha", *out)
+    assert result.exit_code == 0, result.output
+    assert f"$EDITOR {work / 'prompt.md'}" in result.output
+    assert not (tmp_path / "home" / "gptme-agent").exists()
+
+    other = tmp_path / "other"
+    result = _init("alpha", "--work-dir", str(other), *out)
+    assert result.exit_code == 2
+    assert "Pass --force to move it" in result.output
+    assert not other.exists()
 
 
 def test_existing_startup_script_is_made_executable(tmp_path: Path) -> None:
