@@ -16,8 +16,10 @@ import pytest
 from click.testing import CliRunner
 
 from gptme.cli.util import main
+from gptme.commands import execute_cmd
 from gptme.dirs import get_logs_dir
 from gptme.llm import _summarize_helper, llm_openai, summarize
+from gptme.llm.models import get_model
 from gptme.logmanager import LogManager
 from gptme.message import Message
 from gptme.tools.chats import (
@@ -341,7 +343,7 @@ def test_one_failed_summary_does_not_end_the_listing(logs, args):
     assert all(name in out for name in ("one", "two", "three"))
 
 
-def test_a_refused_key_is_explained_and_not_repeated(logs, monkeypatch):
+def test_a_refused_key_is_explained_and_not_repeated(logs, monkeypatch, capsys):
     m = LogManager.load(logs / "one", create=True)
     m.append(Message("user", "topic one", quiet=True))
     m.write()
@@ -352,16 +354,21 @@ def test_a_refused_key_is_explained_and_not_repeated(logs, monkeypatch):
         body=None,
     )
     monkeypatch.setitem(llm_openai.clients, "openrouter", SimpleNamespace(api_key=key))
-    model = SimpleNamespace(full="openrouter/some/model")
+    model = get_model("openrouter/some/model")
     _summarize_helper.cache_clear()
     with (
         patch("gptme.init.init"),
-        patch("gptme.llm.models.get_default_model_summary", return_value=model),
-        patch("gptme.llm._summarize_str", side_effect=refused),
+        patch("gptme.llm.get_default_model_summary", return_value=model),
+        patch("gptme.llm._chat_complete", side_effect=refused),
     ):
-        out = _run("list", "--summarize")
-    assert "Summary failed: openrouter rejected the API key (401" in out
-    assert key not in out
+        listed = _run("list", "--summarize")
+        # The same request, made by /summarize in a chat.
+        command = Message("user", "/summarize", quiet=True)
+        assert execute_cmd(command, m, from_user=True, report_errors=True)
+    in_chat = capsys.readouterr().out
+    assert "Summary failed: openrouter rejected the API key (401" in listed
+    assert "/summarize failed: openrouter rejected the API key (401" in in_chat
+    assert key not in listed + in_chat
 
 
 @pytest.mark.parametrize("args", [("list",), ("search", "topic")])
