@@ -16,11 +16,11 @@ The hook integration lives in :mod:`gptme.hooks.auto_snapshots`.
 
 from __future__ import annotations
 
-import locale
 import logging
 import os
 import re
 import subprocess
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -102,7 +102,9 @@ class Shadow:
         go to git's input, as there can be too many for a command line.
         """
         run_env = self.env(env)
-        encoding = locale.getpreferredencoding(False)
+        # Git prints and reads paths in the filesystem encoding (UTF-8 on Windows),
+        # which the locale's code page is not.
+        encoding = sys.getfilesystemencoding()
         raw = subprocess.run(
             [GIT_CMD, *args],
             env=run_env,
@@ -302,6 +304,9 @@ class Shadow:
 
     def initialized(self) -> bool:
         return (self.git_dir / "HEAD").exists()
+
+
+PRE_RESTORE_LABEL = "pre-restore-to-"
 
 
 _EXCLUDE_RULES = (
@@ -578,6 +583,8 @@ def restore(shadow: Shadow, snapshot_id: str) -> str | None:
         return None
     target = tree.stdout.strip()
     try:
+        label = shadow.run("log", "-1", "--format=%s", snapshot_id).stdout
+        undoing = label.startswith(PRE_RESTORE_LABEL)
         shadow.stage_all()
         tracked = shadow.ignored_entries()
         ignored = shadow.stage_overwritten(target)
@@ -587,7 +594,9 @@ def restore(shadow: Shadow, snapshot_id: str) -> str | None:
             getattr(exc, "stderr", None) or exc,
         )
         return None
-    safety_sha = snapshot(shadow, label=f"pre-restore-to-{snapshot_id}", stage=False)
+    safety_sha = snapshot(
+        shadow, label=f"{PRE_RESTORE_LABEL}{snapshot_id}", stage=False
+    )
     if safety_sha is None:
         logger.warning(
             "restore: safety pre-restore snapshot failed; aborting to protect working tree"
@@ -606,10 +615,12 @@ def restore(shadow: Shadow, snapshot_id: str) -> str | None:
         logger.warning("restore: cannot put ignored files back: %s", exc.stderr)
     try:
         # Also when the files could not be put back: later snapshots must not save them.
-        # The copy from before a restore has files that were only added to save them,
-        # and git would save them in every snapshot after going back to it. Those
-        # that were tracked all along stay.
-        shadow.unstage(sorted(shadow.ignored_entries() - tracked))
+        if undoing:
+            # The copy from before a restore has files that were only added to save
+            # them, and git would save them in every snapshot after going back to
+            # it. Those that were tracked all along stay, as do all of any other
+            # snapshot: git saves its ignored files like any tracked file.
+            shadow.unstage(sorted(shadow.ignored_entries() - tracked))
     except subprocess.CalledProcessError as exc:
         logger.warning("restore: cannot unstage ignored files: %s", exc.stderr)
     return safety_sha

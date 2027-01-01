@@ -1112,3 +1112,24 @@ def test_restore_keeps_saving_a_file_that_was_tracked_before_it_was_ignored(
     later = snapshot(shadow, label="later")
     assert later
     assert "local.cfg" in shadow.run("ls-tree", "-r", "--name-only", later).stdout
+
+
+def test_restore_keeps_saving_a_tracked_ignored_file_of_the_snapshot(
+    workspace, isolated_state_dir
+):
+    shadow = init_shadow(workspace)
+    (workspace / "local.cfg").write_text("one\n")
+    snapshot(shadow, label="tracked")
+    (workspace / ".gitignore").write_text("local.cfg\n")
+    sha = snapshot(shadow, label="ignored now, but saved as before")
+    assert sha
+    (workspace / "local.cfg").unlink()
+    assert snapshot(shadow, label="deleted")
+    (workspace / "local.cfg").write_text("two\n")
+
+    assert restore(shadow, sha)
+    (workspace / "local.cfg").write_text("three\n")
+
+    later = snapshot(shadow, label="later")
+    assert later
+    assert "local.cfg" in shadow.run("ls-tree", "-r", "--name-only", later).stdout
