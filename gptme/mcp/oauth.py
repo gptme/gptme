@@ -718,6 +718,7 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         self._refresh_on_401 = False
         self._refreshing = False
         self._sent_refresh_token: str | None = None
+        self._sent_access_token: str | None = None
         self._refused_refresh_token: str | None = None
 
     async def _load_stored_sign_in(self) -> None:
@@ -793,6 +794,7 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
             )
         tokens = self.context.current_tokens
         self._sent_refresh_token = tokens.refresh_token if tokens else None
+        self._sent_access_token = tokens.access_token if tokens else None
         return request
 
     async def _handle_refresh_response(self, response: httpx.Response) -> bool:
@@ -808,24 +810,34 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
             await self.context.storage.set_tokens(tokens)
         elif 400 <= response.status_code < 500 and response.status_code != 429:
             self._refused_refresh_token = self._sent_refresh_token
-            await self._take_over_renewed_sign_in()
+            return await self._take_over_renewed_sign_in()
         return refreshed
 
-    async def _take_over_renewed_sign_in(self) -> None:
+    async def _take_over_renewed_sign_in(self) -> bool:
         """Use the tokens of a session that spent the refresh token first.
 
         It has its answer by now, but may still be saving it.
         """
         deadline = time.monotonic() + _RENEWED_ELSEWHERE_WAIT_S
         while True:
-            stored = await self.context.storage.get_tokens()
-            if stored is None:
-                return
-            if stored.refresh_token != self._sent_refresh_token:
-                await self._load_stored_sign_in()
-                return
+            try:
+                stored = await self.context.storage.get_tokens()
+                if stored is None:
+                    return False
+                if (
+                    stored.refresh_token != self._sent_refresh_token
+                    or stored.access_token != self._sent_access_token
+                ):
+                    await self._load_stored_sign_in()
+                    self._refused_refresh_token = None
+                    return True
+            except OSError:
+                # This is an opportunistic recovery after a rejected refresh.
+                # A failed cache read must not replace the full sign-in path.
+                logger.debug("MCP OAuth: cannot read a renewed sign-in", exc_info=True)
+                return False
             if time.monotonic() >= deadline:
-                return
+                return False
             await asyncio.sleep(0.05)
 
     async def _perform_authorization(self) -> httpx.Request:

@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
 import httpx
 import pytest
 from mcp.client.auth import OAuthFlowError
+from mcp.shared.auth import OAuthToken
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -600,7 +601,7 @@ def test_waiting_behind_an_unanswered_consent_page_is_bounded(
             assert json.loads(note.read_text())["pid"] == os.getpid()
             server.refresh_status = 200
             if known_expiry:
-                waiter.expire()
+                waiter.handler.provider.context.token_expiry_time = 1.0
             with pytest.raises(OAuthSignInBusy, match=rf"pid {os.getpid()}\b"):
                 await asyncio.wait_for(waiter.call(), timeout=5)
             assert isinstance(waiter.handler.last_error, OAuthSignInBusy)
@@ -690,6 +691,136 @@ asyncio.run(main())
         assert child.wait(timeout=10) == 0
     assert not note.exists()
     assert server.sent_refresh == ["r1"]
+
+
+@pytest.mark.parametrize("known_expiry", [True, False])
+def test_takeover_read_error_keeps_the_refresh_refusal_path(
+    server, session, known_expiry
+):
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        close_oauth_provider(first.handler)
+        late = session(can_prompt=False)
+        assert await late.call() == 200
+        if known_expiry:
+            late.handler.provider.context.token_expiry_time = 1.0
+        server.access.clear()
+        server.refresh_status = 400
+        original_send = late._send
+        storage = late.handler.provider.context.storage
+        read_tokens = storage.get_tokens
+        injected = False
+
+        async def send(request: httpx.Request) -> httpx.Response:
+            response = await original_send(request)
+            if parse_qs(request.content.decode()).get("grant_type") == [
+                "refresh_token"
+            ]:
+
+                async def fail_once():
+                    nonlocal injected
+                    storage.get_tokens = read_tokens
+                    injected = True
+                    raise OSError("temporary cache-read failure during takeover")
+
+                storage.get_tokens = fail_once
+            return response
+
+        late._send = send
+        with pytest.raises(OAuthLoginUnavailable):
+            await late.call()
+        assert injected
+        assert not any(isinstance(error, OSError) for error in late.handler.errors)
+
+    asyncio.run(run())
+
+
+def test_takeover_resource_retry_releases_the_credential_lock(server, session):
+    async def run() -> None:
+        late = session()
+        assert await late.call() == 200
+        winner = session(can_prompt=False)
+        late.expire()
+        assert await winner.call() == 200
+        entered = asyncio.Event()
+        resume = asyncio.Event()
+        original_send = late._send
+
+        async def send(request: httpx.Request) -> httpx.Response:
+            response = await original_send(request)
+            if str(request.url) == URL and response.status_code == 200:
+                entered.set()
+                await resume.wait()  # a tool call waiting for response headers
+            return response
+
+        late._send = send
+        pending = asyncio.create_task(late.call())
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=2)
+            winner.expire()
+            winner.handler.provider.context.token_expiry_time = 1.0
+            # The first client took over a2 and retried the resource. That
+            # nested yield must pass through the public flow's lock release.
+            assert await asyncio.wait_for(winner.call(), timeout=2) == 200
+        finally:
+            resume.set()
+            assert await asyncio.wait_for(pending, timeout=2) == 200
+        assert server.sent_refresh == ["r1", "r2"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("cancel_at", ["discovery", "refresh"])
+def test_cancelled_httpx_auth_releases_locks_for_the_next_client(
+    server, session, tmp_path: Path, cancel_at
+):
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        close_oauth_provider(first.handler)
+        server.access.clear()
+        cancelled = session(can_prompt=False)
+        entered = asyncio.Event()
+        stopped = asyncio.Event()
+
+        async def send(request: httpx.Request) -> httpx.Response:
+            path = request.url.path
+            at_cancel_point = (
+                ".well-known" in path
+                if cancel_at == "discovery"
+                else path == "/oauth/token"
+            )
+            if at_cancel_point:
+                entered.set()
+                await stopped.wait()
+            return await cancelled._send(request)
+
+        async with httpx.AsyncClient(
+            auth=cancelled.handler.provider, transport=httpx.MockTransport(send)
+        ) as client:
+            pending = asyncio.create_task(client.post(URL))
+            await asyncio.wait_for(entered.wait(), timeout=2)
+            pending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+            assert not cancelled.handler.provider._flow_lock.locked()
+            # Both the same provider and another provider must get the lock.
+            stopped.set()
+            response = await asyncio.wait_for(client.post(URL), timeout=2)
+            assert response.status_code == 200
+            server.access.clear()
+            assert (
+                await asyncio.wait_for(session(can_prompt=False).call(), timeout=2)
+                == 200
+            )
+            path = token_storage_path("srv", URL, config_dir=tmp_path)
+            from gptme.mcp.oauth import _sign_in_lock
+
+            async with _sign_in_lock(path, wait=0.1):
+                pass
+
+    asyncio.run(run())
 
 
 def test_server_hiccup_does_not_end_the_sign_in(server, session):
@@ -811,6 +942,57 @@ def test_missing_scope_after_refresh_requires_authorization(
                 await late.call()
             assert server.browser == 1
         assert server.sent_refresh == (["r1", "r2"] if known_expiry else ["r1"])
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("known_expiry", [True, False])
+@pytest.mark.parametrize("rotate_refresh_token", [True, False])
+def test_refused_refresh_takes_over_external_access_token(
+    server, session, tmp_path: Path, known_expiry, rotate_refresh_token
+):
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        close_oauth_provider(first.handler)
+        late = session(can_prompt=False)
+        assert await late.call() == 200
+        if known_expiry:
+            late.handler.provider.context.token_expiry_time = 1.0
+        server.access.clear()
+        server.return_refresh_token = rotate_refresh_token
+        original_send = late._send
+        superseded = False
+
+        async def send(request: httpx.Request) -> httpx.Response:
+            nonlocal superseded
+            form = parse_qs(request.content.decode())
+            if form.get("grant_type") == ["refresh_token"] and not superseded:
+                superseded = True
+                # An unrelated client wins while our refresh is in flight. Its
+                # server response may rotate only the access token, not r1.
+                tokens = server._tokens().json()
+                if "refresh_token" not in tokens:
+                    tokens["refresh_token"] = "r1"
+                storage = FileTokenStorage(
+                    token_storage_path("srv", URL, config_dir=tmp_path)
+                )
+                storage.issuing_endpoint = f"{AUTH}/oauth/token"
+                await storage.set_tokens(OAuthToken(**tokens))
+                return httpx.Response(
+                    400, json={"error": "invalid_grant"}, request=request
+                )
+            return await original_send(request)
+
+        late._send = send
+        assert await late.call() == 200
+        assert superseded
+        assert server.browser == 1
+        # A takeover with the same refresh token must not blacklist it forever.
+        late.expire()
+        assert await late.call() == 200
+        assert server.sent_refresh == (["r2"] if rotate_refresh_token else ["r1"])
+        assert server.browser == 1
 
     asyncio.run(run())
 
