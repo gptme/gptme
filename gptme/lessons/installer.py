@@ -146,15 +146,16 @@ def _parse_skill_frontmatter(skill_md: Path) -> dict:
         return {}
 
 
-def _set_skill_name(skill_md: Path, metadata_path: Path, name: str) -> bool:
+def _set_skill_name(skill_md: Path, metadata_path: Path, name: str) -> Path:
     """Write ``name`` into the frontmatter of a staged SKILL.md.
 
     Skills are listed and looked up by this field, not by their directory.
-    Returns False if the frontmatter has a form that can't be edited in place.
+    Returns the path to read its metadata from: ``metadata_path`` if there was
+    nothing to change. Raises ValueError if the field can't be edited in place.
     """
     fm = _parse_skill_frontmatter(metadata_path)
     if not isinstance(fm.get("name"), str) or fm["name"] == name:
-        return True  # validation reports a missing or malformed name
+        return metadata_path  # validation reports a missing or malformed name
     head, frontmatter, body = metadata_path.read_bytes().decode("utf-8").split("---", 2)
     field = f"name: {json.dumps(name, ensure_ascii=False)}"
     edited = re.sub(
@@ -169,7 +170,9 @@ def _set_skill_name(skill_md: Path, metadata_path: Path, name: str) -> bool:
     skill_md.unlink()
     skill_md.write_bytes(f"{head}---{edited}---{body}".encode())
     skill_md.chmod(mode)
-    return _parse_skill_frontmatter(skill_md) == {**fm, "name": name}
+    if _parse_skill_frontmatter(skill_md) != {**fm, "name": name}:
+        raise ValueError(f"Can't set the name '{name}' in {skill_md.name}")
+    return skill_md
 
 
 def _sanitize_skill_name(name: str) -> str:
@@ -551,9 +554,15 @@ def _install_local_skill(
             return False, "Skill validation failed:\nMissing SKILL.md file"
         metadata_path = _staged_metadata_path(dest / staged_md.name, dest, staged)
         if name:
-            if not _set_skill_name(staged_md, metadata_path, skill_name):
-                return False, f"Can't set the name '{skill_name}' in {staged_md.name}"
-            metadata_path = staged_md
+            # Discovery reads every spelling of SKILL.md, so rename each of them.
+            for entry in [e for e in staged.iterdir() if e.name.lower() == "skill.md"]:
+                entry_metadata = _staged_metadata_path(dest / entry.name, dest, staged)
+                try:
+                    entry_metadata = _set_skill_name(entry, entry_metadata, skill_name)
+                except ValueError as exc:
+                    return False, str(exc)
+                if entry == staged_md:
+                    metadata_path = entry_metadata
         errors = [
             e
             for e in validate_skill(staged, metadata_path=metadata_path)

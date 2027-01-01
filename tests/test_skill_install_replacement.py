@@ -604,7 +604,10 @@ def test_metadata_link_through_final_name_uses_new_tree(
     assert (dest / "SKILL.md").read_text() == (source / "metadata.md").read_text()
 
 
-def test_final_name_metadata_validation_does_not_read_old_bytes(tmp_path: Path) -> None:
+@pytest.mark.parametrize("override", [None, "demo"])
+def test_final_name_metadata_validation_does_not_read_old_bytes(
+    tmp_path: Path, override: str | None
+) -> None:
     dest, _ = installed_pair(tmp_path)
     source = make_skill(tmp_path / "sources" / "demo", "2")
     (dest / "metadata.md").write_bytes((dest / "SKILL.md").read_bytes())
@@ -614,7 +617,7 @@ def test_final_name_metadata_validation_does_not_read_old_bytes(tmp_path: Path) 
     before = snapshot(dest)
     manifest = installer.get_manifest_path().read_bytes()
 
-    ok, message = installer.install_skill(str(source), force=True)
+    ok, message = installer.install_skill(str(source), name=override, force=True)
 
     assert not ok, message
     assert "Missing required field: description" in message
@@ -832,3 +835,16 @@ def test_name_override_refuses_frontmatter_it_cannot_edit(tmp_path: Path) -> Non
     assert not ok
     assert "Can't set the name 'other'" in message
     assert not (installer.get_skills_dir() / "other").exists()
+
+
+def test_name_override_reaches_every_spelling_of_skill_md(tmp_path: Path) -> None:
+    source = make_skill(tmp_path / "source")
+    if (source / "skill.md").exists():
+        pytest.skip("Requires a case-sensitive filesystem")
+    (source / "skill.md").write_bytes((source / "SKILL.md").read_bytes())
+
+    ok, message = installer.install_skill(str(source), name="other")
+
+    assert ok, message
+    index = LessonIndex([installer.get_skills_dir()])
+    assert {lesson.metadata.name for lesson in index.lessons} == {"other"}
