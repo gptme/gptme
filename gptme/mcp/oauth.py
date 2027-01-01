@@ -770,42 +770,50 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         self, request: httpx.Request
     ) -> AsyncGenerator[httpx.Request, httpx.Response]:
         storage = self.context.storage
-        async with self._flow_lock, AsyncExitStack() as locks:
-            if not self._initialized:
-                await self._initialize()
-            # A working access token needs neither a cache reload nor the
-            # cross-process lock: another session may be waiting for consent
-            # with a replacement registration that has no tokens yet.
-            if not self.context.is_token_valid():
-                if isinstance(storage, FileTokenStorage):
-                    await locks.enter_async_context(_sign_in_lock(storage.path))
-                # Reload before the SDK decides to refresh preemptively: a
-                # newer sign-in may have no refresh token at all.
-                await self._load_stored_sign_in()
-            flow = self._locked_auth_flow(request)
-            try:
-                next_request = await flow.__anext__()
-                while True:
-                    if next_request is request:
-                        # Token writes are complete. Never hold the credential
-                        # lock while a tool call waits for response headers.
-                        await locks.aclose()
-                    response = yield next_request
-                    if next_request is request and (
-                        response.status_code == 401
-                        or (
-                            response.status_code == 403
-                            and extract_field_from_www_auth(response, "error")
-                            == "insufficient_scope"
-                        )
-                    ):
-                        if isinstance(storage, FileTokenStorage):
-                            await locks.enter_async_context(_sign_in_lock(storage.path))
-                    next_request = await flow.asend(response)
-            except StopAsyncIteration:
-                return
-            finally:
-                await flow.aclose()
+        try:
+            async with self._flow_lock, AsyncExitStack() as locks:
+                if not self._initialized:
+                    await self._initialize()
+                # A working access token needs neither a cache reload nor the
+                # cross-process lock: another session may be waiting for consent
+                # with a replacement registration that has no tokens yet.
+                if not self.context.is_token_valid():
+                    if isinstance(storage, FileTokenStorage):
+                        await locks.enter_async_context(_sign_in_lock(storage.path))
+                    # Reload before the SDK decides to refresh preemptively: a
+                    # newer sign-in may have no refresh token at all.
+                    await self._load_stored_sign_in()
+                flow = self._locked_auth_flow(request)
+                try:
+                    next_request = await flow.__anext__()
+                    while True:
+                        if next_request is request:
+                            # Token writes are complete. Never hold the credential
+                            # lock while a tool call waits for response headers.
+                            await locks.aclose()
+                        response = yield next_request
+                        if next_request is request and (
+                            response.status_code == 401
+                            or (
+                                response.status_code == 403
+                                and extract_field_from_www_auth(response, "error")
+                                == "insufficient_scope"
+                            )
+                        ):
+                            if isinstance(storage, FileTokenStorage):
+                                await locks.enter_async_context(
+                                    _sign_in_lock(storage.path)
+                                )
+                        next_request = await flow.asend(response)
+                except StopAsyncIteration:
+                    return
+                finally:
+                    await flow.aclose()
+        except (OAuthFlowError, OSError) as e:
+            # The MCP transport hides these failures behind cancellation, even
+            # when initialization or acquiring the sign-in lock fails first.
+            self._errors.append(e)
+            raise
 
     async def _locked_auth_flow(
         self, request: httpx.Request
@@ -881,10 +889,6 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
             except StopAsyncIteration:
                 if not (refreshed and refused):
                     return
-            except (OAuthFlowError, OSError) as e:
-                # OSError: token storage failed (e.g. EIO while saving a refresh).
-                self._errors.append(e)
-                raise
             finally:
                 if holds_lock:  # not when cancelled while another request has it
                     self._refresh_on_401 = self._refreshing = False

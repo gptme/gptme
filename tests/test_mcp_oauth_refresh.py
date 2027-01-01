@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 from gptme.mcp.oauth import (
     FileTokenStorage,
     OAuthLoginUnavailable,
+    StaticOAuthClient,
     build_oauth_provider,
     close_oauth_provider,
     token_storage_path,
@@ -168,10 +169,12 @@ class FakeServer:
 class Session:
     """One gptme process using the MCP server."""
 
-    def __init__(self, server: FakeServer, config: Path, can_prompt=True) -> None:
+    def __init__(
+        self, server: FakeServer, config: Path, can_prompt=True, *, timeout: float = 10
+    ) -> None:
         self.server = server
         handler = build_oauth_provider(
-            "srv", URL, config_dir=config, can_prompt=can_prompt, timeout=10
+            "srv", URL, config_dir=config, can_prompt=can_prompt, timeout=timeout
         )
         assert handler is not None
         self.handler = handler
@@ -210,8 +213,8 @@ def session(server: FakeServer, tmp_path: Path):
     """Start sessions that share one config folder."""
     started: list[Session] = []
 
-    def start(can_prompt: bool = True) -> Session:
-        started.append(Session(server, tmp_path, can_prompt))
+    def start(can_prompt: bool = True, *, timeout: float = 10) -> Session:
+        started.append(Session(server, tmp_path, can_prompt, timeout=timeout))
         return started[-1]
 
     yield start
@@ -728,9 +731,8 @@ def test_refresh_token_never_goes_to_another_sign_in_server(
         server.names_other_server = True
         # A person asked to sign in at the other server declines.
         monkeypatch.setattr("gptme.mcp.oauth.webbrowser.open", lambda url: False)
-        late = session(can_prompt)
-        late.handler.receiver.timeout = 0.5
-        with pytest.raises((OAuthLoginUnavailable, OAuthFlowError, TimeoutError)):
+        late = session(can_prompt, timeout=0.1)
+        with pytest.raises((OAuthLoginUnavailable, OAuthFlowError)):
             await asyncio.wait_for(late.call(), 5)
         assert server.misdelivered == []
         assert server.sent_refresh == []
@@ -813,5 +815,75 @@ def test_running_session_signs_in_again_when_its_saved_sign_in_is_lost(
         assert await asyncio.wait_for(first.call(), 5) == 200
         assert server.misdelivered == []
         assert server.browser == 2
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("known_expiry", [True, False])
+def test_sign_in_lock_failure_is_recorded_before_and_after_a_challenge(
+    server, session, tmp_path: Path, known_expiry
+):
+    """The transport needs the real error, including when reacquiring on 401."""
+
+    async def run() -> None:
+        running = session()
+        assert await running.call() == 200
+        running.expire()
+        if not known_expiry:
+            running.handler.provider.context.token_expiry_time = None
+        path = token_storage_path("srv", URL, config_dir=tmp_path)
+        lock = path.with_name(f".{path.name}.sign-in.lock")
+        lock.chmod(0o400)
+        try:
+            with pytest.raises(PermissionError) as caught:
+                await asyncio.wait_for(running.call(), 2)
+            assert caught.value.filename == str(lock)
+            assert running.handler.errors == [caught.value]
+            assert server.sent_refresh == []
+        finally:
+            lock.chmod(0o600)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("initialized", [True, False])
+def test_static_client_write_failure_is_recorded_during_initialization_or_reload(
+    server, tmp_path: Path, initialized
+):
+    """A configured client may write both in SDK initialization and a reload."""
+
+    async def run() -> None:
+        handler = build_oauth_provider(
+            "srv",
+            URL,
+            config_dir=tmp_path,
+            can_prompt=False,
+            static_client=StaticOAuthClient("configured-client", 4321),
+        )
+        assert handler is not None
+        storage = handler.provider.context.storage
+        assert isinstance(storage, FileTokenStorage)
+        path = storage.path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock = path.with_name(f".{path.name}.lock")
+        try:
+            if initialized:
+                await handler.provider._initialize()
+                # Force a configured-client record write on the next reload.
+                path.unlink()
+            lock.touch(exist_ok=True)
+            lock.chmod(0o400)
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(server), auth=handler.provider
+            ) as client:
+                with pytest.raises(PermissionError) as caught:
+                    await client.post(URL, json={"hello": 1})
+            assert caught.value.filename == str(lock)
+            assert handler.errors == [caught.value]
+            assert server.browser == 0
+            assert server.sent_refresh == []
+        finally:
+            lock.chmod(0o600)
+            close_oauth_provider(handler)
 
     asyncio.run(run())
