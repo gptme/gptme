@@ -57,6 +57,9 @@ def summarizer_input():
 @pytest.fixture
 def logs(tmp_path: Path, monkeypatch) -> Path:
     monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
+    # These tests search from outside, as the command does, not from within the
+    # chat they have just written.
+    monkeypatch.setattr(LogManager, "get_current_log", classmethod(lambda _cls: None))
     return get_logs_dir()
 
 
