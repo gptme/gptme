@@ -446,8 +446,8 @@ class FileTokenStorage(TokenStorage):
             reason = os.strerror(e.errno) if e.errno else str(e)
             raise OSError(
                 e.errno,
-                f"the saved MCP sign-in could not be read ({reason}); it was "
-                "kept and no new sign-in was started, as this is often brief: "
+                f"the saved MCP sign-in could not be read ({reason}); the cache "
+                "was left unchanged and no new sign-in was started: "
                 "try again, and check the file if it keeps failing",
                 str(self.path),
             ) from e

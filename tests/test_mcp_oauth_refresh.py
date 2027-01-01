@@ -1477,6 +1477,60 @@ class _FlakyRead:
         return False
 
 
+@pytest.mark.parametrize("renewed_elsewhere", [True, False])
+@pytest.mark.parametrize("can_prompt", [True, False])
+@pytest.mark.parametrize("running", [True, False])
+def test_read_error_after_refused_refresh_keeps_the_cache_not_a_usable_sign_in(
+    server, session, tmp_path: Path, monkeypatch, running, can_prompt, renewed_elsewhere
+):
+    """A refused token is not usable, but an unreadable replacement may be."""
+
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        path = token_storage_path("srv", URL, config_dir=tmp_path)
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        s = session(can_prompt)
+        if running:
+            assert await s.call() == 200
+        first.expire()
+        flaky = _FlakyRead(monkeypatch, path, "_take_over_renewed_sign_in")
+        flaky.fail = 1_000_000
+        server.refresh_status = 400
+
+        def refused() -> None:
+            if renewed_elsewhere:
+                # Another process spent r1 and saved its replacement while this
+                # process's refresh was in flight. Its answer arrives as a 400.
+                saved["tokens"] = server._tokens().json()
+                path.write_text(json.dumps(saved), encoding="utf-8")
+
+        server.on_refresh = refused
+        with pytest.raises(OSError, match="cache was left unchanged") as failed:
+            await s.call()
+        assert s.handler.last_error is failed.value
+        assert "no new sign-in was started" in str(failed.value)
+        assert "it was kept" not in str(failed.value)
+        assert flaky.failed > 1
+        assert json.loads(path.read_text(encoding="utf-8")) == saved
+        assert server.sent_refresh == ["r1"]
+        assert (server.browser, server.registered) == (1, 1)
+
+        flaky.fail = 0
+        if renewed_elsewhere or can_prompt:
+            assert await s.call() == 200
+        else:
+            with pytest.raises(OAuthLoginUnavailable):
+                await s.call()
+        # Never resubmit the refused token; reuse a replacement if there is one,
+        # otherwise ask for a new sign-in only after the cache can be read.
+        assert server.sent_refresh == ["r1"]
+        assert server.browser == (2 if can_prompt and not renewed_elsewhere else 1)
+        assert server.misdelivered == []
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("failures", [1, 2])
 @pytest.mark.parametrize("can_prompt", [True, False])
 @pytest.mark.parametrize("running", [True, False])
