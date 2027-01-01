@@ -131,6 +131,7 @@ def test_many_words_before_git_rm_are_read_quickly(words: str) -> None:
         "rm -rf '~'",
         'rm -rf "~" ./~ \\~',
         "rm -rf '$HOME' '*'",
+        'rm -rf "\\$HOME" "\\${HOME}"/* \\$HOME {build,"\\$HOME"}',
         # a quoted character behind `~` makes it an ordinary name
         "rm -rf ~\\* ~'*' ~'$'/x",
         'rm -rf ~"*" ~"?"/*',
@@ -153,9 +154,27 @@ def test_deleting_something_else_is_allowed(command: str) -> None:
 @pytest.mark.parametrize("word", ["{a,b}" * 20, "{a," * 20 + "}" * 20, "{" * 50_000])
 def test_many_braces_are_read_quickly(word: str) -> None:
     start = time.perf_counter()
-    assert denylist.detect(f"rm -rf {word}{'x' * 9000} " * 5) is None
+    assert denylist.detect(f"rm {word}{'x' * 9000} " * 5) is None
     assert time.perf_counter() - start < 5
     assert denylist.detect(f"rm -rf {word} ~")
+
+
+@pytest.mark.parametrize(
+    "word",
+    [
+        "{~," + "x" * 10_001 + "}",
+        "{~," + "{}," * 20 + "x}",
+        "{" + "{a,b}" * 15 + ",~}",
+    ],
+    ids=["long", "many", "large"],
+)
+def test_braces_too_large_to_read_are_denied(word: str) -> None:
+    assert denylist.detect(f"rm -rf {word}")
+
+
+def test_many_braces_that_are_not_expanded_are_allowed() -> None:
+    quoted = "'" + "{" * 30 + "'"
+    assert denylist.detect("rm -rf build/" + "${x}" * 30 + quoted) is None
 
 
 @pytest.mark.parametrize("words", ["rm a ", "git rm -r ", "rm -rf '"])

@@ -41,7 +41,8 @@ _BRACE_TOKEN_RE = re.compile(
     r"""\$\{[^}]*\}|[{},]|(?:\\.|'[^']*'|"(?:[^"\\]|\\.)*"|[^{},\\'"$])+|.""",
     re.DOTALL,
 )
-# Far more than a real command needs. A crafted one must not take all time and memory.
+# Far more than a real command needs. A crafted one must not take all time and memory:
+# beyond this it is not read, and refused.
 _MAX_EXPANDED_CHARS, _MAX_BRACES, _MAX_BRACE_WORD = 100_000, 20, 10_000
 
 
@@ -52,14 +53,21 @@ def _joined(starts: list[str], ends: list[str]) -> list[str]:
         words.append(a + b)
         chars += len(a) + len(b) + 1
         if chars > _MAX_EXPANDED_CHARS:
-            break
+            raise OverflowError
     return words
 
 
 def _expand_braces(word: str) -> list[str]:
-    """The words that bash makes of one: `~/{tmp,}` is `~/tmp` and `~/`."""
-    if not 0 < word.count("{") <= _MAX_BRACES or len(word) > _MAX_BRACE_WORD:
+    """The words that bash makes of one: `~/{tmp,}` is `~/tmp` and `~/`.
+
+    Raises OverflowError if that is too much to read."""
+    if "{" not in word:
         return [word]
+    if len(word) > _MAX_BRACE_WORD:
+        raise OverflowError
+    tokens = _BRACE_TOKEN_RE.findall(word)
+    if tokens.count("{") > _MAX_BRACES:
+        raise OverflowError
     # For the word and each brace still open: its parts between commas, expanded.
     levels = [[[""]]]
 
@@ -74,7 +82,7 @@ def _expand_braces(word: str) -> list[str]:
             words = _joined(words, [end])
         levels[-1][-1] = _joined(levels[-1][-1], words)
 
-    for token in _BRACE_TOKEN_RE.findall(word):
+    for token in tokens:
         if token == "{":
             levels.append([[""]])
         elif token == "," and len(levels) > 1:
@@ -95,7 +103,9 @@ def _unquote(word: str) -> str:
     def piece(match: re.Match[str]) -> str:
         text = match[0]
         if text[0] == '"':
-            return re.sub(r"[~*?\[{]", "\0", re.sub(r"\\(.)", r"\1", text[1:-1]))
+            # `$HOME` is still the variable in here, `\$HOME` is not.
+            text = re.sub(r"\\(.)", lambda m: m[1].replace("$", "\0"), text[1:-1])
+            return re.sub(r"[~*?\[{]", "\0", text)
         if text[0] == "'":
             return re.sub(r"[~*?\[{$]", "\0", text[1:-1])
         if text[0] == "\\":
@@ -134,7 +144,11 @@ def _words(cmd: str, pos: int) -> Iterator[tuple[str, int]]:
     while match := _WORD_RE.match(cmd, pos):
         pos = match.end()
         if match["word"]:
-            for word in _expand_braces(match["word"]):
+            try:
+                words = _expand_braces(match["word"])
+            except OverflowError:
+                words = ["/"]  # it may hide anything, so expect the worst
+            for word in words:
                 yield _unquote(word), pos
 
 
