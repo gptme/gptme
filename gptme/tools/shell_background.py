@@ -19,9 +19,11 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Generator
+from contextlib import nullcontext
 from contextvars import copy_context
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -2025,18 +2027,15 @@ def complete_adopted_job(
         _notify_completion(job)
 
 
-_SHELL_STATE_ENV = "__GPTME_SHELL_STATE"
-# Linux refuses a single environment string of 128 KiB or more, Windows one of
-# 32,767 characters or more.
-MAX_SHELL_STATE_BYTES = 30_000 if _is_windows else 120_000
-# Replaces the inherited environment, so that a variable the shell has unset is
-# gone here too. Bash's own readonly variables refuse the assignment, silently.
+# Run before the command of a job that gets a shell's variables on its stdin.
+# They replace the inherited environment, so that a variable the shell has unset
+# is gone here too. Bash's own readonly variables refuse the assignment, silently.
 # SECONDS is the one special variable whose old value would mislead a job.
 _RESTORE_SHELL_STATE = (
-    f"__gptme_state=${_SHELL_STATE_ENV}; "
+    "IFS= builtin read -r -d '' __gptme_state; builtin exec </dev/null; "
     '{ builtin unset $(builtin compgen -e); builtin eval "$__gptme_state"; '
     'SECONDS=0; builtin cd -- "$PWD" || builtin cd -P .; '
-    f"builtin unset {_SHELL_STATE_ENV} ${{!__gptme_@}}; }} 2>/dev/null\n"
+    "builtin unset ${!__gptme_@}; } 2>/dev/null\n"
 )
 
 
@@ -2050,8 +2049,7 @@ def start_background_job(
 
     ``shell_state`` is the output of ``declare -p`` in the shell whose variables
     and working directory the job starts with (see ``ShellSession.variables``).
-    It can have at most ``MAX_SHELL_STATE_BYTES``. Without it, the job inherits
-    those of the gptme process.
+    Without it, the job inherits those of the gptme process.
     """
     conversation_id = _current_conversation_id()
 
@@ -2073,21 +2071,21 @@ def start_background_job(
     # the pinned session workspace, never ``cwd``: binding the live cwd lets
     # ``cd /home`` widen the sandbox to the host's real /home.
     shell_cmd, env = sandbox_shell_cmd(shell_cmd)
-    if shell_state:
-        # In the environment, not the script: `ps` shows arguments to everyone.
-        env = {
-            **(os.environ if env is None else env),
-            _SHELL_STATE_ENV: shell_state,
-        }
-    process = subprocess.Popen(
-        shell_cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        stdin=subprocess.DEVNULL,
-        cwd=cwd,
-        env=env,
-        **popen_kwargs,
-    )
+    # A file without a name: `ps` shows arguments to everyone, firejail refuses
+    # long environment strings, and a pipe could block on its buffer.
+    with tempfile.TemporaryFile() if shell_state else nullcontext() as stdin:
+        if stdin is not None and shell_state:
+            stdin.write(shell_state.encode("utf-8", "surrogateescape"))
+            stdin.seek(0)
+        process = subprocess.Popen(
+            shell_cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL if stdin is None else stdin,
+            cwd=cwd,
+            env=env,
+            **popen_kwargs,
+        )
     if _is_windows:  # pragma: no cover - Windows only
         track_process_tree(process)
     # A subprocess subagent's parent records the group so it can force the

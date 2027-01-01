@@ -173,10 +173,24 @@ def test_starting_a_job_leaves_the_foreground_as_it_was(
     )
 
 
-def test_variables_too_large_for_a_job_are_not_dropped_silently(
+def test_a_job_has_no_trace_of_how_it_got_the_variables(
     foreground: ShellSession,
 ) -> None:
+    """Firejail refuses to start with an environment string over about 4 KB."""
+    foreground.run("printf -v BIG '%200000s' x", output=False)
+    out, err = _run_in_background(
+        "echo \"${#BIG}\"; cat; env | awk 'length > 4000' | wc -l"
+    )
+    assert (out.split(), err) == (["200000", "0"], "")
+
+
+def test_variables_too_large_to_pass_on(
+    foreground: ShellSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The job says so, and the foreground survives: its output cap kills."""
+    monkeypatch.setenv("GPTME_SHELL_MAX_OUTPUT_BYTES", "100000")
     foreground.run("SMALL=1; printf -v BIG '%200000s' x", output=False)
+    pid = foreground.process.pid
     call = {"command": 'echo "${SMALL-unset}"', "background": "true"}
     message = next(iter(execute_shell(None, None, call))).content
     assert "variables could not be passed on" in message
@@ -185,3 +199,5 @@ def test_variables_too_large_for_a_job_are_not_dropped_silently(
     assert job._reader_thread is not None
     job._reader_thread.join(timeout=5)
     assert job.get_output() == ("unset\n", "")
+    assert foreground.process.pid == pid
+    assert foreground.run('echo "$SMALL"', output=False) == (0, "1", "")

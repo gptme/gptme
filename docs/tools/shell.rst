@@ -56,20 +56,10 @@ There are three distinct ways for work to continue in the background:
   ``firejail`` sandbox, recovery applies to the Bash inside the sandbox, not
   the wrapper process.
 
-Make explicit background calls self-contained. Use an absolute directory and
-``&&`` so a failed ``cd`` cannot run tests in the wrong checkout. Set required
-variables in that same call and verify a project marker or Git root before
-running a build/test command. For a disposable worktree, a harmless check is:
+Variables larger than 1 MB in total are not passed on. The job then starts with
+the environment of the gptme process, and the start message says so.
 
-.. code-block:: bash
-
-    cd -- /absolute/path/to/disposable-worktree &&
-      test -f pyproject.toml &&
-      git rev-parse --show-toplevel
-
-Do not set a path variable in one foreground call and assume it exists in a
-later explicit background call. Files remain shared; shell process state does
-not. Managed jobs report their completion automatically, and are stopped when
+Managed jobs report their completion automatically, and are stopped when
 the gptme session ends: start an app that should outlive it in another terminal.
 Control them with the
 :doc:`jobs <jobs>` tool (``job_output``, ``job_wait``, ``job_stop``,

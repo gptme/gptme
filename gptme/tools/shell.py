@@ -146,7 +146,6 @@ from .base import (
 )
 from .pruner import plan_tool_output_prune
 from .shell_background import (
-    MAX_SHELL_STATE_BYTES,
     BackgroundJob,
     _current_conversation_id,
     _legacy_pointer_shown,
@@ -899,17 +898,24 @@ class ShellSession:
         atexit.register(self.close)
 
     def variables(self) -> str | None:
-        """Return the shell's variables as ``declare`` commands, if it is alive.
+        """Return the shell's variables as ``declare`` commands.
 
-        Don't call it while a command runs in this shell.
+        None if the shell has ended or they are larger than 1 MB. Don't call it
+        while a command runs in this shell.
         """
         if self.process.poll() is not None:
             return None
-        # The second command keeps `$_` as the user's last command left it.
+        # Output over the byte cap would kill the shell, so Bash looks at the size.
+        limit = min(1_000_000, _get_max_output_bytes() // 2)
+        # The last command keeps `$_` as the user's last command left it.
         rc, out, _ = self.run(
-            'builtin declare -p; builtin : "${__gptme_last_arg:-}"', output=False
+            "(__gptme_state=$(builtin declare -p); LC_ALL=C; "
+            f'builtin test "${{#__gptme_state}}" -le {limit} && '
+            "builtin printf '%s\\n' \"$__gptme_state\"); "
+            'builtin : "${__gptme_last_arg:-}"',
+            output=False,
         )
-        return out if rc == 0 else None
+        return out if rc == 0 and out else None
 
     def get_cwd(self) -> Path:
         """Return the persistent shell's effective working directory."""
@@ -4948,8 +4954,7 @@ def execute_shell(
         if background:
             state = get_shell().variables()
             state_note = ""
-            if state is None or len(state.encode()) > MAX_SHELL_STATE_BYTES:
-                state = None
+            if state is None:
                 state_note = (
                     "The foreground shell's variables could not be passed on "
                     "(too large, or the shell has ended): this job has those "
