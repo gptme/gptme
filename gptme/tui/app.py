@@ -148,6 +148,7 @@ from ..util.terminal import (
 )
 from ..util.tokens import len_tokens
 from ..util.unrun_results import correction_after_step
+from .gc_policy import TurnGC
 from .statusline import LogStats, build_payload, run_statusline
 from .work import (
     _build_work_sections,
@@ -4044,7 +4045,8 @@ class GptmeApp(App):
         # a queued prompt's widget, popped from the queue and waiting to be
         # replaced in place by the user message it becomes
         self._delivered_widget: Widget | None = None
-        self.generating = False
+        self._turn_gc = TurnGC()
+        self._generating = False
         # While a form asks for a secret, Enter doesn't send the message: between
         # two of its questions no dialog is open, and a password typed then lands
         # in the composer. A set, because forms from two threads can overlap.
@@ -4535,9 +4537,35 @@ class GptmeApp(App):
         # Retry the mount-time inbox; busy/modal/shutdown guards still apply.
         await self._deliver_notifications()
 
+    @property
+    def generating(self) -> bool:
+        return self._generating
+
+    @generating.setter
+    def generating(self, value: bool) -> None:
+        self._generating = value
+        # Full garbage collections stall typing for ~0.5 s each in a long
+        # conversation: keep them out of a turn, run one after it (#7857).
+        if value:
+            self._turn_gc.turn_started()
+        else:
+            self._turn_gc.turn_ended()
+            self._gc_tick_later(self._turn_gc.idle)
+
+    def _gc_tick_later(self, delay: float) -> None:
+        if self._quitting or not self.is_running:
+            return
+        self.set_timer(delay, self._gc_tick)
+
+    def _gc_tick(self) -> None:
+        wait = self._turn_gc.collect_if_idle()
+        if wait is not None:
+            self._gc_tick_later(wait)
+
     async def on_event(self, event: events.Event) -> None:
         if isinstance(event, (events.Key, events.MouseDown)):
             self.pressed_at = event.time
+            self._turn_gc.note_input()
         # A click can land on a widget removed since the last frame (e.g. the
         # "Generating…" placeholder on interrupt). Textual would start a text
         # selection in its parent, which is None, and crash: drop the click.
@@ -4553,6 +4581,7 @@ class GptmeApp(App):
             with contextlib.suppress(OSError):
                 self._driver.write(POP_TITLE)
         self._quitting = True
+        self._turn_gc.close()
         self._unsubscribe_notifications()
         self._restore_inline_resize_handler()
         self._interrupt_event.set()
