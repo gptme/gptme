@@ -164,8 +164,17 @@ def _print_summary(log_manager: "LogManager", context: str | None = None) -> Non
     messages = log_manager.log.messages
     if context:
         messages = [Message("system", context), *messages]
+    # One chat that can't be summarized (a rate limit, a cut-off answer) must not
+    # take the rest of the listing with it.
+    try:
+        summary = summarize(messages).content
+    except Exception as e:
+        logger.debug("Failed to summarize %s", log_manager.logdir, exc_info=True)
+        reason = strip_terminal_controls(str(e)) or type(e).__name__
+        print(f"\n    Summary failed: {_clip(reason, 300, 60)}\n")
+        return
     # The model may repeat escape sequences from tool output in the conversation.
-    summary = strip_terminal_controls(summarize(messages).content)
+    summary = strip_terminal_controls(summary)
     print(
         f"\n    Summary:\n{textwrap.indent(summary, '    > ', predicate=lambda _: True)}"
     )
@@ -325,7 +334,9 @@ def search_chats(
             )
             print(f"     {match_str}")
         if include_summary:
-            _print_summary(result["log_manager"], _matches_context(query, matches))
+            # With no matches shown, the summary still has to say what was found.
+            noted = matches or result["matching_messages"][:1]
+            _print_summary(result["log_manager"], _matches_context(query, noted))
 
 
 # ---------------------------------------------------------------------------

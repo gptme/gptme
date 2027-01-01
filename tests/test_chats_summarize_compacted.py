@@ -5,6 +5,7 @@ long input. These chats are long enough for that truncation to apply, so what
 reaches the model is checked, not just what the summary call was given.
 """
 
+import json
 from pathlib import Path
 from unittest.mock import patch
 
@@ -300,3 +301,52 @@ def test_no_summary_output_is_unchanged(logs, summarizer_input):
     assert summarizer_input == []
     assert "Summary:" not in search + listing
     assert "Match 1 (message 8, user)" in search
+
+
+def test_search_summary_receives_the_match_when_no_matches_are_shown(
+    logs, summarizer_input
+):
+    _compacted(logs)
+    out = _run("search", "zebracode-42", "--summarize", "--matches", "0")
+    assert "Match 1" not in out
+    [sent] = summarizer_input
+    assert "[message 8, user] the db is zebracode-42" in sent
+
+
+@pytest.mark.parametrize("args", [("list",), ("search", "topic")])
+def test_one_failed_summary_does_not_end_the_listing(logs, args):
+    for name in ("one", "two", "three"):
+        m = LogManager.load(logs / name, create=True)
+        m.append(Message("user", f"topic {name}", quiet=True))
+        m.write()
+
+    def flaky(content: str) -> str:
+        if "topic two" in content:
+            raise RuntimeError("rate limit\x1b[31m reached")
+        return "- a summary"
+
+    _summarize_helper.cache_clear()
+    with (
+        patch("gptme.init.init"),
+        patch("gptme.llm._summarize_str", side_effect=flaky),
+    ):
+        out = _run(*args, "--summarize")
+    _summarize_helper.cache_clear()
+    assert out.count("- a summary") == 2
+    assert out.count("Summary failed: rate limit") == 1
+    assert "\x1b" not in out
+    assert all(name in out for name in ("one", "two", "three"))
+
+
+@pytest.mark.parametrize("args", [("list",), ("search", "topic")])
+def test_json_says_that_summaries_are_left_out(logs, summarizer_input, args):
+    m = LogManager.load(logs / "one", create=True)
+    m.append(Message("user", "topic one", quiet=True))
+    m.write()
+    result = CliRunner().invoke(main, ["chats", *args, "--json", "--summarize"])
+    assert result.exit_code == 0
+    assert "--summarize is not supported with --json" in result.stderr
+    assert [c["id"] for c in json.loads(result.stdout)] == ["one"]
+    assert summarizer_input == []
+    plain = CliRunner().invoke(main, ["chats", *args, "--json"])
+    assert "not supported" not in plain.stderr
