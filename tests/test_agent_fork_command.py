@@ -17,6 +17,8 @@ import pytest
 
 from gptme.agent.workspace import (
     DEFAULT_FORK_SCRIPT,
+    DestinationExistsError,
+    PartialCreateError,
     WorkspaceError,
     create_workspace_from_template,
     detect_workspaces,
@@ -318,7 +320,7 @@ def test_without_a_fork_script_an_empty_directory_is_refused_before_cloning(
     dest.mkdir()
     with (
         patch("gptme.agent.workspace.subprocess.run") as run,
-        pytest.raises(WorkspaceError, match="already exists"),
+        pytest.raises(DestinationExistsError, match="use a path that doesn't exist"),
     ):
         create_workspace_from_template(dest, "test-agent", fork_command=None)
     run.assert_not_called()
@@ -362,7 +364,7 @@ def test_without_a_fork_script_files_saved_meanwhile_are_kept(
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs a #!/bin/sh script")
 def test_a_failed_create_deletes_nothing_in_the_users_directory(
-    tmp_path: Path, template: Path, caplog
+    tmp_path: Path, template: Path
 ):
     dest = tmp_path / "new-agent"
     dest.mkdir()
@@ -373,11 +375,23 @@ def test_a_failed_create_deletes_nothing_in_the_users_directory(
         script.read_text().replace("[ ! -e fail ]", 'echo mine > "$1/notes"; exit 1')
     )
 
-    with pytest.raises(WorkspaceError, match="Fork command failed"):
+    with pytest.raises(PartialCreateError, match="Fork command failed") as exc:
         _create_in(dest, template, DEFAULT_FORK_SCRIPT)
 
     assert (dest / "notes").read_text() == "mine\n"
-    assert "Empty it before you try again" in caplog.text
+    # the caller gets the guidance, not only the server log
+    assert exc.value.path == dest
+    assert f"{dest} still has files" in str(exc.value)
+    assert "Empty it, then try again" in str(exc.value)
+    with pytest.raises(WorkspaceError, match="not an empty directory") as retry:
+        create_workspace_from_template(
+            dest,
+            "test-agent",
+            template_repo=str(template),
+            fork_command=DEFAULT_FORK_SCRIPT,
+        )
+    assert "empty it, then try again" in str(retry.value)
+    assert (dest / "notes").read_text() == "mine\n"
     assert not list(tmp_path.glob(".*")), "the claim would block every retry"
 
 
@@ -386,7 +400,7 @@ def test_a_failed_clone_leaves_an_empty_directory_ready_for_a_retry(
 ):
     dest = tmp_path / "new-agent"
     dest.mkdir()
-    with pytest.raises(WorkspaceError, match="Failed to clone"):
+    with pytest.raises(WorkspaceError, match="Failed to clone") as exc:
         create_workspace_from_template(
             dest,
             "test-agent",
@@ -394,6 +408,8 @@ def test_a_failed_clone_leaves_an_empty_directory_ready_for_a_retry(
             fork_command=DEFAULT_FORK_SCRIPT,
         )
     assert list(dest.iterdir()) == []
+    assert not isinstance(exc.value, PartialCreateError)
+    assert "try again" not in str(exc.value)
     assert "try again" not in caplog.text
 
 

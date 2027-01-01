@@ -62,6 +62,39 @@ class WorkspaceError(Exception):
     """Error during workspace creation or management."""
 
 
+class DestinationExistsError(WorkspaceError):
+    """Something at the destination is in the way, so nothing was created."""
+
+
+class PartialCreateError(WorkspaceError):
+    """A create into the user's own directory failed and left files there.
+
+    Nothing in that directory is deleted, because the user may have saved files
+    there meanwhile. The message says what failed and how to retry.
+    """
+
+    def __init__(self, path: Path, cause: str):
+        self.path = path
+        super().__init__(
+            f"{cause.rstrip()}\n{path} still has files from this create. Nothing in it "
+            "was deleted, because you may have saved files there meanwhile. "
+            "Empty it, then try again."
+        )
+
+
+def _destination_taken(path: Path, with_fork_script: bool) -> DestinationExistsError:
+    if not with_fork_script:  # an empty directory is refused too
+        return DestinationExistsError(
+            f"Destination path already exists: {path}. Without a fork script, "
+            "use a path that doesn't exist yet."
+        )
+    return DestinationExistsError(
+        f"Destination path already exists and is not an empty directory: {path}. "
+        "Use a new or empty directory. If an earlier create failed and left "
+        "files there, empty it, then try again."
+    )
+
+
 def parse_fork_script(fork_command: str) -> str:
     """Return the relative script path from an allowlisted fork command.
 
@@ -184,8 +217,9 @@ def create_workspace_from_template(
     """
     path = Path(path).expanduser().resolve()
 
-    if not _can_create_at(path, with_fork_script=bool(fork_command)):
-        raise WorkspaceError(f"Destination path already exists: {path}")
+    with_fork_script = bool(fork_command)
+    if not _can_create_at(path, with_fork_script):
+        raise _destination_taken(path, with_fork_script)
 
     # Validate before cloning so a rejected payload never reaches subprocess.
     fork_script: str | None = None
@@ -204,6 +238,7 @@ def create_workspace_from_template(
     claimed = False
     owns_path = False
     keep_dir = False  # the user made the directory, and may be working in it
+    reported = False  # the caller got a PartialCreateError
     try:
         # Clone template repository
         clone_cmd = [GIT_CMD, "clone"]
@@ -245,8 +280,8 @@ def create_workspace_from_template(
                 f"Another create for {path} is running. If not, remove {claim}"
             ) from None
         claimed = True
-        if not _can_create_at(path, with_fork_script=fork_script is not None):
-            raise WorkspaceError(f"Destination path already exists: {path}")
+        if not _can_create_at(path, with_fork_script):
+            raise _destination_taken(path, with_fork_script)
         keep_dir = path.exists()  # only with a fork script, which fills it
         owns_path = True
 
@@ -287,15 +322,25 @@ def create_workspace_from_template(
         _success = True
         return path
 
-    except subprocess.TimeoutExpired as e:
-        raise WorkspaceError(f"Operation timed out: {e}") from e
+    except Exception as e:
+        err: Exception = e
+        if isinstance(e, subprocess.TimeoutExpired):
+            err = WorkspaceError(f"Operation timed out: {e}")
+        if keep_dir and not _can_create_at(path, with_fork_script=True):
+            # Tell the caller (the API returns only the error), not just the log.
+            reported = True
+            err = PartialCreateError(path, str(err) or type(err).__name__)
+        if err is e:
+            raise
+        raise err from e
     finally:
         # The fork script copies out of the clone, so the clone is left over
         # after a successful run too.
         shutil.rmtree(temp_root, ignore_errors=True)
         if keep_dir and not _success:
             # The user may have put files there meanwhile, so delete nothing.
-            if not _can_create_at(path, with_fork_script=True):
+            # An interrupt (Ctrl-C, Stop) gets no PartialCreateError, so log it.
+            if not reported and not _can_create_at(path, with_fork_script=True):
                 logger.warning(
                     f"{path} has files from the failed create. "
                     "Empty it before you try again."
