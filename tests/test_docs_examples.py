@@ -29,13 +29,19 @@ def _defined_in_source(module: str, name: str) -> bool:
     spec = importlib.util.find_spec(module)
     assert spec and spec.origin
     defined: set[str] = set()
-    for node in ast.walk(ast.parse(Path(spec.origin).read_text(encoding="utf-8"))):
+    todo: list[ast.AST] = list(
+        ast.parse(Path(spec.origin).read_text(encoding="utf-8")).body
+    )
+    while todo:
+        node = todo.pop()
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
             defined.add(node.name)
-        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            continue  # names inside are not module attributes
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
             defined.add(node.id)
         elif isinstance(node, ast.alias):
-            defined.add(node.asname or node.name)
+            defined.add((node.asname or node.name).split(".")[0])
+        todo.extend(ast.iter_child_nodes(node))
     return name in defined
 
 
@@ -62,6 +68,20 @@ def test_names_are_checked_without_optional_dependencies(
         importlib.import_module(module)
     assert _exists(module, "quick_prompt_test")
     assert not _exists(module, "does_not_exist")
+
+
+def test_source_lookup_ignores_names_local_to_a_function(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "localmod.py").write_text(
+        "import os.path\n\ndef f():\n    local = 1\n    import json\n\nTOP = 1\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    assert _defined_in_source("localmod", "f")
+    assert _defined_in_source("localmod", "TOP")
+    assert _defined_in_source("localmod", "os")
+    assert not _defined_in_source("localmod", "local")
+    assert not _defined_in_source("localmod", "json")
 
 
 @pytest.mark.parametrize("doc", DOCS, ids=lambda p: str(p.relative_to(ROOT)))

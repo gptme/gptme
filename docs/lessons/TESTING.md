@@ -125,7 +125,7 @@ def test_keyword_matching():
 
 def test_tool_matching():
     """Lessons should be included when tools are used."""
-    assert "tmux-long-running" in matching("", tools_used=["shell", "tmux"]), \
+    assert "tmux-long-running-processes" in matching("", tools_used=["shell", "tmux"]), \
         "tmux lesson should match when tmux tool is used"
 
 def test_lesson_priority():
