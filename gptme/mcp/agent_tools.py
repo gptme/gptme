@@ -302,9 +302,13 @@ def execute_ask_model(
         )
         return
     except EmptyStreamError as e:
-        # The provider's finish reason, if it reported the reply as empty.
-        empty = e.__cause__
-        if isinstance(empty, EmptyResponseError) and empty.finish_reason != "length":
+        # OpenAI routes give the finish reason; the others only say "cut off".
+        empty = e.__cause__ if isinstance(e.__cause__, EmptyResponseError) else e
+        if isinstance(empty, EmptyResponseError):
+            out_of_tokens = empty.finish_reason == "length"
+        else:
+            out_of_tokens = e.incomplete
+        if not out_of_tokens:
             logger.warning("ask_model failed", exc_info=True)
             yield from _text(f"Error: {type(empty).__name__}: {empty}")
             return

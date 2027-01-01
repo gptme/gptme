@@ -401,6 +401,15 @@ def test_ask_model_reports_reasoning_that_used_up_max_tokens(
     assert "reasoning counts toward max_tokens" in out
 
 
+def test_ask_model_does_not_blame_max_tokens_for_a_finished_empty_reply(
+    monkeypatch,
+) -> None:
+    # Anthropic's empty `end_turn`: more tokens would not help.
+    out = _ask_empty_model(monkeypatch, lambda *a, **kw: ("", {"model": "m"}))
+    assert out.startswith("Error: EmptyStreamError: ")
+    assert "max_tokens" not in out
+
+
 def test_ask_model_reports_other_empty_responses_as_errors(monkeypatch) -> None:
     def filtered(*a, **kw):
         raise EmptyResponseError("content_filter", {"incomplete": True})

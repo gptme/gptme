@@ -1066,6 +1066,48 @@ def test_empty_reply_without_streaming_counts_like_streaming(
     assert record.call_args.kwargs["success"] is success
 
 
+@pytest.mark.parametrize("content", ["", "\n"])
+@pytest.mark.parametrize("native_finish", ["STOP", "MALFORMED_RESPONSE"])
+def test_malformed_empty_reply_without_streaming_is_an_error(
+    monkeypatch: pytest.MonkeyPatch, content: str, native_finish: str
+) -> None:
+    from gptme import llm
+    from gptme.llm.recovery import (
+        EmptyStreamError,
+        empty_reply_ends_turn,
+        empty_reply_is_final,
+    )
+
+    monkeypatch.setattr(llm, "init_llm", lambda *a: None)
+    usage = _chat_usage()
+    usage.completion_tokens = len(content)
+    completion = _completion("gpt-4o", usage)
+    completion.choices[0].message.content = content
+    completion.choices[0].model_extra = {"native_finish_reason": native_finish}
+    _mock_chat_client(monkeypatch, completion)
+    success = native_finish == "STOP"
+    with (
+        patch.object(llm_openai, "record_llm_request") as record,
+        empty_reply_ends_turn(),
+    ):
+        with pytest.raises(EmptyStreamError) as caught:
+            llm._reply_after_hooks(
+                _ANTHROPIC_MSGS,
+                "openai/gpt-4o",
+                False,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+        assert empty_reply_is_final(caught.value) is success
+    record.assert_called_once()
+    assert record.call_args.kwargs["success"] is success
+
+
 def _responses_events(
     output: list[dict[str, Any]],
     output_tokens: int,

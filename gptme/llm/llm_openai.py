@@ -2120,10 +2120,11 @@ def chat(
         metadata = metadata or {"model": model}
         metadata["thought_signatures"] = thought_signatures
 
+    if malformed:
+        metadata = metadata or {"model": model}
+        metadata["native_finish_reason"] = str(native_finish)
+
     if not result:
-        if malformed:
-            metadata = metadata or {"model": model}
-            metadata["native_finish_reason"] = str(native_finish)
         raise EmptyResponseError(choice.finish_reason, metadata)
     return "\n".join(result), metadata
 
