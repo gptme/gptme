@@ -729,13 +729,17 @@ export const ConversationList: FC<Props> = ({
           No conversations found. Start a new conversation to get started.
         </div>
       )}
-      {!isLoading && !isError && hasNoFilteredMatches && !textSearch.hits.length && (
-        <div className="px-2 py-4 text-sm text-muted-foreground">
-          {showStarredOnly && !hasFilter
-            ? 'No starred conversations.'
-            : 'No conversations match your search.'}
-        </div>
-      )}
+      {!isLoading &&
+        !isError &&
+        hasNoFilteredMatches &&
+        !textSearch.hits.length &&
+        !textSearch.isSearching && (
+          <div className="px-2 py-4 text-sm text-muted-foreground">
+            {showStarredOnly && !hasFilter
+              ? 'No starred conversations.'
+              : 'No conversations match your search.'}
+          </div>
+        )}
 
       {/* Render conversations: grouped by date for 'recent' (native + external merged), flat list for other sorts.
           External sessions render independently of the native loading/error state. */}

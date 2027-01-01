@@ -12,6 +12,8 @@ import * as textSearch from '@/hooks/useTextSearch';
 
 // Mock the ApiContext
 const mockDeleteConversation = jest.fn().mockResolvedValue(undefined);
+const mockSearchMessages = jest.fn();
+const mockApiIsConnected$ = observable(false);
 let mockBaseUrl = 'http://localhost:5700';
 const mockGetChatConfig = jest.fn().mockResolvedValue({
   chat: {
@@ -32,6 +34,8 @@ jest.mock('@/contexts/ApiContext', () => ({
   useApi: () => ({
     api: {
       deleteConversation: mockDeleteConversation,
+      searchMessages: mockSearchMessages,
+      isConnected$: mockApiIsConnected$,
       getChatConfig: mockGetChatConfig,
       updateChatConfig: mockUpdateChatConfig,
     },
@@ -106,6 +110,7 @@ describe('ConversationList', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockBaseUrl = 'http://localhost:5700';
+    mockApiIsConnected$.set(false);
     conversations$.set(new Map());
   });
 
@@ -266,6 +271,67 @@ describe('ConversationList', () => {
     expect(screen.getByText('No conversations match your search.')).toBeInTheDocument();
     expect(screen.queryByTestId('conversation-title')).not.toBeInTheDocument();
   });
+
+  it.each([true, false])(
+    'waits for message search before reporting no matches (found: %s)',
+    async (found) => {
+      jest.useFakeTimers();
+      mockApiIsConnected$.set(true);
+      let finishSearch!: (page: { hits: textSearch.TextSearch['hits']; next_cursor: null }) => void;
+      mockSearchMessages.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishSearch = resolve;
+        })
+      );
+      try {
+        renderWithProviders(<ConversationList {...defaultProps} />);
+        fireEvent.change(screen.getByLabelText('Search conversations'), {
+          target: { value: 'boiler' },
+        });
+
+        // The real search hook is still debouncing, with no title or text hits yet.
+        expect(screen.getByText('Searching the messages…')).toBeInTheDocument();
+        expect(screen.queryByText('No conversations match your search.')).not.toBeInTheDocument();
+        expect(mockSearchMessages).not.toHaveBeenCalled();
+
+        await act(async () => jest.advanceTimersByTime(300));
+        expect(mockSearchMessages).toHaveBeenCalledWith('boiler', undefined);
+        expect(screen.getByText('Searching the messages…')).toBeInTheDocument();
+        expect(screen.queryByText('No conversations match your search.')).not.toBeInTheDocument();
+
+        await act(async () => {
+          finishSearch({
+            hits: found
+              ? [
+                  {
+                    id: 'letter',
+                    name: 'Letter to the landlord',
+                    modified: 1,
+                    message_index: 1,
+                    role: 'user',
+                    before: 'The ',
+                    match: 'boiler',
+                    after: ' is broken',
+                  },
+                ]
+              : [],
+            next_cursor: null,
+          });
+        });
+        expect(screen.queryByText('Searching the messages…')).not.toBeInTheDocument();
+        if (found) {
+          expect(
+            screen.getByRole('button', { name: /You: The boiler is broken/ })
+          ).toBeInTheDocument();
+          expect(screen.queryByText('No conversations match your search.')).not.toBeInTheDocument();
+        } else {
+          expect(screen.getByText('No conversations match your search.')).toBeInTheDocument();
+        }
+      } finally {
+        jest.useRealTimers();
+      }
+    }
+  );
 
   it('clears the conversation filter', () => {
     const convs = [
