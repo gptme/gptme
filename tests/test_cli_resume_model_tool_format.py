@@ -461,6 +461,36 @@ def test_cli_profile_file_relative_tools_survive_restart(
 
 @pytest.mark.slow
 @pytest.mark.parametrize(
+    ("profile_tools", "tools"),
+    [
+        (["read", "r*"], "-read"),
+        (["read", "[r]ead"], "-read"),
+        (["read", "hint:read-only"], "-read"),
+        (["+read", "+r*"], "-read"),
+        (["-read"], "+r*"),
+    ],
+)
+def test_cli_profile_rejects_overlapping_exclusion_before_startup(
+    tmp_path: Path, profile_tools: list[str], tools: str
+) -> None:
+    """An unappliable subtraction must fail before starting a conversation."""
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    (profiles / "custom.toml").write_text(
+        'name = "custom"\ndescription = "Exclusion regression"\n'
+        f"tools = {json.dumps(profile_tools)}\n"
+    )
+    result = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "custom", "hi", tools=tools
+    )
+    assert result.returncode == 2, result.stderr
+    assert "Cannot exclude read" in result.stderr
+    assert "selector" in result.stderr
+    assert not (tmp_path / "logs" / "resume-fmt").exists()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
     "tools", [None, "+", "+chats", "+watch", "-shell", "-complete"]
 )
 def test_cli_profile_without_tools_keeps_default_relative_selection(

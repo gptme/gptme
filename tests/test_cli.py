@@ -3359,6 +3359,8 @@ def test_agent_profile_tools_are_the_base_for_tools_option(
         (["+watch"], "-shell", "-shell,+watch"),
         (["+watch"], "-watch", "-watch"),
         (["-shell"], None, "-shell"),
+        (["read", "ch*"], "-read", "ch*"),
+        (["read", "r*"], "-r*", "read"),
     ],
 )
 def test_tools_option_combines_with_a_profile_relative_to_the_defaults(
@@ -3368,6 +3370,24 @@ def test_tools_option_combines_with_a_profile_relative_to_the_defaults(
     from gptme.tools._allowlist import apply_spec_to_profile_tools
 
     assert apply_spec_to_profile_tools(spec, profile_tools) == expected
+
+
+@pytest.mark.parametrize(
+    ("profile_tools", "spec"),
+    [
+        (["read", "hint:read-only"], "-read"),
+        (["read", "./custom.py"], "-read"),
+        (["+read", "+hint:read-only"], "-read"),
+        (["-read"], "+hint:read-only"),
+    ],
+)
+def test_profile_exclusions_reject_selectors_requiring_discovery(
+    profile_tools: list[str], spec: str
+) -> None:
+    from gptme.tools._allowlist import apply_spec_to_profile_tools
+
+    with pytest.raises(ValueError, match="Cannot exclude read: selector"):
+        apply_spec_to_profile_tools(spec, profile_tools)
 
 
 def test_tools_option_with_a_contradictory_profile_is_a_usage_error(

@@ -39,6 +39,9 @@ prompt, not enforced at the tool level.
 
 ``--tools`` changes the profile's tools for a session. ``--tools +chats`` adds to the
 profile's list, ``--tools=-chats`` removes a tool it names, and an exact list replaces it.
+A subtraction is rejected if a surviving glob can still select that tool, or a
+hint or tool-file selector makes its removal uncertain. Use exact tool names in
+that case; the CLI does not silently retain a requested exclusion.
 A profile that omits ``tools`` uses the default tools, so ``+tool`` and ``-tool``
 still add to and remove from the defaults. An explicit ``tools = []`` starts
 with no tools instead. A profile's list can itself be relative to the defaults,

@@ -239,8 +239,8 @@ def apply_spec_to_profile_tools(spec: str | None, profile_tools: list[str]) -> s
     """Resolve a ``+a``/``-a`` spec against a profile's tools.
 
     Raises:
-        ValueError: if the profile's list is invalid, or the spec excludes a tool
-            the list doesn't name.
+        ValueError: if the profile's list is invalid, or an exclusion cannot be
+            applied without a surviving selector potentially re-adding the tool.
     """
     # Returning '' for an empty profile means no tools, not defaults (None).
     base = parse_tool_specs(profile_tools) or ""
@@ -255,6 +255,7 @@ def apply_spec_to_profile_tools(spec: str | None, profile_tools: list[str]) -> s
         out += [t for t in excluded if t not in out]
         extra = [t for t in relative_spec_additions(base) if t not in excluded]
         extra += [t for t in added if t not in extra]
+        _reject_overlapping_profile_exclusions(extra, out)
         if not out:
             return "+" + ",".join(extra)
         return "-" + ",".join([*out, *(f"+{t}" for t in extra)])
@@ -268,7 +269,26 @@ def apply_spec_to_profile_tools(spec: str | None, profile_tools: list[str]) -> s
         )
     tools = [tool for tool in names if tool not in excluded]
     tools += [tool for tool in added if tool not in tools]
+    _reject_overlapping_profile_exclusions(tools, excluded)
     return ",".join(tools)
+
+
+def _reject_overlapping_profile_exclusions(
+    selectors: list[str], excluded: Iterable[str]
+) -> None:
+    for name in excluded:
+        for selector in selectors:
+            # Hints and file exports need discovery to determine their names.
+            # Reject uncertainty rather than start with an ineffective exclusion.
+            if (
+                fnmatchcase(name, selector)
+                or is_hint_pattern(selector)
+                or is_tool_file_path(selector)
+            ):
+                raise ValueError(
+                    f"Cannot exclude {name}: selector {selector!r} may still include it; "
+                    "use exact tool names instead"
+                )
 
 
 def is_hint_pattern(pattern: str) -> bool:
