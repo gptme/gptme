@@ -186,18 +186,19 @@ def set_volume(volume: float):
 
 def stop_audio():
     """Stop audio playback and clear queue."""
-    # Stop any running subprocess audio players
-    stop_system_audio()
-
-    # Stop sounddevice if available
-    stop_sounddevice_audio()
-
-    # Clear queue
+    # Clear the queue first: when its player stops, the playback thread goes on
+    # with the next item.
     while not audio_queue.empty():
         try:
             _audio_task_done(audio_queue.get_nowait())
         except queue.Empty:
             break
+
+    # Stop the system audio player, if one is running
+    stop_system_audio()
+
+    # Stop sounddevice if available
+    stop_sounddevice_audio()
 
 
 def play_audio_data(data: Any, sample_rate: int, block: bool = False):

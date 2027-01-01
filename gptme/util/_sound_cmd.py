@@ -5,6 +5,7 @@ Command-based audio playback using system audio players like paplay and ffplay.
 import logging
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 from typing import TypedDict
 
@@ -26,6 +27,35 @@ AUDIO_PLAYERS: list[AudioPlayer] = [
     },  # FFmpeg player
 ]
 
+# The player that is running now, and how often playback was stopped.
+_player_lock = threading.Lock()
+_player: subprocess.Popen[bytes] | None = None
+_stops = 0
+
+
+def _run_player(cmd: list[str], stops: int) -> tuple[int, bytes] | None:
+    """Run a player to its end, or return None when playback was stopped."""
+    global _player
+
+    with _player_lock:
+        if _stops != stops:
+            return None
+        process = _player = subprocess.Popen(
+            cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
+        )
+    try:
+        # Long enough for a long TTS output
+        _, stderr = process.communicate(timeout=60)
+    except BaseException:
+        process.kill()
+        process.communicate()
+        raise
+    finally:
+        with _player_lock:
+            _player = None
+            stopped = _stops != stops
+    return None if stopped else (process.returncode, stderr)
+
 
 def is_cmd_audio_available() -> bool:
     """Check if audio playback is available via system command-line tools."""
@@ -40,8 +70,10 @@ def play_with_system_command_blocking(file_path: Path, volume: float = 1.0) -> b
         volume: Volume level (0.0 to 1.0)
 
     Returns:
-        True if successfully played, False if all system players failed
+        True if played or stopped by stop_system_audio(), False if all system
+        players failed (the caller may then try another way to play it)
     """
+    stops = _stops
     for player in AUDIO_PLAYERS:
         if not shutil.which(player["cmd"]):
             continue
@@ -66,23 +98,17 @@ def play_with_system_command_blocking(file_path: Path, volume: float = 1.0) -> b
 
             log.debug(f"Playing audio with {player['cmd']}: {' '.join(cmd)}")
 
-            # Run the command with timeout (blocking in background thread)
-            result = subprocess.run(
-                cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                timeout=60,  # 60 second timeout, to account for long TTS outputs
-                check=False,
-            )
-
-            if result.returncode == 0:
+            result = _run_player(cmd, stops)
+            if result is None:
+                log.debug("Audio playback was stopped")
+                return True
+            returncode, stderr = result
+            if returncode == 0:
                 log.debug(f"Successfully played audio with {player['cmd']}")
                 return True
-            log.debug(f"{player['cmd']} failed with return code {result.returncode}")
-            if result.stderr:
-                stderr = result.stderr.decode().strip()
-                if stderr:
-                    log.debug(f"{player['cmd']} stderr: {stderr}")
+            log.debug(f"{player['cmd']} failed with return code {returncode}")
+            if message := stderr.decode(errors="replace").strip():
+                log.debug(f"{player['cmd']} stderr: {message}")
 
         except subprocess.TimeoutExpired:
             log.warning(f"Audio playback with {player['cmd']} timed out")
@@ -92,17 +118,11 @@ def play_with_system_command_blocking(file_path: Path, volume: float = 1.0) -> b
     return False
 
 
-def stop_system_audio():
-    """Stop any running subprocess audio players."""
-    try:
-        subprocess.run(
-            ["pkill", "-x", "paplay"], check=False, capture_output=True, timeout=2
-        )
-        subprocess.run(
-            ["pkill", "-x", "ffplay"], check=False, capture_output=True, timeout=2
-        )
-        subprocess.run(
-            ["pkill", "-x", "afplay"], check=False, capture_output=True, timeout=2
-        )
-    except Exception:
-        pass
+def stop_system_audio() -> None:
+    """Stop the system audio player that gptme started, and no one else's."""
+    global _stops
+
+    with _player_lock:
+        _stops += 1
+        if _player is not None:
+            _player.terminate()
