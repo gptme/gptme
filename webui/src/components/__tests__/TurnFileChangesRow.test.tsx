@@ -99,6 +99,22 @@ test.each([{ compaction_checkpoint_view: '' }, { harness_nudge: true }])(
   }
 );
 
+test('a turn whose prompt was compacted away is the one the chat begins in', () => {
+  const compacted = { ...changes, prompt_compacted: true };
+  const turns = new Map([[Date.parse(changes.message_timestamp), compacted]]);
+  const log: Message[] = [
+    { role: 'system', content: 'Summary so far.' },
+    { role: 'assistant', content: 'done' },
+    { role: 'user', content: 'next', timestamp: '2026-01-01T00:02:00Z' },
+    { role: 'assistant', content: 'nothing changed' },
+  ];
+  expect(turnBefore(turns, log, 2)).toBe(compacted);
+  expect(turnBefore(turns, log, log.length)).toBeUndefined();
+  expect(turnBefore(turns, log, 1)).toBeUndefined();
+  // Older messages are not loaded, so the prompt may be among them.
+  expect(turnBefore(turns, log, 2, false)).toBeUndefined();
+});
+
 test('finds the turn of a message sent from here, which keeps its own time until a reload', () => {
   const turns = new Map([[Date.parse(changes.message_timestamp), changes]]);
   const sent: Message = {

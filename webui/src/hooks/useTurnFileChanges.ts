@@ -30,18 +30,25 @@ export function startsTurn(
   return !isGeneratedPrompt(message) || changesOf(turns, message) !== undefined;
 }
 
-/** The turn that ends right before `index` in the log. */
+/**
+ * The turn that ends right before `index` in the log. `fromStart` is false when
+ * older messages are not loaded.
+ */
 export function turnBefore(
   turns: Map<number, TurnFileChanges>,
   log: readonly Message[],
-  index: number
+  index: number,
+  fromStart = true
 ): TurnFileChanges | undefined {
   if (turns.size === 0) return undefined;
   for (let i = index - 1; i >= 0; i--) {
     const message = log[i];
     if (startsTurn(turns, message)) return changesOf(turns, message);
   }
-  return undefined;
+  // Nothing ends before the first reply, and a partly loaded log hides the prompt.
+  if (!fromStart || !log.slice(0, index).some((message) => message?.role === 'assistant'))
+    return undefined;
+  return [...turns.values()].find((turn) => turn.prompt_compacted);
 }
 
 /** What each turn of a conversation changed in files, reloaded when `version` changes. */

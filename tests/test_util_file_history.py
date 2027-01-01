@@ -423,6 +423,29 @@ def test_undo_after_a_checkpoint_names_every_file_of_the_turn(
     assert "before.txt" in out and "after.txt" in out
 
 
+def test_the_turn_a_compacted_view_begins_in(manager):
+    at_start = file_history.turn_at_view_start
+    first = file_history.turn_id(manager)
+    reply = Message("assistant", "Done.")
+    manager.append(reply)
+    assert at_start(manager) is None  # not compacted
+    manager.append(Message("user", "next"))
+    later = Message("assistant", "Done too.")
+    manager.append(later)
+    second = file_history.turn_id(manager)
+
+    summary = Message("system", "Summary so far.")
+    for name, tail, expected in [
+        ("compacted-001", [later], second),
+        ("compacted-002", [reply, manager.log.messages[-2], later], first),
+        ("compacted-003", manager.log.messages, None),
+    ]:
+        manager.create_view(name, [summary, *tail] if expected else list(tail))
+        manager.switch_view(name)
+        assert at_start(manager) == expected
+        manager.switch_to_master()
+
+
 def test_undo_offers_files_an_older_version_kept_under_a_nudge(manager, tmp_path):
     file = tmp_path / "a.txt"
     file.write_text("mine\n")

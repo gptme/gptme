@@ -15,6 +15,8 @@ export interface TurnFileChanges {
   message_timestamp: string;
   files: FileChange[];
   commands: string[];
+  /** The chat shown begins within this turn: compaction dropped its prompt. */
+  prompt_compacted?: boolean;
 }
 
 export interface RestoreResult {

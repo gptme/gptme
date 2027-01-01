@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import difflib
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -143,6 +144,19 @@ _GIT_READ = re.compile(
 _CD = re.compile(r"cd [\w./~-]+")
 # Output that goes to no file: `2>/dev/null`, `2>&1`.
 _NO_FILE_REDIRECT = re.compile(r"\s2>(?:\s?/dev/null|&1)(?=\s|$)")
+
+
+def turn_at_view_start(manager: LogManager) -> str | None:
+    """Id of the turn a compacted view begins in; None if the view has its prompt."""
+    if not manager.current_view:
+        return None
+    history = manager.history_log.messages
+    before = itertools.takewhile(lambda m: not starts_turn(m), manager.log.messages)
+    # From the end: the view begins with a copy of the system prompt and a summary.
+    for m in reversed(list(before)):
+        if away := turn_compacted_away(history, [m]):
+            return away[0]
+    return None
 
 
 def _only_reads(command: str) -> bool:

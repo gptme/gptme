@@ -1749,7 +1749,12 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
                   {/* What the turn before this message changed in files */}
                   {startsTurn(fileChanges.turns, msg$.peek()) &&
                     fileChangesRow(
-                      turnBefore(fileChanges.turns, conversation$.data.log.peek(), index)
+                      turnBefore(
+                        fileChanges.turns,
+                        conversation$.data.log.peek(),
+                        index,
+                        logOffsetValue === 0
+                      )
                     )}
                   {/* Show summary bar above first message when group is expanded */}
                   {groupSummary}
@@ -1813,7 +1818,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
           turnBefore(
             fileChanges.turns,
             conversation$?.data.log.peek() ?? [],
-            conversation$?.data.log.peek()?.length ?? 0
+            conversation$?.data.log.peek()?.length ?? 0,
+            logOffsetValue === 0
           )
         )}
 

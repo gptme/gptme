@@ -45,6 +45,7 @@ def test_lists_takes_back_and_puts_back(client, conversation):
     listed = client.get(url(conversation_id) + f"?diff={turn}")
     assert statuses(listed) == ["changed", "created"]
     (entry,) = listed.get_json()["turns"]
+    assert not entry["prompt_compacted"]
     assert entry["message_timestamp"].startswith(f"{turn[:4]}-{turn[4:6]}-")
     diffs = "".join(f["diff"] for f in entry["files"])
     assert "-before" in diffs and "+after" in diffs
@@ -228,7 +229,9 @@ def test_compaction_during_a_turn_loses_no_file(client, conversation, tmp_path):
 
     listed = client.get(url(conversation_id))
     assert statuses(listed) == ["changed", "changed", "created"]
-    assert listed.get_json()["turns"][0]["commands"] == ["touch made-by-shell"]
+    (entry,) = listed.get_json()["turns"]
+    assert entry["commands"] == ["touch made-by-shell"]
+    assert entry["prompt_compacted"]  # the web UI can't find it by its message
 
     taken = client.post(url(conversation_id, turn, "take-back"), json={})
     assert taken.status_code == 200, taken.get_json()
