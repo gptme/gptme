@@ -213,6 +213,21 @@ def _normalized_url(url: object) -> str:
     return str(httpx.URL(str(url)))
 
 
+def _usable_endpoint(url: object) -> str | None:
+    """``url`` normalized, or None unless it is an absolute HTTP(S) address.
+
+    For an endpoint read from the token cache: httpx refuses some spellings
+    outright, and a relative or non-HTTP one cannot take a refresh token.
+    """
+    try:
+        parsed = httpx.URL(str(url))
+    except httpx.InvalidURL:
+        return None
+    if parsed.scheme not in ("http", "https") or not parsed.host:
+        return None
+    return str(parsed)
+
+
 class FileTokenStorage(TokenStorage):
     """Persist client registration and tokens as one private JSON file.
 
@@ -247,6 +262,8 @@ class FileTokenStorage(TokenStorage):
         # The endpoint that issued the tokens about to be saved. The provider
         # sets it while the SDK stores a token response.
         self.issuing_endpoint: str | None = None
+        # The unusable saved endpoint already reported, so it is logged once.
+        self._reported_endpoint: object = None
 
     def _read(self, *, strict: bool = False) -> dict:
         try:
@@ -357,9 +374,22 @@ class FileTokenStorage(TokenStorage):
         )
 
     def saved_token_endpoint(self) -> str | None:
-        """The token endpoint that issued the saved tokens, if it was recorded."""
+        """The token endpoint that issued the saved tokens, if it was recorded.
+
+        A damaged or hand-edited endpoint counts as not recorded: the refresh
+        token goes nowhere, and the next sign-in records the endpoint again.
+        """
         endpoint = self._read().get("token_endpoint")
-        return _normalized_url(endpoint) if isinstance(endpoint, str) else None
+        if endpoint is None:
+            return None
+        usable = _usable_endpoint(endpoint) if isinstance(endpoint, str) else None
+        if usable is None and endpoint != self._reported_endpoint:
+            self._reported_endpoint = endpoint
+            logger.warning(
+                f"MCP OAuth: ignoring malformed token endpoint {endpoint!r:.80} in "
+                f"{self.path}; the saved refresh token will not be used"
+            )
+        return usable
 
     async def get_client_info(self) -> OAuthClientInformationFull | None:
         raw = self._read().get("client_info")

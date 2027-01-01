@@ -830,8 +830,80 @@ def test_unreadable_sign_in_server_description_does_not_misdirect_refresh(
     asyncio.run(run())
 
 
+# Saved endpoints that name no usable destination: httpx refuses the first three
+# outright, and the rest would send the refresh token to a relative or
+# non-HTTP address once the sign-in server's description is unavailable.
+MALFORMED_ENDPOINTS = [
+    f"{AUTH}/oauth/token\n",
+    "https://login.example.com:token/oauth/token",
+    "https://login.example.com/" + "t" * 70_000,
+    "",
+    "oauth/token",
+    "https:///oauth/token",
+    "file:///oauth/token",
+]
+
+
+@pytest.mark.parametrize("endpoint", MALFORMED_ENDPOINTS)
+def test_malformed_saved_endpoint_asks_for_a_new_sign_in(
+    server, session, tmp_path: Path, caplog, endpoint
+):
+    """A damaged or hand-edited endpoint is an unusable sign-in, not a crash."""
+
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        close_oauth_provider(first.handler)
+        _edit_stored_sign_in(tmp_path, lambda d: d.update(token_endpoint=endpoint))
+        server.access.clear()
+
+        with caplog.at_level("WARNING", logger="gptme.mcp.oauth"):
+            again = session()
+            assert await asyncio.wait_for(again.call(), 5) == 200
+        assert caplog.text.count("malformed token endpoint") == 1
+        assert again.handler.errors == []
+        assert server.sent_refresh == []
+        assert server.misdelivered == []
+        assert (server.browser, server.registered) == (2, 1)
+        saved = FileTokenStorage(
+            token_storage_path("srv", URL, config_dir=tmp_path)
+        ).saved_token_endpoint()
+        assert saved == f"{AUTH}/oauth/token"  # the new sign-in repaired it
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("metadata_status", [None, 503])
+@pytest.mark.parametrize("endpoint", MALFORMED_ENDPOINTS)
+def test_malformed_saved_endpoint_without_a_browser_says_so(
+    server, session, tmp_path: Path, endpoint, metadata_status
+):
+    """Headless, it names the missing browser; nothing refreshes anywhere."""
+
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        close_oauth_provider(first.handler)
+        _edit_stored_sign_in(tmp_path, lambda d: d.update(token_endpoint=endpoint))
+        server.access.clear()
+        server.metadata_status = metadata_status
+
+        headless = session(can_prompt=False, timeout=0.1)
+        with pytest.raises((OAuthLoginUnavailable, OAuthFlowError)):
+            await asyncio.wait_for(headless.call(), 5)
+        assert isinstance(headless.handler.last_error, OAuthLoginUnavailable)
+        assert "cannot open a browser" in str(headless.handler.last_error)
+        assert server.sent_refresh == []
+        assert server.misdelivered == []
+        assert server.browser == 1
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("expiry_known", [True, False])
-@pytest.mark.parametrize("damage", ["deleted", "damaged", "no endpoint"])
+@pytest.mark.parametrize(
+    "damage", ["deleted", "damaged", "no endpoint", "malformed endpoint"]
+)
 def test_running_session_signs_in_again_when_its_saved_sign_in_is_lost(
     server, session, tmp_path: Path, damage, expiry_known
 ):
@@ -845,8 +917,12 @@ def test_running_session_signs_in_again_when_its_saved_sign_in_is_lost(
             path.unlink()
         elif damage == "damaged":
             path.write_text("{", encoding="utf-8")
-        else:
+        elif damage == "no endpoint":
             _edit_stored_sign_in(tmp_path, lambda d: d.pop("token_endpoint", None))
+        else:
+            _edit_stored_sign_in(
+                tmp_path, lambda d: d.update(token_endpoint="http://[::1")
+            )
         server.access.clear()
         first.handler.provider.context.token_expiry_time = 1.0 if expiry_known else None
 
