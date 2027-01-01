@@ -24,6 +24,7 @@ import subprocess
 from collections import Counter
 from pathlib import Path
 
+from ..checkpoint import name_list
 from ..workspace_snapshot import (
     SNAPSHOT_REF,
     Shadow,
@@ -252,6 +253,13 @@ def cmd_snapshot(ctx: CommandContext) -> None:
         ok = restore(workspace_shadow, sha)
         if ok:
             print(f"Restored workspace to snapshot {sha}.")
+            # Restoring saves the workspace first, as the newest snapshot.
+            undo = list_snapshots(workspace_shadow, limit=1)[0][0]
+            if removed := workspace_shadow.removed_since(undo):
+                print(
+                    f"Removed, as the snapshot has no such file: {name_list(removed)}"
+                )
+            print(f"To undo this: /snapshot restore {undo}")
             _print_separate_repos(workspace_shadow)
         else:
             print(

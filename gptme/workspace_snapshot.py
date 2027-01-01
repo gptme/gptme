@@ -90,13 +90,15 @@ class Shadow:
         capture: bool = True,
         env: dict[str, str] | None = None,
         errors: str = "backslashreplace",
+        paths: list[str] | None = None,
     ) -> subprocess.CompletedProcess:
         """Run git in the shadow repository.
 
         Git prints paths, and a name in the workspace does not have to be valid
         UTF-8. ``errors`` escapes such a name instead of raising, so one of them
         cannot break a snapshot; a caller that parses names back out of the
-        output passes ``surrogateescape`` to keep their bytes intact.
+        output passes ``surrogateescape`` to keep their bytes intact. ``paths``
+        go to git's input, as there can be too many for a command line.
         """
         run_env = self.env(env)
         return subprocess.run(
@@ -107,6 +109,7 @@ class Shadow:
             text=True,
             errors=errors,
             capture_output=capture,
+            input=None if paths is None else "\0".join(paths),
         )
 
     def stage_all(self) -> None:
@@ -165,6 +168,67 @@ class Shadow:
                 )
             raise
 
+    def _missing_from_index(self, tree: str) -> list[str]:
+        """Files that ``tree`` has and the index has not."""
+        listing = self.run(
+            *("diff", "--cached", "--no-renames", "--name-only", "-z"),
+            *("--diff-filter=D", tree),
+            errors="surrogateescape",
+        ).stdout
+        return [name for name in listing.split("\0") if name]
+
+    def _run_for(self, paths: list[str], *args: str) -> None:
+        """Run a git command for exactly ``paths``."""
+        if paths:
+            self.run(
+                *("--literal-pathspecs", *args),
+                *("--pathspec-from-file=-", "--pathspec-file-nul"),
+                errors="surrogateescape",
+                paths=paths,
+            )
+
+    def stage_overwritten(self, tree: str) -> None:
+        """Stage the ignored files that checking out ``tree`` would overwrite.
+
+        ``git add -A`` leaves them out, and ``read-tree -u`` replaces them
+        without a word. ``tree`` can have such a file from before it was ignored.
+        """
+        found = {
+            _in_the_way(self.workspace, name) for name in self._missing_from_index(tree)
+        }
+        self._run_for(sorted(path for path in found if path), "add", "-f")
+
+    def keep_ignored(self, previous: str) -> None:
+        """Put back files of ``previous`` that the restored rules ignore.
+
+        The restored snapshot left them out for that, so it can't tell that they
+        are new; ``read-tree -u`` removed them as if they were.
+        """
+        gone = [
+            name
+            for name in self._missing_from_index(previous)
+            if _in_the_way(self.workspace, name) is None
+        ]
+        # Exits with 1 if none of them is ignored.
+        ignored = self.run(
+            *("check-ignore", "--no-index", "-z", "--stdin"),
+            check=False,
+            errors="surrogateescape",
+            paths=gone,
+        ).stdout
+        self._run_for(
+            [name for name in ignored.split("\0") if name],
+            *("restore", f"--source={previous}", "--worktree"),
+        )
+
+    def removed_since(self, previous: str) -> list[str]:
+        """Files of ``previous`` that the restore after it removed."""
+        return [
+            name
+            for name in self._missing_from_index(previous)
+            if not os.path.lexists(self.workspace / name)
+        ]
+
     def separate_repos(self) -> list[str]:
         """Folders whose files are not saved, as they are repositories themselves.
 
@@ -180,6 +244,18 @@ class Shadow:
 
     def initialized(self) -> bool:
         return (self.git_dir / "HEAD").exists()
+
+
+def _in_the_way(workspace: Path, name: str) -> str | None:
+    """What exists where ``name`` goes: itself, or a file named like a folder of it."""
+    path = workspace
+    for part in name.split("/"):
+        path = path / part
+        if not os.path.lexists(path):
+            return None
+        if path.is_symlink() or not path.is_dir():
+            break
+    return path.relative_to(workspace).as_posix()
 
 
 _EXCLUDE_RULES = (
@@ -441,7 +517,8 @@ def restore(shadow: Shadow, snapshot_id: str) -> bool:
 
     Takes a safety snapshot of current state first so restore is reversible.
     Uses ``read-tree --reset -u`` which makes the working tree exactly match
-    the snapshot — reverts modifications, removes files added since.
+    the snapshot — reverts modifications, removes files added since. Files that
+    the snapshot's own rules ignore are kept: it never recorded them.
 
     HEAD is intentionally NOT moved; snapshots remain a linear audit log.
     """
@@ -451,16 +528,28 @@ def restore(shadow: Shadow, snapshot_id: str) -> bool:
     if tree.returncode != 0:
         logger.warning("restore: cannot resolve tree for %s", snapshot_id)
         return False
-    safety_sha = snapshot(shadow, label=f"pre-restore-to-{snapshot_id}")
+    target = tree.stdout.strip()
+    try:
+        shadow.stage_all()
+        shadow.stage_overwritten(target)
+    except subprocess.CalledProcessError as exc:
+        logger.warning("restore: cannot save the workspace first: %s", exc.stderr)
+        return False
+    safety_sha = snapshot(shadow, label=f"pre-restore-to-{snapshot_id}", stage=False)
     if safety_sha is None:
         logger.warning(
             "restore: safety pre-restore snapshot failed; aborting to protect working tree"
         )
         return False
-    result = shadow.run("read-tree", "--reset", "-u", tree.stdout.strip(), check=False)
+    result = shadow.run("read-tree", "--reset", "-u", target, check=False)
     if result.returncode != 0:
         logger.warning("restore read-tree failed: %s", result.stderr)
         return False
+    try:
+        shadow.keep_ignored(safety_sha)
+    except subprocess.CalledProcessError as exc:
+        # They are in the safety snapshot, and the command names them as removed.
+        logger.warning("restore: cannot put ignored files back: %s", exc.stderr)
     return True
 
 

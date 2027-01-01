@@ -838,3 +838,78 @@ def test_diff_reports_a_workspace_it_cannot_read(workspace, isolated_state_dir, 
     finally:
         unreadable.chmod(0o644)
     assert "diff failed" in capsys.readouterr().out
+
+
+def test_restore_says_what_it_removed_and_how_to_undo_it(
+    workspace, isolated_state_dir, capsys
+):
+    sha = snapshot(init_shadow(workspace), label="before")
+    (workspace / "new.txt").write_text("made after\n")
+    manager = _make_manager(workspace)
+
+    _run_cmd(manager, f"restore {sha}")
+    out = capsys.readouterr().out
+    assert not (workspace / "new.txt").exists()
+    assert "no such file: new.txt\n" in out
+    undo = out.split("To undo this: /snapshot restore ")[1].split()[0]
+
+    _run_cmd(manager, f"restore {undo}")
+    assert (workspace / "new.txt").read_text() == "made after\n"
+    assert "Removed" not in capsys.readouterr().out
+
+
+def test_restore_keeps_a_file_that_was_ignored_then(
+    workspace, isolated_state_dir, capsys
+):
+    """It existed all along, but the snapshot could not know that."""
+    (workspace / ".gitignore").write_text("*.db\n")
+    names = ["data.db", "a [1].db", "sub/x.db"]
+    (workspace / "sub").mkdir()
+    for name in names:
+        (workspace / name).write_text("rows\n")
+    sha = snapshot(init_shadow(workspace), label="before")
+    (workspace / ".gitignore").write_text("")
+
+    _run_cmd(_make_manager(workspace), f"restore {sha}")
+    assert (workspace / ".gitignore").read_text() == "*.db\n"
+    for name in names:
+        assert (workspace / name).read_text() == "rows\n"
+    assert "Removed" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("now", ["file", "folder", "link"])
+def test_restore_can_bring_back_an_ignored_file_it_overwrote(
+    workspace, isolated_state_dir, now
+):
+    """A restore replaced an ignored file without saving it anywhere."""
+    shadow = init_shadow(workspace)
+    old = workspace / "conf" / "*.env"  # also a pathspec, if taken as one
+    old.parent.mkdir()
+    old.write_text("old\n")
+    sha = snapshot(shadow, label="before it was ignored")
+    assert sha
+    old.unlink()
+    old.parent.rmdir()
+    (workspace / ".gitignore").write_text("conf\n")
+    snapshot(shadow, label="without it")
+    conf = workspace / "conf"
+    if now == "folder":
+        conf.mkdir()
+        old.write_text("new\n")
+        (conf / "other.env").write_text("stays\n")
+    elif now == "file":
+        conf.write_text("new\n")
+    else:
+        conf.symlink_to("hello.txt")
+
+    assert restore(shadow, sha)
+    assert old.read_text() == "old\n"
+
+    assert restore(shadow, list_snapshots(shadow)[0][0])
+    if now == "folder":
+        assert old.read_text() == "new\n"
+        assert (conf / "other.env").read_text() == "stays\n"
+    elif now == "file":
+        assert conf.read_text() == "new\n"
+    else:
+        assert conf.is_symlink()

@@ -496,7 +496,7 @@ def restore_checkpoint(
             )
         # A name that ends in "/" is a repository of its own, which is kept.
         elif doomed := [name for name in untracked if not name.endswith("/")]:
-            message += f"\nThat also deletes untracked files: {_name_list(doomed)}"
+            message += f"\nThat also deletes untracked files: {name_list(doomed)}"
         if decision.repo_root and _ignore_rules_differ(decision.repo_root, identifier):
             message += (
                 "\nThe checkpoint has other .gitignore rules, so files that are "
@@ -548,7 +548,7 @@ def restore_checkpoint(
         elif deleted := [
             name for name in untracked if not os.path.lexists(decision.repo_root / name)
         ]:
-            deleted_note = f"\n  Deleted untracked files: {_name_list(deleted)}"
+            deleted_note = f"\n  Deleted untracked files: {name_list(deleted)}"
         if clean.returncode != 0:
             # It can have deleted some files before it failed.
             raise CheckpointError(
@@ -587,7 +587,7 @@ def _untracked_names(repo: Path) -> list[str] | None:
     return [name for name in listing.split("\0") if name]
 
 
-def _name_list(names: list[str], limit: int = 10) -> str:
+def name_list(names: list[str], limit: int = 10) -> str:
     """Join file names for a message, without control characters."""
     shown = [
         "".join(char if char.isprintable() else "?" for char in name)
@@ -614,7 +614,7 @@ def untracked_note(workspace: str | Path) -> str:
     if names is None:
         # The diff itself is fine, so don't fail over a note about it
         return "Untracked files are not in the diff and could not be listed."
-    return f"Untracked files, not in the diff: {_name_list(names)}" if names else ""
+    return f"Untracked files, not in the diff: {name_list(names)}" if names else ""
 
 
 def diff_checkpoint(workspace: str | Path, identifier: str) -> str:
