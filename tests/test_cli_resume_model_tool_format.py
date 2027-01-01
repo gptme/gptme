@@ -1545,6 +1545,31 @@ def test_failed_start_after_leaving_a_profile_restores_it(tmp_path):
     assert _saved(logdir)["agent_profile"] == "default"
 
 
+def test_profile_change_replacement_ignores_no_workspace_env(tmp_path):
+    """GPTME_NO_WORKSPACE must not reshape a prompt replaced for another reason."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "AGENTS.md").write_text("WORKSPACE-MARKER\n")
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "explorer", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    assert "WORKSPACE-MARKER" in _provider_context(tmp_path)
+
+    moved = _run_cli(
+        tmp_path,
+        "--agent-profile",
+        "default",
+        "again",
+        tools=None,
+        extra_env={"GPTME_NO_WORKSPACE": "1"},
+    )
+    assert moved.returncode == 0, moved.stderr
+    context = _provider_context(tmp_path)
+    assert "EXPLORER mode" not in context
+    assert "WORKSPACE-MARKER" in context
+
+
 def test_context_regression_ignores_inherited_no_workspace(tmp_path, monkeypatch):
     """`_run_cli` isolates the parent's GPTME_NO_WORKSPACE.
 
@@ -1565,6 +1590,33 @@ def test_context_regression_ignores_inherited_no_workspace(tmp_path, monkeypatch
     assert "WORKSPACE-MARKER" not in start(
         "passed", extra_env={"GPTME_NO_WORKSPACE": "1"}
     )
+
+
+def test_cli_resume_entering_a_profile_with_unresolvable_tools_is_refused(tmp_path):
+    """Under an env override the profile's tools must not be saved as None."""
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    (profiles / "custom.toml").write_text(
+        'name = "custom"\ndescription = "Gone"\ntools = ["'
+        + str(tmp_path / "mine.py")
+        + '"]\n'
+    )
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi", tools=None)
+    assert first.returncode == 0, first.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+    before = _saved(logdir)
+
+    moved = _run_cli(
+        tmp_path,
+        "--agent-profile",
+        "custom",
+        "again",
+        tools=None,
+        extra_env={"GPTME_TOOL_ALLOWLIST": "none"},
+    )
+    assert moved.returncode != 0
+    assert _saved(logdir)["tools"] == before["tools"]
+    assert _saved(logdir).get("agent_profile") == before.get("agent_profile")
 
 
 def test_cli_resume_entering_a_profile_with_tools_from_none_keeps_them(tmp_path):

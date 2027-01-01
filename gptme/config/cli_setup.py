@@ -153,6 +153,16 @@ def _normalize_tool_allowlist(allowlist: list[str] | None) -> list[str] | None:
     return list(dict.fromkeys(normalized))
 
 
+def _saved_form_strict(profile_tools: list[str]) -> list[str] | None:
+    """:func:`_saved_form`, raising ValueError for tools that do not resolve."""
+    spec = parse_tool_specs(profile_tools or ["none"])
+    if spec is None:
+        return None
+    if spec.startswith(("+", "-")):
+        return [canonicalize_relative_spec(spec)]
+    return _normalize_tool_allowlist([t for t in spec.split(",") if t])
+
+
 def _saved_form(profile_tools: list[str]) -> list[str] | None:
     """A profile's ``tools`` as a conversation started with it saves them.
 
@@ -160,12 +170,7 @@ def _saved_form(profile_tools: list[str]) -> list[str] | None:
     or no longer resolve.
     """
     try:
-        spec = parse_tool_specs(profile_tools or ["none"])
-        if spec is None:
-            return None
-        if spec.startswith(("+", "-")):
-            return [canonicalize_relative_spec(spec)]
-        return _normalize_tool_allowlist([t for t in spec.split(",") if t])
+        return _saved_form_strict(profile_tools)
     except ValueError:
         return None
 
@@ -360,7 +365,15 @@ def setup_config_from_cli(
         old = get_profile(old_name) if old_name and changed else None
         new = get_profile(agent_profile) if changed else None
         if new and new.tools is not None:
-            saved_tools, left_profile_tools = _saved_form(new.tools), True
+            # An environment override skips the CLI's own check of the
+            # profile's tools; saving None here would mean "the defaults".
+            try:
+                saved_tools = _saved_form_strict(new.tools)
+            except ValueError as e:
+                raise ToolSettingError(
+                    f"Invalid tools in profile {agent_profile!r}: {e}"
+                ) from e
+            left_profile_tools = True
         elif old and old.tools is not None and saved_tools == _saved_form(old.tools):
             saved_tools, left_profile_tools = None, True
     # TOOL_ALLOWLIST (env or [env]) is documented to accept the same syntax as

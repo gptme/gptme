@@ -1735,18 +1735,25 @@ def main(
         system_from_flag = (
             ctx.get_parameter_source("prompt_system") == ParameterSource.COMMANDLINE
         )
+        context_given = any(
+            ctx.get_parameter_source(param) == ParameterSource.COMMANDLINE
+            for param in ("context_include", "no_workspace")
+        )
         config._cli_resume_prompt = ResumePromptArgs(
             explicit_system if system_from_flag else None,
-            *context_selection(context_include, no_workspace),
+            # Like GPTME_PROMPT_SYSTEM, GPTME_NO_WORKSPACE and GPTME_CONTEXT don't
+            # reshape a replacement that something else asked for.
+            *(
+                context_selection(context_include, no_workspace)
+                if context_given
+                else (None, None)
+            ),
             tools_given=not tools_for_this_run
             and any(
                 ctx.get_parameter_source(param) == ParameterSource.COMMANDLINE
                 for param in ("tool_allowlist", "agent_profile")
             ),
-            context_given=any(
-                ctx.get_parameter_source(param) == ParameterSource.COMMANDLINE
-                for param in ("context_include", "no_workspace")
-            ),
+            context_given=context_given,
             profile_given=persisted_agent_profile,
             tools_for_this_run=tools_for_this_run,
         )
