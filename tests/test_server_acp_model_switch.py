@@ -57,6 +57,7 @@ class _Client:
         self._on_update = on_update
 
 
+@pytest.mark.usefixtures("no_step_startup_wait")
 def test_acp_step_model_switch_reaches_the_agent(monkeypatch, client):
     import gptme.server.acp_session_runtime as rt_mod
     import gptme.server.session_step as step_mod
