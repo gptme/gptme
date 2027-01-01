@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from ..logmanager import Log
-from .clock import to_local
+from .clock import isoformat_with_offset, to_local
 from .uri import FilePath
 
 
@@ -169,7 +169,7 @@ def export_chat_to_html(name: str, chat_data: Log, output_path: Path) -> None:
             "role": msg.role,
             # Escape HTML in the content, but preserve newlines
             "content": html.escape(msg.content, quote=False),
-            "timestamp": msg.timestamp.isoformat(),
+            "timestamp": isoformat_with_offset(msg.timestamp),
         }
         if msg.files:
             # Attachments are omitted; their names are shown, not where they were.
@@ -316,7 +316,7 @@ def export_chat_to_jsonl(chat_data: Log, output_path: Path) -> None:
             # Allowlist transcript fields so new internal metadata stays private.
             record = {
                 "role": msg.role,
-                "timestamp": msg.timestamp.isoformat(),
+                "timestamp": isoformat_with_offset(msg.timestamp),
                 "content": msg.content,
             }
             line = json.dumps(record, ensure_ascii=False)
