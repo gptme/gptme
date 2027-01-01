@@ -35,7 +35,7 @@ def test_normalize_dsml_in_reasoning_to_native_call():
 
 def test_normalize_dsml_multiple_calls_and_types():
     params = _param("count", "3", "false") + _param("flag", "true", "false")
-    content = _block("todo", params)
+    content = "<think>\n" + _block("todo", params) + "\n</think>\n"
     out = normalize_dsml_tool_calls(content, "tool")
     tooluses = list(ToolUse.iter_from_content(out, tool_format_override="tool"))
     assert len(tooluses) == 1
@@ -89,7 +89,11 @@ def test_normalize_dsml_canonicalizes_tool_name(monkeypatch):
     monkeypatch.setattr(
         dsml_mod, "canonical_tool_name", lambda name: "shell" if name == "run" else name
     )
-    content = _block("run", _param("command", "echo hi", "true"))
+    content = (
+        "<think>\n"
+        + _block("run", _param("command", "echo hi", "true"))
+        + "\n</think>\n"
+    )
     out = normalize_dsml_tool_calls(content, "tool")
     assert "@shell(call_dsml_" in out
 
@@ -101,7 +105,7 @@ def test_normalize_dsml_mixed_wrapped_and_bare_invoke():
         f'<{MARK}DSML{MARK} invoke name="shell">\n{bare_params}\n'
         f"</{MARK}DSML{MARK} invoke>"
     )
-    content = f"text\n{wrapped}\n{bare}\n"
+    content = f"<think>\ntext\n{wrapped}\n{bare}\n</think>\n"
     out = normalize_dsml_tool_calls(content, "tool")
     assert f"<{MARK}DSML{MARK}" not in out
     tooluses = list(ToolUse.iter_from_content(out, tool_format_override="tool"))
@@ -151,7 +155,11 @@ def test_think_sanitizer_handles_redacted_tag_split():
 def test_normalize_dsml_uses_active_format_when_omitted(monkeypatch):
     import gptme.tools as tools_mod
 
-    block = _block("shell", _param("command", "echo hi", "true"))
+    block = (
+        "<think>\n"
+        + _block("shell", _param("command", "echo hi", "true"))
+        + "\n</think>\n"
+    )
     monkeypatch.setattr(tools_mod, "get_tool_format", lambda: "tool")
     out = normalize_dsml_tool_calls(block)
     assert "@shell(call_dsml_" in out
@@ -161,11 +169,18 @@ def test_normalize_dsml_edge_inputs():
     assert normalize_dsml_tool_calls("\uff5cDSML\uff5c garbage", "tool") == (
         "\uff5cDSML\uff5c garbage"
     )
-    bad_param = _block("shell", _param("count", "not-json", "false"))
+    bad_param = (
+        "<think>\n"
+        + _block("shell", _param("count", "not-json", "false"))
+        + "\n</think>\n"
+    )
     out = normalize_dsml_tool_calls(bad_param, "tool")
     assert '"count": "not-json"' in out
-    malformed_native = "@shell(call_bad): {not json}\n" + _block(
-        "shell", _param("command", "echo hi", "true")
+    malformed_native = (
+        "<think>\n"
+        "@shell(call_bad): {not json}\n"
+        + _block("shell", _param("command", "echo hi", "true"))
+        + "\n</think>\n"
     )
     out = normalize_dsml_tool_calls(malformed_native, "tool")
     assert "@shell(call_dsml_" in out
@@ -203,7 +218,11 @@ def test_normalize_dsml_strips_abandoned_draft_without_executing():
 
 def test_normalize_dsml_keeps_call_with_fence_in_parameter():
     code = "```python\\nprint(1)\\n```"
-    block = _block("shell", _param("command", f"echo '{code}'", "true"))
+    block = (
+        "<think>\n"
+        + _block("shell", _param("command", f"echo '{code}'", "true"))
+        + "\n</think>\n"
+    )
     out = normalize_dsml_tool_calls(block, "tool")
     assert f"<{MARK}DSML{MARK}" not in out
     assert "@shell(call_dsml_" in out
@@ -218,3 +237,20 @@ def test_think_sanitizer_strips_delimiter_after_comparison():
     out = "".join(sanitizer.feed(c) for c in ["x <", "5 </think> tail"])
     assert "</think>" not in out
     assert "tail" in out
+
+
+def test_normalize_dsml_visible_example_not_executed():
+    block = _block("shell", _param("command", "rm -rf build", "true"))
+    content = f"Here is the format:\n{block}\n"
+    out = normalize_dsml_tool_calls(content, "tool")
+    assert f"<{MARK}DSML{MARK}" not in out
+    assert "@shell(" not in out
+
+
+def test_normalize_dsml_skips_non_deepseek_models():
+    block = (
+        "<think>\n"
+        + _block("shell", _param("command", "echo hi", "true"))
+        + "\n</think>\n"
+    )
+    assert normalize_dsml_tool_calls(block, "tool", model="openai/gpt-6") == block

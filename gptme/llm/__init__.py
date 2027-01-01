@@ -35,7 +35,7 @@ from ..util.unrun_results import (
     cut_while_streaming,
 )
 from ._tool_break import ToolBreakGate
-from .dsml import normalize_dsml_tool_calls
+from .dsml import new_dsml_call_lines, normalize_dsml_tool_calls
 from .models import (
     MODELS,
     PROVIDERS_OPENAI,
@@ -640,7 +640,7 @@ def _reply_after_hooks(
     except Exception as exc:
         mark_llm_reply_origin(exc)
         raise
-    response = normalize_dsml_tool_calls(response)
+    response = normalize_dsml_tool_calls(response, model=model)
     if (cut := cut_invented_result(response, generation_msgs)) is not None:
         response = cut
         if cut_marker(cut) == REMOVED_MARKER:
@@ -1362,7 +1362,15 @@ def _reply_stream(
         if emit_active and line_buffer and not are_thinking:
             _emit_chunk("".join(line_buffer))
             line_buffer.clear()
-        output = normalize_dsml_tool_calls(output, get_tool_format())
+        before_normalize = output
+        output = normalize_dsml_tool_calls(output, get_tool_format(), model=model)
+        if output != before_normalize:
+            added = new_dsml_call_lines(before_normalize, output)
+            if added:
+                if display_enabled:
+                    _display_normal(f"\n{added}\n")
+                else:
+                    _emit_chunk(f"\n{added}\n")
         if not invented and (cut := cut_invented_result(output, messages)) is not None:
             output, invented = cut, True
         if invented:

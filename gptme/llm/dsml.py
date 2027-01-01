@@ -35,6 +35,26 @@ _PARAM_RE = re.compile(
 _TRAILING_THINK_CLOSE_RE = re.compile(
     r"(?:</think(?:ing)?(?:\s+redacted)?>\s*)*", re.IGNORECASE
 )
+_THINK_OPEN_RE = re.compile(r"<think(?:ing)?(?:\s+redacted)?>", re.IGNORECASE)
+_THINK_CLOSE_RE = re.compile(r"</think(?:ing)?(?:\s+redacted)?>", re.IGNORECASE)
+
+
+def _has_think_block(content: str) -> bool:
+    return bool(_THINK_OPEN_RE.search(content))
+
+
+def _inside_think_block(content: str, pos: int) -> bool:
+    last_open = max(
+        (m.end() for m in _THINK_OPEN_RE.finditer(content) if m.end() <= pos),
+        default=-1,
+    )
+    if last_open == -1:
+        return False
+    last_close = max(
+        (m.end() for m in _THINK_CLOSE_RE.finditer(content) if m.end() <= pos),
+        default=-1,
+    )
+    return last_open > last_close
 
 
 def _parse_invokes(text: str) -> list[tuple[str, dict[str, Any]]]:
@@ -78,7 +98,10 @@ def _existing_native_calls(
 
 
 def normalize_dsml_tool_calls(
-    content: str, tool_format: ToolFormat | None = None
+    content: str,
+    tool_format: ToolFormat | None = None,
+    *,
+    model: str | None = None,
 ) -> str:
     """Rewrite leaked DSML tool calls as native ``@tool(call_id): {json}``.
 
@@ -86,9 +109,13 @@ def normalize_dsml_tool_calls(
     DSML markup outside fenced code blocks is removed. Only a call at the very
     end of the reply is executed (the shape DeepSeek emits when it finishes
     reasoning with a DSML call); quoted examples, abandoned drafts and copies
-    beside a structured tool call are stripped without running.
+    beside a structured tool call are stripped without running. When the model
+    is known, only DeepSeek models are eligible, and a DSML call in visible
+    content outside a reasoning/think block is not executed.
     """
     if _MARKER not in content:
+        return content
+    if model is not None and "deepseek" not in model.lower():
         return content
     if tool_format is None:
         from ..tools import get_tool_format
@@ -124,12 +151,18 @@ def normalize_dsml_tool_calls(
     entries.sort(key=lambda entry: entry[0][0])
 
     existing = _existing_native_calls(content, fence_ranges)
+    has_think = _has_think_block(content)
     trailing: list[tuple[tuple[int, int], list[tuple[str, dict[str, Any]]]]] = []
     if not existing:
         tail = content[entries[-1][0][1] :]
-        if _TRAILING_THINK_CLOSE_RE.fullmatch(tail.strip()):
+        last_span = entries[-1][0]
+        if has_think and _inside_think_block(content, last_span[0]):
+            visible_ok = True
+        else:
+            visible_ok = False
+        if visible_ok and _TRAILING_THINK_CLOSE_RE.fullmatch(tail.strip()):
             trailing.append(entries[-1])
-            prev_start = entries[-1][0][0]
+            prev_start = last_span[0]
             for entry in reversed(entries[:-1]):
                 if content[entry[0][1] : prev_start].strip():
                     break
@@ -156,3 +189,11 @@ def normalize_dsml_tool_calls(
     if not rendered:
         return stripped
     return (stripped + "\n\n" if stripped else "") + "\n".join(rendered)
+
+
+def new_dsml_call_lines(before: str, after: str) -> str:
+    """Return synthesized ``@...call_dsml_...`` lines added by normalization."""
+    old = set(before.splitlines())
+    return "\n".join(
+        line for line in after.splitlines() if "call_dsml_" in line and line not in old
+    )
