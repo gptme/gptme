@@ -556,6 +556,8 @@ def _read_work_dir_from_unit_file(unit_path: Path) -> str | None:
             if not sep or key.strip() != "WorkingDirectory":
                 continue
             val = value.strip()
+            if len(val) >= 2 and val[0] in ("'", '"') and val[-1] == val[0]:
+                val = val[1:-1]
             last = val.removeprefix("-") or None
     except OSError:
         pass

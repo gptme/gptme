@@ -1909,6 +1909,37 @@ def test_force_reads_systemd_forms_of_work_dir(
     assert not (tmp_path / "-").exists()
 
 
+@pytest.mark.parametrize("quote", ['"', "'"])
+@pytest.mark.parametrize("explicit_work_dir", [False, True])
+@pytest.mark.parametrize("force", [False, True])
+def test_repeated_init_reads_quoted_work_dir(
+    tmp_path: Path, quote: str, explicit_work_dir: bool, force: bool
+) -> None:
+    work = tmp_path / "my agent"
+    units = tmp_path / "units"
+    args = ["init", "--name", "testagent", "--platform", "linux"]
+    args += ["--output-dir", str(units)]
+    runner = CliRunner()
+    first = runner.invoke(cli, [*args, "--work-dir", str(work)])
+    assert first.exit_code == 0, first.output
+    unit = units / "testagent.service"
+    quoted = unit.read_text().replace(
+        f"WorkingDirectory={work}", f"WorkingDirectory={quote}{work}{quote}"
+    )
+    unit.write_text(quoted)
+
+    repeat_args = [*args, "--enable-health-check"]
+    if explicit_work_dir:
+        repeat_args += ["--work-dir", str(work)]
+    if force:
+        repeat_args += ["--force"]
+    result = runner.invoke(cli, repeat_args)
+    assert result.exit_code == 0, result.output
+    assert (work / "health-check.py").exists()
+    if not force:
+        assert unit.read_text() == quoted
+
+
 def test_force_refuses_a_work_dir_only_systemd_can_expand(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
