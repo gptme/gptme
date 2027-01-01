@@ -92,7 +92,7 @@ class Profile:
                 f"{label}: 'behavior' must be a table (e.g. read_only: true), "
                 f"got {type(behavior_data).__name__}"
             )
-        if missing := [key for key in ("name", "description") if not data.get(key)]:
+        if missing := [key for key in ("name", "description") if key not in data]:
             raise ValueError(f"{label}: missing {' and '.join(missing)}")
         known = {f.name for f in fields(cls)}
         known_behavior = {f.name for f in fields(ProfileBehavior)}
@@ -104,6 +104,8 @@ class Profile:
             raise ValueError(f"{label}: unknown setting: {', '.join(unknown)}")
         behavior = ProfileBehavior(**behavior_data)
         profile_data = {k: v for k, v in data.items() if k != "behavior"}
+        # "description:" without a value in YAML
+        profile_data["description"] = profile_data["description"] or ""
 
         # Validate tools field type: must be a list or None
         tools = profile_data.get("tools")

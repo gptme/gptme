@@ -307,6 +307,11 @@ class TestInvalidToolsType:
         with pytest.raises((TypeError, ValueError), match=message):
             Profile.from_dict(data)
 
+    @pytest.mark.parametrize("description", ["", None])
+    def test_empty_description_still_loads(self, description):
+        profile = Profile.from_dict({"name": "p", "description": description})
+        assert profile.description == ""
+
     def test_empty_behavior_is_the_default(self):
         profile = Profile.from_dict({"name": "p", "description": "d", "behavior": None})
         assert profile.behavior == ProfileBehavior()
