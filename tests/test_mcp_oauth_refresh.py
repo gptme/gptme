@@ -299,6 +299,60 @@ def test_changed_sign_in_server_registers_this_sessions_redirect(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("port_is_busy", [True, False])
+def test_moved_token_endpoint_registers_this_sessions_redirect(
+    server, session, tmp_path: Path, port_is_busy
+):
+    """The same sign-in server moved its endpoint, so no refresh: sign in again,
+    with a new client only if another session holds the registered port (#8214)."""
+
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        if not port_is_busy:
+            close_oauth_provider(first.handler)
+        _edit_stored_sign_in(
+            tmp_path, lambda d: d.update(token_endpoint=f"{AUTH}/old/token")
+        )
+        server.access.clear()
+
+        # The fake browser refuses a redirect address the client didn't register.
+        assert await asyncio.wait_for(session().call(), 5) == 200
+        assert server.sent_refresh == []
+        assert server.misdelivered == []
+        assert (server.browser, server.registered) == (2, 2 if port_is_busy else 1)
+
+        # What was saved works for the next session.
+        server.access.clear()
+        assert await session().call() == 200
+        assert server.sent_refresh == ["r2"]
+        assert server.browser == 2
+
+    asyncio.run(run())
+
+
+def test_moved_token_endpoint_keeps_the_registration_without_a_browser(
+    server, session, tmp_path: Path
+):
+    """Another session may be using it, and nobody here can sign in again."""
+
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        _edit_stored_sign_in(
+            tmp_path, lambda d: d.update(token_endpoint=f"{AUTH}/old/token")
+        )
+        server.access.clear()
+
+        headless = session(can_prompt=False, timeout=0.1)
+        with pytest.raises((OAuthLoginUnavailable, OAuthFlowError)):
+            await asyncio.wait_for(headless.call(), 5)
+        assert server.sent_refresh == []
+        assert (server.browser, server.registered) == (1, 1)
+
+    asyncio.run(run())
+
+
 def test_running_sessions_never_reuse_a_spent_refresh_token(server, session):
     async def run() -> None:
         a, b = session(), session()
