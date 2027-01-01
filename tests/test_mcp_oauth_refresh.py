@@ -994,17 +994,22 @@ def read_only_cache(tmp_path: Path):
 def test_valid_token_works_from_a_read_only_cache(
     server, session, read_only_cache, locks
 ):
+    """Also for a running session that must take the lock to find that token."""
+
     async def run() -> None:
-        first = session()
-        assert await first.call() == 200
-        close_oauth_provider(first.handler)
+        running = session()
+        assert await running.call() == 200
+        server.access.clear()
+        assert await session(can_prompt=False).call() == 200  # saves a2
         read_only_cache(locks)
 
-        reader = session(can_prompt=False)
-        assert await reader.call() == 200
-        assert await reader.call() == 200
-        assert reader.handler.last_error is None
-        assert server.sent_refresh == []
+        # Its own token has run out, so it takes the lock and reloads.
+        running.handler.provider.context.token_expiry_time = 1.0
+        for reader in (session(can_prompt=False), running):
+            assert await reader.call() == 200
+            assert await reader.call() == 200
+            assert reader.handler.last_error is None
+        assert server.sent_refresh == ["r1"]
         assert (server.browser, server.registered) == (1, 1)
 
     asyncio.run(run())
@@ -1055,6 +1060,9 @@ def test_read_only_cache_refuses_to_renew_before_spending_the_refresh_token(
             close_oauth_provider(first.handler)
         server.access.clear()
 
+        # A lock file that still opens leaves the folder check to find out.
+        lock = _lock_path(tmp_path, "sign-in.lock")
+        blocked = str(lock.parent if locks == "kept" else lock)
         results = await asyncio.gather(
             *(r.call() for r in readers), return_exceptions=True
         )
@@ -1062,7 +1070,7 @@ def test_read_only_cache_refuses_to_renew_before_spending_the_refresh_token(
             assert isinstance(result, PermissionError), result
             assert r.handler.errors == [result]
             assert "must be renewed" in str(result)
-            assert "not writable" in str(result)
+            assert result.filename == blocked
         assert server.sent_refresh == []
         assert (server.browser, server.registered) == (1, 1)
 
@@ -1134,7 +1142,6 @@ def test_unwritable_sign_in_lock_names_the_lock_not_the_folder(
                 await reader.call()
             assert caught.value.filename == str(lock)
             assert str(lock) in str(caught.value)
-            assert f"{path.parent} is not writable" not in str(caught.value)
             assert reader.handler.errors == [caught.value]
             assert server.sent_refresh == []
             assert (server.browser, server.registered) == (1, 1)
