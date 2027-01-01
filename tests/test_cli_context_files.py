@@ -1,5 +1,6 @@
 """gptme-util context files: emit the same files the prompt loader would include."""
 
+import os
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 
 import pytest
@@ -380,3 +381,10 @@ def test_context_files_goes_on_after_an_unreadable_file(tmp_path: Path, monkeypa
     assert result.exit_code == 0, result.output
     assert "secret.md (not readable: Permission denied)" in result.output
     assert "still here" in result.output
+
+
+@pytest.mark.skipif(os.name == "nt", reason="NUL is not a path that exists")
+def test_context_files_names_a_config_it_cannot_read():
+    result = CliRunner().invoke(main, ["context", "files", "--config", os.devnull])
+    assert result.exit_code == 1
+    assert f"Error: Can't read {os.devnull} as a config file." in result.output

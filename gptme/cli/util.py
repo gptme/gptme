@@ -1190,6 +1190,8 @@ def context_files(config: str | None):
         if workspace.name == ".github" and not (workspace / ".git").exists():
             workspace = workspace.parent
         project = load_project_config_file(toml_path, workspace, quiet=True)
+        if project is None:
+            raise click.ClickException(f"Can't read {config} as a config file.")
     else:
         workspace = Path.cwd().resolve()
         project = get_project_config(workspace, quiet=True)
