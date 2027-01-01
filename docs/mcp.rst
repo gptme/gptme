@@ -387,8 +387,10 @@ including dynamic client registration and token refresh:
 - an expired token is renewed without the browser, also in a later session and in
   one that cannot open a browser, for as long as the server accepts the refresh,
 - a cache file that briefly fails to read (a disk or network-mount error) is read
-  again; if it keeps failing, the request fails with an error saying so, and the
-  sign-in is kept for the next request instead of asking for a new one.
+  again. If reading the saved token endpoint keeps failing, the request reports
+  that error and keeps the sign-in for the next request instead of asking for a
+  new one. Other cache reads still treat a persistent read failure as absent
+  credentials.
 
 An ``Authorization`` value in ``[mcp.servers.headers]`` always wins over the
 flow, so existing static-token setups keep working unchanged. Set
