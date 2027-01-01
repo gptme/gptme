@@ -955,6 +955,15 @@ token costs.</p>
 <li><p><code class="docutils literal notranslate"><span class="pre">api_key_env</span> <span class="pre">=</span> <span class="pre">&quot;MY_API_KEY&quot;</span></code></p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">${PROVIDER_NAME}_API_KEY</span></code> (e.g. <code class="docutils literal notranslate"><span class="pre">VLLM_API_KEY</span></code> for a provider named <code class="docutils literal notranslate"><span class="pre">vllm</span></code>)</p></li>
 </ol>
+<p>If none of these gives a key, gptme takes the server for one that needs no key, such as
+Ollama, LM Studio or a server on your own network. So for a provider that does need a
+key, always set <code class="docutils literal notranslate"><span class="pre">api_key_env</span></code>, even to the name that gptme would try by itself. gptme
+can then tell you that the key is missing, instead of sending requests that the server
+refuses.</p>
+<p>To check the address and the key:</p>
+<div class="highlight-sh notranslate"><div class="highlight"><pre><span></span>gptme-util<span class="w"> </span>providers<span class="w"> </span><span class="nb">test</span><span class="w"> </span>azure-gpt4
+</pre></div>
+</div>
 <p><strong>Listing configured providers:</strong></p>
 <div class="highlight-sh notranslate"><div class="highlight"><pre><span></span>gptme-util<span class="w"> </span>providers<span class="w"> </span>list
 </pre></div>
