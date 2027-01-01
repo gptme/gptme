@@ -632,6 +632,53 @@ def test_waiting_behind_an_unanswered_consent_page_is_bounded(
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("known_expiry", [True, False])
+def test_queued_requests_share_one_acquisition_budget(
+    server, session, monkeypatch, known_expiry
+):
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        close_oauth_provider(first.handler)
+        consenting = session()
+        waiter = session(can_prompt=False, sign_in_wait=0.3)
+        assert await waiter.call() == 200
+        opened = asyncio.Event()
+
+        def open_browser(url: str) -> bool:
+            opened.set()
+            return True
+
+        monkeypatch.setattr("gptme.mcp.oauth.webbrowser.open", open_browser)
+        server.access.clear()
+        server.refresh_status = 503
+        pending = asyncio.create_task(consenting.call())
+        one = two = None
+        try:
+            await asyncio.wait_for(opened.wait(), 2)
+            if known_expiry:
+                waiter.handler.provider.context.token_expiry_time = 1.0
+            one = asyncio.create_task(waiter.call())
+            await asyncio.sleep(0.15)
+            two = asyncio.create_task(waiter.call())
+            with pytest.raises(OAuthSignInBusy):
+                await asyncio.wait_for(two, 0.38)
+            with pytest.raises(OAuthSignInBusy):
+                await one
+            assert not pending.done()
+        finally:
+            for task in (one, two, pending):
+                if task is not None:
+                    task.cancel()
+            await asyncio.gather(
+                *(task for task in (one, two, pending) if task is not None),
+                return_exceptions=True,
+            )
+
+    asyncio.run(run())
+
+
+@pytest.mark.slow
 def test_another_process_in_consent_is_named_when_the_wait_ends(
     server, session, tmp_path: Path
 ):

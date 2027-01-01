@@ -881,9 +881,10 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
             self.context.client_info = None
 
     @asynccontextmanager
-    async def _provider_flow_lock(self) -> AsyncGenerator[None, None]:
+    async def _provider_flow_lock(self) -> AsyncGenerator[float, None]:
         # Calls sharing one provider wait here before reaching the file lock.
-        # Browser consent must not make that earlier wait unbounded either.
+        # Both waits spend the same budget, excluding network/browser time.
+        started = time.monotonic()
         try:
             async with asyncio.timeout(self._sign_in_wait):
                 await self._flow_lock.acquire()
@@ -898,7 +899,7 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
                 _sign_in_busy_message(note, self._sign_in_wait)
             ) from None
         try:
-            yield
+            yield max(0.0, self._sign_in_wait - (time.monotonic() - started))
         finally:
             self._flow_lock.release()
 
@@ -907,17 +908,24 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
     ) -> AsyncGenerator[httpx.Request, httpx.Response]:
         storage = self.context.storage
         try:
-            async with self._provider_flow_lock(), AsyncExitStack() as locks:
+            async with self._provider_flow_lock() as wait, AsyncExitStack() as locks:
+
+                async def acquire_credentials() -> None:
+                    nonlocal wait
+                    if isinstance(storage, FileTokenStorage):
+                        started = time.monotonic()
+                        await locks.enter_async_context(
+                            _sign_in_lock(storage.path, wait)
+                        )
+                        wait = max(0.0, wait - (time.monotonic() - started))
+
                 if not self._initialized:
                     await self._initialize()
                 # A working access token needs neither a cache reload nor the
                 # cross-process lock: another session may be waiting for consent
                 # with a replacement registration that has no tokens yet.
                 if not self.context.is_token_valid():
-                    if isinstance(storage, FileTokenStorage):
-                        await locks.enter_async_context(
-                            _sign_in_lock(storage.path, self._sign_in_wait)
-                        )
+                    await acquire_credentials()
                     # Reload before the SDK decides to refresh preemptively: a
                     # newer sign-in may have no refresh token at all.
                     await self._load_stored_sign_in()
@@ -938,10 +946,7 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
                                 == "insufficient_scope"
                             )
                         ):
-                            if isinstance(storage, FileTokenStorage):
-                                await locks.enter_async_context(
-                                    _sign_in_lock(storage.path, self._sign_in_wait)
-                                )
+                            await acquire_credentials()
                         next_request = await flow.asend(response)
                 except StopAsyncIteration:
                     return
