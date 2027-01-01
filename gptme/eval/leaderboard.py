@@ -25,7 +25,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .results import csv_row_never_answered, default_results_dir
+from ..dirs import get_eval_results_dir
+from .types import csv_row_never_answered
 
 if TYPE_CHECKING:
     BASIC_TESTS: frozenset[str]
@@ -1441,7 +1442,7 @@ def main():
     parser.add_argument(
         "--results-dir",
         type=Path,
-        default=default_results_dir(),
+        default=get_eval_results_dir(),
         help="Directory containing eval results",
     )
     parser.add_argument(

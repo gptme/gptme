@@ -24,8 +24,8 @@ from typing import TYPE_CHECKING, TextIO, cast, get_args
 
 import click
 
+from ..dirs import get_eval_results_dir, get_source_checkout
 from ..util.git_cmd import GIT_CMD
-from .results import default_results_dir, source_checkout
 from .types import (
     TOOL_FORMATS,
     CaseResult,
@@ -674,7 +674,7 @@ def main(
     cli_logging = configure_logging()
 
     if leaderboard:
-        results_dir = default_results_dir()
+        results_dir = get_eval_results_dir()
 
         if trends:
             from .leaderboard import (
@@ -1294,7 +1294,7 @@ def results_to_json(
 def _get_commit_hash() -> str:
     """Get current commit hash and dirty status, like: a8b2ef0-dirty."""
     # Installed in a virtualenv inside another repo, git would describe that repo.
-    if checkout := source_checkout():
+    if checkout := get_source_checkout():
         try:
             git_result = subprocess.run(
                 [GIT_CMD, "describe", "--always", "--dirty", "--exclude", "'*'"],
@@ -1324,7 +1324,7 @@ def write_results(
 ):
     timestamp = datetime.now(tz=timezone.utc).strftime("%Y%m%d_%H%M%SZ")
     commit_hash = _get_commit_hash()
-    results_dir = default_results_dir() / timestamp
+    results_dir = get_eval_results_dir() / timestamp
     results_dir.mkdir(parents=True, exist_ok=True)
 
     csv_filename = results_dir / "eval_results.csv"

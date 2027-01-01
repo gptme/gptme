@@ -6,12 +6,12 @@ from unittest.mock import patch
 import pytest
 from click.testing import CliRunner
 
+from gptme import dirs
+from gptme.dirs import get_eval_results_dir
 from gptme.eval import main as eval_entry
-from gptme.eval import results as results_module
 from gptme.eval import trends
 from gptme.eval.leaderboard import aggregate_results, load_results
 from gptme.eval.main import _get_commit_hash, write_results
-from gptme.eval.results import default_results_dir
 from gptme.eval.types import CaseResult, EvalResult, ModelConfig
 
 CONFIG = ModelConfig(model="openai/gpt-4o", tool_format="markdown")
@@ -106,22 +106,25 @@ def test_model_failures_and_old_files_still_count(tmp_path, monkeypatch):
 
 def test_results_dir(tmp_path, monkeypatch):
     monkeypatch.delenv("EVAL_RESULTS_DIR", raising=False)
-    repo = Path(__file__).parent.parent
     monkeypatch.chdir(tmp_path)
-    assert default_results_dir() == repo / "eval_results"
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "pyproject.toml").write_text('[project]\nname = "gptme"\n')
+    monkeypatch.setattr(dirs, "_PACKAGE_PARENT", checkout)
+    assert get_eval_results_dir() == checkout / "eval_results"
 
     site_packages = tmp_path / "venv" / "site-packages"
-    monkeypatch.setattr(results_module, "_PACKAGE_PARENT", site_packages)
-    assert default_results_dir() == tmp_path / "eval_results"
-    assert trends.build_parser().parse_args([]).results_dir == default_results_dir()
+    monkeypatch.setattr(dirs, "_PACKAGE_PARENT", site_packages)
+    assert get_eval_results_dir() == tmp_path / "eval_results"
+    assert trends.build_parser().parse_args([]).results_dir == get_eval_results_dir()
 
     monkeypatch.setenv("EVAL_RESULTS_DIR", str(tmp_path / "mine"))
-    assert default_results_dir() == tmp_path / "mine"
+    assert get_eval_results_dir() == tmp_path / "mine"
 
 
 def test_installed_gptme_does_not_report_the_surrounding_repos_commit(monkeypatch):
     # This test file's folder is in a git repo, but is not a gptme checkout.
-    monkeypatch.setattr(results_module, "_PACKAGE_PARENT", Path(__file__).parent)
+    monkeypatch.setattr(dirs, "_PACKAGE_PARENT", Path(__file__).parent)
     from importlib.metadata import version
 
     assert _get_commit_hash() == f"v{version('gptme')}"

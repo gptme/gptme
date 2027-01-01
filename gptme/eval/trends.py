@@ -21,8 +21,9 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
+from ..dirs import get_eval_results_dir
 from .leaderboard import parse_model_format
-from .results import csv_row_never_answered, default_results_dir
+from .types import csv_row_never_answered
 
 
 def parse_run_timestamp(dirname: str) -> datetime:
@@ -342,7 +343,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--results-dir",
         type=Path,
-        default=default_results_dir(),
+        default=get_eval_results_dir(),
         help="Directory containing eval results",
     )
     parser.add_argument(
