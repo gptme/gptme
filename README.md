@@ -425,6 +425,14 @@ This stack is simple and composable: selectors improve work choice, lessons stee
 
 ## 🚀 Getting Started
 
+> [!IMPORTANT]
+> gptme runs commands and edits files on your computer, with your permissions.
+> In a terminal it asks before it runs a command or changes a file, except for commands that only read, such as `ls`.
+> It does **not** ask with `-y` or `-n`, or when you give it a prompt and there is no terminal
+> to ask in, as in a script, CI or another agent's shell.
+> For a first try, use an empty folder or a copy of your files. The folder is only a starting point and
+> doesn't lock gptme in; [Docker](https://gptme.org/docs/docker.html) does. More in [Security][docs-security].
+
 ### Prerequisites
 
 - Python 3.11.5 or newer
@@ -657,6 +665,7 @@ If you publish work that uses gptme, we'd love to hear about it on [Discord][dis
 [docs-demos]: https://gptme.org/docs/demos.html
 [docs-tui]: https://gptme.org/docs/tui.html
 [docs-providers]: https://gptme.org/docs/providers.html
+[docs-security]: https://gptme.org/docs/security.html
 [docs-model-routing]: https://gptme.org/docs/models.html
 [docs-tools]: https://gptme.org/docs/tools.html
 [docs-tools-python]: https://gptme.org/docs/tools/python.html

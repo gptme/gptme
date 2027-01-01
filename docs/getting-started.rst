@@ -5,6 +5,18 @@ Getting Started
 
 This guide will help you get started with gptme.
 
+.. important::
+
+   gptme runs commands and edits files on your computer, with your permissions.
+   In a terminal it asks before it runs a command or changes a file, except for commands that
+   only read, such as ``ls``.
+   It does **not** ask with ``-y`` or ``-n``, or when you give it a prompt and there is no
+   terminal to ask in, as in a script, CI or another agent's shell.
+
+   For a first try, use an empty folder or a copy of your files. The folder is only a
+   starting point and doesn't lock gptme in; :doc:`Docker <docker>` does. More in
+   :doc:`security`.
+
 Installation
 ------------
 

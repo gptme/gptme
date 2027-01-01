@@ -32,7 +32,8 @@ gptme supports a spectrum from reviewing every action to full autonomy:
      - Limit what the agent *can* do, with a :doc:`profile <profiles>` or a tool
        allowlist (``--tools``), so there is less to review.
      - Auditing code, research, supervised editing.
-   * - **Skip confirmations** (``-y``/``--no-confirm``; implied by ``--non-interactive``)
+   * - **Skip confirmations** (``-y``/``--no-confirm``; implied by ``--non-interactive``,
+       and by a prompt given where there is no terminal to ask in)
      - Everything runs without asking, like ``--dangerously-skip-permissions`` or
        ``--yolo`` in other agents.
      - Experienced users, in environments with a limited blast radius.
