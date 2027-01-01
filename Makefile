@@ -88,7 +88,8 @@ test-perf: ## Run performance tests without xdist worker contention
 		-o junit_family=legacy
 
 test-api: ## Run only API-dependent tests (requires_api marker)
-	uv run pytest ${SRCDIRS} -v --log-level INFO --durations=5 \
+	@# Collect only the files that name the marker; collecting everything costs minutes
+	uv run pytest $$(grep -rl requires_api ${SRCDIRS} --include='test_*.py') -v --log-level INFO --durations=5 \
 		--cov=gptme --cov-report=xml --cov-report=term-missing --cov-report=html --junitxml=junit.xml \
 		-m "requires_api" \
 		--timeout 60 --retries 2 --retry-delay 5

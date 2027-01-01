@@ -124,8 +124,12 @@ def _check_anthropic_quota_exhausted() -> bool:
 
     Returns True if quota is exhausted or the API key is invalid/missing,
     False if the API is available or ANTHROPIC_API_KEY is not configured.
-    Runs whenever ANTHROPIC_API_KEY is configured, regardless of MODEL env var.
+    Runs whenever ANTHROPIC_API_KEY is configured, unless MODEL names another
+    provider: a key that MODEL never uses must not skip that model's tests.
     """
+    model = os.environ.get("MODEL", "")
+    if "/" in model and model.split("/", 1)[0] != "anthropic":
+        return False
     api_key = os.environ.get("GPTME_ANTHROPIC_API_KEY") or os.environ.get(
         "ANTHROPIC_API_KEY", ""
     )
