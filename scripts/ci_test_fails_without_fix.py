@@ -187,6 +187,8 @@ def run_pytest(
             # the test that hung.
             "-v",
             "-rfE",
+            # One file that doesn't load must not keep the others from running.
+            "--continue-on-collection-errors",
             f"--junitxml={junit}",
             *extra,
         ]

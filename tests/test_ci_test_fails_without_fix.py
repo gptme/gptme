@@ -334,6 +334,21 @@ def test_top_level_import_of_new_name_cannot_import(repo) -> None:
 
 
 @pytest.mark.slow
+def test_a_file_that_does_not_load_does_not_hide_a_test_that_catches(repo) -> None:
+    new = "from calc import mul\n\n\ndef test_mul():\n    assert mul(2, 3) == 6\n"
+    root = repo(
+        {
+            "calc.py": FIXED + "\n\ndef mul(a, b):\n    return a * b\n",
+            "tests/test_calc.py": CATCHES,
+            "tests/test_mul.py": new,
+        }
+    )
+    result = _check(root)
+    assert result.verdict == fw.VERIFIED
+    assert result.caught == ["tests.test_calc::test_add"]
+    assert result.without_fix.collection_errors == ["tests.test_mul"]
+
+
 def test_interrupted_collection_without_fix_is_inconclusive(repo) -> None:
     # The same pytest collection hook runs in both subprocesses. Only base's
     # source makes it interrupt, without emitting a JUnit collection error.
@@ -401,9 +416,7 @@ def test_collection_errors_stay_separate_from_test_failures(
         }
     )
 
-    result = fw.check(
-        root, "base", pytest_args=["--continue-on-collection-errors"], timeout=120
-    )
+    result = fw.check(root, "base", pytest_args=[], timeout=120)
 
     assert len(result.head.passed) == 2
     assert result.without_fix.collection_errors == ["tests.test_new"]
