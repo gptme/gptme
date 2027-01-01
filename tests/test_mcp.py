@@ -1449,7 +1449,7 @@ def test_mcp_http_auth_diagnostic_preserves_configured_headers(
             assert "the server answered 500 Internal Server Error" in message
         else:
             assert "authentication failed (403)" in message
-        assert seen == [f"Bearer {token}", f"Bearer {token}"]
+        assert seen == [f"Bearer {token}"]
         assert headers == {
             "Authorization": f"Bearer {token}",
             "X-API-Key": "configured-key",

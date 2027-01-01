@@ -197,8 +197,10 @@ def test_sse_network_failure_is_not_rewritten_as_a_stale_oauth_error(
         ) as raised:
             client.connect("srv")
         assert "previous request" not in str(raised.value)
-        cause = raised.value.__cause__
-        assert isinstance(cause, ExceptionGroup)
-        assert cause.subgroup(httpx.ConnectError) is not None
+        context = raised.value.__context__
+        assert isinstance(context, ExceptionGroup)
+        assert context.subgroup(httpx.ConnectError) is not None
+        assert raised.value.__cause__ is None
+        assert raised.value.__suppress_context__
     finally:
         client.close()

@@ -1,7 +1,9 @@
 """A failed HTTP connection names its causes, not the group that held them."""
 
 import contextlib
+import logging
 import ssl
+import traceback
 from builtins import ExceptionGroup
 from functools import partial
 from pathlib import Path
@@ -13,7 +15,7 @@ import pytest
 
 from gptme.config import Config, MCPConfig, MCPServerConfig, UserConfig
 from gptme.mcp import client as client_module
-from gptme.mcp.failure import _describe_http_error
+from gptme.mcp.failure import _describe_http_error, log_server_failure
 from gptme.mcp.oauth import MCPOAuthError, OAuthHandler
 
 URL = "https://mcp.example.com/sse?key=hunter2"
@@ -227,6 +229,7 @@ def test_invalid_configured_header_is_not_in_the_connection_message(
     transport: str,
     suffix: str,
     secret: str,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Use real HTTPX/h11 validation, not a fabricated protocol exception."""
     import socket
@@ -253,6 +256,21 @@ def test_invalid_configured_header_is_not_in_the_connection_message(
     assert secret not in message
     assert "LocalProtocolError" in message
     assert "check configured headers" in message
+    assert secret not in "".join(traceback.format_exception(raised.value))
+    try:
+        raise raised.value
+    except RuntimeError as error:
+        log_server_failure(
+            logging.getLogger("test.mcp.connection"),
+            server,
+            error,
+            connected=False,
+            from_config_files=False,
+            config=client.config,
+        )
+    record = next(r for r in caplog.records if r.name == "test.mcp.connection")
+    assert record.exc_info is not None
+    assert secret not in logging.Formatter().format(record)
 
 
 @pytest.mark.parametrize(

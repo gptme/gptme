@@ -239,7 +239,7 @@ class _StreamableHTTPClient(httpx.AsyncClient):
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._tool_status: asyncio.Future[int] | None = None
-        # How the last POST failed, for a connection the SDK only cancels.
+        # The first POST failure, retained until this connection is closed.
         self.post_error: httpx.HTTPError | None = None
 
     async def send(self, request: httpx.Request, **kwargs: Any) -> httpx.Response:
@@ -268,14 +268,12 @@ class _StreamableHTTPClient(httpx.AsyncClient):
         try:
             response = await super().send(request, **kwargs)
         except httpx.HTTPError as error:
-            if request.method == "POST":
+            if request.method == "POST" and self.post_error is None:
                 self.post_error = error
             raise
-        if request.method == "POST":
-            self.post_error = (
-                httpx.HTTPStatusError("", request=request, response=response)
-                if response.is_error
-                else None
+        if request.method == "POST" and response.is_error and self.post_error is None:
+            self.post_error = httpx.HTTPStatusError(
+                "", request=request, response=response
             )
         if (
             status is not None
@@ -1246,7 +1244,8 @@ class MCPClient:
             if user_interrupted or self._interrupt_ops.is_set():
                 raise
             # Recover the causes we can still identify: an OAuth handler that
-            # gave up (no browser, denied consent), then TLS, then HTTP 401/403.
+            # gave up, then TLS, then the actual POST failure. Probe for auth
+            # only if the real request's error was lost.
             oauth_error = (
                 self._oauth_provider.last_error
                 if self._oauth_provider is not None
@@ -1259,15 +1258,15 @@ class MCPClient:
             tls_message = await asyncio.to_thread(_diagnose_https_tls_failure, url)
             if tls_message:
                 raise RuntimeError(tls_message) from None
+            failed = cast("_StreamableHTTPClient | None", self._streamable_http_client)
+            if failed is not None and failed.post_error is not None:
+                reason = _describe_http_error(failed.post_error, auth is not None)
+                raise RuntimeError(f"MCP connection failed: {reason}") from None
             auth_message = await asyncio.to_thread(
                 _diagnose_http_auth_failure, url, headers, auth is not None
             )
             if auth_message:
                 raise RuntimeError(auth_message) from None
-            failed = cast("_StreamableHTTPClient | None", self._streamable_http_client)
-            if failed is not None and failed.post_error is not None:
-                reason = _describe_http_error(failed.post_error, auth is not None)
-                raise RuntimeError(f"MCP connection failed: {reason}") from None
             raise RuntimeError(
                 "MCP connection failed before initialization: the HTTP transport "
                 "cancelled while connecting, which discards the underlying HTTP "
@@ -1310,9 +1309,11 @@ class MCPClient:
                     message += f"\nThe connection also failed: {'; '.join(others)}"
                 raise RuntimeError(message) from None
             if isinstance(error, ExceptionGroup):
+                # Keep the original in __context__ for inspection, not in the
+                # rendered diagnostic's traceback.
                 raise RuntimeError(
                     f"MCP connection failed: {'; '.join(others)}"
-                ) from error
+                ) from None
             raise
 
     def connect(self, server_name: str) -> tuple[types.ListToolsResult, ClientSession]:
