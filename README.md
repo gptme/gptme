@@ -427,9 +427,11 @@ This stack is simple and composable: selectors improve work choice, lessons stee
 
 > [!IMPORTANT]
 > gptme runs commands and edits files on your computer, with your permissions.
-> In a terminal it asks before it runs a command or changes a file, except for commands that only read, such as `ls`.
+> With default confirmation settings at a terminal, it asks before it runs a command or changes a file, except for commands that only read, such as `ls`.
 > It does **not** ask with `-y` or `-n`, or when you give it a prompt and there is no terminal
-> to ask in, as in a script, CI or another agent's shell.
+> to ask in, as in a script, CI or another agent's shell. Redirecting stdin from an empty file
+> or `/dev/null` also disables confirmations for a supplied prompt, even when launched at a terminal.
+> Saved confirmation settings and `GPTME_NO_CONFIRM`/`GPTME_NON_INTERACTIVE` can also disable asking.
 > For a first try, use an empty folder or a copy of your files. The folder is only a starting point and
 > doesn't lock gptme in; [Docker](https://gptme.org/docs/docker.html) does. More in [Security][docs-security].
 
@@ -440,9 +442,14 @@ This stack is simple and composable: selectors improve work choice, lessons stee
   - Fastest no-credit-card path: start `gptme`, choose **OpenRouter** in the
     startup provider setup (browser OAuth), then run
     `gptme "hello" -m openrouter/openrouter/free`. On an existing setup, use
-    `/account setup openrouter` inside a session. Sign-in saves a paid
-    default model, so keep the `-m` flag (or set `[models].default`). See
-    [Getting Started][docs-getting-started].
+    `/account setup openrouter` inside a session. Sign-in saves a **paid**
+    default model: forgetting `-m` in a new session can consume OpenRouter
+    credits, or fail if your account cannot pay for the request. To avoid
+    relying on the flag, set `[models].default` to
+    `"openrouter/openrouter/free"` in `~/.config/gptme/config.toml`.
+    Explicit model flags, saved chat models, and environment/workspace model
+    settings can override it; see [model selection](https://gptme.org/docs/config.html#how-model-selection-works).
+    See [Getting Started][docs-getting-started] for the full setup.
   - Subscriptions work too: sign in with your ChatGPT Plus/Pro or SuperGrok plan
     via `gptme-auth openai-subscription` or `gptme-auth grok-subscription`,
     no API key needed (see [providers docs][docs-providers]).
@@ -481,8 +488,22 @@ gptme
 ```
 
 You'll be greeted with a prompt. Type your request and gptme will respond, using tools as needed.
+With the default confirmation settings in a terminal, it previews a command and
+asks before running it, for example:
+
+```text
+Execute shell? [Y/n/c/e/a/?]
+```
+
+Read the preview first: `y` or Enter runs it, `n` declines it, and `?` explains
+the other choices. Read-only commands can run without asking.
 
 ### Example Commands
+
+With the default confirmation settings, the piped examples below still ask before
+running commands when typed at a terminal. Piping stdin alone does not mean
+non-interactive mode. Do not assume the same when launching from a script or
+another agent: see the confirmation warning above.
 
 ```sh
 # Create a particle effect visualization
