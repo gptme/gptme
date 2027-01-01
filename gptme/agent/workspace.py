@@ -66,6 +66,10 @@ class DestinationExistsError(WorkspaceError):
     """Something at the destination is in the way, so nothing was created."""
 
 
+class WorkspaceTimeoutError(WorkspaceError):
+    """A subprocess exceeded the workspace operation's deadline."""
+
+
 class PartialCreateError(WorkspaceError):
     """A create into the user's own directory failed and left files there.
 
@@ -73,10 +77,12 @@ class PartialCreateError(WorkspaceError):
     there meanwhile. The message says what failed and how to retry.
     """
 
-    def __init__(self, path: Path, cause: str):
+    def __init__(self, path: Path, cause: Exception):
         self.path = path
+        self.cause = cause
+        message = str(cause).rstrip() or type(cause).__name__
         super().__init__(
-            f"{cause.rstrip()}\n{path} still has files from this create. Nothing in it "
+            f"{message}\n{path} still has files from this create. Nothing in it "
             "was deleted, because you may have saved files there meanwhile. "
             "Empty it, then try again."
         )
@@ -325,11 +331,11 @@ def create_workspace_from_template(
     except Exception as e:
         err: Exception = e
         if isinstance(e, subprocess.TimeoutExpired):
-            err = WorkspaceError(f"Operation timed out: {e}")
+            err = WorkspaceTimeoutError(f"Operation timed out: {e}")
         if keep_dir and not _can_create_at(path, with_fork_script=True):
             # Tell the caller (the API returns only the error), not just the log.
             reported = True
-            err = PartialCreateError(path, str(err) or type(err).__name__)
+            err = PartialCreateError(path, err)
         if err is e:
             raise
         raise err from e
