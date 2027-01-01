@@ -155,6 +155,45 @@ def has_uncommitted_changes(worktree_path: Path) -> bool:
         return True
 
 
+def commit_leftovers(worktree_path: Path) -> bool:
+    """Commit uncommitted files to the branch gptme created for the worktree.
+
+    Removing the directory keeps only what that branch has. Returns False if
+    something would still be lost, for example because another branch is checked
+    out, git has no name and email to commit with, or a submodule has files.
+    """
+    git = [GIT_CMD, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
+    message = "Uncommitted work of a subagent, saved by gptme"
+    try:
+        branch = _worktree_branch_marker(worktree_path).read_text(encoding="utf-8")
+        for args in (
+            ["symbolic-ref", "--quiet", "HEAD"],
+            ["add", "-A"],
+            ["commit", "--quiet", "--no-verify", "--no-gpg-sign", "-m", message],
+        ):
+            result = subprocess.run(
+                [*git, *args],
+                cwd=worktree_path,
+                capture_output=True,
+                encoding="utf-8",
+                errors="backslashreplace",
+                check=True,
+                timeout=60,
+            )
+            if (
+                args[0] == "symbolic-ref"
+                and result.stdout.strip() != f"refs/heads/{branch.strip()}"
+            ):
+                return False
+    except (subprocess.SubprocessError, OSError) as e:
+        logger.warning(
+            f"Could not commit what is left in {worktree_path}: "
+            f"{getattr(e, 'stderr', None) or e}"
+        )
+        return False
+    return not has_uncommitted_changes(worktree_path)
+
+
 def worktree_is_clean(worktree_path: Path) -> bool:
     """Return True when the worktree has no uncommitted changes and no local commits.
 

@@ -1565,7 +1565,9 @@ def _summarize_result(result: "ReturnType", max_chars: int = 200) -> str:
     return text[: max_chars - 3] + "..."
 
 
-def _cleanup_isolation(subagent: "Subagent") -> str | None:
+def _cleanup_isolation(
+    subagent: "Subagent", *, save_uncommitted: bool = True
+) -> str | None:
     """Clean up worktree or temp directory after subagent completes.
 
     For ``isolation_mode="worktree"`` subagents, uses smart cleanup:
@@ -1576,9 +1578,12 @@ def _cleanup_isolation(subagent: "Subagent") -> str | None:
     workspace to stay alive for explicit continuation and release.  Auto-cleanup
     is skipped; ``subagent_release()`` must be called to GC the worktree later.
 
+    Uncommitted files are committed to the worktree's branch first. Where that
+    isn't possible the directory stays. ``save_uncommitted=False`` drops them.
+
     Returns:
-        The preserved branch name when changes exist and smart cleanup is
-        active; ``None`` otherwise.
+        The preserved branch name, or the path of a directory that had to stay,
+        when changes exist and smart cleanup is active; ``None`` otherwise.
     """
     if not subagent.isolated or not subagent.worktree_path:
         return None
@@ -1608,9 +1613,26 @@ def _cleanup_isolation(subagent: "Subagent") -> str | None:
             )
             return str(worktree_path)
 
-    from ...util.git_worktree import cleanup_worktree
+    from ...util.git_worktree import (
+        cleanup_worktree,
+        commit_leftovers,
+        has_uncommitted_changes,
+    )
 
     try:
+        if (
+            save_uncommitted
+            and subagent.repo_path is not None
+            and worktree_path.exists()
+            and has_uncommitted_changes(worktree_path)
+            and not commit_leftovers(worktree_path)
+        ):
+            logger.warning(
+                f"Subagent {subagent.agent_id!r}: keeping {worktree_path}, as it "
+                "has uncommitted work that no branch holds"
+            )
+            return str(worktree_path)
+
         # Smart cleanup: preserve the branch whenever this IS a git worktree so
         # the orchestrator can merge committed work.  Previously only fired for
         # isolation_mode == "worktree"; an isolated=True subagent without an
@@ -1669,7 +1691,7 @@ def _cleanup_isolation_forced(subagent: "Subagent") -> str | None:
 
     sa_copy = copy.copy(subagent)
     object.__setattr__(sa_copy, "retain_worktree", False)
-    return _cleanup_isolation(sa_copy)
+    return _cleanup_isolation(sa_copy, save_uncommitted=False)
 
 
 def _drain_progress_file(
