@@ -191,28 +191,34 @@ def _words(cmd: str, pos: int) -> Iterator[tuple[str, int]]:
                 yield _unquote(word), pos
 
 
-def _find_rms(words: str, code: str) -> list[tuple[int, int]]:
+def _find_rms(
+    words: str, code: str, *, allow_arguments: bool = True
+) -> list[tuple[int, int]]:
     """Where `rm` stands in the command. `code` is `words` without what is in quotes.
 
     In quotes it counts only as the name of the command: `"rm" -r ~` deletes,
     `grep "rm" -r ~` does not. Without quotes it counts anywhere, as in
     `find -exec rm` or `xargs rm`, but not as an argument of a command that runs
     none of its arguments: `grep rm -r ~`."""
-    # each command's name with where it stands
-    starts = _COMMAND_START_RE.finditer(code)
-    names = [name for s in starts if (name := _NAME_RE.match(words, s.end()))]
+    # Keep every boundary, even when a redirect comes before the command's name.
+    starts = list(_COMMAND_START_RE.finditer(code))
+    names = [_NAME_RE.match(words, s.end()) for s in starts]
     found = []
     i = -1  # the last name before the `rm`
     read = -1  # the name that `harmless` is about
     harmless = range(0)  # where `rm` is an argument of a command that runs none
     for rm in _RM_RE.finditer(code):
-        while i + 1 < len(names) and names[i + 1].start() <= rm.start():
+        while i + 1 < len(starts) and starts[i + 1].end() <= rm.start():
             i += 1
         if i != read:
             read, name = i, names[i]
             harmless = range(0)
-            if posixpath.basename(_unquote(name[0])) in _RUNS_NO_ARGUMENT:
-                end = names[i + 1].start() if i + 1 < len(names) else len(code)
+            if (
+                allow_arguments
+                and name
+                and posixpath.basename(_unquote(name[0])) in _RUNS_NO_ARGUMENT
+            ):
+                end = starts[i + 1].start() if i + 1 < len(starts) else len(code)
                 # not `echo)` in `case $x in a) ls;; echo) rm -rf ~`: no command
                 paren = code.find(")", name.end(), end)
                 harmless = range(name.end(), end if paren < 0 else paren)
@@ -221,7 +227,8 @@ def _find_rms(words: str, code: str) -> list[tuple[int, int]]:
     found.extend(
         name.span()
         for name in names
-        if re.search(r"[\\'\"]", name[0])
+        if name
+        and re.search(r"[\\'\"]", name[0])
         and re.search(r"(?:^|/)rm\Z", _unquote(name[0]), re.IGNORECASE)
     )
     return sorted(found)
@@ -264,6 +271,8 @@ class _Command:
     source: str
     start: int
     end: int = 0
+    # Its output may be executed by the outer command, not just displayed.
+    in_substitution: bool = False
     # Where others stand in it, and where it is text: quotes, comments, heredocs.
     substitutions: list[tuple[int, int]] = field(default_factory=list)
     texts: list[tuple[int, int]] = field(default_factory=list)
@@ -353,7 +362,7 @@ def _read_command(
     Raises OverflowError if they are nested too deep to read."""
     if depth > _MAX_NESTING:
         raise OverflowError
-    command = _Command(cmd, pos, len(cmd))
+    command = _Command(cmd, pos, len(cmd), in_substitution=depth > 0)
     commands.append(command)
     groups: list[bool] = []  # the open `(`, and whether each is arithmetic: `((`
     bracket = ""  # what closes the last one on this line: `]` or `}`
@@ -437,7 +446,9 @@ def find_rm_of_everything(cmd: str) -> str | None:
         words = command.without(command.substitutions)
         code = command.without(command.substitutions + command.texts)
         pos = 0
-        for rm_start, rm_end in _find_rms(words, code):
+        for rm_start, rm_end in _find_rms(
+            words, code, allow_arguments=not command.in_substitution
+        ):
             if rm_start < pos:
                 continue  # one of the words of the last one: read nothing twice
             found, pos = _read_rm(words, code, rm_start, rm_end)

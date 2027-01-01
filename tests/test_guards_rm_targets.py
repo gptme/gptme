@@ -258,6 +258,32 @@ def test_rm_in_another_command_is_still_denied(command: str) -> None:
     assert denylist.detect(command)
 
 
+@pytest.mark.parametrize("prefix", ["echo x", "grep x file", "printf x"])
+@pytest.mark.parametrize("separator", ["; ", " && ", " || ", " | ", " & ", "\n"])
+@pytest.mark.parametrize("redirect", [">/dev/null", "<in", "2>/dev/null"])
+def test_argument_exemption_ends_before_a_redirect_first_command(
+    prefix: str, separator: str, redirect: str
+) -> None:
+    # Only classify the string; never run it in a shell.
+    assert denylist.detect(f"{prefix}{separator}{redirect} rm -rf ~")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "$(echo rm -rf ~)",
+        "`echo rm -rf ~`",
+        "eval $(echo rm -rf ~)",
+        "sh <(echo rm -rf ~)",
+        "$(printf '%s ' rm -rf ~)",
+        "`printf '%s ' rm -rf ~`",
+        "$(grep rm -r ~)",
+    ],
+)
+def test_argument_exemption_is_not_used_inside_substitutions(command: str) -> None:
+    assert denylist.detect(command)
+
+
 @pytest.mark.parametrize("word", ["{a,b}" * 20, "{a," * 20 + "}" * 20, "{" * 50_000])
 def test_many_braces_are_read_quickly(word: str) -> None:
     start = time.perf_counter()
