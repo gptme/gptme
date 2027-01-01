@@ -187,7 +187,9 @@ def chats_search(
     matches: int | None,
     all_agents: bool,
 ):
-    """Search conversation logs.
+    """Search conversation logs for a phrase, or else for all of its words.
+
+    With --json, only the exact phrase counts.
 
     JSON snippets center on the first literal case-insensitive match. The
     normal 200-character budget expands for longer queries or when surrounding
@@ -207,13 +209,17 @@ def chats_search(
                 "only gptme native sessions will be included.",
                 err=True,
             )
-        from ..logmanager import LogManager, get_user_conversations  # fmt: skip
-        from ..tools.chats import _get_matching_messages, _matching_excerpt  # fmt: skip
+        from ..logmanager import get_user_conversations  # fmt: skip
+        from ..tools.chats import (  # fmt: skip
+            _get_matching_messages,
+            _load_log,
+            _matching_excerpt,
+        )
 
         results = []
         for conv in get_user_conversations():
             log_path = Path(conv.path)
-            log_manager = LogManager.load(log_path, lock=False)
+            log_manager = _load_log(log_path)
             matching = _get_matching_messages(log_manager, query)
             if matching:
                 entry = _conv_to_dict(conv)
@@ -362,6 +368,8 @@ def chats_read(
             content_offset=content_offset,
             max_chars=max_chars,
             continuation=continuation,
+            next_page=lambda number: f"--start {number}",
+            whole_text="--full",
         )
     except ValueError as e:
         raise click.UsageError(_spell_read_flags(str(e))) from e
