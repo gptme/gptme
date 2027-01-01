@@ -655,10 +655,10 @@ class _CallbackServer(ThreadingMixIn, LoopbackHTTPServer):
         self._stop_reader, self._stop_writer = socket.socketpair()
         super().__init__(*args, **kwargs)
 
-    def serve_until_stopped(self) -> None:
-        """Serve until ``stop``, without the half-second polling of ``serve_forever``.
+    def serve_forever(self, poll_interval: float = 0) -> None:
+        """Serve until ``shutdown``, without polling for it.
 
-        ``shutdown`` waits for the next poll, which made closing each server slow.
+        The base class looks every half second, and closing a server waited for that.
         """
         with selectors.DefaultSelector() as selector:
             selector.register(self, selectors.EVENT_READ)
@@ -669,7 +669,7 @@ class _CallbackServer(ThreadingMixIn, LoopbackHTTPServer):
                     return
                 self.handle_request()
 
-    def stop(self) -> None:
+    def shutdown(self) -> None:
         self._stop_writer.close()
 
     def server_close(self) -> None:
@@ -744,7 +744,7 @@ class LoopbackReceiver:
             self._httpd = _CallbackServer((host, 0), _Handler)
         self._closed = False
         self._thread = threading.Thread(
-            target=self._httpd.serve_until_stopped, name="gptme-mcp-oauth", daemon=True
+            target=self._httpd.serve_forever, name="gptme-mcp-oauth", daemon=True
         )
         self._thread.start()
 
@@ -797,7 +797,7 @@ class LoopbackReceiver:
         # Wakes a `wait()` blocked in a worker thread, so closing cannot hang
         # for the remainder of the OAuth timeout.
         self._done.set()
-        self._httpd.stop()
+        self._httpd.shutdown()
         self._thread.join(timeout=2)
         self._httpd.server_close()
 
