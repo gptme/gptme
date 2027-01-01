@@ -1188,7 +1188,7 @@ def _starts_an_external_program(command: str, cwd: Path | None = None) -> bool:
         return False
     if not words or words[0] in _SHELL_COMMANDS:
         return False
-    directory = cwd or Path.cwd()
+    directory = cwd or current_workspace()
     # Match Popen's cwd for both ./program and relative/empty PATH entries.
     program = str(directory / words[0]) if os.path.dirname(words[0]) else words[0]
     search_path = os.pathsep.join(str(directory / part) for part in os.get_exec_path())

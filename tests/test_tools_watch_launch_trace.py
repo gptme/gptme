@@ -152,6 +152,18 @@ def test_commands_the_shell_reads_specially_are_not_wrapped(
     assert _traced_command(command, None) == command
 
 
+@pytest.mark.parametrize("verb", ["run", "stream"])
+@pytest.mark.parametrize("operator", ["&&", "||", ";", "|", "&", ">"])
+def test_shell_operators_never_reach_the_wrapper(
+    tmp_path: Path, monkeypatch, verb: str, operator: str
+):
+    """After ``exec WRAPPER -- a``, the shell would never run the ``b`` of ``a && b``."""
+    log = _install_stub(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match="shell operators"):
+        watch_mod._watch(f"{verb} /bin/echo a {operator} b", None, None)
+    assert not log.exists()
+
+
 def test_assignment_prefixed_run_still_works(tmp_path: Path, monkeypatch):
     _install_stub(tmp_path, monkeypatch)
     watch_mod._watch("run FOO=1 sh -c 'echo $FOO'", None, None)
