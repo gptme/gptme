@@ -1912,7 +1912,7 @@ def test_force_reads_systemd_forms_of_work_dir(
 @pytest.mark.parametrize("quote", ['"', "'"])
 @pytest.mark.parametrize("explicit_work_dir", [False, True])
 @pytest.mark.parametrize("force", [False, True])
-def test_repeated_init_reads_quoted_work_dir(
+def test_repeated_init_rejects_invalid_quoted_work_dir(
     tmp_path: Path, quote: str, explicit_work_dir: bool, force: bool
 ) -> None:
     work = tmp_path / "my agent"
@@ -1934,9 +1934,13 @@ def test_repeated_init_reads_quoted_work_dir(
     if force:
         repeat_args += ["--force"]
     result = runner.invoke(cli, repeat_args)
-    assert result.exit_code == 0, result.output
-    assert (work / "health-check.py").exists()
-    if not force:
+    if force and explicit_work_dir:
+        assert result.exit_code == 0, result.output
+        assert (work / "health-check.py").exists()
+        assert f"WorkingDirectory={work}\n" in unit.read_text()
+    else:
+        assert result.exit_code == 2, result.output
+        assert not (work / "health-check.py").exists()
         assert unit.read_text() == quoted
 
 
