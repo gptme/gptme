@@ -27,6 +27,7 @@ except ImportError:
     termios = None  # type: ignore[assignment]
 import threading
 import time
+from functools import partial
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any, TypeVar, cast
 from uuid import uuid4
@@ -1338,6 +1339,18 @@ class SystemMessage(Vertical):
         )
 
 
+class _ContinuedMarkdownIt(MarkdownIt):
+    """Parses the rest of a text whose start defined these link addresses."""
+
+    def __init__(self, references: dict) -> None:
+        super().__init__("gfm-like")  # what Textual's Markdown uses
+        self._references = references
+
+    def parse(self, src, env=None):
+        # a copy: an address defined in src may still be coming in
+        return super().parse(src, {"references": dict(self._references)})
+
+
 class StreamProse(Vertical):
     """Streamed prose, double-buffered.
 
@@ -1357,6 +1370,7 @@ class StreamProse(Vertical):
         super().__init__(**kwargs)
         self._wanted = text
         self._finished = ""  # the start of the text, in widgets that stay
+        self._references: dict = {}  # link addresses defined in it: "[1]: https://…"
         self._shown: ChatMarkdown | None = None  # the text after it
         self._pending: ChatMarkdown | None = None
         # the last of the widgets that stay, and the space its last block wants
@@ -1415,12 +1429,18 @@ class StreamProse(Vertical):
         ):
             replaced = [self._shown]
             keep, start = self._first_open_block()
-            self._finished += self._shown._markdown[:start]
+            finished = self._shown._markdown[:start]
+            self._finished += finished
+            if "]:" in finished:
+                env = {"references": self._references}
+                MarkdownIt("gfm-like").parse(finished, env)  # adds the new ones
         else:  # not a continuation: start over
             self._finished = ""
+            self._references = {}
             self._above = None
         markdown = ChatMarkdown(
             self._wanted[len(self._finished) :],
+            parser_factory=partial(_ContinuedMarkdownIt, dict(self._references)),
             classes="continues" if self._finished else None,
         )
         _stage(markdown)

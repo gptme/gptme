@@ -6,6 +6,7 @@ pytest.importorskip("textual")
 
 from textual.app import App, ComposeResult
 from textual.containers import Vertical, VerticalScroll
+from textual.widgets.markdown import MarkdownBlock
 
 from gptme.tui.app import ChatMarkdown, GptmeApp, StreamProse
 
@@ -79,6 +80,15 @@ class ProseApp(App):
         return [s.text.rstrip() for s in strips[region.y : region.bottom]]
 
 
+def links(markdown: ChatMarkdown) -> list[str]:
+    """The styled parts of each block, link addresses included."""
+    return [
+        str(block._content.spans)
+        for block in markdown.children
+        if isinstance(block, MarkdownBlock)
+    ]
+
+
 async def stream(app: ProseApp, pilot, text: str, step: int) -> StreamProse:
     prose = StreamProse(text[:step].strip())
     await app.query_one("#message").mount(prose)
@@ -104,6 +114,43 @@ async def test_streamed_text_looks_like_the_finished_message(step):
         prose = await stream(app, pilot, TEXT, step)
         assert prose.text == TEXT
         assert app.rows() == want
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("step", [7, 23, 200])
+async def test_link_address_defined_in_a_finished_block(step):
+    text = """Intro.
+
+[1]: https://example.com/a
+
+See [docs][1].
+
+Again [the docs][1], and [new][2].
+
+[2]: https://example.com/b
+
+[1]: https://example.com/not-this-one
+
+Then [both][1] of [them][2].
+
+More"""
+    app = ProseApp()
+    async with app.run_test(size=(90, 90)) as pilot:
+        whole = ChatMarkdown(text)
+        await app.query_one("#message").mount(whole)
+        await whole.rendered.wait()
+        await pilot.pause()
+        want = app.rows()
+        addresses = links(whole)
+        await whole.remove()
+
+        prose = await stream(app, pilot, text, step)
+        # "[new][2]" is the one link whose address comes after its own block
+        got = [row.replace("[new][2]", "new") for row in app.rows()]
+        assert got == want
+        assert [a for md in prose.query(ChatMarkdown) for a in links(md)][-2:] == (
+            addresses[-2:]
+        )
 
 
 @pytest.mark.asyncio
