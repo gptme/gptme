@@ -126,10 +126,18 @@ def _fork_script_argv(
     return [str(resolved), str(dest_path), agent_name]
 
 
-def _is_missing_or_empty(path: Path) -> bool:
-    """Whether an agent can be created at *path* without touching user files."""
+def _can_create_at(path: Path, with_fork_script: bool) -> bool:
+    """Whether an agent can be created at *path* without touching user files.
+
+    An existing empty directory is accepted only with a fork script, which fills
+    it itself (the template's ``fork.sh`` accepts one). Without a fork script the
+    clone would have to be moved in entry by entry, and that can overwrite a
+    file the user saves there meanwhile (gptme/gptme#8187).
+    """
     try:
-        return not path.exists() or (path.is_dir() and not any(path.iterdir()))
+        if not path.exists():
+            return True
+        return with_fork_script and path.is_dir() and not any(path.iterdir())
     except OSError:  # can't be listed, so it may hold something
         return False
 
@@ -151,9 +159,10 @@ def create_workspace_from_template(
     to customize it for the new agent.
 
     Args:
-        path: Destination path for the workspace. It may be an existing empty
-            directory, which is then filled in place: the fork script gets it as
-            it is, and a failed create deletes nothing in it.
+        path: Destination path for the workspace. With a fork command it may
+            be an existing empty directory, which is then filled in place: the
+            fork script gets it as it is, and a failed create deletes nothing
+            in it. Without a fork command it must not exist.
         agent_name: Name of the agent
         template_repo: Git URL of the template repository
         template_branch: Branch to clone
@@ -174,7 +183,7 @@ def create_workspace_from_template(
     """
     path = Path(path).expanduser().resolve()
 
-    if not _is_missing_or_empty(path):
+    if not _can_create_at(path, with_fork_script=bool(fork_command)):
         raise WorkspaceError(f"Destination path already exists: {path}")
 
     # Validate before cloning so a rejected payload never reaches subprocess.
@@ -235,9 +244,9 @@ def create_workspace_from_template(
                 f"Another create for {path} is running. If not, remove {claim}"
             ) from None
         claimed = True
-        if not _is_missing_or_empty(path):
+        if not _can_create_at(path, with_fork_script=fork_script is not None):
             raise WorkspaceError(f"Destination path already exists: {path}")
-        keep_dir = path.exists()
+        keep_dir = path.exists()  # only with a fork script, which fills it
         owns_path = True
 
         # Run the allowlisted template fork script if provided
@@ -267,11 +276,7 @@ def create_workspace_from_template(
         else:
             # No fork command - move the clone and create clean git history
             # (without this, the full template repo history would be included)
-            if keep_dir:
-                for entry in list(temp_dir.iterdir()):
-                    shutil.move(str(entry), str(path / entry.name))
-            else:
-                shutil.move(str(temp_dir), str(path))
+            shutil.move(str(temp_dir), str(path))
             _replace_template_strings(path, agent_name)
             _reset_git_history(path, agent_name)
 
@@ -289,7 +294,7 @@ def create_workspace_from_template(
         shutil.rmtree(temp_root, ignore_errors=True)
         if keep_dir and not _success:
             # The user may have put files there meanwhile, so delete nothing.
-            if not _is_missing_or_empty(path):
+            if not _can_create_at(path, with_fork_script=True):
                 logger.warning(
                     f"{path} has files from the failed create. "
                     "Empty it before you try again."
