@@ -747,6 +747,9 @@ prompts: <code class="docutils literal notranslate"><span class="pre">gptme</spa
 conversation. An apparent positional conversation ID is rejected with
 guidance instead of silently sending it to a different conversation; use
 <code class="docutils literal notranslate"><span class="pre">gptme</span> <span class="pre">--resume</span> <span class="pre">--</span> <span class="pre">my-refactor</span></code> if you really intend the ID as prompt text.</p>
+<p>A resumed conversation keeps its system prompt. Pass <code class="docutils literal notranslate"><span class="pre">--system</span></code> with another
+value to replace it from then on; the earlier messages stay. The same goes for
+<code class="docutils literal notranslate"><span class="pre">--tools</span></code>: the model is told about the tools you resume with.</p>
 <p>Separate invocations in the same terminal can create separate conversations.
 Check the startup <code class="docutils literal notranslate"><span class="pre">Using</span> <span class="pre">logdir</span></code> line when choosing which history to resume.</p>
 <p>Without <code class="docutils literal notranslate"><span class="pre">--name</span></code>, gptme assigns a random name (e.g. <code class="docutils literal notranslate"><span class="pre">hopping-blue-robot</span></code>).</p>
