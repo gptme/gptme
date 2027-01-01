@@ -10,7 +10,7 @@ from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from types import FrameType
-from typing import SupportsIndex
+from typing import Any, SupportsIndex
 
 from . import console
 
@@ -21,6 +21,10 @@ class CliTermination(SystemExit):
 
 # How long the exit cleanup may take after a termination signal.
 TERMINATION_CLEANUP_S = 10.0
+
+# What handle_termination_signals() left installed after a signal. A later call in
+# the same process replaces it like the default action.
+_left_after_signal: Any = signal.SIG_DFL
 
 
 def handle_termination_signals(
@@ -65,18 +69,19 @@ def handle_termination_signals(
         if hasattr(signal, name)
         # Python sets signal handlers in the main thread only
         and threading.current_thread() is threading.main_thread()
-        and signal.getsignal(getattr(signal, name)) == signal.SIG_DFL
+        and signal.getsignal(getattr(signal, name))
+        in (signal.SIG_DFL, _left_after_signal)
     ]
     for signum in handled:
         signal.signal(signum, terminate)
 
     def restore() -> None:
+        global _left_after_signal
+        left = signal.SIG_DFL if ended_at is None else ignore_during_cleanup
         for signum in handled:
             if signal.getsignal(signum) is terminate:
-                signal.signal(
-                    signum,
-                    signal.SIG_DFL if ended_at is None else ignore_during_cleanup,
-                )
+                signal.signal(signum, left)
+        _left_after_signal = left
 
     return restore
 

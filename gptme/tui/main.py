@@ -3,6 +3,7 @@
 import atexit
 import logging
 import os
+import queue
 import signal
 import sys
 import threading
@@ -299,17 +300,26 @@ def _ending_on_termination(app: "GptmeApp") -> Iterator[None]:
 
     ``app.run()`` waits for the turn's thread before it lets the exception from
     the signal handler through, and a model request or a tool can keep that
-    thread for minutes. So stop the turn, and if it doesn't end in time, run the
-    atexit cleanup (background jobs, watches, shells) from here and exit. Only
-    one of the two threads does that cleanup, and here it has a time limit.
+    thread for minutes. After that Python waits for all other non-daemon threads
+    before it runs the atexit cleanup (background jobs, watches, shells). So stop
+    the turn, and if either wait takes too long, run that cleanup from here and
+    exit. Only one of the two threads does it, and here it has a time limit.
     """
+    codes: queue.SimpleQueue[int | None] = queue.SimpleQueue()
     unwound = threading.Event()
+    exiting = threading.Event()
     cleanup = threading.Lock()  # never released: whoever gets it ends the process
-    ending: threading.Thread | None = None
 
-    def end(code: int) -> None:
+    def end() -> None:
+        code = codes.get()
+        if code is None:
+            return
         app.stop_turn()
-        if unwound.wait(TERMINATION_GRACE_S) or not cleanup.acquire(blocking=False):
+        if unwound.wait(TERMINATION_GRACE_S):
+            if not exiting.wait(TERMINATION_CLEANUP_S):
+                return  # a host caught the exception and goes on
+            time.sleep(TERMINATION_GRACE_S)
+        if not cleanup.acquire(blocking=False):
             return
         # A callback may wait for a lock that the stuck turn holds.
         callbacks = threading.Thread(target=atexit._run_exitfuncs, daemon=True)
@@ -317,20 +327,36 @@ def _ending_on_termination(app: "GptmeApp") -> Iterator[None]:
         callbacks.join(TERMINATION_CLEANUP_S)
         os._exit(code)
 
+    def claim_cleanup() -> None:
+        if threading.current_thread() is not threading.main_thread():
+            return  # called from end(), which has claimed it
+        if not cleanup.acquire(blocking=False):
+            ending.join()  # It is cleaning up and then ends the process.
+
+    # Started now: a signal handler must not start a thread, because the signal may
+    # have interrupted a holder of threading's locks. SimpleQueue.put is reentrant.
+    ending = threading.Thread(target=end, daemon=True)
+    ending.start()
+    signalled = False
+
     def on_signal(code: int) -> None:
-        nonlocal ending
-        # A thread: the signal may have interrupted a holder of the locks.
-        ending = threading.Thread(target=end, args=(code,), daemon=True)
-        ending.start()
+        nonlocal signalled
+        signalled = True
+        codes.put(code)
 
     restore = handle_termination_signals(on_signal)
     try:
         yield
     finally:
-        unwound.set()
         restore()
-        if ending is not None and not cleanup.acquire(blocking=False):
-            ending.join()  # It is cleaning up and then ends the process.
+        if signalled:
+            atexit.register(claim_cleanup)  # last in, so it runs first
+            _register_shutdown_hook(exiting.set)
+            unwound.set()
+            if cleanup.locked():
+                ending.join()
+        else:
+            codes.put(None)
 
 
 def _finish_session(app: "GptmeApp", conversation_name: str) -> None:
