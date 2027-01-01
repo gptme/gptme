@@ -172,6 +172,36 @@ def _matches_lfs_pointer(path: Path, mode: str, pointer: tuple[str, int]) -> boo
     return digest.hexdigest() == oid
 
 
+def _paths_still_filtered_by_lfs(worktree_path: Path, names: set[str]) -> set[str]:
+    """Return the names whose working-tree attributes still set ``filter=lfs``.
+
+    ``git lfs untrack`` and an edit of ``.gitattributes`` drop that attribute
+    while the worktree file still matches the old pointer. The file is then a
+    real change, and the next commit has to store its bytes.
+    """
+    if not names:
+        return set()
+    out = subprocess.run(
+        [
+            *git_inspect_cmd(worktree_path),
+            "check-attr",
+            "-z",
+            "--stdin",
+            "filter",
+        ],
+        env=git_inspect_env(),
+        cwd=worktree_path,
+        input="\0".join(sorted(names)) + "\0",
+        capture_output=True,
+        encoding="utf-8",
+        errors="surrogateescape",
+        check=True,
+        timeout=30,
+    ).stdout
+    parts = out.split("\0")
+    return {parts[i] for i in range(0, len(parts) - 2, 3) if parts[i + 2] == "lfs"}
+
+
 def _unchanged_lfs_files(worktree_path: Path, names: list[str]) -> set[str]:
     """Return those of *names* whose file is the content their index pointer names.
 
@@ -180,7 +210,8 @@ def _unchanged_lfs_files(worktree_path: Path, names: list[str]) -> set[str]:
     file was checked out in the same second the index was written, it compares
     the file with the index blob. For git-lfs that blob is a pointer, so each
     such file looks modified. Instead of running the filter, this checks the
-    file's size and sha256 against the pointer.
+    file's size and sha256 against the pointer. A path counts only while its
+    attributes still set ``filter=lfs``; otherwise the bytes are a real change.
     """
 
     def git(*args: str, stdin: bytes | None = None) -> bytes:
@@ -221,12 +252,13 @@ def _unchanged_lfs_files(worktree_path: Path, names: list[str]) -> set[str]:
         content, out = out[: int(size)], out[int(size) + 1 :]
         if pointer := _lfs_pointer(content):
             pointers[blob] = pointer
-    return {
+    matched = {
         name
         for name, (mode, blob) in index.items()
         if blob in pointers
         and _matches_lfs_pointer(worktree_path / name, mode, pointers[blob])
     }
+    return matched & _paths_still_filtered_by_lfs(worktree_path, matched)
 
 
 def _status_entries(worktree_path: Path) -> list[str]:

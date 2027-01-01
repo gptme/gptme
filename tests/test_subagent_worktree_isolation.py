@@ -1724,3 +1724,45 @@ def test_changed_lfs_file_keeps_the_folder(
     if change != "executable":
         assert (worktree / "f0.bin").read_bytes() == b"changed"
     assert _git(git_repo, "rev-parse", "sub-1") == _git(git_repo, "rev-parse", "main")
+
+
+def _blob(cwd: Path, rev: str) -> bytes:
+    return subprocess.run(
+        ["git", "show", rev], cwd=cwd, capture_output=True, check=True
+    ).stdout
+
+
+@pytest.mark.parametrize(
+    "drop",
+    ["untrack", "edit"],
+    ids=["git lfs untrack", "edit .gitattributes"],
+)
+def test_dropping_lfs_keeps_the_file_bytes(
+    lfs_subagent: Subagent, git_repo: Path, drop: str
+) -> None:
+    """Once ``filter=lfs`` is gone, a pointer match is a real change.
+
+    Cleanup runs ``git status`` with filters off, so each git-lfs file looks
+    modified. Dropping it as unchanged used to commit only ``.gitattributes``
+    and delete the worktree. The branch then stored the pointer with no LFS
+    attribute, and a checkout yielded the pointer text.
+    """
+    worktree = lfs_subagent.worktree_path
+    assert worktree is not None
+    _touch_lfs_files(worktree)
+    raw = {
+        name: (worktree / name).read_bytes() for name in ("f0.bin", "f1.bin", "f2.bin")
+    }
+    if drop == "untrack":
+        # The command a subagent runs. It deletes the ``*.bin`` line.
+        _git(worktree, "lfs", "untrack", "*.bin")
+    else:
+        (worktree / ".gitattributes").write_text("# no longer lfs\n")
+
+    assert subagent_execution._cleanup_isolation(lfs_subagent) == "sub-1"
+    assert not worktree.exists()
+    changed = _git(git_repo, "diff", "--name-only", "main", "sub-1").split()
+    assert changed == [".gitattributes", "f0.bin", "f1.bin", "f2.bin"]
+    assert "filter=lfs" not in _git(git_repo, "show", "sub-1:.gitattributes")
+    for name, content in raw.items():
+        assert _blob(git_repo, f"sub-1:{name}") == content
