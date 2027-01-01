@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .leaderboard import parse_model_format
+from .results import csv_row_never_answered, default_results_dir
 
 
 def parse_run_timestamp(dirname: str) -> datetime:
@@ -48,6 +49,8 @@ def load_all_results(
             with open(csv_path, encoding="utf-8", errors="replace") as f:
                 reader = csv.DictReader(f)
                 for row in reader:
+                    if csv_row_never_answered(row):
+                        continue
                     model = row.get("Model", "").strip()
                     fmt = row.get("Tool Format", "").strip()
                     test = row.get("Test", "").strip()
@@ -339,7 +342,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--results-dir",
         type=Path,
-        default=Path("eval_results"),
+        default=default_results_dir(),
         help="Directory containing eval results",
     )
     parser.add_argument(

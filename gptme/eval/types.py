@@ -5,6 +5,8 @@ from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 
 from typing_extensions import NotRequired
 
+from .results import never_answered
+
 if TYPE_CHECKING:
     # Type-only: importing gptme.message/gptme.tools costs ~85 ms and is not
     # needed to build eval specs (gptme-eval --help).
@@ -160,6 +162,11 @@ class EvalResult:
     def tokens_total(self) -> int:
         """Total tokens consumed (input + output) for this eval task."""
         return self.tokens_input + self.tokens_output
+
+    @property
+    def never_answered(self) -> bool:
+        """Whether this eval failed before the model gave any reply."""
+        return never_answered(self.status, self.num_steps, self.tokens_output)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize to a JSON-compatible dict."""
