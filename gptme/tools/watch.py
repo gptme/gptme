@@ -333,11 +333,13 @@ def _close_stdout(proc: subprocess.Popen | None) -> None:
         pass
 
 
-def _record_event(watch: Watch, text: str) -> bool:
+def _record_event(watch: Watch, text: str, final: bool = False) -> bool:
     """Record an event and apply storm guards.
 
-    Returns True if the event should be delivered, False if it was
-    coalesced away or the watch was auto-cancelled.
+    Returns True if the event should be delivered, False if the watch is or gets
+    cancelled. A burst only shortens the log that ``watch wait`` shows. The
+    watch's ``final`` event always passes: nothing follows it that a guard could
+    stop.
     """
     now = time.time()
     with watch.lock:
@@ -353,6 +355,8 @@ def _record_event(watch: Watch, text: str) -> bool:
         # Trim cancel window bookkeeping
         while watch.cancel_times and now - watch.cancel_times[0] > _CANCEL_WINDOW:
             watch.cancel_times.popleft()
+        if final:
+            return True
         # Auto-cancel: runaway source. `seen` is lifetime total (design
         # ">1000 total"); `delivered` only counts events that actually fire.
         recent_cancel = len(watch.cancel_times)
@@ -361,15 +365,11 @@ def _record_event(watch: Watch, text: str) -> bool:
             watch.cancel_event.set()
             logger.warning("watch %s auto-cancelled by storm guard", watch.id)
             return False
-        # Coalesce: too many events inside the window collapse to one
+        # Coalesce: too many events inside the window collapse to one in the log
         recent_window = sum(1 for t in watch.event_times if now - t <= _COALESCE_WINDOW)
         if recent_window > _COALESCE_COUNT:
-            # Replace the window's pending log with a summary marker
-            first = (
-                watch.events[-_COALESCE_COUNT].splitlines()[0][:200]
-                if len(watch.events) >= _COALESCE_COUNT
-                else text.splitlines()[0][:200]
-            )
+            # Replace the window's earlier events with a summary marker
+            first = watch.events[-recent_window].splitlines()[0][:200]
             watch.events.clear()
             # Reset the window too, not just the pending log: otherwise the
             # burst's timestamps keep `recent_window` above the threshold for
@@ -381,7 +381,9 @@ def _record_event(watch: Watch, text: str) -> bool:
                 f"[{_COALESCE_COUNT}+ events in {_COALESCE_WINDOW:.0f}s "
                 f"coalesced; first was: {first}]"
             )
-            return False
+            # This event stays in the log, so it is the first of the next window.
+            watch.events.append(text)
+            watch.event_times.append(now)
         return True
 
 
@@ -578,7 +580,7 @@ def _fire(watch: Watch, text: str, once: bool = True) -> None:
         if watch.cancelled or (once and watch.fired):
             return
         watch.fired = watch.fired or once
-    if not _record_event(watch, text):
+    if not _record_event(watch, text, final=once):
         return
     watch.delivered += 1
     _deliver(watch, text)
@@ -591,7 +593,7 @@ def _expire(watch: Watch, text: str) -> None:
             return
         watch.fired = True
         watch.expired = True
-    if not _record_event(watch, text):
+    if not _record_event(watch, text, final=True):
         return
     watch.delivered += 1
     _deliver(watch, text, status="expired")

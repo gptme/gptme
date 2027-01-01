@@ -237,10 +237,10 @@ def test_wait_includes_terminal_event_recording(tmp_path: Path, monkeypatch, ver
     _install_stub(tmp_path, monkeypatch)
     record_event = watch_mod._record_event
 
-    def delayed_record(watch, text):
+    def delayed_record(watch, text, **kwargs):
         if watch.fired:
             time.sleep(0.2)  # deterministically expose fired-before-event ordering
-        return record_event(watch, text)
+        return record_event(watch, text, **kwargs)
 
     monkeypatch.setattr(watch_mod, "_record_event", delayed_record)
     watch_mod._watch(f"{verb} /bin/echo terminal-output", None, None)

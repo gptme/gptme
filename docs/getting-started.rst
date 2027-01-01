@@ -5,6 +5,23 @@ Getting Started
 
 This guide will help you get started with gptme.
 
+.. important::
+
+   gptme runs commands and edits files on your computer, with your permissions.
+   With default confirmation settings at a terminal, it asks before it runs a command
+   or changes a file, except for commands that only read, such as ``ls``.
+   It does **not** ask with ``-y`` or ``-n``. Supplying a prompt without a terminal,
+   as in a script, CI or another agent's shell, also skips confirmations when stdin
+   supplies no text. Nonempty piped input follows the interactive path instead;
+   do not rely on scripts asking. Redirecting stdin
+   from an empty file or ``/dev/null`` also disables confirmations for a supplied
+   prompt, even when launched at a terminal. Saved confirmation settings and
+   ``GPTME_NO_CONFIRM``/``GPTME_NON_INTERACTIVE`` can also disable asking.
+
+   For a first try, use an empty folder or a copy of your files. The folder is only a
+   starting point and doesn't lock gptme in; :doc:`Docker <docker>` does. More in
+   :doc:`security`.
+
 Installation
 ------------
 
@@ -84,7 +101,16 @@ To start your first chat, simply run:
 
     gptme
 
-This will start an interactive chat session with the AI assistant.
+This will start an interactive chat session with the AI assistant. With the
+default confirmation settings in a terminal, gptme previews a command and asks
+before running it, for example:
+
+.. code-block:: text
+
+    Execute shell? [Y/n/c/e/a/?]
+
+Read the preview first: ``y`` or Enter runs it, ``n`` declines it, and ``?``
+explains the other choices. Read-only commands can run without asking.
 
 If no :doc:`LLM provider <providers>` is configured in the environment or
 :doc:`configuration <config>`, gptme first asks how you want to connect: a
@@ -111,7 +137,10 @@ You can also try the :doc:`examples`.
 Quick Examples
 --------------
 
-Here are some compelling examples to get you started:
+With the default confirmation settings, the piped examples below still ask before
+running commands when typed at a terminal. Piping stdin alone does not mean
+non-interactive mode. Do not assume the same when launching from a script or
+another agent: see the confirmation warning above.
 
 .. code-block:: bash
 
@@ -230,8 +259,21 @@ On an already configured installation, you can instead run
    Both sign-in paths save gptme's recommended OpenRouter model as your default,
    and that model is **not free**: requests to it use OpenRouter credits. If
    setup drops you into a chat, exit it without sending
-   a message. Then pass the free router explicitly with ``-m`` as shown below,
-   or set it as ``[models].default`` in your :doc:`configuration <config>`.
+   a message. Then pass the free router explicitly with ``-m`` as shown below.
+   Forgetting ``-m`` in a new session can consume your OpenRouter credits, or
+   fail if your account cannot pay for the request.
+
+To make the free router the default for new sessions, set ``default`` under
+``[models]`` in ``~/.config/gptme/config.toml`` (edit the existing section if
+present):
+
+.. code-block:: toml
+
+    [models]
+    default = "openrouter/openrouter/free"
+
+Explicit model flags, saved chat models, and environment/workspace model
+settings can override this global default; see :ref:`how-model-selection-works`.
 
 Then use the free router:
 

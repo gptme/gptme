@@ -1275,7 +1275,12 @@ def main(
         stamp_prompt_args,
         undo_unfinished_model_switch,
     )
-    from ..config import ensure_workspace_dir, get_config, setup_config_from_cli
+    from ..config import (
+        ensure_workspace_dir,
+        get_config,
+        require_workspace_exists,
+        setup_config_from_cli,
+    )
     from ..init import init_logging
     from ..llm import get_provider_from_model, is_custom_provider
     from ..llm.models import get_model
@@ -1339,7 +1344,7 @@ def main(
             # automatically switch to non-interactive mode to avoid termios errors
             if prompts:
                 logger.info(
-                    "stdin is not a TTY and prompts provided, switching to non-interactive mode"
+                    "stdin is not a TTY and prompts provided, so tools run without asking first"
                 )
                 interactive = False
                 no_confirm = True
@@ -1612,6 +1617,13 @@ def main(
     except ValueError as e:
         raise click.UsageError(str(e)) from e
     assert config.chat and config.chat.tool_format
+    # Checked before the log is opened: a start that can't work adds nothing to it.
+    try:
+        require_workspace_exists(config.chat.workspace)
+    except OSError as e:
+        raise click.ClickException(
+            f"{e}\nOr pass -w DIR to continue the conversation in another directory."
+        ) from e
     # The workspace attachments resolve against is only known now: a resumed
     # conversation brings its saved one. Group again so a name with spaces is
     # looked up there, not in the current folder.

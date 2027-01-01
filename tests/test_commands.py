@@ -706,18 +706,28 @@ class TestBuiltinCommands:
         list(handle_cmd("/undo 3", mock_manager))
         mock_manager.undo.assert_any_call(3)
 
-    def test_undo_command_non_ascii_superscript(self, mock_manager):
-        """A non-ASCII digit must fall back to 1 instead of raising ValueError."""
-        list(handle_cmd("/undo \u00b2", mock_manager))
-        # auto_undo(1, quiet=True) first, then the handler's fallback of 1
-        mock_manager.undo.assert_called_with(1)
+    @pytest.mark.parametrize("arg", ["\u00b2", "\u0969", "two", "-1", "2 3", "1.5"])
+    def test_undo_command_refuses_what_is_no_count(self, mock_manager, capsys, arg):
+        """A count gptme can't read must not remove a message anyway."""
+        list(handle_cmd(f"/undo {arg}", mock_manager))
+        # Only the /undo line itself goes
+        mock_manager.undo.assert_called_once_with(1, quiet=True)
+        assert "Nothing undone" in capsys.readouterr().out
 
-    def test_undo_command_non_ascii_decimal(self, mock_manager):
-        """A non-ASCII decimal must not be read as its numeric value."""
-        list(handle_cmd("/undo \u0969", mock_manager))
-        counts = [call.args[0] for call in mock_manager.undo.call_args_list]
-        assert 3 not in counts, f"/undo '\u0969' undid 3 messages: {counts}"
-        mock_manager.undo.assert_called_with(1)
+    def test_fork_command_keeps_every_word(self, mock_manager, tmp_path):
+        """`/fork my idea` must not become "my"."""
+        mock_manager.logdir = tmp_path
+        list(handle_cmd("/fork my idea", mock_manager))
+        mock_manager.fork.assert_called_once_with("my idea")
+
+    def test_models_command_lists_the_named_provider(self, mock_manager):
+        with patch("gptme.llm.models.list_models") as mock_list:
+            list(handle_cmd("/models anthropic", mock_manager))
+            list(handle_cmd("/models", mock_manager))
+        assert [c.kwargs["provider_filter"] for c in mock_list.call_args_list] == [
+            "anthropic",
+            None,
+        ]
 
     def test_clear_command(self, mock_manager, capsys):
         """The /clear command should print ANSI clear sequence."""
@@ -882,6 +892,112 @@ class TestBuiltinCommands:
         with patch("gptme.util.export.export_chat_to_html") as mock_export:
             list(handle_cmd(f"/export {arg}", mock_manager))
         assert mock_export.call_args.args[2] == tmp_path / expected
+
+    def test_models_command_names_an_unknown_provider(self, mock_manager, capsys):
+        list(handle_cmd("/models nope", mock_manager))
+        out = capsys.readouterr().out
+        assert "no provider is called 'nope'" in out
+        assert "anthropic" in out
+
+    @pytest.mark.parametrize(
+        ("answer", "overwritten"), [("y", True), ("", False), (EOFError, False)]
+    )
+    def test_export_command_asks_before_overwriting(
+        self, mock_manager, tmp_path, capsys, answer, overwritten
+    ):
+        """`/export README.md` must not silently replace the project's README."""
+        readme = tmp_path / "README.md"
+        readme.write_text("# My project\n")
+        mock_manager.log = mock_manager.full_log = Log([Message("user", "hello")])
+        mock_manager.name = "chat"
+        reply = (
+            {"side_effect": answer} if answer is EOFError else {"return_value": answer}
+        )
+        with patch("builtins.input", **reply):
+            list(handle_cmd(f"/export {readme}", mock_manager))
+
+        assert (readme.read_text() != "# My project\n") is overwritten
+        assert ("Nothing exported" in capsys.readouterr().out) is not overwritten
+
+    @pytest.mark.parametrize(
+        ("name", "content"),
+        [
+            ("README.md", "Example:\n<title>chat - gptme</title>\n"),
+            ("notes.jsonl", "Example:\n<title>chat - gptme</title>\n"),
+            ("page.html", "Example:\n<title>chat - gptme</title>\n"),
+            (
+                "quoted.html",
+                "<!doctype html><html><!-- <title>chat - gptme</title> -->"
+                "<body>Keep me</body></html>",
+            ),
+            (
+                "commented.html",
+                "<!doctype html><html><!-- <title>chat - gptme</title> "
+                "<script>window.CHAT_DATA = {}</script> --><body>Keep me</body></html>",
+            ),
+        ],
+    )
+    def test_export_command_keeps_a_file_that_only_quotes_the_title(
+        self, mock_manager, tmp_path, name, content
+    ):
+        """Only a real HTML export is replaced without asking: a README that shows
+        an export's <title> as an example, or a page that merely quotes it, is not."""
+        target = tmp_path / name
+        target.write_text(content)
+        mock_manager.log = mock_manager.full_log = Log([Message("user", "hello")])
+        mock_manager.name = "chat"
+        with patch("builtins.input", side_effect=EOFError):
+            list(handle_cmd(f"/export {target}", mock_manager))
+        assert target.read_text() == content
+
+    def test_plain_export_keeps_a_file_of_the_same_name(
+        self, mock_manager, tmp_path, monkeypatch
+    ):
+        """In a chat called "index", /export must not replace index.html."""
+        monkeypatch.chdir(tmp_path)
+        mock_manager.logfile = tmp_path / "logs" / "index" / "conversation.jsonl"
+        page = tmp_path / "index.html"
+        page.write_text("<title>My site</title>")
+        with patch("builtins.input", side_effect=EOFError):
+            list(handle_cmd("/export", mock_manager))
+        assert page.read_text() == "<title>My site</title>"
+
+    def test_export_command_repeats_its_own_export(
+        self, mock_manager, tmp_path, monkeypatch
+    ):
+        """A second export to the same HTML file doesn't ask."""
+        monkeypatch.setattr("gptme.util.export._embed_cdn_resources", lambda html: html)
+        mock_manager.log = mock_manager.full_log = Log([Message("user", "first")])
+        mock_manager.name = "chat"
+        output = tmp_path / "chat.html"
+        list(handle_cmd(f"/export {output}", mock_manager))
+        mock_manager.full_log = Log([Message("user", "second")])
+        with patch("builtins.input", side_effect=AssertionError("asked")):
+            list(handle_cmd(f"/export {output}", mock_manager))
+        assert "second" in output.read_text(encoding="utf-8")
+
+    @pytest.mark.parametrize(
+        ("name", "start"), [("chat.md", "# chat"), ("chat.jsonl", '{"role": "user"')]
+    )
+    def test_export_command_format_follows_the_name(
+        self, mock_manager, tmp_path, name, start
+    ):
+        mock_manager.log = mock_manager.full_log = Log([Message("user", "hello")])
+        mock_manager.name = "chat"
+        list(handle_cmd(f"/export {tmp_path / name}", mock_manager))
+        assert (tmp_path / name).read_text(encoding="utf-8").startswith(start)
+
+    @pytest.mark.parametrize(
+        "args", ["out.json --format json", "--format pdf", "chat.pdf"]
+    )
+    def test_export_command_refuses_what_it_cannot_write(
+        self, mock_manager, tmp_path, monkeypatch, capsys, args
+    ):
+        """Options and unknown formats must not become an HTML file of that name."""
+        monkeypatch.chdir(tmp_path)
+        list(handle_cmd(f"/export {args}", mock_manager))
+        assert "Usage: /export" in capsys.readouterr().out
+        assert not list(tmp_path.iterdir())
 
     def test_export_command_reports_unwritable_path(
         self,

@@ -11,7 +11,8 @@ from datetime import datetime
 from pathlib import Path
 
 from ..logmanager import Log
-from .clock import to_local
+from .clock import isoformat_with_offset, to_local
+from .uri import FilePath
 
 
 def _cdn_cache_dir() -> Path:
@@ -124,6 +125,20 @@ def replace_or_fail(content: str, old: str, new: str, desc: str = "") -> str:
     return result
 
 
+def _attachment_name(file: FilePath) -> str:
+    """The name to show for an attachment, without where it was or how to get it."""
+    if isinstance(file, Path):
+        return file.name
+    name = ""
+    if file.scheme != "data":  # a data URI is the contents, it has no name
+        # Login and host come before the path, tokens in the query after it,
+        # and a session id can follow the name itself ("report.pdf;jsessionid=...").
+        address = re.split(r"[?#]", file.uri, maxsplit=1)[0].partition("://")[2]
+        name = address.partition("/")[2].rstrip("/").rsplit("/", 1)[-1]
+        name = name.partition(";")[0]
+    return name or f"{file.scheme} link"
+
+
 def export_chat_to_html(name: str, chat_data: Log, output_path: Path) -> None:
     """Export a chat log to a self-contained HTML file"""
 
@@ -145,10 +160,21 @@ def export_chat_to_html(name: str, chat_data: Log, output_path: Path) -> None:
     # Prepare the chat data, escaping any HTML in the content
     chat_data_list = []
     for msg in chat_data.messages:
-        msg_dict = msg.to_dict()
-        # Escape HTML in the content, but preserve newlines
-        msg_dict["content"] = html.escape(msg_dict["content"], quote=False)
-        chat_data_list.append(msg_dict)
+        # The page gets passed on, and a reader can open its source: leave out
+        # what the chat doesn't show (system prompt, user profile, memories).
+        if msg.hide:
+            continue
+        # Allowlist what the page displays so internal metadata stays private.
+        record: dict = {
+            "role": msg.role,
+            # Escape HTML in the content, but preserve newlines
+            "content": html.escape(msg.content, quote=False),
+            "timestamp": isoformat_with_offset(msg.timestamp),
+        }
+        if msg.files:
+            # Attachments are omitted; their names are shown, not where they were.
+            record["files"] = [_attachment_name(f) for f in msg.files]
+        chat_data_list.append(record)
 
     # Encode the whole object for HTML script raw text, including non-content fields.
     chat_data_json = json.dumps(chat_data_list, indent=2).replace("<", "\\u003c")
@@ -290,7 +316,7 @@ def export_chat_to_jsonl(chat_data: Log, output_path: Path) -> None:
             # Allowlist transcript fields so new internal metadata stays private.
             record = {
                 "role": msg.role,
-                "timestamp": msg.timestamp.isoformat(),
+                "timestamp": isoformat_with_offset(msg.timestamp),
                 "content": msg.content,
             }
             line = json.dumps(record, ensure_ascii=False)
