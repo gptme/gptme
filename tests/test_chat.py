@@ -2240,6 +2240,29 @@ def test_step_does_not_retry_context_overflow_twice(tmp_path, monkeypatch):
     assert events[0]["retry_success"] is False
 
 
+def test_show_worked_after_the_first_message_of_a_web_chat(monkeypatch, capsys):
+    """That message has a UTC offset, the reply has none."""
+    import sys
+    from datetime import datetime, timedelta
+
+    from gptme.chat import _get_user_input
+    from gptme.logmanager import Log
+    from gptme.message import Message
+
+    monkeypatch.setenv("GPTME_SHOW_WORKED", "1")
+    monkeypatch.setattr(sys.modules["gptme.chat"], "prompt_user", lambda: "")
+    now = datetime(2026, 7, 1, 12)  # noqa: DTZ001
+    log = Log(
+        [
+            Message("user", "q", timestamp=now.astimezone()),
+            Message("assistant", "a", timestamp=now + timedelta(seconds=5)),
+        ]
+    )
+    _get_user_input(log, None, force_prompt=True)
+    out = capsys.readouterr()
+    assert "Worked for 5.00 seconds" in out.out + out.err
+
+
 def test_get_user_input_interruptible_during_include_paths(monkeypatch):
     """Path inclusion after prompt_user must run in an interruptible state."""
     import sys

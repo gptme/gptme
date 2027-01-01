@@ -5,6 +5,7 @@ import hashlib
 import html
 import json
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 from unittest.mock import patch
@@ -18,6 +19,7 @@ from gptme.util.export import (
     _fetch_cdn_resource,
     _verify_cdn_integrity,
     export_chat_to_html,
+    export_chat_to_markdown,
     replace_or_fail,
 )
 
@@ -493,3 +495,23 @@ def test_fetch_cdn_resource_cleans_failed_cache_publication(tmp_path):
         network.return_value.__enter__.return_value.read.return_value = b"// script"
         assert _fetch_cdn_resource("https://example.com/lib.js") == "// script"
     assert not list(tmp_path.iterdir())
+
+
+def test_markdown_shows_all_times_in_the_local_zone(tmp_path):
+    """The first message of a web chat has a UTC offset, later ones have none."""
+    now = datetime(2026, 7, 1, 12, 0, 0)  # noqa: DTZ001
+    # Any offset but the local one, so this also fails without the fix in UTC.
+    local_offset = now.astimezone().utcoffset()
+    assert local_offset is not None
+    other = timezone(local_offset + timedelta(hours=3))
+    msgs = [
+        Message("user", "q", timestamp=now.astimezone(other)),
+        Message("assistant", "a", timestamp=now),
+    ]
+    out = tmp_path / "o.md"
+    export_chat_to_markdown("t", Log(msgs), out)
+    heads = [line for line in out.read_text().splitlines() if line.startswith("## ")]
+    assert heads == [
+        "## User  (2026-07-01 12:00:00)",
+        "## Assistant  (2026-07-01 12:00:00)",
+    ]
