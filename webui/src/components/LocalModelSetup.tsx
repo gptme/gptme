@@ -31,6 +31,9 @@ export function LocalModelSetup({ baseUrl, authHeader, onReady }: Props) {
     const controller = new AbortController();
     connection.current = controller;
     setServers([]);
+    // What the old server said about its model doesn't apply to the new one.
+    setError(null);
+    setTooSmall(false);
     void (async () => {
       try {
         const resp = await fetch(url, {

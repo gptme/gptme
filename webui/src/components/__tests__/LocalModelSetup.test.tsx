@@ -108,3 +108,21 @@ it('says the window is too small and lets the user insist', async () => {
     allow_small_context: true,
   });
 });
+
+it("doesn't offer 'use it anyway' for a server that was switched to", async () => {
+  mockFetch.mockResolvedValueOnce(reply({ servers: [ollama] }));
+  const { onReady, rerender } = show();
+  await screen.findByLabelText('Model');
+  mockFetch.mockResolvedValueOnce(
+    reply({ error: 'a window of 4,096 tokens', code: 'context_too_small' }, 422)
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Use this model' }));
+  await screen.findByRole('button', { name: 'Use it anyway' });
+
+  mockFetch.mockResolvedValueOnce(reply({ servers: [ollama] }));
+  rerender(<LocalModelSetup baseUrl="http://127.0.0.1:5701" authHeader={null} onReady={onReady} />);
+
+  expect(await screen.findByRole('button', { name: 'Use this model' })).toBeEnabled();
+  expect(screen.queryByRole('button', { name: 'Use it anyway' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
