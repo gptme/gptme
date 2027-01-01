@@ -58,14 +58,15 @@ from gptme.llm.models import (
     RECOMMENDED_MODELS,
     Provider,
     _apply_model_filters,
-    _get_models_for_provider,
     get_default_model,
     get_model,
     get_recommended_model,
     set_default_model,
 )
-from gptme.llm.models.types import is_custom_provider
+from gptme.llm.models.listing import _fetch_models_parallel
+from gptme.llm.models.types import CustomProvider, is_custom_provider
 from gptme.llm.oauth_signin import raise_if_cancelled
+from gptme.llm.provider_plugins import discover_provider_plugins
 from gptme.llm.recovery import restore_provider_reason
 from gptme.llm.validate import (
     ApiKeyValidationStatus,
@@ -4523,9 +4524,19 @@ def api_models():
     if is_proxy:
         providers_to_check = cast(list[Provider], ["openai", "anthropic", "openrouter"])
     else:
-        providers_to_check = cast(list[Provider], PROVIDERS)
-    for provider in providers_to_check:
-        provider_models = _get_models_for_provider(provider, dynamic_fetch=True)
+        # Then [[providers]] from the config and installed provider plugins
+        added = [custom.name for custom in config.user.providers]
+        added += [plugin.name for plugin in discover_provider_plugins()]
+        providers_to_check = [
+            *cast(list[Provider], PROVIDERS),
+            *(CustomProvider(name) for name in added if name not in PROVIDERS),
+        ]
+    # In parallel, so that one server that is down doesn't hold up the others.
+    for provider, provider_models in zip(
+        providers_to_check,
+        _fetch_models_parallel(providers_to_check, dynamic_fetch=True),
+        strict=True,
+    ):
         models = _apply_model_filters(provider_models, include_deprecated=False)
         if provider == "openrouter":
             # Curate discovery without dropping explicit saved MiniMax choices.
@@ -4543,8 +4554,9 @@ def api_models():
         models_data.extend(
             {
                 "id": model.full,
-                "provider": model.provider,
-                "model": model.model,
+                # A custom provider's model has its name in the model field.
+                "provider": model.provider_key,
+                "model": model.full.removeprefix(f"{model.provider_key}/"),
                 "context": model.context,
                 "max_output": model.max_output,
                 "context_budget": model.context_budget,
