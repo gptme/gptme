@@ -344,7 +344,11 @@ def setup_config_from_cli(
     # choice and must stay distinct from None (never set).
     saved_tools = existing_chat_config.tools if existing_chat_config else None
     left_profile_tools = False
-    if tool_allowlist is None and existing_chat_config and agent_profile:
+    if (
+        (tool_allowlist is None or tools_for_this_run)
+        and existing_chat_config
+        and agent_profile
+    ):
         # Leaving a profile for one that names no tools: the saved list is the old
         # profile's, not a choice of this conversation.
         old_name = existing_chat_config.agent_profile
@@ -605,19 +609,22 @@ def setup_config_from_cli(
             no_confirm=saved_run_modes[2],
         )
     if existing_chat_config is not None and tools_for_this_run:
-        # The environment limits this run only: a resumed conversation keeps
-        # the tools it was saved with, relative spec included.
+        # The environment limits this run only. Keep the saved boundary unless
+        # the explicit profile change above retired it, relative spec included.
+        saved_implicit_watch = (
+            False if left_profile_tools else existing_chat_config.implicit_watch
+        )
         persist_chat = replace(
             persist_chat,
-            tools=existing_chat_config.tools,
-            implicit_watch=existing_chat_config.implicit_watch,
+            tools=saved_tools,
+            implicit_watch=saved_implicit_watch,
             _relative_tool_spec=None,
         )
         # The live config is what later saves write from (``/tools load``
         # updates it). Leaving it without a hint would persist this run's
         # env-limited expansion over the conversation's saved selector, so
         # keep that selector as the hint while ``tools`` stays this run's.
-        saved_selector = relative_tool_selector(existing_chat_config.tools)
+        saved_selector = relative_tool_selector(saved_tools)
         config.chat._relative_tool_spec = saved_selector
         config.chat._tools_for_this_run = True
         if saved_selector is None:
@@ -625,8 +632,8 @@ def setup_config_from_cli(
             # back, so remember the saved value itself. Otherwise the first save
             # from this env-limited run would freeze its expansion.
             config.chat._saved_tools_to_persist = (
-                existing_chat_config.tools,
-                existing_chat_config.implicit_watch,
+                saved_tools,
+                saved_implicit_watch,
             )
             config.chat._saved_tools_baseline = tuple(config.chat.tools or ())
     elif persist_relative_spec is not None:

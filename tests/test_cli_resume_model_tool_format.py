@@ -1313,6 +1313,79 @@ def test_cli_resume_can_leave_a_profile(tmp_path, applied):
         assert _generations(_log_rows(tmp_path)) == gens
 
 
+@pytest.mark.parametrize("env_tools", ["read", "+read", "none"])
+@pytest.mark.parametrize("saved_tools", [["read", "chats"], ["read"], ["-save"]])
+@pytest.mark.parametrize("interactive", [True, False])
+def test_leaving_profile_env_tools_later_save(
+    tmp_path: Path, env_tools: str, saved_tools: list[str], interactive: bool
+) -> None:
+    ws, logdir = _start(tmp_path, ANTHROPIC)
+    saved = ChatConfig.from_logdir(logdir)
+    saved.agent_profile = "explorer"
+    saved.tools = saved_tools
+    saved.save()
+    expected = None if saved_tools == ["read", "chats"] else saved_tools
+
+    cfg = setup_config_from_cli(
+        workspace=ws,
+        logdir=logdir,
+        agent_profile="default",
+        tool_allowlist="" if env_tools == "none" else env_tools,
+        tools_for_this_run=True,
+        interactive=interactive,
+    )
+    assert cfg.chat is not None
+    assert _saved(logdir).get("tools") == expected
+    # Auto-naming and other later saves use the live env-limited object.
+    cfg.chat.name = "renamed"
+    cfg.chat.save()
+    assert _saved(logdir).get("tools") == expected
+    assert _saved(logdir)["agent_profile"] == "default"
+
+    again = setup_config_from_cli(workspace=ws, logdir=logdir, interactive=interactive)
+    assert again.chat is not None
+    assert _saved(logdir).get("tools") == expected
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("env_tools", ["read", "+read", "none"])
+@pytest.mark.parametrize("chosen_tools", [None, "read"])
+def test_cli_resume_leaving_profile_with_env_tools(
+    tmp_path: Path, env_tools: str, chosen_tools: str | None
+) -> None:
+    """The env limits this run, not the tools saved after an explicit profile exit."""
+    first = _run_cli(
+        tmp_path,
+        "-m",
+        "mock/echo",
+        "--agent-profile",
+        "explorer",
+        "hi",
+        tools=chosen_tools,
+    )
+    assert first.returncode == 0, first.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+    expected = _saved(logdir).get("tools") if chosen_tools is not None else None
+
+    left = _run_cli(
+        tmp_path,
+        "--agent-profile",
+        "default",
+        "again",
+        tools=None,
+        extra_env={"GPTME_TOOL_ALLOWLIST": env_tools},
+    )
+    assert left.returncode == 0, left.stderr
+    assert _saved(logdir)["agent_profile"] == "default"
+    assert _saved(logdir).get("tools") == expected
+
+    # A new process without the env must not stay frozen on explorer's tools.
+    resumed = _run_cli(tmp_path, "once more", tools=None)
+    assert resumed.returncode == 0, resumed.stderr
+    assert _saved(logdir).get("tools") == expected
+    assert "EXPLORER mode" not in _provider_context(tmp_path)
+
+
 def test_cli_resume_leaving_a_profile_keeps_tools_chosen_by_hand(tmp_path):
     explorer = ["--agent-profile", "explorer"]
     first = _run_cli(tmp_path, "-m", "mock/echo", *explorer, "hi", tools="read")
