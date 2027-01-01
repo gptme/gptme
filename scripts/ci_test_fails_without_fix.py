@@ -355,7 +355,7 @@ def check(
         result.note = f"The run without the fix timed out after {timeout:.0f}s."
     elif run.failed:
         result.verdict = VERIFIED
-    elif run.collection_errors or run.exit_code == 2:
+    elif run.collection_errors:
         result.verdict = CANNOT_IMPORT
         result.note = (
             "A test that imports a new name at the top of the file cannot fail "

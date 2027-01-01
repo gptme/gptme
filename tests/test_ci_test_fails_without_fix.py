@@ -331,6 +331,86 @@ def test_top_level_import_of_new_name_cannot_import(repo) -> None:
 
 
 @pytest.mark.slow
+def test_interrupted_collection_without_fix_is_inconclusive(repo) -> None:
+    # The same pytest collection hook runs in both subprocesses. Only base's
+    # source makes it interrupt, without emitting a JUnit collection error.
+    root = repo(
+        {
+            "calc.py": FIXED,
+            "tests/test_calc.py": CATCHES,
+            "tests/conftest.py": (
+                "import calc\n\n"
+                "def pytest_collection_modifyitems(items):\n"
+                "    if calc.add(2, 2) != 4:\n"
+                "        raise KeyboardInterrupt('interrupted by plugin')\n"
+            ),
+        }
+    )
+
+    result = _check(root)
+
+    assert result.head.exit_code == 0
+    assert result.without_fix.exit_code == 2
+    assert result.without_fix.collection_errors == []
+    assert result.verdict == fw.INCONCLUSIVE
+    assert fw.EXIT_CODES[result.verdict] == 2
+    assert result.note == "pytest exited 2 without the fix."
+    assert (root / "calc.py").read_text() == FIXED
+
+
+@pytest.mark.slow
+def test_file_replaced_by_directory_is_left_and_reported(repo) -> None:
+    root = repo({"widget": "base file\n"})
+    _git(root, "branch", "-f", "base", "HEAD")
+    (root / "widget").unlink()
+    root = repo(
+        {
+            "widget/data.txt": "PR data\n",
+            "tests/test_widget.py": "def test_widget():\n    pass\n",
+        }
+    )
+
+    result = _check(root)
+
+    assert result.verdict == fw.INCONCLUSIVE
+    assert "`widget`" in result.note
+    assert (root / "widget/data.txt").read_text() == "PR data\n"
+    assert subprocess.check_output(["git", "status", "--porcelain"], cwd=root) == b""
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("behavior_fails", [False, True])
+def test_collection_errors_stay_separate_from_test_failures(
+    repo, behavior_fails
+) -> None:
+    root = repo(
+        {
+            "calc.py": FIXED + "\nNEW = True\n",
+            "tests/test_calc.py": CATCHES
+            if behavior_fails
+            else CATCHES.replace("add(2, 2) == 4", "add(2, 0) == 2"),
+            "tests/test_new.py": (
+                "from calc import NEW\n\n"
+                "class TestNew:\n"
+                "    def test_new(self):\n"
+                "        assert NEW\n"
+            ),
+        }
+    )
+
+    result = fw.check(
+        root, "base", pytest_args=["--continue-on-collection-errors"], timeout=120
+    )
+
+    assert result.head.passed == 2
+    assert result.without_fix.collection_errors == ["tests.test_new"]
+    assert result.without_fix.failed == (
+        ["tests.test_calc::test_add"] if behavior_fails else []
+    )
+    assert result.verdict == (fw.VERIFIED if behavior_fails else fw.CANNOT_IMPORT)
+
+
+@pytest.mark.slow
 def test_a_fix_across_two_interdependent_modules_goes_back_together(tmp_path) -> None:
     # A fix can span two non-test modules where one uses the other. Reverting only
     # one would run the base tree with an import into PR-only code, so the failing
