@@ -67,7 +67,9 @@ def test_sse_untrusted_certificate_is_named(
         raise httpx.ConnectError("no trust") from ssl.SSLCertVerificationError("bad")
 
     _answer_with(monkeypatch, refuse)
-    with pytest.raises(RuntimeError, match="TLS verification failed: no trust"):
+    with pytest.raises(
+        RuntimeError, match="TLS verification failed: the server certificate"
+    ):
         client.connect("srv")
 
 
@@ -107,14 +109,28 @@ def test_failing_cleanup_does_not_replace_the_connection_error(
 
 @pytest.mark.parametrize("nested", [False, True])
 @pytest.mark.parametrize("cleanup", [None, OSError("cleanup broke")])
+@pytest.mark.parametrize(
+    ("network", "expected"),
+    [
+        (
+            httpx.ConnectError("network refused"),
+            "ConnectError: could not connect to the server",
+        ),
+        (
+            httpx.LocalProtocolError("Illegal header value b'Bearer private-token '"),
+            "LocalProtocolError: invalid HTTP request; check configured headers",
+        ),
+    ],
+)
 def test_sign_in_and_network_errors_are_both_named(
     client: client_module.MCPClient,
     monkeypatch: pytest.MonkeyPatch,
     nested: bool,
     cleanup: Exception | None,
+    network: Exception,
+    expected: str,
 ) -> None:
     sign_in = MCPOAuthError("consent was denied")
-    network: Exception = httpx.ConnectError("network refused")
     if nested:
         network = ExceptionGroup("inner", [network])
     _transport_failing_with(
@@ -131,7 +147,7 @@ def test_sign_in_and_network_errors_are_both_named(
         client.connect("srv")
     assert str(raised.value) == (
         "srv: MCP OAuth failed: consent was denied\n"
-        "The connection also failed: ConnectError: network refused"
+        f"The connection also failed: {expected}"
     )
 
 
@@ -146,7 +162,7 @@ def _redirect(request: httpx.Request) -> httpx.Response:
 @pytest.mark.parametrize(
     ("answer", "expected"),
     [
-        (_refuse, "ConnectError: network refused"),
+        (_refuse, "ConnectError: could not connect to the server"),
         (lambda request: httpx.Response(500), "answered 500 Internal Server Error"),
         (_redirect, "answered 302 with a redirect to another origin or method"),
     ],
@@ -196,6 +212,61 @@ def test_a_plain_403_does_not_claim_a_sign_in(
 
 def test_a_url_in_the_error_text_is_left_out() -> None:
     error = ValueError(f"Endpoint origin does not match: {URL}")
-    assert _describe_http_error(error, oauth_attempted=False) == (
-        "ValueError: Endpoint origin does not match: [URL]"
+    assert _describe_http_error(error, oauth_attempted=False) == "ValueError"
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("transport", ["sse", "streamable-http"])
+@pytest.mark.parametrize("suffix", [" ", "\n"])
+def test_invalid_configured_header_is_not_in_the_connection_message(
+    client: client_module.MCPClient,
+    monkeypatch: pytest.MonkeyPatch,
+    transport: str,
+    suffix: str,
+) -> None:
+    """Use real HTTPX/h11 validation, not a fabricated protocol exception."""
+    import socket
+
+    secret = "test-token-must-stay-private"
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        server = client.config.mcp.servers[0]
+        server.transport = transport
+        server.url = f"http://127.0.0.1:{listener.getsockname()[1]}/mcp"
+        server.headers = {"Authorization": f"Bearer {secret}{suffix}"}
+        monkeypatch.setattr(
+            client_module, "_diagnose_https_tls_failure", lambda url: None
+        )
+        monkeypatch.setattr(
+            client_module, "_diagnose_http_auth_failure", lambda *a: None
+        )
+        with pytest.raises(RuntimeError) as raised:
+            client.connect("srv")
+    message = str(raised.value)
+    assert secret not in message
+    assert "LocalProtocolError" in message
+    assert "check configured headers" in message
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        httpx.ConnectError("test-token-must-stay-private"),
+        httpx.ReadTimeout("test-token-must-stay-private"),
+        httpx.RemoteProtocolError("test-token-must-stay-private"),
+        ValueError("test-token-must-stay-private"),
+        ssl.SSLCertVerificationError("test-token-must-stay-private"),
+        httpx.HTTPStatusError(
+            "test-token-must-stay-private",
+            request=httpx.Request("GET", URL),
+            response=httpx.Response(
+                500, extensions={"reason_phrase": b"test-token-must-stay-private"}
+            ),
+        ),
+    ],
+)
+def test_diagnostics_do_not_repeat_untrusted_error_text(error: Exception) -> None:
+    assert "test-token-must-stay-private" not in _describe_http_error(
+        error, oauth_attempted=False
     )

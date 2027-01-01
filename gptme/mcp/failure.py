@@ -146,7 +146,7 @@ def _http_auth_failure_message(
 
 
 def _describe_http_error(error: BaseException, oauth_attempted: bool) -> str:
-    """Say why an HTTP connection failed, without the URL: it may hold a secret."""
+    """Describe the failure using trusted text, never request or server content."""
     if isinstance(error, httpx.HTTPStatusError):
         response = error.response
         if response.has_redirect_location:
@@ -161,10 +161,24 @@ def _describe_http_error(error: BaseException, oauth_attempted: bool) -> str:
                 oauth_attempted,
             )
             or (
-                f"the server answered {response.status_code} {response.reason_phrase}"
+                f"the server answered {response.status_code} "
+                f"{httpx.codes.get_reason_phrase(response.status_code)}"
             ).rstrip()
         )
-    text = re.sub(r"\b[a-z]+://[^\s'\"]+", "[URL]", str(error), flags=re.IGNORECASE)
+    # HTTPX/h11 exceptions can quote configured header values, and even a
+    # response's reason phrase is server-controlled. URL redaction alone cannot
+    # make that text safe. Keep the exception type and use fixed explanations.
     if _is_tls_verification_error(error):
-        return _TLS_VERIFICATION_MESSAGE.format(reason=text)
-    return f"{type(error).__name__}: {text}" if text else type(error).__name__
+        return _TLS_VERIFICATION_MESSAGE.format(
+            reason="the server certificate could not be verified"
+        )
+    detail = ""
+    if isinstance(error, httpx.LocalProtocolError):
+        detail = "invalid HTTP request; check configured headers"
+    elif isinstance(error, httpx.ConnectError):
+        detail = "could not connect to the server"
+    elif isinstance(error, httpx.TimeoutException):
+        detail = "the request timed out"
+    elif isinstance(error, httpx.RemoteProtocolError):
+        detail = "the server sent an invalid HTTP response"
+    return f"{type(error).__name__}: {detail}" if detail else type(error).__name__

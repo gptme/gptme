@@ -193,7 +193,7 @@ def test_sse_network_failure_is_not_rewritten_as_a_stale_oauth_error(
     client = client_module.MCPClient(config=config, cwd=tmp_path)
     try:
         with pytest.raises(
-            RuntimeError, match="ConnectError: network refused"
+            RuntimeError, match="ConnectError: could not connect to the server"
         ) as raised:
             client.connect("srv")
         assert "previous request" not in str(raised.value)
