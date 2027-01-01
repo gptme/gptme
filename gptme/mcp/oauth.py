@@ -903,8 +903,6 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         trusted: the person signs in again, which records it. Metadata that
         names a different endpoint now means another server, and none found
         this time (a brief outage) falls back to the recorded one.
-
-        ``metadata`` stands in for what the SDK holds, before it has read it.
         """
         storage = self.context.storage
         saved = (
@@ -1030,6 +1028,7 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         """
         if response.status_code != 200:
             return
+        # The SDK stores this only once it gets the response.
         _, metadata = await handle_auth_metadata_response(response)
         if metadata and self._refresh_endpoint(metadata) is None:
             self._refresh_on_401 = False
