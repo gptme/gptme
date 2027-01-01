@@ -93,6 +93,11 @@ def handle_termination_signals(
 # other threads that Python waits for at exit.
 TERMINATION_GRACE_S = 2.0
 
+# How long the main thread may take from there to Python's exit: flushing telemetry
+# and closing MCP servers have time limits of their own, which add up. If Python
+# hasn't begun to exit by then, a host caught the SystemExit and goes on.
+TERMINATION_EXIT_S = 60.0
+
 
 @contextmanager
 def ending_on_termination(
@@ -129,7 +134,7 @@ def ending_on_termination(
         if stop is not None:
             stop()
         if unwound.wait(unwind_s):
-            if not exiting.wait(TERMINATION_CLEANUP_S):
+            if not exiting.wait(TERMINATION_EXIT_S):
                 return  # a host caught the exception and goes on
             time.sleep(TERMINATION_GRACE_S)
         if not cleanup.acquire(blocking=False):

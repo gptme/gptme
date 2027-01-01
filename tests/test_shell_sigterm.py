@@ -24,6 +24,7 @@ pytestmark = pytest.mark.skipif(
         "hangup",
         "hangup-again",
         "hangup-thread",
+        "hangup-thread-slow-exit",
         "hangup-ignored",
         "python-terminate",
         "python-exit",
@@ -60,6 +61,11 @@ gptme.telemetry.init_telemetry = lambda *args, **kwargs: None
 
 ready = Path(sys.argv[1])
 mode = sys.argv[2]
+if mode == "hangup-thread-slow-exit":  # longer than the cleanup may take
+    import time
+    import gptme.util.interrupt
+    gptme.util.interrupt.TERMINATION_CLEANUP_S = 1.0
+    gptme.telemetry.shutdown_telemetry = lambda: time.sleep(2)
 # SIG_IGN and the signal mask both survive exec; a pytest worker that leaked
 # either would make the CLI skip its handler or never see SIGTERM. Start from
 # the default disposition, unblocked, regardless of the parent.
@@ -108,14 +114,14 @@ def fake_chat(*args, **kwargs):
         # instead escape the cell and run the CLI's finally cleanup.
         assert mode == "python-exit", "CLI resumed after SIGTERM in IPython"
         return
-    if mode == "hangup-thread":  # as the workers of subagent_batch(max_concurrent=...)
+    if mode.startswith("hangup-thread"):  # as the workers of subagent_batch(max_concurrent=...)
         import time
         from concurrent.futures import ThreadPoolExecutor
         ThreadPoolExecutor(1).submit(time.sleep, 300)
         print("so far")  # buffered, because stdout is a pipe
     temporary.write_text(f"{child_pid} {os.getpgid(child_pid)}")
     temporary.replace(ready)
-    if mode in {"terminate", "hangup", "hangup-again", "hangup-thread"} or mode.startswith("subagent-timeout"):
+    if mode in {"terminate", "hangup", "hangup-again"} or mode.startswith(("hangup-thread", "subagent-timeout")):
         signal.pause()
     elif mode == "hangup-ignored":  # as under nohup
         os.kill(os.getpid(), signal.SIGHUP)
@@ -169,7 +175,9 @@ assert signal.getsignal(signal.SIGHUP) == previous_hangup_handler
             if mode in {"terminate", "python-terminate"}:
                 os.kill(child_pid, 0)
                 process.send_signal(signal.SIGTERM)
-            elif mode in {"hangup", "hangup-thread"}:  # the terminal window is closed
+            elif mode == "hangup" or mode.startswith(
+                "hangup-thread"
+            ):  # the terminal window is closed
                 os.kill(child_pid, 0)
                 process.send_signal(signal.SIGHUP)
             elif mode == "hangup-again":  # by the kernel, then by the shell
@@ -194,14 +202,15 @@ assert signal.getsignal(signal.SIGHUP) == previous_hangup_handler
                 os.kill(child_pid, 0)
             expected_code = (
                 128 + signal.SIGHUP
-                if mode in {"hangup", "hangup-again", "hangup-thread"}
+                if mode in {"hangup", "hangup-again"}
+                or mode.startswith("hangup-thread")
                 else 128 + signal.SIGTERM
                 if mode in {"terminate", "python-terminate"}
                 or mode.startswith("subagent-timeout")
                 else 0
             )
             assert process.returncode == expected_code, (stdout, stderr)
-            if mode == "hangup-thread":
+            if mode.startswith("hangup-thread"):
                 assert "so far" in stdout
         finally:
             if child_pgid is not None:
