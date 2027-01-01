@@ -17687,6 +17687,14 @@ A session that cannot open a browser (server mode, CI) fails with an actionable
 error instead of waiting for a redirect: authorize once interactively to fill the
 cache, or keep using static headers.
 
+Sessions sharing the cache sign in and renew one at a time. A session that needs
+to renew while another one waits for approval in the browser waits at most 60
+seconds, then fails with an error naming the other session's process ID: approve
+or cancel that sign-in, then try again, and the waiting session uses the new
+sign-in. A session whose token still works never waits for another session.
+Requests of one session to the same server still go one at a time; a request
+queued behind a slow tool call waits for it, and that time is not counted.
+
 Limit: a token is renewed only at the endpoint recorded when it was issued. If a
 sign-in server answers its token endpoint with a redirect, that recorded address never
 matches, so you sign in again each session (nothing is sent elsewhere).
@@ -23878,7 +23886,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 417,688 source lines · 664,179 test lines · generated 2027-01-01T07:12:03+00:00
+Profile: **monorepo** · 417,873 source lines · 664,660 test lines · generated 2027-01-01T07:35:20+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23931,7 +23939,7 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 159,944 | 12,095 | 7% | 2027-01-01 |
+| Core | 160,129 | 12,095 | 7% | 2027-01-01 |
 | Tools | 74,136 | 0 | 0% | 2027-01-01 |
 | Web UI | 70,178 | 83,020 | 54% | 2027-01-01 |
 | Server | 34,946 | 0 | 0% | 2026-12-31 |
@@ -23942,7 +23950,7 @@ Counts exclude prose and configuration files.
 | site | 3,467 | 433 | 11% | 2026-12-31 |
 | docs | 734 | 0 | 0% | 2027-01-01 |
 | .github | 88 | 0 | 0% | 2027-01-01 |
-| Tests | 0 | 568,211 | 100% | 2027-01-01 |
+| Tests | 0 | 568,692 | 100% | 2027-01-01 |
 
 # Trend (weekly git samples)
 
@@ -23955,7 +23963,7 @@ Counts exclude prose and configuration files.
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
 | 2026-W52 | 38b893ea56 | 401,373 | 622,740 | `gptme/server/api_v2.py` (6,983) |
-| 2026-W53 | f1c314f10c | 417,688 | 664,179 | `gptme/server/api_v2.py` (7,179) |
+| 2026-W53 | 1f209ac563 | 417,873 | 664,660 | `gptme/server/api_v2.py` (7,179) |
 
 
    :parser: myst_parser.parsers.docutils_
