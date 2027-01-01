@@ -919,6 +919,18 @@ class TestBuiltinCommands:
         assert (readme.read_text() != "# My project\n") is overwritten
         assert ("Nothing exported" in capsys.readouterr().out) is not overwritten
 
+    def test_plain_export_keeps_a_file_of_the_same_name(
+        self, mock_manager, tmp_path, monkeypatch
+    ):
+        """In a chat called "index", /export must not replace index.html."""
+        monkeypatch.chdir(tmp_path)
+        mock_manager.logfile = tmp_path / "logs" / "index" / "conversation.jsonl"
+        page = tmp_path / "index.html"
+        page.write_text("<title>My site</title>")
+        with patch("builtins.input", side_effect=EOFError):
+            list(handle_cmd("/export", mock_manager))
+        assert page.read_text() == "<title>My site</title>"
+
     def test_export_command_repeats_its_own_export(
         self, mock_manager, tmp_path, monkeypatch
     ):

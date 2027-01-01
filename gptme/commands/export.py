@@ -223,7 +223,7 @@ def cmd_export(ctx: CommandContext) -> None:
         if suffix not in ("", ".html", ".htm", ".md", ".markdown", ".jsonl"):
             print(f"❌ Can't export to a {suffix!r} file. {_EXPORT_USAGE}")
             return
-        if path_arg and not _may_write_export(output_path):
+        if not _may_write_export(output_path):
             print(f"Nothing exported: {output_path} was left as it is.")
             return
         # Not .log: after a compaction, that is a summary and what came after it.
