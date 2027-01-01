@@ -1212,6 +1212,9 @@ def _traced_command(command: str, logdir: Path | None, cwd: Path | None = None) 
     # `exec`: dash keeps `sh -c CMD` alive as the parent, so `_kill_proc` would signal
     # the shell and orphan the wrapper. `env` rather than a `VAR=x` prefix keeps the
     # string a plain command that `exec` can take.
+    # This needs a single command: after `exec`, the `b` of `a && b` would never run.
+    # `_watch` guarantees that with `_reject_unquoted_operators` before it gets here.
+    # The shell still expands quotes, globs and variables in the text after the prefix.
     prefix = shlex.join(
         [
             "exec",
