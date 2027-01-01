@@ -672,18 +672,29 @@ def test_replacing_registration_discards_old_tokens(tmp_path: Path):
 
 
 def _fail_next_read(
-    monkeypatch: pytest.MonkeyPatch, path: Path, err: OSError | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    path: Path,
+    err: OSError | None = None,
+    times: int | None = None,
 ) -> None:
-    """Make the next read of ``path`` raise EIO (or ``err``), as a flaky disk would."""
+    """Make the next read of ``path`` raise EIO (or ``err``), as a flaky disk would.
+
+    An EIO fails every attempt of that read unless ``times`` says otherwise:
+    storage reads again after one, and a single failure would not be seen.
+    """
     from pathlib import Path as _Path
 
+    from gptme.mcp import oauth
+
+    if times is None:
+        times = 1 if err else oauth._READ_ATTEMPTS
     real = _Path.read_text
-    failed = False
+    left = times
 
     def read_text(self, *args, **kwargs):
-        nonlocal failed
-        if self == path and not failed:
-            failed = True
+        nonlocal left
+        if self == path and left:
+            left -= 1
             raise err or OSError(5, "Input/output error")
         return real(self, *args, **kwargs)
 
@@ -747,14 +758,40 @@ def test_unreadable_token_file_is_replaced_not_stuck(
     asyncio.run(run())
 
 
-def test_read_error_on_get_still_means_no_credentials(
+def test_read_error_on_get_is_not_no_credentials(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
+    """A file this user may not read holds no sign-in; a failing disk may."""
     path = tmp_path / "t.json"
     storage = FileTokenStorage(path)
     asyncio.run(storage.set_tokens(_token()))
-    _fail_next_read(monkeypatch, path)
+    _fail_next_read(monkeypatch, path, PermissionError(13, "Permission denied"))
     assert asyncio.run(storage.get_tokens()) is None
+    _fail_next_read(monkeypatch, path)
+    with pytest.raises(OSError, match="could not be read") as failed:
+        asyncio.run(storage.get_tokens())
+    assert failed.value.filename == str(path)
+
+
+def test_brief_read_error_is_read_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """One failed read is often gone by the next: it neither drops nor fails."""
+
+    async def run() -> None:
+        path = tmp_path / "t.json"
+        storage = FileTokenStorage(path)
+        await storage.set_client_info(_client_info())
+        await storage.set_tokens(_token("old"))
+        _fail_next_read(monkeypatch, path, times=1)
+        stored = await storage.get_tokens()
+        assert stored is not None and stored.access_token == "old"
+        _fail_next_read(monkeypatch, path, times=1)
+        await storage.set_tokens(_token("refreshed"))
+        stored = await FileTokenStorage(path).get_tokens()
+        assert stored is not None and stored.access_token == "refreshed"
+
+    asyncio.run(run())
 
 
 def test_token_file_is_fsynced_before_it_replaces_the_old_one(
