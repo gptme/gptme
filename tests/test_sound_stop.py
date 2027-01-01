@@ -180,15 +180,15 @@ def test_stop_an_idle_worker_allows_later_audio(
         idle.set()
         return wait_for(predicate, timeout)
 
+    def play(path: Path, *args: Any, **kwargs: Any) -> bool:
+        played.append(path)
+        return True
+
     monkeypatch.setattr(tasks.not_empty, "wait_for", wait)
     monkeypatch.setattr(sound, "audio_queue", tasks)
     monkeypatch.setattr(sound, "is_cmd_audio_available", lambda: True)
     monkeypatch.setattr(sound, "stop_sounddevice_audio", lambda: None)
-    monkeypatch.setattr(
-        sound,
-        "play_with_system_command_blocking",
-        lambda path, *_, **__: played.append(path) or True,
-    )
+    monkeypatch.setattr(sound, "play_with_system_command_blocking", play)
     worker = threading.Thread(target=sound._audio_player_thread_fn, daemon=True)
     stopper = threading.Thread(target=sound.stop_audio, daemon=True)
     worker.start()
