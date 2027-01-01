@@ -16,6 +16,7 @@ from gptme.dirs import get_logs_dir
 from gptme.llm import _summarize_helper, summarize
 from gptme.logmanager import LogManager
 from gptme.message import Message
+from gptme.tools.chats import _opening_request_context
 
 FILLER = " ".join(f"word{i}" for i in range(300))
 
@@ -112,10 +113,20 @@ def test_search_summary_context_is_bounded(logs, summarizer_input):
     assert "User: needle 0" in head
 
 
-def test_search_summary_context_is_bounded_for_a_long_query(logs, summarizer_input):
+@pytest.mark.parametrize(
+    "query",
+    [
+        " ".join(f"q{i}" for i in range(300)),
+        # Single-letter words: a character budget alone would not bound this.
+        " ".join("a" for _ in range(600)),
+    ],
+    ids=["long-words", "short-words"],
+)
+def test_search_summary_context_is_bounded_for_a_long_query(
+    logs, summarizer_input, query
+):
     """The query is user text too: a long one must not fill the truncated head."""
     m = LogManager.load(logs / "long-query", create=True)
-    query = " ".join(f"q{i}" for i in range(300))
     for msg in [
         Message("system", "You are gptme.", quiet=True),
         Message("user", "please migrate the database", quiet=True),
@@ -133,6 +144,22 @@ def test_search_summary_context_is_bounded_for_a_long_query(logs, summarizer_inp
     note, _, _ = head.partition("User: please migrate the database")
     assert "User: please migrate the database" in head, head[:200]
     assert len(note.split()) <= 300
+
+
+def test_opening_request_context_survives_non_text_messages(logs):
+    """A non-text message is unhashable, so the "already shown" check must skip it."""
+    m = LogManager.load(logs / "non-text", create=True)
+    m.append(Message("user", "the original request", quiet=True))
+    m.create_view("compacted-001", [Message("system", "Summary.", quiet=True)])
+    m.switch_view("compacted-001")
+    # Not reachable through the CLI today, but the log format allows it and the
+    # check used to raise TypeError on the unhashable content.
+    m.log.messages.append(
+        Message("user", [{"type": "text", "text": "x"}], quiet=True)  # type: ignore[arg-type]
+    )
+    context = _opening_request_context(m)
+    assert context is not None
+    assert "the original request" in context
 
 
 def test_list_summary_receives_the_opening_request_dropped_by_compaction(

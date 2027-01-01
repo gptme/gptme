@@ -55,46 +55,63 @@ def _label(conv: ConversationMeta) -> str:
 
 # Bounds on the note put ahead of a summary's input. The summarizer keeps only
 # the first and last 400 words of a long input, so the note has to fit well
-# inside the first 400 to leave the conversation any room at all. The sizes are
-# in characters: a word count says nothing about one long token (a pasted blob,
-# a long URL), and the string is what the truncation measures.
+# inside the first 400 to leave the conversation any room at all. Both a word
+# and a character budget are needed: a word count says nothing about one long
+# token (a pasted blob, a long URL), and a character count says nothing about
+# many very short ones ("a a a …").
 _SUMMARY_EXCERPT_CHARS = 300
-_SUMMARY_CONTEXT_CHARS = 1200
-# The heading is a frame, not content: it never takes room the excerpts need,
-# so a long value in it (a search query) cannot push them out of the head.
+_SUMMARY_EXCERPT_WORDS = 250
+# The heading and the note are capped in characters too, so neither can be
+# filled by a single long token. The heading is a frame, not content: it never
+# takes the room the excerpts need, so a long value in it (a search query)
+# cannot push them out of the head.
 _SUMMARY_HEADING_CHARS = 200
+_SUMMARY_HEADING_WORDS = 40
+_SUMMARY_CONTEXT_CHARS = 1200
 
 
-def _clip(text: str, limit: int) -> str:
-    """``text`` on one line, cut to ``limit`` characters and marked when cut."""
-    text = " ".join(text.split())
-    if len(text) <= limit:
-        return text
-    return text[: limit - 1].rstrip() + "…"
+def _clip(text: str, chars: int, words: int) -> str:
+    """``text`` on one line, cut to ``chars`` characters and ``words`` words."""
+    if chars <= 0 or words <= 0:
+        return ""
+    cut = False
+    parts = " ".join(text.split()).split(" ")
+    if len(parts) > words:
+        parts = parts[:words]
+        cut = True
+    out = " ".join(parts).strip()
+    if len(out) > chars:
+        out = out[: chars - 1].rstrip()
+        cut = True
+    return out + "…" if cut else out
 
 
 def _summary_context(heading: str, excerpts: list[tuple[int, Message, str]]) -> str:
     """A bounded note of the given messages, to put ahead of a summary's input.
 
     Each excerpt is ``(index, message, text)`` with a 0-based full-history index.
-    The whole note stays within ``_SUMMARY_CONTEXT_CHARS`` whatever the heading
-    and excerpt texts are, so a caller may pass a search query and a match as
-    long as it likes: the heading is cut first, and the first excerpt is kept to
-    whatever room is left. Later excerpts are added only while they fit whole,
-    since a cut one may lose the match it is in the note for.
+    The whole note stays within ``_SUMMARY_EXCERPT_WORDS`` words and
+    ``_SUMMARY_CONTEXT_CHARS`` characters whatever the heading and excerpt texts
+    are, so a caller may pass a search query and a match as long as it likes:
+    the heading is cut first, and the first excerpt is kept to whatever room is
+    left. Later excerpts are added only while they fit whole, since a cut one
+    may lose the match it is in the note for.
     """
-    lines = [_clip(heading, _SUMMARY_HEADING_CHARS)]
+    lines = [_clip(heading, _SUMMARY_HEADING_CHARS, _SUMMARY_HEADING_WORDS)]
+    words = len(lines[0].split())
     used = len(lines[0]) + 1
     for n, (idx, msg, text) in enumerate(excerpts):
         collapsed = " ".join(text.split())
         prefix = f"[message {idx + 1}, {msg.role}] "
-        room = _SUMMARY_CONTEXT_CHARS - used - len(prefix)
-        if room <= 0:
+        room_chars = _SUMMARY_CONTEXT_CHARS - used - len(prefix)
+        room_words = _SUMMARY_EXCERPT_WORDS - words - len(prefix.split())
+        body = _clip(collapsed, room_chars, room_words)
+        if not body:
             break
-        body = _clip(collapsed, room)
         if n and len(body) < len(collapsed):
             break
         lines.append(prefix + body)
+        words += len(body.split()) + len(prefix.split())
         used += len(prefix) + len(body) + 1
     return "\n".join(lines)
 
@@ -103,7 +120,11 @@ def _opening_request_context(log_manager: "LogManager") -> str | None:
     """The chat's first request if compaction dropped it from the active view."""
     # Same text alone is not the same message: a short opener such as
     # "continue" can be typed again after the compaction.
-    shown = {(msg.timestamp, msg.content) for msg in log_manager.log.messages}
+    shown = {
+        (msg.timestamp, msg.content)
+        for msg in log_manager.log.messages
+        if isinstance(msg.content, str)
+    }
     for i, msg in enumerate(log_manager.full_log):
         if msg.role != "user" or not isinstance(msg.content, str):
             continue
