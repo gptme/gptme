@@ -194,3 +194,21 @@ def test_fullwidth_punctuation_ends_a_reference(
 def test_existing_name_with_fullwidth_punctuation_is_kept(workspace: Path) -> None:
     (workspace / "main.py（1）.txt").write_text("exact\n", encoding="utf-8")
     assert _find_potential_paths("看看 @main.py（1）.txt") == ["main.py（1）.txt"]
+
+
+@pytest.mark.parametrize(
+    "prompt", ["看看 @main.py（1）.txt。", "看看 @main.py（1）.txt，谢谢"]
+)
+def test_punctuation_after_an_existing_fullwidth_name(
+    workspace: Path, prompt: str
+) -> None:
+    (workspace / "main.py（1）.txt").write_text("exact\n", encoding="utf-8")
+    assert _find_potential_paths(prompt) == ["main.py（1）.txt"]
+
+
+@pytest.mark.parametrize(
+    "prompt", ["@main.py、@main.py（1）.txt を比べて", "@main.py、@main.py（1）.txt。"]
+)
+def test_list_with_an_existing_fullwidth_name(workspace: Path, prompt: str) -> None:
+    (workspace / "main.py（1）.txt").write_text("exact\n", encoding="utf-8")
+    assert _find_potential_paths(prompt) == ["main.py", "main.py（1）.txt"]
