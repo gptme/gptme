@@ -2359,6 +2359,7 @@ class TestToolConfirmEndpoint:
             "max_tokens": None,
             "temperature": None,
             "top_p": None,
+            "stream": None,
         }
 
     def test_skip_leaves_epoch_to_the_running_sibling_worker(
