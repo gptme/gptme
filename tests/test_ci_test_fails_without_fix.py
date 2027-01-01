@@ -405,6 +405,15 @@ def test_a_file_that_does_not_load_does_not_hide_a_test_that_catches(repo) -> No
     assert result.without_fix.collection_errors == ["tests.test_mul"]
 
 
+def test_an_old_test_with_an_edited_def_line_is_not_called_new(repo) -> None:
+    root = repo({"tests/test_calc.py": CATCHES.replace("== 4", "== 0")})
+    _git(root, "branch", "-f", "base")
+    edited = CATCHES.replace("test_add()", "test_add(tmp_path)")
+    result = _check(repo({"calc.py": FIXED, "tests/test_calc.py": edited}))
+    assert result.caught == ["tests.test_calc::test_add"]
+    assert "(added by this PR)" not in fw.render(result)
+
+
 def test_a_new_test_is_not_credited_for_its_namesake_in_another_file(repo) -> None:
     root = repo({"tests/test_old.py": CATCHES.replace("== 4", "== 0")})
     _git(root, "branch", "-f", "base")

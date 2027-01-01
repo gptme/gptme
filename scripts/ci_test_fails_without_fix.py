@@ -90,7 +90,7 @@ _PYTEST_PASSED, _PYTEST_FAILED, _PYTEST_NOTHING = 0, 1, 5
 _SIGNALS = (signal.SIGINT, signal.SIGTERM) + (
     (signal.SIGHUP,) if sys.platform != "win32" else ()
 )
-_NEW_TEST_RE = re.compile(r"^\+\s*(?:async\s+)?def\s+(test_\w+)", re.MULTILINE)
+_TEST_DEF_RE = re.compile(r"^([+-])\s*(?:async\s+)?def\s+(test_\w+)", re.MULTILINE)
 
 
 def _git(root: Path, *args: str) -> bytes:
@@ -127,13 +127,18 @@ def changed_paths(root: Path, base: str, head: str) -> dict[str, str]:
 def new_test_names(
     root: Path, base: str, head: str, files: list[str]
 ) -> set[tuple[str, str]]:
-    """``(module, name)`` of each test function whose ``def`` line the PR adds."""
+    """``(module, name)`` of each test function the PR adds.
+
+    A ``def`` line that is also removed was only edited (a new fixture, say).
+    """
     names = set()
     for file in files:
         diff = _git(root, "diff", "-U0", f"{base}...{head}", "--", file)
         module = file.removesuffix(".py").replace("/", ".")
-        for name in _NEW_TEST_RE.findall(diff.decode(errors="replace")):
-            names.add((module, name))
+        defs = set(_TEST_DEF_RE.findall(diff.decode(errors="replace")))
+        names |= {
+            (module, n) for sign, n in defs if sign == "+" and ("-", n) not in defs
+        }
     return names
 
 
