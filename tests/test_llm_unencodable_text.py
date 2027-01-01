@@ -58,7 +58,7 @@ PNG = base64.b64decode(
 
 @pytest.mark.parametrize("content", [PNG, b"not a picture"], ids=["png", "broken"])
 @pytest.mark.parametrize("model", ["openai/gpt-4o", "openai/gpt-3.5-turbo", None])
-def test_a_picture_with_such_a_name(tmp_path, model, content):
+def test_a_picture_with_such_a_name(tmp_path, model, content, caplog):
     picture = tmp_path / os.fsdecode(b"caf\xe9.png")
     try:
         picture.write_bytes(content)
@@ -72,6 +72,8 @@ def test_a_picture_with_such_a_name(tmp_path, model, content):
 
     sent = json.dumps(out, ensure_ascii=False).encode("utf-8")
     assert "caf\ufffd.png".encode() in sent
+    # xdist also sends captured logs as UTF-8, even when the test passes.
+    caplog.text.encode("utf-8")
 
 
 def test_other_text_is_left_alone():

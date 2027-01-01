@@ -356,7 +356,7 @@ def process_image_file(
     if media_type is None:
         logger.warning(
             "%s was not sent: it is empty or not really a PNG, JPEG, GIF or WebP picture",
-            f.name,
+            name,
         )
         content_parts.append(
             {
