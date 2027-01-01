@@ -18,6 +18,7 @@ server.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import errno
 import hashlib
 import importlib
@@ -415,8 +416,15 @@ class FileTokenStorage(TokenStorage):
         then finish) before the cancellation goes on: unwinding releases the
         sign-in lock, and another process must not read the old file then.
         """
-        write = asyncio.ensure_future(
-            asyncio.to_thread(self._write, key, value, token_endpoint)
+        # A Future, not a Task: loop-wide shutdown cancels every Task directly,
+        # including a shielded to_thread Task. Keep the write out of that set.
+        write = asyncio.get_running_loop().run_in_executor(
+            None,
+            contextvars.copy_context().run,
+            self._write,
+            key,
+            value,
+            token_endpoint,
         )
         try:
             await asyncio.shield(write)

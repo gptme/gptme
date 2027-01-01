@@ -759,6 +759,85 @@ def test_cancelled_save_finishes_before_the_cancellation_goes_on(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("queued", [False, True])
+def test_loop_shutdown_finishes_save_before_unwinding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, queued: bool
+) -> None:
+    """asyncio.run cancels every task, not just the caller of set_tokens."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from gptme.mcp import oauth
+
+    path = tmp_path / "t.json"
+    entered, release, shutting_down = (
+        threading.Event(),
+        threading.Event(),
+        threading.Event(),
+    )
+    unwound_after_save = []
+    real_fsync = os.fsync
+
+    def slow_fsync(fd: int) -> None:
+        entered.set()
+        assert release.wait(5)
+        real_fsync(fd)
+
+    def release_during_shutdown() -> None:
+        assert shutting_down.wait(5)
+        # Give asyncio.run time to cancel all tasks while the write is blocked.
+        release.wait(0.1)
+        release.set()
+
+    async def run() -> None:
+        storage = FileTokenStorage(path)
+        await storage.set_client_info(_client_info())
+        await storage.set_tokens(_token("old"))
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        if queued:
+            loop.run_in_executor(None, slow_fsync_wait)
+        else:
+            monkeypatch.setattr(oauth.os, "fsync", slow_fsync)
+
+        async def save() -> None:
+            try:
+                await storage.set_tokens(_token("rotated"))
+            finally:
+                # This is where the provider would release the sign-in lock.
+                unwound_after_save.append(
+                    json.loads(path.read_text(encoding="utf-8"))["tokens"][
+                        "access_token"
+                    ]
+                    == "rotated"
+                )
+
+        asyncio.create_task(save())
+        while not entered.is_set():
+            await asyncio.sleep(0.005)
+        # Let the save submit its write even when it is queued.
+        await asyncio.sleep(0.02)
+        shutting_down.set()
+        # Returning invokes asyncio.run's real cancel-all and executor shutdown.
+
+    def slow_fsync_wait() -> None:
+        entered.set()
+        assert release.wait(5)
+
+    releaser = threading.Thread(target=release_during_shutdown)
+    releaser.start()
+    try:
+        asyncio.run(run())
+    finally:
+        release.set()
+        shutting_down.set()
+        releaser.join(timeout=5)
+    assert unwound_after_save == [True]
+    assert (
+        json.loads(path.read_text(encoding="utf-8"))["tokens"]["access_token"]
+        == "rotated"
+    )
+
+
 def test_replacing_registration_discards_old_tokens(tmp_path: Path):
     """Abandoning browser consent must not leave tokens for a different client."""
 
