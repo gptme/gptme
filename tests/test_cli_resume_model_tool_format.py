@@ -399,6 +399,7 @@ def test_cli_env_tools_limit_one_resume_only(tmp_path, env, flags):
         (["read"], "+", False, {"read"}),
         (["read"], "-", False, {"read"}),
         (["read"], "-read", False, set()),
+        (["read"], "-complete", False, {"read"}),
         (["read-only"], "+", False, {"read"}),
         (["read-only"], "-", False, {"read"}),
         (["read-only"], "+todo", False, {"read", "todo"}),
@@ -534,6 +535,26 @@ def test_cli_profile_without_tools_keeps_default_relative_selection(
     assert selections[0] == selections[1]
     if tools and tools != "+":
         assert selections[1] == [tools]
+
+
+@pytest.mark.slow
+def test_cli_saved_profile_relative_override_keeps_default_base(tmp_path: Path) -> None:
+    """Without a repeated profile flag, --tools retains its default-based contract."""
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    (profiles / "custom.toml").write_text(
+        'name = "custom"\ndescription = "Resume contract"\ntools = ["read"]\n'
+    )
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "custom", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+    assert _saved(logdir)["tools"] == ["read"]
+    resumed = _run_cli(tmp_path, "again", tools="+todo")
+    assert resumed.returncode == 0, resumed.stderr
+    assert _saved(logdir)["tools"] == ["+todo"]
+    assert _saved(logdir)["agent_profile"] == "custom"
 
 
 def test_cli_tools_added_to_an_env_profile_are_for_one_resume(tmp_path):
