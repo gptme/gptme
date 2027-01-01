@@ -8,6 +8,7 @@ import socket
 import ssl
 import threading
 import time
+from builtins import ExceptionGroup
 from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import AsyncExitStack
 from datetime import datetime, timezone
@@ -1307,17 +1308,24 @@ class MCPClient:
                 "endpoint speaks the expected MCP transport (streamable HTTP or "
                 "SSE), and that any required auth headers are configured."
             ) from None
-        except Exception:
+        except Exception as error:
             await self._close_stack()
             # SSE can wrap an auth failure in an ExceptionGroup instead of
             # cancelling the handshake like streamable HTTP. Report the
-            # recorded OAuth cause in either case, not the SDK wrapper.
+            # recorded OAuth cause, but only if it caused this exception.
+            # A historical handler error must not hide a new network failure.
             oauth_error = (
                 self._oauth_provider.last_error
                 if self._oauth_provider is not None
                 else None
             )
-            if oauth_error is not None:
+            if oauth_error is not None and (
+                error is oauth_error
+                or (
+                    isinstance(error, ExceptionGroup)
+                    and error.subgroup(lambda exc: exc is oauth_error) is not None
+                )
+            ):
                 raise RuntimeError(
                     _refused_headers_note(oauth_error, headers)
                     + _describe_oauth_error(oauth_error)
