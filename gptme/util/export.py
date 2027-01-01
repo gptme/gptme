@@ -131,9 +131,11 @@ def _attachment_name(file: FilePath) -> str:
         return file.name
     name = ""
     if file.scheme != "data":  # a data URI is the contents, it has no name
-        # Login and host come before the path, tokens in the query after it.
+        # Login and host come before the path, tokens in the query after it,
+        # and a session id can follow the name itself ("report.pdf;jsessionid=...").
         address = re.split(r"[?#]", file.uri, maxsplit=1)[0].partition("://")[2]
         name = address.partition("/")[2].rstrip("/").rsplit("/", 1)[-1]
+        name = name.partition(";")[0]
     return name or f"{file.scheme} link"
 
 

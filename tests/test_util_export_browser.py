@@ -53,6 +53,7 @@ def test_standalone_attachments_are_explicitly_omitted(
         source / '<b>label & "quoted".txt',
         URI("https://example.invalid/remote.png"),
         URI("file:///unavailable/local.txt"),
+        source / "elsewhere" / "private.txt",  # only names are shown, so this is a twin
     ]
     output = tmp_path / "export.html"
     log = Log([Message("user", "Visible **text** and `code`", files=files)])
@@ -74,6 +75,10 @@ def test_standalone_attachments_are_explicitly_omitted(
     errors: list[str] = []
     requests: list[str] = []
     page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on(
+        "console",
+        lambda entry: errors.append(entry.text) if "[Vue warn]" in entry.text else None,
+    )
     page.on("request", lambda request: requests.append(request.url))
     page.goto(output.as_uri())
     message = page.locator(".chat-msg:visible")
@@ -90,6 +95,7 @@ def test_standalone_attachments_are_explicitly_omitted(
         '<b>label & "quoted".txt',
         "remote.png",
         "local.txt",
+        "private.txt",
     ]
     for label, text in zip(labels, omitted.all_text_contents(), strict=True):
         assert label in text
