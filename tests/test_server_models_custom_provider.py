@@ -68,3 +68,26 @@ def test_custom_and_plugin_models_are_listed(
         ("plug/m2", "plug", "m2"),
     ]
     assert data["favorites"] == ["my-gw/org/m1"]
+
+
+def test_a_custom_model_can_be_saved_as_the_default(
+    client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The picker lists it, so "Default for new chats" has to accept it."""
+    saved: list[str] = []
+
+    def persist(model: str) -> bool:
+        saved.append(model)
+        return False
+
+    monkeypatch.setattr("gptme.server.api_v2._persist_default_model", persist)
+    monkeypatch.setattr("gptme.llm.is_custom_provider", lambda name: name == "my-gw")
+
+    url = "/api/v2/user/default-model"
+    response = client.post(url, json={"model": "my-gw/org/m1"})
+    assert response.status_code == 200, response.get_json()
+    assert saved == ["my-gw/org/m1"]
+
+    response = client.post(url, json={"model": "nosuch/m1"})
+    assert response.status_code == 400
+    assert response.get_json() == {"error": "Unknown provider: nosuch"}

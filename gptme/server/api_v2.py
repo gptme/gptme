@@ -457,8 +457,7 @@ def _validate_model_input(model: str, expected_provider: str | None = None) -> s
         raise ValueError("model must be fully qualified as provider/model")
 
     provider, model_name = trimmed_model.split("/", 1)
-    if provider not in PROVIDERS:
-        raise ValueError(f"Unknown provider: {provider}")
+    get_provider_from_model(trimmed_model)  # custom and plugin providers count too
     if not model_name.strip():
         raise ValueError("model must include a model name after the provider prefix")
     if expected_provider and provider != expected_provider:
