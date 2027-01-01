@@ -99,6 +99,7 @@ from .subagent_deadline import (
 )
 from .utils import (
     apply_cache_control,
+    encodable,
     extract_tool_uses_from_assistant_message,
     parameters2dict,
     process_image_file,
@@ -3551,6 +3552,7 @@ def _merge_tool_results_with_same_call_id(
 
 def _not_shown_warning(file: Any, model: ModelMeta) -> str:
     """Say why a picture is missing: the model has no vision, or the file is unusable."""
+    file = encodable(str(file))
     if not model.supports_vision:
         return f"[WARNING: Model doesn't support viewing file: {file}]"
     return (

@@ -57,6 +57,7 @@ from .subagent_deadline import (
 )
 from .utils import (
     apply_cache_control,
+    encodable,
     extract_tool_uses_from_assistant_message,
     parameters2dict,
     process_image_file,
@@ -2016,7 +2017,7 @@ def _process_file(message_dict: dict) -> dict:
                 content.append(
                     {
                         "type": "text",
-                        "text": f"[WARNING: Model doesn't support viewing file: {Path(f).name}]",
+                        "text": f"[WARNING: Model doesn't support viewing file: {encodable(Path(f).name)}]",
                     }
                 )
             continue
