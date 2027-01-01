@@ -83,6 +83,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from collections.abc import Callable, Generator, Iterable
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar, copy_context
@@ -910,20 +911,23 @@ class ShellSession:
         # (two digits a byte). As hex, a byte that is not UTF-8 survives. The
         # reader logs the last three lines it gets, so those must not be it.
         # The user's PATH may lack `od` and `tr`. The last command keeps `$_` as
-        # the user's last command left it.
+        # the user's last command left it. A Bash `&` job may write to the same
+        # pipe meanwhile: the random mark and the length show a damaged read.
+        mark = uuid.uuid4().hex
         limit = min(1_000_000, _get_max_output_bytes() // 4)
         rc, out, _ = self.run(
             "(__gptme_state=$(builtin declare -p); LC_ALL=C; PATH=$PATH:/usr/bin:/bin; "
             f'builtin test "${{#__gptme_state}}" -le {limit} && '
+            f"builtin printf '\\n{mark} %s ' \"${{#__gptme_state}}\" && "
             "builtin printf '%s' \"$__gptme_state\" | od -An -v -tx1 | tr -d ' \\n' && "
-            "builtin printf '\\nend\\nof\\nvariables\\n'); "
+            f"builtin printf ' {mark}\\nend\\nof\\nvariables\\n'); "
             'builtin : "${__gptme_last_arg:-}"',
             output=False,
         )
-        state, _, _ = out.partition("\n")
-        if rc != 0 or not re.fullmatch(r"(?:[0-9a-f]{2})+", state):
+        found = re.search(rf"{mark} (\d+) ([0-9a-f]+) {mark}", out)
+        if rc != 0 or not found or len(found[2]) != 2 * int(found[1]):
             return None
-        return bytes.fromhex(state)
+        return bytes.fromhex(found[2])
 
     def get_cwd(self) -> Path:
         """Return the persistent shell's effective working directory."""

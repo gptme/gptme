@@ -212,7 +212,27 @@ def test_a_foreground_path_without_any_tools(foreground: ShellSession) -> None:
     )
 
 
-@pytest.mark.parametrize("out", ["", "end\nof\nvariables", "6\nend", "6x\nend"])
+@pytest.mark.parametrize("noise", ["log line\n", "00", "abc123\n"])
+def test_output_of_another_job_is_not_taken_for_variables(
+    foreground: ShellSession, monkeypatch: pytest.MonkeyPatch, noise: str
+) -> None:
+    """A Bash `&` job writes to the same pipe, at any moment."""
+    foreground.run("X=1", output=False)
+    real = foreground.run
+    at = 0
+
+    def run(*args, **kwargs):
+        rc, out, err = real(*args, **kwargs)
+        return rc, out[:at] + noise + out[at:], err
+
+    monkeypatch.setattr(foreground, "run", run)
+    state = foreground.variables()
+    assert state is None or b'declare -- X="1"' in state
+    at = 400
+    assert foreground.variables() is None
+
+
+@pytest.mark.parametrize("out", ["", "end\nof\nvariables", "6578\nend"])
 def test_a_job_starts_when_the_variables_cannot_be_read(
     foreground: ShellSession, monkeypatch: pytest.MonkeyPatch, out: str
 ) -> None:
