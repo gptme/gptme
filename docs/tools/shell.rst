@@ -30,10 +30,13 @@ remain fixed.
 There are three distinct ways for work to continue in the background:
 
 - **Explicit background calls** (the structured ``background: true`` parameter)
-  start a separate Bash process with the working directory and the variables,
-  exported or not, that the foreground shell has at that moment. Functions,
-  aliases and shell options do not transfer, and nothing a job changes comes
-  back.
+  start a separate Bash process with the working directory and supported user
+  variables, exported or not, that the foreground shell has at that moment.
+  Scalars, indexed arrays and associative arrays transfer, including their
+  export, integer and case-conversion attributes. Readonly variables, name
+  references, Bash runtime variables (including names beginning with ``BASH``),
+  and gptme's ``__gptme_`` helpers do not transfer. Functions, aliases and shell
+  options do not transfer either, and nothing a job changes comes back.
 - **Automatic foreground promotion** leaves the already-running command in its
   existing shell when it exceeds the soft timeout. It does not relaunch that
   command using the explicit-background inheritance rules. It keeps the hard
@@ -56,12 +59,17 @@ There are three distinct ways for work to continue in the background:
   ``firejail`` sandbox, recovery applies to the Bash inside the sandbox, not
   the wrapper process.
 
-Variables larger than 1 MB in total (or a quarter of
-``GPTME_SHELL_MAX_OUTPUT_BYTES``, if that is less) are not passed on. The job then
-starts with the environment of the gptme process, and the start message says so.
-A job that cannot enter the foreground's directory (it was removed, or a sandbox
-does not have it) stops and says so instead of running the command somewhere
-else.
+Collection uses a private directory in the pinned workspace, not command output.
+The collecting child has a 64 MiB address-space limit and a file-size limit;
+Python reads at most 1 MB (or a quarter of ``GPTME_SHELL_MAX_OUTPUT_BYTES``, if
+that is less). No complete dump is buffered in Bash. If collection fails, hits
+a limit, cannot write in the workspace, or the platform cannot enforce those
+limits, the job starts with the environment of the gptme process and the start
+message says so. Windows currently always uses that fallback.
+
+After successful collection, any failed variable assignment or failure to enter
+the foreground's directory stops the job before the command runs, with an error
+message. It never runs with partially restored variables or in another checkout.
 
 Managed jobs report their completion automatically, and are stopped when
 the gptme session ends: start an app that should outlive it in another terminal.

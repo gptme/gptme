@@ -83,7 +83,6 @@ import sys
 import tempfile
 import threading
 import time
-import uuid
 from collections.abc import Callable, Generator, Iterable
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar, copy_context
@@ -331,7 +330,9 @@ Inspect files/git; run tests/commands. Prefer repo evidence.
 Available programs:
 {shell_programs_str}
 {_python_package_hint}Use `background: true` for long work: a separate shell that starts
-with the foreground's cwd and variables, not its functions, aliases or options.
+with the foreground's cwd and variables (ordinary scalars/arrays, not readonly
+or nameref variables, Bash runtime state, functions, aliases or options). If
+collection fails, the start message reports fallback to gptme's environment.
 What a job changes stays in that job.
 Soft-timeout automatic promotion preserves the running command/state.
 Bash `&` inherits shell state. Managed jobs report exit/output automatically.
@@ -899,40 +900,16 @@ class ShellSession:
         atexit.register(self.close)
 
     def variables(self) -> bytes | None:
-        """Return the shell's variables as ``declare`` commands.
+        """Return supported user variables, or None when collection fails.
 
-        None if they could not be read, or are larger than 1 MB (or a quarter of
-        ``GPTME_SHELL_MAX_OUTPUT_BYTES``, if that is less). Don't call it while a
-        command runs in this shell.
+        Don't call while a command runs in this shell. See shell_state for the
+        private transport, resource bounds and excluded runtime variables.
         """
-        if self.process.poll() is not None:
+        from .shell_state import collect_variables
+
+        if self.process.poll() is not None or _is_windows:
             return None
-        # Output over the byte cap would kill the shell, so Bash looks at the size
-        # (two digits a byte). As hex, a byte that is not UTF-8 survives. The
-        # reader logs the last three lines it gets, so those must not be it.
-        # The user's PATH may lack `od` and `tr`. The last command keeps `$_` as
-        # the user's last command left it. A Bash `&` job may write to the same
-        # pipe meanwhile: the random mark and the length show a damaged read.
-        # The run() wrapper turns the user's tracing back on just before this
-        # command, and `set -x` would echo the whole dump (secrets included) to
-        # stderr, which the reader counts against the output cap: a shell that
-        # is over the size the guard below refuses was killed instead of kept.
-        mark = uuid.uuid4().hex
-        limit = min(1_000_000, _get_max_output_bytes() // 4)
-        rc, out, _ = self.run(
-            "(builtin set +vx; __gptme_state=$(builtin declare -p); "
-            "LC_ALL=C; PATH=$PATH:/usr/bin:/bin; "
-            f'builtin test "${{#__gptme_state}}" -le {limit} && '
-            f"builtin printf '\\n{mark} %s ' \"${{#__gptme_state}}\" && "
-            "builtin printf '%s' \"$__gptme_state\" | od -An -v -tx1 | tr -d ' \\n' && "
-            f"builtin printf ' {mark}\\nend\\nof\\nvariables\\n'); "
-            'builtin : "${__gptme_last_arg:-}"',
-            output=False,
-        )
-        found = re.search(rf"{mark} (\d+) ([0-9a-f]+) {mark}", out)
-        if rc != 0 or not found or len(found[2]) != 2 * int(found[1]):
-            return None
-        return bytes.fromhex(found[2])
+        return collect_variables(self, min(1_000_000, _get_max_output_bytes() // 4))
 
     def get_cwd(self) -> Path:
         """Return the persistent shell's effective working directory."""

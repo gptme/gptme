@@ -21,6 +21,10 @@ from gptme.tools.shell_background import (
     start_background_job,
 )
 
+pytestmark = pytest.mark.skipif(
+    os.name == "nt", reason="Windows uses the documented fallback"
+)
+
 
 def test_shell_guidance_says_what_a_background_job_starts_with() -> None:
     assert "the foreground's cwd and variables" in instructions
@@ -181,7 +185,7 @@ def test_a_job_does_not_repeat_the_random_numbers_of_the_foreground(
     foreground.run(": $RANDOM", output=False)
     state = foreground.variables()
     assert state is not None
-    assert b"RANDOM=" in state
+    assert b" RANDOM=" not in state
     outputs = []
     for _ in range(2):
         job = start_background_job("echo $RANDOM $RANDOM $RANDOM", shell_state=state)
@@ -227,11 +231,8 @@ def test_variables_do_not_reach_the_log(
     with caplog.at_level("DEBUG"):
         state = foreground.variables()
     assert state is not None
-    # The reader logs the end of the output. Which variable that is depends on
-    # how the reads were split, so look at the whole line.
-    _, found, logged = caplog.text.partition("Last stdout before delimiter: ")
-    assert found
-    assert logged.split("\n")[0] not in state.hex()
+    # No payload crosses the command output reader, even in hex.
+    assert "Last stdout before delimiter: " not in caplog.text
 
 
 def test_a_foreground_path_without_any_tools(foreground: ShellSession) -> None:
@@ -257,9 +258,9 @@ def test_output_of_another_job_is_not_taken_for_variables(
 
     monkeypatch.setattr(foreground, "run", run)
     state = foreground.variables()
-    assert state is None or b'declare -- X="1"' in state
+    assert state is not None and b'declare -- X="1"' in state
     at = 400
-    assert foreground.variables() is None
+    assert foreground.variables() == state
 
 
 @pytest.mark.parametrize("out", ["", "end\nof\nvariables", "6578\nend"])
@@ -334,3 +335,142 @@ def test_variables_too_large_to_pass_on(
     assert job.get_output() == ("unset\n", "")
     assert foreground.process.pid == pid
     assert foreground.run('echo "$SMALL"', output=False) == (0, "1", "")
+
+
+@pytest.mark.slow
+def test_incomplete_restore_does_not_run_the_command(tmp_path: Path) -> None:
+    """Use the real job launcher with a failed assignment after restoring PWD."""
+    state = (
+        f"declare -- PWD={shlex.quote(str(tmp_path))}\n"
+        'declare -r LOCK="first"\n'
+        'declare -- LOCK="second"\n'
+    ).encode()
+    job = start_background_job(
+        "echo ran; echo ran > should-not-exist", shell_state=state
+    )
+    job.process.wait(timeout=10)
+    job._capture_finished.wait(timeout=10)
+    assert job.process.returncode != 0
+    out, err = job.get_output()
+    assert out == ""
+    assert "could not restore" in err
+    assert not (tmp_path / "should-not-exist").exists()
+
+
+@pytest.mark.slow
+def test_variable_collection_does_not_use_the_command_output(
+    foreground: ShellSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The actual foreground reader must not receive the variable payload."""
+    shell = foreground
+    shell.run("PRIVATE_VALUE=state-must-not-be-in-output", output=False)
+    captured = []
+    run = shell.run
+
+    def record(*args, **kwargs):
+        result = run(*args, **kwargs)
+        captured.append(result[1])
+        return result
+
+    monkeypatch.setattr(shell, "run", record)
+    state = shell.variables()
+    assert state and b"state-must-not-be-in-output" in state
+    assert captured
+    assert b"state-must-not-be-in-output".hex() not in "".join(captured)
+    assert "state-must-not-be-in-output" not in "".join(captured)
+
+
+@pytest.mark.slow
+def test_only_supported_variables_are_collected(foreground: ShellSession) -> None:
+    shell = foreground
+    shell.run("ORDINARY=kept; declare -n REFERENCE=ORDINARY", output=False)
+    state = shell.variables()
+    assert state
+    assert b'declare -- ORDINARY="kept"' in state
+    assert b"declare -n REFERENCE=" not in state
+    assert b" BASH_VERSINFO=" not in state
+    assert b" RANDOM=" not in state
+    assert b" SECONDS=" not in state
+    assert b" __gptme_" not in state
+
+
+@pytest.mark.slow
+def test_collecting_a_large_variable_keeps_the_foreground(
+    foreground: ShellSession,
+) -> None:
+    shell = foreground
+    shell.run("SMALL=kept; printf -v BIG '%10000000s' x", output=False)
+    process = shell.process
+    assert shell.variables() is None
+    assert shell.process is process and process.poll() is None
+    rc, out, _ = shell.run('echo "$SMALL:${#BIG}"', output=False)
+    assert (rc, out) == (0, "kept:10000000")
+
+
+@pytest.mark.slow
+def test_supported_attributes_and_runtime_exclusions(foreground: ShellSession) -> None:
+    foreground.run(
+        "declare -i COUNT=7; declare -u UPPER=hello; "
+        "declare -A MAP=([key]='two words'); readonly OMIT=private; "
+        "declare -n REFERENCE=COUNT; __gptme_user=omitted",
+        output=False,
+    )
+    out, err = _run_in_background(
+        'COUNT+=2; UPPER=goodbye; printf "%s|%s|%s|%s|%s|%s" '
+        '"$COUNT" "$UPPER" "${MAP[key]}" "${OMIT-unset}" '
+        '"${REFERENCE-unset}" "${__gptme_user-unset}"'
+    )
+    assert (out, err) == ("9|GOODBYE|two words|unset|unset|unset", "")
+
+
+@pytest.mark.slow
+def test_private_collection_file_is_removed(
+    foreground: ShellSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.tools.shell_state import get_sandbox_root
+
+    root = get_sandbox_root()
+    run = foreground.run
+    observed = []
+
+    def record(*args, **kwargs):
+        result = run(*args, **kwargs)
+        directories = list(root.glob(".gptme-shell-state-*"))
+        assert len(directories) == 1
+        directory = directories[0]
+        assert directory.stat().st_mode & 0o777 == 0o700
+        assert (directory / "variables").stat().st_mode & 0o777 == 0o600
+        observed.append(directory)
+        return result
+
+    monkeypatch.setattr(foreground, "run", record)
+    assert foreground.variables()
+    assert len(observed) == 1
+    assert not observed[0].exists()
+
+
+@pytest.mark.slow
+def test_a_real_stdout_writer_cannot_change_collected_variables(
+    foreground: ShellSession,
+) -> None:
+    foreground.run(
+        "X=kept; (while :; do printf 'abc123\\n'; sleep 0.01; done) &",
+        output=False,
+    )
+    try:
+        for _ in range(5):
+            out, err = _run_in_background('printf "%s" "$X"')
+            assert (out, err) == ("kept", "")
+    finally:
+        foreground.run('kill "$!"; wait "$!" 2>/dev/null || :', output=False)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("change", ["PWD=/", "unset PWD"])
+def test_job_uses_the_actual_directory_not_a_pwd_assignment(
+    foreground: ShellSession, change: str
+) -> None:
+    here = foreground.get_cwd()
+    foreground.run(change, output=False)
+    out, err = _run_in_background('builtin pwd -P; builtin printf "%s" "$PWD"')
+    assert (out, err) == (f"{here}\n{here}", "")

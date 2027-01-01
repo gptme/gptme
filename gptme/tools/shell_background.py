@@ -2028,19 +2028,21 @@ def complete_adopted_job(
 
 
 # Run before the command of a job that gets a shell's variables on its stdin.
-# They replace the inherited environment, so that a variable the shell has unset
-# is gone here too. Bash's own readonly variables refuse the assignment, silently.
-# Two special variables do not keep the shell's value: SECONDS would mislead a job
-# that waits with it, and RANDOM would make the job's numbers predictable, so it
-# gets a seed from the job's own generator. The shell's IFS applies after the eval,
-# so expansions there must be quoted.
+# They replace the inherited environment, so a variable the shell has unset is
+# gone here too. Bash's own runtime variables stay with the new process. Every
+# declaration is checked individually by checked_restore; no partially restored
+# shell may run the command. The shell's IFS applies after the eval, so expansions
+# there must be quoted.
 # A job that cannot enter the foreground's directory must not run the command in
 # another checkout, so it stops and says why instead of falling back silently.
 _RESTORE_SHELL_STATE = (
-    "IFS= builtin read -r -d '' __gptme_state; builtin exec </dev/null; "
-    "__gptme_seed=$((RANDOM << 15 | RANDOM)); "
-    '{ builtin unset $(builtin compgen -e); builtin eval "$__gptme_state"; '
-    'SECONDS=0; RANDOM=$__gptme_seed; builtin unset "${!__gptme_@}"; } 2>/dev/null\n'
+    "builtin set +vx; builtin shopt -u expand_aliases; builtin unset -f declare; "
+    "IFS= builtin read -r -d '' __gptme_state || builtin :; "
+    "builtin exec </dev/null; "
+    'builtin eval "$__gptme_state" || { '
+    'builtin printf "gptme: could not restore the foreground variables, '
+    'so the command did not run\\n" >&2; builtin exit 1; }; '
+    'builtin unset "${!__gptme_@}"\n'
     'if ! builtin cd -- "${PWD?}" 2>/dev/null; then '
     'builtin printf "gptme: could not enter the directory of the foreground '
     'shell (%s), so the command did not run\\n" "${PWD-}" >&2; '
@@ -2061,6 +2063,10 @@ def start_background_job(
     Without it, the job inherits those of the gptme process.
     """
     conversation_id = _current_conversation_id()
+    if shell_state:
+        from .shell_state import checked_restore
+
+        shell_state = checked_restore(shell_state)
 
     # Start process with separate stdout/stderr pipes
     popen_kwargs: dict = {}
