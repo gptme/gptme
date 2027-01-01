@@ -31,6 +31,10 @@ from gptme.agent.workspace import (
 )
 from gptme.hooks.workspace_agents import AgentInfo
 
+# Agent creation commits for real (the fork script, _reset_git_history); the
+# developer's signing settings must not decide whether those commits work.
+pytestmark = pytest.mark.usefixtures("git_signing_off")
+
 
 def _make_scanned_agent(
     pid: int = 1234,

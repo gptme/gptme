@@ -735,7 +735,7 @@ def test_grok_subscription_default_model():
     from gptme.llm import PROVIDER_DEFAULT_MODELS
 
     assert (
-        PROVIDER_DEFAULT_MODELS.get("grok-subscription") == "grok-subscription/grok-4.6"
+        PROVIDER_DEFAULT_MODELS.get("grok-subscription") == "grok-subscription/grok-4.7"
     )
 
 

@@ -443,6 +443,69 @@ def test_calculate_llm_cost_default_cache_prices(
     ) == pytest.approx(expected)
 
 
+@pytest.mark.parametrize(
+    ("provider", "model", "usage", "expected"),
+    [
+        ("deepseek", "deepseek-flash", {"cache_read_tokens": 100_000}, 0.0003),
+        ("deepseek", "deepseek-v4-flash", {"cache_read_tokens": 100_000}, 0.0003),
+        ("deepseek", "deepseek-v4-pro", {"cache_read_tokens": 100_000}, 0.0022),
+        ("openai", "gpt-5.5", {"cache_read_tokens": 100_000}, 0.05),
+        ("xai", "grok-4.6", {"cache_read_tokens": 199_999}, 0.0999995),
+        # From 200K prompt tokens the higher rates apply to the whole request.
+        ("xai", "grok-4.6", {"cache_read_tokens": 200_000}, 0.2),
+        (
+            "xai",
+            "grok-4.6",
+            {
+                "input_tokens": 50_000,
+                "cache_read_tokens": 200_000,
+                "output_tokens": 1_000,
+            },
+            0.412,
+        ),
+    ],
+)
+def test_calculate_llm_cost_published_cache_and_tier_prices(
+    provider: str, model: str, usage: dict[str, int], expected: float
+) -> None:
+    from gptme.telemetry import _calculate_llm_cost
+
+    assert _calculate_llm_cost(provider, model, **usage) == pytest.approx(expected)
+
+
+def test_gpt_5_5_subscription_cache_read_price() -> None:
+    """Subscription calls cost 0.0 at any price, so this reads the metadata."""
+    from gptme.llm.models import get_model
+
+    assert get_model("openai-subscription/gpt-5.5").price_cache_read == 0.5
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        f"{route}/{name}"
+        for route in ("xai", "grok-subscription", "openrouter/x-ai")
+        for name in ("grok-4.7", "grok-4.6")
+    ],
+)
+def test_grok_prices_are_the_same_on_every_route(model: str) -> None:
+    from gptme.llm.models import MODELS, get_model
+
+    provider, name = model.split("/", 1)
+    static = {str(p): models for p, models in MODELS.items()}
+    assert name in static[provider]  # listed, not borrowed from a neighbour
+    meta = get_model(model)
+    assert meta.effective_prices(199_999) == (2, 6, 0.5)
+    assert meta.effective_prices(200_000) == (4, 12, 1)
+
+
+def test_openrouter_deepseek_v4_pro_0813_cache_read_price() -> None:
+    from gptme.llm.models import get_model
+
+    meta = get_model("openrouter/deepseek/deepseek-v4-pro-0813")
+    assert meta.price_cache_read == 0.022
+
+
 @pytest.mark.parametrize("provider", ["sample", "myllm"])
 @pytest.mark.parametrize(
     ("price_input", "price_cache_read", "expected"),

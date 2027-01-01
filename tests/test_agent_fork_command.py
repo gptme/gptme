@@ -7,6 +7,8 @@ run, as argv [script, dest_path, agent_name].
 
 from __future__ import annotations
 
+import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -17,11 +19,17 @@ import pytest
 from gptme.agent import workspace
 from gptme.agent.workspace import (
     DEFAULT_FORK_SCRIPT,
+    DestinationExistsError,
+    PartialCreateError,
     WorkspaceError,
     create_workspace_from_template,
     detect_workspaces,
     parse_fork_script,
 )
+
+# Agent creation commits for real; the developer's signing settings must not
+# decide whether those commits work.
+pytestmark = pytest.mark.usefixtures("git_signing_off")
 
 
 @pytest.mark.parametrize(
@@ -262,6 +270,86 @@ def test_create_workspace_leaves_no_clone_behind(tmp_path: Path, exit_code: int)
     assert not list(tmp_path.glob(".*")), "the clone or the claim is still there"
 
 
+def _git_version() -> tuple[int, ...]:
+    out = subprocess.run(
+        ["git", "--version"], check=True, capture_output=True, text=True
+    ).stdout
+    match = re.search(r"(\d+)\.(\d+)", out)
+    return tuple(int(n) for n in match.groups()) if match else (0,)
+
+
+# GIT_CONFIG_COUNT came in git 2.31, GIT_CONFIG_GLOBAL in 2.32.
+@pytest.mark.skipif(_git_version() < (2, 32), reason="needs git 2.32")
+def test_create_without_fork_script_ignores_the_developers_signing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A developer with ``commit.gpgsign=true`` and no working signer."""
+    gitconfig = tmp_path / "gitconfig"
+    gitconfig.write_text(
+        "[commit]\n\tgpgsign = true\n[tag]\n\tgpgsign = true\n"
+        # forward slashes: a Windows backslash would start a config escape
+        f"[gpg]\n\tprogram = {(tmp_path / 'no-such-gpg').as_posix()}\n"
+    )
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    git += ["-c", "core.hooksPath=/dev/null"]
+
+    template = tmp_path / "template"
+    template.mkdir()
+    (template / "README.md").write_text("template\n")
+    for args in (["init", "-q"], ["checkout", "-q", "-B", "master"], ["add", "."]):
+        subprocess.run([*git, *args], cwd=template, check=True)
+
+    # Control: without the fixture's override this config stops a plain commit.
+    unfixed = {k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG_")}
+    unfixed |= {"GIT_CONFIG_GLOBAL": str(gitconfig), "GIT_CONFIG_NOSYSTEM": "1"}
+    control = subprocess.run(
+        [*git, "commit", "-qm", "t"],
+        check=False,
+        cwd=template,
+        env=unfixed,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    assert control.returncode != 0, "the signing config would not bite"
+    assert "gpg" in control.stderr
+
+    subprocess.run(
+        [*git, "commit", "-qm", "t"], cwd=template, check=True, stdin=subprocess.DEVNULL
+    )
+    dest = tmp_path / "new-agent"
+    assert (
+        create_workspace_from_template(
+            dest,
+            "test-agent",
+            template_repo=str(template),
+            template_branch="master",
+            fork_command=None,
+        )
+        == dest
+    )
+
+    log = subprocess.run(
+        ["git", "log", "--format=%s"],
+        cwd=dest,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+    assert log == ["feat: initialize test-agent agent workspace"]
+    head = subprocess.run(
+        ["git", "cat-file", "commit", "HEAD"],
+        cwd=dest,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert "gpgsig" not in head
+    assert (dest / "README.md").read_text() == "template\n"
+
+
 @pytest.fixture
 def template(tmp_path: Path) -> Path:
     """A template whose fork script accepts an empty destination, as the real one."""
@@ -318,7 +406,7 @@ def test_without_a_fork_script_an_empty_directory_is_refused_before_cloning(
     dest.mkdir()
     with (
         patch("gptme.agent.workspace.subprocess.run") as run,
-        pytest.raises(WorkspaceError, match="already exists"),
+        pytest.raises(DestinationExistsError, match="use a path that doesn't exist"),
     ):
         create_workspace_from_template(dest, "test-agent", fork_command=None)
     run.assert_not_called()
@@ -327,7 +415,7 @@ def test_without_a_fork_script_an_empty_directory_is_refused_before_cloning(
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs a #!/bin/sh script")
 def test_a_failed_create_deletes_nothing_in_the_users_directory(
-    tmp_path: Path, template: Path, caplog
+    tmp_path: Path, template: Path
 ):
     dest = tmp_path / "new-agent"
     dest.mkdir()
@@ -338,11 +426,23 @@ def test_a_failed_create_deletes_nothing_in_the_users_directory(
         script.read_text().replace("[ ! -e fail ]", 'echo mine > "$1/notes"; exit 1')
     )
 
-    with pytest.raises(WorkspaceError, match="Fork command failed"):
+    with pytest.raises(PartialCreateError, match="Fork command failed") as exc:
         _create_in(dest, template, DEFAULT_FORK_SCRIPT)
 
     assert (dest / "notes").read_text() == "mine\n"
-    assert "Empty it before you try again" in caplog.text
+    # the caller gets the guidance, not only the server log
+    assert exc.value.path == dest
+    assert f"{dest} still has files" in str(exc.value)
+    assert "Empty it, then try again" in str(exc.value)
+    with pytest.raises(WorkspaceError, match="not an empty directory") as retry:
+        create_workspace_from_template(
+            dest,
+            "test-agent",
+            template_repo=str(template),
+            fork_command=DEFAULT_FORK_SCRIPT,
+        )
+    assert "empty it, then try again" in str(retry.value)
+    assert (dest / "notes").read_text() == "mine\n"
     assert not list(tmp_path.glob(".*")), "the claim would block every retry"
 
 
@@ -351,7 +451,7 @@ def test_a_failed_clone_leaves_an_empty_directory_ready_for_a_retry(
 ):
     dest = tmp_path / "new-agent"
     dest.mkdir()
-    with pytest.raises(WorkspaceError, match="Failed to clone"):
+    with pytest.raises(WorkspaceError, match="Failed to clone") as exc:
         create_workspace_from_template(
             dest,
             "test-agent",
@@ -359,6 +459,8 @@ def test_a_failed_clone_leaves_an_empty_directory_ready_for_a_retry(
             fork_command=DEFAULT_FORK_SCRIPT,
         )
     assert list(dest.iterdir()) == []
+    assert not isinstance(exc.value, PartialCreateError)
+    assert "try again" not in str(exc.value)
     assert "try again" not in caplog.text
 
 
@@ -416,7 +518,7 @@ def test_without_a_fork_script_a_destination_made_after_the_check_is_kept(
 
     with (
         patch("gptme.agent.workspace._move_clone_to", side_effect=move),
-        pytest.raises(WorkspaceError, match="already exists"),
+        pytest.raises(DestinationExistsError, match="use a path that doesn't exist"),
     ):
         _create_in(dest, template, None)
 
