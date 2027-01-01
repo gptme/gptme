@@ -845,6 +845,7 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         storage = self.context.storage
         try:
             async with self._flow_lock, AsyncExitStack() as locks:
+                self._read_only = None  # may have changed since the last flow
                 if isinstance(storage, StaticClientTokenStorage):
                     storage._record_client = False  # not without the lock
                 if not self._initialized:

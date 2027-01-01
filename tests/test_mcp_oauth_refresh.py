@@ -1078,6 +1078,17 @@ def test_read_only_cache_refuses_to_renew_before_spending_the_refresh_token(
         token_storage_path("srv", URL, config_dir=tmp_path).parent.chmod(0o700)
         assert await session(can_prompt=False).call() == 200
         assert server.sent_refresh == ["r1"]
+        # So do the sessions that were refused, also after a request that
+        # needed no lock: an earlier refusal must not outlive its cause.
+        for r in readers:
+            assert await r.call() == 200
+            assert await r.call() == 200
+        assert server.sent_refresh == ["r1"]
+        for n, r in enumerate(readers, start=2):
+            r.expire()
+            assert await r.call() == 200
+            assert server.sent_refresh[-1] == f"r{n}"
+        assert (server.browser, server.registered) == (1, 1)
 
     asyncio.run(run())
 
