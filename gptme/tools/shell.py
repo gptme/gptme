@@ -897,7 +897,7 @@ class ShellSession:
         # close on exit
         atexit.register(self.close)
 
-    def variables(self) -> str | None:
+    def variables(self) -> bytes | None:
         """Return the shell's variables as ``declare`` commands.
 
         None if the shell has ended or they are larger than 1 MB. Don't call it
@@ -905,17 +905,21 @@ class ShellSession:
         """
         if self.process.poll() is not None:
             return None
-        # Output over the byte cap would kill the shell, so Bash looks at the size.
-        limit = min(1_000_000, _get_max_output_bytes() // 2)
+        # Output over the byte cap would kill the shell, so Bash looks at the size
+        # (two digits a byte). As hex, a byte that is not UTF-8 survives. The
+        # reader logs the last three lines it gets, so those must not be it.
         # The last command keeps `$_` as the user's last command left it.
+        limit = min(1_000_000, _get_max_output_bytes() // 4)
         rc, out, _ = self.run(
             "(__gptme_state=$(builtin declare -p); LC_ALL=C; "
             f'builtin test "${{#__gptme_state}}" -le {limit} && '
-            "builtin printf '%s\\n' \"$__gptme_state\"); "
+            "builtin printf '%s' \"$__gptme_state\" | od -An -v -tx1 | tr -d ' \\n' && "
+            "builtin printf '\\nend\\nof\\nvariables\\n'); "
             'builtin : "${__gptme_last_arg:-}"',
             output=False,
         )
-        return out if rc == 0 and out else None
+        state, _, _ = out.partition("\n")
+        return bytes.fromhex(state) if rc == 0 and state else None
 
     def get_cwd(self) -> Path:
         """Return the persistent shell's effective working directory."""

@@ -184,6 +184,26 @@ def test_a_job_has_no_trace_of_how_it_got_the_variables(
     assert (out.split(), err) == (["200000", "0"], "")
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows variables are text")
+def test_variables_keep_bytes_that_are_not_utf8(foreground: ShellSession) -> None:
+    foreground.run("RAW=$'caf\\xe9'", output=False)
+    out, _ = _run_in_background('printf %s "$RAW" | od -An -tx1')
+    assert out.split() == ["63", "61", "66", "e9"]
+
+
+def test_variables_do_not_reach_the_log(
+    foreground: ShellSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level("DEBUG"):
+        state = foreground.variables()
+    assert state is not None
+    # The reader logs the end of the output. Which variable that is depends on
+    # how the reads were split, so look at the whole line.
+    _, found, logged = caplog.text.partition("Last stdout before delimiter: ")
+    assert found
+    assert logged.split("\n")[0] not in state.hex()
+
+
 def test_variables_too_large_to_pass_on(
     foreground: ShellSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -2043,7 +2043,7 @@ def start_background_job(
     command: str,
     memory_limit: int | None = None,
     *,
-    shell_state: str | None = None,
+    shell_state: bytes | None = None,
 ) -> BackgroundJob:
     """Start a command as a background job (thread-safe).
 
@@ -2075,7 +2075,7 @@ def start_background_job(
     # long environment strings, and a pipe could block on its buffer.
     with tempfile.TemporaryFile() if shell_state else nullcontext() as stdin:
         if stdin is not None and shell_state:
-            stdin.write(shell_state.encode("utf-8", "surrogateescape"))
+            stdin.write(shell_state)
             stdin.seek(0)
         process = subprocess.Popen(
             shell_cmd,
