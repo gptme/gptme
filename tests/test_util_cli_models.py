@@ -46,6 +46,7 @@ class TestModelsTest:
         with (
             patch("gptme.llm.get_provider_from_model", return_value="anthropic"),
             patch("gptme.cli.util.get_config", return_value=mock_config),
+            patch("gptme.credentials.get_stored_api_key", return_value=None),
         ):
             runner = CliRunner()
             result = runner.invoke(
@@ -213,6 +214,30 @@ class TestModelsTest:
         assert result.exit_code == 0, result.output
         assert f"No model specified, using: {expected}" in result.output
         assert complete.call_args[0][1] == expected
+
+    @pytest.mark.parametrize("args", [[], ["openrouter"]])
+    def test_a_key_saved_by_setup_counts(self, args):
+        """`gptme setup` saves the key in credentials.toml, not in a variable."""
+        mock_config = Mock()
+        mock_config.get_env.return_value = None
+        mock_config.user.models.default = None
+        with (
+            patch("gptme.cli.util.get_config", return_value=mock_config),
+            patch(
+                "gptme.credentials.get_stored_api_key",
+                side_effect={"openrouter": "sk-or-test"}.get,
+            ),
+            patch(
+                "gptme.credentials.list_stored_credentials",
+                return_value=[("openrouter", "sk-or-test")],
+            ),
+            patch("gptme.llm.init_llm"),
+            patch("gptme.llm._chat_complete", return_value=("OK", {})) as complete,
+        ):
+            result = CliRunner().invoke(main, ["models", "test", *args])
+        assert result.exit_code == 0, result.output
+        assert complete.call_args[0][1] == PROVIDER_DEFAULT_MODELS["openrouter"]
+        assert "$OPENROUTER_API_KEY" not in result.output
 
     @pytest.mark.parametrize("args", [[], ["acme"]])
     def test_a_plugin_provider_is_tested_with_its_first_model(self, args):

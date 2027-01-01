@@ -2217,6 +2217,7 @@ def models_test(model_name: str | None, as_json: bool):
     """
     _init_model_plugins()
     from ..config import resolve_model_source
+    from ..credentials import STORED_CREDENTIALS_SOURCE, get_stored_api_key
     from ..llm import (
         PROVIDER_API_KEYS,
         get_provider_from_model,
@@ -2295,8 +2296,13 @@ def models_test(model_name: str | None, as_json: bool):
     # Check API key availability
     env_var = PROVIDER_API_KEYS.get(str(provider))
     if env_var:
-        config = get_config()
-        if not config.get_env(env_var):
+        # As init_llm() finds it: in the environment or config, else saved by setup.
+        if get_config().get_env(env_var):
+            result["api_key_env"] = env_var
+            key_source = f"${env_var}"
+        elif get_stored_api_key(str(provider)):
+            key_source = STORED_CREDENTIALS_SOURCE
+        else:
             result["error"] = f"API key not configured: ${env_var} is not set"
             if as_json:
                 click.echo(json.dumps(result, indent=2))
@@ -2306,12 +2312,11 @@ def models_test(model_name: str | None, as_json: bool):
                 click.echo(f"Set it with: {set_env_hint(env_var, 'your-api-key')}")
                 click.echo("Or add to ~/.config/gptme/config.toml under [env]")
             sys.exit(1)
-        result["api_key_env"] = env_var
 
     if not as_json:
         click.echo(f"🔌 Testing model: {model_name}")
         if env_var:
-            click.echo(f"   API key: ${env_var} ✓")
+            click.echo(f"   API key: {key_source} ✓")
         click.echo("   Sending test message...")
 
     # Make a minimal API call
