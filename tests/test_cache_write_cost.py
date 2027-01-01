@@ -67,6 +67,25 @@ def test_openai_cache_writes_cost_a_quarter_more(usage):
     assert _cost("openai/gpt-6.1-terra", usage) == pytest.approx(expected)
 
 
+@pytest.mark.parametrize(
+    ("model", "rate"),
+    [
+        ("openai/gpt-4o", 1),
+        ("openai/gpt-5", 1),
+        ("openai/gpt-5.5", 1),
+        ("openai/gpt-5.6-sol", 1.25),
+        ("openai/gpt-6-luna", 1.25),
+        ("openrouter/openai/gpt-5.5", 1),
+        ("openrouter/openai/gpt-6.1-terra", 1.25),
+        ("openrouter/anthropic/claude-haiku-4-5", 1.25),
+        ("openrouter/z-ai/glm-5.3-flash", 1),
+    ],
+)
+def test_only_some_models_charge_more_for_cache_writes(model, rate):
+    meta = get_model(model)
+    assert telemetry._cache_write_rate(meta) == rate
+
+
 def _gemini_usage(prompt: int, cached: int) -> dict:
     return {
         "prompt_tokens": prompt,

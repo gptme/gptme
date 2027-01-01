@@ -12,6 +12,7 @@ Heavy OpenTelemetry imports are lazy-loaded from _telemetry module.
 
 import functools
 import logging
+import re
 import time
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -366,6 +367,7 @@ def record_conversation_change(delta: int) -> None:
 
 # Anthropic, OpenAI (GPT-5.6 and later, default 30-minute lifetime) and Gemini 4
 # charge this multiple of the input price for tokens written to the prompt cache.
+# Elsewhere written tokens cost the same as other input.
 # https://platform.claude.com/docs/en/build-with-claude/prompt-caching#pricing
 # https://developers.openai.com/api/docs/guides/prompt-caching
 _CACHE_WRITE_RATE = 1.25
@@ -373,6 +375,19 @@ _CACHE_WRITE_RATE = 1.25
 # https://ai.google.dev/gemini-api/docs/caching#gemini-4-caching-pricing-changes
 _GEMINI_CACHE_WRITES_BILLED_FROM = datetime(2027, 1, 12, tzinfo=timezone.utc)
 _GEMINI_CACHE_MIN_TOKENS = 4096
+
+
+def _cache_write_rate(meta: "ModelMeta") -> float:
+    """What a token written to the cache costs, as a multiple of the input price."""
+    name = meta.model.rsplit("/", 1)[-1]
+    gpt = re.match(r"gpt-(\d+)(?:\.(\d+))?", name)
+    if (
+        meta.provider == "anthropic"
+        or name.startswith("claude-")
+        or (gpt and (int(gpt[1]), int(gpt[2] or 0)) >= (5, 6))
+    ):
+        return _CACHE_WRITE_RATE
+    return 1.0
 
 
 def _gemini_bills_cache_writes(meta: "ModelMeta", prompt_tokens: int) -> bool:
@@ -454,7 +469,7 @@ def _calculate_llm_cost(
     if meta.provider == "anthropic":
         price_cache_read = 0.1 * price_in
     written_tokens = cache_creation_tokens or 0
-    caching_cost = _CACHE_WRITE_RATE * price_in * written_tokens
+    caching_cost = _cache_write_rate(meta) * price_in * written_tokens
     if not written_tokens and _gemini_bills_cache_writes(meta, prompt_tokens):
         # Gemini does not report what it wrote. By default it writes whatever
         # was not read from the cache, so this estimate is at most a little high.
