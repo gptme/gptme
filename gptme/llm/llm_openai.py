@@ -2016,18 +2016,22 @@ def chat(
         else None
     )
     _resolved = _make_resolved_model(model, _or_provider) if _or_provider else None
+    choice = response.choices[0] if response.choices else None
+    cutoff_finish = (
+        choice is not None and choice.finish_reason in _CUTOFF_FINISH_REASONS
+    )
     metadata = _record_usage(
         response.usage,
         model,
         resolved_model=_resolved,
         reasoning_effort=reasoning_effort,
         served_model=served_model_from(response),
+        success=choice is not None and not cutoff_finish,
     )
     _warn_if_prompt_was_cut(response.usage, provider, model, messages, tools_dict)
-    if not response.choices:
+    if choice is None:
         raise ValueError("OpenAI API returned empty choices list")
-    choice = response.choices[0]
-    if choice.finish_reason in _CUTOFF_FINISH_REASONS:
+    if cutoff_finish:
         logger.warning(
             "OpenAI chat response ended with finish_reason=%s; output may be truncated",
             choice.finish_reason,
@@ -3122,6 +3126,8 @@ def _stream_with_client(
             stream_failed = True
             raise
         finally:
+            # A usage-only chunk can follow the choice that reported the cutoff.
+            cutoff_finish = stop_reason in _CUTOFF_FINISH_REASONS
             # Record usage even if the consumer closes this generator early
             # (interrupt/break): some providers attach cumulative usage to every
             # chunk, so the latest value still describes the partial response.
@@ -3132,7 +3138,7 @@ def _stream_with_client(
                     resolved_model=_or_resolved,
                     reasoning_effort=reasoning_effort,
                     served_model=served_model,
-                    success=not stream_failed,
+                    success=not stream_failed and not cutoff_finish,
                 )
                 _warn_if_prompt_was_cut(
                     last_usage, provider, model, messages, tools_dict
@@ -3180,10 +3186,6 @@ def _stream_with_client(
                 if captured_metadata is None:
                     captured_metadata = {"model": model}
                 captured_metadata["native_finish_reason"] = native_finish
-            # Token limit or content filter: an empty reply here is a cut-off,
-            # not the model choosing to say nothing. Applied after the
-            # request-metadata fallback below so it cannot pre-empt it.
-            cutoff_finish = stop_reason in _CUTOFF_FINISH_REASONS
             break  # Normal completion — no retry needed.
 
         # Degeneration detected.  Close the abandoned stream before deciding
@@ -3260,6 +3262,8 @@ def _stream_with_client(
         # and a usage chunk that arrived before the last model-bearing chunk.
         captured_metadata["served_model"] = served_model
 
+    # Even an empty reply at the token limit is incomplete. Apply this after
+    # the metadata fallback so we keep the requested and served model details.
     if cutoff_finish:
         if captured_metadata is None:
             captured_metadata = {"model": model}
