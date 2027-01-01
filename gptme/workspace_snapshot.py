@@ -118,19 +118,19 @@ class Shadow:
             result = self.run("add", "-A", check=False, env={"LC_ALL": "C"})
             if result.returncode == 0:
                 return
-            refused = _NO_COMMIT_RE.search(result.stderr)
-            if refused is None or refused[1] in seeded:
+            refused = set(_NO_COMMIT_RE.findall(result.stderr)) - seeded
+            if not refused:
                 result.check_returncode()
                 return
-            seeded.add(refused[1])
+            seeded |= refused
             # Any blob will do. HEAD is a file every platform can read.
             head = str(self.git_dir / "HEAD")
             blob = self.run("hash-object", "-w", "--no-filters", head).stdout.strip()
-            placeholder = f"{refused[1]}/.gptme-snapshot-placeholder"
-            self.run(
-                *("update-index", "--add", "--cacheinfo"),
-                f"100644,{blob},{placeholder}",
-            )
+            for folder in sorted(refused):
+                self.run(
+                    *("update-index", "--add", "--cacheinfo"),
+                    f"100644,{blob},{folder}/.gptme-snapshot-placeholder",
+                )
 
     def separate_repos(self) -> list[str]:
         """Folders whose files are not saved, as they are repositories themselves.

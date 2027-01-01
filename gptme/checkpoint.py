@@ -549,8 +549,9 @@ def untracked_note(workspace: str | Path, limit: int = 10) -> str:
             return ""
         # -z: without it git quotes names such as "café.py"
         listing = _git(repo, "ls-files", "-z", "--others", "--exclude-standard")
-    except (subprocess.SubprocessError, UnicodeError) as exc:
-        raise CheckpointError(f"cannot list untracked files: {exc}") from exc
+    except (subprocess.SubprocessError, UnicodeError, OSError):
+        # The diff itself is fine, so don't fail over a note about it
+        return "Untracked files are not in the diff and could not be listed."
     names = [
         "".join(char if char.isprintable() else "?" for char in name)
         for name in listing.split("\0")

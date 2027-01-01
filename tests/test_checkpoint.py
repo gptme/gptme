@@ -416,6 +416,20 @@ def test_diff_names_new_files(clean_repo, capsys, surface):
     assert "new.py" in (err if surface == "cli" else out)
 
 
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="needs a file name that is not text"
+)
+@pytest.mark.parametrize("surface", ["cli", "chat"])
+def test_diff_survives_an_unreadable_file_name(clean_repo, capsys, surface):
+    create_checkpoint(clean_repo)
+    (clean_repo / "README.md").write_text("edited\n")
+    with open(os.fsencode(clean_repo) + b"/caf\xe9", "wb"):
+        pass
+    out, err = _checkpoint(surface, clean_repo, capsys, "diff", "1")
+    assert "+edited" in out
+    assert "could not be listed" in out + err
+
+
 @pytest.mark.parametrize("surface", ["cli", "chat"])
 def test_create_says_uncommitted_changes_are_not_saved(dirty_repo, capsys, surface):
     out, err = _checkpoint(surface, dirty_repo, capsys, "create")
