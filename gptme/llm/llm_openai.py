@@ -1843,20 +1843,21 @@ def chat(
                 "output may be truncated",
                 _obj_get(details, "reason", None) or "unknown",
             )
-        metadata = _record_usage(
-            response.usage,
-            model,
-            reasoning_effort=reasoning_effort,
-            served_model=served_model_from(response),
-            success=not incomplete and status != "failed",
-        )
+
+        def record(success: bool) -> MessageMetadata | None:
+            return _record_usage(
+                response.usage,
+                model,
+                reasoning_effort=reasoning_effort,
+                served_model=served_model_from(response),
+                success=success,
+            )
+
         if status == "failed":
+            record(success=False)
             raise ResponsesStreamError.from_error(
                 "response.failed", _obj_get(response, "error")
             )
-        if incomplete:
-            metadata = metadata or {"model": model}
-            metadata["incomplete"] = True
 
         output_chunks: list[tuple[str, bool]] = []
         phases = ResponsesPhaseCapture()
@@ -1904,6 +1905,12 @@ def chat(
                         (part, False)
                         for part in (["".join(parts)] if preserve_items else parts)
                     )
+
+        # Recorded once the output is known: a reply without any raises below.
+        metadata = record(success=bool(output_chunks) and not incomplete)
+        if incomplete:
+            metadata = metadata or {"model": model}
+            metadata["incomplete"] = True
 
         if not output_chunks:
             if incomplete and _obj_get(details, "reason", None) == "max_output_tokens":
@@ -2541,15 +2548,11 @@ def _stream_responses(
         nonlocal empty_message
         empty_message = True
 
+    last_usage: Any = None
+
     def _capture_usage(usage: Any) -> None:
-        nonlocal captured_metadata
-        captured_metadata = _record_usage(
-            usage,
-            model,
-            reasoning_effort=reasoning_effort,
-            served_model=served_model,
-            success=not incomplete,
-        )
+        nonlocal last_usage
+        last_usage = usage
 
     from .recovery import reserve_recovery_request  # fmt: skip
 
@@ -2558,6 +2561,7 @@ def _stream_responses(
         ReasoningCapture(reasoning_scope) if reasoning_scope is not None else None
     )
     output: list[str] = []
+    stream_failed = False
     with bounded_client(client, str(provider)) as send_client:
         reserve_recovery_request()
         stream = _create_responses_with_reasoning_retry(
@@ -2582,7 +2586,31 @@ def _stream_responses(
             ):
                 output.append(chunk)
                 yield chunk
+        except Exception:
+            stream_failed = True
+            raise
         finally:
+            # Usage arrives before tool calls and recovered text are yielded, so
+            # only now is it known whether the reply is empty. In `finally`
+            # because the consumer may close this generator at a tool call.
+            if last_usage is not None:
+                captured_metadata = _record_usage(
+                    last_usage,
+                    model,
+                    reasoning_effort=reasoning_effort,
+                    served_model=served_model,
+                    success=not stream_failed
+                    and not incomplete
+                    and (
+                        any(chunk.strip() for chunk in output)
+                        or _empty_stream_ends_turn(
+                            last_usage,
+                            model,
+                            received_output=bool("".join(output)),
+                            empty_message=empty_message,
+                        )
+                    ),
+                )
             close = getattr(stream, "close", None)
             if close is not None:
                 close()
@@ -2699,7 +2727,12 @@ def _is_malformed_finish(native_finish: str) -> bool:
 
 
 def _empty_stream_ends_turn(
-    usage: Any, model: str, native_finish: str | None, *, received_output: bool
+    usage: Any,
+    model: str,
+    native_finish: str | None = None,
+    *,
+    received_output: bool,
+    empty_message: bool = False,
 ) -> bool:
     """Whether a stream without output is a valid end of turn, not an error.
 
@@ -2717,6 +2750,8 @@ def _empty_stream_ends_turn(
         metadata["usage"]["reasoning_tokens"] = counts.reasoning_tokens
     if native_finish and _is_malformed_finish(native_finish):
         metadata["native_finish_reason"] = native_finish
+    if empty_message:
+        metadata["empty_message"] = True
     return empty_reply_is_final(
         EmptyStreamError(model, metadata, received_output=received_output)
     )

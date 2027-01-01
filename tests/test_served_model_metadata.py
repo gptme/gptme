@@ -906,6 +906,167 @@ def test_empty_chat_choices_still_count_usage_as_failed(
     assert record.call_args.kwargs["output_tokens"] == 50
 
 
+def _mock_responses_client(monkeypatch: pytest.MonkeyPatch, result: Any) -> None:
+    client = SimpleNamespace(
+        responses=SimpleNamespace(create=Mock(return_value=result))
+    )
+    monkeypatch.setattr(llm_openai, "get_client", lambda provider: client)
+    monkeypatch.setattr(llm_openai, "_is_proxy", lambda client: False)
+    monkeypatch.setattr(llm_openai, "_should_use_responses_api", lambda *a: True)
+
+
+def _message_item(text: str) -> dict[str, Any]:
+    return {
+        "type": "message",
+        "status": "completed",
+        "content": [{"type": "output_text", "text": text}],
+    }
+
+
+_CALL_ITEM = {
+    "type": "function_call",
+    "id": "fc_1",
+    "call_id": "call_1",
+    "name": "shell",
+    "arguments": "{}",
+}
+
+
+@pytest.mark.parametrize(
+    ("output", "success"),
+    [
+        ([], False),
+        ([{"type": "reasoning", "summary": []}], False),
+        ([_message_item("ok")], True),
+        ([_CALL_ITEM], True),
+    ],
+)
+def test_empty_responses_reply_counts_usage_as_failed(
+    monkeypatch: pytest.MonkeyPatch, output: list, success: bool
+) -> None:
+    response = SimpleNamespace(
+        model="gpt-5", status="completed", usage=_responses_usage(), output=output
+    )
+    _mock_responses_client(monkeypatch, response)
+    with patch.object(llm_openai, "record_llm_request") as record:
+        if success:
+            llm_openai.chat([Message("user", "hi")], "openai/gpt-5", None)
+        else:
+            with pytest.raises(ValueError, match="no usable output"):
+                llm_openai.chat([Message("user", "hi")], "openai/gpt-5", None)
+
+    record.assert_called_once()
+    assert record.call_args.kwargs["success"] is success
+    assert record.call_args.kwargs["output_tokens"] == 50
+
+
+def _responses_events(
+    output: list[dict[str, Any]],
+    output_tokens: int,
+    reasoning_tokens: int = 0,
+    delta: str = "",
+    end: str = "response.completed",
+) -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = []
+    if delta:
+        events.append({"type": "response.output_text.delta", "delta": delta})
+    usage = {
+        "input_tokens": 100,
+        "output_tokens": output_tokens,
+        "total_tokens": 100 + output_tokens,
+        "output_tokens_details": {"reasoning_tokens": reasoning_tokens},
+    }
+    return [*events, {"type": end, "response": {"output": output, "usage": usage}}]
+
+
+@pytest.mark.parametrize("route", ["api", "subscription"])
+@pytest.mark.parametrize(
+    ("events", "ends_turn", "success"),
+    [
+        pytest.param(_responses_events([], 0), False, False, id="empty"),
+        pytest.param(_responses_events([], 0), True, True, id="ends-turn"),
+        pytest.param(_responses_events([], 50, 50), True, True, id="only-reasoned"),
+        pytest.param(_responses_events([], 50), True, False, id="lost-output"),
+        # The message arrived and is empty: final for every caller.
+        pytest.param(
+            _responses_events([_message_item("")], 4), False, True, id="empty-message"
+        ),
+        pytest.param(
+            _responses_events([], 1, delta="\n"), False, False, id="whitespace"
+        ),
+        pytest.param(
+            _responses_events([], 1, delta="\n"), True, True, id="whitespace-ends-turn"
+        ),
+        pytest.param(
+            _responses_events([], 0, end="response.incomplete"),
+            True,
+            False,
+            id="incomplete",
+        ),
+        pytest.param(
+            _responses_events([], 5, delta="cut", end="response.incomplete"),
+            True,
+            False,
+            id="incomplete-text",
+        ),
+        pytest.param(_responses_events([], 5, delta="ok"), False, True, id="text"),
+        # These two are only yielded after the usage event.
+        pytest.param(
+            _responses_events([_message_item("ok")], 5), False, True, id="recovered"
+        ),
+        pytest.param(_responses_events([_CALL_ITEM], 5), False, True, id="tool-call"),
+    ],
+)
+def test_responses_stream_success_matches_reply_caller(
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+    events: list[dict[str, Any]],
+    ends_turn: bool,
+    success: bool,
+) -> None:
+    from gptme.llm.recovery import (
+        EmptyStreamError,
+        empty_reply_ends_turn,
+        empty_reply_is_final,
+    )
+
+    module = llm_openai if route == "api" else llm_openai_subscription
+    if route == "api":
+        _mock_responses_client(monkeypatch, events)
+    with (
+        patch.object(module, "record_llm_request") as record,
+        empty_reply_ends_turn(ends_turn),
+    ):
+        if route == "api":
+            text, meta = _drain(
+                llm_openai.stream([Message("user", "hi")], "openai/gpt-5", None)
+            )
+        else:
+            text, meta = _drain_subscription(events)
+        if not text.strip():
+            # What _reply_stream raises, and whether the caller accepts it.
+            error = EmptyStreamError("m", meta, received_output=bool(text))
+            assert empty_reply_is_final(error) is success
+
+    record.assert_called_once()
+    assert record.call_args.kwargs["success"] is success
+
+
+def test_responses_stream_closed_at_tool_call_is_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """break_on_tooluse may close the stream at the call, after the usage event."""
+    _mock_responses_client(monkeypatch, _responses_events([_CALL_ITEM], 5))
+    with patch.object(llm_openai, "record_llm_request") as record:
+        gen = llm_openai.stream([Message("user", "hi")], "openai/gpt-5", None)
+        assert "@shell(call_1)" in next(gen)
+        gen.close()
+
+    record.assert_called_once()
+    assert record.call_args.kwargs["success"] is True
+    assert record.call_args.kwargs["output_tokens"] == 5
+
+
 @pytest.mark.parametrize("success", [True, False])
 def test_record_usage_passes_success_to_telemetry(success: bool) -> None:
     """An incomplete response keeps its usage/cost but is not a success."""
