@@ -340,6 +340,24 @@ def manual_approval(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def git_signing_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every git commit and tag in the test unsigned.
+
+    Code under test may commit with only its own ``-c`` flags, and then inherits
+    the developer's ``commit.gpgsign``. Git reads ``GIT_CONFIG_COUNT`` entries
+    like ``-c``, above the global and repository config, so this wins over both
+    without changing what the code itself asks for (gptme/gptme#8188). Entries
+    already in the environment (a container's ``safe.directory``) are kept.
+    """
+    base = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    pairs = [("commit.gpgsign", "false"), ("tag.gpgsign", "false")]
+    for i, (key, value) in enumerate(pairs, start=base):
+        monkeypatch.setenv(f"GIT_CONFIG_KEY_{i}", key)
+        monkeypatch.setenv(f"GIT_CONFIG_VALUE_{i}", value)
+    monkeypatch.setenv("GIT_CONFIG_COUNT", str(base + len(pairs)))
+
+
+@pytest.fixture
 def auth_headers():
     """Provide authentication headers for HTTP requests to test server."""
     return {"Authorization": "Bearer test-token-for-server-thread"}
