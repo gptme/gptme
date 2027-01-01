@@ -109,7 +109,8 @@ describe('VoiceButton', () => {
       renderButton();
       await act(async () => void (await jest.advanceTimersByTimeAsync(61_000)));
       expect(mockGetVoiceStatus).toHaveBeenCalledTimes(times);
-      // Coming back to the window asks again on gptme.ai, where no timer does.
+      // Coming back to the window asks again on gptme.ai, where no timer does. (Elsewhere the
+      // timer has just asked, so there is nothing to ask again.)
       await act(async () => void window.dispatchEvent(new Event('visibilitychange')));
       expect(mockGetVoiceStatus).toHaveBeenCalledTimes(onReturn);
     } finally {

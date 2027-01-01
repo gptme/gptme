@@ -95,8 +95,7 @@ export function VoiceButton({ conversationId, serverId, startConversation }: Pro
     enabled: isConnected,
     staleTime: 30_000,
     retry: false,
-    refetchOnMount: isCloud,
-    refetchOnWindowFocus: isCloud,
+    ...(isCloud && { refetchOnMount: true, refetchOnWindowFocus: true }),
     refetchInterval: (query) => {
       if (client.signInEnded$?.get()) return false;
       if (isCloud) return false;
