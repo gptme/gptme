@@ -1235,10 +1235,7 @@ class MCPClient:
             try:
                 await self._close_stack()
             except (asyncio.CancelledError, Exception):
-                logger.debug(
-                    "MCP HTTP stack cleanup failed after cancel",
-                    exc_info=not needs_scrub(self._server_name),
-                )
+                logger.debug("MCP HTTP stack cleanup failed after cancel")
             if self._closing.is_set():
                 raise RuntimeError("MCP client is closed") from None
             if user_interrupted or self._interrupt_ops.is_set():
@@ -1279,10 +1276,7 @@ class MCPClient:
                 await self._close_stack()
             except Exception:
                 # The error that ended the connection is the one to report.
-                logger.debug(
-                    "MCP HTTP stack cleanup failed after an error",
-                    exc_info=not needs_scrub(self._server_name),
-                )
+                logger.debug("MCP HTTP stack cleanup failed after an error")
             # SSE wraps its failures in an ExceptionGroup instead of cancelling
             # the handshake like streamable HTTP, and the group's own text only
             # counts them. Report the recorded OAuth cause first, but only if it

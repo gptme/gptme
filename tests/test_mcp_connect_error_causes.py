@@ -219,6 +219,7 @@ def test_a_url_in_the_error_text_is_left_out() -> None:
 
 @pytest.mark.slow
 @pytest.mark.parametrize("transport", ["sse", "streamable-http"])
+@pytest.mark.parametrize("cleanup_fails", [False, True])
 @pytest.mark.parametrize("suffix", [" ", "\n"])
 @pytest.mark.parametrize(
     "secret", ["test-token-must-stay-private", "CERTIFICATE_VERIFY_FAILED"]
@@ -230,9 +231,27 @@ def test_invalid_configured_header_is_not_in_the_connection_message(
     suffix: str,
     secret: str,
     caplog: pytest.LogCaptureFixture,
+    cleanup_fails: bool,
 ) -> None:
     """Use real HTTPX/h11 validation, not a fabricated protocol exception."""
     import socket
+
+    caplog.set_level(logging.DEBUG, logger="gptme.mcp.client")
+    if cleanup_fails:
+        close_stack = client._close_stack
+        failed_once = False
+
+        async def close_then_fail() -> None:
+            nonlocal failed_once
+            had_stack = client.stack is not None
+            try:
+                await close_stack()
+            finally:
+                if had_stack and not failed_once:
+                    failed_once = True
+                    raise OSError("test-cleanup-detail")
+
+        monkeypatch.setattr(client, "_close_stack", close_then_fail)
 
     # Keep the loopback fixture independent of the developer's proxy settings.
     monkeypatch.setenv("NO_PROXY", "*")
@@ -271,6 +290,15 @@ def test_invalid_configured_header_is_not_in_the_connection_message(
     record = next(r for r in caplog.records if r.name == "test.mcp.connection")
     assert record.exc_info is not None
     assert secret not in logging.Formatter().format(record)
+    cleanup_records = [
+        r for r in caplog.records if "stack cleanup failed" in r.getMessage()
+    ]
+    if cleanup_fails:
+        assert cleanup_records
+    for cleanup_record in cleanup_records:
+        assert secret not in logging.Formatter().format(cleanup_record)
+        assert cleanup_record.exc_info is None
+        assert "test-cleanup-detail" not in cleanup_record.getMessage()
 
 
 @pytest.mark.parametrize(
