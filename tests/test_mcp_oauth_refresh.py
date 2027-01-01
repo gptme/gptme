@@ -8,6 +8,7 @@ import itertools
 import json
 import os
 import pathlib
+import socket
 import subprocess
 import sys
 import threading
@@ -958,6 +959,214 @@ def _fail_opening(monkeypatch: pytest.MonkeyPatch, target: Path, on_fail=None):
     return error, attempts
 
 
+class _FlakyRead:
+    """Reading the token file fails with EIO on the disk, ``fail`` times.
+
+    Only reads made by *reader* fail, as when a disk error lasts a moment: by
+    default those that find where the refresh token may go, while reading the
+    tokens themselves works.
+    """
+
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        path: Path,
+        reader: str = "saved_token_endpoint",
+    ) -> None:
+        self.reader = reader
+        self.fail = 0
+        self.failed = 0
+        real = pathlib.Path.read_text
+
+        def read_text(p: pathlib.Path, *args, **kwargs) -> str:
+            if p == path and self.fail and self._by_reader():
+                self.fail -= 1
+                self.failed += 1
+                raise OSError(5, "Input/output error")
+            return real(p, *args, **kwargs)
+
+        monkeypatch.setattr(pathlib.Path, "read_text", read_text)
+
+    def _by_reader(self) -> bool:
+        frame = sys._getframe(2)
+        while frame is not None:
+            if frame.f_code.co_name == self.reader:
+                return True
+            frame = frame.f_back  # type: ignore[assignment]
+        return False
+
+
+@pytest.mark.parametrize("failures", [1, 2])
+@pytest.mark.parametrize("can_prompt", [True, False])
+@pytest.mark.parametrize("running", [True, False])
+def test_brief_read_failure_of_the_saved_endpoint_still_renews(
+    server, session, tmp_path: Path, monkeypatch, running, can_prompt, failures
+):
+    """A failed read is read again: no browser, and the refresh goes to AUTH.
+
+    Two failures reach a running session's reload after the 401 as well.
+    """
+
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        flaky = _FlakyRead(
+            monkeypatch, token_storage_path("srv", URL, config_dir=tmp_path)
+        )
+        if running:
+            first.expire()
+            s = first
+        else:
+            close_oauth_provider(first.handler)
+            server.access.clear()
+            s = session(can_prompt)
+        flaky.fail = failures
+
+        assert await s.call() == 200
+        assert flaky.failed == failures
+        assert server.sent_refresh == ["r1"]
+        assert server.misdelivered == []
+        assert server.browser == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("can_prompt", [True, False])
+@pytest.mark.parametrize("running", [True, False])
+def test_unreadable_saved_endpoint_is_reported_and_kept_for_the_next_request(
+    server, session, tmp_path: Path, monkeypatch, running, can_prompt
+):
+    """A read that keeps failing says so instead of opening a browser."""
+
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        flaky = _FlakyRead(
+            monkeypatch, token_storage_path("srv", URL, config_dir=tmp_path)
+        )
+        if running:
+            first.expire()
+            s = first
+        else:
+            close_oauth_provider(first.handler)
+            server.access.clear()
+            s = session(can_prompt)
+        flaky.fail = 1_000_000  # until the disk is back
+
+        with pytest.raises(OSError, match="could not be read") as failed:
+            await s.call()
+        assert not isinstance(failed.value, OAuthLoginUnavailable)
+        assert s.handler.last_error is failed.value
+        assert "no new sign-in was started" in str(failed.value)
+        assert flaky.failed > 1  # read again before giving up
+        assert server.sent_refresh == []
+        assert server.browser == 1
+
+        # The disk is back: the same session renews the sign-in it kept.
+        flaky.fail = 0
+        assert await s.call() == 200
+        assert server.sent_refresh == ["r1"]
+        assert server.misdelivered == []
+        assert (server.browser, server.registered) == (1, 1)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("static", [False, True])
+@pytest.mark.parametrize("reader", ["get_tokens", "get_client_info"])
+@pytest.mark.parametrize("running", [True, False])
+def test_unreadable_sign_in_starts_no_registration_or_browser(
+    server, tmp_path: Path, monkeypatch, running, reader, static
+):
+    """Neither half of a sign-in that can't be read now counts as missing."""
+    with socket.socket() as probe:  # the sign-in really listens on it
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    client = StaticOAuthClient("abc", port) if static else None
+    server.redirect_uris["abc"] = [f"http://127.0.0.1:{port}/callback"]
+
+    def start():
+        handler = build_oauth_provider(
+            "srv",
+            URL,
+            config_dir=tmp_path,
+            can_prompt=True,
+            timeout=10,
+            static_client=client,
+        )
+        assert handler is not None
+        return handler
+
+    async def call(handler) -> int:
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(server), auth=handler.provider
+        ) as http:
+            return (await http.post(URL, json={})).status_code
+
+    async def run() -> None:
+        handler = start()
+        try:
+            assert await call(handler) == 200
+            registered = server.registered
+            storage = handler.provider.context.storage
+            assert isinstance(storage, FileTokenStorage)
+            server.access.clear()
+            if running:
+                handler.provider.context.token_expiry_time = 1.0
+            else:
+                close_oauth_provider(handler)
+                handler = start()
+            flaky = _FlakyRead(monkeypatch, storage.path, reader)
+            flaky.fail = 1_000_000
+
+            with pytest.raises(OSError, match="no new sign-in was started") as failed:
+                await call(handler)
+            assert handler.last_error is failed.value
+            assert server.sent_refresh == []
+            assert (server.browser, server.registered) == (1, registered)
+
+            flaky.fail = 0
+            assert await call(handler) == 200
+            assert server.sent_refresh == ["r1"]
+            assert (server.browser, server.registered) == (1, registered)
+        finally:
+            close_oauth_provider(handler)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("failures", [2, 1_000_000])
+def test_read_failure_never_sends_the_refresh_token_to_another_server(
+    server, session, tmp_path: Path, monkeypatch, failures
+):
+    """Read again or not, the saved endpoint still decides where it may go.
+
+    The new session learns of the other sign-in server from the 401, before
+    it reads where the refresh token came from.
+    """
+
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        flaky = _FlakyRead(
+            monkeypatch, token_storage_path("srv", URL, config_dir=tmp_path)
+        )
+        close_oauth_provider(first.handler)
+        server.access.clear()
+        s = session(False)
+        server.names_other_server = True
+        monkeypatch.setattr("gptme.mcp.oauth.webbrowser.open", lambda url: False)
+        flaky.fail = failures
+
+        with pytest.raises((OSError, OAuthLoginUnavailable, OAuthFlowError)):
+            await asyncio.wait_for(s.call(), 5)
+        assert flaky.failed
+        assert server.misdelivered == []
+        assert server.sent_refresh == []
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("known_expiry", [True, False])
 def test_sign_in_lock_failure_is_recorded_before_and_after_a_challenge(
     server, session, tmp_path: Path, monkeypatch, known_expiry
@@ -1002,10 +1211,10 @@ def test_sign_in_lock_failure_is_recorded_before_and_after_a_challenge(
 
 
 @pytest.mark.parametrize("initialized", [True, False])
-def test_static_client_write_failure_is_recorded_during_initialization_or_reload(
+def test_static_client_write_failure_is_recorded(
     server, tmp_path: Path, monkeypatch, initialized
 ):
-    """A configured client may write both in SDK initialization and a reload."""
+    """A new or running session records its configured client under the lock."""
 
     async def run() -> None:
         handler = build_oauth_provider(
