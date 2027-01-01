@@ -14,10 +14,12 @@ import functools
 import logging
 import time
 from collections.abc import Callable
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 if TYPE_CHECKING:
     from .lessons.skill_events import SkillEvent
+    from .llm.models import ModelMeta
 
 from .util._telemetry import (
     clear_conversation_context,
@@ -362,6 +364,26 @@ def record_conversation_change(delta: int) -> None:
         active_conversations_gauge.add(delta)
 
 
+# Anthropic, OpenAI (GPT-5.6 and later, default 30-minute lifetime) and Gemini 4
+# charge this multiple of the input price for tokens written to the prompt cache.
+# https://platform.claude.com/docs/en/build-with-claude/prompt-caching#pricing
+# https://developers.openai.com/api/docs/guides/prompt-caching
+_CACHE_WRITE_RATE = 1.25
+
+# https://ai.google.dev/gemini-api/docs/caching#gemini-4-caching-pricing-changes
+_GEMINI_CACHE_WRITES_BILLED_FROM = datetime(2027, 1, 12, tzinfo=timezone.utc)
+_GEMINI_CACHE_MIN_TOKENS = 4096
+
+
+def _gemini_bills_cache_writes(meta: "ModelMeta", prompt_tokens: int) -> bool:
+    return (
+        meta.provider == "gemini"
+        and meta.model.startswith("gemini-4-")
+        and prompt_tokens >= _GEMINI_CACHE_MIN_TOKENS
+        and datetime.now(timezone.utc) >= _GEMINI_CACHE_WRITES_BILLED_FROM
+    )
+
+
 def _calculate_llm_cost(
     provider: str,
     model: str,
@@ -429,11 +451,14 @@ def _calculate_llm_cost(
 
     # Default to half-price reads for priced models, including custom providers.
     price_cache_read = 0.5 * price_in
-    caching_cost = 0.0
     if meta.provider == "anthropic":
-        # anthropic charges 1.25x for cache writes + 0.1x for cache reads
         price_cache_read = 0.1 * price_in
-        caching_cost = 1.25 * price_in * (cache_creation_tokens or 0)
+    written_tokens = cache_creation_tokens or 0
+    caching_cost = _CACHE_WRITE_RATE * price_in * written_tokens
+    if not written_tokens and _gemini_bills_cache_writes(meta, prompt_tokens):
+        # Gemini does not report what it wrote. By default it writes whatever
+        # was not read from the cache, so this estimate is at most a little high.
+        caching_cost = (_CACHE_WRITE_RATE - 1) * price_in * (input_tokens or 0)
 
     # Zero is a known free cache read, not an absent catalog/model rate.
     if tier_cache_read is not None:
