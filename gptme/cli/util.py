@@ -458,25 +458,25 @@ def providers_test(provider_name: str):
     click.echo(f"🔌 Testing provider: {provider_name}")
     click.echo(f"   Base URL: {provider_cfg.base_url}")
 
-    # Resolve API key
+    # Resolve API key the way a conversation does, [env] in config.toml included
     api_key = None
     key_source = ""
     if provider_cfg.api_key:
         api_key = provider_cfg.api_key
         key_source = "(configured directly)"
     elif provider_cfg.api_key_env:
-        api_key = os.environ.get(provider_cfg.api_key_env)
+        api_key = config.get_env(provider_cfg.api_key_env)
         key_source = f"${provider_cfg.api_key_env}"
         if not api_key:
             click.echo(f"   ❌ API key env var {key_source} is not set")
             sys.exit(1)
     else:
-        env_var = f"{provider_name.upper().replace('-', '_')}_API_KEY"
-        api_key = os.environ.get(env_var)
+        env_var = provider_cfg.default_api_key_env
+        api_key = config.get_env(env_var)
         key_source = f"${env_var}"
         if not api_key:
             api_key = "default-key"
-            key_source = "(default-key fallback)"
+            key_source = f"none (${env_var} is not set)"
 
     click.echo(f"   API Key: {key_source}")
     click.echo()
