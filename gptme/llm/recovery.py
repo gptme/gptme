@@ -9,6 +9,7 @@ have irreversible effects (TTS); after invoking one, automatic replay is disable
 Server session_step uses its own stream loop and is not covered by this boundary.
 """
 
+import json
 import logging
 import math
 import os
@@ -666,20 +667,54 @@ def _reason_in_body(body: object) -> str | None:
     )
 
 
+def _openrouter_upstream_reason(body: object) -> str | None:
+    """What the host behind OpenRouter said, e.g. ``Amazon Bedrock: <reason>``.
+
+    OpenRouter's own message is often just "Provider returned error"; the host
+    and its answer (text or JSON) are in ``metadata``.
+    """
+    if not isinstance(body, dict):
+        return None
+    if isinstance(body.get("error"), dict):
+        body = body["error"]
+    metadata = body.get("metadata")
+    if not isinstance(metadata, dict):
+        return None
+    raw = metadata.get("raw")
+    if isinstance(raw, str):
+        try:
+            # JSON without a sentence in it is still better than nothing.
+            raw = _reason_in_body(json.loads(raw)) or raw
+        except (ValueError, RecursionError):
+            pass
+    reason = _reason_in_body(raw)
+    if not reason:
+        return None
+    name = metadata.get("provider_name")
+    return f"{name}: {reason}" if isinstance(name, str) and name else reason
+
+
 def restore_provider_reason(error: BaseException) -> None:
-    """Put the provider's reason back into an error that says only its status.
+    """Put the provider's reason back into an error that says too little.
 
     openai 3 builds the text from ``error.message`` alone, so every other body
-    shape leaves a bare "Error code: 400" for the user.
+    shape leaves a bare "Error code: 400" for the user, and an error from a host
+    behind OpenRouter a bare "Provider returned error".
     """
+    text = str(error)
+    body = getattr(error, "body", None)
     status = getattr(error, "status_code", None)
-    if status is None or str(error) != f"Error code: {status}":
+    if status is not None and text == f"Error code: {status}":
+        if reason := _reason_in_body(body):
+            text += f" - {reason}"
+    upstream = _openrouter_upstream_reason(body)
+    if upstream and upstream not in text and str(body) not in text:
+        text += f" ({upstream})"
+    if text == str(error):
         return
-    if reason := _reason_in_body(getattr(error, "body", None)):
-        text = f"{error} - {reason}"
-        error.args = (text, *error.args[1:])
-        if hasattr(error, "message"):
-            error.message = text
+    error.args = (text, *error.args[1:])
+    if hasattr(error, "message"):
+        error.message = text
 
 
 def describe_failed_attempt(error: BaseException) -> str | None:

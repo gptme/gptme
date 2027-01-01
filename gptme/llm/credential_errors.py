@@ -12,6 +12,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, cast
 
 from .recovery import (
+    _openrouter_upstream_reason,
     _reason_in_body,
     describe_connection_failure,
     is_out_of_memory_error,
@@ -220,6 +221,8 @@ def _describe_serialized_body(error: BaseException) -> str | None:
     ):
         return None
     reason = _reason_in_body(body)
+    if reason and (upstream := _openrouter_upstream_reason(body)):
+        reason += f" ({upstream})"
     return f"Error code: {status} - {reason}" if reason else None
 
 

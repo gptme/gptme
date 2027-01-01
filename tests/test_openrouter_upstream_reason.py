@@ -1,0 +1,71 @@
+"""OpenRouter's "Provider returned error" is shown with what the host behind it said."""
+
+import httpx2
+import openai
+import pytest
+
+from gptme.llm import mark_llm_reply_origin
+from gptme.llm.credential_errors import describe_provider_failure
+
+BEDROCK = '{"message":"A conversation must end with a user message."}'
+
+
+def _error(metadata: object, status: int = 400, message="Provider returned error"):
+    body = {"error": {"message": message, "code": status, "metadata": metadata}}
+    transport = httpx2.MockTransport(lambda _: httpx2.Response(status, json=body))
+    client = openai.OpenAI(
+        api_key="sk-test",
+        base_url="https://openrouter.ai/api/v1",
+        max_retries=0,
+        http_client=httpx2.Client(transport=transport),
+    )
+    with pytest.raises(openai.APIStatusError) as exc:
+        client.chat.completions.create(model="m", messages=[])
+    return exc.value
+
+
+def _shown(error: BaseException) -> str:
+    mark_llm_reply_origin(error)  # what ``reply()`` does with every failure
+    mark_llm_reply_origin(error)  # a wrapper may do it again
+    return describe_provider_failure(error)
+
+
+@pytest.mark.parametrize(
+    ("raw", "reason"),
+    [
+        (BEDROCK, "A conversation must end with a user message."),
+        ({"message": "too many images"}, "too many images"),
+        ("m is temporarily rate-limited upstream", "m is temporarily rate-limited"),
+        ('{"code": 17}', '{"code": 17}'),
+    ],
+)
+def test_the_hosts_reason_is_shown_once(raw: object, reason: str) -> None:
+    shown = _shown(_error({"raw": raw, "provider_name": "Amazon Bedrock"}))
+    assert shown.startswith("Error code: 400 - Provider returned error (")
+    assert shown.count(f"Amazon Bedrock: {reason}") == 1
+
+
+def test_an_error_inside_a_stream() -> None:
+    """Sent with HTTP 200, so the SDK's error has no status."""
+    error = openai.APIError(
+        "Provider returned error",
+        request=httpx2.Request("POST", "https://openrouter.ai/api/v1"),
+        body={
+            "message": "Provider returned error",
+            "metadata": {"raw": "overheated", "provider_name": "Together"},
+        },
+    )
+    assert _shown(error) == "Provider returned error (Together: overheated)"
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [None, "text", {}, {"raw": ""}, {"raw": "<html>502</html>"}, {"raw": None}],
+)
+def test_nothing_to_add(metadata: object) -> None:
+    assert _shown(_error(metadata)) == "Error code: 400 - Provider returned error"
+
+
+def test_a_long_reason_is_cut() -> None:
+    shown = _shown(_error({"raw": "x" * 5000}))
+    assert len(shown) < 500
