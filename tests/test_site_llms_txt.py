@@ -36,6 +36,11 @@ GOOD_LINK = "- [Intro](https://gptme.org/docs/_sources/index.rst)\n"
             False,
             id="outside-docs",
         ),
+        pytest.param(
+            GOOD_LINK + "- [Tools](https://gptmeXorg/docs/tools.html)\n",
+            False,
+            id="literal-domain",
+        ),
     ],
 )
 def test_site_check_llms_txt(tmp_path: Path, content: str | None, valid: bool) -> None:

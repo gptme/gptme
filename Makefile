@@ -213,7 +213,7 @@ site-check: site-check-llms  ## Verify the assembled gptme.org tree before deplo
 site-check-llms:
 	grep -F -q "](https://gptme.org/docs/" site/dist/llms.txt
 	# Every generated Markdown link must remain under the absolute docs URL.
-	@if grep -o "]([^)]*" site/dist/llms.txt | grep -v "^](https://gptme.org/docs/"; then \
+	@if grep -o "]([^)]*" site/dist/llms.txt | grep -v "^](https://gptme[.]org/docs/"; then \
 		echo "ERROR: llms.txt contains links outside https://gptme.org/docs/"; exit 1; \
 	fi
 
