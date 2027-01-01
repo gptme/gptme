@@ -2,6 +2,7 @@
 
 import os
 import shlex
+import subprocess
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -438,22 +439,45 @@ def test_supported_attributes_and_runtime_exclusions(foreground: ShellSession) -
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("wrapped", [False, True])
 def test_private_collection_file_is_removed(
-    foreground: ShellSession, monkeypatch: pytest.MonkeyPatch
+    foreground: ShellSession,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    wrapped: bool,
 ) -> None:
-    from gptme.tools.shell_state import get_sandbox_root
+    """The file is in the temp folder, and git ignores it while it exists.
 
-    root = get_sandbox_root()
+    Only a sandboxed shell, which can't see that folder, gets it in the workspace.
+    """
+    import gptme.tools.shell_state as shell_state
+
+    workspace, temp = tmp_path / "workspace", tmp_path / "temp"
+    workspace.mkdir()
+    temp.mkdir()
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    monkeypatch.setattr(shell_state, "get_sandbox_root", lambda: workspace)
+    monkeypatch.setattr(shell_state.tempfile, "tempdir", str(temp))
+    # A shell that really is sandboxed can't write to this test's temp folder.
+    wrapped = wrapped or foreground._shell_wrapped
+    monkeypatch.setattr(foreground, "_shell_wrapped", wrapped)
+    used, other = (workspace, temp) if wrapped else (temp, workspace)
     run = foreground.run
     observed = []
 
     def record(*args, **kwargs):
         result = run(*args, **kwargs)
-        directories = list(root.glob(".gptme-shell-state-*"))
-        assert len(directories) == 1
-        directory = directories[0]
+        assert not list(other.iterdir())
+        (directory,) = used.iterdir()
         assert directory.stat().st_mode & 0o777 == 0o700
         assert (directory / "variables").stat().st_mode & 0o777 == 0o600
+        status = subprocess.run(
+            ["git", "-C", str(tmp_path), "status", "--porcelain", "-uall"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert status.stdout == ""
         observed.append(directory)
         return result
 

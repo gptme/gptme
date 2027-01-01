@@ -59,11 +59,12 @@ There are three distinct ways for work to continue in the background:
   ``firejail`` sandbox, recovery applies to the Bash inside the sandbox, not
   the wrapper process.
 
-Collection uses a private directory in the pinned workspace, not command output.
+Collection uses a private temporary directory, not command output. A sandboxed
+shell can't see the system's, so that directory is then in the pinned workspace.
 The collecting child has a 64 MiB address-space limit and a file-size limit;
 Python reads at most 1 MB (or a quarter of ``GPTME_SHELL_MAX_OUTPUT_BYTES``, if
 that is less). No complete dump is buffered in Bash. If collection fails, hits
-a limit, cannot write in the workspace, or the platform cannot enforce those
+a limit, cannot write to that directory, or the platform cannot enforce those
 limits, the job starts with the environment of the gptme process and the start
 message says so. Windows and macOS currently always use that fallback; macOS
 does not enforce the address-space limit used by this collector.

@@ -26,16 +26,20 @@ _DECLARATION = re.compile(rb"declare -([aAxilnrtu-]+) ([a-zA-Z_][a-zA-Z_0-9]*)(?
 def collect_variables(shell: "ShellSession", limit: int) -> bytes | None:
     """Collect outside stdout, with file and memory limits in a child shell.
 
-    The private directory is under the pinned workspace so a sandbox can write
-    it too. If that is not possible, return None rather than relax the sandbox.
+    The private directory is in the system temp folder. A sandboxed shell has a
+    /tmp of its own, so there it is under the pinned workspace instead. If that is
+    not possible, return None rather than relax the sandbox.
     No command substitution ever buffers the dump in Bash, and Python reads at
     most limit+1 bytes. Collection failure leaves the foreground shell alone.
     """
     marker = uuid.uuid4().hex.encode()
     try:
         with tempfile.TemporaryDirectory(
-            prefix=".gptme-shell-state-", dir=get_sandbox_root()
+            prefix=".gptme-shell-state-",
+            dir=get_sandbox_root() if shell._shell_wrapped else None,
         ) as directory:
+            # Before the dump exists: the temp folder can be in a repository too.
+            (Path(directory) / ".gitignore").write_text("*\n", encoding="utf-8")
             path = Path(directory) / "variables"
             # Bash -f uses 1024-byte blocks. Leave room for the completion mark;
             # the Python check enforces the exact byte limit below. -v bounds
