@@ -248,6 +248,15 @@ function retrievedSources(call: ToolUse): { kind: SourceKind; value: string }[] 
 
 const REQUEST_PREVIEW_CHARS = 120;
 
+/** A user-role message that gptme wrote itself. */
+export function isGeneratedPrompt({ metadata }: Message): boolean {
+  return Boolean(
+    metadata?.harness_nudge ||
+    metadata?.context_only ||
+    typeof metadata?.compaction_checkpoint_view === 'string'
+  );
+}
+
 function requestPreview(message: Message): string | null {
   const text = message.content.trim().replace(/\s+/g, ' ');
   if (!text) return null;
@@ -263,12 +272,7 @@ function buildProviders(messages: Message[], logOffset: number): ProviderSummary
 
   messages.forEach((message, localIndex) => {
     if (message.role === 'user') {
-      const meta = message.metadata;
-      const generated =
-        meta?.harness_nudge ||
-        meta?.context_only ||
-        typeof meta?.compaction_checkpoint_view === 'string';
-      if (!generated) requestedBy = requestPreview(message);
+      if (!isGeneratedPrompt(message)) requestedBy = requestPreview(message);
       return;
     }
     const declared = message.metadata?.sources;

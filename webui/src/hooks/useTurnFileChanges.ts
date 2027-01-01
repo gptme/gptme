@@ -1,17 +1,36 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Message } from '@/types/conversation';
+import { isGeneratedPrompt } from '@/utils/conversationSummary';
 import { useFileChangesApi, type TurnFileChanges } from '@/utils/fileChangesApi';
 
 /** Like the server's `is_message_command`: `/help` is one, `/home/me/a.py` is not. */
-export function isCommandMessage(content: string): boolean {
+function isCommandMessage(content: string): boolean {
   if (!content.startsWith('/')) return false;
   return content.split(/\s/)[0].split('/').length === 2;
 }
 
+function changesOf(
+  turns: Map<number, TurnFileChanges>,
+  message: Message
+): TurnFileChanges | undefined {
+  // A message sent from here keeps its own time until a reload; turns have the saved one.
+  const savedAt = message._savedAt ?? message.timestamp;
+  return savedAt ? turns.get(Date.parse(savedAt)) : undefined;
+}
+
 /**
- * The turn that ends right before `index` in the log: what the newest user
- * message before it started. Slash commands don't start a turn.
+ * Slash commands don't start a turn, nor do prompts gptme wrote itself. Older
+ * versions kept files under such a prompt, and those still need their own row.
  */
+export function startsTurn(
+  turns: Map<number, TurnFileChanges>,
+  message: Message | undefined
+): boolean {
+  if (message?.role !== 'user' || isCommandMessage(message.content)) return false;
+  return !isGeneratedPrompt(message) || changesOf(turns, message) !== undefined;
+}
+
+/** The turn that ends right before `index` in the log. */
 export function turnBefore(
   turns: Map<number, TurnFileChanges>,
   log: readonly Message[],
@@ -20,11 +39,7 @@ export function turnBefore(
   if (turns.size === 0) return undefined;
   for (let i = index - 1; i >= 0; i--) {
     const message = log[i];
-    if (message?.role === 'user' && !isCommandMessage(message.content)) {
-      // A message sent from here keeps its own time until a reload; turns have the saved one.
-      const savedAt = message._savedAt ?? message.timestamp;
-      return savedAt ? turns.get(Date.parse(savedAt)) : undefined;
-    }
+    if (startsTurn(turns, message)) return changesOf(turns, message);
   }
   return undefined;
 }

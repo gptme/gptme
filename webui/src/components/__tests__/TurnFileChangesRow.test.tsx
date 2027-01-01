@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { TurnFileChangesRow } from '../TurnFileChangesRow';
-import { turnBefore } from '@/hooks/useTurnFileChanges';
+import { startsTurn, turnBefore } from '@/hooks/useTurnFileChanges';
 import type { TurnFileChanges } from '@/utils/fileChangesApi';
 import type { Message } from '@/types/conversation';
 
@@ -71,6 +71,33 @@ test('a turn ends before the next message the person sends', () => {
   log.push({ role: 'user', content: '/home/me/app.py fix it', timestamp: '2026-01-01T00:02:00Z' });
   expect(turnBefore(turns, log, log.length)).toBeUndefined();
 });
+
+test.each([{ compaction_checkpoint_view: '' }, { harness_nudge: true }])(
+  'a prompt gptme wrote mid-turn does not end the turn: %j',
+  (metadata) => {
+    const turns = new Map([[Date.parse(changes.message_timestamp), changes]]);
+    const written: Message = {
+      role: 'user',
+      content: 'Write a checkpoint.',
+      timestamp: '2026-01-01T00:01:00Z',
+      metadata,
+    };
+    const log: Message[] = [
+      { role: 'user', content: 'change it', timestamp: changes.message_timestamp },
+      written,
+      { role: 'assistant', content: 'done' },
+    ];
+    expect(startsTurn(turns, written)).toBe(false);
+    expect(turnBefore(turns, log, log.length)).toBe(changes);
+
+    // An older version kept files under it: they get a row of their own.
+    const later = { ...changes, turn: '20260101T000100000000' };
+    turns.set(Date.parse('2026-01-01T00:01:00Z'), later);
+    expect(startsTurn(turns, written)).toBe(true);
+    expect(turnBefore(turns, log, 1)).toBe(changes);
+    expect(turnBefore(turns, log, log.length)).toBe(later);
+  }
+);
 
 test('finds the turn of a message sent from here, which keeps its own time until a reload', () => {
   const turns = new Map([[Date.parse(changes.message_timestamp), changes]]);

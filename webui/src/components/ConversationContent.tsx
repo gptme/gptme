@@ -12,7 +12,7 @@ import { ConversationMinimap } from './ConversationMinimap';
 import { ChatInput, type ChatOptions, type PickedModel } from './ChatInput';
 import { CollapsedStepGroup } from './CollapsedStepGroup';
 import { TurnFileChangesRow } from './TurnFileChangesRow';
-import { isCommandMessage, turnBefore, useTurnFileChanges } from '@/hooks/useTurnFileChanges';
+import { startsTurn, turnBefore, useTurnFileChanges } from '@/hooks/useTurnFileChanges';
 import type { TurnFileChanges } from '@/utils/fileChangesApi';
 import { describeToolResult } from '@/utils/toolResultRows';
 import {
@@ -1747,8 +1747,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
                 {/* data-message-index is used by search highlight and branch indicator */}
                 <div data-message-index={absoluteIndex}>
                   {/* What the turn before this message changed in files */}
-                  {msg$.peek()?.role === 'user' &&
-                    !isCommandMessage(msg$.peek()?.content ?? '') &&
+                  {startsTurn(fileChanges.turns, msg$.peek()) &&
                     fileChangesRow(
                       turnBefore(fileChanges.turns, conversation$.data.log.peek(), index)
                     )}
