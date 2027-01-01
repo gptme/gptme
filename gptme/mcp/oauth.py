@@ -551,6 +551,10 @@ class FileTokenStorage(TokenStorage):
                     await asyncio.shield(write)
                 except asyncio.CancelledError:
                     pass
+                except Exception:
+                    # Retrieve and report the save error below, but preserve
+                    # the caller's cancellation regardless of completion timing.
+                    break
             if not write.cancelled() and (error := write.exception()):
                 logger.warning(f"MCP OAuth: cannot save {self.path}: {error}")
             raise

@@ -709,13 +709,19 @@ def test_tokens_of_a_replaced_registration_are_not_cached(tmp_path: Path):
 
 
 @pytest.mark.parametrize("queued", [False, True])
+@pytest.mark.parametrize("write_error", [False, True])
 def test_cancelled_save_finishes_before_the_cancellation_goes_on(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, queued: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    queued: bool,
+    write_error: bool,
 ):
-    """A rotated token is on disk before the caller unwinds and drops its locks.
+    """A save finishes before the caller unwinds and drops its locks.
 
     The save runs in a worker thread, either already (hanging in ``fsync``) or
     still queued behind a busy one. Neither may be cut short by cancelling.
+    A failed save is reported, but does not replace the caller's cancellation.
     """
     from concurrent.futures import ThreadPoolExecutor
 
@@ -728,6 +734,8 @@ def test_cancelled_save_finishes_before_the_cancellation_goes_on(
     def slow_fsync(fd: int) -> None:
         entered.set()
         assert release.wait(5)
+        if write_error:
+            raise OSError(5, "Input/output error")
         real_fsync(fd)
 
     async def run() -> None:
@@ -738,8 +746,7 @@ def test_cancelled_save_finishes_before_the_cancellation_goes_on(
         loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
         if queued:
             busy = loop.run_in_executor(None, release.wait, 5)
-        else:
-            monkeypatch.setattr(oauth.os, "fsync", slow_fsync)
+        monkeypatch.setattr(oauth.os, "fsync", slow_fsync)
         save = asyncio.create_task(storage.set_tokens(_token("rotated")))
         while not (queued or entered.is_set()):
             await asyncio.sleep(0.005)
@@ -752,7 +759,11 @@ def test_cancelled_save_finishes_before_the_cancellation_goes_on(
         with pytest.raises(asyncio.CancelledError):
             await save
         stored = await FileTokenStorage(path).get_tokens()
-        assert stored is not None and stored.access_token == "rotated"
+        assert stored is not None
+        assert stored.access_token == ("old" if write_error else "rotated")
+        if write_error:
+            assert f"cannot save {path}" in caplog.text
+            assert "Input/output error" in caplog.text
         if queued:
             await busy
 
