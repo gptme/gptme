@@ -401,30 +401,42 @@ def test_undo_names_what_stays_of_a_compacted_turn(
     assert early.read_text() == "new\n"
 
 
-def test_undo_after_a_checkpoint_names_every_file_of_the_turn(tmp_path, capsys):
-    from gptme.commands import handle_cmd
+def test_undo_after_a_checkpoint_names_every_file_of_the_turn(
+    manager, tmp_path, capsys, monkeypatch
+):
+    from gptme.commands.base import CommandContext
+    from gptme.commands.session import cmd_undo
 
-    manager = LogManager([], logdir=tmp_path / "conv", lock=False)
-    manager.append(Message("user", "change both"))
-    for name in ("before.txt", "after.txt"):
-        if name == "after.txt":
-            manager.append(
-                Message(
-                    "user",
-                    "Write a checkpoint.",
-                    metadata={"compaction_checkpoint_view": ""},
-                )
-            )
-            manager.create_view("compacted-001", [Message("system", "Summary.")])
-            manager.switch_view("compacted-001")
-        write_text_preserving_original(tmp_path / name, "new\n", newline="\n")
-        manager.append(Message("assistant", f"Wrote {name}."))
-    manager.append(Message("user", "/undo"))
-    list(handle_cmd("/undo", manager))
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    write(tmp_path / "before.txt", "new\n")
+    manager.append(
+        Message("user", "Checkpoint.", metadata={"compaction_checkpoint_view": ""})
+    )
+    manager.create_view("compacted-001", [Message("system", "Summary so far.")])
+    manager.switch_view("compacted-001")
+    write(tmp_path / "after.txt", "new\n")
+    manager.append(Message("assistant", "Wrote both."))
+    cmd_undo(CommandContext(args=[], full_args="", manager=manager))
 
-    out = capsys.readouterr().out.replace("\n", " ")
-    assert "changed 2 file(s), which stay" in out
+    out = capsys.readouterr().out
+    assert "changed 2 file(s), which stay as they are" in out
     assert "before.txt" in out and "after.txt" in out
+
+
+def test_undo_offers_files_an_older_version_kept_under_a_nudge(manager, tmp_path):
+    file = tmp_path / "a.txt"
+    file.write_text("mine\n")
+    write(file, "first\n")
+    nudge = Message("user", "Go on.")
+    manager.append(nudge)  # not marked yet, so the files get an id of their own
+    write(file, "second\n")
+    marked = nudge.replace(metadata={"harness_nudge": True})
+    messages = [*manager.log.messages[:-1], marked]
+    turns, partial = file_history.turns_of_tail(messages, len(messages))
+    assert len(turns) == 2 and partial is None
+    for turn in turns:
+        file_history.take_back(manager.logdir, turn, keep=tuple(turns))
+    assert file.read_text() == "mine\n"
 
 
 def test_undoing_a_whole_turn_after_compaction_names_no_earlier_one(

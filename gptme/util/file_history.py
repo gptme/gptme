@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
     from ..logmanager import LogManager
+    from ..message import Message
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +62,7 @@ def _hash(path: Path) -> str | None:
         return None
 
 
-def starts_turn(msg) -> bool:
+def starts_turn(msg: Message) -> bool:
     """Whether ``msg`` is a prompt that starts a turn.
 
     Neither a command nor a prompt gptme wrote itself does. The checkpoint request
@@ -93,15 +94,19 @@ def turns_of_tail(messages, n: int) -> tuple[list[str], tuple[str, int] | None]:
     The second value is ``(turn, k)`` for a turn whose start stays, where
     ``/undo k`` would undo all of it; None if no turn is cut in two.
     """
+    from .content import is_message_command
+
     cut = len(messages) - n
-    starts = [
+    prompts = [
         (i, m.timestamp.strftime("%Y%m%dT%H%M%S%f"))
         for i, m in enumerate(messages)
-        if starts_turn(m)
+        if m.role == "user" and not is_message_command(m.content)
     ]
+    starts = [(i, turn) for i, turn in prompts if starts_turn(messages[i])]
+    # All ``prompts``: older versions kept files under the id of one gptme wrote.
     # Messages from before gptme stored timestamps all get the file's, so ids can
     # repeat; each is offered once.
-    whole = list(dict.fromkeys(turn for i, turn in reversed(starts) if i >= cut))
+    whole = list(dict.fromkeys(turn for i, turn in reversed(prompts) if i >= cut))
     before = [(i, turn) for i, turn in starts if i < cut]
     partial = None
     if before and 0 <= cut < len(messages) and all(i != cut for i, _ in starts):
