@@ -1028,6 +1028,12 @@ def test_system_flag_on_a_resume_replaces_the_prompt_once(tmp_path):
     assert first.returncode == 0, first.stderr
     assert "You are gptme" in _provider_context(tmp_path)
 
+    # The environment doesn't change a resumed conversation for good.
+    env = {"GPTME_PROMPT_SYSTEM": "Always answer in French."}
+    res = _run_cli(tmp_path, "again", extra_env=env)
+    assert res.returncode == 0, res.stderr
+    assert _generations(_log_rows(tmp_path)) == []
+
     # No -m. The second run repeats the flag, the third leaves it out: both keep it.
     french = ["--system", "Always answer in French."]
     for args in (french, french, []):

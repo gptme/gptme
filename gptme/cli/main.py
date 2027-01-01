@@ -1730,8 +1730,13 @@ def main(
         initial_msgs = []
         # With -m, another --system or other tools, chat() appends a replacement
         # prompt, from this run's prompt choices or else the recorded ones.
+        # GPTME_PROMPT_SYSTEM doesn't count: the environment never changes a
+        # resumed conversation for good.
+        system_from_flag = (
+            ctx.get_parameter_source("prompt_system") == ParameterSource.COMMANDLINE
+        )
         config._cli_resume_prompt = ResumePromptArgs(
-            explicit_system,
+            explicit_system if system_from_flag else None,
             *context_selection(context_include, no_workspace),
             tools_given=not tools_for_this_run
             and any(
