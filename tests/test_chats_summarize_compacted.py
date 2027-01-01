@@ -112,6 +112,29 @@ def test_search_summary_context_is_bounded(logs, summarizer_input):
     assert "User: needle 0" in head
 
 
+def test_search_summary_context_is_bounded_for_a_long_query(logs, summarizer_input):
+    """The query is user text too: a long one must not fill the truncated head."""
+    m = LogManager.load(logs / "long-query", create=True)
+    query = " ".join(f"q{i}" for i in range(300))
+    for msg in [
+        Message("system", "You are gptme.", quiet=True),
+        Message("user", "please migrate the database", quiet=True),
+        Message("user", query, quiet=True),
+        *_filler(4),
+    ]:
+        m.append(msg)
+    m.write()
+    _run("search", query, "--summarize")
+    [sent] = summarizer_input
+    head, _, tail = sent.partition("\n...\n")
+    assert tail, "the input should be long enough to be truncated"
+    # The note is all ahead of the conversation, so what is in front of the
+    # chat's own start is the note and nothing else.
+    note, _, _ = head.partition("User: please migrate the database")
+    assert "User: please migrate the database" in head, head[:200]
+    assert len(note.split()) <= 300
+
+
 def test_list_summary_receives_the_opening_request_dropped_by_compaction(
     logs, summarizer_input
 ):

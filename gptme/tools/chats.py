@@ -53,28 +53,49 @@ def _label(conv: ConversationMeta) -> str:
     return conv.name if conv.name == conv.id else conv.format()
 
 
-# Bound on the excerpts put ahead of a summary's input. The summarizer keeps
-# only the first and last 400 words of a long input, so the excerpts have to
-# fit well inside the first 400 to reach the model at all.
+# Bounds on the note put ahead of a summary's input. The summarizer keeps only
+# the first and last 400 words of a long input, so the note has to fit well
+# inside the first 400 to leave the conversation any room at all. The sizes are
+# in characters: a word count says nothing about one long token (a pasted blob,
+# a long URL), and the string is what the truncation measures.
 _SUMMARY_EXCERPT_CHARS = 300
-_SUMMARY_CONTEXT_WORDS = 250
+_SUMMARY_CONTEXT_CHARS = 1200
+# The heading is a frame, not content: it never takes room the excerpts need,
+# so a long value in it (a search query) cannot push them out of the head.
+_SUMMARY_HEADING_CHARS = 200
+
+
+def _clip(text: str, limit: int) -> str:
+    """``text`` on one line, cut to ``limit`` characters and marked when cut."""
+    text = " ".join(text.split())
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1].rstrip() + "…"
 
 
 def _summary_context(heading: str, excerpts: list[tuple[int, Message, str]]) -> str:
     """A bounded note of the given messages, to put ahead of a summary's input.
 
     Each excerpt is ``(index, message, text)`` with a 0-based full-history index.
-    The first excerpt is always kept; later ones only while the total stays
-    within ``_SUMMARY_CONTEXT_WORDS``.
+    The whole note stays within ``_SUMMARY_CONTEXT_CHARS`` whatever the heading
+    and excerpt texts are, so a caller may pass a search query and a match as
+    long as it likes: the heading is cut first, and the first excerpt is kept to
+    whatever room is left. Later excerpts are added only while they fit whole,
+    since a cut one may lose the match it is in the note for.
     """
-    lines = [heading]
-    words = len(heading.split())
+    lines = [_clip(heading, _SUMMARY_HEADING_CHARS)]
+    used = len(lines[0]) + 1
     for n, (idx, msg, text) in enumerate(excerpts):
-        line = f"[message {idx + 1}, {msg.role}] {' '.join(text.split())}"
-        if n and words + len(line.split()) > _SUMMARY_CONTEXT_WORDS:
+        collapsed = " ".join(text.split())
+        prefix = f"[message {idx + 1}, {msg.role}] "
+        room = _SUMMARY_CONTEXT_CHARS - used - len(prefix)
+        if room <= 0:
             break
-        lines.append(line)
-        words += len(line.split())
+        body = _clip(collapsed, room)
+        if n and len(body) < len(collapsed):
+            break
+        lines.append(prefix + body)
+        used += len(prefix) + len(body) + 1
     return "\n".join(lines)
 
 
