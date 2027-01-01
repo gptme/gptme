@@ -329,11 +329,9 @@ Stateful Bash: foreground `cd`, exports and variables persist.
 Inspect files/git; run tests/commands. Prefer repo evidence.
 Available programs:
 {shell_programs_str}
-{_python_package_hint}Use `background: true` for long work: a separate shell inherits
-Python parent's cwd and environment, not foreground exports/variables.
-Do not rely on prior foreground `cd` for a separate background shell:
-each job must `cd` to an absolute path with `&&`, set variables and verify
-its checkout.
+{_python_package_hint}Use `background: true` for long work: a new shell with the foreground's cwd and variables
+(scalars/arrays, not readonly/nameref, Bash state, functions, aliases or options).
+Collection failure reports fallback to gptme's environment. Job changes stay there.
 Soft-timeout automatic promotion preserves the running command/state.
 Bash `&` inherits shell state. Managed jobs report exit/output automatically.
 `timeout DURATION` keeps work foreground that long.
@@ -898,6 +896,18 @@ class ShellSession:
 
         # close on exit
         atexit.register(self.close)
+
+    def variables(self) -> bytes | None:
+        """Return supported user variables, or None when collection fails.
+
+        Don't call while a command runs in this shell. See shell_state for the
+        private transport, resource bounds and excluded runtime variables.
+        """
+        from .shell_state import collect_variables
+
+        if self.process.poll() is not None or _is_windows or sys.platform == "darwin":
+            return None
+        return collect_variables(self, min(1_000_000, _get_max_output_bytes() // 4))
 
     def get_cwd(self) -> Path:
         """Return the persistent shell's effective working directory."""
@@ -4934,8 +4944,20 @@ def execute_shell(
             yield Message("system", edited_self_kill)
             return
         if background:
+            state = get_shell().variables()
+            state_note = ""
+            if state is None:
+                state_note = (
+                    "The foreground shell's variables could not be passed on "
+                    "(too large, or not readable): this job has those "
+                    "gptme was started with.\n\n"
+                )
             try:
-                job = start_background_job(command, memory_limit=_get_memory_limit())
+                job = start_background_job(
+                    command,
+                    memory_limit=_get_memory_limit(),
+                    shell_state=state,
+                )
             except (OSError, RuntimeError) as exc:
                 # RuntimeError: the configured sandbox backend is unavailable.
                 yield Message("system", f"Error: Failed to start background job: {exc}")
@@ -4943,6 +4965,7 @@ def execute_shell(
             yield Message(
                 "system",
                 f"Started background shell job #{job.id}: `{command}`\n\n"
+                f"{state_note}"
                 "Its exit code and output will be reported automatically when "
                 "it finishes. It is stopped when this gptme session ends.\n\n"
                 f"{control_commands_help(job.id)}",
@@ -5184,10 +5207,9 @@ tool = ToolSpec(
             name="background",
             type="boolean",
             description=(
-                "Run the whole tool call in a separate shell with the Python "
-                "parent's cwd/environment. Do not rely on prior foreground "
-                "cd/export or shell-local variables; initialize paths and variables "
-                "in this call. Defaults to false (foreground execution)."
+                "Run the whole tool call in a separate shell that starts with the "
+                "foreground shell's cwd and variables. Defaults to false "
+                "(foreground execution)."
             ),
             required=False,
         ),
