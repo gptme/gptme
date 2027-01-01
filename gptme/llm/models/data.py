@@ -374,6 +374,19 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
     # https://ai.google.dev/gemini-api/docs/models
     # https://ai.google.dev/gemini-api/docs/pricing
     "gemini": {
+        # Pricing and limits from the model/pricing pages, 2027-01-01; cutoff from
+        # the model card. Output beyond 64K needs background long decode.
+        "gemini-4-carbon": {
+            "context": 1_048_576,
+            "max_output": 65_536,
+            "price_input": 4,
+            "price_output": 20,
+            "price_cache_read": 0.20,
+            "supports_vision": True,
+            "supports_reasoning": True,
+            "preferred_edit_format": "diff",
+            "knowledge_cutoff": datetime(2026, 3, 1, tzinfo=timezone.utc),
+        },
         # Released 2026-11-18; pricing and limits from the model/pricing pages,
         # cutoff from the model card. Output beyond 64K needs background long decode.
         "gemini-4-neon": {
