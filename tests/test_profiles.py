@@ -287,6 +287,45 @@ class TestInvalidToolsType:
         with pytest.raises(TypeError, match="must be a list"):
             Profile.from_dict(data)
 
+    @pytest.mark.parametrize(
+        ("data", "message"),
+        [
+            ({"name": "p"}, "Profile 'p': missing description"),
+            ({}, "missing name and description"),
+            ({"name": "p", "description": "d", "model": "x"}, "unknown setting: model"),
+            (
+                {"name": "p", "description": "d", "behavior": {"readonly": True}},
+                "unknown setting: behavior.readonly",
+            ),
+            (
+                {"name": "p", "description": "d", "behavior": "read_only"},
+                "'behavior' must be a table",
+            ),
+        ],
+    )
+    def test_invalid_settings_are_named(self, data, message):
+        with pytest.raises((TypeError, ValueError), match=message):
+            Profile.from_dict(data)
+
+    @pytest.mark.parametrize("description", ["", None])
+    def test_empty_description_still_loads(self, description):
+        profile = Profile.from_dict({"name": "p", "description": description})
+        assert profile.description == ""
+
+    def test_empty_behavior_is_the_default(self):
+        profile = Profile.from_dict({"name": "p", "description": "d", "behavior": None})
+        assert profile.behavior == ProfileBehavior()
+
+    def test_dashes_inside_a_value_do_not_end_the_front_matter(self, tmp_path):
+        path = tmp_path / "p.md"
+        path.write_text(
+            "--- # mine\nname: p\ndescription: a --- b\ntools: [read]\n---\nBody\n---\nMore\n"
+        )
+        profile = _parse_markdown_profile(path)
+        assert profile.description == "a --- b"
+        assert profile.tools == ["read"]
+        assert profile.system_prompt == "Body\n---\nMore"
+
     def test_tools_as_int_raises(self):
         """Passing tools as an int should raise TypeError."""
         data = {
@@ -426,6 +465,29 @@ class TestMarkdownProfiles:
         assert profile.description == "Minimal profile"
         assert profile.tools is None  # default: all tools
         assert profile.system_prompt == "Just a basic prompt."
+
+    @pytest.mark.parametrize("newline", ["\n", "\r\n"])
+    @pytest.mark.parametrize("closing", ["---", "--- # end"])
+    def test_parse_markdown_profile_fence_comments(self, tmp_path, newline, closing):
+        """Use on-disk input, including Windows newlines and commented fences."""
+        profile_md = tmp_path / "commented.md"
+        profile_md.write_bytes(
+            newline.join(
+                [
+                    "--- # start",
+                    "name: commented",
+                    "description: Fence compatibility",
+                    "tools: []",
+                    closing,
+                    "Body",
+                    "",
+                ]
+            ).encode()
+        )
+        profiles = _load_markdown_profiles(tmp_path)
+        assert "commented" in profiles
+        assert profiles["commented"].tools == []
+        assert profiles["commented"].system_prompt == "Body"
 
     def test_parse_markdown_profile_empty_body(self, tmp_path):
         """Markdown profile with no body has empty system_prompt."""
