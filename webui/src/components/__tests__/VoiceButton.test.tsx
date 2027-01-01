@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { VoiceButton } from '../VoiceButton';
@@ -54,7 +54,11 @@ const bothProviders: VoiceStatus = {
 };
 
 function renderButton(props: Parameters<typeof VoiceButton>[0] = { conversationId: 'conv-1' }) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false, refetchOnWindowFocus: false, refetchOnMount: false },
+    },
+  });
   return render(
     <QueryClientProvider client={client}>
       <TooltipProvider>
@@ -91,6 +95,27 @@ describe('VoiceButton', () => {
     const { container } = renderButton();
     await waitFor(() => expect(mockGetVoiceStatus).toHaveBeenCalled());
     expect(container).toBeEmptyDOMElement();
+  });
+
+  it.each([
+    ['http://server.local', 5, 5],
+    ['https://fleet.gptme.ai/api/v1/instances/i1', 1, 2],
+  ])('asks %s for voice %i time(s) in an idle minute', async (baseUrl, times, onReturn) => {
+    jest.useFakeTimers();
+    const before = mockClient.baseUrl;
+    mockClient.baseUrl = baseUrl;
+    try {
+      mockGetVoiceStatus.mockResolvedValue({ available: false, reason: null, providers: [] });
+      renderButton();
+      await act(async () => void (await jest.advanceTimersByTimeAsync(61_000)));
+      expect(mockGetVoiceStatus).toHaveBeenCalledTimes(times);
+      // Coming back to the window asks again on gptme.ai, where no timer does.
+      await act(async () => void window.dispatchEvent(new Event('visibilitychange')));
+      expect(mockGetVoiceStatus).toHaveBeenCalledTimes(onReturn);
+    } finally {
+      mockClient.baseUrl = before;
+      jest.useRealTimers();
+    }
   });
 
   it('starts a call for the conversation with the default provider', async () => {

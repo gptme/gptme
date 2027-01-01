@@ -15,6 +15,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { useApi } from '@/contexts/ApiContext';
 import { serverRegistry$ } from '@/stores/servers';
 import { isCallFor, useVoiceCall } from '@/contexts/VoiceCallContext';
+import { isCloudApiBaseUrl } from '@/utils/connectionConfig';
 import { isVoiceCallActive, type VoiceState } from '@/hooks/useVoiceSession';
 import type { VoiceProviderStatus } from '@/types/api';
 
@@ -84,14 +85,21 @@ export function VoiceButton({ conversationId, serverId, startConversation }: Pro
   const activeServerId = use$(serverRegistry$.activeServerId);
   const owner = serverId ?? activeServerId ?? null;
   const isConnected = use$(client.isConnected$);
+  // gptme.ai counts every request as use: asking on a timer keeps an idle instance awake
+  // (and its owner paying) for as long as a window is open. So ask there only when a
+  // person opens a chat or comes back to the window.
+  const isCloud = isCloudApiBaseUrl(client.baseUrl);
   const { data: status } = useQuery({
     queryKey: ['voice-status', client.baseUrl],
     queryFn: () => client.getVoiceStatus(),
     enabled: isConnected,
     staleTime: 30_000,
     retry: false,
+    refetchOnMount: isCloud,
+    refetchOnWindowFocus: isCloud,
     refetchInterval: (query) => {
       if (client.signInEnded$?.get()) return false;
+      if (isCloud) return false;
       return query.state.data?.available ? AVAILABLE_REFETCH_MS : UNAVAILABLE_REFETCH_MS;
     },
   });
