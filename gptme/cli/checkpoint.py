@@ -22,6 +22,7 @@ from ..checkpoint import (
     uncommitted_note,
     untracked_note,
 )
+from ..util.clock import format_stored
 
 
 @click.group(context_settings={"help_option_names": ["-h", "--help"]})
@@ -93,7 +94,7 @@ def cmd_list(path: Path | None) -> None:
     click.echo(f"{'#':>3}  {'Session':<14}  {'Timestamp':<20}  {'HEAD':<12}  Workspace")
     for i, r in enumerate(records, start=1):
         marker = " *" if r.head_sha == current_sha else ""
-        ts = r.timestamp[:19].replace("T", " ")
+        ts = format_stored(r.timestamp)
         click.echo(
             f"{i:>3}  {r.session_id:<14}  {ts:<20}  {r.head_sha[:12]:<12}  "
             f"{r.workspace}{marker}"

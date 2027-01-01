@@ -24,6 +24,7 @@ import click
 import tomllib
 
 from ..dirs import get_logs_dir as _get_logs_dir
+from ..util.clock import to_local
 from .fatal_error import ReportLogsDirError
 
 # ── helpers ────────────────────────────────────────────────────────────
@@ -340,9 +341,10 @@ def resume(
             click.echo(f"Recent sessions in {logs_dir}:")
             for i, s in enumerate(sessions):
                 name = _session_name(s)
-                mtime = datetime.fromtimestamp(
-                    (s / "conversation.jsonl").stat().st_mtime,
-                    tz=timezone.utc,
+                mtime = to_local(
+                    datetime.fromtimestamp(
+                        (s / "conversation.jsonl").stat().st_mtime, tz=timezone.utc
+                    )
                 ).strftime("%Y-%m-%d %H:%M")
                 has_task = _user_message(s) is not None
                 status = "has_task" if has_task else "no_user_msg"
