@@ -205,6 +205,8 @@ site-check:  ## Verify the assembled gptme.org tree before deploy
 	test -f site/dist/.nojekyll
 	grep -Fxq "Sitemap: https://gptme.org/docs/sitemap.xml" site/dist/robots.txt
 	grep -F -q "](https://gptme.org/docs/" site/dist/llms.txt
+	# A relative link would resolve against the wrong directory at the site root.
+	! grep -o "]([^)]*" site/dist/llms.txt | grep -v -q "^](https://"
 	# An incremental Sphinx rebuild once shrank the sitemap to one page (docs/conf.py).
 	test $$(grep -o "<loc>" site/dist/docs/sitemap.xml | wc -l) -ge 50
 	! grep -q 'name="generator" content="pandoc"' site/dist/index.html
