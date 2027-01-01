@@ -394,6 +394,11 @@ including dynamic client registration and token refresh:
   cache is left unchanged instead of starting a new sign-in. This does not mean
   its tokens are still valid: once the file is readable, the next request reuses
   a newer sign-in saved by another session, or asks for a new one if needed.
+  The same holds when such an error turns into "missing" or "permission denied"
+  during the retries, and when a cache file this session used disappears because
+  the filesystem holding it went away (an unmounted disk or share). Deleting the
+  file, or its folder, still means "sign in again"; so does a file that is
+  missing or unreadable for this user from the start.
 
 An ``Authorization`` value in ``[mcp.servers.headers]`` always wins over the
 flow, so existing static-token setups keep working unchanged. Set

@@ -232,6 +232,14 @@ def _usable_endpoint(url: object) -> str | None:
     return str(parsed)
 
 
+class _SavedStateUnreadable(OSError):
+    """The saved sign-in exists but cannot be read now; it is not absent.
+
+    A subclass so that an errno such as ENOENT keeps this meaning: ``OSError``
+    itself would turn it into ``FileNotFoundError``.
+    """
+
+
 class FileTokenStorage(TokenStorage):
     """Persist client registration and tokens as one private JSON file.
 
@@ -240,7 +248,9 @@ class FileTokenStorage(TokenStorage):
     not a broken config. A read error such as EIO is read again a few times;
     if it persists, sign-in readers raise and writes fail, so a flaky disk
     cannot wipe or silently drop a valid token. An unreadable file
-    (EACCES) is persistent, so a write replaces it.
+    (EACCES) is persistent, so a write replaces it; but "missing" or "denied"
+    right after such an error, or a file this session used whose filesystem
+    went away, is the flaky disk again and is treated the same way.
 
     An unreadable file also hides which registration it holds, so the write
     that replaces it cannot check for a newer one. It publishes this session's
@@ -269,19 +279,78 @@ class FileTokenStorage(TokenStorage):
         self.issuing_endpoint: str | None = None
         # The unusable saved endpoint already reported, so it is logged once.
         self._reported_endpoint: object = None
+        # The device of the folder holding the file when it was last read or
+        # saved, to tell a deleted file from a filesystem that went away.
+        self._storage_device: int | None = None
 
     def _read_text(self) -> str:
-        """The file's text, read again after an error that is often brief."""
+        """The file's text, read again after an error that is often brief.
+
+        "Missing" and "denied" are final answers on their own: a first sign-in,
+        a deleted file, a file this user may not read. They are not after an
+        error that says the storage itself is failing (EIO): a disk or network
+        mount that errors and then seems empty or forbidden is still failing,
+        so the read goes on, and if it ends that way it is unreadable, never
+        absent. A file that was seen before and now is missing also counts as
+        unreadable while the filesystem that held it is gone (see
+        ``_storage_gone``); a deletion in a folder that is still there is not.
+        """
+        failing: OSError | None = None  # evidence the storage is unavailable
         for attempt in range(1, _READ_ATTEMPTS + 1):
             try:
-                return self.path.read_text(encoding="utf-8")
-            except (FileNotFoundError, PermissionError):
-                raise  # lasting: another read would say the same
-            except OSError:
-                if attempt == _READ_ATTEMPTS:
-                    raise
-                time.sleep(_READ_RETRY_S)
+                text = self.path.read_text(encoding="utf-8")
+            except FileNotFoundError as e:
+                if failing is None:
+                    if not self._storage_gone():
+                        raise  # first use, or deleted on purpose
+                    failing = _SavedStateUnreadable(
+                        e.errno,
+                        "the filesystem holding it is not available",
+                        str(self.path),
+                    )
+            except PermissionError:
+                if failing is None:
+                    raise  # lasting: another read would say the same
+            except OSError as e:
+                failing = e
+            else:
+                self._note_storage()
+                return text
+            if attempt == _READ_ATTEMPTS:
+                assert failing is not None
+                raise failing
+            time.sleep(_READ_RETRY_S)
         raise AssertionError("unreachable")
+
+    def _note_storage(self) -> None:
+        """Remember which filesystem holds the file, after reading or saving it."""
+        try:
+            self._storage_device = os.stat(self.path.parent).st_dev
+        except OSError:
+            pass
+
+    def _storage_gone(self) -> bool:
+        """Whether the filesystem that held the file is no longer there.
+
+        Only known for a file this session read or saved. An unmounted disk or
+        network share uncovers the empty folder it was mounted on, or leaves no
+        folder at all: the nearest folder that still exists is on another
+        device. A file or folder deleted on purpose leaves its parent on the
+        same device. Directories are compared, not the file, because some
+        filesystems (overlayfs) report a file's device from a lower layer.
+        """
+        if self._storage_device is None:
+            return False
+        folder = self.path.parent
+        while True:
+            try:
+                return os.stat(folder).st_dev != self._storage_device
+            except FileNotFoundError:
+                if folder.parent == folder:
+                    return True
+                folder = folder.parent
+            except OSError:
+                return True  # the way to it fails as well
 
     def _read(self, *, strict: bool = False) -> dict:
         try:
@@ -293,9 +362,11 @@ class FileTokenStorage(TokenStorage):
                 # Writers merge into the stored data, so "unreadable" must not
                 # become "empty": that would drop tokens the file still holds.
                 # A PermissionError propagates unchanged: _write treats it as
-                # persistent and replaces the file. Anything else names the
-                # file, since the caller may only ever see this message.
-                if isinstance(e, PermissionError):
+                # persistent and replaces the file. So does a file whose
+                # filesystem went away, which already names it. Anything else
+                # names the file, since the caller may only ever see this
+                # message.
+                if isinstance(e, (PermissionError, _SavedStateUnreadable)):
                     raise
                 raise OSError(e.errno, f"{e.strerror} reading {self.path}") from e
             logger.warning(f"MCP OAuth: cannot read {self.path}: {e}")
@@ -326,8 +397,11 @@ class FileTokenStorage(TokenStorage):
             logger.warning(f"MCP OAuth: cannot read {self.path}: {e}")
             return {}
         except OSError as e:
-            reason = os.strerror(e.errno) if e.errno else str(e)
-            raise OSError(
+            if isinstance(e, _SavedStateUnreadable):
+                reason = e.strerror
+            else:
+                reason = os.strerror(e.errno) if e.errno else str(e)
+            raise _SavedStateUnreadable(
                 e.errno,
                 f"the saved MCP sign-in could not be read ({reason}); the cache "
                 "was left unchanged and no new sign-in was started: "
@@ -390,6 +464,7 @@ class FileTokenStorage(TokenStorage):
             Path(tmp_name).unlink(missing_ok=True)
             raise
         fsync_directory(self.path.parent)
+        self._note_storage()
         # mkstemp already creates 0600; chmod keeps it after replacement on
         # platforms where the mode survives the rename differently.
         try:

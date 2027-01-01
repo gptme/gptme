@@ -828,6 +828,112 @@ def test_read_error_on_get_is_not_no_credentials(
     assert failed.value.filename == str(path)
 
 
+def _fail_reads(monkeypatch: pytest.MonkeyPatch, path: Path, errors: list) -> None:
+    """Make the next reads of ``path`` raise ``errors`` in turn."""
+    from pathlib import Path as _Path
+
+    real = _Path.read_text
+    left = list(errors)
+
+    def read_text(self, *args, **kwargs):
+        if self == path and left:
+            raise left.pop(0)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(_Path, "read_text", read_text)
+
+
+_EIO = OSError(5, "Input/output error")
+_THEN = {
+    "missing": FileNotFoundError(2, "No such file or directory"),
+    "denied": PermissionError(13, "Permission denied"),
+}
+
+
+@pytest.mark.parametrize("then", ["missing", "denied"])
+def test_read_error_then_missing_or_denied_is_unreadable_not_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, then: str
+):
+    """After EIO, "missing" or "denied" is the failing disk: readers raise."""
+    from gptme.mcp import oauth
+
+    path = tmp_path / "t.json"
+    asyncio.run(FileTokenStorage(path).set_tokens(_token("keep")))
+    rest = [_THEN[then]] * (oauth._READ_ATTEMPTS - 1)
+    _fail_reads(monkeypatch, path, [_EIO, *rest])
+    with pytest.raises(OSError, match="could not be read") as failed:
+        asyncio.run(FileTokenStorage(path).get_tokens())
+    assert not isinstance(failed.value, (FileNotFoundError, PermissionError))
+    assert "Input/output error" in str(failed.value)
+
+    # The file came back before the last try: it is used.
+    _fail_reads(monkeypatch, path, [_EIO, _THEN[then]])
+    stored = asyncio.run(FileTokenStorage(path).get_tokens())
+    assert stored is not None and stored.access_token == "keep"
+
+
+@pytest.mark.parametrize("then", ["missing", "denied"])
+def test_write_after_read_error_then_missing_or_denied_keeps_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, then: str
+):
+    """Neither "no file" nor "unreadable, replace it": the write must fail."""
+    from gptme.mcp import oauth
+
+    path = tmp_path / "t.json"
+    storage = FileTokenStorage(path)
+    asyncio.run(storage.set_client_info(_client_info()))
+    asyncio.run(storage.set_tokens(_token("keep")))
+    saved = path.read_bytes()
+    rest = [_THEN[then]] * (oauth._READ_ATTEMPTS - 1)
+    _fail_reads(monkeypatch, path, [_EIO, *rest])
+    with pytest.raises(OSError, match="Input/output error"):
+        asyncio.run(FileTokenStorage(path).set_tokens(_token("other")))
+    assert path.read_bytes() == saved
+
+
+def test_missing_file_after_its_filesystem_went_away_is_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A file this storage used, gone with its mount, is not "no sign-in"."""
+    import os
+    from pathlib import Path as _Path
+
+    folder = tmp_path / "mnt"
+    path = folder / "t.json"
+    storage = FileTokenStorage(path)
+    asyncio.run(storage.set_tokens(_token("keep")))
+    saved = path.read_bytes()
+    path.unlink()
+    real_stat = os.stat
+    unmounted = True
+
+    def stat(p, *args, **kwargs):
+        result = real_stat(p, *args, **kwargs)
+        if unmounted and isinstance(p, (str, os.PathLike)) and _Path(p) == folder:
+            fields = list(result[:10])
+            fields[2] += 1  # the mount point's own device
+            return os.stat_result(fields)
+        return result
+
+    monkeypatch.setattr(os, "stat", stat)
+    with pytest.raises(OSError, match="filesystem holding it is not available"):
+        asyncio.run(storage.get_tokens())
+    with pytest.raises(OSError, match="filesystem holding it is not available"):
+        asyncio.run(storage.set_tokens(_token("other")))
+    assert not path.exists()
+    # Another storage never saw the file there: that is a first use.
+    assert asyncio.run(FileTokenStorage(path).get_tokens()) is None
+
+    # Mounted again, with the file.
+    unmounted = False
+    path.write_bytes(saved)
+    stored = asyncio.run(storage.get_tokens())
+    assert stored is not None and stored.access_token == "keep"
+    # Deleted on purpose, on a filesystem that is still there.
+    path.unlink()
+    assert asyncio.run(storage.get_tokens()) is None
+
+
 def test_brief_read_error_is_read_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
