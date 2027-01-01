@@ -127,8 +127,8 @@ value to replace it from then on; the earlier messages stay. The same goes for
 ``--tools``: the model is told about the tools you resume with.
 ``--no-workspace`` and ``--context`` also replace the project files in the prompt,
 but not what earlier messages already contain. ``--agent-profile default`` ends
-another profile: its instructions go, and so do its tools unless you chose them
-with ``--tools``.
+another profile: its instructions go, and so do its tools. Other tools you chose
+with ``--tools`` stay.
 
 Separate invocations in the same terminal can create separate conversations.
 Check the startup ``Using logdir`` line when choosing which history to resume.
