@@ -20,7 +20,12 @@ pytest.importorskip(
     "ipykernel", reason="ipykernel not installed (pip install 'gptme[kernel]')"
 )
 
-from gptme.tools.python_kernel import BridgeServer, KernelBackend, reset_backend
+from gptme.tools.python_kernel import (
+    BridgeServer,
+    KernelBackend,
+    _shorten_traceback,
+    reset_backend,
+)
 
 
 @pytest.fixture
@@ -57,6 +62,42 @@ def test_kernel_execute_stdout(backend):
     result = backend.execute('print("hello kernel")')
     assert "hello kernel" in result.stdout
     assert result.error is None
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("call", ["exit()", "quit()"])
+def test_kernel_exit_ends_the_cell_only(backend, call):
+    """ipykernel's own exit ends the process a few cells later."""
+    backend.execute("kept = 41")
+    pid = backend.execute("import os; os.getpid()").result_text
+    result = backend.execute(f"print('before')\n{call}\nprint('after')")
+    assert result.error is not None
+    assert result.error["ename"] == "SystemExit"
+    assert result.stdout.strip() == "before"
+    for _ in range(5):
+        assert backend.execute("kept + 1").result_text == "42"
+    assert backend.execute("os.getpid()").result_text == pid
+
+
+@pytest.mark.slow
+def test_kernel_shows_help_for_a_question_mark(backend):
+    assert "number of items in a container" in backend.execute("len?").stdout
+
+
+@pytest.mark.slow
+def test_kernel_shortens_the_traceback_of_endless_recursion(backend):
+    result = backend.execute("def f(n): return f(n + 1)\nf(0)")
+    assert result.error is not None
+    traceback = "\n".join(result.error["traceback"])
+    assert "frames omitted" in traceback
+    assert "----> 2 f(0)" in traceback
+    assert traceback.rstrip().endswith("maximum recursion depth exceeded")
+    assert len(traceback) < 5000
+
+
+def test_a_normal_traceback_is_kept_whole():
+    entries = [f"frame {i}" for i in range(30)]
+    assert _shorten_traceback(entries) == entries
 
 
 @pytest.mark.slow

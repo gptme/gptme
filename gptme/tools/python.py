@@ -773,6 +773,12 @@ def _new_ipython():
             # _setup_venv_paths appends it after them instead.
             pass
 
+        def init_user_ns(self) -> None:  # also runs on %reset
+            super().init_user_ns()
+            # IPython's own exit/quit need a terminal app and fail here with an
+            # AttributeError. The cell ends, the session stays.
+            self.user_ns.update(exit=sys.exit, quit=sys.exit)
+
     _setup_venv_paths()
 
     # Disable colors in IPython to avoid ANSI escape codes in output
@@ -781,9 +787,6 @@ def _new_ipython():
     shell = Shell(displayhook_class=ResultDisplayHook)
     shell.colors = "NoColor"
     shell.push(registered_functions)
-    # IPython's own exit/quit need a terminal app and fail here with an
-    # AttributeError. The cell ends, the session stays.
-    shell.push({"exit": sys.exit, "quit": sys.exit})
     shell.gptme_messages = []
     shell.ast_transformers.append(_ShowMessages())
     return shell

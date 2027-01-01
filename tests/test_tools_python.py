@@ -92,6 +92,13 @@ def test_execute_python_exit_ends_the_cell_only(inprocess, call):
     assert "42" in run("kept + 1")
 
 
+def test_execute_python_exit_works_after_a_reset(inprocess):
+    run("%reset -f")
+    output = run("exit()")
+    assert "SystemExit" in output
+    assert "AttributeError" not in output
+
+
 def test_execute_python_result_only():
     """When a cell only returns a value (no print), result should appear."""
     output = run("42")
