@@ -224,3 +224,9 @@ def test_index_check_without_memories(store, tmp_path):
     (tmp_path / "MEMORY.md").write_text("- [gone](gone.md)\n", encoding="utf-8")
     result = run("index", "--check")
     assert result.exit_code == 1 and "DRIFT" in result.output
+
+
+def test_index_check_reports_memories_it_cannot_read(store, tmp_path):
+    (tmp_path / "broken.md").write_bytes(b"\xff\xfe not UTF-8")
+    result = run("index", "--check")
+    assert result.exit_code == 1 and "DRIFT" in result.output

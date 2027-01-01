@@ -1011,7 +1011,7 @@ class MemoryStore:
     ) -> bool:
         """True when the on-disk index equals the regenerated one byte for byte.
 
-        A missing index is also fine while there is nothing to put in it.
+        A missing index is also fine while the root holds no memory files.
 
         Falls back to an unlocked read on read-only roots (same reasoning as
         ``render_root_index``).
@@ -1021,7 +1021,7 @@ class MemoryStore:
         def matches() -> bool:
             expected = self._render_root_index(scope, budget=budget)
             if not path.exists():
-                return expected == self.render_index([])
+                return not any(path.parent.glob("*.md"))
             return path.is_file() and path.read_text(encoding="utf-8") == expected
 
         try:
