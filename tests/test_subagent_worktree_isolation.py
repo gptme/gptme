@@ -1179,10 +1179,11 @@ def test_thread_failure_reports_preserved_workspace(
 
 
 @pytest.fixture
-def unfinished(tmp_path, git_repo):
+def unfinished(tmp_path, git_repo, monkeypatch):
     """An isolated subagent that edited files and committed none of them."""
     from gptme.util.git_worktree import create_worktree
 
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
     worktree = create_worktree(
         git_repo, branch_name="sub-1", worktree_base=tmp_path / "wts"
     )
@@ -1221,7 +1222,9 @@ def test_uncommitted_work_is_on_the_branch_the_notice_names(unfinished, git_repo
     assert (git_repo / "README.md").read_text() == "# Edited\n"
 
 
-@pytest.mark.parametrize("why", ["other branch", "detached", "no identity", "filter"])
+@pytest.mark.parametrize(
+    "why", ["other branch", "detached", "no identity", "filter", "conflict"]
+)
 def test_work_that_cannot_be_committed_keeps_the_folder(
     unfinished, monkeypatch, tmp_path, why
 ):
@@ -1231,6 +1234,14 @@ def test_work_that_cannot_be_committed_keeps_the_folder(
         _git(worktree, "switch", "-q", "-c", "elsewhere")
     elif why == "detached":
         _git(worktree, "checkout", "-q", "--detach")
+    elif why == "conflict":
+        no_hooks = ("-c", "core.hooksPath=/dev/null")
+        _git(worktree, *no_hooks, "commit", "-q", "-m", "mine", "README.md")
+        git_repo = unfinished.repo_path
+        (git_repo / "README.md").write_text("other\n")
+        _git(git_repo, *no_hooks, "commit", "-q", "-m", "theirs", "README.md")
+        with pytest.raises(subprocess.CalledProcessError):
+            _git(worktree, "merge", "main")
     elif why == "filter":
         (worktree / ".gitattributes").write_text("*.py filter=x\n")
         _git(worktree, "config", "filter.x.clean", f"touch '{ran.as_posix()}'; cat")

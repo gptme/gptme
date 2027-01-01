@@ -165,8 +165,8 @@ def commit_leftovers(worktree_path: Path) -> bool:
 
     Removing the directory keeps only what that branch has. Returns False if
     something would still be lost, for example because another branch is checked
-    out, git has no name and email to commit with, a submodule has files, or a
-    file needs a filter such as git-lfs.
+    out, git has no name and email to commit with, a submodule has files, a
+    merge has conflicts, or a file needs a filter such as git-lfs.
     """
     message = "Uncommitted work of a subagent, saved by gptme"
 
@@ -201,7 +201,11 @@ def commit_leftovers(worktree_path: Path) -> bool:
             "--untracked-files=all",
             "--ignore-submodules=dirty",
         )
-        names = "".join(f"{entry[3:]}\0" for entry in status.split("\0") if entry)
+        entries = [entry for entry in status.split("\0") if entry]
+        # An unfinished merge: `git add` would call its conflicts resolved.
+        if any("U" in entry[:2] or entry[:2] in ("AA", "DD") for entry in entries):
+            return False
+        names = "".join(f"{entry[3:]}\0" for entry in entries)
         # Filters are off, so a git-lfs file would be committed whole.
         attributes = git("check-attr", "-z", "--stdin", "filter", stdin=names)
         if set(attributes.split("\0")[2::3]) - {"unspecified", "unset"}:
