@@ -102,6 +102,27 @@ def test_list_sessions_empty_dir(tmp_path: Path):
     assert _list_sessions(empty) == []
 
 
+def test_sessions_where_nothing_was_said_are_skipped(
+    populated_logs: tuple[Path, list[Path]], monkeypatch
+):
+    """A chat opened and closed again is newest, but there is no work in it."""
+    logs_dir, sessions = populated_logs
+    unused = logs_dir / "session-unused"
+    unused.mkdir()
+    log = unused / "conversation.jsonl"
+    log.write_text(json.dumps({"role": "system", "content": "You are gptme."}) + "\n")
+    later = time.time() + 60
+    os.utime(log, (later, later))
+
+    assert _list_sessions(logs_dir, n=None) == sessions
+    assert _list_sessions(logs_dir, n=1) == sessions[:1]
+
+    monkeypatch.setattr("gptme.cli.cmd_resume._get_logs_dir", lambda: logs_dir)
+    result = CliRunner().invoke(resume, [])
+    assert result.exit_code == 0, result.output
+    assert "Fix the bug in utils.py" in result.output
+
+
 def test_session_name_from_config(tmp_path: Path):
     session = tmp_path / "run-autonomous-abc"
     session.mkdir()

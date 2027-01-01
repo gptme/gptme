@@ -1011,14 +1011,21 @@ class MemoryStore:
     ) -> bool:
         """True when the on-disk index equals the regenerated one byte for byte.
 
+        A missing index is also fine while there is nothing to put in it.
+
         Falls back to an unlocked read on read-only roots (same reasoning as
         ``render_root_index``).
         """
         path = self.root(scope).path / INDEX_FILENAME
+
+        def matches() -> bool:
+            expected = self._render_root_index(scope, budget=budget)
+            if not path.exists():
+                return expected == self.render_index([])
+            return path.is_file() and path.read_text(encoding="utf-8") == expected
+
         try:
             with _locked_root(path.parent):
-                expected = self._render_root_index(scope, budget=budget)
-                return path.is_file() and path.read_text(encoding="utf-8") == expected
+                return matches()
         except OSError:
-            expected = self._render_root_index(scope, budget=budget)
-            return path.is_file() and path.read_text(encoding="utf-8") == expected
+            return matches()

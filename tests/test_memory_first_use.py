@@ -213,3 +213,14 @@ def test_recall_in_auto_mode_does_not_ask_tfidf_about_japanese(store, monkeypatc
     store.save("trip", "来月日本へ出張します", "")
     result = recall(store, "日本", single_term=True)
     assert result.backend == "overlap" and len(result.hits) == 1
+
+
+def test_index_check_without_memories(store, tmp_path):
+    """Nothing saved yet is not drift, but an index of something gone is."""
+    result = run("index", "--check")
+    assert result.exit_code == 0, result.output
+    assert "no memories yet" in result.output
+
+    (tmp_path / "MEMORY.md").write_text("- [gone](gone.md)\n", encoding="utf-8")
+    result = run("index", "--check")
+    assert result.exit_code == 1 and "DRIFT" in result.output
