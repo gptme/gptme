@@ -401,6 +401,32 @@ def test_undo_names_what_stays_of_a_compacted_turn(
     assert early.read_text() == "new\n"
 
 
+def test_undo_after_a_checkpoint_names_every_file_of_the_turn(tmp_path, capsys):
+    from gptme.commands import handle_cmd
+
+    manager = LogManager([], logdir=tmp_path / "conv", lock=False)
+    manager.append(Message("user", "change both"))
+    for name in ("before.txt", "after.txt"):
+        if name == "after.txt":
+            manager.append(
+                Message(
+                    "user",
+                    "Write a checkpoint.",
+                    metadata={"compaction_checkpoint_view": ""},
+                )
+            )
+            manager.create_view("compacted-001", [Message("system", "Summary.")])
+            manager.switch_view("compacted-001")
+        write_text_preserving_original(tmp_path / name, "new\n", newline="\n")
+        manager.append(Message("assistant", f"Wrote {name}."))
+    manager.append(Message("user", "/undo"))
+    list(handle_cmd("/undo", manager))
+
+    out = capsys.readouterr().out.replace("\n", " ")
+    assert "changed 2 file(s), which stay" in out
+    assert "before.txt" in out and "after.txt" in out
+
+
 def test_undoing_a_whole_turn_after_compaction_names_no_earlier_one(
     manager, tmp_path, capsys, monkeypatch
 ):

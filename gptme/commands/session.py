@@ -293,8 +293,7 @@ def cmd_undo(ctx: CommandContext) -> None:
     # The turn whose later part goes: its messages, id, and where that part starts.
     part = (messages, partial[0], cut) if partial else None
     if ctx.manager.current_view and not any(
-        m.role == "user" and not is_message_command(m.content)
-        for m in messages[: cut + 1]
+        file_history.starts_turn(m) for m in messages[: cut + 1]
     ):
         # Compaction dropped the start of that turn; only the full history has it.
         history = ctx.manager.history_log.messages

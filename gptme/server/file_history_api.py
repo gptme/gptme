@@ -137,6 +137,7 @@ def _load(conversation_id: str) -> LogManager | None:
 
 
 def _turns(manager: LogManager) -> list[tuple[str, str]]:
+    # Not ``starts_turn``: older versions kept files under a checkpoint request's id.
     return [
         (m.timestamp.strftime("%Y%m%dT%H%M%S%f"), isoformat_with_offset(m.timestamp))
         for m in manager.history_log.messages
