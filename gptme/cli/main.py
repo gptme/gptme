@@ -540,11 +540,14 @@ def _apply_spec_to_profile_tools(spec: str | None, profile_tools: list[str]) -> 
         relative_spec_exclusions,
     )
 
-    if spec is None:  # a lone "+" adds nothing
+    # parse_tool_specs deliberately treats a bare '+' as a no-op. Returning ''
+    # for an empty profile means no tools, not defaults (represented by None).
+    if spec is None:
         return ",".join(profile_tools)
     profile_tools = expand_tool_allowlist_presets(profile_tools) or []
     excluded = relative_spec_exclusions(spec)
     # Names only: a pattern such as "p*" in the profile would keep loading the tool
+    # 'complete' is mode-added even when the profile does not name it.
     if absent := [t for t in excluded if t not in profile_tools and t != "complete"]:
         raise click.UsageError(
             f"Cannot exclude {', '.join(absent)}: not in the profile's tools "

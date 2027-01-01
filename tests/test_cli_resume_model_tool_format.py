@@ -387,6 +387,78 @@ def test_cli_env_tools_limit_one_resume_only(tmp_path, env, flags):
     assert "shell" not in changed
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("profile_tools", "tools", "read_only", "expected"),
+    [
+        ([], None, False, set()),
+        ([], "+", False, set()),
+        ([], "-", False, set()),
+        ([], "+read", False, {"read"}),
+        ([], "none", False, set()),
+        (["read"], "+", False, {"read"}),
+        (["read"], "-", False, {"read"}),
+        (["read"], "-read", False, set()),
+        (["read-only"], "+", False, {"read"}),
+        (["read-only"], "-", False, {"read"}),
+        (["read-only"], "+todo", False, {"read", "todo"}),
+        (["read-only"], "-read", False, set()),
+        ([], "+shell", True, set()),
+        (["read-only"], "+shell", True, {"read"}),
+    ],
+)
+def test_cli_profile_file_relative_tools_survive_restart(
+    tmp_path: Path,
+    profile_tools: list[str],
+    tools: str | None,
+    read_only: bool,
+    expected: set[str],
+) -> None:
+    """Parse a real profile, run the CLI, and restart from its saved selection."""
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    (profiles / "custom.toml").write_text(
+        'name = "custom"\ndescription = "CLI regression"\n'
+        f"tools = {json.dumps(profile_tools)}\n"
+        f"[behavior]\nread_only = {str(read_only).lower()}\n"
+    )
+    # The mock model echoes this tool call. Neither a no-tools selection nor a
+    # read-only profile may run it, even after restarting the conversation.
+    prompt = "run:\n```shell\necho ran > ran.txt\n```"
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "custom", prompt, tools=tools
+    )
+    if tools == "-":
+        # Unlike a bare '+', Click rejects '-' before resolving any profile.
+        assert first.returncode == 2, first.stderr
+        assert "invalid choice: -" in first.stderr
+        assert not (tmp_path / "logs" / "resume-fmt").exists()
+        return
+    assert first.returncode == 0, first.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+    saved = _saved(logdir)
+    assert saved["agent_profile"] == "custom"
+    # Persist the requested boundary, before mode adjustments or read-only
+    # filtering. A bare sign retains the profile's preset provenance.
+    expected_saved = (
+        {"read-only"}
+        if profile_tools == ["read-only"] and tools in ("+", "-")
+        else expected | ({"shell"} if tools == "+shell" else set())
+    )
+    assert set(saved["tools"]) == expected_saved
+    system = "\n".join(
+        r["content"] for r in _log_rows(tmp_path) if r["role"] == "system"
+    )
+    for tool in ("read", "todo", "shell", "save"):
+        assert (f"## {tool}\n" in system) == (tool in expected)
+    assert not (tmp_path / "ws" / "ran.txt").exists()
+
+    resumed = _run_cli(tmp_path, prompt, tools=None)
+    assert resumed.returncode == 0, resumed.stderr
+    assert _saved(logdir)["tools"] == saved["tools"]
+    assert not (tmp_path / "ws" / "ran.txt").exists()
+
+
 def test_cli_tools_added_to_an_env_profile_are_for_one_resume(tmp_path):
     """The profile from the variable is not saved, so neither are its tools."""
     logdir = tmp_path / "logs" / "resume-fmt"
