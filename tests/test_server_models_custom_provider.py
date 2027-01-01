@@ -25,10 +25,10 @@ def test_custom_and_plugin_models_are_listed(
         else {}
     )
     user = UserConfig(
-        # A second entry with a built-in name must not list that provider twice.
+        # A name that a built-in provider or a plugin has too is listed once.
         providers=[
             ProviderConfig(name=name, base_url="http://gw.example/v1")
-            for name in ("my-gw", "openai")
+            for name in ("my-gw", "openai", "plug")
         ],
         env=env,
     )

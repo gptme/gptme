@@ -4529,7 +4529,11 @@ def api_models():
         added += [plugin.name for plugin in discover_provider_plugins()]
         providers_to_check = [
             *cast(list[Provider], PROVIDERS),
-            *(CustomProvider(name) for name in added if name not in PROVIDERS),
+            *(
+                CustomProvider(name)
+                for name in dict.fromkeys(added)
+                if name not in PROVIDERS
+            ),
         ]
     # In parallel, so that one server that is down doesn't hold up the others.
     for provider, provider_models in zip(
