@@ -109,7 +109,7 @@ jobs:
           done <<< "$ids"
         done
         echo "Cancelled ${cancelled} superseded merge_group Test run(s)."
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@v7.0.1
       if: github.event_name == 'pull_request'
       with:
         persist-credentials: false
@@ -301,7 +301,7 @@ jobs:
       DEEPSEEK_API_KEY: ''
       OPENROUTER_API_KEY: ''
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
         submodules: 'recursive'
@@ -470,7 +470,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
       if: needs.test-no-api-shard.result != 'skipped'
@@ -571,7 +571,7 @@ jobs:
       DEEPSEEK_API_KEY: ''
       OPENROUTER_API_KEY: ''
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
         submodules: 'recursive'
@@ -671,7 +671,7 @@ jobs:
       DEEPSEEK_API_KEY: ''
       OPENROUTER_API_KEY: ''
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
         submodules: 'recursive'
@@ -722,7 +722,7 @@ jobs:
       DEEPSEEK_API_KEY: ''
       OPENROUTER_API_KEY: ''
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
         submodules: 'recursive'
@@ -784,7 +784,7 @@ jobs:
       DEEPSEEK_API_KEY: ''
       OPENROUTER_API_KEY: ''
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
         submodules: 'recursive'
@@ -825,7 +825,7 @@ jobs:
       DEEPSEEK_API_KEY: ''
       OPENROUTER_API_KEY: ''
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
         submodules: 'recursive'
@@ -881,7 +881,7 @@ jobs:
           #   experimental: true
 
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
         submodules: 'recursive'

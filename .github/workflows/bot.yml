@@ -38,13 +38,13 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Check out the target at the trigger commit
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
         with:
           ref: ${{ github.sha }}
           path: target
           persist-credentials: false
       - name: Check out the trusted tools (outside the target)
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
         with:
           repository: gptme/gptme-contrib
           ref: d55393ce25feb07205d7e99cb2b6831ab6f66705
@@ -106,13 +106,13 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Check out the target at the trigger commit
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
         with:
           ref: ${{ github.sha }}
           path: target
           persist-credentials: false
       - name: Check out the trusted tools (outside the target)
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
         with:
           repository: gptme/gptme-contrib
           ref: d55393ce25feb07205d7e99cb2b6831ab6f66705

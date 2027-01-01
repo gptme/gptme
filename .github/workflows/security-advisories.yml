@@ -46,7 +46,7 @@ jobs:
     # Phase 2: advisory findings (audit exit 1) fail the job on push/PR via the final
     # step; tooling errors (exit >= 2) stay non-blocking.
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
