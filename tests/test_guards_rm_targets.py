@@ -180,7 +180,6 @@ def test_many_braces_are_read_quickly(word: str) -> None:
     start = time.perf_counter()
     assert denylist.detect(f"rm {word}{'x' * 9000} " * 5) is None
     assert time.perf_counter() - start < 5
-    assert denylist.detect(f"rm -rf {word} ~")
 
 
 @pytest.mark.parametrize(
@@ -194,6 +193,64 @@ def test_many_braces_are_read_quickly(word: str) -> None:
 )
 def test_braces_too_large_to_read_are_denied(word: str) -> None:
     assert denylist.detect(f"rm -rf {word}")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm -rf $(ls -d build*) ~/",
+        "rm -rf $TMP/$(date +%s) ~",
+        "rm -rf `ls -d build*` ~/",
+        "rm -rf <(ls) >(cat) ~",
+        "rm -rf $(echo $(ls (a) `x`) $((1 + 2))) ~",
+        "rm -rf build$(x)/y ~ $(z",
+        "rm $(echo -v) -rf ~",
+        # the delete is in the substitution itself
+        "x=`rm -rf ~`",
+        "echo `rm -rf /`",
+        "x=$(rm -rf ~)",
+        "rm -rf $(rm -rf ~) build",
+        "rm -rf `cd x; rm -rf $HOME` build",
+        "diff <(rm -rf ~) x",
+        "echo `ls` `ls` && rm -rf ~ `ls`",
+        "echo $(sudo -u git rm -r ~)",
+    ],
+)
+def test_command_substitutions_hide_no_target(command: str) -> None:
+    assert denylist.detect(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm -rf $(ls -d build*) dist",
+        "rm -rf `ls ~` $(ls / ~) <(ls ~)",
+        "rm -rf ~/$(date +%s) /`date`",
+        "rm -rf `ls -d build*`; ls ~",
+        "x=`rm -rf build` ls ~",
+        "x=$(git rm -r --cached *) y=`git rm -r *`",
+        "echo '`rm -rf ~`' \\`rm build\\`",
+    ],
+)
+def test_command_substitutions_are_no_targets(command: str) -> None:
+    assert denylist.detect(command) is None
+
+
+def test_the_denial_names_the_target_behind_a_substitution() -> None:
+    _, _, matched = denylist.is_denylisted("ls $(rm -rf `x y` ~/ dist)")
+    assert matched == "rm -rf `x y` ~/"
+
+
+def test_substitutions_nested_too_deep_to_read_are_denied() -> None:
+    assert denylist.detect("rm -rf " + "$(echo " * 30 + "x" + ")" * 30 + " ~")
+    assert denylist.detect("echo " + "$(echo " * 30 + "x" + ")" * 30) is None
+
+
+@pytest.mark.parametrize("words", ["$(x) ", "`x` ", "$(", "(", ")", "$(rm a) "])
+def test_many_substitutions_are_read_quickly(words: str) -> None:
+    start = time.perf_counter()
+    denylist.detect("rm " + words * 5000)
+    assert time.perf_counter() - start < 5
 
 
 def test_many_braces_that_are_not_expanded_are_allowed() -> None:

@@ -23,6 +23,9 @@ _GIT_RE = re.compile(
     rf"(?:(?:-[Cc][ \t]+(?:{_PIECE})+|(?!-[Cc][ \t])-(?:{_PIECE})+)[ \t]+)*\Z",
     re.DOTALL,
 )
+# What opens or closes a command inside of a command. An escaped character is none.
+_NESTING_RE = re.compile(r"\\.|[$<>]\(|[()`]", re.DOTALL)
+_MAX_NESTING = 20
 # A redirect with its target, or a word. Everything else ends the command.
 _WORD_RE = re.compile(
     rf"[ \t]*(?:(?P<redirect>(?:\d*|&)[<>]+[&|]?[ \t]*(?:{_PIECE})+)"
@@ -187,15 +190,65 @@ def _read_rm(cmd: str, start: int, end: int) -> tuple[str | None, int]:
     return cmd[start:target_end], end
 
 
+def _split_substitutions(
+    cmd: str, is_text: Callable[[int], bool]
+) -> Iterator[tuple[int, str]]:
+    """The command, and each one in `$(...)`, `<(...)` or backticks, with its position.
+
+    Where one stood in another there are NULs, as many as it had characters: part of a
+    word that nobody can know before it runs. Raises OverflowError if they are nested
+    too deep to read."""
+    # For each that is open: what closes it, its start and its parts. A plain `(` has none.
+    levels: list[tuple[str, int, list[str]]] = [("", 0, [])]
+    open_groups = [0]
+    pos = 0
+    for match in _NESTING_RE.finditer(cmd):
+        token, (start, end) = match[0], match.span()
+        if token[0] == "\\" or is_text(end - 1):
+            continue
+        closer, begin, parts = levels[-1]
+        if token == "(":
+            open_groups[-1] += 1
+        elif token == ")" and open_groups[-1]:
+            open_groups[-1] -= 1
+        elif token == closer:
+            yield begin, "".join(parts) + cmd[pos:start]
+            levels.pop()
+            open_groups.pop()
+            opener = 1 if token == "`" else 2
+            levels[-1][2].append("\0" * (end - begin + opener))
+            pos = end
+        elif token != ")":
+            if len(levels) > _MAX_NESTING:
+                raise OverflowError
+            parts.append(cmd[pos:start])
+            levels.append(("`" if token == "`" else ")", end, []))
+            open_groups.append(0)
+            pos = end
+    for _, begin, parts in reversed(levels):
+        yield begin, "".join(parts) + cmd[pos:]
+        pos = len(cmd)
+
+
 def find_rm_of_everything(cmd: str, is_text: Callable[[int], bool]) -> str | None:
     """The first dangerous `rm` in the command. `is_text` says whether a position is
     inside of quotes or a heredoc."""
-    pos = 0
-    while match := _RM_RE.search(cmd, pos):
-        pos = match.end()
-        if not is_text(match.start()):
-            # Another `rm` among the words is one of them: read nothing twice.
-            found, pos = _read_rm(cmd, match.start(), pos)
-            if found is not None:
-                return found
+    if not _RM_RE.search(cmd):
+        return None
+    try:
+        commands = sorted(_split_substitutions(cmd, is_text))
+    except OverflowError:
+        # It may hide anything, so expect the worst.
+        return next(
+            (m[0] for m in _RM_RE.finditer(cmd) if not is_text(m.start())), None
+        )
+    for offset, command in commands:
+        pos = 0
+        while match := _RM_RE.search(command, pos):
+            start, pos = match.span()
+            if not is_text(offset + start):
+                # Another `rm` among the words is one of them: read nothing twice.
+                found, pos = _read_rm(command, start, pos)
+                if found is not None:
+                    return cmd[offset + start : offset + start + len(found)]
     return None
