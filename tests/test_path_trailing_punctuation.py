@@ -150,3 +150,47 @@ def test_backtick_url_keeps_literal_unbalanced_parenthesis(workspace: Path) -> N
 def test_long_url_parenthesis_run_is_linear(workspace: Path) -> None:
     url = "https://example.com/a"
     assert extract_urls(url + ")" * 50_000 + ":" * 50_000) == [url]
+
+
+@pytest.mark.parametrize(
+    ("prompt", "expected"),
+    [
+        ("请总结 https://example.com/a。", ["https://example.com/a"]),
+        ("请看 https://example.com/a，谢谢", ["https://example.com/a"]),
+        ("これは何？ https://example.com/a？", ["https://example.com/a"]),
+        (
+            "https://example.com/a、https://example.com/b を比べて",
+            ["https://example.com/a", "https://example.com/b"],
+        ),
+        ("要約して https://example.com/a（英語）", ["https://example.com/a"]),
+        # After a non-ASCII character it may be part of the address itself
+        (
+            "https://zh.wikipedia.org/wiki/你好，李焕英",
+            ["https://zh.wikipedia.org/wiki/你好，李焕英"],
+        ),
+        # Backticks say where the address ends
+        ("`https://example.com/a，b`", ["https://example.com/a，b"]),
+    ],
+)
+def test_fullwidth_punctuation_ends_a_url(
+    workspace: Path, prompt: str, expected: list[str]
+) -> None:
+    """Chinese and Japanese put no space after ``，`` or ``。``."""
+    assert extract_urls(prompt) == expected
+
+
+@pytest.mark.parametrize("auto_include", [False, True])
+@pytest.mark.parametrize(
+    "prompt",
+    ["看看 @main.py，谢谢", "直して @main.py。", "@main.py、@src/app.py を直して"],
+)
+def test_fullwidth_punctuation_ends_a_reference(
+    workspace: Path, prompt: str, auto_include: bool
+) -> None:
+    expected = ["main.py", "src/app.py"] if "app.py" in prompt else ["main.py"]
+    assert _find_potential_paths(prompt, auto_include=auto_include) == expected
+
+
+def test_existing_name_with_fullwidth_punctuation_is_kept(workspace: Path) -> None:
+    (workspace / "main.py（1）.txt").write_text("exact\n", encoding="utf-8")
+    assert _find_potential_paths("看看 @main.py（1）.txt") == ["main.py（1）.txt"]
