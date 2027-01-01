@@ -81,6 +81,8 @@ HEADLINES = {
     INCONCLUSIVE: "Inconclusive: the test runs gave no usable answer",
 }
 
+#: Putting these back does not put the installed packages back.
+_DEPENDENCY_FILES = {"pyproject.toml", "uv.lock"}
 DEFAULT_MARKERS = "not eval and not perf"
 #: pytest exit codes: 0 passed, 1 tests failed, 2 interrupted (collection
 #: error), 3 internal error, 4 usage error, 5 no tests collected.
@@ -462,6 +464,12 @@ def _compare(
         result.note = (
             "The tests pass, but these paths were not taken out: "
             + ", ".join(f"`{p}`" for p in tree.left)
+        )
+    elif run.exit_code == _PYTEST_PASSED and _DEPENDENCY_FILES & set(result.reverted):
+        result.verdict = INCONCLUSIVE
+        result.note = (
+            "The tests pass, but the PR changes dependencies and the installed "
+            "packages were not taken out."
         )
     elif run.exit_code == _PYTEST_PASSED:
         result.verdict = NOT_CAUGHT

@@ -239,6 +239,13 @@ def test_not_caught_when_test_passes_without_fix(repo) -> None:
     assert "prove nothing" in fw.render(result)
 
 
+def test_a_dependency_change_is_not_called_unproven(repo) -> None:
+    root = repo({"uv.lock": "new\n", "tests/test_dep.py": "def test_d():\n    pass\n"})
+    result = _check(root)
+    assert result.verdict == fw.INCONCLUSIVE
+    assert "installed packages" in result.note
+
+
 def test_tests_that_skip_without_the_fix_prove_nothing_either_way(repo) -> None:
     skips = (
         "import calc\nimport pytest\n\n\n"

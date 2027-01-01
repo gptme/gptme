@@ -434,7 +434,8 @@ jobs:
           echo '### Inconclusive: could not fetch the merge commit parents; no tests were run.' | tee -a "$GITHUB_STEP_SUMMARY"
           exit 2
         fi
-        uv run python scripts/ci_test_fails_without_fix.py --base HEAD^1 --timeout 300
+        uv run python scripts/ci_test_fails_without_fix.py --base HEAD^1 --timeout 300 \
+          -- --no-cov -m "not eval and not perf"
 
     - name: Run performance tests serially
       if: matrix.shard == 1
