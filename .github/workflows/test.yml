@@ -414,6 +414,21 @@ jobs:
           -m "slow and not eval and not perf" \
           --timeout 60 --retries 2 --retry-delay 5 || [ $? -eq 5 ]
 
+    # CONTRIBUTING asks a fix for a test that fails without it. Run the changed
+    # test files with the PR's other files put back to the base commit, and write
+    # the verdict to the job summary (gptme/gptme#8162). Informational only.
+    - name: Check the changed tests fail without the fix (PRs)
+      if: matrix.shard == (strategy.job-total > 2 && 3 || strategy.job-total) && github.event_name == 'pull_request' && needs.changes.outputs.changed-tests != '' && needs.changes.outputs.changed-tests != '[]'
+      continue-on-error: true
+      timeout-minutes: 15
+      env:
+        TERM: xterm
+        MODEL: local/test
+      run: |
+        # HEAD is the PR's merge commit; its first parent is the base.
+        git fetch --no-tags --depth=2 origin "$GITHUB_SHA"
+        uv run python scripts/ci_test_fails_without_fix.py --base HEAD^1 --timeout 600
+
     - name: Run performance tests serially
       if: matrix.shard == 1
       env:

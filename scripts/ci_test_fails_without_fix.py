@@ -1,0 +1,447 @@
+#!/usr/bin/env python3
+"""Check that a PR's changed tests fail without its fix and pass with it.
+
+CONTRIBUTING asks a bug fix for "a test that fails without your change". This
+checks that claim so a reviewer does not have to (gptme/gptme#8162):
+
+1. run the test files the PR adds or changes against the PR itself: they must pass;
+2. put every other file the PR changed back to its version at BASE (files the
+   PR adds are removed), keeping the PR's tests and everything under ``tests/``,
+   and run the same test files again: they must fail;
+3. put the PR's files back.
+
+It reports one verdict, in the job summary on GitHub Actions:
+
+==============  ====  ===================================================
+verified        0     the changed tests fail without the fix, pass with it
+not_caught      1     they pass without the fix too, so they prove nothing
+fix_broken      1     they fail with the fix
+cannot_import   0     they don't even load without the fix (they import
+                      something the PR adds), which proves no behaviour
+no_tests        0     the PR changes no test file, or only tests
+inconclusive    2     the runs gave no usable answer (timeout, nothing ran)
+==============  ====  ===================================================
+
+It works in place and puts the files back afterwards, also on Ctrl-C or
+SIGTERM, so the checkout's environment keeps working. Run nothing else in the
+checkout meanwhile. It reviews no code and judges nothing but the claim.
+
+Usage::
+
+    python3 scripts/ci_test_fails_without_fix.py --base origin/master
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+
+VERIFIED = "verified"
+NOT_CAUGHT = "not_caught"
+FIX_BROKEN = "fix_broken"
+CANNOT_IMPORT = "cannot_import"
+NO_TESTS = "no_tests"
+INCONCLUSIVE = "inconclusive"
+
+EXIT_CODES = {
+    VERIFIED: 0,
+    CANNOT_IMPORT: 0,
+    NO_TESTS: 0,
+    NOT_CAUGHT: 1,
+    FIX_BROKEN: 1,
+    INCONCLUSIVE: 2,
+}
+
+HEADLINES = {
+    VERIFIED: "Verified: the changed tests fail without the fix and pass with it",
+    NOT_CAUGHT: "Not verified: the changed tests pass without the fix too, so they prove nothing",
+    FIX_BROKEN: "Not verified: the changed tests fail with the fix",
+    CANNOT_IMPORT: "Not verified: without the fix the changed tests don't load, "
+    "they import something the PR adds",
+    NO_TESTS: "Nothing to check",
+    INCONCLUSIVE: "Inconclusive: the test runs gave no usable answer",
+}
+
+DEFAULT_MARKERS = "not eval and not perf"
+#: pytest exit codes: 0 passed, 1 tests failed, 2 interrupted (collection
+#: error), 3 internal error, 4 usage error, 5 no tests collected.
+_PYTEST_PASSED, _PYTEST_FAILED, _PYTEST_NOTHING = 0, 1, 5
+_NEW_TEST_RE = re.compile(r"^\+\s*(?:async\s+)?def\s+(test_\w+)", re.MULTILINE)
+
+
+def _git(root: Path, *args: str) -> bytes:
+    return subprocess.run(
+        ["git", *args], cwd=root, check=True, capture_output=True
+    ).stdout
+
+
+def is_test_path(path: str) -> bool:
+    """Tests and their fixtures: everything in a ``tests`` directory."""
+    return "tests" in PurePosixPath(path).parts[:-1]
+
+
+def is_test_file(path: str) -> bool:
+    name = PurePosixPath(path).name
+    return is_test_path(path) and name.startswith("test_") and name.endswith(".py")
+
+
+def changed_paths(root: Path, base: str, head: str) -> dict[str, str]:
+    """``{path: status}`` for the change from the merge base of BASE to HEAD."""
+    out = _git(
+        root, "diff", "--name-status", "--no-renames", "-z", f"{base}...{head}"
+    ).decode()
+    parts = out.split("\0")
+    return {parts[i + 1]: parts[i][0] for i in range(0, len(parts) - 1, 2)}
+
+
+def new_test_names(root: Path, base: str, head: str, files: list[str]) -> set[str]:
+    """Names of test functions whose ``def`` line the PR adds."""
+    if not files:
+        return set()
+    diff = _git(root, "diff", "-U0", f"{base}...{head}", "--", *files).decode(
+        errors="replace"
+    )
+    return set(_NEW_TEST_RE.findall(diff))
+
+
+@dataclass
+class Run:
+    exit_code: int | None  # None: timed out
+    seconds: float
+    failed: list[str] = field(default_factory=list)
+    collection_errors: list[str] = field(default_factory=list)
+    passed: int = 0
+    tail: str = ""
+
+    @property
+    def ran_tests(self) -> bool:
+        return bool(self.passed or self.failed)
+
+
+def parse_junit(path: Path) -> tuple[int, list[str], list[str]]:
+    """(passed, failed test ids, files that failed to load) from a JUnit XML."""
+    try:
+        tree = ET.parse(path)
+    except (ET.ParseError, OSError):
+        return 0, [], []
+    passed, failed, collection = 0, [], []
+    for case in tree.iter("testcase"):
+        bad = case.find("failure")
+        if bad is None:
+            bad = case.find("error")
+        if bad is None:
+            if case.find("skipped") is None:
+                passed += 1
+            continue
+        classname, name = case.get("classname", ""), case.get("name", "")
+        if "collection failure" in (bad.get("message") or "") or not classname:
+            collection.append(name or classname)
+        else:
+            failed.append(f"{classname}::{name}")
+    return passed, failed, collection
+
+
+def run_pytest(
+    root: Path, files: list[str], extra: list[str], timeout: float, *, fresh: bool
+) -> Run:
+    with tempfile.TemporaryDirectory(prefix="fails-without-fix-") as tmp:
+        junit = Path(tmp) / "junit.xml"
+        cmd = [
+            sys.executable,
+            "-m",
+            "pytest",
+            *files,
+            "-p",
+            "no:cacheprovider",
+            "-q",
+            "-rfE",
+            f"--junitxml={junit}",
+            *extra,
+        ]
+        env = dict(os.environ)
+        # The checkout's own files win over an installed copy.
+        env["PYTHONPATH"] = os.pathsep.join(
+            p for p in (str(root), env.get("PYTHONPATH", "")) if p
+        )
+        if fresh:
+            # Fresh bytecode. A reverted file written in the same second as its
+            # cached .pyc, with the same size (a one-character fix), would
+            # otherwise pass Python's mtime check and run the fixed code; and no
+            # bytecode of the reverted files outlives the run.
+            env["PYTHONPYCACHEPREFIX"] = str(Path(tmp) / "pycache")
+        start = time.monotonic()
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+                errors="replace",
+            )
+        except subprocess.TimeoutExpired as e:
+            out = e.stdout if isinstance(e.stdout, str) else ""
+            return Run(None, time.monotonic() - start, tail=_tail(out))
+        seconds = time.monotonic() - start
+        passed, failed, collection = parse_junit(junit)
+        return Run(
+            proc.returncode,
+            seconds,
+            failed=failed,
+            collection_errors=collection,
+            passed=passed,
+            tail=_tail(proc.stdout + proc.stderr),
+        )
+
+
+def _tail(text: str, lines: int = 40) -> str:
+    return "\n".join(text.rstrip().splitlines()[-lines:])
+
+
+class Reverted:
+    """Put *paths* back to BASE for the duration of a ``with`` block."""
+
+    def __init__(self, root: Path, base: str, paths: list[str]):
+        self.root, self.base, self.paths = root, base, paths
+        self.saved: dict[str, tuple[bytes, os.stat_result] | None] = {}
+        self.created_dirs: list[Path] = []
+        self._old_handlers: dict[int, object] = {}
+
+    def __enter__(self) -> Reverted:
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            self._old_handlers[sig] = signal.signal(sig, self._interrupt)
+        try:
+            for rel in self.paths:
+                self._revert(rel)
+        except BaseException:
+            self._restore()
+            raise
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._restore()
+
+    @staticmethod
+    def _interrupt(signum: int, frame: object) -> None:
+        raise KeyboardInterrupt(f"signal {signum}")
+
+    def _revert(self, rel: str) -> None:
+        path = self.root / rel
+        if path.is_dir() or path.is_symlink():
+            return  # a submodule or a link: leave it alone
+        if path.is_file():
+            self.saved[rel] = (path.read_bytes(), path.stat())
+        else:
+            self.saved[rel] = None
+        try:
+            content = _git(self.root, "show", f"{self.base}:{rel}")
+        except subprocess.CalledProcessError:
+            path.unlink(missing_ok=True)  # the PR adds it
+            return
+        missing = [p for p in [path.parent, *path.parent.parents] if not p.exists()]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.created_dirs.extend(missing)
+        path.write_bytes(content)
+
+    def _restore(self) -> None:
+        for rel, saved in self.saved.items():
+            path = self.root / rel
+            if saved is None:
+                path.unlink(missing_ok=True)
+                continue
+            content, st = saved
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+            # Same mode and mtime as before, so cached bytecode stays valid.
+            os.chmod(path, st.st_mode)
+            os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+        for d in sorted(set(self.created_dirs), key=lambda p: -len(p.parts)):
+            try:
+                d.rmdir()
+            except OSError:
+                pass
+        self.saved.clear()
+        for sig, handler in self._old_handlers.items():
+            signal.signal(sig, handler)  # type: ignore[arg-type]
+
+
+@dataclass
+class Result:
+    verdict: str
+    tests: list[str]
+    reverted: list[str]
+    base_sha: str = ""
+    head: Run | None = None
+    without_fix: Run | None = None
+    new_tests: set[str] = field(default_factory=set)
+    note: str = ""
+
+
+def check(
+    root: Path,
+    base: str,
+    *,
+    pytest_args: list[str] | None = None,
+    timeout: float = 1200,
+) -> Result:
+    head = "HEAD"  # the checked-out tree is what runs
+    extra = pytest_args if pytest_args is not None else ["-m", DEFAULT_MARKERS]
+    merge_base = _git(root, "merge-base", base, head).decode().strip()
+    changes = changed_paths(root, merge_base, head)
+    tests = sorted(
+        p
+        for p, status in changes.items()
+        if status != "D" and is_test_file(p) and (root / p).is_file()
+    )
+    reverted = sorted(p for p in changes if not is_test_path(p))
+    result = Result(NO_TESTS, tests, reverted, base_sha=merge_base[:12])
+    if not tests:
+        result.note = "The PR adds or changes no test file."
+        return result
+    if not reverted:
+        result.note = "The PR changes only tests, so there is no fix to take out."
+        return result
+    result.new_tests = new_test_names(root, merge_base, head, tests)
+
+    result.head = run_pytest(root, tests, extra, timeout, fresh=False)
+    if result.head.exit_code == _PYTEST_NOTHING or (
+        result.head.exit_code == _PYTEST_PASSED and not result.head.ran_tests
+    ):
+        result.verdict = INCONCLUSIVE
+        result.note = "The changed test files ran no test (all skipped or deselected)."
+        return result
+    if result.head.exit_code != _PYTEST_PASSED:
+        result.verdict = FIX_BROKEN if result.head.exit_code else INCONCLUSIVE
+        if result.head.exit_code is None:
+            result.note = f"The run with the fix timed out after {timeout:.0f}s."
+        return result
+
+    with Reverted(root, merge_base, reverted):
+        run = run_pytest(root, tests, extra, timeout, fresh=True)
+    result.without_fix = run
+    if run.exit_code is None:
+        result.verdict = INCONCLUSIVE
+        result.note = f"The run without the fix timed out after {timeout:.0f}s."
+    elif run.failed:
+        result.verdict = VERIFIED
+    elif run.collection_errors or run.exit_code == 2:
+        result.verdict = CANNOT_IMPORT
+        result.note = (
+            "A test that imports a new name at the top of the file cannot fail "
+            "for the bug itself. Import it inside the test to let it fail there."
+        )
+    elif run.exit_code == _PYTEST_PASSED:
+        result.verdict = NOT_CAUGHT
+    else:
+        result.verdict = INCONCLUSIVE
+        result.note = f"pytest exited {run.exit_code} without the fix."
+    return result
+
+
+def _describe(run: Run | None) -> str:
+    if run is None:
+        return "not run"
+    if run.exit_code is None:
+        return f"timed out after {run.seconds:.0f}s"
+    parts = [f"exit {run.exit_code} in {run.seconds:.1f}s", f"{run.passed} passed"]
+    if run.failed:
+        parts.append(f"{len(run.failed)} failed")
+    if run.collection_errors:
+        parts.append(f"{len(run.collection_errors)} failed to load")
+    return ", ".join(parts)
+
+
+def _test_name(test_id: str) -> str:
+    return test_id.rsplit("::", 1)[-1].split("[", 1)[0]
+
+
+def render(result: Result, max_list: int = 15) -> str:
+    lines = [f"### {HEADLINES[result.verdict]}", ""]
+    if result.note:
+        lines += [result.note, ""]
+    if result.head is not None:
+        lines += [
+            "| Check | Result |",
+            "| --- | --- |",
+            f"| With the fix | {_describe(result.head)} |",
+            f"| Without the fix (source at {result.base_sha}) | {_describe(result.without_fix)} |",
+            f"| Tests run | {', '.join(f'`{t}`' for t in result.tests)} |",
+            f"| Taken out | {len(result.reverted)} changed file(s) outside `tests/` |",
+            "",
+        ]
+    run = result.without_fix
+    if run is not None and run.failed:
+        lines.append("Failing without the fix:")
+        lines.append("")
+        for test_id in run.failed[:max_list]:
+            new = (
+                " (added by this PR)" if _test_name(test_id) in result.new_tests else ""
+            )
+            lines.append(f"- `{test_id}`{new}")
+        if len(run.failed) > max_list:
+            lines.append(f"- ... and {len(run.failed) - max_list} more")
+        lines.append("")
+        if result.new_tests and not any(
+            _test_name(t) in result.new_tests for t in run.failed
+        ):
+            lines += [
+                "None of the tests this PR adds is among them: check that the new "
+                "test is the one that catches the bug.",
+                "",
+            ]
+    shown = run if run is not None and result.verdict != FIX_BROKEN else result.head
+    if shown is not None and shown.tail and result.verdict != VERIFIED:
+        label = "without" if shown is run else "with"
+        lines += [
+            f"<details><summary>pytest output {label} the fix (tail)</summary>",
+            "",
+            "```",
+            shown.tail,
+            "```",
+            "",
+            "</details>",
+            "",
+        ]
+    lines.append(
+        "<sub>Informational, it does not block the PR. "
+        "`scripts/ci_test_fails_without_fix.py`</sub>"
+    )
+    return "\n".join(lines) + "\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--base", default="origin/master", help="base ref")
+    parser.add_argument("--timeout", type=float, default=1200, help="per run")
+    parser.add_argument(
+        "pytest_args",
+        nargs="*",
+        help=f"after --: pytest arguments (default: -m '{DEFAULT_MARKERS}')",
+    )
+    args = parser.parse_args(argv)
+    root = Path(_git(Path.cwd(), "rev-parse", "--show-toplevel").decode().strip())
+    result = check(
+        root, args.base, pytest_args=args.pytest_args or None, timeout=args.timeout
+    )
+    report = render(result)
+    print(report)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as f:
+            f.write(report)
+    return EXIT_CODES[result.verdict]
+
+
+if __name__ == "__main__":
+    sys.exit(main())
