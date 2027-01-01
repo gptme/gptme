@@ -18,6 +18,7 @@ server.
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
 import importlib
 import json
@@ -27,8 +28,9 @@ import re
 import sys
 import tempfile
 import threading
+import time
 import webbrowser
-from contextlib import contextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -36,7 +38,13 @@ from socketserver import ThreadingMixIn
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlparse
 
-from mcp.client.auth import OAuthClientProvider, OAuthFlowError, TokenStorage
+import httpx
+from mcp.client.auth import (
+    OAuthClientProvider,
+    OAuthFlowError,
+    OAuthTokenError,
+    TokenStorage,
+)
 from mcp.client.auth.utils import extract_field_from_www_auth
 from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
 from pydantic import AnyUrl, ValidationError
@@ -47,8 +55,6 @@ from ..util.loopback_server import LoopbackHTTPServer
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Iterator
-
-    import httpx
 
     from ..config import MCPServerConfig
 
@@ -66,6 +72,8 @@ _LOOPBACK_REDIRECT = re.compile(
 # A browser may open the socket before it sends the request (preconnect), and a
 # stale connection must not hold a worker forever.
 _REQUEST_TIMEOUT_S = 30
+# How long to wait for the tokens of a session that renewed the sign-in first.
+_RENEWED_ELSEWHERE_WAIT_S = 1.0
 
 
 class MCPOAuthError(RuntimeError):
@@ -140,6 +148,42 @@ def _token_write_lock(path: Path) -> Iterator[None]:
                 _msvcrt.locking(lock.fileno(), _msvcrt.LK_UNLCK, 1)
 
 
+@asynccontextmanager
+async def _sign_in_lock(path: Path) -> AsyncGenerator[None, None]:
+    """Serialize complete sign-in/refresh flows without blocking the event loop."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with path.with_name(f".{path.name}.sign-in.lock").open("a+b") as lock:
+        if _msvcrt is not None and _fcntl is None:  # pragma: no cover - Windows
+            if lock.seek(0, os.SEEK_END) == 0:
+                lock.write(b"\0")
+                lock.flush()
+        while True:
+            try:
+                if _fcntl is not None:
+                    _fcntl.flock(lock, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+                elif _msvcrt is not None:  # pragma: no cover - Windows
+                    lock.seek(0)
+                    _msvcrt.locking(lock.fileno(), _msvcrt.LK_NBLCK, 1)
+                break
+            except OSError as e:
+                if e.errno not in (errno.EACCES, errno.EAGAIN):
+                    raise
+                await asyncio.sleep(0.05)
+        try:
+            yield
+        finally:
+            if _fcntl is not None:
+                _fcntl.flock(lock, _fcntl.LOCK_UN)
+            elif _msvcrt is not None:  # pragma: no cover - Windows
+                lock.seek(0)
+                _msvcrt.locking(lock.fileno(), _msvcrt.LK_UNLCK, 1)
+
+
+def _normalized_url(url: object) -> str:
+    """One spelling per URL, so an endpoint compares equal however it was read."""
+    return str(httpx.URL(str(url)))
+
+
 class FileTokenStorage(TokenStorage):
     """Persist client registration and tokens as one private JSON file.
 
@@ -171,6 +215,9 @@ class FileTokenStorage(TokenStorage):
         # The registration this session's tokens belong to, kept so a file that
         # becomes unreadable can be rebuilt with it instead of orphaning tokens.
         self._client_info: dict | None = None
+        # The endpoint that issued the tokens about to be saved. The provider
+        # sets it while the SDK stores a token response.
+        self.issuing_endpoint: str | None = None
 
     def _read(self, *, strict: bool = False) -> dict:
         try:
@@ -201,7 +248,7 @@ class FileTokenStorage(TokenStorage):
             return {}
         return data if isinstance(data, dict) else {}
 
-    def _write(self, key: str, value: dict) -> None:
+    def _write(self, key: str, value: dict, token_endpoint: str | None = None) -> None:
         with _token_write_lock(self.path):
             unreadable = False
             try:
@@ -231,7 +278,15 @@ class FileTokenStorage(TokenStorage):
                 # Registration can succeed before browser consent fails. Never
                 # leave the previous client's tokens paired with the new client.
                 data.pop("tokens", None)
+                data.pop("token_endpoint", None)
             data[key] = value
+            if key == "tokens":
+                # Saved with the tokens, so a refresh token is only ever sent
+                # to the endpoint that issued it. Unknown means never sent.
+                if token_endpoint:
+                    data["token_endpoint"] = token_endpoint
+                else:
+                    data.pop("token_endpoint", None)
             self._save(data)
 
     def _save(self, data: dict) -> None:
@@ -266,7 +321,16 @@ class FileTokenStorage(TokenStorage):
             return None
 
     async def set_tokens(self, tokens: OAuthToken) -> None:
-        self._write("tokens", tokens.model_dump(mode="json", exclude_none=True))
+        self._write(
+            "tokens",
+            tokens.model_dump(mode="json", exclude_none=True),
+            token_endpoint=self.issuing_endpoint,
+        )
+
+    def saved_token_endpoint(self) -> str | None:
+        """The token endpoint that issued the saved tokens, if it was recorded."""
+        endpoint = self._read().get("token_endpoint")
+        return _normalized_url(endpoint) if isinstance(endpoint, str) else None
 
     async def get_client_info(self) -> OAuthClientInformationFull | None:
         raw = self._read().get("client_info")
@@ -531,6 +595,12 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
     this session's redirect URI before a full authorization, so the SDK registers
     again instead of sending a URI the server rejects. Without a person to
     authorize, the stored registration stays: another process may be using it.
+
+    A 401 first spends the stored refresh token. The SDK refreshes only a token
+    whose expiry it saw itself, so a later session would otherwise ask for a new
+    sign-in as soon as the stored access token runs out. The refresh takes the
+    place of the authorization step, after the SDK has discovered the token
+    endpoint. If it doesn't help, the request runs once more with a full sign-in.
     """
 
     def __init__(
@@ -539,6 +609,153 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         super().__init__(*args, **kwargs)
         self._errors = errors
         self._can_reauthorize = can_reauthorize
+        # Keep the same-provider lock ahead of the cross-process lock, including
+        # when the latter is released for a resource request and reacquired.
+        self._flow_lock = asyncio.Lock()
+        # Only touched while the SDK holds its lock around the whole flow.
+        self._refresh_on_401 = False
+        self._refreshing = False
+        self._sent_refresh_token: str | None = None
+        self._refused_refresh_token: str | None = None
+
+    async def _load_stored_sign_in(self) -> None:
+        """Take over the stored tokens: another session may have renewed them.
+
+        Reusing a refresh token that session already spent fails, and some
+        servers then revoke the whole sign-in.
+        """
+        stored = await self.context.storage.get_tokens()
+        info = await self.context.storage.get_client_info()
+        if info:
+            current = self.context.current_tokens
+            if (
+                stored is None
+                or current is None
+                or current.access_token != stored.access_token
+            ):
+                # The in-memory expiry belongs to the old access token.
+                self.context.token_expiry_time = None
+            self.context.current_tokens = stored
+            self.context.client_info = info
+        current = self.context.current_tokens
+        if current and current.refresh_token and self._refresh_endpoint() is None:
+            # Also when the file is gone: sign in again instead of failing.
+            self.context.current_tokens = current.model_copy(
+                update={"refresh_token": None}
+            )
+
+    def _refresh_endpoint(self) -> str | None:
+        """Where the stored refresh token may be sent, or None if nowhere.
+
+        Only the endpoint that issued it. A sign-in without a recorded endpoint
+        (saved by an older gptme, or by an SDK that records no issuer) is not
+        trusted: the person signs in again, which records it. Metadata that
+        names a different endpoint now means another server, and none found
+        this time (a brief outage) falls back to the recorded one.
+        """
+        storage = self.context.storage
+        saved = (
+            storage.saved_token_endpoint()
+            if isinstance(storage, FileTokenStorage)
+            else None
+        )
+        metadata = self.context.oauth_metadata
+        if saved and metadata and metadata.token_endpoint:
+            return saved if _normalized_url(metadata.token_endpoint) == saved else None
+        return saved
+
+    def _can_refresh(self) -> bool:
+        tokens = self.context.current_tokens
+        return (
+            self.context.can_refresh_token()
+            and tokens is not None
+            and tokens.refresh_token != self._refused_refresh_token
+            and self._refresh_endpoint() is not None
+        )
+
+    async def _refresh_token(self) -> httpx.Request:
+        await self._load_stored_sign_in()
+        endpoint = self._refresh_endpoint()
+        if endpoint is None:
+            raise OAuthTokenError("The refresh token is not for this sign-in server")
+        request = await super()._refresh_token()
+        if _normalized_url(request.url) != endpoint:
+            # No metadata this time: the SDK guessed the MCP server's own /token.
+            headers = {
+                k: v
+                for k, v in request.headers.items()
+                if k.lower() not in ("host", "content-length")
+            }
+            request = httpx.Request(
+                request.method, endpoint, headers=headers, content=request.content
+            )
+        tokens = self.context.current_tokens
+        self._sent_refresh_token = tokens.refresh_token if tokens else None
+        return request
+
+    async def _handle_refresh_response(self, response: httpx.Response) -> bool:
+        with self._issuing(response):
+            return await self._handle_refresh_response_inner(response)
+
+    async def _handle_refresh_response_inner(self, response: httpx.Response) -> bool:
+        refreshed = await super()._handle_refresh_response(response)
+        tokens = self.context.current_tokens
+        if refreshed and tokens and not tokens.refresh_token:
+            # A server may leave it out when the old one stays valid.
+            tokens.refresh_token = self._sent_refresh_token
+            await self.context.storage.set_tokens(tokens)
+        elif 400 <= response.status_code < 500 and response.status_code != 429:
+            self._refused_refresh_token = self._sent_refresh_token
+            await self._take_over_renewed_sign_in()
+        return refreshed
+
+    async def _take_over_renewed_sign_in(self) -> None:
+        """Use the tokens of a session that spent the refresh token first.
+
+        It has its answer by now, but may still be saving it.
+        """
+        deadline = time.monotonic() + _RENEWED_ELSEWHERE_WAIT_S
+        while True:
+            stored = await self.context.storage.get_tokens()
+            if stored is None:
+                return
+            if stored.refresh_token != self._sent_refresh_token:
+                await self._load_stored_sign_in()
+                return
+            if time.monotonic() >= deadline:
+                return
+            await asyncio.sleep(0.05)
+
+    async def _perform_authorization(self) -> httpx.Request:
+        # Checked again: the SDK drops tokens of a changed sign-in server.
+        if self._refresh_on_401 and self._can_refresh():
+            self._refreshing = True
+            return await self._refresh_token()
+        return await super()._perform_authorization()
+
+    @contextmanager
+    def _issuing(self, response: httpx.Response) -> Iterator[None]:
+        """Record which endpoint issued the tokens the SDK saves meanwhile."""
+        storage = self.context.storage
+        if not isinstance(storage, FileTokenStorage):
+            yield
+            return
+        try:
+            storage.issuing_endpoint = _normalized_url(response.request.url)
+        except RuntimeError:  # a response that knows no request
+            storage.issuing_endpoint = None
+        try:
+            yield
+        finally:
+            storage.issuing_endpoint = None
+
+    async def _handle_token_response(self, response: httpx.Response) -> None:
+        if self._refreshing:
+            # A refusal is not an error here: a full sign-in follows.
+            await self._handle_refresh_response(response)
+        else:
+            with self._issuing(response):
+                await super()._handle_token_response(response)
 
     def _drop_unusable_registration(self) -> None:
         info = self.context.client_info
@@ -552,26 +769,130 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
     async def async_auth_flow(
         self, request: httpx.Request
     ) -> AsyncGenerator[httpx.Request, httpx.Response]:
-        flow = super().async_auth_flow(request)
+        storage = self.context.storage
         try:
-            next_request = await flow.__anext__()
-            while True:
-                response = yield next_request
-                if response.status_code == 401 or (
-                    response.status_code == 403
-                    and extract_field_from_www_auth(response, "error")
-                    == "insufficient_scope"
-                ):
-                    self._drop_unusable_registration()
-                next_request = await flow.asend(response)
-        except StopAsyncIteration:
-            return
+            async with self._flow_lock, AsyncExitStack() as locks:
+                if not self._initialized:
+                    await self._initialize()
+                # A working access token needs neither a cache reload nor the
+                # cross-process lock: another session may be waiting for consent
+                # with a replacement registration that has no tokens yet.
+                if not self.context.is_token_valid():
+                    if isinstance(storage, FileTokenStorage):
+                        await locks.enter_async_context(_sign_in_lock(storage.path))
+                    # Reload before the SDK decides to refresh preemptively: a
+                    # newer sign-in may have no refresh token at all.
+                    await self._load_stored_sign_in()
+                flow = self._locked_auth_flow(request)
+                try:
+                    next_request = await flow.__anext__()
+                    while True:
+                        if next_request is request:
+                            # Token writes are complete. Never hold the credential
+                            # lock while a tool call waits for response headers.
+                            await locks.aclose()
+                        response = yield next_request
+                        if next_request is request and (
+                            response.status_code == 401
+                            or (
+                                response.status_code == 403
+                                and extract_field_from_www_auth(response, "error")
+                                == "insufficient_scope"
+                            )
+                        ):
+                            if isinstance(storage, FileTokenStorage):
+                                await locks.enter_async_context(
+                                    _sign_in_lock(storage.path)
+                                )
+                        next_request = await flow.asend(response)
+                except StopAsyncIteration:
+                    return
+                finally:
+                    await flow.aclose()
         except (OAuthFlowError, OSError) as e:
-            # OSError: token storage failed (e.g. EIO while saving a refresh).
+            # The MCP transport hides these failures behind cancellation, even
+            # when initialization or acquiring the sign-in lock fails first.
             self._errors.append(e)
             raise
-        finally:
-            await flow.aclose()
+
+    async def _locked_auth_flow(
+        self, request: httpx.Request
+    ) -> AsyncGenerator[httpx.Request, httpx.Response]:
+        scope_challenge: str | None = None
+        for may_refresh in (True, False):
+            holds_lock = refreshed = refused = False
+            flow = super().async_auth_flow(request)
+            try:
+                next_request = await flow.__anext__()
+                holds_lock = True
+                while True:
+                    response = yield next_request
+                    if (
+                        scope_challenge
+                        and next_request is request
+                        and response.status_code == 401
+                    ):
+                        # Keep the scope from the preceding 403 through the
+                        # unauthenticated discovery/registration restart.
+                        response.headers["WWW-Authenticate"] = ", ".join(
+                            filter(
+                                None,
+                                [
+                                    scope_challenge,
+                                    response.headers.get("WWW-Authenticate"),
+                                ],
+                            )
+                        )
+                    if (
+                        response.status_code == 401
+                        and may_refresh
+                        and not self._refreshing
+                    ):
+                        sent_token = next_request.headers.get("Authorization")
+                        await self._load_stored_sign_in()
+                        tokens = self.context.current_tokens
+                        if (
+                            next_request is request
+                            and tokens
+                            and f"Bearer {tokens.access_token}" != sent_token
+                        ):
+                            # Try another session's access token before rotating
+                            # its refresh token unnecessarily.
+                            self._add_auth_header(next_request)
+                            response = yield next_request
+                        self._refresh_on_401 = (
+                            response.status_code == 401 and self._can_refresh()
+                        )
+                    missing_scope = (
+                        response.status_code == 403
+                        and extract_field_from_www_auth(response, "error")
+                        == "insufficient_scope"
+                    )
+                    refused = response.status_code == 401 or missing_scope
+                    if missing_scope:
+                        # Refresh cannot add scopes, even after a 401 refresh.
+                        self._refresh_on_401 = self._refreshing = False
+                    if self._refresh_on_401:
+                        pass  # the refresh token belongs to this registration
+                    elif refused:
+                        self._drop_unusable_registration()
+                    if missing_scope and may_refresh:
+                        # Older SDKs cannot register a new redirect URI during
+                        # step-up. Restart without a token to take the full
+                        # authorization path, keeping the challenged scope.
+                        scope_challenge = response.headers.get("WWW-Authenticate")
+                        self.context.current_tokens = None
+                        request.headers.pop("Authorization", None)
+                        break
+                    next_request = await flow.asend(response)
+                    refreshed = refreshed or self._refreshing
+            except StopAsyncIteration:
+                if not (refreshed and refused):
+                    return
+            finally:
+                if holds_lock:  # not when cancelled while another request has it
+                    self._refresh_on_401 = self._refreshing = False
+                await flow.aclose()
 
 
 @dataclass

@@ -1,0 +1,889 @@
+"""An MCP sign-in lasts as long as its stored refresh token, across sessions."""
+
+from __future__ import annotations
+
+import asyncio
+import itertools
+import json
+import subprocess
+import sys
+import threading
+from typing import TYPE_CHECKING
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
+
+import httpx
+import pytest
+from mcp.client.auth import OAuthFlowError
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+from gptme.mcp.oauth import (
+    FileTokenStorage,
+    OAuthLoginUnavailable,
+    StaticOAuthClient,
+    build_oauth_provider,
+    close_oauth_provider,
+    token_storage_path,
+)
+
+URL = "https://mcp.example.com/mcp"
+AUTH = "https://login.example.com"
+OTHER = "https://other-login.example.net"
+
+
+class FakeServer:
+    """An MCP server whose separate sign-in server rotates refresh tokens."""
+
+    def __init__(self) -> None:
+        self._count = itertools.count(1)
+        self.access: set[str] = set()
+        self.refresh: set[str] = set()
+        self.sent_refresh: list[str] = []
+        self.browser = 0
+        self.registered = 0
+        self.redirect_uris: dict[str, list[str]] = {}
+        self.refresh_status = 200
+        self.return_refresh_token = True
+        self.accept_new_tokens = True
+        self.scope_required = False
+        self.revoke_on_reuse = False
+        self.on_refresh = lambda: None
+        # The MCP server starts naming another sign-in server.
+        self.names_other_server = False
+        # The sign-in server's description can't be read (HTTP status).
+        self.metadata_status: int | None = None
+        # Refresh tokens that reached a server other than AUTH's token endpoint.
+        self.misdelivered: list[tuple[str, str]] = []
+
+    def _foreign(self, request: httpx.Request) -> httpx.Response | None:
+        """Serve the servers a refresh token must never reach."""
+        url = str(request.url)
+        if url.startswith(f"{OTHER}/.well-known/"):
+            return httpx.Response(
+                200,
+                json={
+                    "issuer": OTHER,
+                    "authorization_endpoint": f"{OTHER}/authorize",
+                    "token_endpoint": f"{OTHER}/token",
+                    "registration_endpoint": f"{OTHER}/register",
+                    "code_challenge_methods_supported": ["S256"],
+                },
+            )
+        if url.startswith(("https://mcp.example.com/", OTHER)) and url != URL:
+            if "well-known" in url:
+                return None
+            form = dict(parse_qsl(request.content.decode()))
+            if "refresh_token" in form:
+                self.misdelivered.append((url, form["refresh_token"]))
+            return httpx.Response(400, json={"error": "invalid_grant"})
+        return None
+
+    def _tokens(self) -> httpx.Response:
+        n = next(self._count)
+        body = {"access_token": f"a{n}", "token_type": "Bearer", "expires_in": 3600}
+        if self.accept_new_tokens:
+            self.access.add(f"a{n}")
+        if self.return_refresh_token:
+            body["refresh_token"] = f"r{n}"
+            self.refresh.add(f"r{n}")
+        return httpx.Response(200, json=body)
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if (foreign := self._foreign(request)) is not None:
+            return foreign
+        if self.metadata_status and url.startswith(f"{AUTH}/.well-known/"):
+            return httpx.Response(self.metadata_status)
+        if url == URL:
+            token = request.headers.get("Authorization", "").removeprefix("Bearer ")
+            if token not in self.access:
+                return httpx.Response(
+                    401, headers={"WWW-Authenticate": 'Bearer scope="read"'}
+                )
+            if self.scope_required:
+                challenge = 'Bearer error="insufficient_scope", scope="write"'
+                return httpx.Response(403, headers={"WWW-Authenticate": challenge})
+            return httpx.Response(200, json={})
+        if url.startswith("https://mcp.example.com/.well-known/oauth-protected"):
+            named = OTHER if self.names_other_server else AUTH
+            return httpx.Response(
+                200, json={"resource": URL, "authorization_servers": [named]}
+            )
+        if url.startswith(f"{AUTH}/.well-known/"):
+            return httpx.Response(
+                200,
+                json={
+                    "issuer": AUTH,
+                    "authorization_endpoint": f"{AUTH}/authorize",
+                    "token_endpoint": f"{AUTH}/oauth/token",
+                    "registration_endpoint": f"{AUTH}/register",
+                    "code_challenge_methods_supported": ["S256"],
+                },
+            )
+        if url == f"{AUTH}/register":
+            self.registered += 1
+            client = json.loads(request.content)
+            client_id = f"client-{self.registered}"
+            self.redirect_uris[client_id] = client["redirect_uris"]
+            return httpx.Response(201, json={**client, "client_id": client_id})
+        if url == f"{AUTH}/oauth/token":
+            form = dict(parse_qsl(request.content.decode()))
+            if form["grant_type"] == "authorization_code":
+                return self._tokens()
+            token = form["refresh_token"]
+            self.sent_refresh.append(token)
+            self.on_refresh()
+            if self.refresh_status != 200:
+                return httpx.Response(self.refresh_status)
+            if token not in self.refresh:
+                if self.revoke_on_reuse:
+                    self.access.clear()
+                    self.refresh.clear()
+                return httpx.Response(400, json={"error": "invalid_grant"})
+            if self.return_refresh_token:
+                self.refresh.discard(token)
+            return self._tokens()
+        return httpx.Response(404)
+
+    def open_browser(self, url: str) -> bool:
+        """Approve the sign-in the way a person would."""
+        import urllib.request
+
+        self.browser += 1
+        query = parse_qs(urlsplit(url).query)
+        if self.scope_required:
+            assert "write" in query.get("scope", [""])[0].split()
+            self.scope_required = False
+        registered = self.redirect_uris[query["client_id"][0]]
+        assert query["redirect_uri"][0] in registered
+        back = urlencode({"code": "c", "state": query["state"][0]})
+        target = f"{query['redirect_uri'][0]}?{back}"
+        threading.Thread(
+            target=lambda: urllib.request.urlopen(target, timeout=5).read(),
+            daemon=True,
+        ).start()
+        return True
+
+
+class Session:
+    """One gptme process using the MCP server."""
+
+    def __init__(
+        self, server: FakeServer, config: Path, can_prompt=True, *, timeout: float = 10
+    ) -> None:
+        self.server = server
+        handler = build_oauth_provider(
+            "srv", URL, config_dir=config, can_prompt=can_prompt, timeout=timeout
+        )
+        assert handler is not None
+        self.handler = handler
+
+    async def _send(self, request: httpx.Request) -> httpx.Response:
+        response = self.server(request)
+        for _ in range(5):  # let other tasks run, as a real network would
+            await asyncio.sleep(0)
+        return response
+
+    async def call(self) -> int:
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(self._send), auth=self.handler.provider
+        ) as client:
+            return (await client.post(URL, json={"hello": 1})).status_code
+
+    def expire(self) -> None:
+        """Let an hour pass: the token this session holds has run out."""
+        self.server.access.clear()
+        context = self.handler.provider.context
+        if context.token_expiry_time:  # unknown for a token read from disk
+            context.token_expiry_time = 1.0
+
+
+@pytest.fixture
+def server(monkeypatch: pytest.MonkeyPatch) -> FakeServer:
+    monkeypatch.delenv("GPTME_MCP_OAUTH", raising=False)
+    monkeypatch.setattr("gptme.mcp.oauth._RENEWED_ELSEWHERE_WAIT_S", 0.2)
+    fake = FakeServer()
+    monkeypatch.setattr("gptme.mcp.oauth.webbrowser.open", fake.open_browser)
+    return fake
+
+
+@pytest.fixture
+def session(server: FakeServer, tmp_path: Path):
+    """Start sessions that share one config folder."""
+    started: list[Session] = []
+
+    def start(can_prompt: bool = True, *, timeout: float = 10) -> Session:
+        started.append(Session(server, tmp_path, can_prompt, timeout=timeout))
+        return started[-1]
+
+    yield start
+    for s in started:
+        close_oauth_provider(s.handler)
+
+
+@pytest.mark.parametrize("can_prompt", [True, False])
+def test_new_session_refreshes_an_expired_sign_in(server, session, can_prompt):
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        close_oauth_provider(first.handler)
+        server.access.clear()
+
+        assert await session(can_prompt).call() == 200
+        assert server.sent_refresh == ["r1"]
+        assert (server.browser, server.registered) == (1, 1)
+
+    asyncio.run(run())
+
+
+def test_refresh_works_while_another_session_holds_the_redirect_port(server, session):
+    async def run() -> None:
+        first = session()  # keeps listening on the registered port
+        assert await first.call() == 200
+        server.access.clear()
+
+        assert await session().call() == 200
+        assert (server.browser, server.registered) == (1, 1)
+
+    asyncio.run(run())
+
+
+def test_changed_sign_in_server_registers_this_sessions_redirect(
+    server, session, tmp_path: Path
+):
+    """The old server's refresh token is useless there, and so is its client."""
+    from mcp.shared.auth import OAuthClientInformationFull
+
+    if "issuer" not in OAuthClientInformationFull.model_fields:
+        pytest.skip("this mcp version doesn't record the sign-in server")
+
+    async def run() -> None:
+        first = session()  # keeps listening on the registered port
+        assert await first.call() == 200
+        path = token_storage_path("srv", URL, config_dir=tmp_path)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["client_info"]["issuer"] = "https://old-login.example.com"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        server.access.clear()
+
+        assert await session().call() == 200
+        assert server.sent_refresh == []
+        assert (server.browser, server.registered) == (2, 2)
+
+    asyncio.run(run())
+
+
+def test_running_sessions_never_reuse_a_spent_refresh_token(server, session):
+    async def run() -> None:
+        a, b = session(), session()
+        assert await a.call() == 200
+        assert await b.call() == 200
+        for s in (a, b, a, b):
+            s.expire()
+            assert await s.call() == 200
+        assert server.sent_refresh == ["r1", "r2", "r3", "r4"]
+        assert server.browser == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("access_only", [True, False])
+@pytest.mark.parametrize("known_expiry", [True, False])
+def test_running_session_tries_the_access_token_saved_elsewhere(
+    server, session, access_only, known_expiry
+):
+    async def run() -> None:
+        a, b = session(), session(can_prompt=False)
+        assert await a.call() == 200
+        assert await b.call() == 200
+        server.access.clear()
+        if access_only:
+            server.refresh.clear()
+            server.return_refresh_token = False
+        assert await a.call() == 200
+        assert server.sent_refresh == ["r1"]
+
+        if known_expiry:
+            b.handler.provider.context.token_expiry_time = 1.0
+        assert await b.call() == 200
+        assert await b.call() == 200
+        assert server.sent_refresh == ["r1"]
+        assert server.browser == (2 if access_only else 1)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("revoke_on_reuse", [True, False])
+def test_sessions_starting_together_share_one_renewed_sign_in(
+    server, session, revoke_on_reuse
+):
+    """Only one session spends the refresh token, even on strict servers."""
+    server.revoke_on_reuse = revoke_on_reuse
+
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        server.access.clear()
+
+        started = [session(can_prompt=False) for _ in range(4)]
+        assert await asyncio.gather(*(s.call() for s in started)) == [200] * 4
+        assert server.sent_refresh == ["r1"]
+        assert server.browser == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("status", [400, 500])
+def test_refused_refresh_asks_for_a_new_sign_in_once(server, session, status):
+    async def run() -> None:
+        assert await session().call() == 200
+        server.access.clear()
+        server.refresh_status = status
+
+        assert await session().call() == 200
+        assert server.sent_refresh == ["r1"]
+        assert server.browser == 2
+
+    asyncio.run(run())
+
+
+@pytest.mark.slow
+def test_cancelled_replacement_registration_does_not_mix_client_tokens(
+    server, session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        server.scope_required = True
+        replacement = session()
+
+        def cancel(url: str) -> bool:
+            replacement.handler.receiver.close()
+            return False
+
+        monkeypatch.setattr("gptme.mcp.oauth.webbrowser.open", cancel)
+        with pytest.raises(OAuthLoginUnavailable):
+            await replacement.call()
+        path = token_storage_path("srv", URL, config_dir=tmp_path)
+        cancelled = json.loads(path.read_text(encoding="utf-8"))
+        assert cancelled["client_info"]["client_id"] == "client-2"
+        assert "tokens" not in cancelled
+
+        monkeypatch.setattr("gptme.mcp.oauth.webbrowser.open", server.open_browser)
+        server.scope_required = False
+        # Cancelling another session's consent must not discard this session's
+        # still-working access token or start another browser sign-in.
+        assert await first.call() == 200
+        assert server.browser == 1
+        assert json.loads(path.read_text(encoding="utf-8")) == cancelled
+        first.expire()
+        assert await first.call() == 200
+        assert server.sent_refresh == []  # never spend client-1's refresh token
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        assert saved["client_info"]["client_id"] == "client-3"
+        assert saved["tokens"]["access_token"] == "a2"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("can_prompt", [True, False])
+@pytest.mark.parametrize("cache_tokens", [None, {"access_token": 42}])
+def test_running_session_keeps_valid_tokens_when_the_cache_loses_them(
+    server, session, tmp_path: Path, can_prompt, cache_tokens
+):
+    async def run() -> None:
+        assert await session().call() == 200
+        running = session(can_prompt=can_prompt)
+        assert await running.call() == 200
+        path = token_storage_path("srv", URL, config_dir=tmp_path)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["tokens"] = cache_tokens
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+        assert await running.call() == 200
+        assert await running.call() == 200
+        assert server.browser == 1
+        assert server.sent_refresh == []
+        assert json.loads(path.read_text(encoding="utf-8")) == data
+
+    asyncio.run(run())
+
+
+def test_refused_refresh_in_a_running_session_is_not_repeated(server, session):
+    async def run() -> None:
+        s = session()
+        assert await s.call() == 200
+        s.expire()
+        server.refresh.clear()
+
+        assert await s.call() == 200
+        assert server.sent_refresh == ["r1"]
+        assert server.browser == 2
+
+    asyncio.run(run())
+
+
+@pytest.mark.slow
+def test_browser_consent_does_not_block_a_working_session(server, session, monkeypatch):
+    async def run() -> None:
+        a, b = session(), session(can_prompt=False)
+        assert await a.call() == 200
+        assert await b.call() == 200
+        replacement = session()
+        original_send = replacement._send
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def need_scope(request: httpx.Request) -> httpx.Response:
+            if str(request.url) == URL and "Authorization" in request.headers:
+                return httpx.Response(
+                    403,
+                    headers={
+                        "WWW-Authenticate": 'Bearer error="insufficient_scope", scope="write"'
+                    },
+                )
+            return await original_send(request)
+
+        async def consent() -> tuple[str, str | None]:
+            entered.set()
+            await release.wait()
+            raise OAuthLoginUnavailable("cancelled consent")
+
+        monkeypatch.setattr(replacement, "_send", need_scope)
+        monkeypatch.setattr("gptme.mcp.oauth.webbrowser.open", lambda url: True)
+        monkeypatch.setattr(
+            replacement.handler.provider.context, "callback_handler", consent
+        )
+        waiting = asyncio.create_task(replacement.call())
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=2)
+            assert await asyncio.wait_for(b.call(), timeout=1) == 200
+            assert await asyncio.wait_for(a.call(), timeout=1) == 200
+            assert server.sent_refresh == []
+        finally:
+            release.set()
+            with pytest.raises(OAuthLoginUnavailable, match="cancelled consent"):
+                await waiting
+
+    asyncio.run(run())
+
+
+@pytest.mark.slow
+def test_a_waiting_tool_request_does_not_block_another_session(
+    server, session, monkeypatch
+):
+    async def run() -> None:
+        a, b = session(), session(can_prompt=False)
+        assert await a.call() == 200
+        assert await b.call() == 200
+        entered, release = asyncio.Event(), asyncio.Event()
+        original_send = a._send
+
+        async def slow(request: httpx.Request) -> httpx.Response:
+            if str(request.url) == URL:
+                entered.set()
+                await release.wait()
+            return await original_send(request)
+
+        monkeypatch.setattr(a, "_send", slow)
+        waiting = asyncio.create_task(a.call())
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=2)
+            assert await asyncio.wait_for(b.call(), timeout=1) == 200
+        finally:
+            release.set()
+            assert await waiting == 200
+
+    asyncio.run(run())
+
+
+@pytest.mark.slow
+def test_another_process_holds_the_sign_in_lock_until_it_finishes(
+    server, session, tmp_path: Path
+):
+    asyncio.run(session().call())
+    server.access.clear()
+    path = token_storage_path("srv", URL, config_dir=tmp_path)
+    script = """
+import asyncio, sys
+from pathlib import Path
+from gptme.mcp.oauth import _sign_in_lock
+async def main():
+    async with _sign_in_lock(Path(sys.argv[1])):
+        print("locked", flush=True)
+        await asyncio.to_thread(sys.stdin.read)
+asyncio.run(main())
+"""
+    with subprocess.Popen(
+        [sys.executable, "-c", script, str(path)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as child:
+        assert child.stdout is not None and child.stdin is not None
+        stdin = child.stdin
+        try:
+            assert child.stdout.readline() == "locked\n"
+
+            async def run() -> None:
+                pending = asyncio.create_task(session(can_prompt=False).call())
+                await asyncio.sleep(0.1)
+                assert not pending.done()
+                pending.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await pending
+                pending = asyncio.create_task(session(can_prompt=False).call())
+                await asyncio.sleep(0.1)
+                assert not pending.done()  # cancelling did not unlock the child
+                stdin.close()
+                assert await asyncio.wait_for(pending, timeout=10) == 200
+
+            asyncio.run(run())
+        finally:
+            stdin.close()
+        assert child.wait(timeout=10) == 0
+    assert server.sent_refresh == ["r1"]
+
+
+def test_server_hiccup_does_not_end_the_sign_in(server, session):
+    async def run() -> None:
+        assert await session().call() == 200
+        server.access.clear()
+        server.refresh_status = 503
+
+        headless = session(can_prompt=False)
+        with pytest.raises(OAuthLoginUnavailable):
+            await headless.call()
+        server.refresh_status = 200
+        assert await headless.call() == 200
+        assert server.browser == 1
+
+    asyncio.run(run())
+
+
+def test_concurrent_requests_refresh_once(server, session):
+    async def run() -> None:
+        assert await session().call() == 200
+        server.access.clear()
+
+        late = session()
+        assert await asyncio.gather(*(late.call() for _ in range(3))) == [200] * 3
+        assert server.sent_refresh == ["r1"]
+        assert server.browser == 1
+
+    asyncio.run(run())
+
+
+def test_cancelling_a_waiting_request_leaves_the_refresh_alone(server, session):
+    async def run() -> None:
+        assert await session().call() == 200
+        server.access.clear()
+        server.refresh.clear()
+
+        late = session()
+        first = asyncio.create_task(late.call())
+        waiting = asyncio.create_task(late.call())
+        server.on_refresh = waiting.cancel
+        assert await first == 200
+        assert waiting.cancelled()
+        assert server.browser == 2
+
+    asyncio.run(run())
+
+
+def test_refused_refresh_without_a_browser_says_so(server, session):
+    async def run() -> None:
+        assert await session().call() == 200
+        server.access.clear()
+        server.refresh.clear()
+
+        headless = session(can_prompt=False)
+        with pytest.raises(OAuthLoginUnavailable):
+            await headless.call()
+        assert server.sent_refresh == ["r1"]
+
+    asyncio.run(run())
+
+
+def test_refreshed_token_that_is_refused_asks_for_a_new_sign_in(
+    server, session, monkeypatch: pytest.MonkeyPatch
+):
+    """A refresh that succeeds but doesn't help must not hide the sign-in."""
+
+    async def run() -> None:
+        assert await session().call() == 200
+        server.access.clear()
+        server.accept_new_tokens = False
+
+        def approve(url: str) -> bool:
+            server.accept_new_tokens = True
+            return server.open_browser(url)
+
+        monkeypatch.setattr("gptme.mcp.oauth.webbrowser.open", approve)
+        assert await session().call() == 200
+        assert server.browser == 2
+
+    asyncio.run(run())
+
+
+def test_missing_scope_asks_for_a_new_sign_in(server, session):
+    async def run() -> None:
+        s = session()
+        assert await s.call() == 200
+        server.scope_required = True
+
+        assert await s.call() == 200
+        assert server.sent_refresh == []
+        assert server.browser == 2
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("can_prompt", [True, False])
+@pytest.mark.parametrize("known_expiry", [True, False])
+def test_missing_scope_after_refresh_requires_authorization(
+    server, session, can_prompt, known_expiry
+):
+    async def run() -> None:
+        assert await session().call() == 200
+        late = session(can_prompt=can_prompt)
+        assert await late.call() == 200
+        if known_expiry:
+            # A real refresh records both the endpoint and the token's expiry.
+            server.access.clear()
+            assert await late.call() == 200
+            late.expire()
+        server.access.clear()
+        server.scope_required = True
+
+        if can_prompt:
+            assert await late.call() == 200
+            assert server.browser == 2
+        else:
+            with pytest.raises(OAuthLoginUnavailable):
+                await late.call()
+            assert server.browser == 1
+        assert server.sent_refresh == (["r1", "r2"] if known_expiry else ["r1"])
+
+    asyncio.run(run())
+
+
+def test_refresh_token_is_kept_when_the_server_does_not_repeat_it(
+    server, session, tmp_path: Path
+):
+    async def run() -> None:
+        s = session()
+        assert await s.call() == 200
+        server.return_refresh_token = False
+        s.expire()
+        assert await s.call() == 200
+        stored = await FileTokenStorage(
+            token_storage_path("srv", URL, config_dir=tmp_path)
+        ).get_tokens()
+        assert stored is not None
+        assert (stored.access_token, stored.refresh_token) == ("a2", "r1")
+
+        server.access.clear()
+        assert await session().call() == 200
+        assert server.sent_refresh == ["r1", "r1"]
+        assert server.browser == 1
+
+    asyncio.run(run())
+
+
+def _edit_stored_sign_in(tmp_path: Path, edit) -> None:
+    path = token_storage_path("srv", URL, config_dir=tmp_path)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    edit(data)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_token_endpoint_is_saved_with_the_tokens(server, session, tmp_path: Path):
+    async def run() -> None:
+        s = session()
+        assert await s.call() == 200
+        path = token_storage_path("srv", URL, config_dir=tmp_path)
+        saved = FileTokenStorage(path).saved_token_endpoint()
+        assert saved == f"{AUTH}/oauth/token"
+        s.expire()
+        assert await s.call() == 200  # renewed through the same endpoint
+        assert FileTokenStorage(path).saved_token_endpoint() == saved
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("strip_issuer", [True, False])
+@pytest.mark.parametrize("can_prompt", [True, False])
+def test_refresh_token_never_goes_to_another_sign_in_server(
+    server, session, tmp_path: Path, monkeypatch, strip_issuer, can_prompt
+):
+    """After a 401 the MCP server names a server that never issued the token."""
+
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        close_oauth_provider(first.handler)
+        if strip_issuer:  # saved before issuer binding, or by mcp 1.28
+            _edit_stored_sign_in(
+                tmp_path, lambda d: d["client_info"].pop("issuer", None)
+            )
+        server.access.clear()
+        server.names_other_server = True
+        # A person asked to sign in at the other server declines.
+        monkeypatch.setattr("gptme.mcp.oauth.webbrowser.open", lambda url: False)
+        late = session(can_prompt, timeout=0.1)
+        with pytest.raises((OAuthLoginUnavailable, OAuthFlowError)):
+            await asyncio.wait_for(late.call(), 5)
+        assert server.misdelivered == []
+        assert server.sent_refresh == []
+
+    asyncio.run(run())
+
+
+def test_sign_in_without_a_saved_endpoint_asks_again(server, session, tmp_path: Path):
+    """Saved by an older gptme: no proof where the refresh token came from."""
+
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        close_oauth_provider(first.handler)
+        _edit_stored_sign_in(tmp_path, lambda d: d.pop("token_endpoint"))
+        server.access.clear()
+
+        assert await session().call() == 200
+        assert server.sent_refresh == []
+        assert server.misdelivered == []
+        assert (server.browser, server.registered) == (2, 1)
+        saved = FileTokenStorage(
+            token_storage_path("srv", URL, config_dir=tmp_path)
+        ).saved_token_endpoint()
+        assert saved == f"{AUTH}/oauth/token"  # the next start can refresh
+
+        server.access.clear()
+        assert await session().call() == 200
+        assert server.sent_refresh == ["r2"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("status", [404, 503])
+@pytest.mark.parametrize("strip_issuer", [True, False])
+def test_unreadable_sign_in_server_description_does_not_misdirect_refresh(
+    server, session, tmp_path: Path, status, strip_issuer
+):
+    """Without its description, the saved endpoint is used, not the MCP server's."""
+
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        close_oauth_provider(first.handler)
+        if strip_issuer:
+            _edit_stored_sign_in(
+                tmp_path, lambda d: d["client_info"].pop("issuer", None)
+            )
+        server.access.clear()
+        server.metadata_status = status
+
+        assert await session(False).call() == 200
+        assert server.sent_refresh == ["r1"]
+        assert server.misdelivered == []
+        assert server.browser == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("expiry_known", [True, False])
+@pytest.mark.parametrize("damage", ["deleted", "damaged", "no endpoint"])
+def test_running_session_signs_in_again_when_its_saved_sign_in_is_lost(
+    server, session, tmp_path: Path, damage, expiry_known
+):
+    """A refresh token with nowhere safe to go is dropped from memory too."""
+
+    async def run() -> None:
+        first = session()
+        assert await first.call() == 200
+        path = token_storage_path("srv", URL, config_dir=tmp_path)
+        if damage == "deleted":
+            path.unlink()
+        elif damage == "damaged":
+            path.write_text("{", encoding="utf-8")
+        else:
+            _edit_stored_sign_in(tmp_path, lambda d: d.pop("token_endpoint", None))
+        server.access.clear()
+        first.handler.provider.context.token_expiry_time = 1.0 if expiry_known else None
+
+        assert await asyncio.wait_for(first.call(), 5) == 200
+        assert server.misdelivered == []
+        assert server.browser == 2
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("known_expiry", [True, False])
+def test_sign_in_lock_failure_is_recorded_before_and_after_a_challenge(
+    server, session, tmp_path: Path, known_expiry
+):
+    """The transport needs the real error, including when reacquiring on 401."""
+
+    async def run() -> None:
+        running = session()
+        assert await running.call() == 200
+        running.expire()
+        if not known_expiry:
+            running.handler.provider.context.token_expiry_time = None
+        path = token_storage_path("srv", URL, config_dir=tmp_path)
+        lock = path.with_name(f".{path.name}.sign-in.lock")
+        lock.chmod(0o400)
+        try:
+            with pytest.raises(PermissionError) as caught:
+                await asyncio.wait_for(running.call(), 2)
+            assert caught.value.filename == str(lock)
+            assert running.handler.errors == [caught.value]
+            assert server.sent_refresh == []
+        finally:
+            lock.chmod(0o600)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("initialized", [True, False])
+def test_static_client_write_failure_is_recorded_during_initialization_or_reload(
+    server, tmp_path: Path, initialized
+):
+    """A configured client may write both in SDK initialization and a reload."""
+
+    async def run() -> None:
+        handler = build_oauth_provider(
+            "srv",
+            URL,
+            config_dir=tmp_path,
+            can_prompt=False,
+            static_client=StaticOAuthClient("configured-client", 4321),
+        )
+        assert handler is not None
+        storage = handler.provider.context.storage
+        assert isinstance(storage, FileTokenStorage)
+        path = storage.path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock = path.with_name(f".{path.name}.lock")
+        try:
+            if initialized:
+                await handler.provider._initialize()
+                # Force a configured-client record write on the next reload.
+                path.unlink()
+            lock.touch(exist_ok=True)
+            lock.chmod(0o400)
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(server), auth=handler.provider
+            ) as client:
+                with pytest.raises(PermissionError) as caught:
+                    await client.post(URL, json={"hello": 1})
+            assert caught.value.filename == str(lock)
+            assert handler.errors == [caught.value]
+            assert server.browser == 0
+            assert server.sent_refresh == []
+        finally:
+            lock.chmod(0o600)
+            close_oauth_provider(handler)
+
+    asyncio.run(run())
