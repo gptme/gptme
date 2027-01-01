@@ -750,6 +750,12 @@ guidance instead of silently sending it to a different conversation; use
 <p>A resumed conversation keeps its system prompt. Pass <code class="docutils literal notranslate"><span class="pre">--system</span></code> with another
 value to replace it from then on; the earlier messages stay. The same goes for
 <code class="docutils literal notranslate"><span class="pre">--tools</span></code>: the model is told about the tools you resume with.</p>
+<p>Resuming with <code class="docutils literal notranslate"><span class="pre">-w</span></code> or <code class="docutils literal notranslate"><span class="pre">--agent-path</span></code> moves the conversation to that
+workspace or agent, and the model gets its instructions (<code class="docutils literal notranslate"><span class="pre">AGENTS.md</span></code> and the
+rest of the project or agent context). The previous workspace’s context is
+no longer sent; the earlier messages stay.
+A conversation from an older gptme, which didn’t record how its prompt was made,
+keeps that prompt and shows a warning; add <code class="docutils literal notranslate"><span class="pre">--system</span> <span class="pre">full</span></code> to replace it.</p>
 <p>Separate invocations in the same terminal can create separate conversations.
 Check the startup <code class="docutils literal notranslate"><span class="pre">Using</span> <span class="pre">logdir</span></code> line when choosing which history to resume.</p>
 <p>Without <code class="docutils literal notranslate"><span class="pre">--name</span></code>, gptme assigns a random name (e.g. <code class="docutils literal notranslate"><span class="pre">hopping-blue-robot</span></code>).</p>
