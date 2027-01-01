@@ -28,6 +28,7 @@ from gptme.mcp.oauth import (
     OAuthLoginUnavailable,
     OAuthSignInBusy,
     StaticOAuthClient,
+    _sign_in_lock,
     build_oauth_provider,
     close_oauth_provider,
     token_storage_path,
@@ -714,6 +715,28 @@ def test_queued_requests_share_one_acquisition_budget(
                 *(task for task in (one, two, pending) if task is not None),
                 return_exceptions=True,
             )
+
+    asyncio.run(run())
+
+
+def test_the_error_gives_the_whole_wait_not_what_was_left_of_it(
+    server, session, tmp_path: Path
+):
+    """Part of the wait is for another call, the rest for another session."""
+    asyncio.run(session().call())
+    server.access.clear()
+    path = token_storage_path("srv", URL, config_dir=tmp_path)
+
+    async def run() -> None:
+        waiter = session(can_prompt=False, sign_in_wait=1.0)
+        flow_lock = waiter.handler.provider._flow_lock
+        async with _sign_in_lock(path):
+            await flow_lock.acquire()
+            call = asyncio.create_task(waiter.call())
+            await asyncio.sleep(0.5)
+            flow_lock.release()
+            with pytest.raises(OAuthSignInBusy, match="stopped waiting after 1 s"):
+                await asyncio.wait_for(call, timeout=5)
 
     asyncio.run(run())
 

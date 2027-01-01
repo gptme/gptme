@@ -221,9 +221,9 @@ def _sign_in_busy_message(
             else "another gptme session"
         )
         return (
-            f"{who} has been signing in to this MCP server or renewing its "
-            f"sign-in for over {waited:g} s. Try again when it is done, or "
-            "close it."
+            f"{who} is signing in to this MCP server or renewing its sign-in, "
+            f"and this request stopped waiting after {waited:g} s. Try again "
+            "when it is done, or close it."
         )
     until = time.strftime("%H:%M:%S", time.localtime(note["until"]))
     who = (
@@ -245,12 +245,16 @@ _READ_ONLY_ERRNOS = frozenset({errno.EACCES, errno.EPERM, errno.EROFS})
 
 @asynccontextmanager
 async def _sign_in_lock(
-    path: Path, wait: float = SIGN_IN_LOCK_WAIT_S
+    path: Path,
+    wait: float = SIGN_IN_LOCK_WAIT_S,
+    *,
+    budget: float | None = None,
 ) -> AsyncGenerator[OSError | None, None]:
     """Serialize complete sign-in/refresh flows without blocking the event loop.
 
     Gives up with :class:`OAuthSignInBusy` after ``wait`` seconds, naming the
-    session that is waiting for browser consent if there is one.
+    session that is waiting for browser consent if there is one. ``budget`` is
+    the request's whole wait, for the message, if part of it is already spent.
 
     Yields ``None`` while holding the lock. If the folder is read-only, yields
     why instead: the caller may still send the stored access token, but must
@@ -296,13 +300,16 @@ async def _sign_in_lock(
                     raise
             note = _read_consent_note(path)
             if time.monotonic() - started >= wait:
-                raise OAuthSignInBusy(_sign_in_busy_message(note, wait))
+                raise OAuthSignInBusy(
+                    _sign_in_busy_message(note, wait if budget is None else budget)
+                )
             if note is not None and not announced:
                 announced = True
                 logger.warning(
-                    f"MCP OAuth: another gptme session (pid {note['pid']}) is "
-                    "waiting for sign-in approval in the browser; waiting up to "
-                    f"{wait:g} s for it"
+                    "MCP OAuth: a sign-in (pid %s) is waiting for approval in the "
+                    "browser; waiting up to %.0f s for it",
+                    note["pid"],
+                    wait,
                 )
             await asyncio.sleep(0.05)
         try:
@@ -1051,7 +1058,7 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
                     if isinstance(storage, FileTokenStorage):
                         started = time.monotonic()
                         self._read_only = await locks.enter_async_context(
-                            _sign_in_lock(storage.path, wait)
+                            _sign_in_lock(storage.path, wait, budget=self._sign_in_wait)
                         )
                         if isinstance(storage, StaticClientTokenStorage):
                             storage._record_client = self._read_only is None
