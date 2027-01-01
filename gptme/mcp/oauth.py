@@ -74,6 +74,10 @@ _LOOPBACK_REDIRECT = re.compile(
 _REQUEST_TIMEOUT_S = 30
 # How long to wait for the tokens of a session that renewed the sign-in first.
 _RENEWED_ELSEWHERE_WAIT_S = 1.0
+# How long a session waits for another one's sign-in or refresh. A refresh takes
+# seconds; a browser consent can take the whole flow timeout, and a session
+# waiting behind an unanswered consent page should say so instead.
+SIGN_IN_LOCK_WAIT_S = 60.0
 
 
 class MCPOAuthError(RuntimeError):
@@ -82,6 +86,10 @@ class MCPOAuthError(RuntimeError):
 
 class OAuthLoginUnavailable(MCPOAuthError):
     """Raised when the flow needs a browser the current session cannot provide."""
+
+
+class OAuthSignInBusy(MCPOAuthError):
+    """Raised when another session kept the sign-in lock for too long."""
 
 
 def oauth_enabled(environ: dict[str, str] | None = None) -> bool:
@@ -148,14 +156,105 @@ def _token_write_lock(path: Path) -> Iterator[None]:
                 _msvcrt.locking(lock.fileno(), _msvcrt.LK_UNLCK, 1)
 
 
+def _consent_note_path(path: Path) -> Path:
+    return path.with_name(f".{path.name}.sign-in.json")
+
+
+def _note_consent(path: Path, timeout: float) -> None:
+    """Tell waiting sessions that this one is waiting for browser consent.
+
+    Only the holder of the sign-in lock writes or removes the note.
+    """
+    now = time.time()
+    note = {"pid": os.getpid(), "since": now, "until": now + timeout}
+    try:
+        _consent_note_path(path).write_text(json.dumps(note), encoding="utf-8")
+    except OSError:
+        logger.debug("MCP OAuth: could not write the consent note", exc_info=True)
+
+
+def _read_consent_note(path: Path) -> dict[str, Any] | None:
+    """The consent note of the session holding the lock, if it is still current.
+
+    A killed session leaves its note behind when the next holder is an older
+    gptme that does not remove it, so an ended consent window or (on POSIX) a
+    process that is gone means no note.
+    """
+    try:
+        note = json.loads(_consent_note_path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(note, dict) or not isinstance(note.get("pid"), int):
+        return None
+    until = note.get("until")
+    if not isinstance(until, (int, float)) or until < time.time():
+        return None
+    if _fcntl is not None:  # os.kill would end the process on Windows
+        try:
+            os.kill(note["pid"], 0)
+        except ProcessLookupError:
+            return None
+        except OSError:
+            pass  # exists, owned by someone else
+    return note
+
+
+def _remove_consent_note(path: Path) -> None:
+    try:
+        _consent_note_path(path).unlink(missing_ok=True)
+    except OSError:
+        logger.debug("MCP OAuth: could not remove the consent note", exc_info=True)
+
+
+def _sign_in_busy_message(
+    note: dict[str, Any] | None, waited: float, *, same_process: bool = False
+) -> str:
+    """Why a request gave up waiting for the sign-in lock.
+
+    ``same_process`` means the holder is another request in this process; it
+    may itself be waiting for another session's lock, which the note names.
+    """
+    if note is None:
+        who = (
+            "another request in this gptme process"
+            if same_process
+            else "another gptme session"
+        )
+        return (
+            f"{who} is signing in to this MCP server or renewing its sign-in, "
+            f"and this request stopped waiting after {waited:g} s. Try again "
+            "when it is done, or close it."
+        )
+    until = time.strftime("%H:%M:%S", time.localtime(note["until"]))
+    who = (
+        f"a sign-in in this gptme process (pid {note['pid']})"
+        if note["pid"] == os.getpid()
+        else f"another gptme session (pid {note['pid']})"
+    )
+    return (
+        f"{who} is waiting for you to approve it in the browser (it gives up "
+        f"at {until}). Approve or cancel that sign-in, or stop that session, "
+        "then try again; once it has signed in, this request uses its sign-in."
+    )
+
+
 # A cache this process may read but never write: a read-only mount, or a folder
 # without write permission for this user.
 _READ_ONLY_ERRNOS = frozenset({errno.EACCES, errno.EPERM, errno.EROFS})
 
 
 @asynccontextmanager
-async def _sign_in_lock(path: Path) -> AsyncGenerator[OSError | None, None]:
+async def _sign_in_lock(
+    path: Path,
+    wait: float = SIGN_IN_LOCK_WAIT_S,
+    *,
+    budget: float | None = None,
+) -> AsyncGenerator[OSError | None, None]:
     """Serialize complete sign-in/refresh flows without blocking the event loop.
+
+    Gives up with :class:`OAuthSignInBusy` after ``wait`` seconds, naming the
+    session that is waiting for browser consent if there is one. ``budget`` is
+    the request's whole wait, for the message, if part of it is already spent.
 
     Yields ``None`` while holding the lock. If the folder is read-only, yields
     why instead: the caller may still send the stored access token, but must
@@ -186,6 +285,8 @@ async def _sign_in_lock(path: Path) -> AsyncGenerator[OSError | None, None]:
             if lock.seek(0, os.SEEK_END) == 0:
                 lock.write(b"\0")
                 lock.flush()
+        started = time.monotonic()
+        announced = False
         while True:
             try:
                 if _fcntl is not None:
@@ -197,10 +298,26 @@ async def _sign_in_lock(path: Path) -> AsyncGenerator[OSError | None, None]:
             except OSError as e:
                 if e.errno not in (errno.EACCES, errno.EAGAIN):
                     raise
-                await asyncio.sleep(0.05)
+            note = _read_consent_note(path)
+            if time.monotonic() - started >= wait:
+                raise OAuthSignInBusy(
+                    _sign_in_busy_message(note, wait if budget is None else budget)
+                )
+            if note is not None and not announced:
+                announced = True
+                logger.warning(
+                    "MCP OAuth: a sign-in (pid %s) is waiting for approval in the "
+                    "browser; waiting up to %.0f s for it",
+                    note["pid"],
+                    wait,
+                )
+            await asyncio.sleep(0.05)
         try:
+            # Left behind by a session that ended without releasing the lock.
+            _remove_consent_note(path)
             yield read_only
         finally:
+            _remove_consent_note(path)
             if _fcntl is not None:
                 _fcntl.flock(lock, _fcntl.LOCK_UN)
             elif _msvcrt is not None:  # pragma: no cover - Windows
@@ -704,11 +821,17 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
     """
 
     def __init__(
-        self, *args, errors: list[Exception], can_reauthorize: bool, **kwargs
+        self,
+        *args,
+        errors: list[Exception],
+        can_reauthorize: bool,
+        sign_in_wait: float = SIGN_IN_LOCK_WAIT_S,
+        **kwargs,
     ) -> None:
         super().__init__(*args, **kwargs)
         self._errors = errors
         self._can_reauthorize = can_reauthorize
+        self._sign_in_wait = sign_in_wait
         # Keep the same-provider lock ahead of the cross-process lock, including
         # when the latter is released for a resource request and reacquired.
         self._flow_lock = asyncio.Lock()
@@ -719,6 +842,9 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         self._refresh_on_401 = False
         self._refreshing = False
         self._sent_refresh_token: str | None = None
+        self._sent_access_token: str | None = None
+        # Whether the holder of _flow_lock waits for a resource response.
+        self._resource_in_flight = False
         self._refused_refresh_token: str | None = None
 
     async def _load_stored_sign_in(self) -> None:
@@ -794,6 +920,7 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
             )
         tokens = self.context.current_tokens
         self._sent_refresh_token = tokens.refresh_token if tokens else None
+        self._sent_access_token = tokens.access_token if tokens else None
         return request
 
     async def _handle_refresh_response(self, response: httpx.Response) -> bool:
@@ -809,24 +936,34 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
             self.context.storage = storage
         if 400 <= response.status_code < 500 and response.status_code != 429:
             self._refused_refresh_token = self._sent_refresh_token
-            await self._take_over_renewed_sign_in()
+            return await self._take_over_renewed_sign_in()
         return refreshed
 
-    async def _take_over_renewed_sign_in(self) -> None:
+    async def _take_over_renewed_sign_in(self) -> bool:
         """Use the tokens of a session that spent the refresh token first.
 
         It has its answer by now, but may still be saving it.
         """
         deadline = time.monotonic() + _RENEWED_ELSEWHERE_WAIT_S
         while True:
-            stored = await self.context.storage.get_tokens()
-            if stored is None:
-                return
-            if stored.refresh_token != self._sent_refresh_token:
-                await self._load_stored_sign_in()
-                return
+            try:
+                stored = await self.context.storage.get_tokens()
+                if stored is None:
+                    return False
+                if (
+                    stored.refresh_token != self._sent_refresh_token
+                    or stored.access_token != self._sent_access_token
+                ):
+                    await self._load_stored_sign_in()
+                    self._refused_refresh_token = None
+                    return True
+            except OSError:
+                # This is an opportunistic recovery after a rejected refresh.
+                # A failed cache read must not replace the full sign-in path.
+                logger.debug("MCP OAuth: cannot read a renewed sign-in", exc_info=True)
+                return False
             if time.monotonic() >= deadline:
-                return
+                return False
             await asyncio.sleep(0.05)
 
     async def _perform_authorization(self) -> httpx.Request:
@@ -869,27 +1006,71 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
             logger.debug("MCP OAuth: registered redirect URI is stale, re-registering")
             self.context.client_info = None
 
+    @asynccontextmanager
+    async def _provider_flow_lock(self) -> AsyncGenerator[float, None]:
+        # Calls sharing one provider wait here before reaching the file lock.
+        # Both waits spend the same budget. The holder keeps this lock (and the
+        # SDK its own) while its resource request waits for response headers, so
+        # only time the holder spends on credentials is charged: a slow tool
+        # call queues the next request as it always did, a consent page does not.
+        acquiring = asyncio.ensure_future(self._flow_lock.acquire())
+        charged = 0.0
+        try:
+            while not acquiring.done():
+                started = time.monotonic()
+                await asyncio.wait({acquiring}, timeout=0.05)
+                if not self._resource_in_flight:
+                    charged += time.monotonic() - started
+                if not acquiring.done() and charged >= self._sign_in_wait:
+                    raise OAuthSignInBusy(self._busy_message())
+        except BaseException:
+            acquiring.cancel()
+            if acquiring.done() and not acquiring.cancelled():
+                if acquiring.exception() is None:
+                    self._flow_lock.release()
+            raise
+        try:
+            yield max(0.0, self._sign_in_wait - charged)
+        finally:
+            self._flow_lock.release()
+
+    def _busy_message(self) -> str:
+        storage = self.context.storage
+        note = (
+            _read_consent_note(storage.path)
+            if isinstance(storage, FileTokenStorage)
+            else None
+        )
+        return _sign_in_busy_message(note, self._sign_in_wait, same_process=True)
+
     async def async_auth_flow(
         self, request: httpx.Request
     ) -> AsyncGenerator[httpx.Request, httpx.Response]:
         storage = self.context.storage
         try:
-            async with self._flow_lock, AsyncExitStack() as locks:
+            async with self._provider_flow_lock() as wait, AsyncExitStack() as locks:
                 self._read_only = None  # may have changed since the last flow
                 if isinstance(storage, StaticClientTokenStorage):
                     storage._record_client = False  # not without the lock
+
+                async def acquire_credentials() -> None:
+                    nonlocal wait
+                    if isinstance(storage, FileTokenStorage):
+                        started = time.monotonic()
+                        self._read_only = await locks.enter_async_context(
+                            _sign_in_lock(storage.path, wait, budget=self._sign_in_wait)
+                        )
+                        if isinstance(storage, StaticClientTokenStorage):
+                            storage._record_client = self._read_only is None
+                        wait = max(0.0, wait - (time.monotonic() - started))
+
                 if not self._initialized:
                     await self._initialize()
                 # A working access token needs neither a cache reload nor the
                 # cross-process lock: another session may be waiting for consent
                 # with a replacement registration that has no tokens yet.
                 if not self.context.is_token_valid():
-                    if isinstance(storage, FileTokenStorage):
-                        self._read_only = await locks.enter_async_context(
-                            _sign_in_lock(storage.path)
-                        )
-                        if isinstance(storage, StaticClientTokenStorage):
-                            storage._record_client = self._read_only is None
+                    await acquire_credentials()
                     # Reload before the SDK decides to refresh preemptively: a
                     # newer sign-in may have no refresh token at all.
                     await self._load_stored_sign_in()
@@ -901,7 +1082,11 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
                             # Token writes are complete. Never hold the credential
                             # lock while a tool call waits for response headers.
                             await locks.aclose()
-                        response = yield next_request
+                        self._resource_in_flight = next_request is request
+                        try:
+                            response = yield next_request
+                        finally:
+                            self._resource_in_flight = False
                         if next_request is request and (
                             response.status_code == 401
                             or (
@@ -910,18 +1095,13 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
                                 == "insufficient_scope"
                             )
                         ):
-                            if isinstance(storage, FileTokenStorage):
-                                self._read_only = await locks.enter_async_context(
-                                    _sign_in_lock(storage.path)
-                                )
-                                if isinstance(storage, StaticClientTokenStorage):
-                                    storage._record_client = self._read_only is None
+                            await acquire_credentials()
                         next_request = await flow.asend(response)
                 except StopAsyncIteration:
                     return
                 finally:
                     await flow.aclose()
-        except (OAuthFlowError, OSError) as e:
+        except (OAuthFlowError, OAuthSignInBusy, OSError) as e:
             # The MCP transport hides these failures behind cancellation, even
             # when initialization or acquiring the sign-in lock fails first.
             self._errors.append(e)
@@ -1072,11 +1252,13 @@ def build_oauth_provider(
     config_dir: Path | None = None,
     can_prompt: bool | None = None,
     static_client: StaticOAuthClient | None = None,
+    sign_in_wait: float = SIGN_IN_LOCK_WAIT_S,
 ) -> OAuthHandler | None:
     """Build the ``httpx`` auth handler for one MCP HTTP server.
 
     Returns ``None`` when the flow is disabled (``GPTME_MCP_OAUTH=0``), so the
-    caller can fall back to static headers unchanged.
+    caller can fall back to static headers unchanged. ``sign_in_wait`` bounds
+    how long a request waits for another session's sign-in or refresh.
     """
     if not oauth_enabled():
         return None
@@ -1135,6 +1317,8 @@ def build_oauth_provider(
             errors.append(error)
             raise error
         logger.info(f"MCP OAuth: authorize {server_name} in your browser")
+        # This flow holds the sign-in lock until the consent ends.
+        _note_consent(path, timeout)
         receiver.reset()
         print(
             f"\nAuthorize gptme for MCP server '{server_name}':\n{authorization_url}\n",
@@ -1162,6 +1346,7 @@ def build_oauth_provider(
         timeout=timeout,
         errors=errors,
         can_reauthorize=interactive,
+        sign_in_wait=sign_in_wait,
     )
     handler = OAuthHandler(provider=provider, receiver=receiver, errors=errors)
     return handler
