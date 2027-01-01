@@ -166,20 +166,18 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
     # Without -m the saved config already holds any model a failed earlier start
     # persisted, so the stamp check still catches the stale prompt on a retry.
     full_model = _full_model_name(model or config.chat.model)
-    project_system = config.project.system if config.project else None
-    # Compared with the recorded choice, so a script that passes the same
-    # --system on every run does not grow the log each time.
-    other_system = bool(args.system_prompt) and args.system_prompt != (
-        saved_prompt_args(
-            manager.log, chat_system_prompt=config.chat.system_prompt
-        ).system_prompt
-        or project_system
-        or "full"
-    )
+    # Repeating the recorded --system changes nothing. One that was never recorded
+    # replaces the prompt once: gptme.toml may have changed since, so its value
+    # does not tell which prompt the conversation has.
+    saved = saved_prompt_args(
+        manager.log, chat_system_prompt=config.chat.system_prompt
+    ).system_prompt
+    other_system = bool(args.system_prompt) and args.system_prompt != saved
     if not other_system and not _prompt_is_stale(
         manager.log, full_model, tool_format, fallback=fallback
     ):
-        if not args.system_prompt and project_system == "full-noexamples":
+        project = config.project
+        if not args.system_prompt and project and project.system == "full-noexamples":
             logger.warning(
                 "System prompt full-noexamples has no effect when resuming an "
                 "existing conversation; the persisted system prompt is kept unchanged"

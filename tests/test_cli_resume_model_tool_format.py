@@ -1048,27 +1048,30 @@ def test_system_flag_on_a_resume_replaces_the_prompt_once(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("project_system", "flag", "replaced"),
+    ("saved_system", "flag", "replaced"),
     [
-        (None, "full", False),
-        (None, "short", True),
         ("short", "short", False),
         ("short", "full", True),
+        ("short", None, False),
+        # Never recorded. gptme.toml says "short" now, but may not have then.
+        (None, "short", True),
+        (None, None, False),
     ],
 )
-def test_system_flag_is_compared_with_the_prompt_the_conversation_has(
-    tmp_path, monkeypatch, project_system, flag, replaced
+def test_system_flag_is_compared_with_the_recorded_one(
+    tmp_path, monkeypatch, saved_system, flag, replaced
 ):
     import gptme.commands.llm as llm_module
     from gptme.commands.resume_prompt import (
         ResumePromptArgs,
         append_cli_resume_prompt,
+        stamp_prompt_args,
     )
     from gptme.config import ProjectConfig
 
     ws, logdir = _start(tmp_path, ANTHROPIC)
     cfg = setup_config_from_cli(workspace=ws, logdir=logdir)
-    cfg.project = ProjectConfig(system=project_system)
+    cfg.project = ProjectConfig(system="short")
     cfg._cli_resume_prompt = ResumePromptArgs(flag)
     calls = []
 
@@ -1079,7 +1082,9 @@ def test_system_flag_is_compared_with_the_prompt_the_conversation_has(
     monkeypatch.setattr(llm_module, "_replacement_prompt", replacement_prompt)
 
     class Manager:
-        log = _stamped_log(ANTHROPIC, "markdown")
+        log = stamp_prompt_args(
+            _stamped_log(ANTHROPIC, "markdown"), ResumePromptArgs(saved_system)
+        )
 
     append_cli_resume_prompt(Manager(), model=None, tool_format="markdown")
     assert [c["system_prompt"] for c in calls] == ([flag] if replaced else [])
