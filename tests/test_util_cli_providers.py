@@ -187,7 +187,10 @@ class TestProvidersTest:
             # Not named: taken for a server without a key, and says so.
             assert result.exit_code == 0, result.output
             assert mock_cls.call_args.kwargs["api_key"] == "default-key"
-            assert "API Key: none ($TEST_PROVIDER_API_KEY is not set)" in result.output
+            assert (
+                "API Key: none ($TEST_PROVIDER_API_KEY is not set), sending a placeholder"
+                in result.output
+            )
 
     def test_successful_connection(self, mock_config, make_provider):
         """Test successful provider connection listing models."""

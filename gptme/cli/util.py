@@ -475,8 +475,9 @@ def providers_test(provider_name: str):
         api_key = config.get_env(env_var)
         key_source = f"${env_var}"
         if not api_key:
+            # What a conversation sends then, as the SDK needs some key
             api_key = "default-key"
-            key_source = f"none (${env_var} is not set)"
+            key_source = f"none (${env_var} is not set), sending a placeholder"
 
     click.echo(f"   API Key: {key_source}")
     click.echo()
