@@ -517,6 +517,20 @@ def restore_checkpoint(
     if record.head_sha == current_sha and decision.kind == "clean_git":
         return f"Already at checkpoint {record.head_sha[:12]} — nothing to restore."
 
+    if not include_dirty:
+        try:
+            overwritten = _overwritten_names(decision.repo_root, record.head_sha)
+        except (subprocess.SubprocessError, UnicodeError, OSError) as exc:
+            raise CheckpointError(
+                f"cannot tell which files a restore would overwrite: {exc}"
+            ) from exc
+        if overwritten:
+            raise CheckpointError(
+                "the checkpoint has older versions of files that git ignores now, "
+                f"and would overwrite them: {name_list(overwritten)}\n"
+                "Move them away first, or pass --include-dirty to discard them."
+            )
+
     result = subprocess.run(
         [GIT_CMD, "reset", "--hard", record.head_sha],
         check=False,
@@ -575,6 +589,39 @@ def _ignore_rules_differ(repo: Path, identifier: str) -> bool:
         return False  # no such checkpoint, so nothing would be restored
     except (subprocess.SubprocessError, UnicodeError, OSError):
         return True  # can't tell, so warn
+
+
+def in_the_way(workspace: Path, name: str) -> str | None:
+    """What exists where ``name`` goes: itself, or a file named like a folder of it."""
+    path = workspace
+    for part in name.split("/"):
+        path = path / part
+        if not os.path.lexists(path):
+            return None
+        if path.is_symlink() or not path.is_dir():
+            break
+    return path.relative_to(workspace).as_posix()
+
+
+def _overwritten_names(repo: Path, sha: str) -> list[str]:
+    """Ignored or untracked files that a reset to ``sha`` overwrites.
+
+    ``sha`` can have such a file from before it was ignored. Git calls the
+    working tree clean then, and ``git reset --hard`` replaces it all the same.
+    """
+    gone = _git(
+        *(repo, "diff", "--cached", "--no-renames", "--name-only", "-z"),
+        *("--diff-filter=D", sha),
+    ).split("\0")
+    found = sorted({path for name in gone if name and (path := in_the_way(repo, name))})
+    names: list[str] = []
+    for start in range(0, len(found), 200):  # a command line has a limit
+        part = found[start : start + 200]
+        listing = _git(
+            *(repo, "--literal-pathspecs", "ls-files", "-z", "--others", "--"), *part
+        )
+        names += [name for name in listing.split("\0") if name]
+    return names
 
 
 def _untracked_names(repo: Path) -> list[str] | None:

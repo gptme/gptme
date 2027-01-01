@@ -563,6 +563,59 @@ def test_checkpoint_in_a_folder_with_a_non_ascii_name(clean_repo, cp1252_locale)
     assert record.workspace == str(repo.resolve())
 
 
+def _ignore_from_now_on(repo, name):
+    _git(repo, "rm", "-rq", name)
+    (repo / ".gitignore").write_text(f"{name}\n")
+    _git(repo, "add", ".gitignore")
+    _git(repo, "commit", "-q", "-m", "ignore it")
+
+
+@pytest.mark.parametrize("now", ["same path", "file for a folder"])
+def test_restore_does_not_overwrite_an_ignored_file(clean_repo, now):
+    """Git calls the tree clean, but the checkpoint has an older version."""
+    old = clean_repo / "conf" / "local [1].cfg"
+    old.parent.mkdir()
+    old.write_text("old\n")
+    _git(clean_repo, "add", ".")
+    _git(clean_repo, "commit", "-q", "-m", "tracked")
+    create_checkpoint(clean_repo)
+    _ignore_from_now_on(clean_repo, "conf")
+    if now == "same path":
+        old.parent.mkdir(exist_ok=True)
+        new = old
+    else:
+        new = clean_repo / "conf"
+    new.write_text("new\n")
+    head = _git(clean_repo, "rev-parse", "HEAD")
+
+    with pytest.raises(CheckpointError, match="would overwrite them: conf"):
+        restore_checkpoint(clean_repo, "1")
+    assert new.read_text() == "new\n"
+    assert _git(clean_repo, "rev-parse", "HEAD") == head
+
+    restore_checkpoint(clean_repo, "1", include_dirty=True)
+    assert old.read_text() == "old\n"
+
+
+def test_restore_swaps_a_tracked_folder_and_file_without_asking(clean_repo):
+    """Nothing untracked is in the way, so nothing can be lost."""
+    (clean_repo / "x").mkdir()
+    (clean_repo / "x" / "y").write_text("old\n")
+    _git(clean_repo, "add", ".")
+    _git(clean_repo, "commit", "-q", "-m", "folder")
+    create_checkpoint(clean_repo)
+    _git(clean_repo, "rm", "-rq", "x")
+    (clean_repo / "x").write_text("a file now\n")
+    _git(clean_repo, "add", ".")
+    _git(clean_repo, "commit", "-q", "-m", "file")
+    create_checkpoint(clean_repo)
+
+    restore_checkpoint(clean_repo, "1")
+    assert (clean_repo / "x" / "y").read_text() == "old\n"
+    restore_checkpoint(clean_repo, "2")
+    assert (clean_repo / "x").read_text() == "a file now\n"
+
+
 # --- CLI ---
 
 

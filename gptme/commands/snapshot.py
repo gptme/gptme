@@ -250,11 +250,9 @@ def cmd_snapshot(ctx: CommandContext) -> None:
             return
 
         sha = args[0]
-        ok = restore(workspace_shadow, sha)
-        if ok:
+        undo = restore(workspace_shadow, sha)
+        if undo is not None:
             print(f"Restored workspace to snapshot {sha}.")
-            # Restoring saves the workspace first, as the newest snapshot.
-            undo = list_snapshots(workspace_shadow, limit=1)[0][0]
             if removed := workspace_shadow.removed_since(undo):
                 print(
                     f"Removed, as the snapshot has no such file: {name_list(removed)}"

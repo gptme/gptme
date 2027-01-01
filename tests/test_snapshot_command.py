@@ -862,16 +862,16 @@ def test_restore_keeps_a_file_that_was_ignored_then(
     workspace, isolated_state_dir, capsys
 ):
     """It existed all along, but the snapshot could not know that."""
-    (workspace / ".gitignore").write_text("*.db\n")
-    names = ["data.db", "a [1].db", "sub/x.db"]
-    (workspace / "sub").mkdir()
+    (workspace / ".gitignore").write_text("*.db\nlogs/\n")
+    names = ["data.db", "a [1].db", "sub/x.db", "logs/a.log", "sub/logs/b/c.log"]
     for name in names:
+        (workspace / name).parent.mkdir(parents=True, exist_ok=True)
         (workspace / name).write_text("rows\n")
     sha = snapshot(init_shadow(workspace), label="before")
     (workspace / ".gitignore").write_text("")
 
     _run_cmd(_make_manager(workspace), f"restore {sha}")
-    assert (workspace / ".gitignore").read_text() == "*.db\n"
+    assert (workspace / ".gitignore").read_text() == "*.db\nlogs/\n"
     for name in names:
         assert (workspace / name).read_text() == "rows\n"
     assert "Removed" not in capsys.readouterr().out

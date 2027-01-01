@@ -24,7 +24,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from .checkpoint import repo_fingerprint
+from .checkpoint import in_the_way, repo_fingerprint
 from .dirs import get_state_dir
 from .util.git_cmd import GIT_CMD
 
@@ -194,7 +194,7 @@ class Shadow:
         without a word. ``tree`` can have such a file from before it was ignored.
         """
         found = {
-            _in_the_way(self.workspace, name) for name in self._missing_from_index(tree)
+            in_the_way(self.workspace, name) for name in self._missing_from_index(tree)
         }
         self._run_for(sorted(path for path in found if path), "add", "-f")
 
@@ -207,7 +207,7 @@ class Shadow:
         gone = [
             name
             for name in self._missing_from_index(previous)
-            if _in_the_way(self.workspace, name) is None
+            if in_the_way(self.workspace, name) is None
         ]
         # Exits with 1 if none of them is ignored.
         ignored = self.run(
@@ -244,18 +244,6 @@ class Shadow:
 
     def initialized(self) -> bool:
         return (self.git_dir / "HEAD").exists()
-
-
-def _in_the_way(workspace: Path, name: str) -> str | None:
-    """What exists where ``name`` goes: itself, or a file named like a folder of it."""
-    path = workspace
-    for part in name.split("/"):
-        path = path / part
-        if not os.path.lexists(path):
-            return None
-        if path.is_symlink() or not path.is_dir():
-            break
-    return path.relative_to(workspace).as_posix()
 
 
 _EXCLUDE_RULES = (
@@ -512,8 +500,10 @@ def _rebuild_snapshot_chain(
     return parent
 
 
-def restore(shadow: Shadow, snapshot_id: str) -> bool:
+def restore(shadow: Shadow, snapshot_id: str) -> str | None:
     """Restore the workspace tree from ``snapshot_id``.
+
+    Returns the short SHA of the snapshot that undoes it, or ``None`` on failure.
 
     Takes a safety snapshot of current state first so restore is reversible.
     Uses ``read-tree --reset -u`` which makes the working tree exactly match
@@ -523,34 +513,34 @@ def restore(shadow: Shadow, snapshot_id: str) -> bool:
     HEAD is intentionally NOT moved; snapshots remain a linear audit log.
     """
     if not shadow.initialized():
-        return False
+        return None
     tree = shadow.run("rev-parse", "--verify", f"{snapshot_id}^{{tree}}", check=False)
     if tree.returncode != 0:
         logger.warning("restore: cannot resolve tree for %s", snapshot_id)
-        return False
+        return None
     target = tree.stdout.strip()
     try:
         shadow.stage_all()
         shadow.stage_overwritten(target)
     except subprocess.CalledProcessError as exc:
         logger.warning("restore: cannot save the workspace first: %s", exc.stderr)
-        return False
+        return None
     safety_sha = snapshot(shadow, label=f"pre-restore-to-{snapshot_id}", stage=False)
     if safety_sha is None:
         logger.warning(
             "restore: safety pre-restore snapshot failed; aborting to protect working tree"
         )
-        return False
+        return None
     result = shadow.run("read-tree", "--reset", "-u", target, check=False)
     if result.returncode != 0:
         logger.warning("restore read-tree failed: %s", result.stderr)
-        return False
+        return None
     try:
         shadow.keep_ignored(safety_sha)
     except subprocess.CalledProcessError as exc:
         # They are in the safety snapshot, and the command names them as removed.
         logger.warning("restore: cannot put ignored files back: %s", exc.stderr)
-    return True
+    return safety_sha
 
 
 def prune(
