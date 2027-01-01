@@ -767,7 +767,7 @@ def video_frames_cmd(
         try:
             subprocess.run(cmd, check=True, capture_output=True, timeout=120)
         except subprocess.CalledProcessError as e:
-            reason = e.stderr.decode(errors="replace").strip()
+            reason = e.stderr.decode(errors="replace").strip() or str(e)
             click.echo(f"Error: ffmpeg failed:\n{reason}", err=True)
             sys.exit(1)
         except subprocess.TimeoutExpired:
