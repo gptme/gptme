@@ -10,12 +10,8 @@ This guide will help you get started with gptme.
    gptme runs commands and edits files on your computer, with your permissions.
    With default confirmation settings at a terminal, it asks before it runs a command
    or changes a file, except for commands that only read, such as ``ls``.
-   It does **not** ask with ``-y`` or ``-n``. Supplying a prompt without a terminal,
-   as in a script, CI or another agent's shell, also skips confirmations when stdin
-   supplies no text. Nonempty piped input follows the interactive path instead;
-   do not rely on scripts asking. Redirecting stdin
-   from an empty file or ``/dev/null`` also disables confirmations for a supplied
-   prompt, even when launched at a terminal. Saved confirmation settings and
+   It does **not** ask with ``-y`` or ``-n``, and not in most scripts, CI jobs and other
+   agents' shells: see :ref:`when-it-asks`. Saved confirmation settings and
    ``GPTME_NO_CONFIRM``/``GPTME_NON_INTERACTIVE`` can also disable asking.
 
    For a first try, use an empty folder or a copy of your files. The folder is only a
@@ -137,10 +133,7 @@ You can also try the :doc:`examples`.
 Quick Examples
 --------------
 
-With the default confirmation settings, the piped examples below still ask before
-running commands when typed at a terminal. Piping stdin alone does not mean
-non-interactive mode. Do not assume the same when launching from a script or
-another agent: see the confirmation warning above.
+Here are some examples to get you started:
 
 .. code-block:: bash
 
@@ -163,6 +156,34 @@ another agent: see the confirmation warning above.
 
     # Resume conversations
     gptme -r
+
+.. _when-it-asks:
+
+When it asks
+------------
+
+This is what happens before a command runs or a file changes when you give gptme a
+prompt on the command line, without ``-y``, ``-n`` or a setting that turns
+confirmations off. "Terminal" means that gptme's output goes to one.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 65 35
+
+   * - How you start it
+     - What gptme does
+   * - At a terminal, also as ``git diff | gptme '...'``, even if the pipe is empty
+     - asks
+   * - Empty pipe, output not to a terminal: ``git diff | gptme '...' > out.txt``
+       without a diff, many scripts and CI jobs
+     - **goes ahead without asking**
+   * - Input from an empty file or ``/dev/null``, even at a terminal
+     - **goes ahead without asking**
+   * - Text in the pipe, output not to a terminal
+     - can't ask, so it declines
+
+Commands that only read can run without asking in every row. In a script, say what
+you want: ``-n`` to go ahead, or ``--tools`` to limit what gptme can use.
 
 .. _subscriptions:
 
