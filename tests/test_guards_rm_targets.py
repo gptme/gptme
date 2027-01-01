@@ -1,5 +1,8 @@
 """The denylist and deletes that take a home folder or the disk. Nothing is run here."""
 
+import os.path
+import time
+
 import pytest
 
 from gptme.guards import denylist
@@ -38,6 +41,55 @@ def test_the_denial_names_the_target() -> None:
 )
 def test_other_ways_to_write_it_are_denied(command: str) -> None:
     assert denylist.detect(command)
+
+
+@pytest.mark.parametrize("target", ["~alice", "~alice/", "~alice/*", "~alice/.."])
+def test_the_home_folder_of_another_user_is_denied(
+    monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    expanduser = os.path.expanduser
+
+    def with_alice(path: str) -> str:
+        return "/srv/alice" if path == "~alice" else expanduser(path)
+
+    monkeypatch.setattr(os.path, "expanduser", with_alice)
+    assert denylist.detect(f"sudo rm -rf {target}")
+    assert denylist.detect("rm -rf ~alice/.cache/x ~alice/build/*") is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sudo -u git rm -r /*",
+        "sudo --user git rm -r ~",
+        "find . -name .git -exec rm -r ~ {} \\;",
+        "find git -exec rm -r ~ {} \\;",
+        "git status; rm -r ~",
+        "git rm -rf *",
+    ],
+)
+def test_the_word_git_does_not_excuse_another_rm(command: str) -> None:
+    assert denylist.detect(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git rm -r *",
+        "cd x && git -C 'my repo' -c a.b=c --no-pager rm -r --cached *",
+        "if true; then sudo git rm -r *; fi",
+        "GIT_DIR=x git rm -r --cached *",
+    ],
+)
+def test_git_rm_is_allowed(command: str) -> None:
+    assert denylist.detect(command) is None
+
+
+@pytest.mark.parametrize("words", ["git -C -C ", "A=b ", "sudo ", "git -c 'a' "])
+def test_many_words_before_git_rm_are_read_quickly(words: str) -> None:
+    start = time.perf_counter()
+    denylist.detect(words * 1000 + "rm -r *")
+    assert time.perf_counter() - start < 5
 
 
 @pytest.mark.parametrize(

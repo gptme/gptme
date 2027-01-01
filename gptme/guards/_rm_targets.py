@@ -12,10 +12,15 @@ if TYPE_CHECKING:
 
 # `--rm` and `a.rm` are no commands; `/bin/rm` and `\rm` are.
 _RM_RE = re.compile(r"(?<![\w.$-])rm(?=[ \t])", re.IGNORECASE)
-_GIT_RE = re.compile(r"\bgit\s(?:[^\n;&|]*\s)?$")
 
 _PIECE = r"""\\.|'[^']*'|"(?:[^"\\]|\\.)*"|[^\s;&|<>()'"\\]"""
 _PIECE_RE = re.compile(_PIECE, re.DOTALL)
+# `git` as the command itself, with its options: not `sudo -u git` or `find .git -exec`.
+_GIT_RE = re.compile(
+    r"(?:^|[\n;&|({])[ \t]*(?:(?:\w+=\S*|sudo|env|time|then|do|else|!)[ \t]+)*git[ \t]+"
+    rf"(?:(?:-[Cc][ \t]+(?:{_PIECE})+|(?!-[Cc][ \t])-\S+)[ \t]+)*$",
+    re.DOTALL,
+)
 # A redirect with its target, or a word. Everything else ends the command.
 _WORD_RE = re.compile(
     rf"[ \t]*(?:(?P<redirect>(?:\d*|&)[<>]+[&|]?[ \t]*(?:{_PIECE})+)"
@@ -49,11 +54,14 @@ def _is_everything(target: str) -> bool:
     """Whether the target is `/`, a home folder, a folder above it, all that is in
     one of them, or a bare `*`."""
     home = posixpath.normpath(os.path.expanduser("~").replace("\\", "/"))
+    homes = [home]
     path = _HOME_VARIABLE_RE.sub(lambda _: home, target)
     if path.startswith("~"):
-        path = os.path.expanduser(path).replace("\\", "/")
-        if re.fullmatch(r"~[^/]*", posixpath.normpath(path)):
-            return True  # the home folder of a user this computer doesn't know
+        # `~name` is somebody's home folder, whether this computer knows them or not.
+        name = path.split("/", 1)[0]
+        owner = os.path.expanduser(name).replace("\\", "/")
+        homes.append(posixpath.normpath(owner))
+        path = owner + path[len(name) :]
     path = path.rstrip("/") or path[:1]
     while _TAKES_ALL_RE.fullmatch(posixpath.basename(path)):
         if path.startswith("*"):
@@ -62,7 +70,9 @@ def _is_everything(target: str) -> bool:
     if not path:
         return False  # an empty name deletes nothing
     path = posixpath.normpath(path)
-    return not path.strip("/") or path == home or home.startswith(path + "/")
+    return not path.strip("/") or any(
+        path == home or home.startswith(path + "/") for home in homes
+    )
 
 
 def _words(cmd: str, pos: int) -> Iterator[tuple[str, int]]:
