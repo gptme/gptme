@@ -112,6 +112,37 @@ def test_not_caught_when_test_passes_without_fix(repo) -> None:
     assert "prove nothing" in fw.render(result)
 
 
+def test_tests_that_skip_without_the_fix_prove_nothing_either_way(repo) -> None:
+    skips = (
+        "import calc\nimport pytest\n\n\n"
+        "@pytest.mark.skipif(calc.add(2, 2) != 4, reason='no fix')\n"
+        "def test_add():\n    pass\n"
+    )
+    root = repo({"calc.py": FIXED, "tests/test_calc.py": skips})
+
+    result = _check(root)
+
+    assert result.verdict == fw.INCONCLUSIVE
+    assert "skipped" in result.note
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="links need a privilege there")
+def test_a_changed_link_is_not_taken_out_and_the_report_says_so(repo) -> None:
+    root = repo({"old.py": BUGGY, "new.py": FIXED})
+    (root / "link.py").symlink_to("old.py")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "link")
+    _git(root, "branch", "-f", "base", "HEAD")
+    (root / "link.py").unlink()
+    (root / "link.py").symlink_to("new.py")
+    repo({"tests/test_calc.py": CATCHES.replace("calc", "link")})
+
+    result = _check(root)
+
+    assert result.verdict == fw.INCONCLUSIVE
+    assert "`link.py`" in result.note
+
+
 @pytest.mark.slow
 def test_fix_broken_skips_the_run_without_fix(repo) -> None:
     wrong = "def test_add():\n    from calc import add\n\n    assert add(2, 2) == 5\n"

@@ -220,6 +220,7 @@ class Reverted:
         self.root, self.base, self.paths = root, base, paths
         self.saved: dict[str, tuple[bytes, os.stat_result] | None] = {}
         self.created_dirs: list[Path] = []
+        self.left: list[str] = []  # submodules and links, still as in the PR
         self._old_handlers: dict[int, object] = {}
 
     def __enter__(self) -> Reverted:
@@ -243,7 +244,8 @@ class Reverted:
     def _revert(self, rel: str) -> None:
         path = self.root / rel
         if path.is_dir() or path.is_symlink():
-            return  # a submodule or a link: leave it alone
+            self.left.append(rel)
+            return
         if path.is_file():
             self.saved[rel] = (path.read_bytes(), path.stat())
         else:
@@ -339,7 +341,7 @@ def check(
             result.note = f"pytest exited {result.head.exit_code} with the fix."
         return result
 
-    with Reverted(root, merge_base, reverted):
+    with Reverted(root, merge_base, reverted) as tree:
         run = run_pytest(root, tests, extra, timeout, fresh=True)
     result.without_fix = run
     if run.exit_code is None:
@@ -352,6 +354,15 @@ def check(
         result.note = (
             "A test that imports a new name at the top of the file cannot fail "
             "for the bug itself. Import it inside the test to let it fail there."
+        )
+    elif run.exit_code == _PYTEST_PASSED and not run.ran_tests:
+        result.verdict = INCONCLUSIVE
+        result.note = "Without the fix, every changed test was skipped."
+    elif run.exit_code == _PYTEST_PASSED and tree.left:
+        result.verdict = INCONCLUSIVE
+        result.note = (
+            "The tests pass, but this submodule or link was not taken out: "
+            + ", ".join(f"`{p}`" for p in tree.left)
         )
     elif run.exit_code == _PYTEST_PASSED:
         result.verdict = NOT_CAUGHT
