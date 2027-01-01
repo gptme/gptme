@@ -972,8 +972,13 @@ See <code class="docutils literal notranslate"><span class="pre">gptme/llm/llm_g
 <span class="sd">    that the entry-point name or import target declared in your pyproject.toml</span>
 <span class="sd">    match the installed package. Test that separately by installing the package</span>
 <span class="sd">    and running ``importlib.metadata.entry_points(group="gptme.providers")``.</span>
+
+<span class="sd">    It also skips the security scan that gptme runs on an installed plugin before</span>
+<span class="sd">    importing it. If gptme logs "Skipping provider plugin" with your package</span>
+<span class="sd">    installed, that scan refused it.</span>
 <span class="sd">    """</span>
     <span class="n">ep</span> <span class="o">=</span> <span class="n">MagicMock</span><span class="p">(</span><span class="n">spec</span><span class="o">=</span><span class="n">importlib</span><span class="o">.</span><span class="n">metadata</span><span class="o">.</span><span class="n">EntryPoint</span><span class="p">)</span>
+    <span class="k">del</span> <span class="n">ep</span><span class="o">.</span><span class="n">dist</span>  <span class="c1"># no installed distribution, so nothing to scan</span>
     <span class="n">ep</span><span class="o">.</span><span class="n">name</span> <span class="o">=</span> <span class="n">plugin</span><span class="o">.</span><span class="n">name</span>
     <span class="n">ep</span><span class="o">.</span><span class="n">load</span><span class="o">.</span><span class="n">return_value</span> <span class="o">=</span> <span class="n">plugin</span>
     <span class="k">return</span> <span class="n">ep</span>
