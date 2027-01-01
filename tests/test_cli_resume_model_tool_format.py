@@ -1553,3 +1553,30 @@ def test_context_regression_ignores_inherited_no_workspace(tmp_path, monkeypatch
     first = _run_cli(tmp_path, "-m", "mock/echo", "hi")
     assert first.returncode == 0, first.stderr
     assert "WORKSPACE-MARKER" in _provider_context(tmp_path)
+
+
+def test_cli_resume_entering_a_profile_with_tools_from_none_keeps_them(tmp_path):
+    """Same, for a conversation that had no profile (and so no profile tools)."""
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    (profiles / "custom.toml").write_text(
+        'name = "custom"\ndescription = "Tools of its own"\ntools = ["read"]\n'
+    )
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi", tools=None)
+    assert first.returncode == 0, first.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+
+    moved = _run_cli(
+        tmp_path,
+        "--agent-profile",
+        "custom",
+        "again",
+        tools=None,
+        extra_env={"GPTME_TOOL_ALLOWLIST": "none"},
+    )
+    assert moved.returncode == 0, moved.stderr
+    assert _saved(logdir)["tools"] == ["read"]
+    resumed = _run_cli(tmp_path, "once more", tools=None)
+    assert resumed.returncode == 0, resumed.stderr
+    assert _saved(logdir)["tools"] == ["read"]
+    assert "## save" not in _provider_context(tmp_path)

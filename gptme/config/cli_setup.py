@@ -349,20 +349,20 @@ def setup_config_from_cli(
         and existing_chat_config
         and agent_profile
     ):
-        # Leaving a profile for one that names no tools: the saved list is the old
+        # Entering a profile that names tools saves them, whatever limits this
+        # run: an environment override must not leave the conversation with no
+        # saved tools (and so the defaults) on the next plain resume.
+        # Leaving a profile for one that names none: the saved list is the old
         # profile's. An identical list typed with --tools is indistinguishable
         # in saved configs and is deliberately treated the same (see usage docs).
         old_name = existing_chat_config.agent_profile
-        old = get_profile(old_name) if old_name and old_name != agent_profile else None
-        if old and old.tools is not None and saved_tools == _saved_form(old.tools):
-            # The profile being entered keeps its own tools, whatever limits this
-            # run: an environment override must not leave the conversation with
-            # no saved tools (and so the defaults) on the next plain resume.
-            new = get_profile(agent_profile)
-            saved_tools = (
-                _saved_form(new.tools) if new and new.tools is not None else None
-            )
-            left_profile_tools = True
+        changed = old_name != agent_profile
+        old = get_profile(old_name) if old_name and changed else None
+        new = get_profile(agent_profile) if changed else None
+        if new and new.tools is not None:
+            saved_tools, left_profile_tools = _saved_form(new.tools), True
+        elif old and old.tools is not None and saved_tools == _saved_form(old.tools):
+            saved_tools, left_profile_tools = None, True
     # TOOL_ALLOWLIST (env or [env]) is documented to accept the same syntax as
     # --tools ("+x", "-x", "none"), so parse it with the same parser. It still
     # ranks below the CLI flag and below a resumed conversation's tools.
