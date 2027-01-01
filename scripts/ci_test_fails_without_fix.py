@@ -326,9 +326,17 @@ def check(
         result.note = "The changed test files ran no test (all skipped or deselected)."
         return result
     if result.head.exit_code != _PYTEST_PASSED:
-        result.verdict = FIX_BROKEN if result.head.exit_code else INCONCLUSIVE
         if result.head.exit_code is None:
+            result.verdict = INCONCLUSIVE
             result.note = f"The run with the fix timed out after {timeout:.0f}s."
+        elif result.head.failed:
+            result.verdict = FIX_BROKEN
+        elif result.head.collection_errors:
+            result.verdict = FIX_BROKEN
+            result.note = "A changed test file doesn't load, so its tests never ran."
+        else:
+            result.verdict = INCONCLUSIVE
+            result.note = f"pytest exited {result.head.exit_code} with the fix."
         return result
 
     with Reverted(root, merge_base, reverted):

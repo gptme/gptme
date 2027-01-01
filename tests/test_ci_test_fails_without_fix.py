@@ -123,6 +123,24 @@ def test_fix_broken_skips_the_run_without_fix(repo) -> None:
     assert result.without_fix is None
 
 
+def test_a_test_file_that_does_not_load_with_the_fix(repo) -> None:
+    root = repo({"calc.py": FIXED, "tests/test_calc.py": "import no_such_module\n"})
+
+    result = _check(root)
+
+    assert result.verdict == fw.FIX_BROKEN
+    assert "doesn't load" in fw.render(result)
+
+
+def test_pytest_that_could_not_start_says_nothing_about_the_fix(repo) -> None:
+    root = repo({"calc.py": FIXED, "tests/test_calc.py": CATCHES})
+
+    result = fw.check(root, "base", pytest_args=["--no-such-option"], timeout=120)
+
+    assert result.verdict == fw.INCONCLUSIVE
+    assert result.note == "pytest exited 4 with the fix."
+
+
 @pytest.mark.slow
 def test_fix_in_a_new_file_is_removed_then_restored(repo) -> None:
     test = (
