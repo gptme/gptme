@@ -225,6 +225,7 @@ class TestModelsTest:
         mock_config = Mock()
         mock_config.get_env.return_value = None
         mock_config.user.models.default = None
+        mock_config.user.providers = []
         with (
             patch("gptme.cli.util.get_config", return_value=mock_config),
             patch(
