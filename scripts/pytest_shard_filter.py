@@ -7,11 +7,15 @@ argument, pytest walks the containing directory and evaluates
 Passing the root directories (``gptme tests scripts``) together with
 ``--shard-file`` avoids that quadratic rescan while collecting the exact same
 set of test files and pruning unrelated directories immediately.
+
+A listed file that the directory walk never reaches (it is outside the roots, or
+its name does not match ``python_files``) is an error: a shard must not pass
+without running it.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
@@ -21,6 +25,7 @@ import pytest
 class _ShardFilterState:
     allowed_files: frozenset[Path]
     allowed_dirs: frozenset[Path]
+    collected: set[Path] = field(default_factory=set)
 
 
 _STATE_KEY = pytest.StashKey[_ShardFilterState | None]()
@@ -98,3 +103,21 @@ def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool 
     if collection_path.is_dir():
         return resolved not in state.allowed_dirs
     return resolved not in state.allowed_files
+
+
+def pytest_collectstart(collector: pytest.Collector) -> None:
+    # Modules, not test items: a module may skip itself while it is imported.
+    state = collector.config.stash.get(_STATE_KEY, None)
+    if state is not None and isinstance(collector, pytest.Module):
+        state.collected.add(collector.path.resolve())
+
+
+def pytest_collection_modifyitems(config: pytest.Config) -> None:
+    state = config.stash.get(_STATE_KEY, None)
+    if state is None:
+        return
+    missing = sorted(map(str, state.allowed_files - state.collected))
+    if missing:
+        raise pytest.UsageError(
+            f"--shard-file entries were not collected: {', '.join(missing)}"
+        )

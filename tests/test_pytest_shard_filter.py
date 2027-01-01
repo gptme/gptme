@@ -16,7 +16,7 @@ def _run_pytest(
     *,
     extra_env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    env = {**os.environ}
+    env = {**os.environ, "PYTEST_ADDOPTS": ""}
     existing = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = f"{ROOT}{os.pathsep}{existing}" if existing else str(ROOT)
     if extra_env:
@@ -162,6 +162,31 @@ def test_shard_filter_fails_closed_on_empty_or_missing_file(tmp_path: Path) -> N
     assert "not found" in res_missing.stderr
 
 
+def test_shard_filter_fails_closed_on_a_file_it_never_reaches(tmp_path: Path) -> None:
+    repo = _create_mini_repo(tmp_path)
+    (repo / "tests" / "helper.py").write_text("def test_x(): pass\n", encoding="utf-8")
+    (repo / "tests" / "test_skips_itself.py").write_text(
+        "import pytest\n\npytest.importorskip('no_such_module')\n", encoding="utf-8"
+    )
+    shard_file = repo / "shard.txt"
+    args = ["-p", "scripts.pytest_shard_filter", f"--shard-file={shard_file}"]
+    args += ["-q", "--no-cov", "tests"]
+    listed = "tests/test_alpha.py\ntests/test_skips_itself.py\n"
+
+    shard_file.write_text(listed, encoding="utf-8")
+    res = _run_pytest(repo, args)
+    assert res.returncode == 0, res.stdout + res.stderr
+
+    # Outside the roots, and a name that pytest doesn't collect from a directory.
+    for unreached in ("pkg/sub/test_nested.py", "tests/helper.py"):
+        shard_file.write_text(f"{listed}{unreached}\n", encoding="utf-8")
+        for workers in ([], ["-n", "2"]):
+            res = _run_pytest(repo, [*args, *workers])
+            assert res.returncode == 4, res.stdout + res.stderr
+            assert "were not collected" in res.stdout + res.stderr
+            assert Path(unreached).name in res.stdout + res.stderr
+
+
 def test_make_test_dry_run_with_shard_file() -> None:
     env = {
         k: v
@@ -196,3 +221,5 @@ def test_make_test_dry_run_with_shard_file() -> None:
     assert (
         "-p scripts.pytest_shard_filter --shard-file=shard-files.txt" in sharded.stdout
     )
+    # Every process started by a test would inherit it.
+    assert "PYTHONPATH" not in sharded.stdout
