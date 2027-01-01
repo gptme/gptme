@@ -498,7 +498,23 @@ def _describe_oauth_error(error: Exception) -> str:
         return f"MCP OAuth failed: {error}"
     if isinstance(error, OSError):
         return f"MCP OAuth could not use its token file: {error}"
+    if isinstance(error, MCPOAuthError):
+        return f"MCP OAuth failed: {error}"
     return str(error)
+
+
+def _oauth_failure_message(
+    server_name: str | None, error: Exception, headers: dict[str, str] | None
+) -> str:
+    """Name the server that failed to sign in.
+
+    The recorded-cause paths below build the message themselves instead of
+    letting ``connect()`` wrap the exception, so they must add the server name
+    here: with several HTTP servers, an unprefixed "needs authorization" does
+    not tell the user which one to sign in to.
+    """
+    prefix = f"{server_name}: " if server_name else ""
+    return prefix + _refused_headers_note(error, headers) + _describe_oauth_error(error)
 
 
 def _diagnose_http_auth_failure(
@@ -1290,8 +1306,7 @@ class MCPClient:
             )
             if oauth_error is not None:
                 raise RuntimeError(
-                    _refused_headers_note(oauth_error, headers)
-                    + _describe_oauth_error(oauth_error)
+                    _oauth_failure_message(self._server_name, oauth_error, headers)
                 ) from None
             tls_message = await asyncio.to_thread(_diagnose_https_tls_failure, url)
             if tls_message:
@@ -1327,8 +1342,7 @@ class MCPClient:
                 )
             ):
                 raise RuntimeError(
-                    _refused_headers_note(oauth_error, headers)
-                    + _describe_oauth_error(oauth_error)
+                    _oauth_failure_message(self._server_name, oauth_error, headers)
                 ) from None
             raise
 
