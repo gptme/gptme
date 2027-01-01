@@ -431,6 +431,79 @@ def test_diff_survives_an_unreadable_file_name(clean_repo, capsys, surface):
 
 
 @pytest.mark.parametrize("surface", ["cli", "chat"])
+def test_restore_names_the_untracked_files_it_deletes(clean_repo, capsys, surface):
+    create_checkpoint(clean_repo)
+    # The checkpoint does not ignore secret.env yet, so restoring it deletes that too.
+    (clean_repo / ".gitignore").write_text("secret.env\n")
+    _git(clean_repo, "add", ".gitignore")
+    _git(clean_repo, "commit", "-qm", "ignore")
+    (clean_repo / "secret.env").write_text("x\n")
+    (clean_repo / "scratch").mkdir()
+    (clean_repo / "scratch" / "né w.py").write_text("x = 1\n", encoding="utf-8")
+    nested = clean_repo / "nested"
+    nested.mkdir()
+    _git(nested, "init", "-q")
+
+    out, err = _checkpoint(surface, clean_repo, capsys, "restore", "1")
+    assert "also deletes untracked files: scratch/né w.py\n" in out + err
+    assert "ignored now can be deleted too" in out + err
+    assert (clean_repo / "scratch" / "né w.py").exists()
+
+    out, _ = _checkpoint(surface, clean_repo, capsys, "restore", "1", "--include-dirty")
+    assert "Deleted untracked files: scratch/né w.py, secret.env\n" in out
+    assert not (clean_repo / "scratch").exists()
+    assert not (clean_repo / "secret.env").exists()
+    # git clean -fd keeps a repository of its own, so it is not named.
+    assert (nested / ".git").is_dir()
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="needs a file name that is not text"
+)
+def test_restore_says_when_it_cannot_list_untracked_files(clean_repo):
+    create_checkpoint(clean_repo)
+    unreadable = os.fsencode(clean_repo) + b"/caf\xe9"
+    with open(unreadable, "wb"):
+        pass
+    with pytest.raises(CheckpointError, match="could not be listed"):
+        restore_checkpoint(clean_repo, "1")
+    assert os.path.exists(unreadable)
+    message = restore_checkpoint(clean_repo, "1", include_dirty=True)
+    assert "could not be listed" in message
+    assert not os.path.exists(unreadable)
+
+
+def test_restore_names_no_files_when_it_deletes_none(clean_repo):
+    create_checkpoint(clean_repo)
+    (clean_repo / "README.md").write_text("edited\n")
+    for identifier in ("1", "99"):
+        with pytest.raises(CheckpointError, match="--include-dirty") as exc:
+            restore_checkpoint(clean_repo, identifier)
+        assert "delete" not in str(exc.value)
+    assert "ntracked" not in restore_checkpoint(clean_repo, "1", include_dirty=True)
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="needs a folder whose files cannot be deleted",
+)
+def test_restore_that_fails_halfway_names_what_it_deleted(clean_repo):
+    create_checkpoint(clean_repo)
+    (clean_repo / "gone.txt").write_text("x\n")
+    locked = clean_repo / "locked"
+    locked.mkdir()
+    (locked / "kept.txt").write_text("x\n")
+    locked.chmod(0o500)
+    try:
+        with pytest.raises(CheckpointError, match="git clean -fd failed") as exc:
+            restore_checkpoint(clean_repo, "1", include_dirty=True)
+    finally:
+        locked.chmod(0o700)
+    assert str(exc.value).endswith("Deleted untracked files: gone.txt")
+    assert (locked / "kept.txt").exists()
+
+
+@pytest.mark.parametrize("surface", ["cli", "chat"])
 def test_create_says_uncommitted_changes_are_not_saved(dirty_repo, capsys, surface):
     out, err = _checkpoint(surface, dirty_repo, capsys, "create")
     assert "without them" in out + err

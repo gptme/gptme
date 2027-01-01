@@ -484,11 +484,25 @@ def restore_checkpoint(
     elif decision.kind == "dirty_git" and include_dirty:
         pass
     elif decision.kind == "dirty_git":
-        raise CheckpointError(
+        message = (
             "workspace has uncommitted changes — it is not safe to restore "
             "a checkpoint without --include-dirty. Commit or stash your "
             "changes first, or pass --include-dirty to discard them."
         )
+        untracked = _untracked_names(decision.repo_root) if decision.repo_root else None
+        if untracked is None:
+            message += (
+                "\nThat also deletes any untracked files; they could not be listed."
+            )
+        # A name that ends in "/" is a repository of its own, which is kept.
+        elif doomed := [name for name in untracked if not name.endswith("/")]:
+            message += f"\nThat also deletes untracked files: {_name_list(doomed)}"
+        if decision.repo_root and _ignore_rules_differ(decision.repo_root, identifier):
+            message += (
+                "\nThe checkpoint has other .gitignore rules, so files that are "
+                "ignored now can be deleted too."
+            )
+        raise CheckpointError(message)
     else:
         raise CheckpointError(
             f"cannot restore checkpoint in {decision.kind} workspace: {decision.reason}"
@@ -515,9 +529,13 @@ def restore_checkpoint(
             f"git reset --hard failed: {result.stderr.strip() or 'unknown error'}"
         )
 
+    deleted_note = ""
     if include_dirty:
         # git reset --hard does not remove untracked files; clean them up so the
         # workspace is truly restored to the checkpointed state.
+        # List them only now: the checkpoint may have other ignore rules than the
+        # commit we came from, and git clean follows the checkpoint's.
+        untracked = _untracked_names(decision.repo_root)
         clean = subprocess.run(
             [GIT_CMD, "clean", "-fd"],
             check=False,
@@ -525,19 +543,61 @@ def restore_checkpoint(
             capture_output=True,
             text=True,
         )
+        if untracked is None:
+            deleted_note = "\n  Deleted any untracked files; they could not be listed"
+        elif deleted := [
+            name for name in untracked if not os.path.lexists(decision.repo_root / name)
+        ]:
+            deleted_note = f"\n  Deleted untracked files: {_name_list(deleted)}"
         if clean.returncode != 0:
+            # It can have deleted some files before it failed.
             raise CheckpointError(
                 f"git clean -fd failed: {clean.stderr.strip() or 'unknown error'}"
+                f"{deleted_note}"
             )
 
     return (
         f"Restored to checkpoint {record.head_sha[:12]} "
         f"(session={record.session_id})\n"
         f"  Reset HEAD from {current_sha[:12]} -> {record.head_sha[:12]}"
+        f"{deleted_note}"
     )
 
 
-def untracked_note(workspace: str | Path, limit: int = 10) -> str:
+def _ignore_rules_differ(repo: Path, identifier: str) -> bool:
+    """Whether restoring the checkpoint changes a ``.gitignore``."""
+    try:
+        sha = _resolve_checkpoint(repo, identifier).head_sha
+        return bool(
+            _git(repo, "diff", "--name-only", sha, "--", ":(glob)**/.gitignore")
+        )
+    except CheckpointError:
+        return False  # no such checkpoint, so nothing would be restored
+    except (subprocess.SubprocessError, UnicodeError, OSError):
+        return True  # can't tell, so warn
+
+
+def _untracked_names(repo: Path) -> list[str] | None:
+    """Files that are neither tracked nor ignored, or ``None`` if git can't say."""
+    try:
+        # -z: without it git quotes names such as "café.py"
+        listing = _git(repo, "ls-files", "-z", "--others", "--exclude-standard")
+    except (subprocess.SubprocessError, UnicodeError, OSError):
+        return None
+    return [name for name in listing.split("\0") if name]
+
+
+def _name_list(names: list[str], limit: int = 10) -> str:
+    """Join file names for a message, without control characters."""
+    shown = [
+        "".join(char if char.isprintable() else "?" for char in name)
+        for name in names[:limit]
+    ]
+    more = f" and {len(names) - limit} more" if len(names) > limit else ""
+    return ", ".join(shown) + more
+
+
+def untracked_note(workspace: str | Path) -> str:
     """Name the files :func:`diff_checkpoint` leaves out, or return ``""``.
 
     ``git diff`` does not show untracked files. A checkpoint doesn't record which
@@ -545,22 +605,16 @@ def untracked_note(workspace: str | Path, limit: int = 10) -> str:
     """
     try:
         repo = _find_repo_root(Path(workspace).expanduser().resolve())
+    except (subprocess.SubprocessError, UnicodeError, OSError):
+        names = None
+    else:
         if repo is None:
             return ""
-        # -z: without it git quotes names such as "café.py"
-        listing = _git(repo, "ls-files", "-z", "--others", "--exclude-standard")
-    except (subprocess.SubprocessError, UnicodeError, OSError):
+        names = _untracked_names(repo)
+    if names is None:
         # The diff itself is fine, so don't fail over a note about it
         return "Untracked files are not in the diff and could not be listed."
-    names = [
-        "".join(char if char.isprintable() else "?" for char in name)
-        for name in listing.split("\0")
-        if name
-    ]
-    if not names:
-        return ""
-    more = f" and {len(names) - limit} more" if len(names) > limit else ""
-    return f"Untracked files, not in the diff: {', '.join(names[:limit])}{more}"
+    return f"Untracked files, not in the diff: {_name_list(names)}" if names else ""
 
 
 def diff_checkpoint(workspace: str | Path, identifier: str) -> str:

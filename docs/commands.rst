@@ -490,7 +490,7 @@ Requires a git workspace to be configured for the session (``--workspace``).
    /checkpoint list                    # List all recorded checkpoints
    /checkpoint diff <id>               # Diff current state vs a checkpoint
    /checkpoint restore <id>                    # Restore workspace to a checkpoint
-   /checkpoint restore <id> --include-dirty    # Restore even with uncommitted changes (discards them)
+   /checkpoint restore <id> --include-dirty    # Restore even with uncommitted changes (discards them, deletes untracked files)
 
 The ``<id>`` can be a checkpoint number (1-based index) from ``/checkpoint list`` or a HEAD SHA prefix.
 

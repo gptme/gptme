@@ -808,6 +808,24 @@ def test_unreadable_file_fails_the_snapshot_instead_of_escaping(
 
 
 @_UNREADABLE_IS_UNREADABLE
+def test_failed_staging_leaves_no_placeholder_behind(workspace, isolated_state_dir):
+    shadow = init_shadow(workspace)
+    before = shadow.run("ls-files").stdout
+    _git_init(workspace / "app")
+    unreadable = workspace / "secret.txt"
+    unreadable.write_text("nope\n")
+    unreadable.chmod(0o000)
+    try:
+        # Git names the repository first, and the unreadable file on the retry.
+        with pytest.raises(subprocess.CalledProcessError) as exc:
+            shadow.stage_all()
+    finally:
+        unreadable.chmod(0o644)
+    assert "secret.txt" in exc.value.stderr
+    assert shadow.run("ls-files").stdout == before
+
+
+@_UNREADABLE_IS_UNREADABLE
 def test_diff_reports_a_workspace_it_cannot_read(workspace, isolated_state_dir, capsys):
     """The ``/snapshot diff`` staging error is printed, not raised."""
     shadow = init_shadow(workspace)
