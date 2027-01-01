@@ -62,6 +62,27 @@ def test_the_home_folder_of_another_user_is_denied(
     assert denylist.detect("rm -rf ~alice/.cache/x ~alice/build/*") is None
 
 
+@pytest.mark.parametrize("own", ["/root", "/srv/sam"])
+def test_full_paths_of_home_folders_are_denied_for_every_user(
+    monkeypatch: pytest.MonkeyPatch, own: str
+) -> None:
+    monkeypatch.setenv("HOME", own)
+    monkeypatch.setenv("USERPROFILE", own)
+    for target in [
+        "/home",
+        "/home/*",
+        "/home/bob",
+        "/home/bob/*",
+        "/Users/bob/",
+        "/root",
+    ]:
+        assert denylist.detect(f"rm -rf build {target}"), target
+    allowed = (
+        "/home/bob/build /Users/bob/x/* /root/.cache /rootfs /homes/x /srv/samantha"
+    )
+    assert denylist.detect(f"rm -rf {allowed}") is None
+
+
 @pytest.mark.parametrize(
     "command",
     [
@@ -121,7 +142,7 @@ def test_many_words_before_git_rm_are_read_quickly(words: str) -> None:
         "rm -rf ~/.cache/thumbnails/*",
         'rm -rf "$HOME/projects/site/node_modules"',
         "rm -rf ~/projects/*/node_modules",
-        "rm -rf /home/sam/.cache /home/samantha /tmp/home",
+        "rm -rf /home/sam/.cache /home/samantha/build /tmp/home /srv/home/x",
         "rm -rf $HOMEWORK ${HOME}work",
         "rm -rf -- build # not ~ of course",
         "rm -rf build && ls ~",

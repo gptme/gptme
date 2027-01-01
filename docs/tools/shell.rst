@@ -131,10 +131,10 @@ specific command-text patterns, not every equivalent spelling:
 
 - ``git add .`` / ``git add -A`` / ``git commit -a`` — bulk staging
 - Destructive git: ``git reset --hard``, ``git clean -f``, ``git push -f``
-- A recursive ``rm`` (``-rf``, ``-fr``, ``-r -f``, ``--recursive``) of ``/``, your
-  home folder (``~``, ``$HOME`` or its full path), a folder above it, everything in
-  one of them (``~/*``), or a bare ``*``, also as one of several targets:
-  ``rm -rf build ~/``. Anything more specific, such as ``rm -rf *.tmp`` or
+- A recursive ``rm`` (``-rf``, ``-fr``, ``-r -f``, ``--recursive``) of ``/``, a
+  home folder (``~``, ``$HOME``, or a full path such as ``/home/bob``, also another
+  user's), a folder above it, everything in one of them (``~/*``), or a bare ``*``,
+  also as one of several targets: ``rm -rf build ~/``. Anything more specific, such as ``rm -rf *.tmp`` or
   ``rm -rf ~/.cache/thumbnails``, reaches the confirmation prompt.
 - ``chmod 777``
 - ``pkill`` / ``killall``

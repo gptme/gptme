@@ -33,6 +33,8 @@ _WORD_RE = re.compile(
 _HOME_VARIABLE_RE = re.compile(r"\$(?:HOME(?!\w)|\{HOME(?::?[?=-][^}]*)?\})")
 # `~` or `~name`, up to the first slash. With any other character it is an ordinary name.
 _TILDE_RE = re.compile(r"~[\w.+-]*(?=/|\Z)")
+# Home folders by where they are. As root, `~` is not where the users' files are.
+_ANY_HOME_RE = re.compile(r"/root|/(?:home|Users)(?:/[^/]+)?")
 # `*`, `.*`, `.[!.]*`: a last part that takes everything in the folder.
 # Not `*~` or `.#*`, the backup and lock files of an editor.
 _TAKES_ALL_RE = re.compile(r"[.?!^\[\]]*\*[.?!^\[\]*]*")
@@ -135,9 +137,9 @@ def _is_everything(target: str) -> bool:
     if not path:
         return False  # an empty name deletes nothing
     path = posixpath.normpath(path)
-    return not path.strip("/") or any(
-        path == home or home.startswith(path + "/") for home in homes
-    )
+    if not path.strip("/") or _ANY_HOME_RE.fullmatch(path):
+        return True
+    return any(path == home or home.startswith(path + "/") for home in homes)
 
 
 def _words(cmd: str, pos: int) -> Iterator[tuple[str, int]]:
