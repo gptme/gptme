@@ -819,9 +819,6 @@ def test_cancel_kills_watched_process(tmp_path: Path):
     out = _watch_cli("run sleep 30", tmp_path)
     wid = out.content.split()[2]
     w = next(w for w in _record_all() if w.kind == "run")
-    deadline = time.time() + 5
-    while w.proc is None and time.time() < deadline:
-        time.sleep(0.02)
     assert w.proc is not None and w.proc.poll() is None
     _watch_cli(f"cancel {wid}", tmp_path)
     deadline = time.time() + 5

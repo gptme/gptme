@@ -22,7 +22,8 @@ import subprocess
 import threading
 import time
 from collections import deque
-from collections.abc import Generator
+from collections.abc import Callable, Generator
+from concurrent.futures import Future
 from contextvars import copy_context
 from dataclasses import dataclass, field
 from itertools import groupby
@@ -707,12 +708,6 @@ class _StreamLines:
             self.buffer.clear()
 
 
-def _start_stream(watch: Watch, command: str) -> None:
-    proc = _start(watch, command, stderr=subprocess.DEVNULL, bufsize=1)
-    if proc is not None:
-        _poll_stream(watch, proc)
-
-
 def _poll_stream(watch: Watch, proc: subprocess.Popen[str]) -> None:
     """Each stdout line is an event; process exit ends the watch.
 
@@ -833,12 +828,6 @@ def _poll_stream(watch: Watch, proc: subprocess.Popen[str]) -> None:
         _kill_proc(proc)
     _stop_reader()
     _fire(watch, f"stream ended (rc={proc.returncode})")
-
-
-def _start_run(watch: Watch, command: str) -> None:
-    proc = _start(watch, command)
-    if proc is not None:
-        _poll_run(watch, proc)
 
 
 def _poll_run(watch: Watch, proc: subprocess.Popen[str]) -> None:
@@ -1031,17 +1020,52 @@ def _poll_tmux(
         watch.cancel_event.wait(timeout=0.5)
 
 
-def _spawn(watch: Watch, target, *args) -> "Message":
+def _start_and_poll(
+    watch: Watch,
+    started: "Future[None]",
+    poll: Callable[[Watch, subprocess.Popen[str]], None],
+    command: str,
+    **kwargs,
+) -> None:
+    """Start the command of a `run` or `stream`, say how that went, and follow it."""
+    try:
+        proc = _start(watch, command, **kwargs)
+    except BaseException as exc:
+        started.set_exception(exc)
+        return
+    started.set_result(None)
+    if proc is not None:
+        poll(watch, proc)
+
+
+def _spawn(
+    watch: Watch, target, *args, started: "Future[None] | None" = None, **kwargs
+) -> "Message":
+    """Arm a watch on a thread of its own.
+
+    With ``started``, wait until the command runs. If it can't start, raise the
+    error here and forget the watch, instead of calling it armed.
+    """
     context = copy_context()
+    if started is not None:
+        args = (started, *args)
     t = threading.Thread(
-        target=context.run, args=(_watch_thread, watch, target, *args), daemon=True
+        target=context.run,
+        args=(_watch_thread, watch, target, *args),
+        kwargs=kwargs,
+        daemon=True,
     )
     watch.thread = t
     try:
         _register(watch)
         t.start()
-    except BaseException:  # Ctrl-C while arming: leave nothing half started
+        if started is not None:
+            started.result()
+    except BaseException as exc:  # also Ctrl-C: leave nothing half started
         _cancel(watch)
+        if isinstance(exc, Exception):
+            with _watches_lock:
+                _watches.pop(watch.id, None)
         raise
     return Message(
         "system",
@@ -1053,9 +1077,9 @@ def _spawn(watch: Watch, target, *args) -> "Message":
     )
 
 
-def _watch_thread(watch: Watch, target, *args) -> None:
+def _watch_thread(watch: Watch, target, *args, **kwargs) -> None:
     try:
-        target(watch, *args)
+        target(watch, *args, **kwargs)
     except Exception as exc:
         if not watch.cancelled:
             try:
@@ -1611,7 +1635,18 @@ def _watch(
         if verb == "until":
             every = _parse_duration(opts.get("every", "30s"))
             return _spawn(w, _poll_until, command, every)
-        return _spawn(w, _start_run if verb == "run" else _start_stream, command)
+        started: Future[None] = Future()
+        if verb == "run":
+            return _spawn(w, _start_and_poll, _poll_run, command, started=started)
+        return _spawn(
+            w,
+            _start_and_poll,
+            _poll_stream,
+            command,
+            started=started,
+            stderr=subprocess.DEVNULL,
+            bufsize=1,
+        )
 
     if verb == "tmux":
         opts, positional = _parse_opts(rest, _watch_opt_names_for(verb))

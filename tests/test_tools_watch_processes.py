@@ -27,6 +27,7 @@ def _stop_all() -> Generator[None, None, None]:
         if w.thread is not None:
             w.thread.join(timeout=2)
     watch._watches.clear()
+    watch._pending_deliveries.clear()
 
 
 def _watch(args: str) -> Message:
@@ -163,6 +164,48 @@ def test_ctrl_c_before_the_thread_starts_leaves_no_armed_watch(
     assert w.status == "cancelled"
     assert w.proc is None
     w.thread = None  # never started, so the fixture can't join it
+
+
+@pytest.mark.parametrize("verb", ["run", "stream"])
+def test_a_command_that_cannot_start_is_not_called_armed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verb: str
+):
+    """E.g. the workspace was deleted: the error comes at once, as a tool error."""
+    monkeypatch.setattr(watch, "current_workspace", lambda: tmp_path / "deleted")
+    with pytest.raises(FileNotFoundError):
+        _watch(f"{verb} sleep 60")
+    assert not watch._watches
+    assert not watch.take_queued_watch_events(None)
+
+
+@pytest.mark.parametrize("verb", ["run", "stream"])
+def test_ctrl_c_while_the_command_starts_stops_it(
+    monkeypatch: pytest.MonkeyPatch, verb: str
+):
+    """Ctrl-C ends the wait for the start; the command may come up after it."""
+    started: list[subprocess.Popen] = []
+    interrupted = threading.Event()
+    popen = subprocess.Popen
+
+    def slow_popen(*args, **kwargs):
+        assert interrupted.wait(timeout=5)
+        proc = popen(*args, **kwargs)
+        started.append(proc)
+        return proc
+
+    def interrupted_result(self, timeout=None):
+        interrupted.set()
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(watch.subprocess, "Popen", slow_popen)
+    monkeypatch.setattr(watch.Future, "result", interrupted_result)
+    with pytest.raises(KeyboardInterrupt):
+        _watch(f"{verb} sleep 60")
+    (w,) = watch._watches.values()
+    assert w.status == "cancelled"
+    assert w.thread is not None
+    w.thread.join(timeout=5)
+    assert all(proc.poll() is not None for proc in started), "still running"
 
 
 def _leaving_command(pidfile: Path, code: int = 0) -> str:
