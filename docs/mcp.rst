@@ -388,7 +388,12 @@ including dynamic client registration and token refresh:
   one that cannot open a browser, for as long as the server accepts the refresh,
 - a read-only cache (a read-only mount, or a folder this user cannot write) still
   serves a valid token; renewing one there fails with an error naming the folder,
-  before the refresh token is spent.
+  before the refresh token is spent,
+- a cache file that briefly fails to read (a disk or network-mount error) is read
+  again; if it keeps failing, the request fails with an error saying so, and the
+  cache is left unchanged instead of starting a new sign-in. This does not mean
+  its tokens are still valid: once the file is readable, the next request reuses
+  a newer sign-in saved by another session, or asks for a new one if needed.
 
 An ``Authorization`` value in ``[mcp.servers.headers]`` always wins over the
 flow, so existing static-token setups keep working unchanged. Set

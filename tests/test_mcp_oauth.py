@@ -359,9 +359,16 @@ def test_connect_enables_oauth_when_no_authorization_header_is_set(
 
 
 @pytest.mark.slow
+# A header value must not be a substring of the server name (or of the note
+# naming the server): the leak assertion below checks the value is absent.
 @pytest.mark.parametrize(
     "headers",
-    [{}, {"X-Api-Key": "wrong-secret"}, {"X-Tenant": "acme"}, {"User-Agent": "demo"}],
+    [
+        {},
+        {"X-Api-Key": "wrong-secret"},
+        {"X-Tenant": "acme"},
+        {"User-Agent": "demo-agent"},
+    ],
 )
 @pytest.mark.parametrize("challenge", [401, 403])
 @pytest.mark.parametrize("register_ok", [True, False])
@@ -538,6 +545,54 @@ def test_connect_oauth_exception_does_not_blame_configured_headers(
         client.close()
 
 
+def test_recorded_oauth_error_names_its_server(monkeypatch: pytest.MonkeyPatch):
+    """The recorded-cause branch must name the server that needs a sign-in.
+
+    The transport re-raises the handler's own exception, so it lands in the
+    ``except Exception`` branch of ``_initialize_http_connection``. The
+    RuntimeError built there is not an ``MCPOAuthError``, so ``connect()``
+    re-raises it unchanged: without the server name in that branch, a user with
+    several HTTP servers cannot tell which one to authorize.
+    """
+    import gptme.mcp.client as client_module
+    from gptme.config.models import MCPServerConfig
+
+    error = OAuthLoginUnavailable("cannot open a browser")
+
+    class _Handler:
+        provider = object()
+        last_error = error
+
+        def close(self) -> None:
+            pass
+
+    class _RaisingTransport:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            raise error
+
+        async def __aexit__(self, *exc_info) -> bool:
+            return False
+
+    monkeypatch.setattr(
+        client_module, "build_oauth_provider", lambda *a, **kw: _Handler()
+    )
+    monkeypatch.setattr(client_module, "streamablehttp_client", _RaisingTransport)
+    server = MCPServerConfig(name="tenant-a", url=URL)
+    client = _client_with_server(server, monkeypatch)
+    try:
+        with pytest.raises(RuntimeError) as excinfo:
+            client.connect("tenant-a")
+        message = str(excinfo.value)
+        assert message.startswith("tenant-a: "), message
+        assert "MCP OAuth failed: cannot open a browser" in message, message
+        assert client._oauth_provider is None
+    finally:
+        client.close()
+
+
 def test_initialize_budget_allows_a_browser_round_trip():
     import httpx
 
@@ -700,18 +755,29 @@ def test_replacing_registration_discards_old_tokens(tmp_path: Path):
 
 
 def _fail_next_read(
-    monkeypatch: pytest.MonkeyPatch, path: Path, err: OSError | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    path: Path,
+    err: OSError | None = None,
+    times: int | None = None,
 ) -> None:
-    """Make the next read of ``path`` raise EIO (or ``err``), as a flaky disk would."""
+    """Make the next read of ``path`` raise EIO (or ``err``), as a flaky disk would.
+
+    An EIO fails every attempt of that read unless ``times`` says otherwise:
+    storage reads again after one, and a single failure would not be seen.
+    """
     from pathlib import Path as _Path
 
+    from gptme.mcp import oauth
+
+    if times is None:
+        times = 1 if err else oauth._READ_ATTEMPTS
     real = _Path.read_text
-    failed = False
+    left = times
 
     def read_text(self, *args, **kwargs):
-        nonlocal failed
-        if self == path and not failed:
-            failed = True
+        nonlocal left
+        if self == path and left:
+            left -= 1
             raise err or OSError(5, "Input/output error")
         return real(self, *args, **kwargs)
 
@@ -775,14 +841,40 @@ def test_unreadable_token_file_is_replaced_not_stuck(
     asyncio.run(run())
 
 
-def test_read_error_on_get_still_means_no_credentials(
+def test_read_error_on_get_is_not_no_credentials(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
+    """A file this user may not read holds no sign-in; a failing disk may."""
     path = tmp_path / "t.json"
     storage = FileTokenStorage(path)
     asyncio.run(storage.set_tokens(_token()))
-    _fail_next_read(monkeypatch, path)
+    _fail_next_read(monkeypatch, path, PermissionError(13, "Permission denied"))
     assert asyncio.run(storage.get_tokens()) is None
+    _fail_next_read(monkeypatch, path)
+    with pytest.raises(OSError, match="could not be read") as failed:
+        asyncio.run(storage.get_tokens())
+    assert failed.value.filename == str(path)
+
+
+def test_brief_read_error_is_read_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """One failed read is often gone by the next: it neither drops nor fails."""
+
+    async def run() -> None:
+        path = tmp_path / "t.json"
+        storage = FileTokenStorage(path)
+        await storage.set_client_info(_client_info())
+        await storage.set_tokens(_token("old"))
+        _fail_next_read(monkeypatch, path, times=1)
+        stored = await storage.get_tokens()
+        assert stored is not None and stored.access_token == "old"
+        _fail_next_read(monkeypatch, path, times=1)
+        await storage.set_tokens(_token("refreshed"))
+        stored = await FileTokenStorage(path).get_tokens()
+        assert stored is not None and stored.access_token == "refreshed"
+
+    asyncio.run(run())
 
 
 def test_token_file_is_fsynced_before_it_replaces_the_old_one(
