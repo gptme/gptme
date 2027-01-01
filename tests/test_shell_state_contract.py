@@ -204,6 +204,25 @@ def test_variables_do_not_reach_the_log(
     assert logged.split("\n")[0] not in state.hex()
 
 
+def test_a_foreground_path_without_any_tools(foreground: ShellSession) -> None:
+    foreground.run("X=1; export PATH=/nonexistent", output=False)
+    assert _run_in_background('builtin printf "%s|" "$X" "$PATH"') == (
+        "1|/nonexistent|",
+        "",
+    )
+
+
+@pytest.mark.parametrize("out", ["", "end\nof\nvariables", "6\nend", "6x\nend"])
+def test_a_job_starts_when_the_variables_cannot_be_read(
+    foreground: ShellSession, monkeypatch: pytest.MonkeyPatch, out: str
+) -> None:
+    monkeypatch.setattr(foreground, "run", lambda *_, **__: (0, out, ""))
+    call = {"command": "echo started", "background": "true"}
+    message = next(iter(execute_shell(None, None, call))).content
+    assert "Started background shell job" in message
+    assert "variables could not be passed on" in message
+
+
 def test_variables_too_large_to_pass_on(
     foreground: ShellSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:

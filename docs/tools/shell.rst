@@ -56,8 +56,9 @@ There are three distinct ways for work to continue in the background:
   ``firejail`` sandbox, recovery applies to the Bash inside the sandbox, not
   the wrapper process.
 
-Variables larger than 1 MB in total are not passed on. The job then starts with
-the environment of the gptme process, and the start message says so.
+Variables larger than 1 MB in total (or a quarter of
+``GPTME_SHELL_MAX_OUTPUT_BYTES``, if that is less) are not passed on. The job then
+starts with the environment of the gptme process, and the start message says so.
 
 Managed jobs report their completion automatically, and are stopped when
 the gptme session ends: start an app that should outlive it in another terminal.

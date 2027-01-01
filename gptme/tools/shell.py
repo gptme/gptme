@@ -900,18 +900,20 @@ class ShellSession:
     def variables(self) -> bytes | None:
         """Return the shell's variables as ``declare`` commands.
 
-        None if the shell has ended or they are larger than 1 MB. Don't call it
-        while a command runs in this shell.
+        None if they could not be read, or are larger than 1 MB (or a quarter of
+        ``GPTME_SHELL_MAX_OUTPUT_BYTES``, if that is less). Don't call it while a
+        command runs in this shell.
         """
         if self.process.poll() is not None:
             return None
         # Output over the byte cap would kill the shell, so Bash looks at the size
         # (two digits a byte). As hex, a byte that is not UTF-8 survives. The
         # reader logs the last three lines it gets, so those must not be it.
-        # The last command keeps `$_` as the user's last command left it.
+        # The user's PATH may lack `od` and `tr`. The last command keeps `$_` as
+        # the user's last command left it.
         limit = min(1_000_000, _get_max_output_bytes() // 4)
         rc, out, _ = self.run(
-            "(__gptme_state=$(builtin declare -p); LC_ALL=C; "
+            "(__gptme_state=$(builtin declare -p); LC_ALL=C; PATH=$PATH:/usr/bin:/bin; "
             f'builtin test "${{#__gptme_state}}" -le {limit} && '
             "builtin printf '%s' \"$__gptme_state\" | od -An -v -tx1 | tr -d ' \\n' && "
             "builtin printf '\\nend\\nof\\nvariables\\n'); "
@@ -919,7 +921,9 @@ class ShellSession:
             output=False,
         )
         state, _, _ = out.partition("\n")
-        return bytes.fromhex(state) if rc == 0 and state else None
+        if rc != 0 or not re.fullmatch(r"(?:[0-9a-f]{2})+", state):
+            return None
+        return bytes.fromhex(state)
 
     def get_cwd(self) -> Path:
         """Return the persistent shell's effective working directory."""
@@ -4961,7 +4965,7 @@ def execute_shell(
             if state is None:
                 state_note = (
                     "The foreground shell's variables could not be passed on "
-                    "(too large, or the shell has ended): this job has those "
+                    "(too large, or not readable): this job has those "
                     "gptme was started with.\n\n"
                 )
             try:
