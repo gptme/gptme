@@ -162,7 +162,9 @@ def run_pytest(
             *files,
             "-p",
             "no:cacheprovider",
-            "-q",
+            # Names each test before it runs: after a timeout, the last line is
+            # the test that hung.
+            "-v",
             "-rfE",
             f"--junitxml={junit}",
             *extra,
@@ -191,7 +193,9 @@ def run_pytest(
                 errors="replace",
             )
         except subprocess.TimeoutExpired as e:
-            out = e.stdout if isinstance(e.stdout, str) else ""
+            # Bytes despite text=True on POSIX, text on Windows.
+            raw = e.stdout or b""
+            out = raw.decode(errors="replace") if isinstance(raw, bytes) else raw
             return Run(None, time.monotonic() - start, tail=_tail(out))
         seconds = time.monotonic() - start
         passed, failed, collection = parse_junit(junit)

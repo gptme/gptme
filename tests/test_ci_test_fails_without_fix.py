@@ -186,6 +186,26 @@ def test_paths_in_a_tests_directory_count_as_tests() -> None:
     assert not fw.is_test_path("tests")
 
 
+@pytest.mark.slow
+def test_a_timeout_names_the_test_that_hung(repo) -> None:
+    hangs = (
+        "def test_quick():\n    pass\n\n"
+        "def test_hangs():\n    import time\n\n    time.sleep(60)\n"
+    )
+    root = repo({"calc.py": FIXED, "tests/test_calc.py": hangs})
+
+    result = fw.check(root, "base", pytest_args=[], timeout=8)
+
+    assert result.verdict == fw.INCONCLUSIVE
+    assert result.head is not None
+    assert result.head.tail.splitlines()[-1].startswith(
+        "tests/test_calc.py::test_hangs"
+    )
+    report = fw.render(result)
+    assert "timed out" in report
+    assert "pytest output with the fix" in report
+
+
 def test_files_are_put_back_when_the_run_is_interrupted(repo, monkeypatch) -> None:
     root = repo({"old.py": "OLD = 1\n"})
     _git(root, "branch", "-f", "base", "HEAD")
