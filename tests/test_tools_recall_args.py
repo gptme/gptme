@@ -7,7 +7,7 @@ from gptme.tools.recall import execute_recall
 
 
 def test_execute_recall_rejects_bool_and_unconvertible_result_id() -> None:
-    for bad in (True, False, ["1"], {"id": 1}):
+    for bad in (True, ["1"], {"id": 1}, float("inf")):
         msg = execute_recall(None, None, {"result_id": bad})  # type: ignore[dict-item]
         assert "requires a result_id" in msg.content
 

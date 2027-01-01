@@ -75,3 +75,25 @@ def test_valid_object_search_body_still_works():
     assert all_results[0].name == "io.github.example/demo"
     assert exact is not None and exact.name == "io.github.example/demo"
     assert details is not None and details.name == "io.github.example/demo"
+
+
+def _search(servers: object) -> list[MCPServerInfo]:
+    with patch("requests.get", return_value=_mock_response({"servers": servers})):
+        return MCPRegistry().search_official_registry("demo")
+
+
+def test_one_unusable_field_does_not_hide_the_other_servers():
+    good = {"server": {"name": "io.example/good"}}
+    bad = {"server": {"name": "io.example/bad", "remotes": 1, "packages": 1}}
+    assert [s.name for s in _search([bad, good])] == [
+        "io.example/bad",
+        "io.example/good",
+    ]
+    assert _search(5) == []
+
+
+def test_a_server_with_an_unusable_package_beside_a_good_one_can_be_added():
+    package = {"registryType": "npm", "identifier": "x", "version": "1.0.0"}
+    [info] = _search([{"server": {"name": "io.example/x", "packages": [1, package]}}])
+    assert info.command == "npx"
+    info.require_pinned_package()
