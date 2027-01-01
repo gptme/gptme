@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import logging
+import os
 import re
+import subprocess
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
@@ -20,6 +23,7 @@ from gptme.workspace_snapshot import (
     list_snapshots,
     restore,
     snapshot,
+    tree_hash,
 )
 
 # ── fixtures ──────────────────────────────────────────────────────────────────
@@ -653,3 +657,166 @@ class TestSnapshotPruneCommand:
         assert "would prune" in out.lower()
         after = list_snapshots(shadow, limit=50)
         assert len(after) == len(before)
+
+
+# ── repositories inside the workspace ─────────────────────────────────────────
+
+
+def _git_init(path: Path) -> None:
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+
+
+def _first_commit(repo: Path) -> None:
+    identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run(
+        ["git", *identity, "commit", "-q", "--allow-empty", "--no-verify"]
+        + ["--no-gpg-sign", "-m", "x"],
+        cwd=repo,
+        check=True,
+    )
+
+
+class TestNestedRepositories:
+    def test_files_of_a_repository_without_commits_are_saved(
+        self, workspace, isolated_state_dir, capsys
+    ):
+        """``git init new-project`` used to make every snapshot and restore fail."""
+        manager = _make_manager(workspace)
+        for name in ("caf\u00e9 app", "empty"):
+            _git_init(workspace / name)
+        code = workspace / "caf\u00e9 app" / "main.py"
+        code.write_text("v1\n")
+
+        _run_cmd(manager, "create before")
+        assert "Snapshot recorded" in capsys.readouterr().out
+        sha = list_snapshots(Shadow.for_workspace(workspace))[0][0]
+        code.write_text("v2\n")
+        (workspace / "hello.txt").write_text("changed\n")
+
+        _run_cmd(manager, f"restore {sha}")
+        assert "Restored" in capsys.readouterr().out
+        assert code.read_text() == "v1\n"
+        assert (workspace / "hello.txt").read_text() == "hello\n"
+        assert (workspace / "empty" / ".git").is_dir()
+        assert not list(workspace.rglob("*placeholder*"))
+
+    def test_auto_snapshot_covers_a_new_repository(self, workspace, isolated_state_dir):
+        _git_init(workspace / "app")
+        (workspace / "app" / "main.py").write_text("v1\n")
+        shadow = init_shadow(workspace)
+        before = tree_hash(shadow)
+        (workspace / "app" / "main.py").write_text("v2\n")
+        assert before is not None
+        assert tree_hash(shadow) != before
+
+    def test_a_saved_repository_stays_saved_after_its_first_commit(
+        self, workspace, isolated_state_dir
+    ):
+        _git_init(workspace / "app")
+        code = workspace / "app" / "main.py"
+        code.write_text("v1\n")
+        shadow = init_shadow(workspace)
+        _first_commit(workspace / "app")
+        code.write_text("v2\n")
+        sha = snapshot(shadow)
+        assert sha is not None
+        assert shadow.separate_repos() == []
+        code.write_text("v3\n")
+        assert restore(shadow, sha)
+        assert code.read_text() == "v2\n"
+
+    def test_names_a_repository_whose_files_are_not_saved(
+        self, workspace, isolated_state_dir, capsys
+    ):
+        _git_init(workspace / "app")
+        _first_commit(workspace / "app")
+        manager = _make_manager(workspace)
+        _run_cmd(manager, "create")
+        out = capsys.readouterr().out
+        assert "Not part of snapshots" in out
+        assert out.rstrip().endswith("app")
+
+    def test_names_a_repository_with_a_name_git_prints_as_raw_bytes(
+        self, workspace, isolated_state_dir, capsys
+    ):
+        """A gitlink name that is not UTF-8 used to raise ``UnicodeDecodeError``."""
+        # A lone surrogate encodes back to the raw bytes git prints, 0xe9 alone.
+        name = "caf\udce9"
+        _git_init(workspace / name)
+        _first_commit(workspace / name)
+        shadow = init_shadow(workspace)
+        snapshot(shadow)
+
+        assert "caf\\xe9" in shadow.separate_repos()
+
+        _run_cmd(_make_manager(workspace), "create")
+        out = capsys.readouterr().out
+        assert "Not part of snapshots" in out
+        assert "caf\\xe9" in out
+
+
+def test_list_shows_the_label_alone(workspace, isolated_state_dir, capsys):
+    shadow = init_shadow(workspace)
+    snapshot(shadow, label="first", n_msgs=3)
+    _run_cmd(_make_manager(workspace), "list")
+    out = capsys.readouterr().out
+    assert "first" in out
+    assert "n_msgs" not in out
+
+
+def test_diff_shows_new_files(workspace, isolated_state_dir, capsys):
+    init_shadow(workspace)
+    sha = list_snapshots(Shadow.for_workspace(workspace))[0][0]
+    (workspace / "new.py").write_text("x = 1\n")
+    _run_cmd(_make_manager(workspace), f"diff {sha}")
+    assert "+x = 1" in capsys.readouterr().out
+
+
+def test_restore_of_an_unknown_id_records_nothing(workspace, isolated_state_dir):
+    shadow = init_shadow(workspace)
+    before = list_snapshots(shadow)
+    assert not restore(shadow, "nosuch")
+    assert list_snapshots(shadow) == before
+
+
+# Windows has no geteuid, and it does not refuse reads of a mode-0000 file either.
+_UNREADABLE_IS_UNREADABLE = pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="root reads a mode-0000 file, so git does not fail",
+)
+
+
+@_UNREADABLE_IS_UNREADABLE
+def test_unreadable_file_fails_the_snapshot_instead_of_escaping(
+    workspace, isolated_state_dir, caplog
+):
+    """``git add -A`` used to raise ``CalledProcessError`` out of ``snapshot``.
+
+    The error names no repository without commits, so ``stage_all`` has nothing
+    to seed and re-raises. The caller logs it and records no snapshot.
+    """
+    shadow = init_shadow(workspace)
+    unreadable = workspace / "secret.txt"
+    unreadable.write_text("nope\n")
+    unreadable.chmod(0o000)
+    try:
+        with caplog.at_level(logging.WARNING, logger="gptme.workspace_snapshot"):
+            assert snapshot(shadow) is None
+    finally:
+        unreadable.chmod(0o644)
+    assert "cannot read the workspace" in caplog.text
+
+
+@_UNREADABLE_IS_UNREADABLE
+def test_diff_reports_a_workspace_it_cannot_read(workspace, isolated_state_dir, capsys):
+    """The ``/snapshot diff`` staging error is printed, not raised."""
+    shadow = init_shadow(workspace)
+    sha = list_snapshots(shadow)[0][0]
+    unreadable = workspace / "secret.txt"
+    unreadable.write_text("nope\n")
+    unreadable.chmod(0o000)
+    try:
+        _run_cmd(_make_manager(workspace), f"diff {sha}")
+    finally:
+        unreadable.chmod(0o644)
+    assert "diff failed" in capsys.readouterr().out

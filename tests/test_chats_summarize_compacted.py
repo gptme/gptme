@@ -5,15 +5,21 @@ long input. These chats are long enough for that truncation to apply, so what
 reaches the model is checked, not just what the summary call was given.
 """
 
+import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
+import httpx2
+import openai
 import pytest
 from click.testing import CliRunner
 
 from gptme.cli.util import main
+from gptme.commands import execute_cmd
 from gptme.dirs import get_logs_dir
-from gptme.llm import _summarize_helper, summarize
+from gptme.llm import _summarize_helper, llm_openai, summarize
+from gptme.llm.models import get_model
 from gptme.logmanager import LogManager
 from gptme.message import Message
 from gptme.tools.chats import (
@@ -300,3 +306,81 @@ def test_no_summary_output_is_unchanged(logs, summarizer_input):
     assert summarizer_input == []
     assert "Summary:" not in search + listing
     assert "Match 1 (message 8, user)" in search
+
+
+def test_search_summary_receives_the_match_when_no_matches_are_shown(
+    logs, summarizer_input
+):
+    _compacted(logs)
+    out = _run("search", "zebracode-42", "--summarize", "--matches", "0")
+    assert "Match 1" not in out
+    [sent] = summarizer_input
+    assert "[message 8, user] the db is zebracode-42" in sent
+
+
+@pytest.mark.parametrize("args", [("list",), ("search", "topic")])
+def test_one_failed_summary_does_not_end_the_listing(logs, args):
+    for name in ("one", "two", "three"):
+        m = LogManager.load(logs / name, create=True)
+        m.append(Message("user", f"topic {name}", quiet=True))
+        m.write()
+
+    def flaky(content: str) -> str:
+        if "topic two" in content:
+            raise RuntimeError("rate limit\x1b[31m reached")
+        return "- a summary"
+
+    _summarize_helper.cache_clear()
+    with (
+        patch("gptme.init.init"),
+        patch("gptme.llm._summarize_str", side_effect=flaky),
+    ):
+        out = _run(*args, "--summarize")
+    _summarize_helper.cache_clear()
+    assert out.count("- a summary") == 2
+    assert out.count("Summary failed: rate limit") == 1
+    assert "\x1b" not in out
+    assert all(name in out for name in ("one", "two", "three"))
+
+
+def test_a_refused_key_is_explained_and_not_repeated(logs, monkeypatch, capsys):
+    m = LogManager.load(logs / "one", create=True)
+    m.append(Message("user", "topic one", quiet=True))
+    m.write()
+    key = "sk-or-v1-0123456789abcdef0123456789abcdef"
+    refused = openai.AuthenticationError(
+        f"User not found for {key}",
+        response=httpx2.Response(401, request=httpx2.Request("POST", "http://x")),
+        body=None,
+    )
+    monkeypatch.setitem(llm_openai.clients, "openrouter", SimpleNamespace(api_key=key))
+    model = get_model("openrouter/some/model")
+    _summarize_helper.cache_clear()
+    with (
+        patch("gptme.init.init"),
+        patch("gptme.llm.get_default_model_summary", return_value=model),
+        patch("gptme.llm._chat_complete", side_effect=refused),
+    ):
+        listed = _run("list", "--summarize")
+        # The same request, made by /summarize in a chat.
+        command = Message("user", "/summarize", quiet=True)
+        assert execute_cmd(command, m, from_user=True, report_errors=True)
+    in_chat = capsys.readouterr().out
+    assert "Summary failed: openrouter rejected the API key (401" in listed
+    assert "/summarize failed: openrouter rejected the API key (401" in in_chat
+    assert key not in listed + in_chat
+
+
+@pytest.mark.parametrize("args", [("list",), ("search", "topic")])
+def test_json_says_that_summaries_are_left_out(logs, summarizer_input, args):
+    m = LogManager.load(logs / "one", create=True)
+    m.append(Message("user", "topic one", quiet=True))
+    m.write()
+    result = CliRunner().invoke(main, ["chats", *args, "--json", "--summarize"])
+    assert result.exit_code == 0
+    assert "--summarize is not supported with --json" in result.stderr
+    assert [c["id"] for c in json.loads(result.stdout)] == ["one"]
+    assert summarizer_input == []
+    plain = CliRunner().invoke(main, ["chats", *args, "--json"])
+    assert plain.exit_code == 0
+    assert "not supported" not in plain.stderr

@@ -36,10 +36,17 @@ from .dirs import get_state_dir
 from .util.git_cmd import GIT_CMD, git_inspect_cmd, git_inspect_env
 
 BackendKind = Literal[
-    "clean_git", "dirty_git", "non_git", "multi_root", "inspection_failed"
+    "clean_git", "dirty_git", "non_git", "no_commits", "multi_root", "inspection_failed"
 ]
 
 CHECKPOINTS_SUBDIR = "checkpoints"
+
+# ``create --include-dirty`` allows a dirty workspace, but a later restore can only
+# bring back what was committed.
+_HEAD_ONLY_NOTE = (
+    "Only the last commit is recorded. Uncommitted changes are not saved: "
+    "commit them, or a restore cannot bring them back."
+)
 
 
 class CheckpointError(Exception):
@@ -126,6 +133,16 @@ def _find_repo_root(path: Path) -> Path | None:
     return root
 
 
+def _has_no_commits(repo: Path) -> bool:
+    """Whether HEAD names a branch without commits in a repository without refs."""
+    try:
+        return bool(_git(repo, "symbolic-ref", "-q", "HEAD")) and not _git(
+            repo, "for-each-ref", "--count=1"
+        )
+    except subprocess.CalledProcessError:
+        return False
+
+
 def _count_worktrees(repo: Path) -> int:
     out = _git(repo, "worktree", "list", "--porcelain")
     count = sum(1 for line in out.splitlines() if line.startswith("worktree "))
@@ -206,7 +223,22 @@ def _classify(workspace: Path) -> BackendDecision:
             reason="not inside a git repository",
         )
 
-    head = _git(repo, "rev-parse", "--verify", "HEAD^{commit}")
+    try:
+        head = _git(repo, "rev-parse", "--verify", "HEAD^{commit}")
+    except subprocess.CalledProcessError:
+        if not _has_no_commits(repo):
+            raise
+        return BackendDecision(
+            kind="no_commits",
+            workspace=workspace,
+            repo_root=repo,
+            head_sha=None,
+            dirty_tracked=0,
+            untracked=0,
+            worktree_count=0,
+            submodule_count=0,
+            reason="the repository has no commits yet; make a first commit",
+        )
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head):
         raise CheckpointError("git rev-parse returned a missing or malformed HEAD")
     dirty_tracked, untracked = _porcelain_counts(repo)
@@ -319,7 +351,8 @@ def create_checkpoint(
         raise CheckpointError(
             f"cannot create checkpoint in {decision.kind} workspace: "
             f"{decision.reason} "
-            "(pass --include-dirty to checkpoint uncommitted changes)"
+            "(commit your changes first, or pass --include-dirty to record the "
+            "last commit without them)"
         )
     else:
         raise CheckpointError(
@@ -353,6 +386,11 @@ def create_checkpoint(
         f.write(record.to_json() + "\n")
 
     return record, None
+
+
+def uncommitted_note(workspace: str | Path) -> str:
+    """Say that a checkpoint leaves out uncommitted changes, or ``""`` if none."""
+    return _HEAD_ONLY_NOTE if classify(workspace).kind == "dirty_git" else ""
 
 
 def list_checkpoints(repo_root: str | Path) -> list[CheckpointRecord]:
@@ -412,9 +450,11 @@ def _resolve_checkpoint(repo_root: Path, identifier: str) -> CheckpointRecord:
         )
 
     matches = [r for r in records if r.head_sha.startswith(identifier)]
-    if len(matches) == 1:
-        return matches[0]
-    if len(matches) > 1:
+    # Returning to a commit and checkpointing again records it twice. Both rows
+    # name the same commit, so only different commits are ambiguous.
+    if len({r.head_sha for r in matches}) == 1:
+        return matches[-1]
+    if matches:
         raise CheckpointError(f"ambiguous checkpoint SHA prefix {identifier!r}")
 
     raise CheckpointError(
@@ -495,6 +535,32 @@ def restore_checkpoint(
         f"(session={record.session_id})\n"
         f"  Reset HEAD from {current_sha[:12]} -> {record.head_sha[:12]}"
     )
+
+
+def untracked_note(workspace: str | Path, limit: int = 10) -> str:
+    """Name the files :func:`diff_checkpoint` leaves out, or return ``""``.
+
+    ``git diff`` does not show untracked files. A checkpoint doesn't record which
+    ones existed, so this can't say whether they are new since then.
+    """
+    try:
+        repo = _find_repo_root(Path(workspace).expanduser().resolve())
+        if repo is None:
+            return ""
+        # -z: without it git quotes names such as "café.py"
+        listing = _git(repo, "ls-files", "-z", "--others", "--exclude-standard")
+    except (subprocess.SubprocessError, UnicodeError, OSError):
+        # The diff itself is fine, so don't fail over a note about it
+        return "Untracked files are not in the diff and could not be listed."
+    names = [
+        "".join(char if char.isprintable() else "?" for char in name)
+        for name in listing.split("\0")
+        if name
+    ]
+    if not names:
+        return ""
+    more = f" and {len(names) - limit} more" if len(names) > limit else ""
+    return f"Untracked files, not in the diff: {', '.join(names[:limit])}{more}"
 
 
 def diff_checkpoint(workspace: str | Path, identifier: str) -> str:

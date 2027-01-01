@@ -1318,6 +1318,37 @@ def _strip_xml_elements(text: str) -> str:
     return "".join(kept)
 
 
+# Written around a reference, not part of its name: `(@main.py)`, `**@main.py**`
+_REFERENCE_OPENERS = "([{\"'*“‘"
+_REFERENCE_CLOSERS = ")]}\"'*”’?.,!:;"
+
+
+def _unwrap_at_reference(word: str) -> str:
+    """``@main.py`` for ``(@main.py)``, ``"@main.py"`` or ``@main.py's``.
+
+    Only an existing file is unwrapped: pasted code is full of quoted names such
+    as ``"@scope/package"`` that name none. The longest name that exists wins, so
+    a file whose own name ends in one of these characters is still found.
+    """
+    inner = word.lstrip(_REFERENCE_OPENERS)
+    if not inner.startswith("@") or (inner != word and _exists(word)):
+        return word
+    name = inner[1:]
+    for _ in range(12):  # a few marks at most; each try asks the file system
+        try:
+            if name and _prompt_file_path(name).is_file():
+                return f"@{name}"
+        except (OSError, RuntimeError, ValueError):
+            return word
+        if name.endswith(("'s", "’s")):
+            name = name[:-2]
+        elif name and name[-1] in _REFERENCE_CLOSERS:
+            name = name[:-1]
+        else:
+            break
+    return word
+
+
 def _iter_discovered_paths(
     content: str, *, auto_include: bool = True, missing: list[str] | None = None
 ) -> list[_DiscoveredPath]:
@@ -1500,6 +1531,7 @@ def _iter_discovered_paths(
         word = trimmed
         if not word:
             continue
+        word = _unwrap_at_reference(word)
 
         _note_missing(word)
         if is_path_like(word):
