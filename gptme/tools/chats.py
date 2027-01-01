@@ -159,7 +159,12 @@ def _print_summary(log_manager: "LogManager", context: str | None = None) -> Non
     the earlier messages plus what came after. ``context`` is put first, where
     the summarizer's truncation of long input keeps it.
     """
-    from ..llm import summarize  # fmt: skip
+    from ..llm import mark_llm_reply_origin, summarize  # fmt: skip
+    from ..llm.credential_errors import (  # fmt: skip
+        describe_provider_failure,
+        tag_provider,
+    )
+    from ..llm.models import get_default_model_summary  # fmt: skip
 
     messages = log_manager.log.messages
     if context:
@@ -170,8 +175,13 @@ def _print_summary(log_manager: "LogManager", context: str | None = None) -> Non
         summary = summarize(messages).content
     except Exception as e:
         logger.debug("Failed to summarize %s", log_manager.logdir, exc_info=True)
-        reason = strip_terminal_controls(str(e)) or type(e).__name__
-        print(f"\n    Summary failed: {_clip(reason, 300, 60)}\n")
+        if model := get_default_model_summary():
+            mark_llm_reply_origin(e)
+            tag_provider(e, model.full)
+        # Explains a refused key, and leaves the key itself out.
+        reason = strip_terminal_controls(describe_provider_failure(e))
+        reason = textwrap.indent(reason or type(e).__name__, "    ").strip()
+        print(f"\n    Summary failed: {reason}\n")
         return
     # The model may repeat escape sequences from tool output in the conversation.
     summary = strip_terminal_controls(summary)

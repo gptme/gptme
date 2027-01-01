@@ -1503,7 +1503,18 @@ def llm_generate(
             )
             print(response)
     except Exception as e:
-        print(f"Error generating response: {e}", file=sys.stderr)
+        from ..llm import mark_llm_reply_origin  # fmt: skip
+        from ..llm.credential_errors import (  # fmt: skip
+            describe_provider_failure,
+            tag_provider,
+        )
+
+        mark_llm_reply_origin(e)
+        tag_provider(e, model)
+        print(
+            f"Error generating response: {describe_provider_failure(e)}",
+            file=sys.stderr,
+        )
         sys.exit(1)
 
 
@@ -2205,20 +2216,32 @@ def models_test(model_name: str | None, as_json: bool):
         gptme-util models test --json anthropic   # machine-readable output
     """
     _init_model_plugins()
+    from ..config import resolve_model_source
     from ..llm import (
         PROVIDER_API_KEYS,
         get_provider_from_model,
         init_llm,
+        list_available_providers,
     )
     from ..llm import (
         PROVIDER_DEFAULT_MODELS as _PROVIDER_DEFAULT_MODELS,
     )
+    from ..llm.models.recommended import RECOMMENDED_MODELS
     from ..message import Message
 
     # Resolve model name
     if model_name is None:
+        # The model a chat would use, or else one of the provider that has a key.
         config = get_config()
-        model_name = config.get_env("MODEL") or _PROVIDER_DEFAULT_MODELS["anthropic"]
+        if configured := resolve_model_source(config):
+            model_name = configured[0]
+        else:
+            available = list_available_providers(config)
+            found = str(available[0][0]) if available else "anthropic"
+            model_name = _PROVIDER_DEFAULT_MODELS.get(found, found)
+            # The sign-in providers have only a recommended model.
+            if model_name == found and found in RECOMMENDED_MODELS:
+                model_name = f"{found}/{RECOMMENDED_MODELS[found]}"
         if not as_json:
             click.echo(f"No model specified, using: {model_name}")
 

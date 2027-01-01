@@ -7,14 +7,17 @@ reaches the model is checked, not just what the summary call was given.
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
+import httpx2
+import openai
 import pytest
 from click.testing import CliRunner
 
 from gptme.cli.util import main
 from gptme.dirs import get_logs_dir
-from gptme.llm import _summarize_helper, summarize
+from gptme.llm import _summarize_helper, llm_openai, summarize
 from gptme.logmanager import LogManager
 from gptme.message import Message
 from gptme.tools.chats import (
@@ -338,6 +341,29 @@ def test_one_failed_summary_does_not_end_the_listing(logs, args):
     assert all(name in out for name in ("one", "two", "three"))
 
 
+def test_a_refused_key_is_explained_and_not_repeated(logs, monkeypatch):
+    m = LogManager.load(logs / "one", create=True)
+    m.append(Message("user", "topic one", quiet=True))
+    m.write()
+    key = "sk-or-v1-0123456789abcdef0123456789abcdef"
+    refused = openai.AuthenticationError(
+        f"User not found for {key}",
+        response=httpx2.Response(401, request=httpx2.Request("POST", "http://x")),
+        body=None,
+    )
+    monkeypatch.setitem(llm_openai.clients, "openrouter", SimpleNamespace(api_key=key))
+    model = SimpleNamespace(full="openrouter/some/model")
+    _summarize_helper.cache_clear()
+    with (
+        patch("gptme.init.init"),
+        patch("gptme.llm.models.get_default_model_summary", return_value=model),
+        patch("gptme.llm._summarize_str", side_effect=refused),
+    ):
+        out = _run("list", "--summarize")
+    assert "Summary failed: openrouter rejected the API key (401" in out
+    assert key not in out
+
+
 @pytest.mark.parametrize("args", [("list",), ("search", "topic")])
 def test_json_says_that_summaries_are_left_out(logs, summarizer_input, args):
     m = LogManager.load(logs / "one", create=True)
@@ -349,4 +375,5 @@ def test_json_says_that_summaries_are_left_out(logs, summarizer_input, args):
     assert [c["id"] for c in json.loads(result.stdout)] == ["one"]
     assert summarizer_input == []
     plain = CliRunner().invoke(main, ["chats", *args, "--json"])
+    assert plain.exit_code == 0
     assert "not supported" not in plain.stderr

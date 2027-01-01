@@ -12,6 +12,7 @@ from click.testing import CliRunner
 from gptme.cli.util import main
 from gptme.config import ProviderConfig
 from gptme.llm import PROVIDER_DEFAULT_MODELS, llm_openai
+from gptme.llm.models.recommended import RECOMMENDED_MODELS
 
 
 class TestModelsTest:
@@ -165,6 +166,7 @@ class TestModelsTest:
         mock_config.get_env.side_effect = lambda k: (
             "sk-test" if k == "ANTHROPIC_API_KEY" else None
         )
+        mock_config.user.models.default = None
         with (
             patch("gptme.cli.util.get_config", return_value=mock_config),
             patch("gptme.llm.init_llm"),
@@ -175,6 +177,41 @@ class TestModelsTest:
         default = PROVIDER_DEFAULT_MODELS["anthropic"]
         assert f"No model specified, using: {default}" in result.output
         assert complete.call_args[0][1] == default
+
+    @pytest.mark.parametrize(
+        ("saved", "available", "expected"),
+        [
+            # Only an OpenRouter key is set: not a test of Anthropic.
+            (None, "openrouter", PROVIDER_DEFAULT_MODELS["openrouter"]),
+            # A sign-in has no entry in PROVIDER_DEFAULT_MODELS.
+            (
+                None,
+                "openai-subscription",
+                f"openai-subscription/{RECOMMENDED_MODELS['openai-subscription']}",
+            ),
+            # [models].default is what a chat uses, whichever key comes first.
+            ("groq/some-model", "openrouter", "groq/some-model"),
+        ],
+    )
+    def test_no_model_tests_what_is_set_up(self, saved, available, expected):
+        mock_config = Mock()
+        mock_config.get_env.side_effect = lambda k: (
+            "sk-test" if k.endswith("_API_KEY") else None
+        )
+        mock_config.user.models.default = saved
+        with (
+            patch("gptme.cli.util.get_config", return_value=mock_config),
+            patch(
+                "gptme.llm.list_available_providers",
+                return_value=[(available, "test")],
+            ),
+            patch("gptme.llm.init_llm"),
+            patch("gptme.llm._chat_complete", return_value=("OK", {})) as complete,
+        ):
+            result = CliRunner().invoke(main, ["models", "test"])
+        assert result.exit_code == 0, result.output
+        assert f"No model specified, using: {expected}" in result.output
+        assert complete.call_args[0][1] == expected
 
     def test_bare_custom_provider_uses_its_default_model(self):
         mock_config = Mock()
