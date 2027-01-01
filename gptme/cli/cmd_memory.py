@@ -175,7 +175,7 @@ def memory_search(pattern: str, type_: str | None, scope: str | None, as_json: b
 
     Example:
 
-    \\b
+    \b
         gptme-util memory search "review"
         gptme-util memory search "deploy" --type project --json
     """
@@ -789,7 +789,7 @@ def memory_migrate_knowledge_jsonl(
 
     Example:
 
-    \\b
+    \b
         gptme-util memory migrate-knowledge-jsonl --dry-run
         gptme-util memory migrate-knowledge-jsonl --scope user
     """
@@ -1056,7 +1056,7 @@ def memory_export(view: Literal["cc", "codex"], scope: str | None, budget: int |
 
     Example:
 
-    \\b
+    \b
         gptme-util memory export --view cc > path/to/MEMORY.md
         gptme-util memory export --view codex >> AGENTS.md
     """
