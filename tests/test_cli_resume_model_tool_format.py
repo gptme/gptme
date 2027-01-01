@@ -1615,7 +1615,7 @@ def test_cli_resume_entering_a_profile_with_unresolvable_tools_is_refused(tmp_pa
         extra_env={"GPTME_TOOL_ALLOWLIST": "none"},
     )
     assert moved.returncode != 0
-    assert _saved(logdir)["tools"] == before["tools"]
+    assert _saved(logdir).get("tools") == before.get("tools")
     assert _saved(logdir).get("agent_profile") == before.get("agent_profile")
 
 
