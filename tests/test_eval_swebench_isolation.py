@@ -178,3 +178,53 @@ def test_runner_isolates_instance_workspaces_and_logs(
     assert (second_log / "conversation.jsonl").read_text() == (
         json.dumps({"instance": "2"}) + "\n"
     )
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("how", ["working tree", "staged", "committed", "nested repo"])
+def test_patch_has_every_change_of_the_agent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, how: str
+) -> None:
+    """The patch must apply to the base commit and give the agent's files."""
+    (tmp_path / "logs").mkdir()
+    monkeypatch.setattr("gptme.eval.agents.get_logs_dir", lambda: tmp_path / "logs")
+    repo = _repository(tmp_path / "repo", first=True)
+    monkeypatch.setattr(
+        "gptme.eval.swebench.evaluate.setup_swebench_repo", lambda *_: repo
+    )
+
+    class EditingAgent(Agent):
+        def act(self, files: Files | None, prompt: str) -> Files:
+            (self.workspace_dir / "shared.py").write_text("import helper\n")
+            (self.workspace_dir / "ignored.txt").write_text("changed\n")
+            if how == "nested repo":
+                # `git add` refuses this one; the edit above must still be there.
+                (self.workspace_dir / "scratch").mkdir()
+                _git(self.workspace_dir / "scratch", "init")
+                return {}
+            (self.workspace_dir / "helper.py").write_text("name = 'Zürich'\n")
+            (self.workspace_dir / "logo.bin").write_bytes(b"\x00\xff\x00")
+            if how != "working tree":
+                _git(self.workspace_dir, "add", ".")
+            if how == "committed":
+                _git(self.workspace_dir, "commit", "-m", "fix: add helper")
+            return {}
+
+    from gptme.eval.swebench.evaluate import evaluate_instance
+
+    instance = {
+        "instance_id": "project__repo-1",
+        "problem_statement": "add a helper",
+        "expected_spans": {"shared.py": []},
+    }
+    result, patch = evaluate_instance(EditingAgent(model="test-model"), instance, None)
+
+    assert result.status == "success"
+    assert [case.passed for case in result.results] == [True]
+    assert "ignored.txt" not in patch
+    (tmp_path / "model.patch").write_text(patch, encoding="utf-8")
+    _git(repo, "apply", str(tmp_path / "model.patch"))
+    assert (repo / "shared.py").read_text() == "import helper\n"
+    if how != "nested repo":
+        assert (repo / "helper.py").read_text(encoding="utf-8") == "name = 'Zürich'\n"
+        assert (repo / "logo.bin").read_bytes() == b"\x00\xff\x00"

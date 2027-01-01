@@ -143,6 +143,18 @@ def run_swebench_evaluation(
     return results, predictions_path
 
 
+def _git(workspace: str | Path, *args: str) -> str:
+    return subprocess.run(
+        [GIT_CMD, *args],
+        cwd=workspace,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        check=True,
+        timeout=60,
+    ).stdout
+
+
 def evaluate_instance(
     agent: Agent,
     instance: dict,
@@ -191,6 +203,7 @@ def evaluate_instance(
         # Never merge into a previous checkout: removed, ignored and agent-created
         # files (and read-only Git objects) can survive or break the next copy.
         shutil.copytree(repo_dir, agent.workspace_dir)
+        base_commit = _git(agent.workspace_dir, "rev-parse", "HEAD").strip()
 
         # Build the prompt based on retrieval strategy.
         # With "grep-embed": localize relevant files via keyword-grep, then embed
@@ -231,22 +244,20 @@ def evaluate_instance(
         f"Agent execution completed for instance {instance_id} in {gen_time:.2f} seconds"
     )
 
-    # Capture diff from agent workspace (repo copy)
+    # Capture diff from agent workspace (repo copy). Compare with the commit the
+    # agent started from, so what it staged or committed counts too. `git diff`
+    # lists the files it created only once they are in the index.
     try:
-        diff_result = subprocess.run(
-            [GIT_CMD, "diff"],
-            cwd=agent.workspace_dir,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=60,
-        )
-        patch = diff_result.stdout
-    except subprocess.TimeoutExpired:
+        try:
+            _git(agent.workspace_dir, "add", "--all")
+        except subprocess.CalledProcessError as e:
+            # E.g. an empty Git repository that the agent created in the workspace
+            logger.warning(f"Could not stage new files for {instance_id}: {e.stderr}")
+        patch = _git(agent.workspace_dir, "diff", "--binary", base_commit)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
         logger.warning(
-            f"git diff timed out for instance {instance_id}; treating as empty patch"
+            f"git diff failed for instance {instance_id}; treating as empty patch: {e}"
         )
-        patch = ""
 
     # Fast heuristic: check whether the patch touches the expected files.
     # NOTE: This is NOT authoritative — use the official SWE-bench harness for
