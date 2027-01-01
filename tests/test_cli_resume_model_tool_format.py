@@ -1090,6 +1090,26 @@ def test_system_flag_is_compared_with_the_recorded_one(
     assert [c["system_prompt"] for c in calls] == ([flag] if replaced else [])
 
 
+def test_tools_flag_on_a_resume_tells_the_model_once(tmp_path):
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi", tools="read")
+    assert first.returncode == 0, first.stderr
+    assert "# save" not in _provider_context(tmp_path)
+
+    # Repeating the choice, or resuming without it, adds no further prompt.
+    for tools in ("read,save", "read,save", None):
+        res = _run_cli(tmp_path, "again", tools=tools)
+        assert res.returncode == 0, res.stderr
+        assert "# save" in _provider_context(tmp_path)
+        assert len(_generations(_log_rows(tmp_path))) == 1
+
+    # A profile brings its own tools, and its text is sent once.
+    res = _run_cli(tmp_path, "--agent-profile", "explorer", "again", tools=None)
+    assert res.returncode == 0, res.stderr
+    context = _provider_context(tmp_path)
+    assert "# save" not in context
+    assert context.count("# Agent Profile: explorer") == 1
+
+
 def test_prompt_stamped_without_a_model_is_not_stale():
     # The server stamps an empty model when none is configured.
     from gptme.commands.resume_prompt import _prompt_is_stale
