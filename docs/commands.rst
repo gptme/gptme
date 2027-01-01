@@ -537,6 +537,10 @@ Requires a workspace to be configured for the session (``--workspace``).
 
 The ``<sha>`` is the short SHA shown by ``/snapshot list``.
 
+Restoring removes files made since the snapshot and names them. It saves the
+workspace first and prints the command that undoes it. Files that were ignored
+by ``.gitignore`` when the snapshot was made are kept.
+
 **Example — agent tree-search**:
 
 .. code-block:: text
