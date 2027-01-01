@@ -221,3 +221,12 @@ def test_init_keeps_a_file_named_like_a_scaffold_folder(tmp_path, name):
     assert result.exit_code == 0, result.output
     assert (tmp_path / name).read_text() == "my notes"
     assert (tmp_path / "gptme.toml").is_file()
+
+
+def test_init_prefers_the_markdown_readme_in_any_case(tmp_path):
+    (tmp_path / "README.rst").write_text("rst")
+    (tmp_path / "readme.md").write_text("md")
+    result = CliRunner().invoke(main, [str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    assert '"readme.md"' in (tmp_path / "gptme.toml").read_text()
+    assert (tmp_path / "readme.md").read_text() == "md"

@@ -265,7 +265,8 @@ def _existing_readme(target: Path) -> str | None:
     names = sorted(
         p.name for p in target.iterdir() if p.stem.lower() == "readme" and p.is_file()
     )
-    return "README.md" if "README.md" in names else next(iter(names), None)
+    markdown = (n for n in names if n.lower() == "readme.md")
+    return next(markdown, next(iter(names), None))
 
 
 def _create_file(
