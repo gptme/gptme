@@ -1,5 +1,5 @@
 import type { FC } from 'react';
-import { useRef, useEffect, useCallback, useMemo, useState } from 'react';
+import { useRef, useEffect, useLayoutEffect, useCallback, useMemo, useState } from 'react';
 import { measureElement, useVirtualizer } from '@tanstack/react-virtual';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
@@ -662,11 +662,19 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     );
   visibleMessageIndicesRef.current = visibleMessageIndices;
   userRunsRef.current = userRuns;
-  const readingAnchorRef = useReadingAnchor(
+  const readingAnchor = useReadingAnchor(
     virtualizerRef,
     conversationId,
     () => conversation$?.isGenerating.peek() ?? false
   );
+
+  // The rows of a replaced log are in the document: put back the message the reader
+  // was at (remembered below, in the observer that sees the replacement first).
+  useLayoutEffect(() => {
+    readingAnchor.afterReplace((message) =>
+      visibleMessageIndicesRef.current.indexOf(message - (conversation$?.logOffset.peek() ?? 0))
+    );
+  }, [conversation$, logRevisionValue, readingAnchor]);
 
   // Pending rAF handle for scroll-to-bottom — cancelled before re-scheduling so
   // a burst of log updates queues at most one scroll per animation frame.
@@ -785,6 +793,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   const scrollToBottom = useCallback(() => {
     const count = visibleMessageIndicesRef.current.length;
     if (count <= 0) return;
+    readingAnchor.release();
     isAutoScrolling$.set(true);
     // Capture a generation token so the inner rAF only clears isAutoScrolling$
     // when no newer scrollToBottom call has started.  Without this, overlapping
@@ -854,7 +863,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         }
       });
     });
-  }, [autoScrollAborted$, isAutoScrolling$, isScrolledUp$, scrollContainerRef]);
+  }, [autoScrollAborted$, isAutoScrolling$, isScrolledUp$, readingAnchor, scrollContainerRef]);
 
   // Turn minimap: one tick per user row. Roles of rendered rows do not change
   // while streaming, so ticks only recompute when the row list does.
@@ -885,6 +894,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         scrollRAFRef.current = null;
       }
       jumpGenRef.current++;
+      readingAnchor.release();
       // Abort synchronously so no log update between the jump and its settle
       // frame can schedule another scroll to the tail.
       autoScrollAborted$.set(true);
@@ -900,7 +910,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         isScrolledUp$.set(!atBottom);
       });
     },
-    [autoScrollAborted$, isScrolledUp$, scrollContainerRef]
+    [autoScrollAborted$, isScrolledUp$, readingAnchor, scrollContainerRef]
   );
 
   // Auto-scroll when the conversation is updated (e.g., streaming response).
@@ -911,6 +921,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     const revision = conversation$?.logRevision.peek() ?? 0;
     const replaced = revision !== followedRevisionRef.current;
     followedRevisionRef.current = revision;
+    if (replaced) readingAnchor.beforeReplace(autoScrollAborted$.peek());
     if (!autoScrollAborted$.get()) {
       if (scrollRAFRef.current !== null) {
         cancelAnimationFrame(scrollRAFRef.current);
@@ -1059,6 +1070,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       if (virtualIndex === -1) return;
       const rowIndex = logOff + localIndex;
 
+      readingAnchor.release();
       virtualizerRef.current.scrollToIndex(virtualIndex, { align: 'center' });
 
       // Variable-height rendering can take more than a fixed number of frames.
@@ -1080,7 +1092,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       };
       searchHighlightRAFRef.current = requestAnimationFrame(applyHighlight);
     },
-    [clearSearchHighlights, conversation$]
+    [clearSearchHighlights, conversation$, readingAnchor]
   );
 
   // The target may be virtualized out of the DOM. Reuse the search jump's
@@ -1227,6 +1239,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   const handleScrollToBottom = () => {
     const count = visibleMessageIndicesRef.current.length;
     if (count > 0) {
+      // The keyboard presses this button too, and that alone doesn't end the hold.
+      readingAnchor.release();
       isAutoScrolling$.set(true);
       virtualizerRef.current.scrollToEnd({ behavior: 'smooth' });
       const container = scrollContainerRef.current;
@@ -1511,7 +1525,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
             The outer div establishes the total scroll height; each item is
             absolutely positioned via transform so the container never reflows. */}
         <div
-          ref={readingAnchorRef}
+          ref={readingAnchor.listRef}
           style={{
             height: `${virtualizer.getTotalSize()}px`,
             width: '100%',

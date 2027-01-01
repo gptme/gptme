@@ -670,3 +670,23 @@ def test_invalid_scroll_workload_reports_the_error_and_keeps_its_trace(
     assert "measurement unavailable" in summary
     assert "| scroll-idle | unavailable |" in summary
     assert "lower bound" not in summary
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(120)
+def test_a_slow_answer_is_not_reported_as_lost_text(tmp_path, monkeypatch):
+    """The typed text is saved only after the answer, however long that takes."""
+    import argparse
+
+    reply = bench.Stub.reply
+
+    def slow_reply(self):
+        chunks, pause = reply(self)
+        return chunks, 0.08 if pause else 0  # 125 chunks, about 10 seconds
+
+    monkeypatch.setattr(bench.Stub, "reply", slow_reply)
+    monkeypatch.setattr(bench, "SAVE_TIMEOUT", 3)
+    monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(tmp_path / "tokenizer"))
+    args = argparse.Namespace(typed=50, messages=4, chars=400, stall=0)
+    result = bench.run(bench.SCENARIOS["busy"], args)
+    assert result["workload"] == "typing"

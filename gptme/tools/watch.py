@@ -17,6 +17,7 @@ import queue
 import re
 import select
 import shlex
+import shutil
 import signal
 import subprocess
 import threading
@@ -26,6 +27,7 @@ from collections.abc import Callable, Generator
 from concurrent.futures import Future
 from contextvars import copy_context
 from dataclasses import dataclass, field
+from functools import lru_cache
 from itertools import groupby
 from pathlib import Path
 from typing import cast
@@ -1277,6 +1279,108 @@ def _join_command(positional: list[str]) -> str:
     )
 
 
+@lru_cache(maxsize=1)
+def _launch_tracer() -> str | None:
+    """Path of ``gptme-sessions`` if its ``launch`` supports ``--only-agents``, else None.
+
+    Asked once per process: an older or missing install leaves watched commands
+    exactly as they were.
+    """
+    exe = shutil.which("gptme-sessions")
+    if not exe:
+        return None
+    try:
+        out = subprocess.run(
+            [exe, "launch", "--help"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return (
+        str(Path(exe).absolute())
+        if out.returncode == 0 and "--only-agents" in out.stdout
+        else None
+    )
+
+
+# The wrapper stops its child with SIGTERM, then SIGKILL after this many seconds.
+# ``_kill_proc`` kills the wrapper itself 2 s after SIGTERM; a longer grace would
+# leave a SIGTERM-ignoring agent running without its wrapper.
+_TRACE_KILL_GRACE_S = "1"
+
+# Keep shell builtins/keywords in command position even if PATH also has a binary
+# with that name (e.g. dash's echo and /usr/bin/echo disagree about backslashes).
+# Include common /bin/sh extensions too; an explicit /bin/echo remains wrappable.
+_SHELL_COMMANDS = frozenset(
+    "! : . [ [[ ]] alias bg bind break builtin caller case cd command compgen "
+    "complete compopt continue coproc declare dirs disown do done echo elif else "
+    "enable esac eval exec exit export false fc fg fi for function getopts hash "
+    "help history if in jobs kill let local logout mapfile popd printf pushd pwd "
+    "read readarray readonly return select set shift shopt source suspend test "
+    "then time times trap true type typeset ulimit umask unalias unset until wait "
+    "while { }".split()
+)
+
+
+def _starts_an_external_program(command: str, cwd: Path | None = None) -> bool:
+    """True if the command's first word is a program the wrapper can exec.
+
+    The wrapper receives the command as arguments, so a leading ``FOO=1``, ``!``
+    or a builtin (``export``, ``source``) would stop meaning what the shell gave
+    it. Those commands run untraced.
+    """
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return False
+    if not words or words[0] in _SHELL_COMMANDS:
+        return False
+    directory = cwd or current_workspace()
+    # Match Popen's cwd for both ./program and relative/empty PATH entries.
+    program = str(directory / words[0]) if os.path.dirname(words[0]) else words[0]
+    search_path = os.pathsep.join(str(directory / part) for part in os.get_exec_path())
+    return shutil.which(program, path=search_path) is not None
+
+
+def _traced_command(command: str, logdir: Path | None, cwd: Path | None = None) -> str:
+    """Prefix *command* so a launched agent (``claude``, ``codex``, ``ssh host claude``...)
+    is recorded in the gptme-sessions launch ledger under this conversation.
+
+    ``--only-agents`` makes the wrapper run any other command untouched and write
+    nothing, and it never records the command or its arguments. The watch's own
+    description and the safety checks keep the plain command.
+    """
+    exe = _launch_tracer()
+    if exe is None or not _starts_an_external_program(command, cwd):
+        return command
+    caller = ["--caller-harness", "gptme"]
+    if logdir is not None:
+        caller += ["--caller-session-id", logdir.name]
+    # `exec`: dash keeps `sh -c CMD` alive as the parent, so `_kill_proc` would signal
+    # the shell and orphan the wrapper. `env` rather than a `VAR=x` prefix keeps the
+    # string a plain command that `exec` can take.
+    # This needs a single command: after `exec`, the `b` of `a && b` would never run.
+    # `_watch` guarantees that with `_reject_unquoted_operators` before it gets here.
+    # The shell still expands quotes, globs and variables in the text after the prefix.
+    prefix = shlex.join(
+        [
+            "exec",
+            "env",
+            f"GPTME_SESSIONS_LAUNCH_GRACE_S={_TRACE_KILL_GRACE_S}",
+            exe,
+            "launch",
+            "--only-agents",
+            *caller,
+            "--",
+        ]
+    )
+    return f"{prefix} {command}"
+
+
 def _require_safe_command(command: str) -> None:
     """Reject commands the shell tool would deny, before arming a worker."""
     denied, reason, matched = is_denylisted(command)
@@ -1636,13 +1740,14 @@ def _watch(
             every = _parse_duration(opts.get("every", "30s"))
             return _spawn(w, _poll_until, command, every)
         started: Future[None] = Future()
+        traced = _traced_command(command, logdir, w.cwd)
         if verb == "run":
-            return _spawn(w, _start_and_poll, _poll_run, command, started=started)
+            return _spawn(w, _start_and_poll, _poll_run, traced, started=started)
         return _spawn(
             w,
             _start_and_poll,
             _poll_stream,
-            command,
+            traced,
             started=started,
             stderr=subprocess.DEVNULL,
             bufsize=1,

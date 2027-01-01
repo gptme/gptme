@@ -192,6 +192,10 @@ jobs:
             - 'gptme/guards/**'
             - 'tests/test_guards_grep_filter_reading.py'
             - 'tests/test_guards_grep_on_a_mac.py'
+            - 'gptme/tools/shell.py'
+            - 'gptme/util/macos_proc.py'
+            - 'tests/test_shell_stderr_sync.py'
+            - 'tests/test_util_macos_proc.py'
             - 'uv.lock'
             - 'pyproject.toml'
             - '.github/workflows/test.yml'
@@ -239,7 +243,15 @@ jobs:
           echo "full-tests label: running all tests"
           sel=ALL
         else
-          sel=$(python3 scripts/ci_affected_tests.py --base HEAD^1) || sel=ALL
+          touch_map_args=()
+          map="$RUNNER_TEMP/touch-map.json"
+          if git fetch --quiet --depth=1 origin refs/ci/touch-map &&
+            git show FETCH_HEAD:map.json.gz | gunzip > "$map"; then
+            touch_map_args=(--touch-map "$map" --touch-map-ref FETCH_HEAD)
+          else
+            echo "No touch map on origin refs/ci/touch-map; falling back to static selection" >&2
+          fi
+          sel=$(python3 scripts/ci_affected_tests.py --base HEAD^1 "${touch_map_args[@]}") || sel=ALL
         fi
         if [ "$sel" = "ALL" ]; then
           { echo "run=true"; echo "shards=[1, 2, 3, 4]"; echo "files=ALL"; } >> "$GITHUB_OUTPUT"
@@ -739,7 +751,8 @@ jobs:
         PATH="$PWD/.venv/Scripts:$PATH" bash scripts/smoke_first_tool_call.sh
 
   # macOS has no O_PATH, so instruction-file reads take a different descriptor
-  # walk than Linux (gptme/gptme#5538). A narrow slice, not a full matrix.
+  # walk than Linux (gptme/gptme#5538), and no /proc, so the shell tool asks
+  # libproc who still holds its stderr. A narrow slice, not a full matrix.
   test-macos:
     needs: changes
     # Skip draft PRs so review-round pushes do not occupy the 20-job org pool.
@@ -773,7 +786,7 @@ jobs:
         TERM: xterm
         MODEL: local/test
       run: |
-        uv run pytest -v tests/test_prompt_agent_file_walk.py tests/test_guards_grep_filter_reading.py tests/test_guards_grep_on_a_mac.py tests/test_guards_grep_options.py
+        uv run pytest -v tests/test_prompt_agent_file_walk.py tests/test_guards_grep_filter_reading.py tests/test_guards_grep_on_a_mac.py tests/test_guards_grep_options.py tests/test_shell_stderr_sync.py tests/test_util_macos_proc.py
 
   # Quick lockfile health check: verifies that [dependency-groups] resolves
   # and the installed env satisfies the two most basic CLI smoke tests.
