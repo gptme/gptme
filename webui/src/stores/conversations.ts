@@ -345,6 +345,7 @@ export function removeMessage(id: string, timestamp: string) {
  * result) would leave its placeholder saying "Thinking...".
  */
 export function removeEmptyPlaceholder(id: string) {
+  showMainForLiveEvent(id); // same reason as setMessageStatus
   const log$ = conversations$.get(id)?.data.log;
   const log = log$?.peek() ?? [];
   const unanswered = [...log]

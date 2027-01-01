@@ -15,6 +15,7 @@ import {
   toLocalIndex,
   markAnswered,
   removeEmptyPlaceholder,
+  selectBranch,
   takeStartingTool,
 } from '../conversations';
 import type { ConversationResponse } from '@/types/api';
@@ -320,6 +321,21 @@ describe('removeEmptyPlaceholder', () => {
 
     removeEmptyPlaceholder(id);
 
+    expect(conversations$.get(id).data.log.get()).toEqual([prompt]);
+  });
+
+  it('removes it from main while another branch is shown', () => {
+    const id = 'empty-placeholder-branch';
+    const prompt: Message = { role: 'user', content: 'Run ls' };
+    const branches = { main: [prompt], backup: [msg('user', 'Before the edit')] };
+    initConversation(id, makeResponse({ id, log: [prompt], branches }));
+    addMessage(id, { role: 'assistant', content: '', isComplete: false });
+    setCurrentBranch(id, 'backup');
+    expect(conversations$.get(id).currentBranch.get()).toBe('backup');
+
+    removeEmptyPlaceholder(id);
+
+    selectBranch(id, 'main');
     expect(conversations$.get(id).data.log.get()).toEqual([prompt]);
   });
 });
