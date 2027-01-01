@@ -274,7 +274,8 @@ def test_create_without_fork_script_ignores_the_developers_signing(
     gitconfig = tmp_path / "gitconfig"
     gitconfig.write_text(
         "[commit]\n\tgpgsign = true\n[tag]\n\tgpgsign = true\n"
-        f"[gpg]\n\tprogram = {tmp_path / 'no-such-gpg'}\n"
+        # forward slashes: a Windows backslash would start a config escape
+        f"[gpg]\n\tprogram = {(tmp_path / 'no-such-gpg').as_posix()}\n"
     )
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
