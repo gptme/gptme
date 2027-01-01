@@ -480,6 +480,25 @@ def test_gpt_5_5_subscription_cache_read_price() -> None:
     assert get_model("openai-subscription/gpt-5.5").price_cache_read == 0.5
 
 
+@pytest.mark.parametrize(
+    "model",
+    ["xai/grok-4.6", "grok-subscription/grok-4.6", "openrouter/x-ai/grok-4.6"],
+)
+def test_grok_4_6_prices_are_the_same_on_every_route(model: str) -> None:
+    from gptme.llm.models import get_model
+
+    meta = get_model(model)
+    assert meta.effective_prices(199_999) == (2, 6, 0.5)
+    assert meta.effective_prices(200_000) == (4, 12, 1)
+
+
+def test_openrouter_deepseek_v4_pro_0813_cache_read_price() -> None:
+    from gptme.llm.models import get_model
+
+    meta = get_model("openrouter/deepseek/deepseek-v4-pro-0813")
+    assert meta.price_cache_read == 0.022
+
+
 @pytest.mark.parametrize("provider", ["sample", "myllm"])
 @pytest.mark.parametrize(
     ("price_input", "price_cache_read", "expected"),
