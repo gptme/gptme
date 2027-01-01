@@ -176,9 +176,7 @@ def parse_junit(path: Path) -> tuple[list[str], list[str], list[str]]:
     return passed, failed, collection
 
 
-def run_pytest(
-    root: Path, files: list[str], extra: list[str], timeout: float, *, fresh: bool
-) -> Run:
+def run_pytest(root: Path, files: list[str], extra: list[str], timeout: float) -> Run:
     with tempfile.TemporaryDirectory(prefix="fails-without-fix-") as tmp:
         junit = Path(tmp) / "junit.xml"
         cmd = [
@@ -202,12 +200,11 @@ def run_pytest(
         env["PYTHONPATH"] = os.pathsep.join(
             p for p in (str(root), env.get("PYTHONPATH", "")) if p
         )
-        if fresh:
-            # Fresh bytecode. A reverted file written in the same second as its
-            # cached .pyc, with the same size (a one-character fix), would
-            # otherwise pass Python's mtime check and run the fixed code; and no
-            # bytecode of the reverted files outlives the run.
-            env["PYTHONPYCACHEPREFIX"] = str(Path(tmp) / "pycache")
+        # Fresh bytecode. A file written in the same second as its cached .pyc,
+        # with the same size (a one-character fix), would otherwise pass Python's
+        # mtime check and run the other version; and no bytecode of the reverted
+        # files outlives the run.
+        env["PYTHONPYCACHEPREFIX"] = str(Path(tmp) / "pycache")
         start = time.monotonic()
         try:
             with subprocess.Popen(
@@ -413,7 +410,7 @@ def _compare(
 ) -> None:
     """Run the tests with and without the fix, and set the verdict."""
     tests = result.tests
-    result.head = run_pytest(root, tests, extra, timeout, fresh=False)
+    result.head = run_pytest(root, tests, extra, timeout)
     if result.head.exit_code == _PYTEST_NOTHING or (
         result.head.exit_code == _PYTEST_PASSED and not result.head.ran_tests
     ):
@@ -435,13 +432,20 @@ def _compare(
         return
 
     with Reverted(root, base, result.reverted) as tree:
-        run = run_pytest(root, tests, extra, timeout, fresh=True)
+        run = run_pytest(root, tests, extra, timeout)
     result.without_fix = run
     passed = set(result.head.passed)
     result.caught = [t for t in run.failed if t in passed]
     if run.exit_code is None:
         result.verdict = INCONCLUSIVE
         result.note = f"The run without the fix timed out after {timeout:.0f}s."
+    elif tree.left:
+        # A tree that is neither the PR's nor the base proves nothing either way:
+        # a link the PR changed may now point at a file that is gone.
+        result.verdict = INCONCLUSIVE
+        result.note = "These paths could not be taken out: " + ", ".join(
+            f"`{p}`" for p in tree.left
+        )
     elif result.caught:
         result.verdict = VERIFIED
     elif run.failed:
@@ -459,12 +463,6 @@ def _compare(
     elif run.exit_code == _PYTEST_PASSED and not run.ran_tests:
         result.verdict = INCONCLUSIVE
         result.note = "Without the fix, every changed test was skipped."
-    elif run.exit_code == _PYTEST_PASSED and tree.left:
-        result.verdict = INCONCLUSIVE
-        result.note = (
-            "The tests pass, but these paths were not taken out: "
-            + ", ".join(f"`{p}`" for p in tree.left)
-        )
     elif run.exit_code == _PYTEST_PASSED and _DEPENDENCY_FILES & set(result.reverted):
         result.verdict = INCONCLUSIVE
         result.note = (

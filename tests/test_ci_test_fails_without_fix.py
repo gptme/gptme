@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import py_compile
 import signal
 import subprocess
 import sys
@@ -290,6 +291,38 @@ def test_a_changed_link_is_not_taken_out_and_the_report_says_so(repo) -> None:
 
     assert result.verdict == fw.INCONCLUSIVE
     assert "`link.py`" in result.note
+
+
+def test_a_link_left_dangling_is_not_taken_for_the_bug(repo) -> None:
+    # A plain rename: the same test passes on the base, where link.py -> old.py.
+    root = repo({"old.py": FIXED})
+    (root / "link.py").symlink_to("old.py")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "link")
+    _git(root, "branch", "-f", "base", "HEAD")
+    (root / "link.py").unlink()
+    (root / "link.py").symlink_to("new.py")
+    test = CATCHES.replace("calc", "link")
+    repo({"old.py": None, "new.py": FIXED, "tests/test_calc.py": test})
+
+    result = _check(root)
+
+    assert result.verdict == fw.INCONCLUSIVE
+    assert "`link.py`" in result.note
+
+
+def test_stale_bytecode_does_not_hide_the_fix(repo) -> None:
+    buggy, fixed = (f"def add(a, b):\n    return a {op} b\n" for op in "-+")
+    root = repo({"calc.py": fixed, "tests/test_calc.py": CATCHES})
+    # Bytecode of the old version that passes Python's check: same size, same mtime.
+    stat = (root / "calc.py").stat()
+    (root / "calc.py").write_text(buggy)
+    os.utime(root / "calc.py", ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    py_compile.compile(str(root / "calc.py"))
+    (root / "calc.py").write_text(fixed)
+    os.utime(root / "calc.py", ns=(stat.st_atime_ns, stat.st_mtime_ns))
+
+    assert _check(root).verdict == fw.VERIFIED
 
 
 @pytest.mark.slow
@@ -638,8 +671,8 @@ def test_files_are_put_back_when_the_run_is_interrupted(repo, monkeypatch) -> No
     )
     seen: dict[str, object] = {}
 
-    def fake_run(root_: Path, files, extra, timeout, *, fresh: bool):
-        if not fresh:  # the run with the fix passes
+    def fake_run(root_: Path, files, extra, timeout):
+        if (root / "calc.py").read_text() == FIXED:  # the run with the fix passes
             return fw.Run(0, 0.1, passed=["tests.test_calc::test_add"])
         seen["calc"] = (root / "calc.py").read_text()
         seen["old"] = (root / "old.py").read_text()
