@@ -11,7 +11,9 @@ Unit-style — mocks the LLM/execution layer; no real API calls needed.
 """
 
 import importlib
+import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -1303,3 +1305,330 @@ def test_forced_release_still_discards_uncommitted_work(unfinished, git_repo):
     subagent_execution._cleanup_isolation_forced(unfinished)
     assert not unfinished.worktree_path.exists()
     assert "new.py" not in _git(git_repo, "ls-tree", "-r", "--name-only", "sub-1")
+
+
+@pytest.mark.parametrize("operation", ["merge", "cherry-pick", "revert"])
+def test_cleanup_leaves_an_unfinished_operation_unfinished(
+    unfinished: Subagent, git_repo: Path, operation: str
+) -> None:
+    """A conflict-free `--no-commit` operation was completed by cleanup (#8237)."""
+    from gptme.tools.subagent.types import preserved_notice
+
+    worktree = unfinished.worktree_path
+    assert worktree is not None
+    no_hooks = ("-c", "core.hooksPath=/dev/null")
+    (git_repo / "other.txt").write_text("other\n")
+    _git(git_repo, "add", "other.txt")
+    _git(git_repo, *no_hooks, "commit", "-q", "-m", "theirs")
+    if operation == "merge":
+        _git(worktree, "merge", "--no-ff", "--no-commit", "main")
+        waiting = "MERGE_HEAD"
+    elif operation == "cherry-pick":
+        # A clean `--no-commit` pick leaves nothing in progress; a resolved
+        # conflict does.
+        (worktree / "other.txt").write_text("mine\n")
+        _git(worktree, "add", "other.txt")
+        _git(worktree, *no_hooks, "commit", "-q", "-m", "mine", "other.txt")
+        with pytest.raises(subprocess.CalledProcessError):
+            _git(worktree, "cherry-pick", "main")
+        (worktree / "other.txt").write_text("resolved\n")
+        _git(worktree, "add", "other.txt")
+        waiting = "CHERRY_PICK_HEAD"
+    else:
+        _git(worktree, "cherry-pick", "main")
+        _git(worktree, "revert", "--no-commit", "HEAD")
+        waiting = "REVERT_HEAD"
+    head = _git(worktree, "rev-parse", "HEAD")
+
+    kept = subagent_execution._cleanup_isolation(unfinished)
+
+    assert kept == str(worktree)
+    _git(worktree, "rev-parse", "--verify", "--quiet", waiting)
+    assert _git(worktree, "rev-parse", "HEAD") == head  # nothing was committed
+    assert (worktree / "new.py").read_text() == "x = 1\n"
+    notice = preserved_notice(kept)
+    assert f"A {operation} is still in progress there" in notice
+    assert f"git {operation} --abort" in notice
+
+
+@pytest.mark.parametrize("operation", ["merge", "cherry-pick", "rebase"])
+def test_cleanup_keeps_clean_unfinished_operation(
+    tmp_path: Path, git_repo: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    """A clean index does not mean an operation's state can be discarded."""
+    from gptme.tools.subagent.types import preserved_notice
+    from gptme.util.git_worktree import create_worktree, has_uncommitted_changes
+
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    worktree = create_worktree(
+        git_repo, branch_name="sub-1", worktree_base=tmp_path / "wts"
+    )
+    (git_repo / "other.txt").write_text("theirs\n")
+    _git(git_repo, "add", "other.txt")
+    _git(git_repo, "commit", "-qm", "theirs")
+    if operation == "merge":
+        _git(worktree, "merge", "-s", "ours", "--no-commit", "main")
+        waiting = "MERGE_HEAD"
+    else:
+        (worktree / "other.txt").write_text("mine\n")
+        _git(worktree, "add", "other.txt")
+        _git(worktree, "commit", "-qm", "mine")
+        if operation == "cherry-pick":
+            with pytest.raises(subprocess.CalledProcessError):
+                _git(worktree, "cherry-pick", "main")
+            # Resolve the add/add conflict to the version already in HEAD.
+            _git(worktree, "checkout", "--ours", "other.txt")
+            _git(worktree, "add", "other.txt")
+            waiting = "CHERRY_PICK_HEAD"
+        else:
+            # A real interactive rebase stops at edit with detached HEAD and
+            # an empty porcelain status, even after rewriting the commit.
+            _git(git_repo, "checkout", "-qb", "unrelated", "main~1")
+            (git_repo / "base.txt").write_text("new base\n")
+            _git(git_repo, "add", "base.txt")
+            _git(git_repo, "commit", "-qm", "new base")
+            editor = tmp_path / "edit-todo.py"
+            editor.write_text(
+                "import pathlib, sys\n"
+                "p = pathlib.Path(sys.argv[1])\n"
+                "p.write_text(p.read_text().replace('pick ', 'edit ', 1))\n"
+            )
+            monkeypatch.setenv("GIT_SEQUENCE_EDITOR", f'"{sys.executable}" "{editor}"')
+            _git(worktree, "rebase", "-i", "unrelated")
+            assert _git(worktree, "rev-parse", "HEAD") != _git(
+                worktree, "rev-parse", "sub-1"
+            )
+            waiting = "rebase-merge"
+    assert not has_uncommitted_changes(worktree)
+    admin = Path(_git(worktree, "rev-parse", "--absolute-git-dir").strip())
+    assert (admin / waiting).exists()
+    head = _git(worktree, "rev-parse", "HEAD")
+    branch_head = _git(worktree, "rev-parse", "sub-1")
+    agent = Subagent(
+        agent_id="clean-operation",
+        prompt="test",
+        thread=None,
+        logdir=tmp_path / "log",
+        model=None,
+        isolated=True,
+        isolation_mode="worktree",
+        worktree_path=worktree,
+        repo_path=git_repo,
+    )
+
+    kept = subagent_execution._cleanup_isolation(agent)
+
+    assert kept == str(worktree)
+    assert worktree.exists()
+    assert (admin / waiting).exists()
+    assert _git(worktree, "rev-parse", "HEAD") == head
+    assert _git(worktree, "rev-parse", "sub-1") == branch_head
+    assert not has_uncommitted_changes(worktree)
+    notice = preserved_notice(kept)
+    assert f"A {operation} is still in progress there" in notice
+    assert f"git {operation} --abort" in notice
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("subject", "contents"),
+    [
+        ("Staged work of a subagent, saved by gptme", "staged files"),
+        ("Uncommitted work of a subagent, saved by gptme", "working files"),
+    ],
+)
+def test_notice_attributes_rebased_save_to_retained_head(
+    tmp_path: Path,
+    git_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    subject: str,
+    contents: str,
+) -> None:
+    """An edit-stop rewrites the save commit without moving the owned branch."""
+    from gptme.tools.subagent.types import preserved_notice
+    from gptme.util.git_worktree import create_worktree
+
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    worktree = create_worktree(
+        git_repo, branch_name="sub-1", worktree_base=tmp_path / "wts"
+    )
+    (worktree / "saved.txt").write_text("saved work\n")
+    _git(worktree, "add", "saved.txt")
+    _git(worktree, "commit", "-qm", subject)
+    branch_head = _git(worktree, "rev-parse", "sub-1")
+    (git_repo / "base.txt").write_text("new base\n")
+    _git(git_repo, "add", "base.txt")
+    _git(git_repo, "commit", "-qm", "new base")
+    editor = tmp_path / "edit-todo.py"
+    editor.write_text(
+        "import pathlib, sys\n"
+        "p = pathlib.Path(sys.argv[1])\n"
+        "p.write_text(p.read_text().replace('pick ', 'edit ', 1))\n"
+    )
+    monkeypatch.setenv("GIT_SEQUENCE_EDITOR", f'"{sys.executable}" "{editor}"')
+    _git(worktree, "rebase", "-i", "main")
+    head = _git(worktree, "rev-parse", "HEAD")
+    assert head != branch_head
+    assert _git(worktree, "status", "--porcelain") == ""
+    agent = Subagent(
+        agent_id="rebased-save",
+        prompt="test",
+        thread=None,
+        logdir=tmp_path / "log",
+        model=None,
+        isolated=True,
+        isolation_mode="worktree",
+        worktree_path=worktree,
+        repo_path=git_repo,
+    )
+
+    kept = subagent_execution._cleanup_isolation(agent)
+
+    assert kept == str(worktree)
+    assert _git(worktree, "rev-parse", "HEAD") == head
+    assert _git(worktree, "rev-parse", "sub-1") == branch_head
+    notice = preserved_notice(kept)
+    sha = _git(worktree, "rev-parse", "--short", "HEAD").strip()
+    assert f"retained worktree's HEAD: {sha} ({contents})" in notice
+    assert "committed part of the work to branch 'sub-1'" not in notice
+    assert "git rebase --continue" in notice
+    assert "git rebase --abort" in notice
+
+
+def test_cleanup_reports_work_when_git_pointer_was_deleted(
+    unfinished: Subagent,
+) -> None:
+    """A child can remove .git without making its edited output disposable."""
+    from gptme.tools.subagent.types import preserved_notice
+
+    worktree = unfinished.worktree_path
+    assert worktree is not None
+    (worktree / ".git").unlink()
+
+    kept = subagent_execution._cleanup_isolation(unfinished)
+
+    assert kept == str(worktree)
+    assert (worktree / "README.md").read_text() == "# Edited\n"
+    assert (worktree / "new.py").read_text() == "x = 1\n"
+    assert "Work preserved in isolated workspace" in preserved_notice(kept)
+
+
+def test_notice_for_conflicting_recreated_merge_names_enclosing_rebase(
+    unfinished: Subagent,
+    git_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """--rebase-merges can leave both MERGE_HEAD and rebase-merge present."""
+    from gptme.tools.subagent.types import preserved_notice
+
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    _git(git_repo, "config", "core.hooksPath", str(tmp_path / "no-hooks"))
+    worktree = unfinished.worktree_path
+    assert worktree is not None
+    _git(worktree, "add", "-A")
+    _git(worktree, "commit", "-qm", "mine")
+    _git(git_repo, "checkout", "-qb", "side")
+    (git_repo / "README.md").write_text("# Side\n")
+    _git(git_repo, "add", "README.md")
+    _git(git_repo, "commit", "-qm", "side")
+    with pytest.raises(subprocess.CalledProcessError):
+        _git(worktree, "merge", "--no-ff", "side")
+    (worktree / "README.md").write_text("# Resolved\n")
+    _git(worktree, "add", "README.md")
+    _git(worktree, "commit", "-qm", "resolved merge")
+    _git(git_repo, "checkout", "-qb", "new-base", "main")
+    (git_repo / "base.txt").write_text("new base\n")
+    _git(git_repo, "add", "base.txt")
+    _git(git_repo, "commit", "-qm", "new base")
+    with pytest.raises(subprocess.CalledProcessError):
+        _git(worktree, "rebase", "--rebase-merges", "new-base")
+    admin = Path(_git(worktree, "rev-parse", "--absolute-git-dir").strip())
+    assert (admin / "MERGE_HEAD").exists()
+    assert (admin / "rebase-merge").is_dir()
+    head = _git(worktree, "rev-parse", "HEAD")
+
+    kept = subagent_execution._cleanup_isolation(unfinished)
+
+    assert kept == str(worktree)
+    assert (admin / "MERGE_HEAD").exists()
+    assert (admin / "rebase-merge").is_dir()
+    assert _git(worktree, "rev-parse", "HEAD") == head
+    notice = preserved_notice(kept)
+    assert "A rebase is still in progress there" in notice
+    assert "git rebase --continue" in notice
+    assert "git rebase --abort" in notice
+    assert "git merge --abort" not in notice
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0,
+    reason="needs a file its owner can't read",
+)
+def test_notice_names_the_commit_saved_before_saving_failed(
+    unfinished: Subagent, git_repo: Path
+) -> None:
+    """The staged files were on the branch, and the notice didn't say so (#8237)."""
+    from gptme.tools.subagent.types import preserved_notice
+
+    worktree = unfinished.worktree_path
+    assert worktree is not None
+    _git(worktree, "add", "README.md")
+    (worktree / "secret.txt").write_text("x\n")
+    (worktree / "secret.txt").chmod(0)  # `git add -A` can't read it
+    head = _git(worktree, "rev-parse", "HEAD").strip()
+
+    try:
+        kept = subagent_execution._cleanup_isolation(unfinished)
+    finally:
+        (worktree / "secret.txt").chmod(0o644)
+
+    assert kept == str(worktree)
+    saved = _git(git_repo, "log", "--format=%h %s", f"{head}..sub-1").splitlines()
+    assert len(saved) == 1
+    sha, _, subject = saved[0].partition(" ")
+    assert subject == "Staged work of a subagent, saved by gptme"
+    assert _git(git_repo, "show", "sub-1:README.md") == "# Edited\n"
+    assert (worktree / "new.py").read_text() == "x = 1\n"
+    notice = preserved_notice(kept)
+    assert f"branch 'sub-1': {sha} (staged files)" in notice
+    assert "only in this folder" in notice
+
+
+def test_notice_for_a_plain_folder_says_nothing_about_git(tmp_path: Path) -> None:
+    from gptme.tools.subagent.types import preserved_notice
+
+    folder = tmp_path / "plain"
+    folder.mkdir()
+    assert preserved_notice(str(folder)) == (
+        f"\n\nWork preserved in isolated workspace {str(folder)!r}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        ({"rebase-apply/applying": ""}, ("am", "git am --continue", "git am --abort")),
+        (
+            {"sequencer/todo": "revert 1234abc subject\n"},
+            ("revert", "git revert --continue", "git revert --abort"),
+        ),
+        (
+            {"sequencer/todo": "pick 1234abc subject\n"},
+            ("cherry-pick", "git cherry-pick --continue", "git cherry-pick --abort"),
+        ),
+    ],
+)
+def test_unfinished_operation_names_the_command_that_continues_it(
+    unfinished: Subagent, files: dict[str, str], expected: tuple[str, str, str]
+) -> None:
+    from gptme.util.git_worktree import unfinished_operation
+
+    worktree = unfinished.worktree_path
+    assert worktree is not None
+    admin = Path(_git(worktree, "rev-parse", "--absolute-git-dir").strip())
+    for name, content in files.items():
+        (admin / name).parent.mkdir(parents=True, exist_ok=True)
+        (admin / name).write_text(content)
+    assert unfinished_operation(worktree) == expected
+    assert subagent_execution._cleanup_isolation(unfinished) == str(worktree)
