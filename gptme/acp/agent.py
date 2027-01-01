@@ -1205,10 +1205,11 @@ class GptmeAgent:
         if session_model and session_model != self._model:
             set_default_model(session_model)
 
+        project = get_project_config(Path(cwd)) if cwd else None
         initial_msgs = get_prompt(
             tools=requested_session_tools,
             tool_format=resolve_tool_format(session_model, Path(cwd) if cwd else None),
-            prompt="full",
+            prompt=(project.system if project else None) or "full",
             interactive=False,
             model=session_model,
             workspace=Path(cwd) if cwd else None,

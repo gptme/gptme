@@ -621,6 +621,7 @@ def main(
         if is_existing
         else get_prompt(
             get_tools(),
+            prompt=(config.project.system if config.project else None) or "full",
             tool_format=config.chat.tool_format,
             interactive=True,
             model=config.chat.model,

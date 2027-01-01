@@ -87,8 +87,9 @@ def _replacement_prompt(
 
     The prompt choices recorded with the conversation (``--system``,
     ``--no-workspace``, ``--context-include``) carry over unless overridden.
-    ``--system`` replaces the base prompt. ``chat_config.system_prompt``, which
-    the server saves, is added to it, as when the conversation was created.
+    ``--system`` replaces the persisted HTTP base-prompt selection or workspace
+    default. ``chat_config.system_prompt``, which the server saves, is added to
+    it, as when the conversation was created.
     """
     from ..config import (  # fmt: skip
         get_config,
@@ -118,8 +119,12 @@ def _replacement_prompt(
     # A full reload would clear loaded tools and discard the active chat config.
     set_config(replace(get_config(), user=load_user_config()))
     project_config = get_project_config(chat_config.workspace)
-    prompt = (project_config.system if project_config else None) or "full"
-    if system_prompt:
+    prompt = (
+        chat_config.prompt
+        if chat_config.prompt is not None
+        else (project_config.system if project_config else None) or "full"
+    )
+    if system_prompt is not None:
         prompt = system_prompt
     # Carry the conversation's persisted agent profile into the replacement:
     # otherwise a runtime /model or /tools switch silently drops the profile

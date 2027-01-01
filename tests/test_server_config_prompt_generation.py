@@ -58,7 +58,12 @@ def test_patch_replaces_all_prompt_generations(
 
     patched = client.patch(
         f"/api/v2/conversations/{cid}/config",
-        json={"chat": {"system_prompt": "New PATCH prompt"}},
+        json={
+            "chat": {
+                "prompt": "Replacement base prompt",
+                "system_prompt": "New PATCH prompt",
+            }
+        },
     )
     assert patched.status_code == 200
 
@@ -66,6 +71,7 @@ def test_patch_replaces_all_prompt_generations(
     with LogManager.load(cid, lock=True) as manager:
         prompt_messages = _current_prompt_messages(manager.log)
         prompt = "\n".join(m.content for m in prompt_messages)
+        assert "Replacement base prompt" in prompt
         assert "New PATCH prompt" in prompt
         assert "Original startup prompt" not in prompt
         assert "Superseded runtime prompt" not in prompt
@@ -77,6 +83,7 @@ def test_patch_replaces_all_prompt_generations(
             manager.log.messages, workspace=workspace, limit=False
         )
         provider_prompt = "\n".join(m.content for m in prepared)
+        assert "Replacement base prompt" in provider_prompt
         assert "New PATCH prompt" in provider_prompt
         assert "Original startup prompt" not in provider_prompt
         assert "Superseded runtime prompt" not in provider_prompt
