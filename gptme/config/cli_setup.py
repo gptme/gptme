@@ -153,6 +153,23 @@ def _normalize_tool_allowlist(allowlist: list[str] | None) -> list[str] | None:
     return list(dict.fromkeys(normalized))
 
 
+def _saved_form(profile_tools: list[str]) -> list[str] | None:
+    """A profile's ``tools`` as a conversation started with it saves them.
+
+    Patterns become names and file paths absolute. None if they name the defaults
+    or no longer resolve.
+    """
+    try:
+        spec = parse_tool_specs(profile_tools or ["none"])
+        if spec is None:
+            return None
+        if spec.startswith(("+", "-")):
+            return [canonicalize_relative_spec(spec)]
+        return _normalize_tool_allowlist([t for t in spec.split(",") if t])
+    except ValueError:
+        return None
+
+
 def _parse_tool_setting(value: str) -> str | None:
     """:func:`parse_tool_specs` for a ``TOOL_ALLOWLIST`` value.
 
@@ -332,7 +349,7 @@ def setup_config_from_cli(
         # profile's, not a choice of this conversation.
         old_name = existing_chat_config.agent_profile
         old = get_profile(old_name) if old_name and old_name != agent_profile else None
-        if old and old.tools is not None and saved_tools == old.tools:
+        if old and old.tools is not None and saved_tools == _saved_form(old.tools):
             saved_tools, left_profile_tools = None, True
     # TOOL_ALLOWLIST (env or [env]) is documented to accept the same syntax as
     # --tools ("+x", "-x", "none"), so parse it with the same parser. It still

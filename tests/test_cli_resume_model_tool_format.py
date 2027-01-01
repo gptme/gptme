@@ -1324,3 +1324,72 @@ def test_cli_resume_leaving_a_profile_keeps_tools_chosen_by_hand(tmp_path):
     assert "EXPLORER mode" not in context
     assert "## save" not in context
     assert _saved(tmp_path / "logs" / "resume-fmt")["tools"] == ["read"]
+
+
+@pytest.mark.parametrize("profile_tools", [["re*"], ["-save"], ["{dir}/mine.py"], []])
+def test_cli_resume_leaving_a_profile_drops_its_tools_in_any_form(
+    tmp_path, profile_tools
+):
+    """Patterns, relative lists and files are saved in another form than written."""
+    (tmp_path / "mine.py").write_text(
+        "from gptme.tools.base import ToolSpec\n"
+        'tool = ToolSpec(name="mine", desc="My tool")\n'
+    )
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    tools = [t.replace("{dir}", f"{tmp_path}/ws/..") for t in profile_tools]
+    (profiles / "custom.toml").write_text(
+        f'name = "custom"\ndescription = "test"\ntools = {json.dumps(tools)}\n'
+    )
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "custom", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    assert "## save" not in _provider_context(tmp_path)
+
+    left = _run_cli(tmp_path, "--agent-profile", "default", "again", tools=None)
+    assert left.returncode == 0, left.stderr
+    assert "## save" in _provider_context(tmp_path)
+
+
+_TUI_WITHOUT_A_SCREEN = """
+import contextlib
+from gptme.tui import main as tui
+from gptme.tui.app import GptmeApp
+GptmeApp.run = lambda self, **kwargs: None
+tui._quiet_sigint_during_shutdown = contextlib.nullcontext
+tui._finish_session = lambda *args: None
+tui.main()
+"""
+
+
+def test_tui_resume_tells_the_model_about_tools(tmp_path):
+    """gptme-tui loaded and saved ``--tools``, but the prompt kept the old ones."""
+    pytest.importorskip("textual")
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi")
+    assert first.returncode == 0, first.stderr
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path / "home"),
+        "XDG_CONFIG_HOME": str(tmp_path / "config"),
+        "XDG_STATE_HOME": str(tmp_path / "state"),
+        "GPTME_LOGS_HOME": str(tmp_path / "logs"),
+    }
+    args = ["--name", "resume-fmt", "--tools", "read", "-m", "mock/echo"]
+    for _ in range(2):  # the same tools again need no new prompt
+        # Its own process: the tools this test run has loaded would be added.
+        result = subprocess.run(
+            [sys.executable, "-c", _TUI_WITHOUT_A_SCREEN, *args],
+            env=env,
+            cwd=tmp_path / "ws",
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+        assert result.returncode == 0, result.stderr
+        assert len(_generations(_log_rows(tmp_path))) == 1
+    context = _provider_context(tmp_path)
+    assert "## read" in context
+    assert "## save" not in context
