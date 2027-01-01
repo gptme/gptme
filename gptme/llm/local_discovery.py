@@ -198,14 +198,18 @@ def save_discovered_provider(result: DiscoveryResult, model: str) -> str:
     name = existing.name if existing else result.candidate.name
     while not existing and name in providers:
         name = f"{name}-local"
+    if existing and existing.tool_format == "xml":
+        tool_format = "xml"  # never set here, so it is the user's own choice
+    else:
+        # Explicit text format clears a native format inherited from config.toml.
+        tool_format = "tool" if _ollama_model_has_tools(result, model) else "markdown"
     provider = ProviderConfig(
         name=name,
         base_url=existing.base_url if existing else result.candidate.base_url,
         api_key=existing.api_key if existing else None,
         api_key_env=existing.api_key_env if existing else None,
         default_model=model,
-        # Explicit text format clears a native format inherited from config.toml.
-        tool_format="tool" if _ollama_model_has_tools(result, model) else "markdown",
+        tool_format=tool_format,
     )
     save_provider_config(provider, local=existing is not None)
     return f"{name}/{model}"

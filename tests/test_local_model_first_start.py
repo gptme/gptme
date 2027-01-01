@@ -365,6 +365,26 @@ def test_saving_an_ollama_model_records_native_tool_calls(
     assert save.call_args.args[0].tool_format == expected
 
 
+@pytest.mark.parametrize(
+    ("chosen", "saved"), [("xml", "xml"), ("tool", "markdown"), (None, "markdown")]
+)
+def test_saving_a_local_server_keeps_the_users_xml_format(chosen, saved):
+    candidate = replace(_ollama_result().candidate, name="lmstudio")
+    result = replace(
+        _ollama_result(), candidate=candidate, configured_as="mine", models=("m",)
+    )
+    mine = ProviderConfig(name="mine", base_url=candidate.base_url, tool_format=chosen)
+    with (
+        patch(
+            "gptme.config.get_config",
+            return_value=Config(user=UserConfig(providers=[mine])),
+        ),
+        patch("gptme.config.save_provider_config") as save,
+    ):
+        save_discovered_provider(result, "m")
+    assert save.call_args.args[0].tool_format == saved
+
+
 def test_switching_local_models_overrides_the_main_configs_tool_format(
     ollama_server, isolate_user_config
 ):
