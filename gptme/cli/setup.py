@@ -756,18 +756,18 @@ def _setup_local_provider(
             f"[bold]Which {result.candidate.display_name} model would you like to use?[/bold]"
         ]
         for idx, model_name in enumerate(models, start=1):
-            lines.append(f"  {idx}. {model_name}")
+            lines.append(f"  {idx}. {escape(model_name)}")
         console.print("\n".join(lines))
         choices = [str(i) for i in range(1, len(models) + 1)]
         picked = Prompt.ask("Model", choices=choices, default="1")
         chosen_model = models[int(picked) - 1]
 
     while True:
-        with console.status(f"Loading {chosen_model}..."):
+        with console.status(f"Loading {escape(chosen_model)}..."):
             problem = context_window_problem(result, chosen_model)
         if problem is None:
             break
-        console.print(f"[yellow]{problem}[/yellow]")
+        console.print(f"[yellow]{escape(problem)}[/yellow]")
         action = Prompt.ask(
             "Try again once fixed, connect another way, or use it anyway?",
             choices=["again", "other", "anyway"],
@@ -781,7 +781,7 @@ def _setup_local_provider(
     full_model = save_discovered_provider(result, chosen_model)
     save_default_model(full_model)
     console.print(
-        f"[green]✅ {result.candidate.display_name} connected ({full_model})[/green]"
+        f"[green]✅ {result.candidate.display_name} connected ({escape(full_model)})[/green]"
     )
     return full_model.split("/", 1)[0], ""
 
@@ -793,7 +793,7 @@ def _choose_first_run_auth(
     lines = ["[bold]How would you like to connect?[/bold]"]
     idx = 1
     for res in local_providers:
-        shown_models = ", ".join(res.models[:3])
+        shown_models = escape(", ".join(res.models[:3]))
         if len(res.models) > 3:
             shown_models += f", +{len(res.models) - 3} more"
         lines.append(
