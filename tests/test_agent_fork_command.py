@@ -260,3 +260,168 @@ def test_create_workspace_leaves_no_clone_behind(tmp_path: Path, exit_code: int)
         assert create() == dest
         assert (dest / "NAME").read_text() == "test-agent\n"
     assert not list(tmp_path.glob(".*")), "the clone or the claim is still there"
+
+
+@pytest.fixture
+def template(tmp_path: Path) -> Path:
+    """A template whose fork script accepts an empty destination, as the real one."""
+    template = tmp_path / "template"
+    script = template / "scripts" / "fork.sh"
+    script.parent.mkdir(parents=True)
+    script.write_text(
+        '#!/bin/sh\n[ -n "$(ls -A "$1" 2>/dev/null)" ] && exit 3\n'
+        'mkdir -p "$1/sub" && echo "$2" > "$1/NAME" && ln -s sub "$1/link"\n'
+        "[ ! -e fail ]\n"
+    )
+    script.chmod(0o755)
+    return template
+
+
+def _create_in(dest: Path, template: Path, fork_command: str | None) -> Path:
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    git += ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"]
+    for args in (
+        ["init", "-q"],
+        ["checkout", "-q", "-B", "master"],
+        ["add", "."],
+        ["commit", "-qm", "t"],
+    ):
+        subprocess.run([*git, *args], cwd=template, check=True)
+    return create_workspace_from_template(
+        dest,
+        "test-agent",
+        template_repo=str(template),
+        template_branch="master",
+        fork_command=fork_command,
+    )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs a #!/bin/sh script")
+def test_create_workspace_fills_an_empty_directory(tmp_path: Path, template: Path):
+    """``mkdir my-agent && cd my-agent && gptme-agent create .``"""
+    dest = tmp_path / "new-agent"
+    dest.mkdir()
+    inode = dest.stat().st_ino
+
+    assert _create_in(dest, template, DEFAULT_FORK_SCRIPT) == dest
+
+    assert dest.stat().st_ino == inode, "a shell in the directory would lose it"
+    assert (dest / "NAME").read_text() == "test-agent\n"
+    assert not list(tmp_path.glob(".*")), "the clone or the claim is still there"
+
+
+def test_without_a_fork_script_an_empty_directory_is_refused_before_cloning(
+    tmp_path: Path,
+):
+    """Filling it without a fork script could overwrite files saved meanwhile."""
+    dest = tmp_path / "new-agent"
+    dest.mkdir()
+    with (
+        patch("gptme.agent.workspace.subprocess.run") as run,
+        pytest.raises(WorkspaceError, match="already exists"),
+    ):
+        create_workspace_from_template(dest, "test-agent", fork_command=None)
+    run.assert_not_called()
+    assert list(dest.iterdir()) == []
+
+
+@pytest.mark.parametrize("saved", ["gptme.toml", "scripts/fork.sh", "notes.txt"])
+def test_without_a_fork_script_files_saved_meanwhile_are_kept(
+    tmp_path: Path, template: Path, saved: str
+):
+    """gptme/gptme#8187: the user makes the directory while the template is
+    cloned, and saves a file in it after the check that it is empty. A file or
+    directory named like a template entry must not be overwritten or nested."""
+    dest = tmp_path / "new-agent"
+    real_run, real_move = subprocess.run, shutil.move
+
+    def run(cmd, *args, **kwargs):
+        if cmd[1:2] == ["clone"]:
+            dest.mkdir()
+        return real_run(cmd, *args, **kwargs)
+
+    def move(src, dst):
+        if not (dest / saved).exists():
+            (dest / saved).parent.mkdir(parents=True, exist_ok=True)
+            (dest / saved).write_text("mine\n")
+        return real_move(src, dst)
+
+    with (
+        patch("gptme.agent.workspace.subprocess.run", side_effect=run),
+        patch("gptme.agent.workspace.shutil.move", side_effect=move),
+        pytest.raises(WorkspaceError, match="already exists"),
+    ):
+        _create_in(dest, template, None)
+
+    # Nothing of the template got in; a file saved meanwhile keeps its bytes.
+    files = [str(p.relative_to(dest)) for p in dest.rglob("*") if p.is_file()]
+    assert files in ([], [saved])
+    assert all((dest / f).read_text() == "mine\n" for f in files)
+    assert not list(tmp_path.glob(".*")), "the clone or the claim is still there"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs a #!/bin/sh script")
+def test_a_failed_create_deletes_nothing_in_the_users_directory(
+    tmp_path: Path, template: Path, caplog
+):
+    dest = tmp_path / "new-agent"
+    dest.mkdir()
+    (template / "fail").touch()
+    script = template / "scripts" / "fork.sh"
+    # the user saves a file while the script runs
+    script.write_text(
+        script.read_text().replace("[ ! -e fail ]", 'echo mine > "$1/notes"; exit 1')
+    )
+
+    with pytest.raises(WorkspaceError, match="Fork command failed"):
+        _create_in(dest, template, DEFAULT_FORK_SCRIPT)
+
+    assert (dest / "notes").read_text() == "mine\n"
+    assert "Empty it before you try again" in caplog.text
+    assert not list(tmp_path.glob(".*")), "the claim would block every retry"
+
+
+def test_a_failed_clone_leaves_an_empty_directory_ready_for_a_retry(
+    tmp_path: Path, caplog
+):
+    dest = tmp_path / "new-agent"
+    dest.mkdir()
+    with pytest.raises(WorkspaceError, match="Failed to clone"):
+        create_workspace_from_template(
+            dest,
+            "test-agent",
+            template_repo=str(tmp_path / "missing"),
+            fork_command=DEFAULT_FORK_SCRIPT,
+        )
+    assert list(dest.iterdir()) == []
+    assert "try again" not in caplog.text
+
+
+def test_create_workspace_refuses_a_directory_it_cannot_list(tmp_path: Path):
+    dest = tmp_path / "new-agent"
+    dest.mkdir()
+    with (
+        patch.object(Path, "iterdir", side_effect=PermissionError("denied")),
+        pytest.raises(WorkspaceError, match="already exists"),
+    ):
+        create_workspace_from_template(
+            dest, "test-agent", fork_command=DEFAULT_FORK_SCRIPT
+        )
+
+
+@pytest.mark.parametrize("fork_command", [DEFAULT_FORK_SCRIPT, None])
+def test_create_workspace_refuses_a_file_or_a_filled_directory(
+    tmp_path: Path, fork_command: str | None
+):
+    filled = tmp_path / "filled"
+    filled.mkdir()
+    (filled / "notes.txt").write_text("mine")
+
+    with patch("gptme.agent.workspace.subprocess.run") as run:
+        for dest in (filled, filled / "notes.txt"):
+            with pytest.raises(WorkspaceError, match="already exists"):
+                create_workspace_from_template(
+                    dest, "test-agent", fork_command=fork_command
+                )
+    run.assert_not_called()
+    assert (filled / "notes.txt").read_text() == "mine"

@@ -127,6 +127,22 @@ def _fork_script_argv(
     return [str(resolved), str(dest_path), agent_name]
 
 
+def _can_create_at(path: Path, with_fork_script: bool) -> bool:
+    """Whether an agent can be created at *path* without touching user files.
+
+    An existing empty directory is accepted only with a fork script, which fills
+    it itself (the template's ``fork.sh`` accepts one). Without a fork script the
+    clone would have to be moved in entry by entry, and that can overwrite a
+    file the user saves there meanwhile (gptme/gptme#8187).
+    """
+    try:
+        if not path.exists():
+            return True
+        return with_fork_script and path.is_dir() and not any(path.iterdir())
+    except OSError:  # can't be listed, so it may hold something
+        return False
+
+
 def create_workspace_from_template(
     path: Path,
     agent_name: str,
@@ -144,7 +160,10 @@ def create_workspace_from_template(
     to customize it for the new agent.
 
     Args:
-        path: Destination path for the workspace
+        path: Destination path for the workspace. With a fork command it may
+            be an existing empty directory, which is then filled in place: the
+            fork script gets it as it is, and a failed create deletes nothing
+            in it. Without a fork command it must not exist.
         agent_name: Name of the agent
         template_repo: Git URL of the template repository
         template_branch: Branch to clone
@@ -165,7 +184,7 @@ def create_workspace_from_template(
     """
     path = Path(path).expanduser().resolve()
 
-    if path.exists():
+    if not _can_create_at(path, with_fork_script=bool(fork_command)):
         raise WorkspaceError(f"Destination path already exists: {path}")
 
     # Validate before cloning so a rejected payload never reaches subprocess.
@@ -184,6 +203,7 @@ def create_workspace_from_template(
     claim = path.with_name(f".{path.name}.creating")
     claimed = False
     owns_path = False
+    keep_dir = False  # the user made the directory, and may be working in it
     try:
         # Clone template repository
         clone_cmd = [GIT_CMD, "clone"]
@@ -216,7 +236,7 @@ def create_workspace_from_template(
         # destination meanwhile. Theirs is not ours to write to or clean up, so
         # claim it first: mkdir succeeds for only one of several creates. The
         # claim is a directory beside the destination, because a fork script may
-        # refuse a destination that exists.
+        # refuse a destination that exists (the template's accepts an empty one).
         path.parent.mkdir(parents=True, exist_ok=True)
         try:
             claim.mkdir()
@@ -225,8 +245,9 @@ def create_workspace_from_template(
                 f"Another create for {path} is running. If not, remove {claim}"
             ) from None
         claimed = True
-        if path.exists():
+        if not _can_create_at(path, with_fork_script=fork_script is not None):
             raise WorkspaceError(f"Destination path already exists: {path}")
+        keep_dir = path.exists()  # only with a fork script, which fills it
         owns_path = True
 
         # Run the allowlisted template fork script if provided
@@ -272,7 +293,14 @@ def create_workspace_from_template(
         # The fork script copies out of the clone, so the clone is left over
         # after a successful run too.
         shutil.rmtree(temp_root, ignore_errors=True)
-        if owns_path and not _success and path.exists():
+        if keep_dir and not _success:
+            # The user may have put files there meanwhile, so delete nothing.
+            if not _can_create_at(path, with_fork_script=True):
+                logger.warning(
+                    f"{path} has files from the failed create. "
+                    "Empty it before you try again."
+                )
+        elif owns_path and not _success and path.exists():
             # If a step failed after something was written to the destination,
             # clean up the partially-created workspace so callers can retry
             # without hitting "Destination path already exists".
