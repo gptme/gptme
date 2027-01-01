@@ -261,6 +261,11 @@ def empty_reply_ends_turn(enabled: bool = True) -> Iterator[None]:
         _empty_reply_ends_turn.reset(token)
 
 
+def empty_reply_is_final(error: EmptyStreamError) -> bool:
+    """Whether the caller accepts this empty reply as the end of the turn."""
+    return error.normal_finish and (_empty_reply_ends_turn.get() or error.empty_message)
+
+
 def get_recovery_budget() -> RecoveryBudget | None:
     """Return the current generation's shared budget, if any."""
     return _budget.get()
@@ -763,11 +768,7 @@ def is_transient_provider_error(error: BaseException) -> bool:
         # output: replaying the same request re-bills and repeats the cut-off.
         # (native_finish_reason: gemini-4-neon 11/11 identical attempts)
         return False
-    if (
-        isinstance(error, EmptyStreamError)
-        and (_empty_reply_ends_turn.get() or error.empty_message)
-        and error.normal_finish
-    ):
+    if isinstance(error, EmptyStreamError) and empty_reply_is_final(error):
         # The caller accepts an empty reply as the model ending its turn (e.g.
         # gpt-6.1-sol after its last tool result, with no `complete` tool):
         # replaying it repeats the same empty answer up to the attempt limit.
