@@ -96,9 +96,11 @@ def test_record_event_storm_coalesce():
     w = Watch(id="w1", kind="stream", description="test", created=time.time())
     for i in range(30):
         _record_event(w, f"line {i}")
-    # Coalescing keeps the log bounded and inserts a summary marker
-    assert len(w.events) <= 30
-    assert any("coalesced" in e for e in w.events)
+    # Coalescing keeps the log bounded: a summary marker replaces the first 20
+    assert list(w.events) == [
+        "[20+ events in 20s coalesced; first was: line 0]",
+        *(f"line {i}" for i in range(20, 30)),
+    ]
 
 
 def test_coalesce_resets_window_so_trickle_resumes():
@@ -109,7 +111,7 @@ def test_coalesce_resets_window_so_trickle_resumes():
     for i in range(25):
         _record_event(w, f"burst {i}")
     assert any("coalesced" in e for e in w.events)
-    assert _record_event(w, "after burst") == "after burst"
+    assert _record_event(w, "after burst") is True
     assert w.events[-1] == "after burst"
     # event_times was reset, not left to grow unbounded behind the marker.
     assert len(w.event_times) < 20
@@ -122,14 +124,13 @@ def test_burst_delivers_every_line_and_the_end(end):
     lines += [f"line {i}" for i in range(20, 40)]
     for line in lines:
         _watch_mod._fire(w, line, once=False)
-    # 20 lines since the last summary: the end would be the next one to coalesce.
+    # 20 lines since the log was last shortened: the end is the next one over.
     if end == "expired":
         _watch_mod._expire(w, end)
     else:
         _watch_mod._fire(w, end)
     texts = [event[1] for event in take_queued_watch_events(None)]
-    assert [text.splitlines()[-1] for text in texts] == [*lines, end]
-    assert [i for i, text in enumerate(texts) if "coalesced" in text] == [20]
+    assert texts == [*lines, end]
     assert w.delivered == len(texts)
 
 

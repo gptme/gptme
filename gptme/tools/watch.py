@@ -211,17 +211,18 @@ def _close_stdout(proc: subprocess.Popen | None) -> None:
         pass
 
 
-def _record_event(watch: Watch, text: str, final: bool = False) -> str | None:
+def _record_event(watch: Watch, text: str, final: bool = False) -> bool:
     """Record an event and apply storm guards.
 
-    Returns the text to deliver, or None if the watch is or gets cancelled. In a
-    burst that text is a summary which quotes the event. The watch's ``final``
-    event always passes unchanged: nothing follows it that a guard could stop.
+    Returns True if the event should be delivered, False if the watch is or gets
+    cancelled. A burst only shortens the log that ``watch wait`` shows. The
+    watch's ``final`` event always passes: nothing follows it that a guard could
+    stop.
     """
     now = time.time()
     with watch.lock:
         if watch.cancelled:
-            return None
+            return False
         watch.event_times.append(now)
         watch.cancel_times.append(now)
         watch.events.append(text)
@@ -233,7 +234,7 @@ def _record_event(watch: Watch, text: str, final: bool = False) -> str | None:
         while watch.cancel_times and now - watch.cancel_times[0] > _CANCEL_WINDOW:
             watch.cancel_times.popleft()
         if final:
-            return text
+            return True
         # Auto-cancel: runaway source. `seen` is lifetime total (design
         # ">1000 total"); `delivered` only counts events that actually fire.
         recent_cancel = len(watch.cancel_times)
@@ -241,16 +242,12 @@ def _record_event(watch: Watch, text: str, final: bool = False) -> str | None:
             watch.cancelled = True
             watch.cancel_event.set()
             logger.warning("watch %s auto-cancelled by storm guard", watch.id)
-            return None
-        # Coalesce: too many events inside the window collapse to one
+            return False
+        # Coalesce: too many events inside the window collapse to one in the log
         recent_window = sum(1 for t in watch.event_times if now - t <= _COALESCE_WINDOW)
         if recent_window > _COALESCE_COUNT:
-            # Replace the window's pending log with a summary marker
-            first = (
-                watch.events[-_COALESCE_COUNT].splitlines()[0][:200]
-                if len(watch.events) >= _COALESCE_COUNT
-                else text.splitlines()[0][:200]
-            )
+            # Replace the window's earlier events with a summary marker
+            first = watch.events[-recent_window].splitlines()[0][:200]
             watch.events.clear()
             # Reset the window too, not just the pending log: otherwise the
             # burst's timestamps keep `recent_window` above the threshold for
@@ -258,13 +255,12 @@ def _record_event(watch: Watch, text: str, final: bool = False) -> str | None:
             # coalescing (and `event_times` never trims, since `events` stays
             # small). Clearing keeps both deques in sync.
             watch.event_times.clear()
-            summary = (
+            watch.events.append(
                 f"[{_COALESCE_COUNT}+ events in {_COALESCE_WINDOW:.0f}s "
-                f"coalesced; first was: {first}]\n{text}"
+                f"coalesced; first was: {first}]"
             )
-            watch.events.append(summary)
-            return summary
-        return text
+            watch.events.append(text)
+        return True
 
 
 def watch_snapshots(logdir: Path, *, branch: str | None = None) -> list[WatchSnapshot]:
@@ -460,11 +456,10 @@ def _fire(watch: Watch, text: str, once: bool = True) -> None:
         if watch.cancelled or (once and watch.fired):
             return
         watch.fired = watch.fired or once
-    event = _record_event(watch, text, final=once)
-    if event is None:
+    if not _record_event(watch, text, final=once):
         return
     watch.delivered += 1
-    _deliver(watch, event)
+    _deliver(watch, text)
 
 
 def _expire(watch: Watch, text: str) -> None:
@@ -474,11 +469,10 @@ def _expire(watch: Watch, text: str) -> None:
             return
         watch.fired = True
         watch.expired = True
-    event = _record_event(watch, text, final=True)
-    if event is None:
+    if not _record_event(watch, text, final=True):
         return
     watch.delivered += 1
-    _deliver(watch, event, status="expired")
+    _deliver(watch, text, status="expired")
 
 
 # --- sources ---------------------------------------------------------------
