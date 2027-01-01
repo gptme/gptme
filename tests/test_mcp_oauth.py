@@ -8,6 +8,7 @@ import json
 import os
 import socket
 import threading
+import time
 import urllib.error
 import urllib.request
 from typing import TYPE_CHECKING
@@ -176,6 +177,18 @@ def _get(url: str) -> int:
             return int(response.status)
     except urllib.error.HTTPError as e:
         return int(e.code)
+
+
+def test_closing_listeners_does_not_wait_for_a_poll(monkeypatch):
+    """Ending a session closes one listener per MCP server with OAuth."""
+    # The test suite shortens this interval; a user has the half second.
+    monkeypatch.setattr("socketserver.BaseServer.serve_forever.__defaults__", (0.5,))
+    receivers = [LoopbackReceiver() for _ in range(8)]
+    start = time.monotonic()
+    for receiver in receivers:
+        receiver.close()
+    assert time.monotonic() - start < 1
+    assert not any(receiver._thread.is_alive() for receiver in receivers)
 
 
 def test_loopback_receiver_returns_code_and_state():

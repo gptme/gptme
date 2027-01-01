@@ -25,6 +25,8 @@ import json
 import logging
 import os
 import re
+import selectors
+import socket
 import sys
 import tempfile
 import threading
@@ -645,6 +647,35 @@ class _CallbackServer(ThreadingMixIn, LoopbackHTTPServer):
     # Elsewhere SO_REUSEADDR only skips TIME_WAIT.
     allow_reuse_port = False
     allow_reuse_address = sys.platform != "win32"
+    # ``handle_request`` must not wait for a browser that has hung up again.
+    timeout = 0
+
+    def __init__(self, *args, **kwargs) -> None:
+        # First: on a taken port the base class calls ``server_close``.
+        self._stop_reader, self._stop_writer = socket.socketpair()
+        super().__init__(*args, **kwargs)
+
+    def serve_until_stopped(self) -> None:
+        """Serve until ``stop``, without the half-second polling of ``serve_forever``.
+
+        ``shutdown`` waits for the next poll, which made closing each server slow.
+        """
+        with selectors.DefaultSelector() as selector:
+            selector.register(self, selectors.EVENT_READ)
+            selector.register(self._stop_reader, selectors.EVENT_READ)
+            while True:
+                ready = {key.fileobj for key, _ in selector.select()}
+                if self._stop_reader in ready:
+                    return
+                self.handle_request()
+
+    def stop(self) -> None:
+        self._stop_writer.close()
+
+    def server_close(self) -> None:
+        super().server_close()
+        self._stop_reader.close()
+        self._stop_writer.close()
 
 
 class LoopbackReceiver:
@@ -713,7 +744,7 @@ class LoopbackReceiver:
             self._httpd = _CallbackServer((host, 0), _Handler)
         self._closed = False
         self._thread = threading.Thread(
-            target=self._httpd.serve_forever, name="gptme-mcp-oauth", daemon=True
+            target=self._httpd.serve_until_stopped, name="gptme-mcp-oauth", daemon=True
         )
         self._thread.start()
 
@@ -766,9 +797,9 @@ class LoopbackReceiver:
         # Wakes a `wait()` blocked in a worker thread, so closing cannot hang
         # for the remainder of the OAuth timeout.
         self._done.set()
-        self._httpd.shutdown()
-        self._httpd.server_close()
+        self._httpd.stop()
         self._thread.join(timeout=2)
+        self._httpd.server_close()
 
 
 def _can_prompt_for_browser() -> bool:
