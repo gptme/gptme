@@ -8,6 +8,7 @@ import os
 import queue
 import shutil
 import socket
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -56,6 +57,10 @@ logger = logging.getLogger(__name__)
 
 # From here on no test can signal a process that this test run didn't start.
 kill_guard.install()
+
+# ``shutdown()`` waits until ``serve_forever`` looks for it, by default every half
+# second. Tests start and stop hundreds of local servers.
+socketserver.BaseServer.serve_forever.__defaults__ = (0.02,)
 
 # Set at session start if Anthropic API quota is exhausted or API key is invalid
 _anthropic_quota_exhausted = False
