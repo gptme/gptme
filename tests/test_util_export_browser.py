@@ -99,6 +99,27 @@ def test_standalone_attachments_are_explicitly_omitted(
     assert not any("/files/" in url or "example.invalid" in url for url in requests)
 
 
+@pytest.mark.parametrize("visible", [True, False])
+def test_standalone_page_without_hidden_messages(
+    page: "Page", tmp_path: Path, visible: bool
+) -> None:
+    """No switch for system messages that aren't there, also in an empty chat."""
+    messages = [Message("system", "PRIVATE_PROFILE", hide=True)]
+    if visible:
+        messages.append(Message("user", "Hello"))
+    output = tmp_path / "export.html"
+    export_chat_to_html("synthetic", Log(messages), output)
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(output.as_uri())
+    page.locator(".chat-header:visible").wait_for()
+    assert page.locator(".chat-msg:visible").count() == int(visible)
+    assert page.locator("#show-system-messages").count() == 0
+    assert f"Messages: {int(visible)}" in page.locator(".chat-header").inner_text()
+    assert "PRIVATE_PROFILE" not in page.content()
+    assert not errors
+
+
 def test_server_template_keeps_attachment_links_and_images(page: "Page") -> None:
     template = _embed_cdn_resources((TEMPLATES / "index.html").read_text())
     template = template.replace(

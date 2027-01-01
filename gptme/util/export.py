@@ -145,10 +145,24 @@ def export_chat_to_html(name: str, chat_data: Log, output_path: Path) -> None:
     # Prepare the chat data, escaping any HTML in the content
     chat_data_list = []
     for msg in chat_data.messages:
-        msg_dict = msg.to_dict()
-        # Escape HTML in the content, but preserve newlines
-        msg_dict["content"] = html.escape(msg_dict["content"], quote=False)
-        chat_data_list.append(msg_dict)
+        # The page gets passed on, and a reader can open its source: leave out
+        # what the chat doesn't show (system prompt, user profile, memories).
+        if msg.hide:
+            continue
+        # Allowlist what the page displays so internal metadata stays private.
+        record: dict = {
+            "role": msg.role,
+            # Escape HTML in the content, but preserve newlines
+            "content": html.escape(msg.content, quote=False),
+            "timestamp": msg.timestamp.isoformat(),
+        }
+        if msg.files:
+            # Attachments are omitted; their names are shown, not where they were.
+            record["files"] = [
+                f.name if isinstance(f, Path) else str(f).rsplit("/", 1)[-1]
+                for f in msg.files
+            ]
+        chat_data_list.append(record)
 
     # Encode the whole object for HTML script raw text, including non-content fields.
     chat_data_json = json.dumps(chat_data_list, indent=2).replace("<", "\\u003c")
