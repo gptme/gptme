@@ -561,3 +561,111 @@ def test_files_are_put_back_when_the_run_is_interrupted(repo, monkeypatch) -> No
         check=True,
     ).stdout
     assert status == ""
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(os.name != "posix", reason="POSIX executable bit")
+@pytest.mark.parametrize("base_executable", [False, True])
+def test_base_executable_mode_is_used_then_pr_mode_restored(
+    repo, base_executable
+) -> None:
+    root = repo({"helper.sh": "#!/bin/sh\nexit 0\n"})
+    helper = root / "helper.sh"
+    helper.chmod(0o755 if base_executable else 0o644)
+    _git(root, "add", "helper.sh")
+    _git(root, "commit", "--allow-empty", "-qm", "base mode")
+    _git(root, "branch", "-f", "base", "HEAD")
+    helper.chmod(0o644 if base_executable else 0o755)
+    root = repo(
+        {
+            "tests/test_mode.py": (
+                "import subprocess, pytest\n\n"
+                "def test_mode():\n"
+                + (
+                    "    with pytest.raises(PermissionError):\n"
+                    "        subprocess.run(['./helper.sh'], check=True)\n"
+                    if base_executable
+                    else "    subprocess.run(['./helper.sh'], check=True)\n"
+                )
+            ),
+        }
+    )
+
+    result = _check(root)
+
+    assert result.verdict == fw.VERIFIED
+    assert result.without_fix.failed == ["tests.test_mode::test_mode"]
+    assert os.access(helper, os.X_OK) is not base_executable
+    assert subprocess.check_output(["git", "status", "--porcelain"], cwd=root) == b""
+
+
+@pytest.mark.slow
+def test_directory_replaced_by_file_is_left_and_reported(repo) -> None:
+    root = repo({"pkg/value.py": "VALUE = 1\n"})
+    _git(root, "branch", "-f", "base", "HEAD")
+    (root / "pkg/value.py").unlink()
+    (root / "pkg").rmdir()
+    root = repo(
+        {
+            "pkg": "PR file\n",
+            "tests/test_pkg.py": "def test_pkg():\n    pass\n",
+        }
+    )
+
+    result = _check(root)
+
+    assert result.verdict == fw.INCONCLUSIVE
+    assert "`pkg`" in result.note
+    assert "`pkg/value.py`" in result.note
+    assert (root / "pkg").read_text() == "PR file\n"
+    assert subprocess.check_output(["git", "status", "--porcelain"], cwd=root) == b""
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process-group cleanup")
+@pytest.mark.parametrize("hang_with_fix", [False, True])
+def test_timeout_stops_child_process_before_restoring_source(
+    repo, hang_with_fix
+) -> None:
+    import signal
+    import time
+
+    child = (
+        "import pathlib, time; "
+        "f = pathlib.Path('heartbeat').open('a'); "
+        "exec('while True:\\n f.write(\".\"); f.flush(); time.sleep(0.05)')"
+    )
+    root = repo(
+        {
+            "calc.py": FIXED,
+            "tests/test_child.py": (
+                "import pathlib, subprocess, sys, time\n"
+                "from calc import add\n\n"
+                "def test_child():\n"
+                f"    if (add(2, 2) == 4) is {hang_with_fix}:\n"
+                f"        p = subprocess.Popen([sys.executable, '-c', {child!r}])\n"
+                "        pathlib.Path('child.pid').write_text(str(p.pid))\n"
+                "        time.sleep(60)\n"
+            ),
+        }
+    )
+    try:
+        result = fw.check(root, "base", pytest_args=[], timeout=5)
+        heartbeat = root / "heartbeat"
+        assert heartbeat.exists(), "child never started, so cleanup wasn't tested"
+        size = heartbeat.stat().st_size
+        time.sleep(0.3)
+        assert heartbeat.stat().st_size == size, "child survived pytest timeout"
+        assert result.verdict == fw.INCONCLUSIVE
+        run = result.head if hang_with_fix else result.without_fix
+        assert run.exit_code is None
+        assert "tests/test_child.py::test_child" in run.tail
+        assert (root / "calc.py").read_text() == FIXED
+    finally:
+        # Also stop the orphan when exercising this test against the old helper.
+        pid_file = root / "child.pid"
+        if pid_file.exists():
+            try:
+                os.kill(int(pid_file.read_text()), signal.SIGKILL)
+            except ProcessLookupError:
+                pass

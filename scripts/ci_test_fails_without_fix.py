@@ -24,7 +24,10 @@ inconclusive    2     the runs gave no usable answer (timeout, nothing ran)
 
 It works in place and puts the files back afterwards, also on Ctrl-C or
 SIGTERM, so the checkout's environment keeps working. Run nothing else in the
-checkout meanwhile. It reviews no code and judges nothing but the claim.
+checkout meanwhile. On POSIX, timeouts and interruptions kill pytest's process
+group before restoring source; Windows only kills pytest itself. Submodules,
+links and file/directory replacements are left in place; passing tests then
+report inconclusive. It reviews no code and judges nothing but the claim.
 
 Usage::
 
@@ -188,16 +191,31 @@ def run_pytest(
             env["PYTHONPYCACHEPREFIX"] = str(Path(tmp) / "pycache")
         start = time.monotonic()
         try:
-            proc = subprocess.run(
+            with subprocess.Popen(
                 cmd,
                 cwd=root,
                 env=env,
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
-                timeout=timeout,
-                check=False,
                 errors="replace",
-            )
+                start_new_session=os.name == "posix",
+            ) as proc:
+                try:
+                    stdout, stderr = proc.communicate(timeout=timeout)
+                except BaseException:
+                    # Stop tests' children too, before Reverted restores source
+                    # they may still be using. Windows keeps the direct-child
+                    # fallback; the CI runner uses POSIX process groups.
+                    if os.name == "posix":
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                    else:
+                        proc.kill()
+                    proc.wait()
+                    raise
         except subprocess.TimeoutExpired as e:
             # Bytes despite text=True on POSIX, text on Windows.
             raw = e.stdout or b""
@@ -211,7 +229,7 @@ def run_pytest(
             failed=failed,
             collection_errors=collection,
             passed=passed,
-            tail=_tail(proc.stdout + proc.stderr),
+            tail=_tail(stdout + stderr),
         )
 
 
@@ -226,7 +244,7 @@ class Reverted:
         self.root, self.base, self.paths = root, base, paths
         self.saved: dict[str, tuple[bytes, os.stat_result] | None] = {}
         self.created_dirs: list[Path] = []
-        self.left: list[str] = []  # submodules and links, still as in the PR
+        self.left: list[str] = []  # unsupported paths, still as in the PR
         self._old_handlers: dict[int, object] = {}
 
     def __enter__(self) -> Reverted:
@@ -252,6 +270,17 @@ class Reverted:
         if path.is_dir() or path.is_symlink():
             self.left.append(rel)
             return
+        entry = _git(self.root, "ls-tree", "-z", self.base, "--", rel)
+        mode = entry.split(b" ", 1)[0] if entry else b""
+        # Don't write a tree listing or link target as regular-file content, or
+        # traverse a parent that the PR replaced with a file or symlink.
+        if mode in {b"040000", b"120000", b"160000"} or any(
+            (self.root / p).is_file() or (self.root / p).is_symlink()
+            for p in Path(rel).parents
+            if p != Path(".")
+        ):
+            self.left.append(rel)
+            return
         if path.is_file():
             self.saved[rel] = (path.read_bytes(), path.stat())
         else:
@@ -265,6 +294,7 @@ class Reverted:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.created_dirs.extend(missing)
         path.write_bytes(content)
+        os.chmod(path, 0o755 if mode == b"100755" else 0o644)
 
     def _restore(self) -> None:
         for rel, saved in self.saved.items():
@@ -367,7 +397,7 @@ def check(
     elif run.exit_code == _PYTEST_PASSED and tree.left:
         result.verdict = INCONCLUSIVE
         result.note = (
-            "The tests pass, but this submodule or link was not taken out: "
+            "The tests pass, but these paths were not taken out: "
             + ", ".join(f"`{p}`" for p in tree.left)
         )
     elif run.exit_code == _PYTEST_PASSED:
