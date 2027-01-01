@@ -189,7 +189,6 @@ class AcpApp(App[None]):
     def on_chat_input_submitted(self, event: ChatInput.Submitted) -> None:
         if event.value.strip():
             self._composer._push_history(event.value)
-            self._composer.clear()
             self._prompts.put_nowait(event.value)
             self._state(self._current_state)
 

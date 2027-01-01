@@ -202,7 +202,7 @@ def _artifact_id(rel_path: str) -> str:
 
 def _provenance_index(manager: LogManager, filename: str) -> int | None:
     """Best-effort: first message index whose attached files match ``filename``."""
-    for idx, msg in enumerate(manager.log):
+    for idx, msg in enumerate(manager.history_log):
         for f in msg.files:
             try:
                 if Path(str(f)).name == filename:
@@ -311,7 +311,7 @@ def _artifacts_from_messages(
 ) -> list[Artifact]:
     """Collect artifacts declared in message metadata (``metadata.artifacts``)."""
     out: list[Artifact] = []
-    for idx, msg in enumerate(manager.log):
+    for idx, msg in enumerate(manager.history_log):
         meta: Any = msg.metadata or {}
         descriptors = meta.get("artifacts")
         if not isinstance(descriptors, list):
@@ -538,7 +538,7 @@ def _artifacts_from_tool_writes(
     workspace = manager.workspace
     # relpath -> {tool, created, message_index, created_at, diff}
     by_path: dict[str, dict[str, Any]] = {}
-    for idx, msg in enumerate(manager.log):
+    for idx, msg in enumerate(manager.history_log):
         if msg.role != "assistant":
             continue
         for write in _iter_file_writes(msg.content):

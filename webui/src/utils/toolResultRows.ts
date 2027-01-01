@@ -1,10 +1,11 @@
-import type { Message, ToolUse } from '@/types/conversation';
+import type { Message, ToolUse, ToolApproval } from '@/types/conversation';
 import { scanMarkdownFences } from './markdownFences';
 import { followingToolCallIds, nativeToolCalls } from './nativeToolCalls';
 import { getToolSummary, parseToolCalls } from './toolCallParser';
 
 /** What a compact tool-result row shows once its call has been found. */
 export interface ToolResultRow {
+  approval?: ToolApproval;
   tool: string;
   /** One line describing the call, e.g. the shell command. */
   summary: string;
@@ -109,6 +110,9 @@ export function describeToolResult(
   if (!call) return null;
   const status = messages[index].metadata?.tool_status;
   return {
+    ...(messages[index].metadata?.approval_source === 'risk_class' && {
+      approval: messages[index].metadata,
+    }),
     tool: call.tool,
     summary: getToolSummary(call),
     lines: outputLines(messages[index].content ?? ''),
@@ -118,6 +122,7 @@ export function describeToolResult(
 }
 
 export interface ToolUnit {
+  approval?: ToolApproval;
   tool: string;
   /** The call message, then one paired result per call. */
   indices: number[];
@@ -244,6 +249,7 @@ function toolUnit(
     tool,
     indices,
     calls: spans.length,
+    ...(spans.length === 1 && { approval: describeToolResult(messages, indices[1])?.approval }),
     failed,
     denied,
     summary,

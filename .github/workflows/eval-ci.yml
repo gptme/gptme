@@ -36,6 +36,8 @@ jobs:
     steps:
     - name: Checkout PR branch
       uses: actions/checkout@v7
+      with:
+        persist-credentials: false
 
     - name: Check API key availability
       id: check_key
