@@ -276,6 +276,58 @@ def test_no_command_starts_after_cancel(tmp_path: Path):
     assert w.proc is None
 
 
+def test_until_cancelled_just_before_a_probe_ends_without_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    w = watch.Watch(
+        id="w", kind="until", description="", created=time.time(), cwd=tmp_path
+    )
+    start = watch._start
+
+    def cancelled_start(*args, **kwargs):
+        watch._cancel(w)  # after the poller looked at w.cancelled
+        return start(*args, **kwargs)
+
+    monkeypatch.setattr(watch, "_start", cancelled_start)
+    watch._poll_until(w, "touch started", every=0)
+    assert not (tmp_path / "started").exists()
+    assert not w.fired
+
+
+def test_a_command_in_gptmes_own_group_is_stopped_alone():
+    """Signalling its group would end gptme itself."""
+    proc = subprocess.Popen(
+        ["bash", "-c", "trap '' TERM; echo ready; while :; do sleep 0.1; done"],
+        stdout=subprocess.PIPE,
+    )
+    try:
+        assert proc.stdout is not None
+        assert proc.stdout.readline() == b"ready\n"
+        assert os.getpgid(proc.pid) == os.getpgrp()
+        watch._kill_proc(proc)
+        assert proc.returncode == -signal.SIGKILL
+    finally:
+        proc.kill()
+        proc.wait()
+        if proc.stdout is not None:
+            proc.stdout.close()
+
+
+def test_a_pid_reused_by_another_user_is_left_alone(monkeypatch: pytest.MonkeyPatch):
+    """Looking at such a process is refused, and nothing may be sent to its group."""
+    ended = subprocess.Popen(["true"])
+    ended.wait()
+    signalled = []
+
+    def refused(pid: int, signum: int) -> None:
+        raise PermissionError
+
+    monkeypatch.setattr(watch.os, "kill", refused)
+    monkeypatch.setattr(watch.os, "killpg", lambda *args: signalled.append(args))
+    watch._kill_proc(ended)
+    assert not signalled
+
+
 def test_a_reused_pid_is_left_alone(tmp_path: Path):
     """Long after a command ended, its PID can belong to an unrelated process."""
     other = subprocess.Popen(["sleep", "60"], start_new_session=True)

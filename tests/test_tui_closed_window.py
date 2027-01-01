@@ -20,19 +20,22 @@ from gptme.util import interrupt
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX signals")
 
 
+@pytest.mark.parametrize("inline", [False, True])
 @pytest.mark.parametrize("name", ["SIGHUP", "SIGTERM"])  # Windows has no SIGHUP
 def test_termination_unwinds_so_cleanup_runs(
     tmp_path: Path,
     isolate_user_config: Path,
     monkeypatch: pytest.MonkeyPatch,
     name: str,
+    inline: bool,
 ) -> None:
     signum = getattr(signal, name)
     monkeypatch.setattr("gptme.init._init_done", False)
     monkeypatch.setattr("gptme.init.init_model", lambda *_: None)
     monkeypatch.setattr(tui_main, "get_prompt", lambda *args, **kwargs: [])
 
-    def run(self: GptmeApp) -> None:
+    def run(self: GptmeApp, **kwargs: bool) -> None:
+        assert kwargs.get("inline", False) is inline
         # The default action would take pytest down with it.
         assert signal.getsignal(signum) != signal.SIG_DFL
         signal.raise_signal(signum)
@@ -45,8 +48,9 @@ def test_termination_unwinds_so_cleanup_runs(
     # Whoever started pytest may have blocked it.
     mask = signal.pthread_sigmask(signal.SIG_UNBLOCK, {signum})
     try:
+        args = ["--name", "closed-window", "--workspace", str(tmp_path)]
         result = CliRunner().invoke(
-            tui_main.main, ["--name", "closed-window", "--workspace", str(tmp_path)]
+            tui_main.main, [*args, "--inline"] if inline else args
         )
         assert result.exit_code == 128 + signum, result.output
         # A second one must not end the process before its atexit cleanup.
