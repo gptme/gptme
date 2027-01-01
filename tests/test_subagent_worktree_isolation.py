@@ -1351,6 +1351,84 @@ def test_cleanup_leaves_an_unfinished_operation_unfinished(
     assert f"git {operation} --abort" in notice
 
 
+@pytest.mark.parametrize("operation", ["merge", "cherry-pick", "rebase"])
+def test_cleanup_keeps_clean_unfinished_operation(
+    tmp_path: Path, git_repo: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    """A clean index does not mean an operation's state can be discarded."""
+    from gptme.tools.subagent.types import preserved_notice
+    from gptme.util.git_worktree import create_worktree, has_uncommitted_changes
+
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    worktree = create_worktree(
+        git_repo, branch_name="sub-1", worktree_base=tmp_path / "wts"
+    )
+    (git_repo / "other.txt").write_text("theirs\n")
+    _git(git_repo, "add", "other.txt")
+    _git(git_repo, "commit", "-qm", "theirs")
+    if operation == "merge":
+        _git(worktree, "merge", "-s", "ours", "--no-commit", "main")
+        waiting = "MERGE_HEAD"
+    else:
+        (worktree / "other.txt").write_text("mine\n")
+        _git(worktree, "add", "other.txt")
+        _git(worktree, "commit", "-qm", "mine")
+        if operation == "cherry-pick":
+            with pytest.raises(subprocess.CalledProcessError):
+                _git(worktree, "cherry-pick", "main")
+            # Resolve the add/add conflict to the version already in HEAD.
+            _git(worktree, "checkout", "--ours", "other.txt")
+            _git(worktree, "add", "other.txt")
+            waiting = "CHERRY_PICK_HEAD"
+        else:
+            # A real interactive rebase stops at edit with detached HEAD and
+            # an empty porcelain status, even after rewriting the commit.
+            _git(git_repo, "checkout", "-qb", "unrelated", "main~1")
+            (git_repo / "base.txt").write_text("new base\n")
+            _git(git_repo, "add", "base.txt")
+            _git(git_repo, "commit", "-qm", "new base")
+            editor = tmp_path / "edit-todo.py"
+            editor.write_text(
+                "import pathlib, sys\n"
+                "p = pathlib.Path(sys.argv[1])\n"
+                "p.write_text(p.read_text().replace('pick ', 'edit ', 1))\n"
+            )
+            monkeypatch.setenv("GIT_SEQUENCE_EDITOR", f'"{sys.executable}" "{editor}"')
+            _git(worktree, "rebase", "-i", "unrelated")
+            assert _git(worktree, "rev-parse", "HEAD") != _git(
+                worktree, "rev-parse", "sub-1"
+            )
+            waiting = "rebase-merge"
+    assert not has_uncommitted_changes(worktree)
+    admin = Path(_git(worktree, "rev-parse", "--absolute-git-dir").strip())
+    assert (admin / waiting).exists()
+    head = _git(worktree, "rev-parse", "HEAD")
+    branch_head = _git(worktree, "rev-parse", "sub-1")
+    agent = Subagent(
+        agent_id="clean-operation",
+        prompt="test",
+        thread=None,
+        logdir=tmp_path / "log",
+        model=None,
+        isolated=True,
+        isolation_mode="worktree",
+        worktree_path=worktree,
+        repo_path=git_repo,
+    )
+
+    kept = subagent_execution._cleanup_isolation(agent)
+
+    assert kept == str(worktree)
+    assert worktree.exists()
+    assert (admin / waiting).exists()
+    assert _git(worktree, "rev-parse", "HEAD") == head
+    assert _git(worktree, "rev-parse", "sub-1") == branch_head
+    assert not has_uncommitted_changes(worktree)
+    notice = preserved_notice(kept)
+    assert f"A {operation} is still in progress there" in notice
+    assert f"git {operation} --abort" in notice
+
+
 @pytest.mark.skipif(
     sys.platform == "win32" or os.geteuid() == 0,
     reason="needs a file its owner can't read",

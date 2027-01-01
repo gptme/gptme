@@ -1617,6 +1617,7 @@ def _cleanup_isolation(
         cleanup_worktree,
         commit_leftovers,
         has_uncommitted_changes,
+        unfinished_operation,
     )
 
     try:
@@ -1624,12 +1625,15 @@ def _cleanup_isolation(
             save_uncommitted
             and subagent.repo_path is not None
             and worktree_path.exists()
-            and has_uncommitted_changes(worktree_path)
+            and (
+                unfinished_operation(worktree_path) is not None
+                or has_uncommitted_changes(worktree_path)
+            )
             and not commit_leftovers(worktree_path)
         ):
             logger.warning(
                 f"Subagent {subagent.agent_id!r}: keeping {worktree_path}, as it "
-                "has uncommitted work that no branch holds"
+                "has unfinished work that no branch holds"
             )
             return str(worktree_path)
 
