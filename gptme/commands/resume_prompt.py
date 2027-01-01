@@ -323,8 +323,9 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
                 metadata={**(msg.metadata or {}), "prompt_tools_transient": True}
             )
         manager.append(msg)
-    # Both the saved config and the prompt are for the new model now.
-    get_config()._cli_resume_undo = None
+        # The first message carries the prompt's model, tools and profile. From here
+        # on the saved config belongs to it: an interrupt must not undo only that.
+        get_config()._cli_resume_undo = None
 
 
 def with_replaced_section(log: "Iterable[Message]", msg: "Message") -> "Message":
@@ -398,7 +399,7 @@ def _apply_resume_msgs(manager: "LogManager", resume_msgs: "list[Message]") -> N
             None,
         )
         if latest is not None and latest.content == content:
-            if replaces in (None, (latest.metadata or {}).get("resume_replaces")):
+            if replaces == (latest.metadata or {}).get("resume_replaces"):
                 continue
         # Nothing of its own to say: needed only where an earlier one still applies.
         only_replaces = (msg.metadata or {}).get("resume_only_replaces")

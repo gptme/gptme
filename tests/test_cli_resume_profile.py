@@ -650,3 +650,55 @@ def test_undoing_a_profile_change_holds_the_config_lock(tmp_path, monkeypatch):
     undo_unfinished_model_switch()
     assert held == [True]
     assert _saved(logdir)["agent_profile"] == "explorer"
+
+
+def test_interrupt_between_prompt_messages_keeps_config_and_prompt_together(tmp_path):
+    """Once part of the new prompt is saved, the change of profile stays too."""
+    explorer = ["--agent-profile", "explorer"]
+    first = _run_cli(tmp_path, "-m", "mock/echo", *explorer, "hi", tools=None)
+    assert first.returncode == 0, first.stderr
+    patch = tmp_path / "patch"
+    patch.mkdir()
+    (patch / "sitecustomize.py").write_text(
+        "from gptme.logmanager import LogManager\n"
+        "append = LogManager.append\n"
+        "def interrupt(self, msg, *args, **kwargs):\n"
+        "    new = 'prompt_generation' in (msg.metadata or {})\n"
+        "    if new and any('prompt_generation' in (m.metadata or {}) for m in self.log):\n"
+        "        raise KeyboardInterrupt  # before the second message\n"
+        "    append(self, msg, *args, **kwargs)\n"
+        "LogManager.append = interrupt\n"
+    )
+    default = ["--agent-profile", "default"]
+    path = {"PYTHONPATH": str(patch)}
+    stopped = _run_cli(tmp_path, *default, "two", extra_env=path, tools=None)
+    assert stopped.returncode != 0
+    assert len(_generations(_log_rows(tmp_path))) == 1
+
+    plain = _run_cli(tmp_path, "three", tools=None)
+    assert plain.returncode == 0, plain.stderr
+    saved = _saved(tmp_path / "logs" / "resume-fmt")
+    assert (saved["agent_profile"], saved.get("tools")) == ("default", None)
+    context = _provider_context(tmp_path)
+    assert "EXPLORER mode" not in context
+    assert "## save" in context
+
+
+def test_profile_edited_before_a_model_switch_is_sent_once(tmp_path):
+    """The new prompt has the edited section, so no message replaces the old one."""
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    profile = profiles / "custom.toml"
+    definition = 'name = "custom"\ndescription = "test"\nsystem_prompt = '
+    profile.write_text(definition + '"RULE"\n')
+    custom = ["--agent-profile", "custom"]
+    first = _run_cli(tmp_path, "-m", "mock/echo", *custom, "hi")
+    assert first.returncode == 0, first.stderr
+
+    profile.write_text(definition + '"RULE PLUS"\n')
+    for args in ([], ["-m", "mock/static"], []):
+        run = _run_cli(tmp_path, *args, "again")
+        assert run.returncode == 0, run.stderr
+        context = _provider_context(tmp_path)
+        assert context.count("PLUS") == 1
+        assert context.count("# Agent Profile: custom") == 1
