@@ -516,22 +516,30 @@ def test_an_assertion_message_is_not_a_collection_error(repo) -> None:
     assert result.caught == ["tests.test_calc::test_add"]
 
 
-def test_a_directory_made_where_a_file_was_taken_out_is_replaced(repo) -> None:
+@pytest.mark.parametrize(
+    "leftover", ["made.mkdir()", "made.symlink_to('other.txt')"], ids=["dir", "link"]
+)
+def test_what_a_test_leaves_where_a_file_was_taken_out_is_replaced(
+    repo, leftover
+) -> None:
     test = (
         "import pathlib\n\n\ndef test_made():\n"
         "    made = pathlib.Path('a_made.py')\n"
         "    if not made.exists():\n"
-        "        made.mkdir()\n"
-        "        (made / 'x').write_text('x')\n"
-        "    assert made.is_file()\n"
+        f"        {leftover}\n"
+        "        raise AssertionError\n"
     )
-    root = repo({"a_made.py": "X = 1\n", "calc.py": FIXED, "tests/test_made.py": test})
+    root = repo({"other.txt": "other\n"})
+    _git(root, "branch", "-f", "base", "HEAD")
+    repo({"a_made.py": "X = 1\n", "calc.py": FIXED, "tests/test_made.py": test})
 
     result = _check(root)
 
     assert result.verdict == fw.VERIFIED
     assert (root / "a_made.py").read_text() == "X = 1\n"
     assert (root / "calc.py").read_text() == FIXED
+    assert (root / "other.txt").read_text() == "other\n"
+    assert subprocess.check_output(["git", "status", "--porcelain"], cwd=root) == b""
 
 
 @pytest.mark.usefixtures("no_pytest")

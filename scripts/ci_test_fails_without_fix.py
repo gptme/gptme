@@ -335,10 +335,13 @@ class Reverted:
     def _put_back(self) -> None:
         for rel, saved in self.saved.items():
             path = self.root / rel
+            # Whatever is there goes first: a test can leave a directory, or a link
+            # that writing would follow, where the file was taken out.
             if path.is_dir() and not path.is_symlink():
-                shutil.rmtree(path)  # a test made it where the file was taken out
-            if saved is None:
+                shutil.rmtree(path)
+            else:
                 path.unlink(missing_ok=True)
+            if saved is None:
                 continue
             content, st = saved
             path.parent.mkdir(parents=True, exist_ok=True)
