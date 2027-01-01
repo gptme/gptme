@@ -186,6 +186,8 @@ system prompt are not.
 
 Export the conversation as an HTML file from the terminal client. This command
 is not available in server mode; use the Web UI's conversation export instead.
+The page holds what the chat shows, including the output of tools. Hidden messages,
+such as the system prompt with your profile and project files, are left out.
 
 .. code-block:: text
 
