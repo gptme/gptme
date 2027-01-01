@@ -39,6 +39,7 @@ from .gh import (
     transform_github_url,
 )
 from .git_cmd import git_inspect_cmd, git_inspect_env
+from .rest_hint import _pages_stopped_at, _with_rest_hint
 from .text_encoding import encoding_note, guess_text
 from .uri import URI
 
@@ -427,23 +428,8 @@ def document_as_codeblock(path: Path, display_path: Path | str | None = None) ->
 
     The first line says what was extracted ("3 pages"), or why nothing could be.
     """
-    from ..tools import has_tool  # fmt: skip
-
     label = display_path if display_path is not None else path
-    block = md_codeblock(label, _document_text(path, path.name))
-    end = block[-200:]
-    # Past the page or time limit of a PDF, `convert` gets only with pdftotext.
-    # A spreadsheet over its cell limit is cut off there too, so no hint for it.
-    more = "[Content truncated from " in end or (
-        re.search(r"\[\.\.\. pages \d+-\d+ not read: ", end) is not None
-        and shutil.which("pdftotext") is not None
-    )
-    if more and has_tool("convert"):
-        block += (
-            "\n\nThis is only the beginning. For the rest, call the `convert` tool "
-            "with a temporary `.txt` file as `output_path`, and search that file."
-        )
-    return block
+    return _with_rest_hint(md_codeblock(label, _document_text(path, path.name)))
 
 
 def _scan_images(path: Path) -> list[Path]:
@@ -468,7 +454,13 @@ def _document_text(path: Path, name: str) -> str:
     header = f"Text extracted from {name} ({doc.summary}"
     header += ", truncated)" if doc.truncated else ")"
     text = doc.text.replace(path.name, name) if doc.scanned else doc.text
-    return header + "\n\n" + _check_content_size(text, name)
+    sized = _check_content_size(text, name)
+    # The cap keeps the start and drops this line. Put it back, or the hint
+    # cannot tell a finished document from one that stopped early.
+    stopped = _pages_stopped_at(text)
+    if stopped and stopped not in sized:
+        sized = f"{sized}\n{stopped}"
+    return header + "\n\n" + sized
 
 
 def textfile_as_codeblock(
@@ -528,6 +520,8 @@ def embed_attached_file_content(
 
     read_paths: dict[Path, Path] = {}
     scan_images: list[Path] = []
+    from .documents import DOCUMENT_SUFFIXES  # fmt: skip
+
     for orig_f, f in files_with_originals:
         read_path = orig_f.expanduser()
         if not read_path.is_absolute():
@@ -563,8 +557,13 @@ def embed_attached_file_content(
                 stored_path = get_stored_path(logdir, file_hash, f.suffix)
 
         if stored_content is not None:
-            # Use stored content (preserves original version)
-            files_text[orig_f] = md_codeblock(f, stored_content)
+            # Use stored content (preserves original version). A document
+            # gets the same convert hint as a live read; the snapshot is
+            # what fresh context shows the model.
+            block = md_codeblock(f, stored_content)
+            if f.suffix.lower() in DOCUMENT_SUFFIXES:
+                block = _with_rest_hint(block)
+            files_text[orig_f] = block
             if stored_path:
                 images = _scan_images(stored_path)
         else:

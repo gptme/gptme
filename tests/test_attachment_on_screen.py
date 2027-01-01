@@ -124,6 +124,75 @@ def test_a_pdf_over_the_page_limit_names_convert_only_if_it_reads_on(
     assert ("call the `convert` tool" in block) is (pdftotext is not None)
 
 
+@pytest.mark.parametrize("pdftotext", ["/usr/bin/pdftotext", None])
+def test_a_size_cap_does_not_hide_a_page_limit(ws, monkeypatch, pdftotext):
+    """Pages read can be long enough that the length cap deletes the page-limit line.
+
+    The hint must still see that line: without pdftotext, convert stops there too.
+    """
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    for _ in range(3):
+        writer.add_blank_page(width=72, height=72)
+    writer.write(ws / "guide.pdf")
+    monkeypatch.setattr(documents, "MAX_PAGES", 2)
+    monkeypatch.setattr(context, "CONTENT_SIZE_WARN_THRESHOLD", 80)
+    which = shutil.which
+    monkeypatch.setattr(
+        shutil,
+        "which",
+        lambda cmd, *a, **k: pdftotext if cmd == "pdftotext" else which(cmd, *a, **k),
+    )
+    clear_tools()
+    init_tools(["convert"])
+    try:
+        block = context.document_as_codeblock(ws / "guide.pdf")
+    finally:
+        clear_tools()
+    assert "[Content truncated from " in block
+    assert "pages 3-3 not read: the page limit was reached]" in block
+    assert ("call the `convert` tool" in block) is (pdftotext is not None)
+
+
+def test_a_stored_copy_of_a_long_document_names_convert(ws, monkeypatch):
+    """Fresh context shows the saved snapshot, which must carry the same hint."""
+    from types import SimpleNamespace
+
+    from gptme.util.file_storage import store_file
+
+    text = "\n".join(f"line {i} of the guide" for i in range(20_000))
+    monkeypatch.setattr(
+        documents,
+        "document_to_text",
+        lambda path, **kwargs: documents.DocumentText(text, "142 pages"),
+    )
+    pdf = ws / "guide.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    logdir = ws / "log"
+    logdir.mkdir()
+    file_hash, _ = store_file(logdir, pdf)
+    monkeypatch.setattr(
+        "gptme.logmanager.LogManager.get_current_log",
+        staticmethod(lambda: SimpleNamespace(logdir=logdir)),
+    )
+    clear_tools()
+    init_tools(["convert"])
+    try:
+        msg = context.embed_attached_file_content(
+            Message(
+                "user",
+                "what about jury duty?",
+                files=[pdf],
+                file_hashes={str(pdf): file_hash},
+            )
+        )
+    finally:
+        clear_tools()
+    assert "[Content truncated from " in msg.content
+    assert "call the `convert` tool with a temporary `.txt` file" in msg.content
+
+
 def test_convert_shows_the_start_and_end_of_a_long_document(long_pdf):
     from gptme.tools.convert import _show_document
 
