@@ -131,8 +131,16 @@ def test_stop_between_dequeue_and_preparation(
     monkeypatch.setattr(
         sound, "play_with_sounddevice", lambda *_, **__: played.append("device")
     )
+    # Keep sounddevice's lazy PortAudio lookup on the real subprocess module.
     monkeypatch.setattr(
-        _sound_cmd.subprocess, "Popen", lambda *_, **__: played.append("command")
+        _sound_cmd,
+        "subprocess",
+        SimpleNamespace(
+            **(
+                vars(_sound_cmd.subprocess)
+                | {"Popen": lambda *_, **__: played.append("command")}
+            )
+        ),
     )
     tasks.put((np.zeros(8, dtype="float32"), 8000) if speech else tmp_path / "cue.wav")
     worker = threading.Thread(target=sound._audio_player_thread_fn, daemon=True)
@@ -330,8 +338,16 @@ def test_stop_while_speech_is_prepared(
     monkeypatch.setattr(
         sound, "play_with_sounddevice", lambda *_, **__: played.append("sounddevice")
     )
+    # Keep sounddevice's lazy PortAudio lookup on the real subprocess module.
     monkeypatch.setattr(
-        _sound_cmd.subprocess, "Popen", lambda *_, **__: played.append("command")
+        _sound_cmd,
+        "subprocess",
+        SimpleNamespace(
+            **(
+                vars(_sound_cmd.subprocess)
+                | {"Popen": lambda *_, **__: played.append("command")}
+            )
+        ),
     )
 
     def stop_first() -> bool:
