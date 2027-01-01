@@ -168,14 +168,12 @@ def test_authenticate_full_flow_exchanges_code_for_key() -> None:
     assert derived == captured["code_challenge"]
 
 
-def test_authenticate_rejects_state_mismatch() -> None:
+def test_authenticate_rejects_a_code_without_state() -> None:
     port = _free_port()
 
     def fake_open(_url: str) -> bool:
         threading.Thread(
-            target=_send_callback,
-            args=(port, "code=ABC&state=tampered"),
-            daemon=True,
+            target=_send_callback, args=(port, "code=ABC"), daemon=True
         ).start()
         return True
 

@@ -670,7 +670,9 @@ class LoopbackReceiver:
                 if error:
                     outer._error = params.get("error_description", [error])[0] or error
                 elif not code:
-                    outer._error = "the authorization server returned no code"
+                    # A stray request: the real callback may still arrive.
+                    self._respond(400, "gptme: no authorization code received.")
+                    return
                 else:
                     outer._result = (code, params.get("state", [None])[0])
                 self._respond(

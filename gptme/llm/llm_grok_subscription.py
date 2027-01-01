@@ -24,6 +24,7 @@ provider) with an API key from console.x.ai.
 Endpoint: https://cli-chat-proxy.grok.com/v1 (subscription proxy, OpenAI-compatible)
 """
 
+import http.server
 import json
 import logging
 import os
@@ -58,6 +59,7 @@ OAUTH_AUTH_URL = f"{OAUTH_ISSUER}/oauth2/authorize"
 OAUTH_CALLBACK_PORT = (
     1456  # local port for OAuth callback (1455 is openai-subscription's)
 )
+OAUTH_CALLBACK_PATH = "/auth/callback"
 OAUTH_SCOPES = "openid profile email offline_access grok-cli:access api:access"
 
 # Subscription proxy endpoint (used by SuperGrok harnesses; requires api:access scope)
@@ -346,6 +348,54 @@ def _refresh_access_token(
     return auth
 
 
+def callback_handler(
+    state: str, result: dict
+) -> type[http.server.BaseHTTPRequestHandler]:
+    """Handler that stores the ``code`` or ``error`` of this sign-in in ``result``.
+
+    Any other request (an old browser tab, another local program) is answered but
+    does not end the sign-in: the real callback may still arrive.
+    """
+    from html import escape
+    from urllib.parse import parse_qs, urlparse
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            parsed = urlparse(self.path)
+            if parsed.path != OAUTH_CALLBACK_PATH:
+                self._respond(404, "Not found")
+                return
+            params = parse_qs(parsed.query)
+            if params.get("state", [None])[0] != state:
+                self._respond(
+                    400,
+                    "This sign-in link belongs to a different attempt. "
+                    "Use the most recent one.",
+                )
+            elif "code" in params:
+                result["code"] = params["code"][0]
+                self._respond(
+                    200, "Authentication successful. You can close this window."
+                )
+            elif "error" in params:
+                result["error"] = params.get("error_description", params["error"])[0]
+                self._respond(400, f"Error: {escape(result['error'])}")
+            else:
+                self._respond(400, "No authorization code received.")
+
+        def _respond(self, status: int, msg: str) -> None:
+            body = f"<html><body><p>{msg}</p></body></html>".encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(body)
+
+    return _Handler
+
+
 def oauth_authenticate(
     timeout: float = 300.0,
     on_url_ready: Callable[[str], object] | None = None,
@@ -370,11 +420,10 @@ def oauth_authenticate(
     """
     import base64
     import hashlib
-    import http.server
     import secrets
     import time
     import webbrowser
-    from urllib.parse import parse_qs, urlencode, urlparse
+    from urllib.parse import urlencode
 
     cli_auth = _load_grok_cli_tokens()
     if cli_auth is not None and time.time() < cli_auth.expires_at - 300:
@@ -384,7 +433,7 @@ def oauth_authenticate(
     digest = hashlib.sha256(code_verifier.encode()).digest()
     code_challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
     state = secrets.token_urlsafe(16)
-    callback_url = f"http://localhost:{OAUTH_CALLBACK_PORT}/auth/callback"
+    callback_url = f"http://localhost:{OAUTH_CALLBACK_PORT}{OAUTH_CALLBACK_PATH}"
 
     auth_params = {
         "client_id": OAUTH_CLIENT_ID,
@@ -407,33 +456,7 @@ def oauth_authenticate(
 
     result: dict = {}
 
-    class _Handler(http.server.BaseHTTPRequestHandler):
-        def log_message(self, *args):
-            pass
-
-        def do_GET(self):
-            parsed = urlparse(self.path)
-            params = parse_qs(parsed.query)
-            received_state = params.get("state", [None])[0]
-            if received_state != state:
-                result["error"] = "Invalid state (possible CSRF)"
-                self._respond(400, "Security error: invalid state.")
-                return
-            if "code" in params:
-                result["code"] = params["code"][0]
-                self._respond(
-                    200, "Authentication successful. You can close this window."
-                )
-            elif "error" in params:
-                result["error"] = params.get("error_description", params["error"])[0]
-                self._respond(400, f"Error: {result['error']}")
-
-        def _respond(self, status: int, msg: str) -> None:
-            body = f"<html><body><p>{msg}</p></body></html>".encode()
-            self.send_response(status)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(body)
+    _Handler = callback_handler(state, result)
 
     try:
         server = LoopbackHTTPServer(("127.0.0.1", OAUTH_CALLBACK_PORT), _Handler)

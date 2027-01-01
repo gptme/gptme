@@ -554,6 +554,9 @@ def device_flow_authenticate(
         if poll_resp.status_code == 428:
             # authorization_pending — keep polling
             continue
+        if poll_resp.status_code >= 500:
+            # The device code stays valid, so a server hiccup is no reason to stop.
+            continue
 
         # Other errors
         try:
@@ -568,7 +571,11 @@ def device_flow_authenticate(
 
         if error == "authorization_pending":
             continue
-        if error == "slow_down":
+        # A 429 that doesn't end the sign-in only means: ask less often.
+        if error == "slow_down" or (
+            poll_resp.status_code == 429
+            and error not in ("access_denied", "expired_token")
+        ):
             interval = min(interval + 5, 30)
             continue
         raise RuntimeError(f"Device flow failed: {error}")
