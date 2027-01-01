@@ -180,13 +180,37 @@ def _replay_tool(log, tool_name: str) -> None:
         print(f"✅ Replayed {count} '{tool_name}' operations")
 
 
+_EXPORT_USAGE = "Usage: /export [file.html | file.md | file.jsonl]"
+
+
+def _may_write_export(path: Path) -> bool:
+    """Whether ``path`` is free, an earlier HTML export, or may be overwritten."""
+    if not path.is_file():
+        return True
+    with path.open("rb") as f:
+        if b" - gptme</title>" in f.read(4096):
+            return True
+    try:
+        answer = input(f"{path} already exists. Overwrite it? [y/N] ")
+    except (EOFError, KeyboardInterrupt):  # also when there is nobody to ask
+        answer = ""
+    return answer.strip().lower() in ("y", "yes")
+
+
 @command("export")
 def cmd_export(ctx: CommandContext) -> None:
-    """Export conversation text/display assets as offline HTML; attachments are omitted."""
-    from ..util.export import export_chat_to_html  # fmt: skip
+    """Export conversation text/display assets as offline HTML, or as Markdown or JSONL by file name; attachments are omitted."""
+    from ..util.export import (  # fmt: skip
+        export_chat_to_html,
+        export_chat_to_jsonl,
+        export_chat_to_markdown,
+    )
 
     # The whole argument is the path, so that it may contain spaces
     path_arg = ctx.full_args.strip()
+    if path_arg.startswith("-"):
+        print(f"❌ /export takes a file name, not options. {_EXPORT_USAGE}")
+        return
     # Export the chat. An unknown ~user, an unwritable path or an unreachable CDN
     # must not end the session.
     try:
@@ -195,8 +219,21 @@ def cmd_export(ctx: CommandContext) -> None:
             if path_arg
             else Path(f"{ctx.manager.logfile.parent.name}.html")
         )
+        suffix = output_path.suffix.lower() if path_arg else ".html"
+        if suffix not in ("", ".html", ".htm", ".md", ".markdown", ".jsonl"):
+            print(f"❌ Can't export to a {suffix!r} file. {_EXPORT_USAGE}")
+            return
+        if path_arg and not _may_write_export(output_path):
+            print(f"Nothing exported: {output_path} was left as it is.")
+            return
         # Not .log: after a compaction, that is a summary and what came after it.
-        export_chat_to_html(ctx.manager.name, ctx.manager.full_log, output_path)
+        log = ctx.manager.full_log
+        if suffix in (".md", ".markdown"):
+            export_chat_to_markdown(ctx.manager.name, log, output_path)
+        elif suffix == ".jsonl":
+            export_chat_to_jsonl(log, output_path)
+        else:
+            export_chat_to_html(ctx.manager.name, log, output_path)
     except (OSError, RuntimeError) as exc:
         print(f"❌ Export failed: {exc}")
         return

@@ -110,6 +110,7 @@ Create a copy of the current conversation with a new name.
 .. code-block:: text
 
    /fork my-experiment
+   /fork My experiment    # The name may contain spaces
 
 You continue in the copy, and the original can be opened in another terminal. If the
 conversation keeps its files in its own folder (``-w @log``), the copy gets its own
@@ -184,7 +185,7 @@ system prompt are not.
 /export
 ^^^^^^^
 
-Export the conversation as an HTML file from the terminal client. This command
+Export the conversation to a file, HTML unless the name says otherwise, from the terminal client. This command
 is not available in server mode; use the Web UI's conversation export instead.
 
 .. code-block:: text
@@ -192,6 +193,9 @@ is not available in server mode; use the Web UI's conversation export instead.
    /export                   # Export to <conversation-name>.html
    /export my-chat.html      # Export to specific filename
    /export ~/my chat.html    # ~ and spaces work, without quotes
+   /export my-chat.md        # Markdown; .jsonl writes one message per line
+
+It asks before it overwrites a file that isn't an earlier HTML export of gptme.
 
 
 Model & Token Management
@@ -218,6 +222,7 @@ List the models available from your configured providers.
 .. code-block:: text
 
    /models
+   /models anthropic    # Only this provider
 
 /tokens
 ^^^^^^^
