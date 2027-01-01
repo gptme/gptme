@@ -624,9 +624,12 @@ def test_attached_document_is_embedded(tmp_path):
     assert msg.files == []
 
 
-def _one_sheet(path: Path, sheet: str, styles: str | None = None) -> Path:
+def _one_sheet(
+    path: Path, sheet: str, styles: str | None = None, *, date1904: bool = False
+) -> Path:
+    workbook_properties = '<workbookPr date1904="1"/>' if date1904 else ""
     parts = {
-        "xl/workbook.xml": f'<workbook {S} {R}><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>',
+        "xl/workbook.xml": f'<workbook {S} {R}>{workbook_properties}<sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>',
         "xl/_rels/workbook.xml.rels": '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
         '<Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
         "xl/worksheets/sheet1.xml": f"<worksheet {S}><sheetData>{sheet}</sheetData></worksheet>",
@@ -1084,6 +1087,50 @@ def test_xlsx_durations_uncalculated_formulas_and_rounding(tmp_path):
     text = document_to_text(path).text
     assert "| 48:00:00 | 25:30:00 | 2026-09-30 14:00:00 | 0.3 |" in text
     assert "(not calculated: =SUM(A1:B1))" in text
+
+
+@pytest.mark.parametrize(
+    ("date1904", "expected"),
+    [
+        (
+            False,
+            [
+                "12:00:00",
+                "1900-01-01",
+                "1900-01-15",
+                "1900-02-28",
+                "1900-02-28 12:00:00",
+                "1900-02-28",
+                "1900-03-01",
+            ],
+        ),
+        (
+            True,
+            [
+                "12:00:00",
+                "1904-01-02",
+                "1904-01-16",
+                "1904-02-29",
+                "1904-02-29 12:00:00",
+                "1904-03-01",
+                "1904-03-02",
+            ],
+        ),
+    ],
+)
+def test_xlsx_dates_before_excel_leap_day(
+    tmp_path: Path, date1904: bool, expected: list[str]
+) -> None:
+    styles = f'<styleSheet {S}><cellXfs><xf numFmtId="14"/></cellXfs></styleSheet>'
+    rows = "".join(
+        f'<row><c s="0"><v>{value}</v></c></row>'
+        for value in (0.5, 1, 15, 59, 59.5, 60, 61)
+    )
+    path = _one_sheet(tmp_path / "dates.xlsx", rows, styles, date1904=date1904)
+    text = document_to_text(path).text
+    assert [line for line in text.splitlines() if line.startswith("|")] == [
+        f"| {value} |" for value in expected
+    ]
 
 
 def test_xlsx_quoted_units_are_not_durations(tmp_path: Path) -> None:
