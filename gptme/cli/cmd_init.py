@@ -186,8 +186,8 @@ def _toml_string(value: str) -> str:
     return tomlkit.string(value).as_string()
 
 
-def _create_directory(path: Path, *, target: Path) -> None:
-    """Create scaffold directories without following existing directory links."""
+def _find_link(path: Path, *, target: Path) -> tuple[str, Path] | None:
+    """First symlink or junction among ``path``'s components below ``target``."""
     current = target
     for part in path.relative_to(target).parts:
         current = current / part
@@ -200,16 +200,22 @@ def _create_directory(path: Path, *, target: Path) -> None:
             # The component does not exist yet, so it cannot be a link.
             continue
         if stat.S_ISLNK(component_stat.st_mode):
-            raise click.ClickException(
-                f"Refusing to write through symlink directory: {current}"
-            )
+            return "symlink", current
         # Path.is_junction() only exists on Python 3.12+. lstat exposes this
         # tag on Windows on every supported Python, including 3.11.
         reparse_tag = getattr(component_stat, "st_reparse_tag", 0)
         if reparse_tag == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003):
-            raise click.ClickException(
-                f"Refusing to write through junction directory: {current}"
-            )
+            return "junction", current
+    return None
+
+
+def _create_directory(path: Path, *, target: Path) -> None:
+    """Create scaffold directories without following existing directory links."""
+    if link := _find_link(path, target=target):
+        kind, linked = link
+        raise click.ClickException(
+            f"Refusing to write through {kind} directory: {linked}"
+        )
     path.mkdir(parents=True, exist_ok=True)
 
 
@@ -262,11 +268,19 @@ def _create_file(
     path: Path, content: str, *, target: Path, overwrite: bool = True
 ) -> None:
     """Create a file with given content, or keep the one that is there."""
+    if not overwrite:
+        # lexists: a dangling symlink is the user's too, and must not be written through.
+        if os.path.lexists(path):
+            click.echo(f"  Kept {path.relative_to(target)} (already exists)")
+            return
+        if link := _find_link(path.parent, target=target):
+            kind, linked = link
+            click.echo(
+                f"  Skipped {path.relative_to(target)} "
+                f"({linked.relative_to(target)} is a {kind})"
+            )
+            return
     _create_directory(path.parent, target=target)
-    # lexists: a dangling symlink is the user's too, and must not be written through.
-    if not overwrite and os.path.lexists(path):
-        click.echo(f"  Kept {path.relative_to(target)} (already exists)")
-        return
     if path.is_symlink():
         # Replace the link itself: writing through it would overwrite the
         # link's target, which may be another project file or outside the project.
@@ -335,7 +349,9 @@ def _scaffold_project(
 
     for subdir in dirs:
         if subdir in ("tasks", ".github/workflows"):
-            _create_directory(target / subdir, target=target)
+            # Without overwrite, a linked directory is kept and not written into.
+            if overwrite or not _find_link(target / subdir, target=target):
+                _create_directory(target / subdir, target=target)
         else:
             # These directories receive no scaffold files. Existing directory
             # links are safe to leave in place; only write paths need guarding.
@@ -785,7 +801,8 @@ def main(
                 f"Target directory {target} already exists and is not empty. "
                 "Use --force to overwrite the files that are also in the template."
             )
-        if target == Path.home().resolve():
+        # expanduser: Path.home() raises for a user without a home directory.
+        if target == Path(os.path.expanduser("~")).resolve():
             raise click.ClickException(
                 f"{target} is your home directory. Run `gptme init my-project` "
                 "to create a project in a new directory."

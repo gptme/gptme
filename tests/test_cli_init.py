@@ -176,6 +176,39 @@ def test_init_template_works_after_git_init_but_not_over_files(tmp_path, monkeyp
 
 def test_init_refuses_the_home_directory(tmp_path, monkeypatch):
     (tmp_path / ".profile").write_text("")
-    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     _assert_clean_error(CliRunner().invoke(main, [str(tmp_path)]), "home directory")
     assert list(tmp_path.iterdir()) == [tmp_path / ".profile"]
+
+
+def test_init_works_for_a_user_without_a_home_directory(tmp_path, monkeypatch):
+    (tmp_path / "main.py").write_text("")
+
+    def no_home():
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "home", no_home)
+    result = CliRunner().invoke(main, [str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "gptme.toml").is_file()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+@pytest.mark.parametrize("has_readme", [True, False])
+@pytest.mark.parametrize("link", ["tasks", ".github"])
+def test_init_leaves_a_linked_directory_alone(tmp_path, link, has_readme):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    if has_readme:
+        (shared / "README.md").write_text("mine")
+    before = _tree(shared)
+    target = tmp_path / "proj"
+    target.mkdir()
+    (target / link).symlink_to(shared, target_is_directory=True)
+    result = CliRunner().invoke(main, [str(target), "--ci"])
+    assert result.exit_code == 0, result.output
+    assert (target / "gptme.toml").is_file()
+    assert (target / link).is_symlink()
+    assert _tree(shared) == before
+    assert list(shared.iterdir()) == [shared / "README.md"] * has_readme
