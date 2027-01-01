@@ -2698,7 +2698,9 @@ def _is_malformed_finish(native_finish: str) -> bool:
     return native_finish.upper().startswith("MALFORMED")
 
 
-def _empty_stream_ends_turn(usage: Any, model: str, native_finish: str | None) -> bool:
+def _empty_stream_ends_turn(
+    usage: Any, model: str, native_finish: str | None, *, received_output: bool
+) -> bool:
     """Whether a stream without output is a valid end of turn, not an error.
 
     Asks recovery's own rules, so telemetry and the error the user sees agree.
@@ -2715,7 +2717,9 @@ def _empty_stream_ends_turn(usage: Any, model: str, native_finish: str | None) -
         metadata["usage"]["reasoning_tokens"] = counts.reasoning_tokens
     if native_finish and _is_malformed_finish(native_finish):
         metadata["native_finish_reason"] = native_finish
-    return empty_reply_is_final(EmptyStreamError(model, metadata))
+    return empty_reply_is_final(
+        EmptyStreamError(model, metadata, received_output=received_output)
+    )
 
 
 def _should_retry_malformed(
@@ -2970,7 +2974,9 @@ def _stream_with_client(
             nonlocal _degen_emitted
             if not text:
                 return
-            _output.append(True)
+            # Keep receipt distinct from usable output: whitespace arrives but
+            # the reply caller strips it and raises EmptyStreamError.
+            _output.append(bool(text.strip()))
             # Consumed synchronously via yield-from within this loop iteration;
             # deliberately read the current buffer, including its later reset.
             if native_pending is not None:  # noqa: B023
@@ -3172,8 +3178,13 @@ def _stream_with_client(
                     success=not stream_failed
                     and not cutoff_finish
                     and (
-                        bool(attempt_output)
-                        or _empty_stream_ends_turn(last_usage, model, native_finish)
+                        any(attempt_output)
+                        or _empty_stream_ends_turn(
+                            last_usage,
+                            model,
+                            native_finish,
+                            received_output=bool(attempt_output),
+                        )
                     ),
                 )
                 _warn_if_prompt_was_cut(

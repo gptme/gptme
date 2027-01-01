@@ -851,6 +851,44 @@ def test_empty_chat_stream_success_matches_recovery(
     assert (ends_turn and EmptyStreamError("m", meta).normal_finish) is success
 
 
+@pytest.mark.parametrize("content", ["\n", " \t\n"])
+@pytest.mark.parametrize("ends_turn", [False, True])
+@pytest.mark.parametrize("native_finish", [None, "STOP", "MALFORMED_RESPONSE"])
+def test_whitespace_chat_stream_success_matches_reply_caller(
+    monkeypatch: pytest.MonkeyPatch,
+    content: str,
+    ends_turn: bool,
+    native_finish: str | None,
+) -> None:
+    from gptme.llm import _reply_stream
+    from gptme.llm.recovery import (
+        EmptyStreamError,
+        empty_reply_ends_turn,
+        empty_reply_is_final,
+    )
+
+    end = _chunk(None, finish_reason="stop")
+    end.choices[0].model_extra = {"native_finish_reason": native_finish}
+    _mock_stream_client(
+        monkeypatch, [_chunk(content), end, _chunk(None, usage=_chat_usage())]
+    )
+    with (
+        patch.object(llm_openai, "record_llm_request") as record,
+        empty_reply_ends_turn(ends_turn),
+    ):
+        # Exercise the real caller: it strips the adapter's output and raises
+        # with received_output=True, so billed whitespace is not lost output.
+        with pytest.raises(EmptyStreamError) as caught:
+            _reply_stream([Message("user", "hi")], "openai/gpt-4o", None)
+        accepted = empty_reply_is_final(caught.value)
+
+    assert caught.value.lost_output is False
+    assert accepted is (ends_turn and native_finish != "MALFORMED_RESPONSE")
+    record.assert_called_once()
+    assert record.call_args.kwargs["success"] is accepted
+    assert record.call_args.kwargs["output_tokens"] == 50
+
+
 def test_empty_chat_choices_still_count_usage_as_failed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
