@@ -1728,8 +1728,8 @@ def main(
     if is_existing_conversation:
         logger.debug("Existing conversation found, skipping initial prompt generation")
         initial_msgs = []
-        # With -m, chat() appends a replacement prompt for the new model and tool
-        # format, from this run's prompt choices or else the recorded ones.
+        # With -m or another --system, chat() appends a replacement prompt, from
+        # this run's prompt choices or else the recorded ones.
         config._cli_resume_prompt = ResumePromptArgs(
             explicit_system, *context_selection(context_include, no_workspace)
         )

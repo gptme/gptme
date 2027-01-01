@@ -122,6 +122,9 @@ conversation. An apparent positional conversation ID is rejected with
 guidance instead of silently sending it to a different conversation; use
 ``gptme --resume -- my-refactor`` if you really intend the ID as prompt text.
 
+A resumed conversation keeps its system prompt. Pass ``--system`` with another
+value to replace it from then on; the earlier messages stay.
+
 Separate invocations in the same terminal can create separate conversations.
 Check the startup ``Using logdir`` line when choosing which history to resume.
 

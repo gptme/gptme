@@ -1,8 +1,9 @@
-"""Replacement startup prompt for a CLI/TUI resume that switched models with ``-m``.
+"""Replacement startup prompt for a CLI/TUI resume that asks for another one.
 
 A resume keeps the persisted system prompt, which names the model and tool
 format the conversation was created with. ``-m <other-model>`` switches both,
-so the frontend appends a fresh prompt generation, as ``/model`` does.
+so the frontend appends a fresh prompt generation, as ``/model`` does. An
+explicit ``--system`` that differs from the conversation's own does the same.
 """
 
 import logging
@@ -147,7 +148,7 @@ def undo_unfinished_model_switch() -> None:
 
 
 def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) -> None:
-    """Append a replacement prompt when ``-m`` switched an existing conversation."""
+    """Append a replacement prompt when ``-m`` or ``--system`` asks for another one."""
     from ..config import get_config  # fmt: skip
     from ..prompts import _full_model_name  # fmt: skip
     from .llm import _replacement_prompt  # fmt: skip
@@ -165,12 +166,20 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
     # Without -m the saved config already holds any model a failed earlier start
     # persisted, so the stamp check still catches the stale prompt on a retry.
     full_model = _full_model_name(model or config.chat.model)
-    if not _prompt_is_stale(manager.log, full_model, tool_format, fallback=fallback):
-        # The prompt choice main() acted on: --system, else gptme.toml [prompt] system.
-        project = config.project
-        if (args.system_prompt or (project.system if project else None)) == (
-            "full-noexamples"
-        ):
+    project_system = config.project.system if config.project else None
+    # Compared with the recorded choice, so a script that passes the same
+    # --system on every run does not grow the log each time.
+    other_system = bool(args.system_prompt) and args.system_prompt != (
+        saved_prompt_args(
+            manager.log, chat_system_prompt=config.chat.system_prompt
+        ).system_prompt
+        or project_system
+        or "full"
+    )
+    if not other_system and not _prompt_is_stale(
+        manager.log, full_model, tool_format, fallback=fallback
+    ):
+        if not args.system_prompt and project_system == "full-noexamples":
             logger.warning(
                 "System prompt full-noexamples has no effect when resuming an "
                 "existing conversation; the persisted system prompt is kept unchanged"

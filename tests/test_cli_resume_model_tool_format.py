@@ -893,15 +893,21 @@ def test_saved_prompt_args_distinguishes_legacy_server_text(source):
 
 
 @pytest.mark.parametrize(
-    ("stamped_model", "warns"), [(OPENAI, True), (ANTHROPIC, False)]
+    ("stamped_model", "saved_system", "replaced"),
+    [
+        (OPENAI, None, True),
+        (OPENAI, "full-noexamples", False),
+        (ANTHROPIC, "full-noexamples", True),
+    ],
 )
-def test_full_noexamples_warns_only_when_the_prompt_is_kept(
-    tmp_path, monkeypatch, caplog, stamped_model, warns
+def test_explicit_full_noexamples_takes_effect_without_a_warning(
+    tmp_path, monkeypatch, caplog, stamped_model, saved_system, replaced
 ):
     import gptme.commands.llm as llm_module
     from gptme.commands.resume_prompt import (
         ResumePromptArgs,
         append_cli_resume_prompt,
+        stamp_prompt_args,
     )
 
     ws, logdir = _start(tmp_path, ANTHROPIC)
@@ -916,12 +922,14 @@ def test_full_noexamples_warns_only_when_the_prompt_is_kept(
     monkeypatch.setattr(llm_module, "_replacement_prompt", replacement_prompt)
 
     class Manager:
-        log = _stamped_log(stamped_model, "tool")
+        log = stamp_prompt_args(
+            _stamped_log(stamped_model, "tool"), ResumePromptArgs(saved_system)
+        )
 
     append_cli_resume_prompt(Manager(), model=OPENAI, tool_format="tool")
-    assert ("full-noexamples has no effect" in caplog.text) is warns
-    assert len(calls) == (0 if warns else 1)
-    if not warns:
+    assert "has no effect" not in caplog.text
+    assert len(calls) == (1 if replaced else 0)
+    if replaced:
         assert calls[0]["system_prompt"] == "full-noexamples"
     # A nested chat() in this process must not apply it again.
     assert get_config()._cli_resume_prompt is None
@@ -1010,6 +1018,71 @@ def test_model_switch_keeps_explicit_prompt_choices(tmp_path, switch):
     context = _provider_context(tmp_path)
     assert "CUSTOM-MARKER" in context
     assert "WORKSPACE-MARKER" not in context
+
+
+def test_system_flag_on_a_resume_replaces_the_prompt_once(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "AGENTS.md").write_text("WORKSPACE-MARKER\n")
+    first = _run_cli(tmp_path, "--no-workspace", "-m", "mock/echo", "hi")
+    assert first.returncode == 0, first.stderr
+    assert "You are gptme" in _provider_context(tmp_path)
+
+    # No -m. The second run repeats the flag, the third leaves it out: both keep it.
+    french = ["--system", "Always answer in French."]
+    for args in (french, french, []):
+        res = _run_cli(tmp_path, *args, "again")
+        assert res.returncode == 0, res.stderr
+        assert len(_generations(_log_rows(tmp_path))) == 1
+        context = _provider_context(tmp_path)
+        assert context.count("Always answer in French.") == 1
+        assert "You are gptme" not in context
+        assert "WORKSPACE-MARKER" not in context
+
+    # And back to the default prompt.
+    back = _run_cli(tmp_path, "--system", "full", "again")
+    assert back.returncode == 0, back.stderr
+    context = _provider_context(tmp_path)
+    assert "You are gptme" in context
+    assert "Always answer in French." not in context
+
+
+@pytest.mark.parametrize(
+    ("project_system", "flag", "replaced"),
+    [
+        (None, "full", False),
+        (None, "short", True),
+        ("short", "short", False),
+        ("short", "full", True),
+    ],
+)
+def test_system_flag_is_compared_with_the_prompt_the_conversation_has(
+    tmp_path, monkeypatch, project_system, flag, replaced
+):
+    import gptme.commands.llm as llm_module
+    from gptme.commands.resume_prompt import (
+        ResumePromptArgs,
+        append_cli_resume_prompt,
+    )
+    from gptme.config import ProjectConfig
+
+    ws, logdir = _start(tmp_path, ANTHROPIC)
+    cfg = setup_config_from_cli(workspace=ws, logdir=logdir)
+    cfg.project = ProjectConfig(system=project_system)
+    cfg._cli_resume_prompt = ResumePromptArgs(flag)
+    calls = []
+
+    def replacement_prompt(*args, **kwargs):
+        calls.append(kwargs)
+        return []
+
+    monkeypatch.setattr(llm_module, "_replacement_prompt", replacement_prompt)
+
+    class Manager:
+        log = _stamped_log(ANTHROPIC, "markdown")
+
+    append_cli_resume_prompt(Manager(), model=None, tool_format="markdown")
+    assert [c["system_prompt"] for c in calls] == ([flag] if replaced else [])
 
 
 def test_prompt_stamped_without_a_model_is_not_stale():
