@@ -450,7 +450,6 @@ def test_calculate_llm_cost_default_cache_prices(
         ("deepseek", "deepseek-v4-flash", {"cache_read_tokens": 100_000}, 0.0003),
         ("deepseek", "deepseek-v4-pro", {"cache_read_tokens": 100_000}, 0.0022),
         ("openai", "gpt-5.5", {"cache_read_tokens": 100_000}, 0.05),
-        ("openai-subscription", "gpt-5.5", {"cache_read_tokens": 100_000}, 0.0),
         ("xai", "grok-4.6", {"cache_read_tokens": 199_999}, 0.0999995),
         # From 200K prompt tokens the higher rates apply to the whole request.
         ("xai", "grok-4.6", {"cache_read_tokens": 200_000}, 0.2),
@@ -472,6 +471,13 @@ def test_calculate_llm_cost_published_cache_and_tier_prices(
     from gptme.telemetry import _calculate_llm_cost
 
     assert _calculate_llm_cost(provider, model, **usage) == pytest.approx(expected)
+
+
+def test_gpt_5_5_subscription_cache_read_price() -> None:
+    """Subscription calls cost 0.0 at any price, so this reads the metadata."""
+    from gptme.llm.models import get_model
+
+    assert get_model("openai-subscription/gpt-5.5").price_cache_read == 0.5
 
 
 @pytest.mark.parametrize("provider", ["sample", "myllm"])
