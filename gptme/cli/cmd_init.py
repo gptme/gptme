@@ -803,6 +803,13 @@ def main(
         )
     except OSError as e:
         raise click.ClickException(f"Cannot inspect {target}: {e.strerror or e}") from e
+    # Protect even an empty home (or one containing only .git).
+    # expanduser: Path.home() raises for a user without a home directory.
+    if not force and target == Path(os.path.expanduser("~")).resolve():
+        raise click.ClickException(
+            f"{target} is your home directory. Run `gptme init my-project` "
+            "to create a project in a new directory."
+        )
     if target_is_nonempty and force:
         click.echo(f"Overwriting files in {target}...")
     elif target_is_nonempty:
@@ -810,12 +817,6 @@ def main(
             raise click.ClickException(
                 f"Target directory {target} already exists and is not empty. "
                 "Use --force to overwrite the files that are also in the template."
-            )
-        # expanduser: Path.home() raises for a user without a home directory.
-        if target == Path(os.path.expanduser("~")).resolve():
-            raise click.ClickException(
-                f"{target} is your home directory. Run `gptme init my-project` "
-                "to create a project in a new directory."
             )
         click.echo(f"Adding missing project files to {target}...")
     else:

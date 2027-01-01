@@ -194,21 +194,30 @@ def test_init_template_works_after_git_init_but_not_over_files(tmp_path, monkeyp
     assert calls == ["me/tpl"]
 
 
-def test_init_refuses_the_home_directory(tmp_path, monkeypatch):
-    (tmp_path / ".profile").write_text("")
+@pytest.mark.parametrize("existing", [None, ".git", ".profile"])
+def test_init_refuses_the_home_directory(tmp_path, monkeypatch, existing):
+    if existing:
+        (tmp_path / existing).write_text("")
+    before = _tree(tmp_path)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     _assert_clean_error(CliRunner().invoke(main, [str(tmp_path)]), "home directory")
-    assert list(tmp_path.iterdir()) == [tmp_path / ".profile"]
+    assert _tree(tmp_path) == before
 
 
 def test_init_works_for_a_user_without_a_home_directory(tmp_path, monkeypatch):
     (tmp_path / "main.py").write_text("")
 
-    def no_home():
-        raise RuntimeError("Could not determine home directory.")
+    for key in ("HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH"):
+        monkeypatch.delenv(key, raising=False)
+    if os.name != "nt":
+        import pwd
 
-    monkeypatch.setattr(Path, "home", no_home)
+        def no_passwd_entry(uid):
+            raise KeyError(uid)
+
+        monkeypatch.setattr(pwd, "getpwuid", no_passwd_entry)
+    assert os.path.expanduser("~") == "~"
     result = CliRunner().invoke(main, [str(tmp_path)])
     assert result.exit_code == 0, result.output
     assert (tmp_path / "gptme.toml").is_file()
