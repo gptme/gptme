@@ -126,6 +126,8 @@ Resuming with ``-w`` or ``--agent-path`` moves the conversation to that
 workspace or agent, and the model gets its instructions (``AGENTS.md`` and the
 rest of the project or agent context). The previous workspace's context is
 no longer sent; the earlier messages stay.
+A conversation from an older gptme, which didn't record how its prompt was made,
+keeps that prompt and shows a warning; add ``--system full`` to replace it.
 
 Separate invocations in the same terminal can create separate conversations.
 Check the startup ``Using logdir`` line when choosing which history to resume.

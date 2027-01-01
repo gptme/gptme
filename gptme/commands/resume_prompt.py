@@ -141,14 +141,12 @@ def _prompt_is_elsewhere(
     for msg in reversed(list(log)):
         meta = msg.metadata or {}
         if "prompt_tool_format" in meta:
-            if "prompt_workspace" not in meta:
-                return fallback
-            if meta.get("prompt_agent") != _stamp_path(agent):
-                return True
             prompt_workspace = meta.get("prompt_workspace")
             if not prompt_workspace:
                 return fallback
-            return prompt_workspace != _stamp_path(workspace)
+            return prompt_workspace != _stamp_path(workspace) or (
+                meta.get("prompt_agent") != _stamp_path(agent)
+            )
     return fallback
 
 
@@ -206,9 +204,18 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
         config.chat.agent,
         fallback=bool(config._cli_resume_place_changed),
     )
-    if not elsewhere and not _prompt_is_stale(
-        manager.log, full_model, tool_format, fallback=fallback
-    ):
+    stale = _prompt_is_stale(manager.log, full_model, tool_format, fallback=fallback)
+    if not any("prompt_tool_format" in (m.metadata or {}) for m in manager.log):
+        # Same log from before the stamps: don't drop a --system nobody recorded,
+        # unless this run names the prompt it wants.
+        if elsewhere and not stale and not args.system_prompt:
+            logger.warning(
+                "This conversation is from an older gptme, so its system prompt is "
+                "kept: the model is not given the instructions of the new workspace "
+                "or agent. To load them, resume with --system full."
+            )
+        elsewhere = bool(args.system_prompt)
+    if not elsewhere and not stale:
         # The prompt choice main() acted on: --system, else gptme.toml [prompt] system.
         project = config.project
         if (args.system_prompt or (project.system if project else None)) == (

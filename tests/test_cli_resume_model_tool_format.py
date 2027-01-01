@@ -1199,6 +1199,28 @@ def test_cli_resume_elsewhere_replaces_a_prompt_from_before_the_stamp(tmp_path):
     assert "WORKSPACE-B" in _provider_context(tmp_path)
 
 
+def test_cli_resume_elsewhere_keeps_a_custom_system_nobody_recorded(tmp_path):
+    _, other = _place_dirs(tmp_path)
+    first = _run_cli(tmp_path, "-m", "mock/echo", "--system", "MY-OWN-PROMPT", "hi")
+    assert first.returncode == 0, first.stderr
+    path = tmp_path / "logs" / "resume-fmt" / "conversation.jsonl"
+    # A conversation from before prompts were stamped at all.
+    rows = [{**row, "metadata": None} for row in _log_rows(tmp_path)]
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    moved = _run_cli(tmp_path, "-w", str(other), "again")
+    assert moved.returncode == 0, moved.stderr
+    assert "MY-OWN-PROMPT" in _provider_context(tmp_path)
+    assert _generations(_log_rows(tmp_path)) == []
+    assert "--system full" in " ".join((moved.stdout + moved.stderr).split())
+
+    # What the warning says works, although the new workspace is saved by now.
+    asked = _run_cli(tmp_path, "-w", str(other), "--system", "full", "once more")
+    assert asked.returncode == 0, asked.stderr
+    assert "WORKSPACE-B" in _provider_context(tmp_path)
+    assert "MY-OWN-PROMPT" not in _provider_context(tmp_path)
+
+
 @pytest.mark.parametrize(
     ("stamp", "workspace", "agent", "fallback", "elsewhere"),
     [
@@ -1212,6 +1234,9 @@ def test_cli_resume_elsewhere_replaces_a_prompt_from_before_the_stamp(tmp_path):
         # Made by a frontend without a workspace: the saved config decides.
         ({"prompt_workspace": None, "prompt_agent": None}, "other", None, False, False),
         ({"prompt_workspace": None, "prompt_agent": None}, "other", None, True, True),
+        # ... also when the conversation has an agent the prompt doesn't name.
+        ({"prompt_workspace": None, "prompt_agent": None}, "ws", "ag", False, False),
+        ({"prompt_workspace": None, "prompt_agent": None}, "ws", "ag", True, True),
         # From before the stamp: whatever the saved config says.
         ({}, "other", None, True, True),
         ({}, "other", None, False, False),
