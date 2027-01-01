@@ -930,6 +930,11 @@ class TestBuiltinCommands:
                 "<!doctype html><html><!-- <title>chat - gptme</title> -->"
                 "<body>Keep me</body></html>",
             ),
+            (
+                "commented.html",
+                "<!doctype html><html><!-- <title>chat - gptme</title> "
+                "<script>window.CHAT_DATA = {}</script> --><body>Keep me</body></html>",
+            ),
         ],
     )
     def test_export_command_keeps_a_file_that_only_quotes_the_title(

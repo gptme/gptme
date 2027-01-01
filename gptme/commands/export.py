@@ -4,6 +4,7 @@ Export and replay commands: export, summarize, replay.
 
 import logging
 import shlex
+from html.parser import HTMLParser
 from pathlib import Path
 
 from .base import CommandContext, command
@@ -183,6 +184,39 @@ def _replay_tool(log, tool_name: str) -> None:
 _EXPORT_USAGE = "Usage: /export [file.html | file.md | file.jsonl]"
 
 
+class _ExportMarkers(HTMLParser):
+    """Finds what our HTML export writes, in the page's markup and not its comments."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._in: str | None = None
+        self.title: str | None = None  # the page's first <title>, not an SVG's
+        self.has_data = False
+
+    def handle_starttag(self, tag: str, attrs: list) -> None:
+        self._in = tag if tag in ("title", "script") else None
+        if tag == "title" and self.title is None:
+            self.title = ""
+        elif tag == "title":
+            self._in = None
+
+    def handle_endtag(self, tag: str) -> None:
+        self._in = None
+
+    def handle_data(self, data: str) -> None:
+        if self._in == "title" and self.title is not None:
+            self.title += data
+        elif self._in == "script" and "window.CHAT_DATA = " in data:
+            self.has_data = True
+
+
+def _is_html_export(path: Path) -> bool:
+    """Whether ``path`` is a page written by ``export_chat_to_html``."""
+    markers = _ExportMarkers()
+    markers.feed(path.read_text(encoding="utf-8", errors="replace"))
+    return (markers.title or "").endswith(" - gptme") and markers.has_data
+
+
 def _may_write_export(path: Path, html_export: bool) -> bool:
     """Whether ``path`` is free, an earlier HTML export, or may be overwritten.
 
@@ -192,16 +226,8 @@ def _may_write_export(path: Path, html_export: bool) -> bool:
     """
     if not path.is_file():
         return True
-    if html_export:
-        page = path.read_bytes()
-        # The doctype, the title and the data script our export writes: a page that
-        # only quotes one of them, in a comment or an example, is not ours.
-        if (
-            page.lstrip().lower().startswith(b"<!doctype html")
-            and b" - gptme</title>" in page[:4096]
-            and b"window.CHAT_DATA = " in page
-        ):
-            return True
+    if html_export and _is_html_export(path):
+        return True
     try:
         answer = input(f"{path} already exists. Overwrite it? [y/N] ")
     except (EOFError, KeyboardInterrupt):  # also when there is nobody to ask
