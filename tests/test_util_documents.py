@@ -1467,11 +1467,21 @@ def test_convert_text_to_an_office_format_still_names_the_missing_converter(
     assert "cat " not in said
 
 
-def test_long_spreadsheet_is_shown_in_part_and_converted_whole(tmp_path):
-    from gptme.tools import init_tools
+@pytest.fixture
+def only_convert_loaded():
+    from gptme.tools import clear_tools, init_tools
+
+    clear_tools()
+    init_tools(["convert"])
+    yield
+    clear_tools()
+
+
+def test_long_spreadsheet_is_shown_in_part_and_converted_whole(
+    tmp_path, only_convert_loaded
+):
     from gptme.tools.convert import _execute_convert
 
-    init_tools(["convert"])
     rows = "".join(f"<row><c><v>{i}</v></c></row>" for i in range(30_000))
     path = _one_sheet(tmp_path / "long.xlsx", rows)
     msg = _execute_convert(None, None, {"input_path": str(path)})

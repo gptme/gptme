@@ -431,7 +431,14 @@ def document_as_codeblock(path: Path, display_path: Path | str | None = None) ->
 
     label = display_path if display_path is not None else path
     block = md_codeblock(label, _document_text(path, path.name))
-    if "[Content truncated from " in block[-200:] and has_tool("convert"):
+    end = block[-200:]
+    # Past the page or time limit of a PDF, `convert` gets only with pdftotext.
+    # A spreadsheet over its cell limit is cut off there too, so no hint for it.
+    more = "[Content truncated from " in end or (
+        re.search(r"\[\.\.\. pages \d+-\d+ not read: ", end) is not None
+        and shutil.which("pdftotext") is not None
+    )
+    if more and has_tool("convert"):
         block += (
             "\n\nThis is only the beginning. For the rest, call the `convert` tool "
             "with a temporary `.txt` file as `output_path`, and search that file."

@@ -1,5 +1,7 @@
 """The terminal shows the start and end of an attached file, the model gets it all."""
 
+import shutil
+
 import pytest
 
 from gptme.message import Message, format_msgs, print_msg
@@ -92,6 +94,34 @@ def test_a_tool_that_is_not_there_is_not_named(long_pdf):
     msg = include_paths(Message("user", "what about jury duty? @guide.pdf"))
     assert "[Content truncated from " in msg.content
     assert "`convert`" not in msg.content
+
+
+@pytest.mark.parametrize("pdftotext", ["/usr/bin/pdftotext", None])
+def test_a_pdf_over_the_page_limit_names_convert_only_if_it_reads_on(
+    ws, monkeypatch, pdftotext
+):
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    for _ in range(3):
+        writer.add_blank_page(width=72, height=72)
+    writer.write(ws / "guide.pdf")
+    monkeypatch.setattr(documents, "MAX_PAGES", 2)
+    # Only for pdftotext: pypdf looks up a program of its own this way.
+    which = shutil.which
+    monkeypatch.setattr(
+        shutil,
+        "which",
+        lambda cmd, *a, **k: pdftotext if cmd == "pdftotext" else which(cmd, *a, **k),
+    )
+    clear_tools()
+    init_tools(["convert"])
+    try:
+        block = context.document_as_codeblock(ws / "guide.pdf")
+    finally:
+        clear_tools()
+    assert "pages 3-3 not read: the page limit was reached]" in block
+    assert ("call the `convert` tool" in block) is (pdftotext is not None)
 
 
 def test_convert_shows_the_start_and_end_of_a_long_document(long_pdf):
