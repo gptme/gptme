@@ -80,11 +80,13 @@ def _summary_context(heading: str, excerpts: list[tuple[int, Message, str]]) -> 
 
 def _opening_request_context(log_manager: "LogManager") -> str | None:
     """The chat's first request if compaction dropped it from the active view."""
-    shown = {msg.content for msg in log_manager.log.messages}
+    # Same text alone is not the same message: a short opener such as
+    # "continue" can be typed again after the compaction.
+    shown = {(msg.timestamp, msg.content) for msg in log_manager.log.messages}
     for i, msg in enumerate(log_manager.full_log):
         if msg.role != "user" or not isinstance(msg.content, str):
             continue
-        if msg.content in shown:
+        if (msg.timestamp, msg.content) in shown:
             return None
         return _summary_context(
             "The conversation began with this request, before a compaction:",

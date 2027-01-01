@@ -106,7 +106,9 @@ def test_search_summary_context_is_bounded(logs, summarizer_input):
     assert "[message 1, user] needle 0" in head
     # Later matches stop once the excerpt budget is used up, so they can't
     # crowd the conversation's own start out of the truncated input.
-    assert "[message 20, user]" not in sent
+    note, _, _ = head.partition("User: needle 0")
+    # The head is 400 words; the note must leave most of it to the chat.
+    assert len(note.split()) <= 300
     assert "User: needle 0" in head
 
 
@@ -118,6 +120,19 @@ def test_list_summary_receives_the_opening_request_dropped_by_compaction(
     [sent] = summarizer_input
     assert "[message 2, user] please migrate the database" in sent
     assert "Summary." in sent
+
+
+def test_list_summary_notes_an_opener_retyped_after_compaction(logs, summarizer_input):
+    m = LogManager.load(logs / "demo", create=True)
+    for msg in [Message("user", "continue", quiet=True), *_filler(4)]:
+        m.append(msg)
+    m.create_view("compacted-001", [Message("system", "Summary.", quiet=True)])
+    m.switch_view("compacted-001")
+    m.append(Message("user", "continue", quiet=True))
+    m.write()
+    _run("list", "--summarize")
+    [sent] = summarizer_input
+    assert "[message 1, user] continue" in sent
 
 
 def test_list_summary_of_an_uncompacted_chat_is_unchanged(logs, summarizer_input):
