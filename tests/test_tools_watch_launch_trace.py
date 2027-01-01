@@ -73,13 +73,13 @@ def test_run_is_traced_under_the_conversation(tmp_path: Path, monkeypatch):
     logdir.mkdir()
     token = _current_log_var.set(_Manager(logdir))  # type: ignore[arg-type]
     try:
-        watch_mod._watch("run echo hello", None, None)
+        watch_mod._watch("run /bin/echo hello", None, None)
     finally:
         _current_log_var.reset(token)
     w = next(iter(_watches.values()))
     _wait_fired(w)
     assert "hello" in w.events[-1]
-    assert w.description == "echo hello"  # the plain command, not the wrapper
+    assert w.description == "/bin/echo hello"  # the plain command, not the wrapper
     args = log.read_text(encoding="utf-8").splitlines()
     assert args[:6] == [
         "launch",
@@ -89,12 +89,12 @@ def test_run_is_traced_under_the_conversation(tmp_path: Path, monkeypatch):
         "--caller-session-id",
         logdir.name,
     ]
-    assert args[6:] == ["--", "echo", "hello"]
+    assert args[6:] == ["--", "/bin/echo", "hello"]
 
 
 def test_stream_is_traced_too(tmp_path: Path, monkeypatch):
     log = _install_stub(tmp_path, monkeypatch)
-    watch_mod._watch("stream echo line-one", None, None)
+    watch_mod._watch("stream /bin/echo line-one", None, None)
     w = next(iter(_watches.values()))
     _wait_fired(w)
     assert any("line-one" in e for e in w.events)
@@ -125,7 +125,7 @@ def test_prefix_quotes_the_session_id_and_keeps_the_command_verbatim(
 def test_wrapper_grace_is_shorter_than_the_cancel_wait(tmp_path: Path, monkeypatch):
     """_kill_proc SIGKILLs the wrapper 2 s after SIGTERM; its child must go first."""
     _install_stub(tmp_path, monkeypatch)
-    words = shlex.split(_traced_command("echo hi", None))
+    words = shlex.split(_traced_command("/bin/echo hi", None))
     assert words[:3] == ["exec", "env", "GPTME_SESSIONS_LAUNCH_GRACE_S=1"]
     assert float(watch_mod._TRACE_KILL_GRACE_S) < 2
 
@@ -139,13 +139,14 @@ def test_commands_the_shell_reads_specially_are_not_wrapped(
 ):
     """A leading assignment, ``!`` or builtin would be exec'd by the wrapper and fail."""
     _install_stub(tmp_path, monkeypatch)
-    assert watch_mod._launch_tracer() is not None  # probe now, then hide the builtins
+    assert watch_mod._launch_tracer() is not None
     real_which = watch_mod.shutil.which
     monkeypatch.setattr(
         watch_mod.shutil,
         "which",
+        # Some systems ship cd as an external program as well as a builtin.
         lambda word, *a, **k: (
-            real_which(word, *a, **k) if word == "gptme-sessions" else None
+            "/usr/bin/cd" if word == "cd" else real_which(word, *a, **k)
         ),
     )
     assert _traced_command(command, None) == command
@@ -157,3 +158,34 @@ def test_assignment_prefixed_run_still_works(tmp_path: Path, monkeypatch):
     w = next(iter(_watches.values()))
     _wait_fired(w)
     assert "rc=0" in w.events[-1]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("verb", ["run", "stream"])
+def test_builtin_output_matches_without_the_tracer(
+    tmp_path: Path, monkeypatch, verb: str
+):
+    """Use the review's real watch input, not just the prefix helper."""
+    log = _install_stub(tmp_path, monkeypatch)
+    tracer = watch_mod._launch_tracer()
+    assert tracer is not None
+    command = r"echo 'a\tb'"
+    events = []
+    for exe in (None, tracer):
+        monkeypatch.setattr(watch_mod, "_launch_tracer", lambda exe=exe: exe)
+        previous = set(_watches)
+        watch_mod._watch(f"{verb} {command}", None, None)
+        w = _watches[(set(_watches) - previous).pop()]
+        _wait_fired(w)
+        events.append(w.events.copy())
+    assert events[0] == events[1]
+    assert not log.exists()  # A shell builtin must never reach the exec wrapper.
+
+
+@pytest.mark.parametrize(
+    "word", ["echo", "printf", "test", "[", "kill", "time", "cd", "command", "type"]
+)
+def test_builtin_with_a_path_binary_is_not_wrapped(monkeypatch, word: str):
+    monkeypatch.setattr(watch_mod, "_launch_tracer", lambda: "/bin/gptme-sessions")
+    monkeypatch.setattr(watch_mod.shutil, "which", lambda name: f"/usr/bin/{name}")
+    assert _traced_command(f"{word} argument", None) == f"{word} argument"

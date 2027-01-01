@@ -1157,6 +1157,19 @@ def _launch_tracer() -> str | None:
 # leave a SIGTERM-ignoring agent running without its wrapper.
 _TRACE_KILL_GRACE_S = "1"
 
+# Keep shell builtins/keywords in command position even if PATH also has a binary
+# with that name (e.g. dash's echo and /usr/bin/echo disagree about backslashes).
+# Include common /bin/sh extensions too; an explicit /bin/echo remains wrappable.
+_SHELL_COMMANDS = frozenset(
+    "! : . [ [[ ]] alias bg bind break builtin caller case cd command compgen "
+    "complete compopt continue coproc declare dirs disown do done echo elif else "
+    "enable esac eval exec exit export false fc fg fi for function getopts hash "
+    "help history if in jobs kill let local logout mapfile popd printf pushd pwd "
+    "read readarray readonly return select set shift shopt source suspend test "
+    "then time times trap true type typeset ulimit umask unalias unset until wait "
+    "while { }".split()
+)
+
 
 def _starts_an_external_program(command: str) -> bool:
     """True if the command's first word is a program the wrapper can exec.
@@ -1169,7 +1182,11 @@ def _starts_an_external_program(command: str) -> bool:
         words = shlex.split(command)
     except ValueError:
         return False
-    return bool(words) and shutil.which(words[0]) is not None
+    return (
+        bool(words)
+        and words[0] not in _SHELL_COMMANDS
+        and shutil.which(words[0]) is not None
+    )
 
 
 def _traced_command(command: str, logdir: Path | None) -> str:
