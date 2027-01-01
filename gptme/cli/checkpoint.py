@@ -13,13 +13,13 @@ from pathlib import Path
 import click
 
 from ..checkpoint import (
-    HEAD_ONLY_NOTE,
     CheckpointError,
     classify,
     create_checkpoint,
     diff_checkpoint,
     list_checkpoints,
     restore_checkpoint,
+    uncommitted_note,
     untracked_note,
 )
 
@@ -68,8 +68,8 @@ def cmd_create(
         click.echo(
             f"Checkpoint created: {record.head_sha[:12]} (session={record.session_id})"
         )
-    if include_dirty:
-        click.echo(HEAD_ONLY_NOTE)
+    if include_dirty and (note := uncommitted_note(target)):
+        click.echo(note)
 
 
 @main.command("list")

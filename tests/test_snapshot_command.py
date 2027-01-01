@@ -664,6 +664,16 @@ def _git_init(path: Path) -> None:
     subprocess.run(["git", "init", "-q", str(path)], check=True)
 
 
+def _first_commit(repo: Path) -> None:
+    identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run(
+        ["git", *identity, "commit", "-q", "--allow-empty", "--no-verify"]
+        + ["--no-gpg-sign", "-m", "x"],
+        cwd=repo,
+        check=True,
+    )
+
+
 class TestNestedRepositories:
     def test_files_of_a_repository_without_commits_are_saved(
         self, workspace, isolated_state_dir, capsys
@@ -697,18 +707,27 @@ class TestNestedRepositories:
         assert before is not None
         assert tree_hash(shadow) != before
 
+    def test_a_saved_repository_stays_saved_after_its_first_commit(
+        self, workspace, isolated_state_dir
+    ):
+        _git_init(workspace / "app")
+        code = workspace / "app" / "main.py"
+        code.write_text("v1\n")
+        shadow = init_shadow(workspace)
+        _first_commit(workspace / "app")
+        code.write_text("v2\n")
+        sha = snapshot(shadow)
+        assert sha is not None
+        assert shadow.separate_repos() == []
+        code.write_text("v3\n")
+        assert restore(shadow, sha)
+        assert code.read_text() == "v2\n"
+
     def test_names_a_repository_whose_files_are_not_saved(
         self, workspace, isolated_state_dir, capsys
     ):
-        app = workspace / "app"
-        _git_init(app)
-        identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
-        subprocess.run(
-            ["git", *identity, "commit", "-q", "--allow-empty", "--no-verify"]
-            + ["--no-gpg-sign", "-m", "x"],
-            cwd=app,
-            check=True,
-        )
+        _git_init(workspace / "app")
+        _first_commit(workspace / "app")
         manager = _make_manager(workspace)
         _run_cmd(manager, "create")
         out = capsys.readouterr().out

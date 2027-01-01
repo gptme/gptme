@@ -107,6 +107,9 @@ class Shadow:
         after ``git init new-project``, and then stages nothing at all. It reads
         the folder like any other once the index has an entry below it, so add a
         placeholder there. ``git add -A`` drops it again, as no such file exists.
+
+        The folder's files stay in the index, so later snapshots keep saving them
+        after its first commit too.
         """
         seeded: set[str] = set()
         while True:
@@ -128,9 +131,10 @@ class Shadow:
             )
 
     def separate_repos(self) -> list[str]:
-        """Folders that are git repositories with commits of their own.
+        """Folders whose files are not saved, as they are repositories themselves.
 
-        A snapshot records which commit they are at, not the files in them.
+        These had commits when first staged. A snapshot records which commit they
+        are at, not the files in them.
         """
         listing = self.run("ls-files", "--stage", "-z").stdout
         return [

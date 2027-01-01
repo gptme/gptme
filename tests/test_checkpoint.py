@@ -406,7 +406,7 @@ def test_diff_names_new_files(clean_repo, capsys, surface):
     (clean_repo / "new.py").write_text("x = 1\n")
     out, err = _checkpoint(surface, clean_repo, capsys, "diff", "1")
     assert "No changes since checkpoint" not in out
-    assert "new.py" in out + err
+    assert "Untracked files, not in the diff: new.py" in out + err
 
     # On the command line the diff can be piped into a patch file.
     (clean_repo / "README.md").write_text("edited\n")
@@ -424,6 +424,12 @@ def test_create_says_uncommitted_changes_are_not_saved(dirty_repo, capsys, surfa
             surface, dirty_repo, capsys, "create", "--include-dirty"
         )
         assert "Uncommitted changes are not saved" in out
+
+    _git(dirty_repo, "add", "-A")
+    _git(dirty_repo, "commit", "-qm", "all of it")
+    out, _err = _checkpoint(surface, dirty_repo, capsys, "create", "--include-dirty")
+    assert "Checkpoint created" in out
+    assert "not saved" not in out
 
 
 def test_diff_checkpoint_shows_changes(clean_repo):

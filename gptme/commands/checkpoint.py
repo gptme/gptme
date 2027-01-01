@@ -7,13 +7,13 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..checkpoint import (
-    HEAD_ONLY_NOTE,
     CheckpointError,
     classify,
     create_checkpoint,
     diff_checkpoint,
     list_checkpoints,
     restore_checkpoint,
+    uncommitted_note,
     untracked_note,
 )
 from .base import CommandContext, command
@@ -93,8 +93,8 @@ def cmd_checkpoint(ctx: CommandContext) -> None:
                 f"Checkpoint created: {record.head_sha[:12]} "
                 f"(session={record.session_id})"
             )
-        if include_dirty:
-            print(HEAD_ONLY_NOTE)
+        if include_dirty and (note := uncommitted_note(target)):
+            print(note)
         return
 
     if subcommand == "list":

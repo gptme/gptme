@@ -41,9 +41,9 @@ BackendKind = Literal[
 
 CHECKPOINTS_SUBDIR = "checkpoints"
 
-# Shown after ``create --include-dirty``: the flag allows a dirty workspace, but
-# a later restore can only bring back what was committed.
-HEAD_ONLY_NOTE = (
+# ``create --include-dirty`` allows a dirty workspace, but a later restore can only
+# bring back what was committed.
+_HEAD_ONLY_NOTE = (
     "Only the last commit is recorded. Uncommitted changes are not saved: "
     "commit them, or a restore cannot bring them back."
 )
@@ -388,6 +388,11 @@ def create_checkpoint(
     return record, None
 
 
+def uncommitted_note(workspace: str | Path) -> str:
+    """Say that a checkpoint leaves out uncommitted changes, or ``""`` if none."""
+    return _HEAD_ONLY_NOTE if classify(workspace).kind == "dirty_git" else ""
+
+
 def list_checkpoints(repo_root: str | Path) -> list[CheckpointRecord]:
     """Read all checkpoint records for a repo. Empty list if no ledger."""
     ledger_path = get_ledger_path(repo_root)
@@ -535,7 +540,8 @@ def restore_checkpoint(
 def untracked_note(workspace: str | Path, limit: int = 10) -> str:
     """Name the files :func:`diff_checkpoint` leaves out, or return ``""``.
 
-    ``git diff`` does not show files git does not track yet.
+    ``git diff`` does not show untracked files. A checkpoint doesn't record which
+    ones existed, so this can't say whether they are new since then.
     """
     try:
         repo = _find_repo_root(Path(workspace).expanduser().resolve())
@@ -547,7 +553,7 @@ def untracked_note(workspace: str | Path, limit: int = 10) -> str:
     if not names:
         return ""
     more = f" and {len(names) - limit} more" if len(names) > limit else ""
-    return f"New files, not in the diff: {', '.join(names[:limit])}{more}"
+    return f"Untracked files, not in the diff: {', '.join(names[:limit])}{more}"
 
 
 def diff_checkpoint(workspace: str | Path, identifier: str) -> str:
