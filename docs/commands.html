@@ -852,7 +852,9 @@ system prompt are not.</p>
 <section id="export">
 <h4>/export<a class="headerlink" href="#export" title="Link to this heading">#</a></h4>
 <p>Export the conversation as an HTML file from the terminal client. This command
-is not available in server mode; use the Web UI’s conversation export instead.</p>
+is not available in server mode; use the Web UI’s conversation export instead.
+The page holds what the chat shows, including the output of tools. Hidden messages,
+such as the system prompt with your profile and project files, are left out.</p>
 <div class="highlight-text notranslate"><div class="highlight"><pre><span></span>/export                   # Export to &lt;conversation-name&gt;.html
 /export my-chat.html      # Export to specific filename
 /export ~/my chat.html    # ~ and spaces work, without quotes
