@@ -15,12 +15,11 @@ from gptme.util import sound
 class ObservedQueue(queue.Queue[Any]):
     def __init__(self) -> None:
         super().__init__()
-        self.waiting = threading.Event()
+        self.completed = threading.Event()
 
-    def get(self, block: bool = True, timeout: float | None = None) -> Any:
-        if self.empty():
-            self.waiting.set()
-        return super().get(block, timeout)
+    def task_done(self) -> None:
+        super().task_done()
+        self.completed.set()
 
 
 class Samples:
@@ -48,7 +47,7 @@ def test_worker_completes_dequeued_items(
     worker = threading.Thread(target=sound._audio_player_thread_fn, daemon=True)
     worker.start()
     try:
-        assert tasks.waiting.wait(2), "worker did not finish processing"
+        assert tasks.completed.wait(2), "worker did not finish processing"
         assert tasks.unfinished_tasks == 0
     finally:
         tasks.put(None)

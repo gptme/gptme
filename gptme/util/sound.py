@@ -38,6 +38,7 @@ log = logging.getLogger(__name__)
 audio_queue: queue.Queue[Path | tuple[Any, int] | None] = queue.Queue()
 playback_thread: threading.Thread | None = None
 _playback_lock = threading.Lock()
+_audio_stop_lock = threading.Lock()
 # One FIFO worker plays both speech buffers and best-effort WAV cues. Speech
 # waits track the speech buffers themselves (keyed by id, value kept alive so
 # ids stay unique), so cues queued around them never hold a speech caller.
@@ -77,6 +78,21 @@ def _audio_task_done(item: Path | tuple[Any, int] | None) -> None:
                 _data_done.notify_all()
 
 
+def _take_audio() -> tuple[Path | tuple[Any, int] | None, int]:
+    """Dequeue and capture cancellation together, without blocking a stop on idle."""
+    while True:
+        # Queue has no public wait-without-get operation. Use its condition only
+        # for readiness, then take the item under the same lock as stop_audio.
+        with audio_queue.not_empty:
+            audio_queue.not_empty.wait_for(lambda: bool(audio_queue.queue))
+        with _audio_stop_lock:
+            try:
+                item = audio_queue.get_nowait()
+            except queue.Empty:  # stop_audio may have drained it since the wait
+                continue
+            return item, stop_count()
+
+
 def _audio_player_thread_fn() -> None:
     """Background thread for playing audio using system commands (preferred) or sounddevice (fallback)."""
     log.debug("Audio player thread started")
@@ -84,8 +100,7 @@ def _audio_player_thread_fn() -> None:
         # Every successful get must be paired with task_done, including errors
         # and the shutdown sentinel, so blocking callers can finish joining.
         log.debug("Waiting for audio data...")
-        item = audio_queue.get()
-        stops = stop_count()  # a stop also counts while this sound is prepared
+        item, stops = _take_audio()
         try:
             if item is None:  # Sentinel value to stop thread
                 log.debug("Received stop signal")
@@ -190,19 +205,21 @@ def set_volume(volume: float):
 
 def stop_audio():
     """Stop audio playback and clear queue."""
-    # Clear the queue first: when its player stops, the playback thread goes on
-    # with the next item.
-    while not audio_queue.empty():
-        try:
-            _audio_task_done(audio_queue.get_nowait())
-        except queue.Empty:
-            break
+    with _audio_stop_lock:
+        # Clear the queue first: when its player stops, the playback thread goes
+        # on with the next item. No dequeue can capture the new count until all
+        # old queued items have been discarded.
+        while not audio_queue.empty():
+            try:
+                _audio_task_done(audio_queue.get_nowait())
+            except queue.Empty:
+                break
 
-    # Stop the system audio player, if one is running
-    stop_system_audio()
+        # Stop the system audio player, if one is running
+        stop_system_audio()
 
-    # Stop sounddevice if available
-    stop_sounddevice_audio()
+        # Stop sounddevice if available
+        stop_sounddevice_audio()
 
 
 def play_audio_data(data: Any, sample_rate: int, block: bool = False):

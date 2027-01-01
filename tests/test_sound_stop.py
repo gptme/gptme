@@ -4,7 +4,9 @@ import queue
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -88,6 +90,123 @@ def test_stop_audio_drops_what_is_queued(
         tasks.put(None)
         worker.join(timeout=20)
     assert not second.exists()
+
+
+@pytest.mark.parametrize("speech", [False, True])
+@pytest.mark.parametrize("command_player", [False, True])
+def test_stop_between_dequeue_and_preparation(
+    players: None,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    speech: bool,
+    command_player: bool,
+) -> None:
+    """Stop racing with get() must cancel both a WAV cue and a speech buffer."""
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("scipy")
+    dequeued = threading.Event()
+    resume = threading.Event()
+    stopping = threading.Event()
+    stopped = threading.Event()
+    played: list[str] = []
+
+    class PausingQueue(queue.Queue[Any]):
+        def get(self, block: bool = True, timeout: float | None = None) -> Any:
+            item = super().get(block, timeout)
+            if item is not None:
+                dequeued.set()
+                assert resume.wait(20)
+            return item
+
+    tasks = PausingQueue()
+    monkeypatch.setattr(sound, "audio_queue", tasks)
+    monkeypatch.setattr(
+        sound, "is_cmd_audio_available", lambda: stopped.wait(20) and command_player
+    )
+    monkeypatch.setattr(sound, "is_sounddevice_available", lambda: True)
+    monkeypatch.setattr(sound, "load_wav_file", lambda _: (8000, np.zeros(8)))
+    monkeypatch.setattr(sound, "_prepare_audio_for_output", lambda data, sr: (data, sr))
+    monkeypatch.setattr(sound, "stop_sounddevice_audio", lambda: None)
+    monkeypatch.setattr(
+        sound, "play_with_sounddevice", lambda *_: played.append("device")
+    )
+    monkeypatch.setattr(
+        _sound_cmd.subprocess, "Popen", lambda *_, **__: played.append("command")
+    )
+    tasks.put((np.zeros(8, dtype="float32"), 8000) if speech else tmp_path / "cue.wav")
+    worker = threading.Thread(target=sound._audio_player_thread_fn, daemon=True)
+
+    def stop() -> None:
+        stopping.set()
+        sound.stop_audio()
+        stopped.set()
+
+    stopper = threading.Thread(target=stop, daemon=True)
+    worker.start()
+    try:
+        assert dequeued.wait(20)
+        stopper.start()
+        assert stopping.wait(20)
+        # On the broken path, stop completes before get() returns. With atomic
+        # dequeue/capture it waits until the worker has captured the old count.
+        stopped.wait(0.2)
+        resume.set()
+        assert stopped.wait(20)
+        tasks.put(None)
+        worker.join(timeout=20)
+        assert not worker.is_alive()
+        assert played == []
+        assert tasks.unfinished_tasks == 0
+    finally:
+        resume.set()
+        _sound_cmd.stop_system_audio()
+        if worker.is_alive():
+            tasks.put(None)
+        worker.join(timeout=20)
+        if stopper.ident is not None:
+            stopper.join(timeout=20)
+
+
+def test_stop_an_idle_worker_allows_later_audio(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    tasks: queue.Queue[Any] = queue.Queue()
+    idle = threading.Event()
+    played: list[Path] = []
+    wait_for = tasks.not_empty.wait_for
+
+    def wait(predicate: Callable[[], bool], timeout: float | None = None) -> bool:
+        idle.set()
+        return wait_for(predicate, timeout)
+
+    monkeypatch.setattr(tasks.not_empty, "wait_for", wait)
+    monkeypatch.setattr(sound, "audio_queue", tasks)
+    monkeypatch.setattr(sound, "is_cmd_audio_available", lambda: True)
+    monkeypatch.setattr(sound, "stop_sounddevice_audio", lambda: None)
+    monkeypatch.setattr(
+        sound,
+        "play_with_system_command_blocking",
+        lambda path, *_, **__: played.append(path) or True,
+    )
+    worker = threading.Thread(target=sound._audio_player_thread_fn, daemon=True)
+    stopper = threading.Thread(target=sound.stop_audio, daemon=True)
+    worker.start()
+    try:
+        assert idle.wait(20)
+        stopper.start()
+        stopper.join(timeout=2)
+        assert not stopper.is_alive(), "an idle worker blocked stop_audio"
+        cue = tmp_path / "cue.wav"
+        tasks.put(cue)
+        tasks.put(None)
+        worker.join(timeout=20)
+        assert not worker.is_alive()
+        assert played == [cue]
+        assert tasks.unfinished_tasks == 0
+    finally:
+        if worker.is_alive():
+            tasks.put(None)
+        worker.join(timeout=20)
 
 
 @pytest.mark.parametrize("command_player", [False, True])
