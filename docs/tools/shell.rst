@@ -131,9 +131,11 @@ specific command-text patterns, not every equivalent spelling:
 
 - ``git add .`` / ``git add -A`` / ``git commit -a`` — bulk staging
 - Destructive git: ``git reset --hard``, ``git clean -f``, ``git push -f``
-- ``rm -rf /`` (also ``/./``, ``/*``, quoted ``/``), ``sudo rm -rf /``, and
-  ``rm -rf *``. Flag-order variants such as ``rm -fr /`` or ``rm -r -f /``
-  are **not** hard-denied; they reach the confirmation prompt.
+- A recursive ``rm`` (``-rf``, ``-fr``, ``-r -f``, ``--recursive``) of ``/``, your
+  home folder (``~``, ``$HOME`` or its full path), a folder above it, everything in
+  one of them (``~/*``), or a bare ``*``, also as one of several targets:
+  ``rm -rf build ~/``. Anything more specific, such as ``rm -rf *.tmp`` or
+  ``rm -rf ~/.cache/thumbnails``, reaches the confirmation prompt.
 - ``chmod 777``
 - ``pkill`` / ``killall``
 - Piping to shell interpreters: ``... | bash``, ``... | python3``
