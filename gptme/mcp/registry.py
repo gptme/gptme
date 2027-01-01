@@ -513,6 +513,21 @@ class RegistryResolution:
     looked_up: bool = True  # False when approval used config/imports/overrides
 
 
+# The official registry answers a shorter search with an error.
+MIN_QUERY_LENGTH = 3
+
+
+def short_query_error(query: str) -> str | None:
+    """Why the official registry would refuse this search, or None if it won't."""
+    query = query.strip()
+    if not query or len(query) >= MIN_QUERY_LENGTH:
+        return None
+    return (
+        f"'{query}' is too short: the MCP registry needs at least "
+        f"{MIN_QUERY_LENGTH} characters to search for."
+    )
+
+
 class MCPRegistry:
     """Interface to search and discover MCP servers from registries."""
 
@@ -533,6 +548,9 @@ class MCPRegistry:
         Returns:
             List of MCPServerInfo objects
         """
+        if error := short_query_error(query):
+            logger.warning(error)
+            return []
         requests = _get_requests()
 
         try:

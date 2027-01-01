@@ -923,8 +923,10 @@ def mcp_uninstall(clients: tuple[str, ...], scope: str) -> None:
 @click.option("-n", "--limit", default=10, help="Maximum number of results")
 def mcp_search(query: str, registry: str, limit: int):
     """Search for MCP servers in registries."""
-    from ..mcp.registry import MCPRegistry, format_server_list
+    from ..mcp.registry import MCPRegistry, format_server_list, short_query_error
 
+    if registry != "mcp.so" and (error := short_query_error(query)):
+        raise click.UsageError(error)
     if registry == "all":
         click.echo(f"🔍 Searching all registries for '{query}'...")
     else:

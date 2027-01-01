@@ -804,8 +804,10 @@ def search_mcp_servers(query: str = "", registry: str = "all", limit: int = 10) 
     Returns:
         Formatted list of servers
     """
-    from ..mcp.registry import format_server_list
+    from ..mcp.registry import format_server_list, short_query_error
 
+    if registry in ("all", "official") and (error := short_query_error(query)):
+        return error
     registry_obj = _get_registry()
     if registry == "all":
         results = registry_obj.search_all(query, limit)

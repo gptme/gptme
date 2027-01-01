@@ -1300,7 +1300,7 @@ def context_files(config: str | None):
 @click.option(
     "--path",
     type=click.Path(exists=True, file_okay=False),
-    help="Journal directory",
+    help="Journal directory (default: journal/ in the git repository or current directory, then ~/journal, ~/Documents/journal or ~/notes)",
 )
 def context_journal(days: int, path: str | None):
     """Print journal entries from the last N days."""
@@ -1309,6 +1309,8 @@ def context_journal(days: int, path: str | None):
     repo_root, ok = _git_run(["rev-parse", "--show-toplevel"])
     if ok and repo_root:
         candidates.append(os.path.join(repo_root, "journal"))
+    else:
+        candidates.append(os.path.abspath("journal"))
     candidates += [
         os.path.expanduser("~/journal"),
         os.path.expanduser("~/Documents/journal"),
