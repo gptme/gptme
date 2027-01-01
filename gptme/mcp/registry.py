@@ -557,7 +557,7 @@ class MCPRegistry:
             # Use the official /v0/servers endpoint
             url = f"{self.OFFICIAL_REGISTRY_URL}/{self.OFFICIAL_REGISTRY_API_VERSION}/servers"
             params: dict[str, str | int] = {"limit": limit}
-            if query:
+            if query := query.strip():
                 params["search"] = query
             if latest:
                 params["version"] = "latest"

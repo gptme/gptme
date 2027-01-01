@@ -55,3 +55,12 @@ def test_short_mcp_search_says_what_is_wrong(query: str) -> None:
     for text in (result.output, answer):
         assert f"'{query.strip()}' is too short" in text
         assert "No servers found" not in text
+
+
+def test_blank_mcp_search_lists_servers() -> None:
+    """The registry refuses a search of only spaces, so send none."""
+    with patch("requests.get") as get:
+        get.return_value.json.return_value = {"servers": []}
+        MCPRegistry().search_official_registry("  ")
+
+    assert "search" not in get.call_args.kwargs["params"]
