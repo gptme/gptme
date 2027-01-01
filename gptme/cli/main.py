@@ -1753,43 +1753,35 @@ def main(
     if is_existing_conversation:
         logger.debug("Existing conversation found, skipping initial prompt generation")
         initial_msgs = []
+
         # With -m, -w, --agent-path, another --system, profile or tools, chat() appends
         # a replacement prompt, from this run's choices or else the recorded ones.
         # GPTME_PROMPT_SYSTEM doesn't count: the environment never changes a
         # resumed conversation for good.
-        system_from_flag = (
-            ctx.get_parameter_source("prompt_system") == ParameterSource.COMMANDLINE
-        )
+        def given_by_flag(*params: str) -> bool:
+            return any(
+                ctx.get_parameter_source(p) == ParameterSource.COMMANDLINE
+                for p in params
+            )
+
         config._cli_resume_prompt = ResumePromptArgs(
-            explicit_system if system_from_flag else None,
+            explicit_system if given_by_flag("prompt_system") else None,
             # Like GPTME_PROMPT_SYSTEM, GPTME_NO_WORKSPACE and GPTME_CONTEXT don't
             # reshape a replacement that something else (-m, a profile) asked for.
             *(
                 context_selection(context_include, no_workspace)
-                if any(
-                    ctx.get_parameter_source(param) == ParameterSource.COMMANDLINE
-                    for param in ("context_include", "no_workspace")
-                )
+                if given_by_flag("context_include", "no_workspace")
                 else (None, None)
             ),
             tools_given=not tools_for_this_run
-            and any(
-                ctx.get_parameter_source(param) == ParameterSource.COMMANDLINE
-                for param in ("tool_allowlist", "agent_profile")
-            ),
+            and given_by_flag("tool_allowlist", "agent_profile"),
             profile_given=persisted_agent_profile,
             tools_for_this_run=tools_for_this_run,
         )
-        # Re-apply the profile's system prompt on resume: the persisted log has no
-        # profile message when first created without a profile (or with an older
-        # version), so the profile must still take effect for existing conversations.
-        # An explicit --agent-profile wins; otherwise fall back to the profile
-        # persisted with the conversation, so a resume or interface switch keeps
-        # the same identity without passing the flag again. ``resume_key`` makes
-        # the application idempotent across resumes without content sniffing.
-        # A profile that only GPTME_AGENT_PROFILE selected is for this run:
-        # ``run_scope`` keeps the saved message from reaching later runs.
-        # A profile without a prompt of its own only has to end an earlier one's.
+        # Re-apply the profile's system prompt on resume. An explicit --agent-profile
+        # wins; otherwise fall back to the one persisted with the conversation, so a
+        # resume or interface switch keeps the same identity without the flag.
+        # One that only GPTME_AGENT_PROFILE selected is for this run.
         if selected_profile:
             resume_msgs = [
                 profile_resume_message(

@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
     from pathlib import Path
 
+    from ..logmanager import LogManager
     from ..message import Message, MessageMetadata
     from ..profiles import Profile
     from ..prompts import ContextMode
@@ -229,8 +230,10 @@ def undo_unfinished_model_switch() -> None:
         # may have switched the model or profile since, and its choice stays.
         restored = False
         for fields in (_MODEL_FIELDS, _PROFILE_FIELDS):
-            if any(getattr(before, f) != getattr(written, f) for f in fields) and all(
-                getattr(saved, f) == getattr(written, f) for f in fields
+            # A key that save() leaves out has the field's default.
+            ours = {f: written.get(f, getattr(ChatConfig, f)) for f in fields}
+            if any(getattr(before, f) != ours[f] for f in fields) and all(
+                getattr(saved, f) == ours[f] for f in fields
             ):
                 for f in fields:
                     setattr(saved, f, getattr(before, f))
@@ -275,30 +278,6 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
     other_profile = bool(args.profile_given) and _prompt_has_other_profile(
         manager.log, args.profile_given or ""
     )
-    from ..profiles import get_profile  # fmt: skip
-
-    profile = (
-        get_profile(config.chat.agent_profile) if config.chat.agent_profile else None
-    )
-    if profile is not None and not profile.system_prompt:
-        from ..chat import _leading_system_messages  # fmt: skip
-        from ..logmanager.manager import (  # fmt: skip
-            _active_prompt_generation,
-            _hoist_resume_msgs,
-        )
-
-        # A clearing resume message cannot replace instructions embedded in the
-        # startup prompt without a resume_key. Regenerate that prompt instead.
-        other_profile |= any(
-            not (msg.metadata or {}).get("resume_key")
-            and isinstance(msg.content, str)
-            and any(
-                line.startswith("# Agent Profile:") for line in msg.content.splitlines()
-            )
-            for msg in _leading_system_messages(
-                _hoist_resume_msgs(_active_prompt_generation(list(manager.log)))
-            )
-        )
     stale = _prompt_is_stale(manager.log, full_model, tool_format, fallback=fallback)
     # -w or --agent-path: the prompt carries the old workspace's or agent's files.
     elsewhere = _prompt_is_elsewhere(
@@ -345,8 +324,108 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
     get_config()._cli_resume_undo = None
 
 
+def with_replaced_section(log: "Iterable[Message]", msg: "Message") -> "Message":
+    """Name the profile section of the startup prompt that ``msg`` replaces.
+
+    Only a section stamped as ``prompt_profile_text`` counts. Text that merely
+    looks like one, in a custom ``--system``, is the user's own and stays.
+    """
+    if (msg.metadata or {}).get("resume_key") != "agent_profile":
+        return msg
+    for prompt in reversed(list(log)):
+        meta = prompt.metadata or {}
+        if "prompt_tool_format" in meta:
+            text = meta.get("prompt_profile_text")
+            if not text or text == msg.content:
+                return msg
+            return msg.replace(
+                metadata={**(msg.metadata or {}), "resume_replaces": text}
+            )
+    return msg
+
+
+def _leading_system_messages(msgs: "Iterable[Message]") -> "list[Message]":
+    """Return the leading contiguous run of system messages."""
+    leading: list[Message] = []
+    for msg in msgs:
+        if msg.role != "system":
+            break
+        leading.append(msg)
+    return leading
+
+
+def _apply_resume_msgs(manager: "LogManager", resume_msgs: "list[Message]") -> None:
+    """Append prompt messages that must take effect when resuming an existing log.
+
+    ``initial_msgs`` only seeds a *new* log — ``LogManager.load`` keeps the
+    persisted history when one exists — so a message meant to be (re-)applied on
+    resume (e.g. an agent profile) would be discarded.
+
+    Messages are keyed by ``resume_key`` metadata, never by content substring:
+    substring matching over the whole log let any user or assistant message that
+    merely quoted the marker suppress the prompt, and a profile edit kept the
+    stale copy.  A message already embedded in the persisted startup prompt is
+    left alone — re-applying it would duplicate the profile captured at
+    conversation creation.
+
+    The message is appended (preserving chronology and dual-writing to any
+    restored compacted view), and ``prepare_messages`` hoists the newest message
+    per key into the leading system block so it keeps system authority.
+    """
+    from ..message import is_other_run_msg  # fmt: skip
+
+    if not resume_msgs:
+        return
+
+    for msg in resume_msgs:
+        key = msg.metadata.get("resume_key") if msg.metadata else None
+        content = msg.content if isinstance(msg.content, str) else ""
+        msg = with_replaced_section(manager.log, msg)
+        replaces = (msg.metadata or {}).get("resume_replaces")
+
+        latest = next(
+            (
+                m
+                for m in reversed(list(manager.log))
+                if key
+                and m.metadata
+                and m.metadata.get("resume_key") == key
+                and not is_other_run_msg(m)
+            ),
+            None,
+        )
+        if latest is not None and latest.content == content:
+            if replaces in (None, (latest.metadata or {}).get("resume_replaces")):
+                continue
+        # Nothing of its own to say: needed only where an earlier one still applies.
+        only_replaces = (msg.metadata or {}).get("resume_only_replaces")
+        if only_replaces and latest is None and not replaces:
+            continue
+
+        # Already part of the persisted startup prompt (exact match only)?
+        # Substring matching is intentionally avoided: a profile edit that
+        # shortens the system_prompt to text contained in the old startup
+        # prompt would never be re-applied, silently leaving a stale profile
+        # in effect.  Embedded copies (profile text inside a larger block) are
+        # stripped by _hoist_resume_msgs so the provider receives only the
+        # newest standalone copy; here we only skip appending when the startup
+        # message IS the profile exactly, meaning the profile was already
+        # captured at conversation creation and has not changed.
+        if content and any(
+            isinstance(m.content, str) and m.content == content
+            for m in _leading_system_messages(manager.log)
+        ):
+            continue
+
+        manager.append(msg)
+
+
 def profile_resume_message(profile: "Profile", *, this_run_only: bool) -> "Message":
     """The resume message that applies ``profile``'s instructions.
+
+    The saved log has no profile message when the conversation started without a
+    profile, or in an older version. ``resume_key`` makes applying it idempotent
+    across resumes, without looking at the text of other messages.
 
     ``resume_key`` replaces an earlier profile's message, so a profile without a
     prompt of its own still ends the previous one's. ``run_scope`` keeps one that

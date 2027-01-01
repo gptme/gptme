@@ -448,6 +448,8 @@ class MessageMetadata(TypedDict, total=False):
     prompt_tools: list[str]
     prompt_tools_transient: bool
     prompt_profile: str | None
+    # The profile section inside that prompt, when the profile has instructions.
+    prompt_profile_text: str
     # Explicit --system/--no-workspace/--context-include choices behind a startup
     # prompt (gptme.commands.resume_prompt.ResumePromptArgs as a dict).
     prompt_args: dict[str, Any]
@@ -474,6 +476,9 @@ class MessageMetadata(TypedDict, total=False):
     resume_key: str
     # A resume_key message without content of its own: it ends an earlier one.
     resume_only_replaces: bool
+    # The section of the startup prompt that a resume_key message replaces. It is
+    # left out of provider context for as long as the message applies.
+    resume_replaces: str
     # Marks a resume-only message as belonging to one process's run (see
     # ``RUN_SCOPE``). It is saved with the log but provider-visible only while
     # that process runs, so a one-run setting leaves nothing behind.

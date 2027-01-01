@@ -3528,8 +3528,12 @@ def _hoist_resume_msgs(msgs: list[Message]) -> list[Message]:
     embedded_ids: set[int] = set()
     for key, msg in latest.items():
         content = msg.content if isinstance(msg.content, str) else ""
+        # A shortened section is also contained in the longer one it replaces.
+        replaces = (msg.metadata or {}).get("resume_replaces")
         if content and any(
-            m is not msg and isinstance(m.content, str) and content in m.content
+            m is not msg
+            and isinstance(m.content, str)
+            and content in (m.content.replace(replaces, "") if replaces else m.content)
             for m in embed_bases
         ):
             embedded.add(key)
@@ -3563,6 +3567,12 @@ def _hoist_resume_msgs(msgs: list[Message]) -> list[Message]:
         and id(m) != id(latest[m.metadata["resume_key"]])
         and isinstance(m.content, str)
         and m.content
+    ]
+    # The startup prompt records its own profile section; the message names it.
+    older_copies += [
+        replaces
+        for m in latest.values()
+        if (replaces := (m.metadata or {}).get("resume_replaces"))
     ]
     if older_copies:
         stripped: list[Message] = []
@@ -3612,6 +3622,8 @@ def _hoist_resume_msgs(msgs: list[Message]) -> list[Message]:
             if not (
                 i < leading_len
                 and isinstance(m.content, str)
+                # A prompt that records its profile needs no guess from its text.
+                and "prompt_profile" not in (m.metadata or {})
                 and any(
                     _is_standalone_profile_section(m.content, p) for p in drop_prefixes
                 )

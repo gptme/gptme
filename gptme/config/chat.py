@@ -342,6 +342,8 @@ class ChatConfig:
     # The ``tools`` list as read from disk. An entry from it that cannot run on
     # this machine is skipped at tool init; a newly requested one is an error.
     _saved_tools: tuple[str, ...] = field(default=(), repr=False, compare=False)
+    # The [chat] values this object's last save() wrote.
+    _written: dict = field(default_factory=dict, repr=False, compare=False)
 
     @property
     def agent_config(self) -> AgentConfig | None:
@@ -584,6 +586,7 @@ class ChatConfig:
             "_saved_tools_baseline",
             "_tools_for_this_run",
             "_saved_tools",
+            "_written",
             "_load_failure",
             "agent",
             "env",
@@ -1094,6 +1097,7 @@ class ChatConfig:
 
         # A key just written with a changed value no longer holds a read-time
         # stand-in, so a later revert to the stand-in value must be written too.
+        self._written = copy.deepcopy(config_dict["chat"])
         self._preserved = {
             (section, k): stand_in
             for (section, k), stand_in in self._preserved.items()

@@ -769,9 +769,9 @@ def setup_config_from_cli(
         and log_file.exists()
         and log_file.stat().st_size > 0
     ):
-        # What this run saved, as read back: a failed start restores only what
-        # no other process has changed since.
-        config._cli_resume_undo = (existing_chat_config, ChatConfig.from_logdir(logdir))
+        # A failed start restores only what no other process has changed since.
+        # Not read back from disk: that could already be another process's save.
+        config._cli_resume_undo = (existing_chat_config, persist_chat._written)
     # The saved prompt carries the files of the workspace and agent it was made
     # for; a resume elsewhere needs a replacement (logs without the stamp).
     config._cli_resume_place_changed = (

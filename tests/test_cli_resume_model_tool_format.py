@@ -1894,3 +1894,99 @@ def test_cli_resume_entering_a_profile_with_tools_from_none_keeps_them(tmp_path)
     assert resumed.returncode == 0, resumed.stderr
     assert _saved(logdir)["tools"] == ["read"]
     assert "## save" not in _provider_context(tmp_path)
+
+
+def test_cli_env_profile_sets_aside_the_embedded_one_for_one_run(tmp_path):
+    """GPTME_AGENT_PROFILE replaces a profile captured in the startup prompt, with
+    or without instructions of its own, and only for that run."""
+    from gptme.logmanager import Log, prepare_messages
+    from gptme.message import RUN_SCOPE
+
+    def sent_during_run() -> str:
+        """What that run's process sent: its messages carry its own scope."""
+        path = tmp_path / "logs" / "resume-fmt" / "conversation.jsonl"
+        msgs = Log.read_jsonl(path).messages
+        scope = (msgs[-1].metadata or {}).get("run_scope") or next(
+            m.metadata["run_scope"]
+            for m in reversed(msgs)
+            if m.metadata and "run_scope" in m.metadata
+        )
+        own = [
+            m.replace(metadata={**m.metadata, "run_scope": RUN_SCOPE})
+            if m.metadata and m.metadata.get("run_scope") == scope
+            else m
+            for m in msgs
+        ]
+        return "\n".join(m.content for m in prepare_messages(own))
+
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "explorer", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    assert "EXPLORER mode" in _provider_context(tmp_path)
+
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    (profiles / "other.toml").write_text(
+        'name = "other"\ndescription = "test"\nsystem_prompt = "OTHER-RULES"\n'
+    )
+    for name in ("default", "other"):
+        run = _run_cli(
+            tmp_path, name, extra_env={"GPTME_AGENT_PROFILE": name}, tools=None
+        )
+        assert run.returncode == 0, run.stderr
+        sent = sent_during_run()
+        assert "EXPLORER mode" not in sent
+        assert f"# Agent Profile: {name}" in sent
+        assert _generations(_log_rows(tmp_path)) == []
+        # The conversation itself still has its own profile.
+        assert "EXPLORER mode" in _provider_context(tmp_path)
+
+    last = _run_cli(tmp_path, "plain", tools=None)
+    assert last.returncode == 0, last.stderr
+    assert _provider_context(tmp_path).count("EXPLORER mode") == 1
+
+
+def test_cli_custom_system_that_looks_like_a_profile_is_kept(tmp_path):
+    """A heading in the user's own --system is not taken for a profile section."""
+    custom = "# Agent Profile: documentation\n\nCUSTOM-MARKER"
+    default = ["--agent-profile", "default"]
+    first = _run_cli(tmp_path, "-m", "mock/echo", *default, "--system", custom, "hi")
+    assert first.returncode == 0, first.stderr
+    for args in ([], [], default):
+        again = _run_cli(tmp_path, *args, "again")
+        assert again.returncode == 0, again.stderr
+        assert _generations(_log_rows(tmp_path)) == []
+        context = _provider_context(tmp_path)
+        assert "CUSTOM-MARKER" in context
+        assert "## save" in context
+
+
+def test_failed_profile_change_ignores_a_save_right_after_its_own(
+    tmp_path, monkeypatch
+):
+    """Another process saving just after this one is not mistaken for this one."""
+    from gptme.commands.resume_prompt import undo_unfinished_model_switch
+
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "explorer", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+    save = ChatConfig.save
+
+    def save_then_other_process(self):
+        result = save(self)
+        other = ChatConfig.from_logdir(logdir)
+        other.agent_profile, other.tools = "researcher", ["read"]
+        save(other)
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ChatConfig, "save", save_then_other_process)
+        setup_config_from_cli(
+            workspace=tmp_path / "ws", logdir=logdir, agent_profile="default"
+        )
+    undo_unfinished_model_switch()
+    assert _saved(logdir)["agent_profile"] == "researcher"
+    assert _saved(logdir)["tools"] == ["read"]
