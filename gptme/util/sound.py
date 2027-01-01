@@ -117,7 +117,9 @@ def _audio_player_thread_fn() -> None:
                     sample_rate, data = wav
                     data, sample_rate = _prepare_audio_for_output(data, sample_rate)
                     if stop_count() == stops:
-                        play_with_sounddevice(data, sample_rate, current_volume)
+                        play_with_sounddevice(
+                            data, sample_rate, current_volume, stops=stops
+                        )
                 else:
                     log.warning("Could not play WAV file: %s", item)
                 continue
@@ -173,7 +175,9 @@ def _audio_player_thread_fn() -> None:
             if not success and not stopped and is_sounddevice_available():
                 log.debug("System audio players failed, falling back to sounddevice")
                 try:
-                    play_with_sounddevice(data, sample_rate, current_volume)
+                    play_with_sounddevice(
+                        data, sample_rate, current_volume, stops=stops
+                    )
                 except Exception as e:
                     log.error(f"sounddevice playback error: {e}")
 

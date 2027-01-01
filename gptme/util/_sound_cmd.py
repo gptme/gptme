@@ -27,9 +27,9 @@ AUDIO_PLAYERS: list[AudioPlayer] = [
     },  # FFmpeg player
 ]
 
-# The player that is running now, and how often playback was stopped.
+# The players that are running now, and how often playback was stopped.
 _player_lock = threading.Lock()
-_player: subprocess.Popen[bytes] | None = None
+_players: set[subprocess.Popen[bytes]] = set()
 _stops = 0
 
 
@@ -40,14 +40,13 @@ def stop_count() -> int:
 
 def _run_player(cmd: list[str], stops: int) -> tuple[int, bytes] | None:
     """Run a player to its end, or return None when playback was stopped."""
-    global _player
-
     with _player_lock:
         if _stops != stops:
             return None
-        process = _player = subprocess.Popen(
+        process = subprocess.Popen(
             cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
         )
+        _players.add(process)
     try:
         # Long enough for a long TTS output
         _, stderr = process.communicate(timeout=60)
@@ -57,7 +56,7 @@ def _run_player(cmd: list[str], stops: int) -> tuple[int, bytes] | None:
         raise
     finally:
         with _player_lock:
-            _player = None
+            _players.discard(process)
             stopped = _stops != stops
     return None if stopped else (process.returncode, stderr)
 
@@ -133,5 +132,5 @@ def stop_system_audio() -> None:
 
     with _player_lock:
         _stops += 1
-        if _player is not None:
-            _player.terminate()
+        for process in _players:
+            process.terminate()
