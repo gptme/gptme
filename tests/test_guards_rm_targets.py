@@ -65,6 +65,11 @@ def test_the_home_folder_of_another_user_is_denied(
         "find . -name .git -exec rm -r ~ {} \\;",
         "find git -exec rm -r ~ {} \\;",
         "git status; rm -r ~",
+        "git --version; rm -r ~",
+        "git --version; rm -r /",
+        "git --no-pager& rm -r ~",
+        "git -c x; rm -r ~",
+        "git --version \nrm -r ~",
         "git rm -rf *",
     ],
 )
@@ -85,7 +90,9 @@ def test_git_rm_is_allowed(command: str) -> None:
     assert denylist.detect(command) is None
 
 
-@pytest.mark.parametrize("words", ["git -C -C ", "A=b ", "sudo ", "git -c 'a' "])
+@pytest.mark.parametrize(
+    "words", ["git -C -C ", "A=b ", "sudo ", "git -c 'a' ", "git --a='b' ", "--a='b' "]
+)
 def test_many_words_before_git_rm_are_read_quickly(words: str) -> None:
     start = time.perf_counter()
     denylist.detect(words * 1000 + "rm -r *")
@@ -97,6 +104,8 @@ def test_many_words_before_git_rm_are_read_quickly(words: str) -> None:
     [
         "rm -rf *.tmp",
         "rm -rf *.egg-info build dist",
+        "rm -rf *~",
+        "rm -rf ~/*~ ~/.#* *-",
         "rm -rf ~/.cache/thumbnails/*",
         'rm -rf "$HOME/projects/site/node_modules"',
         "rm -rf ~/projects/*/node_modules",

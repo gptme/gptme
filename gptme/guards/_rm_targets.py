@@ -18,7 +18,7 @@ _PIECE_RE = re.compile(_PIECE, re.DOTALL)
 # `git` as the command itself, with its options: not `sudo -u git` or `find .git -exec`.
 _GIT_RE = re.compile(
     r"(?:^|[\n;&|({])[ \t]*(?:(?:\w+=\S*|sudo|env|time|then|do|else|!)[ \t]+)*git[ \t]+"
-    rf"(?:(?:-[Cc][ \t]+(?:{_PIECE})+|(?!-[Cc][ \t])-\S+)[ \t]+)*$",
+    rf"(?:(?:-[Cc][ \t]+(?:{_PIECE})+|(?!-[Cc][ \t])-(?:{_PIECE})+)[ \t]+)*\Z",
     re.DOTALL,
 )
 # A redirect with its target, or a word. Everything else ends the command.
@@ -29,7 +29,8 @@ _WORD_RE = re.compile(
 )
 _HOME_VARIABLE_RE = re.compile(r"\$(?:HOME(?!\w)|\{HOME(?:[:?=+-][^}]*)?\})")
 # `*`, `.*`, `.[!.]*`, `{*,.*}`: a last part that takes everything in the folder.
-_TAKES_ALL_RE = re.compile(r"[^\w\0/]*\*[^\w\0/]*")
+# Not `*~` or `.#*`, the backup and lock files of an editor.
+_TAKES_ALL_RE = re.compile(r"[.?!^,\[\]{}]*\*[.?!^,\[\]{}*]*")
 
 
 def _unquote(word: str) -> str:
