@@ -1733,7 +1733,8 @@ def main(
         config._cli_resume_prompt = ResumePromptArgs(
             explicit_system,
             *context_selection(context_include, no_workspace),
-            tools_given=any(
+            tools_given=not tools_for_this_run
+            and any(
                 ctx.get_parameter_source(param) == ParameterSource.COMMANDLINE
                 for param in ("tool_allowlist", "agent_profile")
             ),

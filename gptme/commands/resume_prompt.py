@@ -32,8 +32,8 @@ class ResumePromptArgs:
     system_prompt: str | None = None
     context_mode: "ContextMode | None" = None
     context_include: list[str] | None = None
-    # Whether this run chose its tools (``--tools``, ``--agent-profile``). About
-    # the run, not the prompt, so it is not recorded.
+    # Whether this run chose the conversation's tools (``--tools``,
+    # ``--agent-profile``). About the run, not the prompt, so it is not recorded.
     tools_given: bool = field(default=False, compare=False)
 
 

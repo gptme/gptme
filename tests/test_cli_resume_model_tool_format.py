@@ -1102,6 +1102,13 @@ def test_tools_flag_on_a_resume_tells_the_model_once(tmp_path):
         assert "# save" in _provider_context(tmp_path)
         assert len(_generations(_log_rows(tmp_path))) == 1
 
+    # These tools are for one run, so a prompt about them would stay too long.
+    res = _run_cli(
+        tmp_path, "again", tools="+todo", extra_env={"GPTME_AGENT_PROFILE": "explorer"}
+    )
+    assert res.returncode == 0, res.stderr
+    assert len(_generations(_log_rows(tmp_path))) == 1
+
     # A profile brings its own tools, and its text is sent once.
     res = _run_cli(tmp_path, "--agent-profile", "explorer", "again", tools=None)
     assert res.returncode == 0, res.stderr
