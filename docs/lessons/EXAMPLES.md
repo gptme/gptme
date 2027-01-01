@@ -255,11 +255,13 @@ gptme --show-hidden  # Look for "Including lesson: test"
 
 ```python
 # Test lesson parsing
-from gptme.lessons import Lesson
+from pathlib import Path
 
-lesson = Lesson.from_file("test.md")
-assert "test" in lesson.keywords
-assert lesson.content.startswith("# Test Lesson")
+from gptme.lessons import parse_lesson
+
+lesson = parse_lesson(Path("test.md"))
+assert "test" in lesson.metadata.keywords
+assert lesson.title == "Test Lesson"
 ```
 
 ### Integration Testing
