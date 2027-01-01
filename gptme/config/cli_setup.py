@@ -382,14 +382,15 @@ def setup_config_from_cli(
     left_profile_tools = False
     # Where the tools to save came from (see ChatConfig.profile_tool_spec).
     saved_profile_tool_spec = (
-        canonicalize_relative_spec(profile_tool_spec)
-        if profile_tool_spec is not None
-        and tool_allowlist is not None
-        and not tools_for_this_run
-        else existing_chat_config.profile_tool_spec
-        if existing_chat_config
-        else None
+        existing_chat_config.profile_tool_spec if existing_chat_config else None
     )
+    if tool_allowlist is not None and not tools_for_this_run:
+        # A typed list takes ownership even when it equals the profile's list.
+        saved_profile_tool_spec = (
+            canonicalize_relative_spec(profile_tool_spec)
+            if profile_tool_spec is not None
+            else None
+        )
     if (
         (tool_allowlist is None or tools_for_this_run)
         and existing_chat_config

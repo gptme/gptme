@@ -202,6 +202,7 @@ def _run_cli(
     *args: str,
     extra_env: dict[str, str] | None = None,
     tools: str | None = "save,read",
+    interactive: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     workspace = tmp_path / "ws"
     workspace.mkdir(exist_ok=True)
@@ -224,26 +225,38 @@ def _run_cli(
         env.pop(f"GPTME_{k}", None)
         env.pop(k, None)
     env.update(extra_env or {})
-    return subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "gptme",
-            "-n",
-            "-w",
-            str(workspace),
-            *(["--tools", tools] if tools else []),
-            "--name",
-            "resume-fmt",
-            *args,
-        ],
-        env=env,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=120,
-    )
+    with contextlib.ExitStack() as stack:
+        stdin = subprocess.DEVNULL
+        if interactive:
+            import pty
+
+            master, slave = pty.openpty()
+            stack.callback(os.close, master)
+            stack.callback(os.close, slave)
+            stdin = slave
+            # The CLI otherwise disables interaction in all pytest children.
+            env.pop("PYTEST_CURRENT_TEST", None)
+        return subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "gptme",
+                *([] if interactive else ["-n"]),
+                "-w",
+                str(workspace),
+                *(["--tools", tools] if tools else []),
+                "--name",
+                "resume-fmt",
+                *args,
+                *(["-", "/exit"] if interactive else []),
+            ],
+            env=env,
+            stdin=stdin,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
 
 
 def _log_rows(tmp_path: Path) -> list[dict]:
@@ -1523,6 +1536,79 @@ def test_cli_resume_leaving_a_profile_keeps_its_list_chosen_by_hand(
         assert "EXPLORER mode" not in context
         assert "## save" not in context
         assert sorted(_saved(logdir)["tools"]) == ["chats", "read"]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("repeat_profile", [False, True])
+def test_cli_resume_explicit_tools_replace_profile_provenance(
+    tmp_path: Path, repeat_profile: bool
+) -> None:
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "explorer", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+    assert _saved(logdir)["profile_tool_spec"] == ""
+
+    chosen = _run_cli(
+        tmp_path,
+        *(["--agent-profile", "explorer"] if repeat_profile else []),
+        "again",
+        tools="read,chats",
+    )
+    assert chosen.returncode == 0, chosen.stderr
+    assert "profile_tool_spec" not in _saved(logdir)
+    for args in (["--agent-profile", "default"], []):
+        resumed = _run_cli(tmp_path, *args, "again", tools=None)
+        assert resumed.returncode == 0, resumed.stderr
+        assert _saved(logdir)["tools"] == ["read", "chats"]
+        assert "## save" not in _provider_context(tmp_path)
+        assert "EXPLORER mode" not in _provider_context(tmp_path)
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(sys.platform == "win32", reason="requires a POSIX pseudo-terminal")
+@pytest.mark.parametrize("exit_interactive", [True, False])
+@pytest.mark.parametrize("change", [None, "-chats", "+watch"])
+def test_cli_resume_leaves_interactive_profile_tools(
+    tmp_path: Path, exit_interactive: bool, change: str | None
+) -> None:
+    first = _run_cli(
+        tmp_path,
+        "-m",
+        "mock/echo",
+        "--agent-profile",
+        "explorer",
+        "hi",
+        tools=change,
+        interactive=True,
+    )
+    assert first.returncode == 0, first.stderr
+    assert "You are in interactive mode." in _provider_context(tmp_path)
+    logdir = tmp_path / "logs" / "resume-fmt"
+    assert _saved(logdir).get("implicit_watch", False) is False
+    assert ("watch" in _saved(logdir)["tools"]) == (change == "+watch")
+
+    left = _run_cli(
+        tmp_path,
+        "--agent-profile",
+        "default",
+        "again",
+        tools=None,
+        interactive=exit_interactive,
+    )
+    assert left.returncode == 0, left.stderr
+    expected = [change] if change else None
+    assert _saved(logdir).get("tools") == expected
+    assert _saved(logdir).get("implicit_watch", False) is False
+    assert "profile_tool_spec" not in _saved(logdir)
+    assert "## save" in _provider_context(tmp_path)
+    assert "EXPLORER mode" not in _provider_context(tmp_path)
+
+    resumed = _run_cli(tmp_path, "once more", tools=None, interactive=exit_interactive)
+    assert resumed.returncode == 0, resumed.stderr
+    assert _saved(logdir).get("tools") == expected
+    assert "## save" in _provider_context(tmp_path)
 
 
 @pytest.mark.parametrize(
