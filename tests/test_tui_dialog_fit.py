@@ -353,6 +353,7 @@ async def test_lower_edge_of_a_list(tmp_path, rows, edge):
         )
         await app.push_screen(screen)
         await _until(pilot, lambda: _edge(screen).endswith(edge))
+        await pilot.press("pagedown", "pageup")  # crashed when no option shows
 
 
 def _shown(screen: DialogScreen) -> bool:
