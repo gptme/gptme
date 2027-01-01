@@ -87,23 +87,39 @@ class CheckpointRecord:
         return json.dumps(dataclasses.asdict(self), ensure_ascii=False)
 
 
-def _git(repo: Path, *args: str) -> str:
+def decoded(
+    proc: subprocess.CompletedProcess[bytes], encoding: str, errors: str
+) -> subprocess.CompletedProcess[str]:
+    """Text of a finished process, with every ``\\r`` in it kept.
+
+    ``text=True`` turns a carriage return into a newline, which changes a file
+    name that has one and that is read back from a ``-z`` listing.
+    """
+
+    def text(data: bytes | None) -> str | None:
+        return None if data is None else data.decode(encoding, errors)
+
+    return subprocess.CompletedProcess(
+        proc.args, proc.returncode, text(proc.stdout), text(proc.stderr)
+    )
+
+
+def _git(repo: Path, *args: str, errors: str = "strict") -> str:
     """Inspect Git state; unsuccessful queries must never look like empty results."""
     prefix = git_inspect_cmd(repo if args[0] == "status" else None)
-    proc = subprocess.run(
+    raw = subprocess.run(
         [*prefix, *args],
         cwd=str(repo),
         capture_output=True,
-        text=True,
-        # The output can be a path. Git prints paths in the filesystem encoding,
-        # which on Windows is UTF-8 and not the locale's code page. Decoding stays
-        # strict: classify() refuses a path that cannot be written to the ledger.
-        encoding=sys.getfilesystemencoding(),
         check=False,
         timeout=30,
         # Stable discovery diagnostics; inspection must not refresh the index.
         env={**git_inspect_env(), "LC_ALL": "C", "GIT_OPTIONAL_LOCKS": "0"},
     )
+    # The output can be a path. Git prints paths in the filesystem encoding,
+    # which on Windows is UTF-8 and not the locale's code page. Decoding is
+    # strict: classify() refuses a path that cannot be written to the ledger.
+    proc = decoded(raw, sys.getfilesystemencoding(), errors)
     proc.check_returncode()
     return proc.stdout.rstrip("\n")
 
@@ -496,7 +512,7 @@ def restore_checkpoint(
             )
         # A name that ends in "/" is a repository of its own, which is kept.
         elif doomed := [name for name in untracked if not name.endswith("/")]:
-            message += f"\nThat also deletes untracked files: {_name_list(doomed)}"
+            message += f"\nThat also deletes untracked files: {name_list(doomed)}"
         if decision.repo_root and _ignore_rules_differ(decision.repo_root, identifier):
             message += (
                 "\nThe checkpoint has other .gitignore rules, so files that are "
@@ -516,6 +532,20 @@ def restore_checkpoint(
 
     if record.head_sha == current_sha and decision.kind == "clean_git":
         return f"Already at checkpoint {record.head_sha[:12]} — nothing to restore."
+
+    if not include_dirty:
+        try:
+            overwritten = _overwritten_names(decision.repo_root, record.head_sha)
+        except (subprocess.SubprocessError, UnicodeError, OSError) as exc:
+            raise CheckpointError(
+                f"cannot tell which files a restore would overwrite: {exc}"
+            ) from exc
+        if overwritten:
+            raise CheckpointError(
+                "the checkpoint has older versions of files that git ignores now, "
+                f"and would overwrite them: {name_list(overwritten)}\n"
+                "Move them away first, or pass --include-dirty to discard them."
+            )
 
     result = subprocess.run(
         [GIT_CMD, "reset", "--hard", record.head_sha],
@@ -548,7 +578,7 @@ def restore_checkpoint(
         elif deleted := [
             name for name in untracked if not os.path.lexists(decision.repo_root / name)
         ]:
-            deleted_note = f"\n  Deleted untracked files: {_name_list(deleted)}"
+            deleted_note = f"\n  Deleted untracked files: {name_list(deleted)}"
         if clean.returncode != 0:
             # It can have deleted some files before it failed.
             raise CheckpointError(
@@ -577,6 +607,42 @@ def _ignore_rules_differ(repo: Path, identifier: str) -> bool:
         return True  # can't tell, so warn
 
 
+def in_the_way(workspace: Path, name: str) -> str | None:
+    """What exists where ``name`` goes: itself, or a file named like a folder of it."""
+    path = workspace
+    for part in name.split("/"):
+        path = path / part
+        if not os.path.lexists(path):
+            return None
+        if path.is_symlink() or not path.is_dir():
+            break
+    return path.relative_to(workspace).as_posix()
+
+
+def _overwritten_names(repo: Path, sha: str) -> list[str]:
+    """Ignored or untracked files that a reset to ``sha`` overwrites.
+
+    ``sha`` can have such a file from before it was ignored. Git calls the
+    working tree clean then, and ``git reset --hard`` replaces it all the same.
+    """
+    gone = _git(
+        *(repo, "diff", "--cached", "--no-renames", "--name-only", "-z"),
+        *("--diff-filter=D", sha),
+        errors="surrogateescape",
+    ).split("\0")
+    found = sorted({path for name in gone if name and (path := in_the_way(repo, name))})
+    names: list[str] = []
+    for start in range(0, len(found), 200):  # a command line has a limit
+        part = found[start : start + 200]
+        listing = _git(
+            *(repo, "--literal-pathspecs", "ls-files", "-z", "--others", "--"),
+            *part,
+            errors="surrogateescape",
+        )
+        names += [name for name in listing.split("\0") if name]
+    return names
+
+
 def _untracked_names(repo: Path) -> list[str] | None:
     """Files that are neither tracked nor ignored, or ``None`` if git can't say."""
     try:
@@ -587,7 +653,7 @@ def _untracked_names(repo: Path) -> list[str] | None:
     return [name for name in listing.split("\0") if name]
 
 
-def _name_list(names: list[str], limit: int = 10) -> str:
+def name_list(names: list[str], limit: int = 10) -> str:
     """Join file names for a message, without control characters."""
     shown = [
         "".join(char if char.isprintable() else "?" for char in name)
@@ -614,7 +680,7 @@ def untracked_note(workspace: str | Path) -> str:
     if names is None:
         # The diff itself is fine, so don't fail over a note about it
         return "Untracked files are not in the diff and could not be listed."
-    return f"Untracked files, not in the diff: {_name_list(names)}" if names else ""
+    return f"Untracked files, not in the diff: {name_list(names)}" if names else ""
 
 
 def diff_checkpoint(workspace: str | Path, identifier: str) -> str:

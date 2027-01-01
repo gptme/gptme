@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import cast
 
 import pytest
 import tomllib
@@ -40,8 +41,6 @@ def isolate(tmp_path_factory, monkeypatch):
             "GPTME_NO_WORKSPACE",
             "CONTEXT",
             "GPTME_CONTEXT",
-            "AGENT_PROFILE",
-            "GPTME_AGENT_PROFILE",
         ):
             monkeypatch.delenv(k, raising=False)
     import gptme.config as config_module
@@ -1266,7 +1265,124 @@ def test_first_start_that_works_on_another_model_keeps_that_model(tmp_path):
     assert _saved(logdir)["model"] == "mock/echo"
 
 
-# --- --no-workspace, --context and --agent-profile on resume ---
+# --- -w and --agent-path on resume (gptme/gptme#8205) ---
+
+
+def _place_dirs(tmp_path: Path) -> tuple[Path, Path]:
+    ws = tmp_path / "ws"
+    ws.mkdir(exist_ok=True)
+    (ws / "AGENTS.md").write_text("WORKSPACE-A\n")
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "AGENTS.md").write_text("WORKSPACE-B\n")
+    return ws, other
+
+
+@pytest.mark.parametrize("flag", ["-w", "--agent-path"])
+def test_cli_resume_elsewhere_gives_the_model_its_instructions(tmp_path, flag):
+    _, other = _place_dirs(tmp_path)
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi")
+    assert first.returncode == 0, first.stderr
+    assert "WORKSPACE-B" not in _provider_context(tmp_path)
+
+    second = _run_cli(tmp_path, flag, str(other), "again")
+    assert second.returncode == 0, second.stderr
+    context = _provider_context(tmp_path)
+    assert "WORKSPACE-B" in context
+    # -w leaves the old project; an agent works on in the same workspace.
+    assert ("WORKSPACE-A" in context) == (flag == "--agent-path")
+    gens = _generations(_log_rows(tmp_path))
+    assert len(gens) == 1, second.stderr
+
+    # The same place again needs no new prompt.
+    third = _run_cli(tmp_path, flag, str(other), "once more")
+    assert third.returncode == 0, third.stderr
+    assert _generations(_log_rows(tmp_path)) == gens
+
+
+def test_cli_resume_elsewhere_replaces_a_prompt_from_before_the_stamp(tmp_path):
+    _, other = _place_dirs(tmp_path)
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi")
+    assert first.returncode == 0, first.stderr
+    path = tmp_path / "logs" / "resume-fmt" / "conversation.jsonl"
+    rows = _log_rows(tmp_path)
+    for row in rows:
+        for key in ("prompt_workspace", "prompt_agent"):
+            (row.get("metadata") or {}).pop(key, None)
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    same = _run_cli(tmp_path, "again")
+    assert same.returncode == 0, same.stderr
+    assert _generations(_log_rows(tmp_path)) == []
+
+    moved = _run_cli(tmp_path, "-w", str(other), "once more")
+    assert moved.returncode == 0, moved.stderr
+    assert len(_generations(_log_rows(tmp_path))) == 1
+    assert "WORKSPACE-B" in _provider_context(tmp_path)
+
+
+def test_cli_resume_elsewhere_keeps_a_custom_system_nobody_recorded(tmp_path):
+    _, other = _place_dirs(tmp_path)
+    first = _run_cli(tmp_path, "-m", "mock/echo", "--system", "MY-OWN-PROMPT", "hi")
+    assert first.returncode == 0, first.stderr
+    path = tmp_path / "logs" / "resume-fmt" / "conversation.jsonl"
+    # A conversation from before prompts were stamped at all.
+    rows = [{**row, "metadata": None} for row in _log_rows(tmp_path)]
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    # The helper normally passes --tools; an explicit tool choice now replaces
+    # an unstamped prompt, independently of moving the workspace. Keep saved tools.
+    moved = _run_cli(tmp_path, "-w", str(other), "again", tools=None)
+    assert moved.returncode == 0, moved.stderr
+    assert "MY-OWN-PROMPT" in _provider_context(tmp_path)
+    assert _generations(_log_rows(tmp_path)) == []
+    assert "--system full" in " ".join((moved.stdout + moved.stderr).split())
+
+    # What the warning says works, although the new workspace is saved by now.
+    asked = _run_cli(
+        tmp_path, "-w", str(other), "--system", "full", "once more", tools=None
+    )
+    assert asked.returncode == 0, asked.stderr
+    assert "WORKSPACE-B" in _provider_context(tmp_path)
+    assert "MY-OWN-PROMPT" not in _provider_context(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("stamp", "workspace", "agent", "fallback", "elsewhere"),
+    [
+        ({"prompt_workspace": "ws", "prompt_agent": None}, "ws", None, True, False),
+        ({"prompt_workspace": "ws", "prompt_agent": None}, "other", None, False, True),
+        ({"prompt_workspace": "ws", "prompt_agent": "ag"}, "ws", "ag", False, False),
+        ({"prompt_workspace": "ws", "prompt_agent": "ag"}, "ws", "new", False, True),
+        ({"prompt_workspace": "ws", "prompt_agent": "ag"}, "ws", None, False, True),
+        # No agent in the prompt, but the conversation has one now.
+        ({"prompt_workspace": "ws", "prompt_agent": None}, "ws", "ag", False, True),
+        # Made by a frontend without a workspace: the saved config decides.
+        ({"prompt_workspace": None, "prompt_agent": None}, "other", None, False, False),
+        ({"prompt_workspace": None, "prompt_agent": None}, "other", None, True, True),
+        # ... also when the conversation has an agent the prompt doesn't name.
+        ({"prompt_workspace": None, "prompt_agent": None}, "ws", "ag", False, False),
+        ({"prompt_workspace": None, "prompt_agent": None}, "ws", "ag", True, True),
+        # From before the stamp: whatever the saved config says.
+        ({}, "other", None, True, True),
+        ({}, "other", None, False, False),
+    ],
+)
+def test_prompt_is_elsewhere(tmp_path, stamp, workspace, agent, fallback, elsewhere):
+    from gptme.commands.resume_prompt import _prompt_is_elsewhere
+    from gptme.message import Message, MessageMetadata
+
+    def path(name: str | None) -> Path | None:
+        return tmp_path / name if name else None
+
+    meta = {k: (str(tmp_path.resolve() / v) if v else v) for k, v in stamp.items()}
+    metadata = cast("MessageMetadata", {**meta, "prompt_tool_format": "markdown"})
+    log = [Message("system", "startup", metadata=metadata)]
+    result = _prompt_is_elsewhere(log, path(workspace), path(agent), fallback=fallback)
+    assert result == elsewhere
+
+
+# --- --no-workspace and --context on resume, and --tools in the TUI ---
 
 
 def test_cli_resume_applies_no_workspace_and_context(tmp_path):
@@ -1298,145 +1414,26 @@ def test_cli_resume_applies_no_workspace_and_context(tmp_path):
     assert "WORKSPACE-MARKER" in _provider_context(tmp_path)
 
 
-@pytest.mark.parametrize("applied", ["at the start", "on a resume"])
-def test_cli_resume_can_leave_a_profile(tmp_path, applied):
-    explorer = ["--agent-profile", "explorer"]
-    start = explorer if applied == "at the start" else []
-    first = _run_cli(tmp_path, "-m", "mock/echo", *start, "hi", tools=None)
-    assert first.returncode == 0, first.stderr
-    if not start:
-        second = _run_cli(tmp_path, *explorer, "hi", tools=None)
-        assert second.returncode == 0, second.stderr
-    assert "EXPLORER mode" in _provider_context(tmp_path)
-    logdir = tmp_path / "logs" / "resume-fmt"
-    assert _saved(logdir)["tools"] == ["read", "chats"]
+def test_context_regression_ignores_inherited_no_workspace(tmp_path, monkeypatch):
+    """`_run_cli` isolates the parent's GPTME_NO_WORKSPACE.
 
-    default = ["--agent-profile", "default"]
-    left = _run_cli(tmp_path, *default, "again", tools=None)
-    assert left.returncode == 0, left.stderr
-    context = _provider_context(tmp_path)
-    assert "EXPLORER mode" not in context
-    assert "## save" in context
-    gens = _generations(_log_rows(tmp_path))
+    The control passes the variable to the CLI on purpose and must lose the
+    workspace files; the polluted-parent run must keep them.
+    """
+    monkeypatch.setenv("GPTME_NO_WORKSPACE", "1")
 
-    for args in ([], default):
-        same = _run_cli(tmp_path, *args, "once more", tools=None)
-        assert same.returncode == 0, same.stderr
-        assert "EXPLORER mode" not in _provider_context(tmp_path)
-        assert _generations(_log_rows(tmp_path)) == gens
+    def start(name: str, **kwargs) -> str:
+        root = tmp_path / name
+        (root / "ws").mkdir(parents=True)
+        (root / "ws" / "AGENTS.md").write_text("WORKSPACE-MARKER\n")
+        first = _run_cli(root, "-m", "mock/echo", "hi", **kwargs)
+        assert first.returncode == 0, first.stderr
+        return _provider_context(root)
 
-
-@pytest.mark.parametrize("env_tools", ["read", "+read", "none"])
-@pytest.mark.parametrize("saved_tools", [["read", "chats"], ["read"], ["-save"]])
-@pytest.mark.parametrize("interactive", [True, False])
-def test_leaving_profile_env_tools_later_save(
-    tmp_path: Path, env_tools: str, saved_tools: list[str], interactive: bool
-) -> None:
-    ws, logdir = _start(tmp_path, ANTHROPIC)
-    saved = ChatConfig.from_logdir(logdir)
-    saved.agent_profile = "explorer"
-    saved.tools = saved_tools
-    saved.save()
-    expected = None if saved_tools == ["read", "chats"] else saved_tools
-
-    cfg = setup_config_from_cli(
-        workspace=ws,
-        logdir=logdir,
-        agent_profile="default",
-        tool_allowlist="" if env_tools == "none" else env_tools,
-        tools_for_this_run=True,
-        interactive=interactive,
+    assert "WORKSPACE-MARKER" in start("inherited")
+    assert "WORKSPACE-MARKER" not in start(
+        "passed", extra_env={"GPTME_NO_WORKSPACE": "1"}
     )
-    assert cfg.chat is not None
-    assert _saved(logdir).get("tools") == expected
-    # Auto-naming and other later saves use the live env-limited object.
-    cfg.chat.name = "renamed"
-    cfg.chat.save()
-    assert _saved(logdir).get("tools") == expected
-    assert _saved(logdir)["agent_profile"] == "default"
-
-    again = setup_config_from_cli(workspace=ws, logdir=logdir, interactive=interactive)
-    assert again.chat is not None
-    assert _saved(logdir).get("tools") == expected
-
-
-@pytest.mark.slow
-@pytest.mark.parametrize("env_tools", ["read", "+read", "none"])
-@pytest.mark.parametrize("chosen_tools", [None, "read"])
-def test_cli_resume_leaving_profile_with_env_tools(
-    tmp_path: Path, env_tools: str, chosen_tools: str | None
-) -> None:
-    """The env limits this run, not the tools saved after an explicit profile exit."""
-    first = _run_cli(
-        tmp_path,
-        "-m",
-        "mock/echo",
-        "--agent-profile",
-        "explorer",
-        "hi",
-        tools=chosen_tools,
-    )
-    assert first.returncode == 0, first.stderr
-    logdir = tmp_path / "logs" / "resume-fmt"
-    expected = _saved(logdir).get("tools") if chosen_tools is not None else None
-
-    left = _run_cli(
-        tmp_path,
-        "--agent-profile",
-        "default",
-        "again",
-        tools=None,
-        extra_env={"GPTME_TOOL_ALLOWLIST": env_tools},
-    )
-    assert left.returncode == 0, left.stderr
-    assert _saved(logdir)["agent_profile"] == "default"
-    assert _saved(logdir).get("tools") == expected
-
-    # A new process without the env must not stay frozen on explorer's tools.
-    resumed = _run_cli(tmp_path, "once more", tools=None)
-    assert resumed.returncode == 0, resumed.stderr
-    assert _saved(logdir).get("tools") == expected
-    assert ("## save" in _provider_context(tmp_path)) == (chosen_tools is None)
-    assert "EXPLORER mode" not in _provider_context(tmp_path)
-
-
-def test_cli_resume_leaving_a_profile_keeps_tools_chosen_by_hand(tmp_path):
-    explorer = ["--agent-profile", "explorer"]
-    first = _run_cli(tmp_path, "-m", "mock/echo", *explorer, "hi", tools="read")
-    assert first.returncode == 0, first.stderr
-
-    left = _run_cli(tmp_path, "--agent-profile", "default", "again", tools=None)
-    assert left.returncode == 0, left.stderr
-    context = _provider_context(tmp_path)
-    assert "EXPLORER mode" not in context
-    assert "## save" not in context
-    assert _saved(tmp_path / "logs" / "resume-fmt")["tools"] == ["read"]
-
-
-@pytest.mark.parametrize("profile_tools", [["re*"], ["-save"], ["{dir}/mine.py"], []])
-def test_cli_resume_leaving_a_profile_drops_its_tools_in_any_form(
-    tmp_path, profile_tools
-):
-    """Patterns, relative lists and files are saved in another form than written."""
-    (tmp_path / "mine.py").write_text(
-        "from gptme.tools.base import ToolSpec\n"
-        'tool = ToolSpec(name="mine", desc="My tool")\n'
-    )
-    profiles = tmp_path / "config" / "gptme" / "profiles"
-    profiles.mkdir(parents=True)
-    tools = [t.replace("{dir}", f"{tmp_path}/ws/..") for t in profile_tools]
-    (profiles / "custom.toml").write_text(
-        f'name = "custom"\ndescription = "test"\ntools = {json.dumps(tools)}\n'
-    )
-    first = _run_cli(
-        tmp_path, "-m", "mock/echo", "--agent-profile", "custom", "hi", tools=None
-    )
-    assert first.returncode == 0, first.stderr
-    assert "## save" not in _provider_context(tmp_path)
-
-    left = _run_cli(tmp_path, "--agent-profile", "default", "again", tools=None)
-    assert left.returncode == 0, left.stderr
-    assert "## save" in _provider_context(tmp_path)
 
 
 _TUI_WITHOUT_A_SCREEN = """
@@ -1482,165 +1479,17 @@ def test_tui_resume_tells_the_model_about_tools(tmp_path):
     assert "## save" not in context
 
 
-def test_cli_resume_entering_a_profile_with_tools_keeps_them_despite_env(tmp_path):
-    """The env limits this run; the profile being entered keeps its own tools."""
-    profiles = tmp_path / "config" / "gptme" / "profiles"
-    profiles.mkdir(parents=True)
-    (profiles / "custom.toml").write_text(
-        'name = "custom"\ndescription = "Tools of its own"\ntools = ["read"]\n'
-    )
-    first = _run_cli(
-        tmp_path, "-m", "mock/echo", "--agent-profile", "explorer", "hi", tools=None
-    )
-    assert first.returncode == 0, first.stderr
-    logdir = tmp_path / "logs" / "resume-fmt"
-
-    moved = _run_cli(
-        tmp_path,
-        "--agent-profile",
-        "custom",
-        "again",
-        tools=None,
-        extra_env={"GPTME_TOOL_ALLOWLIST": "none"},
-    )
-    assert moved.returncode == 0, moved.stderr
-    assert _saved(logdir)["agent_profile"] == "custom"
-    assert _saved(logdir)["tools"] == ["read"]
-
-    resumed = _run_cli(tmp_path, "once more", tools=None)
-    assert resumed.returncode == 0, resumed.stderr
-    assert _saved(logdir)["tools"] == ["read"]
-    context = _provider_context(tmp_path)
-    assert "EXPLORER mode" not in context
-    assert "## save" not in context
-
-
-def test_failed_start_after_leaving_a_profile_restores_it(tmp_path):
-    first = _run_cli(
-        tmp_path, "-m", "mock/echo", "--agent-profile", "explorer", "hi", tools=None
-    )
-    assert first.returncode == 0, first.stderr
-    logdir = tmp_path / "logs" / "resume-fmt"
-    before = _saved(logdir)
-    assert before["agent_profile"] == "explorer"
-
-    failed = _run_cli(
-        tmp_path,
-        "--agent-profile",
-        "default",
-        "-m",
-        "no-such-provider/x",
-        "again",
-        tools=None,
-    )
-    assert failed.returncode == 2, failed.stderr
-    # The unfinished change is undone, not half-applied.
-    assert _saved(logdir)["agent_profile"] == "explorer"
-    assert _saved(logdir)["tools"] == before["tools"]
-
-    # So the retry still sees a change, and replaces the prompt.
-    retry = _run_cli(tmp_path, "--agent-profile", "default", "again", tools=None)
-    assert retry.returncode == 0, retry.stderr
-    assert "EXPLORER mode" not in _provider_context(tmp_path)
-    assert _saved(logdir)["agent_profile"] == "default"
-
-
-def test_profile_change_replacement_ignores_no_workspace_env(tmp_path):
+def test_model_switch_ignores_no_workspace_from_the_environment(tmp_path):
     """GPTME_NO_WORKSPACE must not reshape a prompt replaced for another reason."""
     ws = tmp_path / "ws"
     ws.mkdir()
     (ws / "AGENTS.md").write_text("WORKSPACE-MARKER\n")
-    first = _run_cli(
-        tmp_path, "-m", "mock/echo", "--agent-profile", "explorer", "hi", tools=None
-    )
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi")
     assert first.returncode == 0, first.stderr
+
+    switched = _run_cli(
+        tmp_path, "-m", "mock/static", "again", extra_env={"GPTME_NO_WORKSPACE": "1"}
+    )
+    assert switched.returncode == 0, switched.stderr
+    assert len(_generations(_log_rows(tmp_path))) == 1
     assert "WORKSPACE-MARKER" in _provider_context(tmp_path)
-
-    moved = _run_cli(
-        tmp_path,
-        "--agent-profile",
-        "default",
-        "again",
-        tools=None,
-        extra_env={"GPTME_NO_WORKSPACE": "1"},
-    )
-    assert moved.returncode == 0, moved.stderr
-    context = _provider_context(tmp_path)
-    assert "EXPLORER mode" not in context
-    assert "WORKSPACE-MARKER" in context
-
-
-def test_context_regression_ignores_inherited_no_workspace(tmp_path, monkeypatch):
-    """`_run_cli` isolates the parent's GPTME_NO_WORKSPACE.
-
-    The control passes the variable to the CLI on purpose and must lose the
-    workspace files; the polluted-parent run must keep them.
-    """
-    monkeypatch.setenv("GPTME_NO_WORKSPACE", "1")
-
-    def start(name: str, **kwargs) -> str:
-        root = tmp_path / name
-        (root / "ws").mkdir(parents=True)
-        (root / "ws" / "AGENTS.md").write_text("WORKSPACE-MARKER\n")
-        first = _run_cli(root, "-m", "mock/echo", "hi", **kwargs)
-        assert first.returncode == 0, first.stderr
-        return _provider_context(root)
-
-    assert "WORKSPACE-MARKER" in start("inherited")
-    assert "WORKSPACE-MARKER" not in start(
-        "passed", extra_env={"GPTME_NO_WORKSPACE": "1"}
-    )
-
-
-def test_cli_resume_entering_a_profile_with_unresolvable_tools_is_refused(tmp_path):
-    """Under an env override the profile's tools must not be saved as None."""
-    profiles = tmp_path / "config" / "gptme" / "profiles"
-    profiles.mkdir(parents=True)
-    (profiles / "custom.toml").write_text(
-        'name = "custom"\ndescription = "Gone"\ntools = ["'
-        + str(tmp_path / "mine.py")
-        + '"]\n'
-    )
-    first = _run_cli(tmp_path, "-m", "mock/echo", "hi", tools=None)
-    assert first.returncode == 0, first.stderr
-    logdir = tmp_path / "logs" / "resume-fmt"
-    before = _saved(logdir)
-
-    moved = _run_cli(
-        tmp_path,
-        "--agent-profile",
-        "custom",
-        "again",
-        tools=None,
-        extra_env={"GPTME_TOOL_ALLOWLIST": "none"},
-    )
-    assert moved.returncode != 0
-    assert _saved(logdir).get("tools") == before.get("tools")
-    assert _saved(logdir).get("agent_profile") == before.get("agent_profile")
-
-
-def test_cli_resume_entering_a_profile_with_tools_from_none_keeps_them(tmp_path):
-    """Same, for a conversation that had no profile (and so no profile tools)."""
-    profiles = tmp_path / "config" / "gptme" / "profiles"
-    profiles.mkdir(parents=True)
-    (profiles / "custom.toml").write_text(
-        'name = "custom"\ndescription = "Tools of its own"\ntools = ["read"]\n'
-    )
-    first = _run_cli(tmp_path, "-m", "mock/echo", "hi", tools=None)
-    assert first.returncode == 0, first.stderr
-    logdir = tmp_path / "logs" / "resume-fmt"
-
-    moved = _run_cli(
-        tmp_path,
-        "--agent-profile",
-        "custom",
-        "again",
-        tools=None,
-        extra_env={"GPTME_TOOL_ALLOWLIST": "none"},
-    )
-    assert moved.returncode == 0, moved.stderr
-    assert _saved(logdir)["tools"] == ["read"]
-    resumed = _run_cli(tmp_path, "once more", tools=None)
-    assert resumed.returncode == 0, resumed.stderr
-    assert _saved(logdir)["tools"] == ["read"]
-    assert "## save" not in _provider_context(tmp_path)

@@ -16,6 +16,7 @@ from ..checkpoint import (
     uncommitted_note,
     untracked_note,
 )
+from ..util.clock import format_stored
 from .base import CommandContext, command
 
 
@@ -121,7 +122,7 @@ def cmd_checkpoint(ctx: CommandContext) -> None:
         print(f"{'#':>3}  {'Session':<14}  {'Timestamp':<20}  {'HEAD':<12}  Workspace")
         for i, record in enumerate(records, start=1):
             marker = " *" if record.head_sha == current_sha else ""
-            ts = record.timestamp[:19].replace("T", " ")
+            ts = format_stored(record.timestamp)
             print(
                 f"{i:>3}  {record.session_id:<14}  {ts:<20}  "
                 f"{record.head_sha[:12]:<12}  {record.workspace}{marker}"

@@ -1275,7 +1275,12 @@ def main(
         stamp_prompt_args,
         undo_unfinished_model_switch,
     )
-    from ..config import ensure_workspace_dir, get_config, setup_config_from_cli
+    from ..config import (
+        ensure_workspace_dir,
+        get_config,
+        require_workspace_exists,
+        setup_config_from_cli,
+    )
     from ..init import init_logging
     from ..llm import get_provider_from_model, is_custom_provider
     from ..llm.models import get_model
@@ -1339,7 +1344,7 @@ def main(
             # automatically switch to non-interactive mode to avoid termios errors
             if prompts:
                 logger.info(
-                    "stdin is not a TTY and prompts provided, switching to non-interactive mode"
+                    "stdin is not a TTY and prompts provided, so tools run without asking first"
                 )
                 interactive = False
                 no_confirm = True
@@ -1612,6 +1617,13 @@ def main(
     except ValueError as e:
         raise click.UsageError(str(e)) from e
     assert config.chat and config.chat.tool_format
+    # Checked before the log is opened: a start that can't work adds nothing to it.
+    try:
+        require_workspace_exists(config.chat.workspace)
+    except OSError as e:
+        raise click.ClickException(
+            f"{e}\nOr pass -w DIR to continue the conversation in another directory."
+        ) from e
     # The workspace attachments resolve against is only known now: a resumed
     # conversation brings its saved one. Group again so a name with spaces is
     # looked up there, not in the current folder.
@@ -1728,10 +1740,10 @@ def main(
     if is_existing_conversation:
         logger.debug("Existing conversation found, skipping initial prompt generation")
         initial_msgs = []
-        # With -m, another --system, context, profile or tools, chat() appends a
-        # replacement prompt, from this run's prompt choices or else the recorded
-        # ones. GPTME_PROMPT_SYSTEM doesn't count: the environment never changes a
-        # resumed conversation for good.
+        # With -m, -w, --agent-path, another --system, context or other tools, chat()
+        # appends a replacement prompt, from this run's choices or else the recorded
+        # ones. GPTME_PROMPT_SYSTEM, GPTME_NO_WORKSPACE and GPTME_CONTEXT don't
+        # count: the environment never changes a resumed conversation for good.
         system_from_flag = (
             ctx.get_parameter_source("prompt_system") == ParameterSource.COMMANDLINE
         )
@@ -1741,21 +1753,17 @@ def main(
         )
         config._cli_resume_prompt = ResumePromptArgs(
             explicit_system if system_from_flag else None,
-            # Like GPTME_PROMPT_SYSTEM, GPTME_NO_WORKSPACE and GPTME_CONTEXT don't
-            # reshape a replacement that something else asked for.
             *(
                 context_selection(context_include, no_workspace)
                 if context_given
                 else (None, None)
             ),
+            context_given=context_given,
             tools_given=not tools_for_this_run
             and any(
                 ctx.get_parameter_source(param) == ParameterSource.COMMANDLINE
                 for param in ("tool_allowlist", "agent_profile")
             ),
-            context_given=context_given,
-            profile_given=persisted_agent_profile,
-            tools_for_this_run=tools_for_this_run,
         )
         # Re-apply the profile's system prompt on resume: the persisted log has no
         # profile message when first created without a profile (or with an older
@@ -1766,8 +1774,7 @@ def main(
         # the application idempotent across resumes without content sniffing.
         # A profile that only GPTME_AGENT_PROFILE selected is for this run:
         # ``run_scope`` keeps the saved message from reaching later runs.
-        # A profile without a prompt of its own only has to end an earlier one's.
-        if selected_profile:
+        if selected_profile and selected_profile.system_prompt:
             this_run_only = (
                 bool(agent_profile)
                 and persisted_agent_profile is None
@@ -1776,20 +1783,11 @@ def main(
             resume_msgs = [
                 Message(
                     "system",
-                    f"# Agent Profile: {selected_profile.name}\n\n"
-                    + (
-                        selected_profile.system_prompt
-                        or "This profile adds no instructions."
-                    ),
+                    f"# Agent Profile: {selected_profile.name}\n\n{selected_profile.system_prompt}",
                     hide=True,
                     pinned=True,
                     metadata={
                         "resume_key": "agent_profile",
-                        **(
-                            {}
-                            if selected_profile.system_prompt
-                            else {"resume_only_replaces": True}
-                        ),
                         **({"run_scope": RUN_SCOPE} if this_run_only else {}),
                     },
                 )

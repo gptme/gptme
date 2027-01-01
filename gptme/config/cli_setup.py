@@ -15,7 +15,6 @@ import click
 
 from ..context.config import parse_context_budget
 from ..dirs import create_logs_dir
-from ..profiles import get_profile
 from ..tools import (
     ToolSettingError,
     get_available_tools,
@@ -153,28 +152,6 @@ def _normalize_tool_allowlist(allowlist: list[str] | None) -> list[str] | None:
     return list(dict.fromkeys(normalized))
 
 
-def _saved_form_strict(profile_tools: list[str]) -> list[str] | None:
-    """:func:`_saved_form`, raising ValueError for tools that do not resolve."""
-    spec = parse_tool_specs(profile_tools or ["none"])
-    if spec is None:
-        return None
-    if spec.startswith(("+", "-")):
-        return [canonicalize_relative_spec(spec)]
-    return _normalize_tool_allowlist([t for t in spec.split(",") if t])
-
-
-def _saved_form(profile_tools: list[str]) -> list[str] | None:
-    """A profile's ``tools`` as a conversation started with it saves them.
-
-    Patterns become names and file paths absolute. None if they name the defaults
-    or no longer resolve.
-    """
-    try:
-        return _saved_form_strict(profile_tools)
-    except ValueError:
-        return None
-
-
 def _parse_tool_setting(value: str) -> str | None:
     """:func:`parse_tool_specs` for a ``TOOL_ALLOWLIST`` value.
 
@@ -246,6 +223,14 @@ def tools_from_setting(
     if has_mode and interactive is False and not excludes_complete(spec):
         names = _add_noninteractive_complete(names)
     return names
+
+
+def _place(chat: ChatConfig) -> tuple[Path | None, Path | None]:
+    """The resolved workspace and agent directory of ``chat``."""
+    return (
+        chat.workspace.resolve() if chat.workspace else None,
+        chat.agent.resolve() if chat.agent else None,
+    )
 
 
 def setup_config_from_cli(
@@ -348,34 +333,6 @@ def setup_config_from_cli(
     # Saved tools of a resumed conversation; [] (saved --tools none) is a real
     # choice and must stay distinct from None (never set).
     saved_tools = existing_chat_config.tools if existing_chat_config else None
-    left_profile_tools = False
-    if (
-        (tool_allowlist is None or tools_for_this_run)
-        and existing_chat_config
-        and agent_profile
-    ):
-        # Entering a profile that names tools saves them, whatever limits this
-        # run: an environment override must not leave the conversation with no
-        # saved tools (and so the defaults) on the next plain resume.
-        # Leaving a profile for one that names none: the saved list is the old
-        # profile's. An identical list typed with --tools is indistinguishable
-        # in saved configs and is deliberately treated the same (see usage docs).
-        old_name = existing_chat_config.agent_profile
-        changed = old_name != agent_profile
-        old = get_profile(old_name) if old_name and changed else None
-        new = get_profile(agent_profile) if changed else None
-        if new and new.tools is not None:
-            # An environment override skips the CLI's own check of the
-            # profile's tools; saving None here would mean "the defaults".
-            try:
-                saved_tools = _saved_form_strict(new.tools)
-            except ValueError as e:
-                raise ToolSettingError(
-                    f"Invalid tools in profile {agent_profile!r}: {e}"
-                ) from e
-            left_profile_tools = True
-        elif old and old.tools is not None and saved_tools == _saved_form(old.tools):
-            saved_tools, left_profile_tools = None, True
     # TOOL_ALLOWLIST (env or [env]) is documented to accept the same syntax as
     # --tools ("+x", "-x", "none"), so parse it with the same parser. It still
     # ranks below the CLI flag and below a resumed conversation's tools.
@@ -595,7 +552,6 @@ def setup_config_from_cli(
         config.chat.tools is None
         or tool_allowlist is not None
         or persist_relative_spec is not None
-        or left_profile_tools
     ):
         config.chat.tools = _normalize_tool_allowlist(resolved_tool_allowlist)
         if saved_additions:
@@ -630,22 +586,19 @@ def setup_config_from_cli(
             no_confirm=saved_run_modes[2],
         )
     if existing_chat_config is not None and tools_for_this_run:
-        # The environment limits this run only. Keep the saved boundary unless
-        # the explicit profile change above retired it, relative spec included.
-        saved_implicit_watch = (
-            False if left_profile_tools else existing_chat_config.implicit_watch
-        )
+        # The environment limits this run only: a resumed conversation keeps
+        # the tools it was saved with, relative spec included.
         persist_chat = replace(
             persist_chat,
-            tools=saved_tools,
-            implicit_watch=saved_implicit_watch,
+            tools=existing_chat_config.tools,
+            implicit_watch=existing_chat_config.implicit_watch,
             _relative_tool_spec=None,
         )
         # The live config is what later saves write from (``/tools load``
         # updates it). Leaving it without a hint would persist this run's
         # env-limited expansion over the conversation's saved selector, so
         # keep that selector as the hint while ``tools`` stays this run's.
-        saved_selector = relative_tool_selector(saved_tools)
+        saved_selector = relative_tool_selector(existing_chat_config.tools)
         config.chat._relative_tool_spec = saved_selector
         config.chat._tools_for_this_run = True
         if saved_selector is None:
@@ -653,8 +606,8 @@ def setup_config_from_cli(
             # back, so remember the saved value itself. Otherwise the first save
             # from this env-limited run would freeze its expansion.
             config.chat._saved_tools_to_persist = (
-                saved_tools,
-                saved_implicit_watch,
+                existing_chat_config.tools,
+                existing_chat_config.implicit_watch,
             )
             config.chat._saved_tools_baseline = tuple(config.chat.tools or ())
     elif persist_relative_spec is not None:
@@ -711,19 +664,15 @@ def setup_config_from_cli(
     # A saved config with an empty log is a first start that failed. There is no
     # conversation to keep on its old model, and no replacement prompt follows.
     log_file = logdir / "conversation.jsonl"
-    # A changed profile is saved before startup too (with its tools), so a start
-    # that fails must put the old one back like the model.
-    profile_changed = bool(
-        agent_profile
-        and existing_chat_config is not None
-        and existing_chat_config.agent_profile != agent_profile
-    )
-    if (
-        (cli_model_changed or profile_changed)
-        and log_file.exists()
-        and log_file.stat().st_size > 0
-    ):
+    if cli_model_changed and log_file.exists() and log_file.stat().st_size > 0:
         config._cli_resume_undo = existing_chat_config
+    # The saved prompt carries the files of the workspace and agent it was made
+    # for; a resume elsewhere needs a replacement (logs without the stamp).
+    config._cli_resume_place_changed = (
+        _place(config.chat) != _place(existing_chat_config)
+        if existing_chat_config is not None
+        else None
+    )
     if existing_chat_config is not None:
         # The server leaves a defaulted format unsaved; name the one it used.
         config._cli_resume_saved_format = (

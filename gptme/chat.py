@@ -65,6 +65,7 @@ from .tools.complete import (
 )
 from .util import console, path_with_tilde
 from .util.auto_naming import in_naming_window, try_auto_name
+from .util.clock import to_local
 from .util.content import is_message_command
 from .util.context import include_paths
 from .util.context_measurement import anchor_context_usage, input_log_digest
@@ -308,9 +309,6 @@ def _apply_resume_msgs(manager: LogManager, resume_msgs: list[Message]) -> None:
             None,
         )
         if latest is not None and latest.content == content:
-            continue
-        # Nothing of its own to say: needed only where an earlier one still applies.
-        if latest is None and (msg.metadata or {}).get("resume_only_replaces"):
             continue
 
         # Already part of the persisted startup prompt (exact match only)?
@@ -1627,7 +1625,8 @@ def _get_user_input(
     if get_config().get_env_bool("GPTME_SHOW_WORKED"):
         last_user_msg = next((m for m in reversed(log) if m.role == "user"), None)
         if last_user_msg and log:
-            diff = log[-1].timestamp - last_user_msg.timestamp
+            # The first message of a web chat has an offset, later ones don't.
+            diff = to_local(log[-1].timestamp) - to_local(last_user_msg.timestamp)
             console.log(f"Worked for {diff.total_seconds():.2f} seconds")
 
     if manager is None:

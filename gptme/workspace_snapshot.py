@@ -20,11 +20,12 @@ import logging
 import os
 import re
 import subprocess
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from .checkpoint import repo_fingerprint
+from .checkpoint import decoded, in_the_way, repo_fingerprint
 from .dirs import get_state_dir
 from .util.git_cmd import GIT_CMD
 
@@ -90,24 +91,34 @@ class Shadow:
         capture: bool = True,
         env: dict[str, str] | None = None,
         errors: str = "backslashreplace",
+        paths: list[str] | None = None,
     ) -> subprocess.CompletedProcess:
         """Run git in the shadow repository.
 
         Git prints paths, and a name in the workspace does not have to be valid
         UTF-8. ``errors`` escapes such a name instead of raising, so one of them
         cannot break a snapshot; a caller that parses names back out of the
-        output passes ``surrogateescape`` to keep their bytes intact.
+        output passes ``surrogateescape`` to keep their bytes intact. ``paths``
+        go to git's input, as there can be too many for a command line.
         """
         run_env = self.env(env)
-        return subprocess.run(
+        # Git prints and reads paths in the filesystem encoding (UTF-8 on Windows),
+        # which the locale's code page is not.
+        encoding = sys.getfilesystemencoding()
+        raw = subprocess.run(
             [GIT_CMD, *args],
             env=run_env,
             cwd=self.workspace,
-            check=check,
-            text=True,
-            errors=errors,
+            check=False,
             capture_output=capture,
+            input=(
+                None if paths is None else "\0".join(paths).encode(encoding, errors)
+            ),
         )
+        proc = decoded(raw, encoding, errors)
+        if check:
+            proc.check_returncode()
+        return proc
 
     def stage_all(self) -> None:
         """Stage the whole workspace (``git add -A``).
@@ -165,6 +176,119 @@ class Shadow:
                 )
             raise
 
+    def _missing_from_index(self, tree: str) -> list[str]:
+        """Files that ``tree`` has and the index has not."""
+        listing = self.run(
+            *("diff", "--cached", "--no-renames", "--name-only", "-z"),
+            *("--diff-filter=D", tree),
+            errors="surrogateescape",
+        ).stdout
+        return [name for name in listing.split("\0") if name]
+
+    def _run_for(self, paths: list[str], *args: str) -> None:
+        """Run a git command for exactly ``paths``."""
+        if paths:
+            self.run(
+                *("--literal-pathspecs", *args),
+                *("--pathspec-from-file=-", "--pathspec-file-nul"),
+                errors="surrogateescape",
+                paths=paths,
+            )
+
+    def stage_overwritten(self, tree: str) -> list[str]:
+        """Stage the ignored files that checking out ``tree`` would overwrite.
+
+        ``git add -A`` leaves them out, and ``read-tree -u`` replaces them
+        without a word. ``tree`` can have such a file from before it was ignored.
+
+        Returns their names, for :meth:`unstage`. Raises ``ValueError`` if such a
+        file can't be saved.
+        """
+        found = {
+            in_the_way(self.workspace, name) for name in self._missing_from_index(tree)
+        }
+        names = {path for path in found if path}
+        folders = {
+            path
+            for path in names
+            if (full := self.workspace / path).is_dir() and not full.is_symlink()
+        }
+        if folders:
+            # ``tree`` has a file there, so everything in the folder goes. Snapshots
+            # never save some of it, such as .venv, and no repository (name ends
+            # with a slash).
+            others = ("--literal-pathspecs", "ls-files", "--others", "-z")
+            exclude = f"--exclude-from={self.git_dir / 'info' / 'exclude'}"
+            ordered = sorted(folders)
+            for args in ([], ["--ignored", exclude]):
+                for start in range(0, len(ordered), 200):  # a command line has a limit
+                    listing = self.run(
+                        *(*others, *args, "--", *ordered[start : start + 200]),
+                        errors="surrogateescape",
+                    ).stdout
+                    for name in listing.split("\0"):
+                        if name and (args or name.endswith("/")):
+                            raise ValueError(f"{name} is in the way and can't be saved")
+        paths = sorted(names)
+        self._run_for(paths, "add", "-f")
+        return paths
+
+    def unstage(self, paths: list[str]) -> None:
+        """Take ``paths`` out of the index; git saves them from then on otherwise."""
+        try:
+            self._run_for(paths, *("rm", "-r", "-f", "-q", "--cached"))
+        except subprocess.CalledProcessError as exc:
+            logger.warning("cannot take ignored files out of the index: %s", exc.stderr)
+
+    def keep_ignored(self, previous: str) -> None:
+        """Put back files of ``previous`` that the restored rules ignore.
+
+        The restored snapshot left them out for that, so it can't tell that they
+        are new; ``read-tree -u`` removed them as if they were.
+        """
+        gone = [
+            name
+            for name in self._missing_from_index(previous)
+            if in_the_way(self.workspace, name) is None
+        ]
+        # Exits with 1 if none of them is ignored.
+        ignored = self.run(
+            *("check-ignore", "--no-index", "-z", "--stdin"),
+            check=False,
+            errors="surrogateescape",
+            paths=gone,
+        )
+        if ignored.returncode > 1:
+            ignored.check_returncode()
+        self._run_for(
+            [name for name in ignored.stdout.split("\0") if name],
+            *("restore", f"--source={previous}", "--worktree"),
+        )
+
+    def ignored_entries(self) -> set[str]:
+        """Files in the index that the workspace's rules ignore.
+
+        Git keeps saving a file it already tracks, even after it is ignored.
+        """
+        listing = self.run(
+            *("ls-files", "--cached", "--ignored", "--exclude-standard", "-z"),
+            errors="surrogateescape",
+        ).stdout
+        return {name for name in listing.split("\0") if name}
+
+    def removed_since(self, previous: str) -> list[str]:
+        """Files of ``previous`` that the restore after it removed."""
+        return [
+            name
+            for name in self._missing_from_index(previous)
+            if not self._still_there(name)
+        ]
+
+    def _still_there(self, name: str) -> bool:
+        """A file is there; a folder of the snapshot in its place does not count."""
+        path = self.workspace / name
+        return os.path.lexists(path) and (path.is_symlink() or not path.is_dir())
+
     def separate_repos(self) -> list[str]:
         """Folders whose files are not saved, as they are repositories themselves.
 
@@ -180,6 +304,9 @@ class Shadow:
 
     def initialized(self) -> bool:
         return (self.git_dir / "HEAD").exists()
+
+
+PRE_RESTORE_LABEL = "pre-restore-to-"
 
 
 _EXCLUDE_RULES = (
@@ -436,32 +563,67 @@ def _rebuild_snapshot_chain(
     return parent
 
 
-def restore(shadow: Shadow, snapshot_id: str) -> bool:
+def restore(shadow: Shadow, snapshot_id: str) -> str | None:
     """Restore the workspace tree from ``snapshot_id``.
+
+    Returns the short SHA of the snapshot that undoes it, or ``None`` on failure.
 
     Takes a safety snapshot of current state first so restore is reversible.
     Uses ``read-tree --reset -u`` which makes the working tree exactly match
-    the snapshot — reverts modifications, removes files added since.
+    the snapshot — reverts modifications, removes files added since. Files that
+    the snapshot's own rules ignore are kept: it never recorded them.
 
     HEAD is intentionally NOT moved; snapshots remain a linear audit log.
     """
     if not shadow.initialized():
-        return False
+        return None
     tree = shadow.run("rev-parse", "--verify", f"{snapshot_id}^{{tree}}", check=False)
     if tree.returncode != 0:
         logger.warning("restore: cannot resolve tree for %s", snapshot_id)
-        return False
-    safety_sha = snapshot(shadow, label=f"pre-restore-to-{snapshot_id}")
+        return None
+    target = tree.stdout.strip()
+    try:
+        label = shadow.run("log", "-1", "--format=%s", snapshot_id).stdout
+        undoing = label.startswith(PRE_RESTORE_LABEL)
+        shadow.stage_all()
+        tracked = shadow.ignored_entries()
+        ignored = shadow.stage_overwritten(target)
+    except (subprocess.CalledProcessError, ValueError) as exc:
+        logger.warning(
+            "restore: cannot save the workspace first: %s",
+            getattr(exc, "stderr", None) or exc,
+        )
+        return None
+    safety_sha = snapshot(
+        shadow, label=f"{PRE_RESTORE_LABEL}{snapshot_id}", stage=False
+    )
     if safety_sha is None:
         logger.warning(
             "restore: safety pre-restore snapshot failed; aborting to protect working tree"
         )
-        return False
-    result = shadow.run("read-tree", "--reset", "-u", tree.stdout.strip(), check=False)
+        shadow.unstage(ignored)
+        return None
+    result = shadow.run("read-tree", "--reset", "-u", target, check=False)
     if result.returncode != 0:
         logger.warning("restore read-tree failed: %s", result.stderr)
-        return False
-    return True
+        shadow.unstage(ignored)
+        return None
+    try:
+        shadow.keep_ignored(safety_sha)
+    except subprocess.CalledProcessError as exc:
+        # They are in the safety snapshot, and the command names them as removed.
+        logger.warning("restore: cannot put ignored files back: %s", exc.stderr)
+    try:
+        # Also when the files could not be put back: later snapshots must not save them.
+        if undoing:
+            # The copy from before a restore has files that were only added to save
+            # them, and git would save them in every snapshot after going back to
+            # it. Those that were tracked all along stay, as do all of any other
+            # snapshot: git saves its ignored files like any tracked file.
+            shadow.unstage(sorted(shadow.ignored_entries() - tracked))
+    except subprocess.CalledProcessError as exc:
+        logger.warning("restore: cannot unstage ignored files: %s", exc.stderr)
+    return safety_sha
 
 
 def prune(

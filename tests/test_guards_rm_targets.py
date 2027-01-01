@@ -2,16 +2,21 @@
 
 import os.path
 import time
+from types import SimpleNamespace
 
 import pytest
 
-from gptme.guards import denylist
+from gptme.guards import _rm_targets, denylist
+
+_passwd_homes = _rm_targets._passwd_homes  # before the fixture stands in for it
 
 
 @pytest.fixture(autouse=True)
 def home(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HOME", "/home/sam")
     monkeypatch.setenv("USERPROFILE", "/home/sam")
+    # The users of the computer that runs the tests are none of their business.
+    monkeypatch.setattr(_rm_targets, "_passwd_homes", lambda: ())
 
 
 @pytest.mark.parametrize("flags", ["-rf", "-fr", "-r -f", "-Rf", "-rfv", "--recursive"])
@@ -111,6 +116,84 @@ def test_full_paths_of_home_folders_are_denied_for_every_user(
         "/home/bob/build /Users/bob/x/* /root/.cache /rootfs /homes/x /srv/samantha"
     )
     assert denylist.detect(f"rm -rf {allowed}") is None
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "/srv/alice",
+        "/srv/alice/",
+        "/srv/alice/*",
+        "/srv/alice/..",
+        "/srv",
+        "//srv/alice",
+    ],
+)
+def test_a_home_folder_from_the_passwd_database_is_denied_by_its_path(
+    monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    """`~alice` is refused, so `/srv/alice` is too, though it is not under `/home`."""
+    monkeypatch.setattr(_rm_targets, "_passwd_homes", lambda: ("/srv/alice",))
+    assert denylist.detect(f"sudo rm -rf {target}"), target
+    assert (
+        denylist.detect("rm -rf /srv/alice/.cache/x /srv/alice/build/* /srv/al") is None
+    )
+
+
+@pytest.mark.parametrize(
+    ("platform", "mac_user"), [("linux", ()), ("darwin", ("/Volumes/Data/carol",))]
+)
+def test_the_passwd_database_gives_root_and_people_but_not_system_users(
+    monkeypatch: pytest.MonkeyPatch, platform: str, mac_user: tuple[str, ...]
+) -> None:
+    """macOS gives people uids from 501 and system users uids below that."""
+    pwd = pytest.importorskip("pwd")
+    users = [
+        SimpleNamespace(pw_uid=0, pw_dir="/var/root"),
+        SimpleNamespace(pw_uid=33, pw_dir="/var/www"),
+        SimpleNamespace(pw_uid=501, pw_dir="/Volumes/Data/carol"),
+        SimpleNamespace(pw_uid=1000, pw_dir="/srv/alice/"),
+        SimpleNamespace(pw_uid=1001, pw_dir=""),
+        SimpleNamespace(pw_uid=65534, pw_dir="/nonexistent"),
+        SimpleNamespace(pw_uid=-2, pw_dir="/var/empty"),
+        SimpleNamespace(pw_uid=4294967294, pw_dir="/var/empty"),
+        SimpleNamespace(pw_uid=200000, pw_dir="//data/bob"),
+    ]
+    monkeypatch.setattr(pwd, "getpwall", lambda: users)
+    monkeypatch.setattr(_rm_targets.sys, "platform", platform)
+    _passwd_homes.cache_clear()
+    try:
+        expected = ("/var/root", *mac_user, "/srv/alice", "/data/bob")
+        assert _passwd_homes() == expected
+    finally:
+        _passwd_homes.cache_clear()
+
+
+def test_passwd_lookup_retries_after_an_error_and_caches_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pwd = pytest.importorskip("pwd")
+    calls = 0
+
+    def getpwall() -> list[SimpleNamespace]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OSError("passwd service temporarily unavailable")
+        return [SimpleNamespace(pw_uid=1000, pw_dir="/srv/alice")]
+
+    monkeypatch.setattr(pwd, "getpwall", getpwall)
+    monkeypatch.setattr(_rm_targets, "_passwd_homes", _passwd_homes)
+    _passwd_homes.cache_clear()
+    try:
+        # The real caller must tolerate lookup errors and keep checking known homes.
+        assert denylist.detect("rm -rf ~/ build")
+        assert denylist.detect("rm -rf /srv/alice")
+        assert _passwd_homes() == ("/srv/alice",)
+        assert denylist.detect("rm -rf /srv/alice/*")
+        assert calls == 2
+    finally:
+        _passwd_homes.cache_clear()
 
 
 def test_home_folders_are_denied_in_upper_and_lower_case(

@@ -126,10 +126,14 @@ A resumed conversation keeps its system prompt. Pass ``--system`` with another
 value to replace it from then on; the earlier messages stay. The same goes for
 ``--tools``: the model is told about the tools you resume with.
 ``--no-workspace`` and ``--context`` also replace the project files in the prompt,
-but not what earlier messages already contain. ``--agent-profile default`` ends
-another profile: its instructions go, and so do its tools. Other tools you chose
-with ``--tools`` stay. A list identical to the profile's own tools counts as the
-profile's: saved conversations do not record which of those two ways chose it.
+but not what earlier messages already contain.
+
+Resuming with ``-w`` or ``--agent-path`` moves the conversation to that
+workspace or agent, and the model gets its instructions (``AGENTS.md`` and the
+rest of the project or agent context). The previous workspace's context is
+no longer sent; the earlier messages stay.
+A conversation from an older gptme, which didn't record how its prompt was made,
+keeps that prompt and shows a warning; add ``--system full`` to replace it.
 
 Separate invocations in the same terminal can create separate conversations.
 Check the startup ``Using logdir`` line when choosing which history to resume.

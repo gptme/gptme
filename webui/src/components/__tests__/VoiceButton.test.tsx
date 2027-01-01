@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { VoiceButton } from '../VoiceButton';
@@ -8,6 +8,7 @@ import type { VoiceStatus } from '@/types/api';
 const mockGetVoiceStatus = jest.fn();
 const mockStart = jest.fn();
 const mockStop = jest.fn();
+let mockConnected = true;
 let mockCall = {
   state: 'idle' as string,
   error: null as string | null,
@@ -24,7 +25,7 @@ jest.mock('@/stores/servers', () => ({
 }));
 jest.mock('@legendapp/state/react', () => ({
   use$: (obs: { isActiveServerMock?: boolean } | undefined) =>
-    obs?.isActiveServerMock ? 'srv-primary' : true,
+    obs?.isActiveServerMock ? 'srv-primary' : mockConnected,
 }));
 
 const mockClient = {
@@ -54,14 +55,18 @@ const bothProviders: VoiceStatus = {
 };
 
 function renderButton(props: Parameters<typeof VoiceButton>[0] = { conversationId: 'conv-1' }) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
-    <QueryClientProvider client={client}>
-      <TooltipProvider>
-        <VoiceButton {...props} />
-      </TooltipProvider>
-    </QueryClientProvider>
-  );
+  const client = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false, refetchOnWindowFocus: false, refetchOnMount: false },
+    },
+  });
+  return render(<VoiceButton {...props} />, {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={client}>
+        <TooltipProvider>{children}</TooltipProvider>
+      </QueryClientProvider>
+    ),
+  });
 }
 
 describe('VoiceButton', () => {
@@ -91,6 +96,45 @@ describe('VoiceButton', () => {
     const { container } = renderButton();
     await waitFor(() => expect(mockGetVoiceStatus).toHaveBeenCalled());
     expect(container).toBeEmptyDOMElement();
+  });
+
+  it.each([
+    ['no voice', { available: false, reason: null, providers: [] }, 41, 5],
+    ['voice', bothProviders, 11, 1],
+    ['an error', null, 41, 5],
+  ])('lets an idle gptme.ai instance sleep (%s)', async (_name, answer, elsewhere, onCloud) => {
+    jest.useFakeTimers();
+    const before = mockClient.baseUrl;
+    const idle = (ms: number) => act(async () => void (await jest.advanceTimersByTimeAsync(ms)));
+    try {
+      for (const [baseUrl, times] of [
+        ['http://server.local', elsewhere],
+        ['https://fleet.gptme.ai/api/v1/instances/i1', onCloud],
+      ] as const) {
+        mockClient.baseUrl = baseUrl;
+        mockGetVoiceStatus.mockReset();
+        if (answer) mockGetVoiceStatus.mockResolvedValue(answer);
+        else mockGetVoiceStatus.mockRejectedValue(new Error('down'));
+        const { unmount, rerender } = renderButton();
+        await idle(10 * 60_000 + 1000);
+        expect(mockGetVoiceStatus).toHaveBeenCalledTimes(times);
+        if (baseUrl !== 'http://server.local') {
+          // No timer asks there any more, so coming back to the window does.
+          await act(async () => void window.dispatchEvent(new Event('visibilitychange')));
+          expect(mockGetVoiceStatus).toHaveBeenCalledTimes(times + 1);
+          // The instance slept and woke up: again a minute for voice to start, no more.
+          await idle(10 * 60_000);
+          for (mockConnected of [false, true]) rerender(<VoiceButton conversationId="conv-1" />);
+          await idle(10 * 60_000);
+          expect(mockGetVoiceStatus).toHaveBeenCalledTimes(2 * times + 1);
+        }
+        unmount();
+      }
+    } finally {
+      mockConnected = true;
+      mockClient.baseUrl = before;
+      jest.useRealTimers();
+    }
   });
 
   it('starts a call for the conversation with the default provider', async () => {

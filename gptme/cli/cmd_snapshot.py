@@ -8,6 +8,8 @@ from pathlib import Path
 
 import click
 
+from ..util.clock import to_local
+
 
 @click.group()
 def snapshot():
@@ -59,7 +61,9 @@ def list_cmd(limit: int, output_json: bool, workspace: str | None) -> None:
     for e in entries:
         ts = e["timestamp"]
         dt = (
-            datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M")
+            to_local(datetime.fromtimestamp(ts, tz=timezone.utc)).strftime(
+                "%Y-%m-%d %H:%M"
+            )
             if ts is not None
             else "—" * 16
         )
