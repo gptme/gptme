@@ -3308,6 +3308,7 @@ def test_read_only_agent_profile_cannot_message_peers(
         (["read"], ["--tools=-read"], set()),
         (["read"], ["--tools", "chats"], {"chats"}),
         (["read"], ["--tools", "none"], set()),
+        (["read-only"], ["--tools", "+todo"], {"read", "todo"}),
     ],
 )
 def test_agent_profile_tools_are_the_base_for_tools_option(
@@ -3344,6 +3345,21 @@ def test_agent_profile_tools_are_the_base_for_tools_option(
     assert len(seen) == 1
     assert seen[0] is not None
     assert set(seen[0]) - {"complete"} == expected
+
+
+def test_excluding_a_tool_the_profile_does_not_name_is_an_error(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The profile's pattern would keep the tool, so don't start without saying so."""
+    from gptme.profiles import Profile
+
+    profile = Profile(name="custom", description="d", tools=["p*"])
+    monkeypatch.setattr("gptme.profiles.get_profile", lambda name: profile)
+    result = runner.invoke(
+        cli.main, ["--agent-profile", "custom", "--tools=-patch", "hello"]
+    )
+    assert result.exit_code == 2
+    assert "Cannot exclude patch: not in the profile's tools (p*)" in result.output
 
 
 def test_resumed_read_only_profile_cannot_message_peers(

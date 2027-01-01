@@ -534,17 +534,23 @@ def _looks_like_tool_file_path(value: str) -> bool:
 
 def _apply_spec_to_profile_tools(spec: str | None, profile_tools: list[str]) -> str:
     """Resolve a ``+a``/``-a`` spec against a profile's tools; keep an exact list."""
-    from ..tools._allowlist import relative_spec_additions, relative_spec_exclusions
+    from ..tools._allowlist import (
+        expand_tool_allowlist_presets,
+        relative_spec_additions,
+        relative_spec_exclusions,
+    )
 
     if spec is None:  # a lone "+" adds nothing
         return ",".join(profile_tools)
     if not spec.startswith(("+", "-")):
         return spec
+    profile_tools = expand_tool_allowlist_presets(profile_tools) or []
     excluded = relative_spec_exclusions(spec)
+    # Names only: a pattern such as "p*" in the profile would keep loading the tool
     if absent := [t for t in excluded if t not in profile_tools and t != "complete"]:
-        logger.warning(
-            "Tool(s) %s are not in the profile's tools and cannot be excluded",
-            ", ".join(absent),
+        raise click.UsageError(
+            f"Cannot exclude {', '.join(absent)}: not in the profile's tools "
+            f"({', '.join(profile_tools) or 'none'})"
         )
     tools = [tool for tool in profile_tools if tool not in excluded]
     tools += [tool for tool in relative_spec_additions(spec) if tool not in tools]

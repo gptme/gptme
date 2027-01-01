@@ -337,12 +337,13 @@ def _parse_markdown_profile(path: Path) -> Profile:
         raise ValueError(f"Markdown profile must start with YAML frontmatter: {path}")
 
     # Only a line of its own ends the front matter, not a "---" inside a value
-    parts = re.split(r"^---[ \t]*$", content, maxsplit=2, flags=re.MULTILINE)
-    if len(parts) < 3:
+    _, _, rest = content.partition("\n")
+    parts = re.split(r"^---[ \t]*$", rest, maxsplit=1, flags=re.MULTILINE)
+    if len(parts) < 2:
         raise ValueError(f"Invalid YAML frontmatter in: {path}")
 
-    frontmatter_str = parts[1]
-    body = parts[2].strip()
+    frontmatter_str = parts[0]
+    body = parts[1].strip()
 
     frontmatter = yaml.safe_load(frontmatter_str)
     if not frontmatter or not isinstance(frontmatter, dict):

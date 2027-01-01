@@ -38,7 +38,7 @@ if the profile lists them. ``no_network`` is soft: it is expressed in the system
 prompt, not enforced at the tool level.
 
 ``--tools`` changes the profile's tools for a session. ``--tools +chats`` adds to the
-profile's list, ``--tools=-chats`` removes from it, and an exact list replaces it. A
+profile's list, ``--tools=-chats`` removes a tool it names, and an exact list replaces it. A
 ``read_only`` profile still drops the tools that can write:
 
 .. code-block:: bash

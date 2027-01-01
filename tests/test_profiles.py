@@ -319,7 +319,7 @@ class TestInvalidToolsType:
     def test_dashes_inside_a_value_do_not_end_the_front_matter(self, tmp_path):
         path = tmp_path / "p.md"
         path.write_text(
-            "---\nname: p\ndescription: a --- b\ntools: [read]\n---\nBody\n---\nMore\n"
+            "--- # mine\nname: p\ndescription: a --- b\ntools: [read]\n---\nBody\n---\nMore\n"
         )
         profile = _parse_markdown_profile(path)
         assert profile.description == "a --- b"
