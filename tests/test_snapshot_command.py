@@ -974,3 +974,25 @@ def test_a_failed_restore_does_not_make_later_snapshots_save_ignored_files(
     later = snapshot(shadow, label="later")
     assert later
     assert "local.cfg" not in shadow.run("ls-tree", "-r", "--name-only", later).stdout
+
+
+def test_undoing_a_restore_does_not_make_later_snapshots_save_ignored_files(
+    workspace, isolated_state_dir
+):
+    shadow = init_shadow(workspace)
+    (workspace / "local.cfg").write_text("old\n")
+    sha = snapshot(shadow, label="before it was ignored")
+    assert sha
+    (workspace / "local.cfg").unlink()
+    (workspace / ".gitignore").write_text("local.cfg\n")
+    snapshot(shadow, label="without it")
+    (workspace / "local.cfg").write_text("new\n")
+
+    undo = restore(shadow, sha)
+    assert undo
+    assert restore(shadow, undo)
+    assert (workspace / "local.cfg").read_text() == "new\n"
+
+    later = snapshot(shadow, label="later")
+    assert later
+    assert "local.cfg" not in shadow.run("ls-tree", "-r", "--name-only", later).stdout

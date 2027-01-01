@@ -246,11 +246,25 @@ class Shadow:
             check=False,
             errors="surrogateescape",
             paths=gone,
-        ).stdout
+        )
+        if ignored.returncode > 1:
+            ignored.check_returncode()
         self._run_for(
-            [name for name in ignored.split("\0") if name],
+            [name for name in ignored.stdout.split("\0") if name],
             *("restore", f"--source={previous}", "--worktree"),
         )
+
+    def unstage_ignored(self) -> None:
+        """Take files out of the index that the workspace's rules ignore.
+
+        The copy from before a restore has some, and git would save them in every
+        snapshot after going back to it.
+        """
+        listing = self.run(
+            *("ls-files", "--cached", "--ignored", "--exclude-standard", "-z"),
+            errors="surrogateescape",
+        ).stdout
+        self.unstage([name for name in listing.split("\0") if name])
 
     def removed_since(self, previous: str) -> list[str]:
         """Files of ``previous`` that the restore after it removed."""
@@ -573,6 +587,7 @@ def restore(shadow: Shadow, snapshot_id: str) -> str | None:
         return None
     try:
         shadow.keep_ignored(safety_sha)
+        shadow.unstage_ignored()
     except subprocess.CalledProcessError as exc:
         # They are in the safety snapshot, and the command names them as removed.
         logger.warning("restore: cannot put ignored files back: %s", exc.stderr)
