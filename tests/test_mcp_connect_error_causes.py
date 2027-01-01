@@ -198,7 +198,7 @@ def test_streamable_http_failure_is_named(
     [
         (401, "Bearer", "ran the MCP OAuth authorization-code flow"),
         (403, 'Bearer error="insufficient_scope"', "ran the MCP OAuth"),
-        (403, "", "refused access without asking for a sign-in"),
+        (403, "", "The server refused access."),
     ],
 )
 def test_a_plain_403_does_not_claim_a_sign_in(

@@ -116,9 +116,8 @@ _HTTP_AUTH_OAUTH_FAILED_DETAIL = (
     "issued for a different resource."
 )
 _HTTP_AUTH_FORBIDDEN_DETAIL = (
-    "The server refused access without asking for a sign-in. Check that your "
-    "account is allowed to use it, and whether it needs an API key in "
-    "[mcp.servers.headers]."
+    "The server refused access. Check that your account or configured "
+    "credentials have permission to use this server."
 )
 _HTTP_OAUTH_METADATA_NOTE = (
     " The server advertised OAuth protected-resource metadata in WWW-Authenticate."
@@ -135,7 +134,8 @@ def _http_auth_failure_message(
     elif status == 403 and (
         _www_authenticate_field(www_auth or "", "error") != "insufficient_scope"
     ):
-        # The SDK starts a sign-in only for a 401 or a missing scope.
+        # A final plain 403 cannot tell us whether an earlier challenge
+        # triggered a sign-in.
         detail = _HTTP_AUTH_FORBIDDEN_DETAIL
     else:
         detail = _HTTP_AUTH_OAUTH_FAILED_DETAIL

@@ -18,23 +18,34 @@ if TYPE_CHECKING:
     from gptme.mcp.oauth import OAuthHandler
 
 
-@pytest.mark.parametrize("status", [403, 500, 503])
+@pytest.mark.parametrize("transport", ["sse", "streamable-http"])
+@pytest.mark.parametrize(
+    ("status", "challenge"), [(403, False), (500, False), (503, False), (403, True)]
+)
 def test_authenticated_request_failure_wins_over_unauthenticated_probe(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    challenge: bool,
+    transport: str,
 ) -> None:
-    """Use the SDK handshake and actual probe, with the same server behavior."""
-    requests: list[httpx.Request] = []
+    """Use SDK handshakes and a challenge/retry through HTTPX's auth handling."""
+    requests: list[bool] = []
 
     class CachedBearer(httpx.Auth):
         def auth_flow(
             self, request: httpx.Request
         ) -> Generator[httpx.Request, httpx.Response, None]:
+            if challenge:
+                response = yield request
+                assert response.status_code == 401
             request.headers["Authorization"] = "Bearer test-cached-token"
             yield request
 
     def answer(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        return httpx.Response(status if "Authorization" in request.headers else 401)
+        authenticated = "Authorization" in request.headers
+        requests.append(authenticated)
+        return httpx.Response(status if authenticated else 401)
 
     handler = SimpleNamespace(provider=CachedBearer(), last_error=None)
     monkeypatch.setattr(
@@ -51,13 +62,23 @@ def test_authenticated_request_failure_wins_over_unauthenticated_probe(
         ),
     )
     monkeypatch.setattr(
+        client_module,
+        "sse_client",
+        partial(
+            client_module.sse_client,
+            httpx_client_factory=partial(
+                httpx.AsyncClient, transport=httpx.MockTransport(answer)
+            ),
+        ),
+    )
+    monkeypatch.setattr(
         client_module.httpx,
         "Client",
         partial(httpx.Client, transport=httpx.MockTransport(answer)),
     )
     monkeypatch.setattr(client_module, "_diagnose_https_tls_failure", lambda url: None)
     server = MCPServerConfig(
-        name="srv", url="https://mcp.example.com/mcp", transport="streamable-http"
+        name="srv", url="https://mcp.example.com/mcp", transport=transport
     )
     config = Config(user=UserConfig(mcp=MCPConfig(enabled=True, servers=[server])))
     client = client_module.MCPClient(config=config, cwd=tmp_path)
@@ -65,13 +86,14 @@ def test_authenticated_request_failure_wins_over_unauthenticated_probe(
         with pytest.raises(RuntimeError) as raised:
             client.connect("srv")
         if status == 403:
-            assert "refused access without asking for a sign-in" in str(raised.value)
+            assert "The server refused access." in str(raised.value)
+            assert "ran the MCP OAuth" not in str(raised.value)
         else:
             assert f"the server answered {status}" in str(raised.value)
         assert "authentication failed (401)" not in str(raised.value)
         assert "test-cached-token" not in str(raised.value)
-        assert requests
-        assert all("Authorization" in request.headers for request in requests)
+        assert requests == ([False, True] if challenge else [True])
+        assert "without asking for a sign-in" not in str(raised.value)
     finally:
         client.close()
 
