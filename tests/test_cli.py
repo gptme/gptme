@@ -660,6 +660,27 @@ def test_empty_pipe_keeps_asking_somebody_at_a_terminal(
     assert said is not interactive
 
 
+def test_piped_text_without_a_terminal_declines_instead_of_waiting(monkeypatch, runner):
+    """`cat log | gptme 'fix it' | tee out` showed a question and then read its own output."""
+    seen: dict[str, Any] = {}
+
+    def fake_chat(*args, **kwargs):
+        seen.update(stdin=getattr(sys.stdin, "name", None), answer=sys.stdin.read())
+
+    monkeypatch.setattr("gptme.chat.chat", fake_chat)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")  # makes gptme non-interactive
+    monkeypatch.setattr("gptme.cli.main.read_stdin", lambda wait=False: "a log\n")
+
+    result = runner.invoke(
+        cli.main,
+        ["--no-workspace", "--name", "piped-text", "-m", "local/test", "fix it"],
+        env={"OPENAI_BASE_URL": "http://127.0.0.1:9/v1"},
+    )
+
+    assert result.exit_code == 0, result.output
+    assert seen == {"stdin": os.devnull, "answer": ""}
+
+
 @pytest.mark.skipif(
     not hasattr(os, "set_blocking"), reason="os.set_blocking is POSIX-only"
 )

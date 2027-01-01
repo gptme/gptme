@@ -1338,7 +1338,13 @@ def main(
 
             # Attempt to switch to interactive mode
             # https://github.com/prompt-toolkit/python-prompt-toolkit/issues/502#issuecomment-466591259
-            sys.stdin = sys.stdout
+            # Without a terminal there is nobody to ask, and reading from a pipe that is
+            # our own output would wait forever. End of input declines commands instead.
+            sys.stdin = (
+                sys.stdout
+                if sys.stdout.isatty()
+                else open(os.devnull, encoding="utf-8")
+            )
         else:
             # If stdin is not a tty and we have prompts provided as arguments,
             # automatically switch to non-interactive mode to avoid termios errors
