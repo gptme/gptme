@@ -168,7 +168,9 @@ def _describe_http_error(error: BaseException, oauth_attempted: bool) -> str:
     # HTTPX/h11 exceptions can quote configured header values, and even a
     # response's reason phrase is server-controlled. URL redaction alone cannot
     # make that text safe. Keep the exception type and use fixed explanations.
-    if _is_tls_verification_error(error):
+    if isinstance(
+        error, (httpx.ConnectError, ssl.SSLError)
+    ) and _is_tls_verification_error(error):
         return _TLS_VERIFICATION_MESSAGE.format(
             reason="the server certificate could not be verified"
         )
