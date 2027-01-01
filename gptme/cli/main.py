@@ -533,7 +533,7 @@ def _looks_like_tool_file_path(value: str) -> bool:
 
 
 def _apply_spec_to_profile_tools(spec: str | None, profile_tools: list[str]) -> str:
-    """Resolve a ``+a``/``-a`` spec against a profile's tools; keep an exact list."""
+    """Resolve a ``+a``/``-a`` spec against a profile's tools."""
     from ..tools._allowlist import (
         expand_tool_allowlist_presets,
         relative_spec_additions,
@@ -542,8 +542,6 @@ def _apply_spec_to_profile_tools(spec: str | None, profile_tools: list[str]) -> 
 
     if spec is None:  # a lone "+" adds nothing
         return ",".join(profile_tools)
-    if not spec.startswith(("+", "-")):
-        return spec
     profile_tools = expand_tool_allowlist_presets(profile_tools) or []
     excluded = relative_spec_exclusions(spec)
     # Names only: a pattern such as "p*" in the profile would keep loading the tool
@@ -1175,6 +1173,7 @@ def main(
     # Use get_parameter_source to distinguish between default (None) and explicit empty list
 
     tool_allowlist_str: str | None
+    tools_from_profile = False
     if (
         ctx.get_parameter_source("tool_allowlist") == ParameterSource.DEFAULT
         and not selected_profile
@@ -1194,7 +1193,9 @@ def main(
             ctx.get_parameter_source("tool_allowlist") != ParameterSource.DEFAULT
             and selected_profile
             and selected_profile.tools is not None
+            and (tool_allowlist_str is None or tool_allowlist_str[:1] in ("+", "-"))
         ):
+            tools_from_profile = True
             tool_allowlist_str = _apply_spec_to_profile_tools(
                 tool_allowlist_str, selected_profile.tools
             )
@@ -1213,6 +1214,8 @@ def main(
     )
     tools_for_this_run = (
         ctx.get_parameter_source(tools_param) == ParameterSource.ENVIRONMENT
+        # --tools +x on top of a GPTME_AGENT_PROFILE profile
+        or (tools_from_profile and persisted_agent_profile is None)
     )
 
     if not show_version:
