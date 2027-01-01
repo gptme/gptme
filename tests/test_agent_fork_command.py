@@ -7,7 +7,6 @@ run, as argv [script, dest_path, agent_name].
 
 from __future__ import annotations
 
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -15,6 +14,7 @@ from unittest.mock import patch
 
 import pytest
 
+from gptme.agent import workspace
 from gptme.agent.workspace import (
     DEFAULT_FORK_SCRIPT,
     WorkspaceError,
@@ -195,7 +195,7 @@ def test_create_workspace_claims_the_destination_before_writing(
         second_create()
         return ["./scripts/fork.sh", str(dest)]
 
-    real_move = shutil.move
+    real_move = workspace._move_clone_to
 
     def fake_move(src, dst):
         second_create()
@@ -204,7 +204,7 @@ def test_create_workspace_claims_the_destination_before_writing(
     with (
         patch("gptme.agent.workspace.subprocess.run", side_effect=fake_run),
         patch("gptme.agent.workspace._fork_script_argv", side_effect=fake_argv),
-        patch("gptme.agent.workspace.shutil.move", side_effect=fake_move),
+        patch("gptme.agent.workspace._move_clone_to", side_effect=fake_move),
         patch("gptme.agent.workspace._replace_template_strings"),
         patch("gptme.agent.workspace._reset_git_history"),
         patch("gptme.agent.workspace._merge_project_config"),
@@ -333,7 +333,7 @@ def test_without_a_fork_script_files_saved_meanwhile_are_kept(
     cloned, and saves a file in it after the check that it is empty. A file or
     directory named like a template entry must not be overwritten or nested."""
     dest = tmp_path / "new-agent"
-    real_run, real_move = subprocess.run, shutil.move
+    real_run, real_move = subprocess.run, workspace._move_clone_to
 
     def run(cmd, *args, **kwargs):
         if cmd[1:2] == ["clone"]:
@@ -348,7 +348,7 @@ def test_without_a_fork_script_files_saved_meanwhile_are_kept(
 
     with (
         patch("gptme.agent.workspace.subprocess.run", side_effect=run),
-        patch("gptme.agent.workspace.shutil.move", side_effect=move),
+        patch("gptme.agent.workspace._move_clone_to", side_effect=move),
         pytest.raises(WorkspaceError, match="already exists"),
     ):
         _create_in(dest, template, None)
@@ -425,3 +425,35 @@ def test_create_workspace_refuses_a_file_or_a_filled_directory(
                 )
     run.assert_not_called()
     assert (filled / "notes.txt").read_text() == "mine"
+
+
+@pytest.mark.parametrize("made", ["directory", "file"])
+def test_without_a_fork_script_a_destination_made_after_the_check_is_kept(
+    tmp_path: Path, template: Path, made: str
+):
+    """gptme/gptme#8187: the path is made after the last check, just before the
+    clone is moved to it. The clone must not be nested into that directory or
+    replace that file, and the failure cleanup must not delete it."""
+    dest = tmp_path / "new-agent"
+    real_move = workspace._move_clone_to
+
+    def move(src, dst):
+        if made == "directory":
+            dest.mkdir()
+            (dest / "notes.txt").write_text("mine\n")
+        else:
+            dest.write_text("mine\n")
+        return real_move(src, dst)
+
+    with (
+        patch("gptme.agent.workspace._move_clone_to", side_effect=move),
+        pytest.raises(WorkspaceError, match="already exists"),
+    ):
+        _create_in(dest, template, None)
+
+    if made == "directory":
+        assert [p.name for p in dest.iterdir()] == ["notes.txt"]
+        assert (dest / "notes.txt").read_text() == "mine\n"
+    else:
+        assert dest.read_text() == "mine\n"
+    assert not list(tmp_path.glob(".*")), "the clone or the claim is still there"
