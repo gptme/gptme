@@ -84,3 +84,93 @@ def test_init_template_rejects_ignored_options(tmp_path, flag):
     assert result.exit_code == 2
     assert flag in result.output
     assert not target.exists()
+
+
+def _tree(target: Path) -> dict[str, bytes]:
+    return {
+        str(p.relative_to(target)): p.read_bytes()
+        for p in target.rglob("*")
+        if p.is_file() and not p.is_symlink()
+    }
+
+
+def test_init_adds_to_an_existing_project_and_keeps_its_files(tmp_path):
+    (tmp_path / "tasks").mkdir()
+    own = {
+        "README.md": b"# Mine\r\n",
+        "CLAUDE.md": b"my rules\n",
+        "Makefile": b"all:\n",
+        "main.py": b"print()\n",
+        "tasks/README.md": b"my tasks\n",
+    }
+    for name, content in own.items():
+        (tmp_path / name).write_bytes(content)
+
+    result = CliRunner().invoke(main, [str(tmp_path), "--makefile"])
+
+    assert result.exit_code == 0, result.output
+    after = _tree(tmp_path)
+    assert {name: after[name] for name in own} == own
+    assert {"gptme.toml", "AGENTS.md"} <= after.keys()
+    assert "Kept README.md" in result.output
+    assert "Created README.md" not in result.output
+
+
+def test_init_twice_changes_nothing(tmp_path):
+    target = tmp_path / "proj"
+    assert CliRunner().invoke(main, [str(target), "--name", "first"]).exit_code == 0
+    before = _tree(target)
+    result = CliRunner().invoke(main, [str(target), "--name", "second"])
+    assert result.exit_code == 0, result.output
+    assert _tree(target) == before
+
+
+def test_init_force_still_overwrites(tmp_path):
+    (tmp_path / "README.md").write_text("# Mine\n")
+    result = CliRunner().invoke(main, [str(tmp_path), "--force", "--name", "new"])
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "README.md").read_text().startswith("# new\n")
+
+
+def test_init_uses_a_readme_in_another_format(tmp_path):
+    (tmp_path / "README.rst").write_text("Mine\n====\n")
+    result = CliRunner().invoke(main, [str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    assert not (tmp_path / "README.md").exists()
+    assert '"README.rst"' in (tmp_path / "gptme.toml").read_text()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+@pytest.mark.parametrize("name", ["README.md", "CLAUDE.md"])
+def test_init_keeps_a_dangling_symlink(tmp_path, name):
+    outside = tmp_path / "outside.md"
+    target = tmp_path / "proj"
+    target.mkdir()
+    (target / name).symlink_to(outside)
+    result = CliRunner().invoke(main, [str(target)])
+    assert result.exit_code == 0, result.output
+    assert (target / name).is_symlink()
+    assert not outside.exists()
+
+
+def test_init_template_works_after_git_init_but_not_over_files(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        "gptme.cli.cmd_init._scaffold_project",
+        lambda target, **kw: calls.append(kw["template_repo"]),
+    )
+    (tmp_path / ".git").mkdir()
+    args = [str(tmp_path), "--template", "me/tpl"]
+    assert CliRunner().invoke(main, args).exit_code == 0
+    assert calls == ["me/tpl"]
+
+    (tmp_path / "main.py").write_text("")
+    _assert_clean_error(CliRunner().invoke(main, args), "--force")
+    assert calls == ["me/tpl"]
+
+
+def test_init_refuses_the_home_directory(tmp_path, monkeypatch):
+    (tmp_path / ".profile").write_text("")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    _assert_clean_error(CliRunner().invoke(main, [str(tmp_path)]), "home directory")
+    assert list(tmp_path.iterdir()) == [tmp_path / ".profile"]
