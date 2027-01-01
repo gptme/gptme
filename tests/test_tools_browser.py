@@ -324,14 +324,11 @@ def test_perplexity_odd_source_shape_keeps_the_answer(monkeypatch, fields):
 class TestIsPdfUrl:
     """Tests for _is_pdf_url — detects whether a URL points to a PDF."""
 
-    def test_pdf_extension(self):
-        assert _is_pdf_url("https://example.com/doc.pdf") is True
-
-    def test_pdf_extension_uppercase(self):
-        assert _is_pdf_url("https://example.com/DOC.PDF") is True
-
-    def test_pdf_extension_mixed_case(self):
-        assert _is_pdf_url("https://example.com/doc.Pdf") is True
+    @pytest.mark.parametrize("filename", ["doc.pdf", "DOC.PDF", "doc.Pdf"])
+    def test_pdf_extension(self, filename):
+        with patch("gptme.tools.browser._request_allowlisted") as head:
+            head.return_value.headers = {}
+            assert _is_pdf_url(f"https://example.com/{filename}") is True
 
     def test_html_extension(self):
         with patch("gptme.tools.browser.requests") as mock_req:
@@ -425,7 +422,9 @@ class TestIsPdfUrl:
             mock_req.Session.return_value.request.assert_not_called()
 
     def test_accepts_uppercase_http_scheme(self):
-        assert _is_pdf_url("HTTP://example.com/x.pdf") is True
+        with patch("gptme.tools.browser._request_allowlisted") as head:
+            head.return_value.headers = {}
+            assert _is_pdf_url("HTTP://example.com/x.pdf") is True
 
     def test_rejects_missing_host(self):
         with pytest.raises(ValueError, match="hostname"):

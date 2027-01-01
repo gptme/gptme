@@ -16,6 +16,7 @@ import queue
 import re
 import select
 import shlex
+import shutil
 import subprocess
 import threading
 import time
@@ -23,6 +24,7 @@ from collections import deque
 from collections.abc import Generator
 from contextvars import copy_context
 from dataclasses import dataclass, field
+from functools import lru_cache
 from itertools import groupby
 from pathlib import Path
 from typing import cast
@@ -1029,21 +1031,28 @@ def _reject_unquoted_operators(raw: str) -> None:
     must not be rejected, while an unquoted ``>`` in the raw text still is
     (after splitting, ``shlex.join`` would quote it as a literal argument and
     the watch would report a result for a different command than requested).
+
+    Command substitution also runs inside double quotes, so it is refused there
+    too: the approval and the allowlist are about a single command.
     """
     quote = ""
     i = 0
     while i < len(raw):
         ch = raw[i]
-        if quote:
-            if ch == quote:
-                quote = ""
-            i += 1
-            continue
-        if ch == "\\":
+        if ch == "\\" and quote != "'":
             # Escaped operator (``echo \|``) is a literal, same as quoting.
             i += 2
             continue
-        if ch in "\"'":
+        if quote != "'" and (ch == "`" or raw.startswith("$(", i)):
+            raise ValueError(
+                "watch commands do not support shell operators such as command "
+                "substitution (`...` or $(...)); put it in single quotes if it is "
+                "meant literally, or wrap the command in a script"
+            )
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "\"'":
             quote = ch
         elif ch in _UNQUOTED_OPERATOR_CHARS:
             raise ValueError(
@@ -1054,9 +1063,171 @@ def _reject_unquoted_operators(raw: str) -> None:
         i += 1
 
 
+class _Word(str):
+    """A word of the watch text without its quotes, and how to pass it on."""
+
+    source: str  # as written, quotes and escapes included
+
+
+def _split_words(text: str) -> list[str]:
+    """``shlex.split`` whose words remember how they were written."""
+    tokens = shlex.split(text)  # raises on an unclosed quote
+    # The added newline ends the last word like the others: a word's source is
+    # then all the lexer read for it, without that one closing whitespace.
+    stream = io.StringIO(text + "\n")
+    lexer = shlex.shlex(stream, posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    words: list[str] = []
+    for token in tokens:
+        start = stream.tell()
+        lexer.get_token()
+        word = _Word(token)
+        word.source = text[start : stream.tell() - 1].lstrip(lexer.whitespace)
+        words.append(word)
+    return words
+
+
+def _shell_acts_on(source: str) -> bool:
+    """Whether the shell expands this word: ``~``, ``$HOME``, ``*.log``; or ``!``."""
+    if source == "!" or source.startswith("~"):
+        return True
+    quote = ""
+    i = 0
+    while i < len(source):
+        ch = source[i]
+        if ch == "\\" and quote != "'":
+            if quote and source[i + 1 : i + 2] in ("$", "`"):
+                return True  # the shell drops this backslash, shlex keeps it
+            i += 2
+            continue
+        if ch == "$" and quote != "'":
+            return True
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "\"'":
+            quote = ch
+        elif ch in "*?[":
+            return True
+        i += 1
+    return False
+
+
 def _join_command(positional: list[str]) -> str:
-    """Join command tokens into the command string run by the worker."""
-    return shlex.join(positional)
+    """Join command words into the command string run by the worker.
+
+    A word that the shell expands stays as written. Every other word is quoted
+    anew, so the checks and the approval read it in its plain form.
+    """
+    return " ".join(
+        word.source
+        if isinstance(word, _Word) and _shell_acts_on(word.source)
+        else shlex.quote(word)
+        for word in positional
+    )
+
+
+@lru_cache(maxsize=1)
+def _launch_tracer() -> str | None:
+    """Path of ``gptme-sessions`` if its ``launch`` supports ``--only-agents``, else None.
+
+    Asked once per process: an older or missing install leaves watched commands
+    exactly as they were.
+    """
+    exe = shutil.which("gptme-sessions")
+    if not exe:
+        return None
+    try:
+        out = subprocess.run(
+            [exe, "launch", "--help"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return (
+        str(Path(exe).absolute())
+        if out.returncode == 0 and "--only-agents" in out.stdout
+        else None
+    )
+
+
+# The wrapper stops its child with SIGTERM, then SIGKILL after this many seconds.
+# ``_kill_proc`` kills the wrapper itself 2 s after SIGTERM; a longer grace would
+# leave a SIGTERM-ignoring agent running without its wrapper.
+_TRACE_KILL_GRACE_S = "1"
+
+# Keep shell builtins/keywords in command position even if PATH also has a binary
+# with that name (e.g. dash's echo and /usr/bin/echo disagree about backslashes).
+# Include common /bin/sh extensions too; an explicit /bin/echo remains wrappable.
+_SHELL_COMMANDS = frozenset(
+    "! : . [ [[ ]] alias bg bind break builtin caller case cd command compgen "
+    "complete compopt continue coproc declare dirs disown do done echo elif else "
+    "enable esac eval exec exit export false fc fg fi for function getopts hash "
+    "help history if in jobs kill let local logout mapfile popd printf pushd pwd "
+    "read readarray readonly return select set shift shopt source suspend test "
+    "then time times trap true type typeset ulimit umask unalias unset until wait "
+    "while { }".split()
+)
+
+
+def _starts_an_external_program(command: str, cwd: Path | None = None) -> bool:
+    """True if the command's first word is a program the wrapper can exec.
+
+    The wrapper receives the command as arguments, so a leading ``FOO=1``, ``!``
+    or a builtin (``export``, ``source``) would stop meaning what the shell gave
+    it. Those commands run untraced.
+    """
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return False
+    if not words or words[0] in _SHELL_COMMANDS:
+        return False
+    directory = cwd or current_workspace()
+    # Match Popen's cwd for both ./program and relative/empty PATH entries.
+    program = str(directory / words[0]) if os.path.dirname(words[0]) else words[0]
+    search_path = os.pathsep.join(str(directory / part) for part in os.get_exec_path())
+    return shutil.which(program, path=search_path) is not None
+
+
+def _traced_command(command: str, logdir: Path | None, cwd: Path | None = None) -> str:
+    """Prefix *command* so a launched agent (``claude``, ``codex``, ``ssh host claude``...)
+    is recorded in the gptme-sessions launch ledger under this conversation.
+
+    ``--only-agents`` makes the wrapper run any other command untouched and write
+    nothing, and it never records the command or its arguments. The watch's own
+    description and the safety checks keep the plain command.
+    """
+    exe = _launch_tracer()
+    if exe is None or not _starts_an_external_program(command, cwd):
+        return command
+    caller = ["--caller-harness", "gptme"]
+    if logdir is not None:
+        caller += ["--caller-session-id", logdir.name]
+    # `exec`: dash keeps `sh -c CMD` alive as the parent, so `_kill_proc` would signal
+    # the shell and orphan the wrapper. `env` rather than a `VAR=x` prefix keeps the
+    # string a plain command that `exec` can take.
+    # This needs a single command: after `exec`, the `b` of `a && b` would never run.
+    # `_watch` guarantees that with `_reject_unquoted_operators` before it gets here.
+    # The shell still expands quotes, globs and variables in the text after the prefix.
+    prefix = shlex.join(
+        [
+            "exec",
+            "env",
+            f"GPTME_SESSIONS_LAUNCH_GRACE_S={_TRACE_KILL_GRACE_S}",
+            exe,
+            "launch",
+            "--only-agents",
+            *caller,
+            "--",
+        ]
+    )
+    return f"{prefix} {command}"
 
 
 def _require_safe_command(command: str) -> None:
@@ -1069,7 +1240,7 @@ def _require_safe_command(command: str) -> None:
 def _command_from_watch_content(content: str) -> str | None:
     """Return the inner shell command for ``run``/``until``/``stream``, else None."""
     try:
-        tokens = shlex.split(content or "")
+        tokens = _split_words(content or "")
     except ValueError:
         return None
     if not tokens or tokens[0] not in ("run", "until", "stream"):
@@ -1323,7 +1494,7 @@ def _watch(
     manager = LogManager.get_current_log()
     logdir = getattr(manager, "logdir", None) if manager else None
     branch = getattr(manager, "current_branch", "main")
-    tokens = shlex.split(code or "")
+    tokens = _split_words(code or "")
     if not tokens:
         raise ValueError(
             "usage: watch <run|until|stream|timer|tmux|list|cancel|wait> ..."
@@ -1423,7 +1594,7 @@ def _watch(
             return _spawn(w, _poll_until, command, every)
         if verb == "run":
             proc = subprocess.Popen(
-                command,
+                _traced_command(command, logdir, w.cwd),
                 shell=True,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
@@ -1435,7 +1606,7 @@ def _watch(
             w.proc = proc
             return _spawn(w, _poll_run, proc)
         proc = subprocess.Popen(
-            command,
+            _traced_command(command, logdir, w.cwd),
             shell=True,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,

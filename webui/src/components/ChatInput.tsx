@@ -1371,13 +1371,25 @@ export const ChatInput: FC<Props> = ({
       (e.key === 'Tab' || e.key === 'Enter') &&
       fileAutocomplete.state.files[fileAutocomplete.state.selectedIndex]
     ) {
-      const newValue = fileAutocomplete.selectFile(
-        fileAutocomplete.state.files[fileAutocomplete.state.selectedIndex]
-      );
-      setMessage(newValue);
+      completeFile(fileAutocomplete.state.files[fileAutocomplete.state.selectedIndex]);
     }
     return true;
   };
+
+  // The browser puts the cursor at the end when the value is set from outside.
+  const cursorAfterCompletion = useRef<number | null>(null);
+  const completeFile = (file: Parameters<typeof fileAutocomplete.selectFile>[0]) => {
+    const { value, cursorPosition } = fileAutocomplete.selectFile(file);
+    if (value === message) return;
+    cursorAfterCompletion.current = cursorPosition;
+    setMessage(value);
+  };
+  useLayoutEffect(() => {
+    const position = cursorAfterCompletion.current;
+    if (position === null) return;
+    cursorAfterCompletion.current = null;
+    textareaRef.current?.setSelectionRange(position, position);
+  }, [message]);
 
   const handleEscape = () => {
     // If autocomplete is open, close it first
@@ -1413,6 +1425,11 @@ export const ChatInput: FC<Props> = ({
     (e: React.ClipboardEvent) => {
       const items = e.clipboardData?.items;
       if (!items) return;
+
+      // Office programs add a picture of the copied text or cells. A copied image
+      // has no plain text, and an image file has no HTML.
+      const types = Array.from(items, (item) => item.type);
+      if (types.includes('text/plain') && types.includes('text/html')) return;
 
       const imageFiles: File[] = [];
       for (const item of items) {
@@ -1619,10 +1636,7 @@ export const ChatInput: FC<Props> = ({
                 <FileAutocomplete
                   files={fileAutocomplete.state.files}
                   selectedIndex={fileAutocomplete.state.selectedIndex}
-                  onSelect={(file) => {
-                    const newValue = fileAutocomplete.selectFile(file);
-                    setMessage(newValue);
-                  }}
+                  onSelect={completeFile}
                   onHover={fileAutocomplete.setSelectedIndex}
                   isOpen={fileAutocomplete.state.isOpen}
                   query={fileAutocomplete.state.query}

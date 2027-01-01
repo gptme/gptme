@@ -102,6 +102,14 @@ def _init_summary_model() -> None:
         raise click.ClickException(str(e.args[0] if e.args else e)) from e
 
 
+def _warn_no_json_summary() -> None:
+    click.echo(
+        "Warning: --summarize is not supported with --json; "
+        "no summaries will be included.",
+        err=True,
+    )
+
+
 @click.group()
 def chats():
     """Commands for managing chat logs and queued follow-ups."""
@@ -127,6 +135,8 @@ def chats_list(limit: int, summarize: bool, output_json: bool, metadata: bool):
     _ensure_tools()
 
     if output_json:
+        if summarize:
+            _warn_no_json_summary()
         from ..logmanager import list_conversations  # fmt: skip
 
         conversations = list_conversations(limit)
@@ -188,6 +198,8 @@ def chats_search(
 
     if output_json:
         snippet_limit = 3 if matches is None else matches
+        if summarize:
+            _warn_no_json_summary()
         if all_agents:
             click.echo(
                 "Warning: --all-agents is not supported with --json; "
@@ -552,7 +564,9 @@ def chats_export(
     try:
         from ..logmanager import LogManager
 
-        log = LogManager.load(logdir, lock=False)
+        manager = LogManager.load(logdir, lock=False)
+        # Not .log: after a compaction, that is a summary and what came after it.
+        log = manager.full_log
     except FileNotFoundError as exc:
         raise click.ClickException(f"Chat '{id}' not found") from exc
     except OSError as exc:
@@ -564,7 +578,7 @@ def chats_export(
         from ..util.safety import CALIBRATED_JUDGE_MODEL, check_messages  # fmt: skip
 
         judge_model = CALIBRATED_JUDGE_MODEL if judge else None
-        report = check_messages(log.log.messages, source=id, judge_model=judge_model)
+        report = check_messages(log.messages, source=id, judge_model=judge_model)
         if safety_json:
             click.echo(_json.dumps(report.to_dict(), indent=2))
             return
@@ -578,15 +592,15 @@ def chats_export(
 
     try:
         # The default JSONL filename can coincide with conversation.jsonl.
-        if output_path.exists() and output_path.samefile(log.logfile):
+        if output_path.exists() and output_path.samefile(manager.logfile):
             raise click.ClickException("Cannot overwrite the source conversation log")
 
         if fmt == "jsonl":
-            export_chat_to_jsonl(log.log, output_path)
+            export_chat_to_jsonl(log, output_path)
         elif fmt == "html":
-            export_chat_to_html(id, log.log, output_path)
+            export_chat_to_html(id, log, output_path)
         else:
-            export_chat_to_markdown(id, log.log, output_path)
+            export_chat_to_markdown(id, log, output_path)
     except (OSError, RuntimeError) as exc:
         # RuntimeError: the HTML export could not fetch its display assets.
         raise click.ClickException(f"Export failed: {exc}") from exc

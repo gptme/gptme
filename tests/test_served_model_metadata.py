@@ -409,10 +409,15 @@ def _chunk(
     return ns
 
 
-def _mock_stream_client(monkeypatch, chunks):
+def _mock_stream_client(
+    monkeypatch: pytest.MonkeyPatch,
+    chunks: list[SimpleNamespace],
+    *,
+    finish_reason: str = "stop",
+) -> None:
     # A completed stream has a terminal choice before an optional usage chunk.
     chunks = list(chunks)
-    terminal = _chunk(None, finish_reason="stop")
+    terminal = _chunk(None, finish_reason=finish_reason)
     chunks.insert(
         len(chunks) - 1 if chunks and not chunks[-1].choices else len(chunks), terminal
     )
@@ -704,6 +709,54 @@ def test_responses_stream_incomplete_signals_before_usage() -> None:
             )
         )
     assert order == ["usage", "incomplete", "usage"]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize(
+    ("finish_reason", "success"),
+    [("stop", True), ("length", False), ("content_filter", False)],
+)
+def test_chat_completion_usage_on_cutoff(
+    monkeypatch: pytest.MonkeyPatch, streaming: bool, finish_reason: str, success: bool
+) -> None:
+    messages = [Message("user", "hi")]
+    with patch.object(llm_openai, "record_llm_request") as record:
+        if streaming:
+            _mock_stream_client(
+                monkeypatch,
+                [_chunk("ok"), _chunk(None, usage=_chat_usage())],
+                finish_reason=finish_reason,
+            )
+            text, meta = _drain(llm_openai.stream(messages, "openai/gpt-4o", None))
+        else:
+            completion = _completion("gpt-4o", _chat_usage())
+            completion.choices[0].finish_reason = finish_reason
+            _mock_chat_client(monkeypatch, completion)
+            text, meta = llm_openai.chat(messages, "openai/gpt-4o", None)
+
+    assert text == "ok"
+    assert meta is not None
+    assert meta.get("incomplete", False) is (not success)
+    record.assert_called_once()
+    assert record.call_args.kwargs["success"] is success
+    assert record.call_args.kwargs["output_tokens"] == 50
+
+
+def test_empty_chat_choices_still_count_usage_as_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    completion = _completion("gpt-4o", _chat_usage())
+    completion.choices = []
+    _mock_chat_client(monkeypatch, completion)
+    with (
+        patch.object(llm_openai, "record_llm_request") as record,
+        pytest.raises(ValueError, match="empty choices"),
+    ):
+        llm_openai.chat([Message("user", "hi")], "openai/gpt-4o", None)
+
+    record.assert_called_once()
+    assert record.call_args.kwargs["success"] is False
+    assert record.call_args.kwargs["output_tokens"] == 50
 
 
 @pytest.mark.parametrize("success", [True, False])

@@ -219,6 +219,32 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "preferred_edit_format": "diff",
             "knowledge_cutoff": datetime(2026, 6, 1, tzinfo=timezone.utc),
         },
+        # https://platform.claude.com/docs/en/models/opus-5/overview
+        "claude-opus-5": {
+            "context": 1_000_000,
+            "max_output": 128_000,
+            "price_input": 5,
+            "price_output": 25,
+            "price_cache_read": 0.5,
+            "supports_vision": True,
+            "supports_reasoning": True,
+            "supports_parallel_tool_calls": True,
+            "preferred_edit_format": "diff",
+            "knowledge_cutoff": datetime(2026, 5, 1, tzinfo=timezone.utc),
+        },
+        # https://platform.claude.com/docs/en/models/sonnet-5/overview
+        "claude-sonnet-5": {
+            "context": 1_000_000,
+            "max_output": 128_000,
+            "price_input": 2,
+            "price_output": 10,
+            "price_cache_read": 0.2,
+            "supports_vision": True,
+            "supports_reasoning": True,
+            "supports_parallel_tool_calls": True,
+            "preferred_edit_format": "diff",
+            "knowledge_cutoff": datetime(2026, 1, 1, tzinfo=timezone.utc),
+        },
         "claude-fable-5-2": {
             "context": 1_000_000,
             "max_output": 128_000,
@@ -378,10 +404,11 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
         "gemini-3.8-flash": {
             "context": 1_048_576,
             "max_output": 65_536,
-            # Promotional standard rates through 2026-12-31; then $1.50/$7.50.
-            "price_input": 0.75,
-            "price_output": 3.75,
-            "price_cache_read": 0.075,
+            # Standard rates since 2027-01-01; the introductory $0.75/$3.75/$0.075
+            # ended 2026-12-31. https://ai.google.dev/gemini-api/docs/pricing#gemini-3.8-flash
+            "price_input": 1.50,
+            "price_output": 7.50,
+            "price_cache_read": 0.15,
             "supports_vision": True,
             "supports_reasoning": True,
             "preferred_edit_format": "diff",
@@ -515,13 +542,14 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
         },
         # Since 2026-12-01 Google routes this ID to gemini-3.8-flash at Flash rates:
         # https://ai.google.dev/gemini-api/docs/deprecations#gemini-2.5-pro-models
-        # Keep the prices in step with gemini-3.8-flash above.
+        # Billing is the Flash table, so it takes the same 2027-01-01 standard
+        # rates. Keep the prices in step with gemini-3.8-flash above.
         "gemini-2.5-pro": {
             "context": 1_048_576,
             "max_output": 65_536,
-            "price_input": 0.75,
-            "price_output": 3.75,
-            "price_cache_read": 0.075,
+            "price_input": 1.50,
+            "price_output": 7.50,
+            "price_cache_read": 0.15,
             "supports_vision": True,
             "supports_reasoning": True,
             "preferred_edit_format": "diff",

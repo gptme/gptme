@@ -176,14 +176,15 @@ def cmd_snapshot(ctx: CommandContext) -> None:
     args = ctx.args[1:]
 
     if subcommand == "create":
-        label = args[0] if args else "manual"
+        label = " ".join(args) or "manual"
         workspace = _workspace_path(ctx)
         if workspace is None:
             return
         shadow = Shadow.for_workspace(workspace)
         if not shadow.initialized():
             shadow = init_shadow(workspace)
-        n_msgs = len(ctx.manager.log) if ctx.manager is not None else None
+        # Not .log: after a compaction, that is a summary and what came after it.
+        n_msgs = len(ctx.manager.full_log) if ctx.manager is not None else None
         sha = snapshot(shadow, label=label, n_msgs=n_msgs)
         if sha is not None:
             print(f"Snapshot recorded: {sha}  ({label})")
@@ -262,7 +263,7 @@ def cmd_snapshot(ctx: CommandContext) -> None:
         # Conversation summary: show messages added since the snapshot was taken.
         snap_n_msgs = get_snapshot_n_msgs(workspace_shadow, sha)
         if snap_n_msgs is not None and ctx.manager is not None:
-            current_msgs = list(ctx.manager.log)
+            current_msgs = list(ctx.manager.full_log)
             delta = len(current_msgs) - snap_n_msgs
             if delta > 0:
                 role_counts = Counter(m.role for m in current_msgs[snap_n_msgs:])

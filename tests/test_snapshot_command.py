@@ -54,11 +54,11 @@ def _make_manager(workspace: Path, n_msgs: int | None = None) -> MagicMock:
     manager = MagicMock()
     manager.workspace = str(workspace)
     if n_msgs is not None:
-        manager.log = [MagicMock(role="user")] * n_msgs
+        manager.full_log = [MagicMock(role="user")] * n_msgs
     else:
-        manager.log = MagicMock()
-        manager.log.__len__ = MagicMock(return_value=0)
-        manager.log.__iter__ = MagicMock(return_value=iter([]))
+        manager.full_log = MagicMock()
+        manager.full_log.__len__ = MagicMock(return_value=0)
+        manager.full_log.__iter__ = MagicMock(return_value=iter([]))
     return manager
 
 
@@ -231,6 +231,11 @@ class TestSnapshotCommand:
         assert "snapshot recorded" in out.lower()
         assert "before-attempt" in out
 
+    def test_create_keeps_every_word_of_the_label(self, workspace, isolated_state_dir):
+        _run_cmd(_make_manager(workspace), "create before the risky rewrite")
+        snapshots = list_snapshots(Shadow.for_workspace(workspace))
+        assert any("before the risky rewrite" in str(s) for s in snapshots)
+
     def test_create_default_label(self, workspace, isolated_state_dir, capsys):
         """Create with no label uses 'manual' as default."""
         shadow = init_shadow(workspace)
@@ -318,7 +323,7 @@ class TestSnapshotConversationSummary:
         # Manager now has 5 messages; 3 added since snapshot (user, assistant, user).
         manager = MagicMock()
         manager.workspace = str(workspace)
-        manager.log = [
+        manager.full_log = [
             MagicMock(role="user"),
             MagicMock(role="assistant"),
             # --- snapshot boundary ---

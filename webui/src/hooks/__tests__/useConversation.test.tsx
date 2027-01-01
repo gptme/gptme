@@ -2901,7 +2901,11 @@ describe('useConversation', () => {
       expect(conversations$.get('shared-id')!.data.name.get()).toBe('Server B chat')
     );
     expect(conversations$.get('shared-id')!.serverId.get()).toBe('server-b');
-    expect(primaryClient.getConversation).toHaveBeenCalledWith('shared-id', { limit: 50 });
+    expect(primaryClient.getConversation).toHaveBeenCalledWith(
+      'shared-id',
+      { limit: 50 },
+      { detached: true }
+    );
     expect(oldOwnerClose).toHaveBeenCalledWith('shared-id');
   });
 

@@ -345,10 +345,14 @@ export function removeMessage(id: string, timestamp: string) {
  * result) would leave its placeholder saying "Thinking...".
  */
 export function removeEmptyPlaceholder(id: string) {
-  const unanswered = [...(conversations$.get(id)?.data.log.peek() ?? [])]
+  showMainForLiveEvent(id); // same reason as setMessageStatus
+  const log$ = conversations$.get(id)?.data.log;
+  const log = log$?.peek() ?? [];
+  const unanswered = [...log]
     .reverse()
     .find((message) => 'isComplete' in message && !message.isComplete);
-  if (unanswered?.timestamp && unanswered.content === '') removeMessage(id, unanswered.timestamp);
+  // Not by timestamp: the prompt before it can be from the same millisecond.
+  if (unanswered?.content === '') log$?.splice(log.indexOf(unanswered), 1);
 }
 
 /** Steering messages the server accepted but has not added to the log yet. */
@@ -638,6 +642,21 @@ export function toLocalIndex(logOffset: number, absoluteIndex: number): number {
 
 // Update conversation data in the store, extracting window metadata from the response.
 // 'before' in a paged response = absolute index of log[0] when has_more=true.
+/** The content of a demo conversation, undefined for any other. */
+export function getDemoData(id: string): ConversationResponse | undefined {
+  const demoConv = demoConversations.find((conv) => conv.id === id);
+  if (!demoConv) return undefined;
+  return {
+    id,
+    name: demoConv.name,
+    log: getDemoMessages(id),
+    logfile: id,
+    branches: {},
+    workspace: demoConv.workspace || '/demo/workspace',
+    agent: DEMO_AGENT,
+  };
+}
+
 export function updateConversationData(id: string, data: ConversationResponse) {
   const conv = conversations$.get(id);
   if (!conv) return;
@@ -774,18 +793,9 @@ export async function initializeConversations(
   conversationIds.forEach((id) => {
     if (!conversations$.get(id)) {
       // Check if this is a demo conversation
-      const demoConv = demoConversations.find((conv) => conv.id === id);
-      if (demoConv) {
-        const messages = getDemoMessages(demoConv.id);
-        initConversation(id, {
-          id: demoConv.id,
-          name: demoConv.name,
-          log: messages,
-          logfile: id,
-          branches: {},
-          workspace: demoConv.workspace || '/demo/workspace',
-          agent: DEMO_AGENT,
-        });
+      const demoData = getDemoData(id);
+      if (demoData) {
+        initConversation(id, demoData);
         return;
       }
       initConversation(id);

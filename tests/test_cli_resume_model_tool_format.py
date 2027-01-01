@@ -387,6 +387,21 @@ def test_cli_env_tools_limit_one_resume_only(tmp_path, env, flags):
     assert "shell" not in changed
 
 
+def test_cli_env_relative_tools_do_not_replace_a_saved_relative_selection(tmp_path):
+    """GPTME_TOOL_ALLOWLIST=+x limits one resume; the saved ``-x`` stays as written."""
+    logdir = tmp_path / "logs" / "resume-fmt"
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi", tools="-browser")
+    assert first.returncode == 0, first.stderr
+    saved = _saved(logdir)["tools"]
+    assert saved == ["-browser"]
+
+    second = _run_cli(
+        tmp_path, "again", extra_env={"GPTME_TOOL_ALLOWLIST": "+read"}, tools=None
+    )
+    assert second.returncode == 0, second.stderr
+    assert _saved(logdir)["tools"] == saved
+
+
 def test_cli_env_profile_prompt_is_for_one_resume_only(tmp_path):
     """The profile's instructions from GPTME_AGENT_PROFILE are saved with the
     run's scope, so a later run does not send them; --agent-profile is for good."""

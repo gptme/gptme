@@ -18,6 +18,7 @@ from gptme.hooks.agents_md_inject import (
     _get_loaded_files,
     on_cwd_changed,
 )
+from gptme.logmanager import LogManager
 from gptme.message import Message
 from gptme.prompts import AGENT_FILES, _loaded_agent_files_var, find_agent_files_in_tree
 
@@ -327,3 +328,83 @@ class TestOnCwdChanged:
             assert local_msgs == []
         finally:
             os.chdir(orig_cwd)
+
+
+class TestReloadAfterMessagesAreDropped:
+    """A file whose message left the log loads again on the next visit."""
+
+    @pytest.fixture
+    def manager(self, tmp_path_factory: pytest.TempPathFactory):
+        return LogManager(
+            [Message("system", "prompt"), Message("user", "hi")],
+            logdir=tmp_path_factory.mktemp("log"),
+            lock=False,
+        )
+
+    @staticmethod
+    def _cd(manager: LogManager, workspace: Path, target: Path) -> int:
+        """Run the hook for one ``cd`` step, append its messages, count the files."""
+        manager.append(Message("assistant", f"cd {target}"))
+        return TestReloadAfterMessagesAreDropped._hook(manager, workspace, target)
+
+    @staticmethod
+    def _hook(manager: LogManager, workspace: Path, target: Path) -> int:
+        items = list(
+            on_cwd_changed(
+                log=manager.log,
+                workspace=workspace,
+                old_cwd=str(workspace),
+                new_cwd=str(target),
+                tool_use=MagicMock(),
+            )
+        )
+        for item in items:
+            assert isinstance(item, Message)
+            manager.append(item)
+        return len(_messages_only(items))
+
+    @pytest.mark.parametrize("drop", ["compact", "undo"])
+    def test_loads_again(self, manager, workspace, subdir_with_agents, drop):
+        startup = str((workspace / "AGENTS.md").resolve())
+        _get_loaded_files().add(startup)
+
+        assert self._cd(manager, workspace, subdir_with_agents) == 1
+        assert self._cd(manager, workspace, workspace) == 0
+        assert self._cd(manager, workspace, subdir_with_agents) == 0
+
+        if drop == "compact":
+            manager.create_view("compacted", [Message("system", "summary")])
+            manager.switch_view("compacted")
+        else:
+            manager.undo(len(manager.log) - 2, quiet=True)
+
+        # Only the subfolder's file: the startup file stays marked as loaded.
+        assert self._cd(manager, workspace, subdir_with_agents) == 1
+        assert startup in _get_loaded_files(manager.log)
+        assert self._cd(manager, workspace, subdir_with_agents) == 0
+
+    def test_not_injected_twice_in_one_step(
+        self, manager, workspace, subdir_with_agents
+    ):
+        """Two tool calls of one step get the same copy of the log."""
+        _get_loaded_files().add(str((workspace / "AGENTS.md").resolve()))
+        manager.append(Message("assistant", "two calls"))
+        log = manager.log
+
+        def hook() -> int:
+            return len(
+                _messages_only(
+                    list(
+                        on_cwd_changed(
+                            log=log,
+                            workspace=workspace,
+                            old_cwd=str(workspace),
+                            new_cwd=str(subdir_with_agents),
+                            tool_use=MagicMock(),
+                        )
+                    )
+                )
+            )
+
+        assert hook() == 1
+        assert hook() == 0

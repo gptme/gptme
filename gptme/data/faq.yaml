@@ -109,6 +109,24 @@ topics:
       added by plugins, so an install may expose more than the built-in set.
     see_also: [commands, config]
 
+  - topic: lessons
+    aliases: [lesson, skills, skill, SKILL.md]
+    question: What are lessons and skills?
+    answer: |
+      Both are Markdown files with guidance that gptme adds to a conversation
+      when it fits:
+
+      - a lesson is added when its keywords, or the tools it names, come up
+      - a skill is added when its name comes up, and can bring its own scripts
+
+      They come from your own folders, the project's and installed plugins.
+
+          gptme-util skills list --all     show what is available, lessons too
+          gptme-util skills show <name>    read one
+          gptme-util skills dirs           show which folders are searched
+          gptme-util skills init <path>    start a new skill from a template
+    see_also: [tools, config]
+
   - topic: commands
     aliases: [command, slash commands, slash, "/help", builtin commands]
     question: What slash commands are available in a session?

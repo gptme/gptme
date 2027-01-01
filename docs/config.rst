@@ -682,8 +682,8 @@ All boolean flags accept "1", "true" (case-insensitive) as truthy values.
 
 Variables that can be set in ``[env]`` also accept a ``GPTME_`` prefix in the
 shell, which wins over the bare name: ``GPTME_LLM_PROXY_URL`` works like
-``LLM_PROXY_URL``. In ``[env]`` itself, write the bare name:
-``AUTOCOMPACT_KEEP_HEAD``, not ``GPTME_AUTOCOMPACT_KEEP_HEAD``.
+``LLM_PROXY_URL``. ``[env]`` accepts both names as well, but there the bare name
+wins if one file has both.
 
 .. rubric:: Externally Enforced Session Deadlines
 

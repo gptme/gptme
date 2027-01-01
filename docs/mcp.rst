@@ -383,7 +383,12 @@ including dynamic client registration and token refresh:
   requires for native clients; later sessions reuse the registered port, or
   register again when it is taken,
 - the issued token and client registration are cached per server under
-  ``mcp-oauth/`` in the config directory, in a ``0600`` file.
+  ``mcp-oauth/`` in the config directory, in a ``0600`` file,
+- an expired token is renewed without the browser, also in a later session and in
+  one that cannot open a browser, for as long as the server accepts the refresh,
+- a read-only cache (a read-only mount, or a folder this user cannot write) still
+  serves a valid token; renewing one there fails with an error naming the folder,
+  before the refresh token is spent.
 
 An ``Authorization`` value in ``[mcp.servers.headers]`` always wins over the
 flow, so existing static-token setups keep working unchanged. Set
@@ -392,6 +397,13 @@ flow, so existing static-token setups keep working unchanged. Set
 A session that cannot open a browser (server mode, CI) fails with an actionable
 error instead of waiting for a redirect: authorize once interactively to fill the
 cache, or keep using static headers.
+
+Limit: a token is renewed only at the endpoint recorded when it was issued. If a
+sign-in server answers its token endpoint with a redirect, that recorded address never
+matches, so you sign in again each session (nothing is sent elsewhere).
+A cache whose recorded endpoint is damaged or was edited by hand into something
+other than an ``http(s)://`` address is treated the same way: gptme logs a warning,
+never sends the refresh token, and signs you in again, which records the endpoint anew.
 
 Some servers do not support dynamic client registration and expect an OAuth app
 you create in their developer settings. Register it with the redirect URI

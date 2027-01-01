@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..guards._secret_reach import AG_NUMBER
+from ..guards._shell_heredoc import _BASH_BLANKS
 from ..guards.denylist import (
     _HINT_EXPANDED_PATH as _HINT_EXPANDED_PATH,
 )
@@ -487,8 +488,8 @@ def _cd_destinations(
     """Directories a ``cd`` with these arguments can move the shell to.
 
     Returns None when the destination cannot be determined statically
-    (``cd -``, ``cd $VAR``, ``cd ~user``, globs, or a relative target subject
-    to the persistent shell's unknown ``CDPATH``).
+    (``cd -``, ``cd $VAR``, ``cd ~user``, globs, or a plain folder name when
+    ``CDPATH`` may send it elsewhere).
     """
     operands = list(args)
     while operands and re.fullmatch(r"-[LPe@]+", operands[0]):
@@ -514,9 +515,9 @@ def _cd_destinations(
         return None
     if target.startswith("/"):
         return [Path(os.path.normpath(re.sub(r"^/+", "/", target)))]
-    # The persistent bash shell may have changed CDPATH without changing
-    # Python's environment. Only ./ and ../ spellings bypass CDPATH reliably.
-    if not target.startswith(("./", "../")):
+    # Only ./ and ../ spellings bypass CDPATH. ShellSession clears one that an earlier
+    # command set, but leaves alone the one gptme was started with.
+    if "CDPATH" in os.environ and not target.startswith(("./", "../")):
         return None
     destinations: list[Path | None] = []
     for cwd in cwds:
@@ -1300,6 +1301,11 @@ def is_allowlisted(cmd: str, cwd: Path | None = None) -> bool:
     the command — it falls through to the normal confirmation prompt. See
     ``gptme/tools/shell_flags.py`` for the tables and the rationale.
     """
+    # Bash keeps ``\r``, ``\v``, ``\f`` and the Unicode spaces inside a word, while
+    # ``isspace()``, ``\s`` and ``split()`` below would end the word there.
+    if any(char.isspace() and char not in _BASH_BLANKS for char in cmd):
+        return False
+
     # A command line with more than one heredoc is not modelled by the region
     # finder: a later body can stay unmasked and hide a substitution behind a
     # leading ``#``. Refuse auto-approval rather than risk a bypass.
