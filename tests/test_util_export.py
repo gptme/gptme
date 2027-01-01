@@ -64,6 +64,8 @@ def test_html_export_script_data_round_trip(tmp_path, field, payload):
     message = Message("user", "ordinary control")
     name = payload if field == "name" else "synthetic"
     if field == "files":
+        # Only the name is exported, so a "/" would cut the payload off.
+        payload = payload.replace("/", "_")
         message = replace(message, files=[tmp_path / payload])
     elif field == "content":
         message = replace(message, content=payload)
@@ -74,7 +76,7 @@ def test_html_export_script_data_round_trip(tmp_path, field, payload):
         "timestamp": message.timestamp.isoformat(),
     }
     if field == "files":
-        expected["files"] = [Path(payload).name]
+        expected["files"] = [payload]
     output = tmp_path / "export.html"
     with patch(CDN_PATCH, return_value=CDN_STUB):
         export_chat_to_html(name, Log([message]), output)
