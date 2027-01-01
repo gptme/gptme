@@ -404,9 +404,10 @@ def test_diff_names_new_files(clean_repo, capsys, surface):
     assert out == "No changes since checkpoint.\n"
 
     (clean_repo / "new.py").write_text("x = 1\n")
+    (clean_repo / "né w.py").write_text("x = 1\n", encoding="utf-8")
     out, err = _checkpoint(surface, clean_repo, capsys, "diff", "1")
     assert "No changes since checkpoint" not in out
-    assert "Untracked files, not in the diff: new.py" in out + err
+    assert "Untracked files, not in the diff: new.py, né w.py" in out + err
 
     # On the command line the diff can be piped into a patch file.
     (clean_repo / "README.md").write_text("edited\n")

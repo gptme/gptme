@@ -547,9 +547,15 @@ def untracked_note(workspace: str | Path, limit: int = 10) -> str:
         repo = _find_repo_root(Path(workspace).expanduser().resolve())
         if repo is None:
             return ""
-        names = _git(repo, "ls-files", "--others", "--exclude-standard").splitlines()
+        # -z: without it git quotes names such as "café.py"
+        listing = _git(repo, "ls-files", "-z", "--others", "--exclude-standard")
     except (subprocess.SubprocessError, UnicodeError) as exc:
         raise CheckpointError(f"cannot list untracked files: {exc}") from exc
+    names = [
+        "".join(char if char.isprintable() else "?" for char in name)
+        for name in listing.split("\0")
+        if name
+    ]
     if not names:
         return ""
     more = f" and {len(names) - limit} more" if len(names) > limit else ""
