@@ -569,8 +569,9 @@ asyncio.run(main())
 @pytest.mark.slow
 @pytest.mark.parametrize("outcome", ["cancelled", "approved"])
 @pytest.mark.parametrize("known_expiry", [True, False])
+@pytest.mark.parametrize("share_provider", [False, True])
 def test_waiting_behind_an_unanswered_consent_page_is_bounded(
-    server, session, monkeypatch, tmp_path: Path, known_expiry, outcome
+    server, session, monkeypatch, tmp_path: Path, known_expiry, outcome, share_provider
 ):
     """A real sign-in waits for consent; another session that needs the lock to
     refresh gives up in time, and goes on once the consent ends either way."""
@@ -579,8 +580,12 @@ def test_waiting_behind_an_unanswered_consent_page_is_bounded(
         first = session()
         assert await first.call() == 200
         close_oauth_provider(first.handler)  # free the registered redirect port
-        consenting = session()
-        waiter = session(can_prompt=False, sign_in_wait=0.3)
+        consenting = session(sign_in_wait=0.3)
+        waiter = (
+            consenting
+            if share_provider
+            else session(can_prompt=False, sign_in_wait=0.3)
+        )
         assert await waiter.call() == 200
         urls: list[str] = []
         opened = asyncio.Event()
