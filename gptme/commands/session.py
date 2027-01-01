@@ -93,7 +93,8 @@ def cmd_fork(ctx: CommandContext) -> None:
     """Fork the conversation."""
     from ..util.program_status import set_conversation  # fmt: skip
 
-    new_name = ctx.args[0] if ctx.args else input("New name: ")
+    # Every word, like /rename: a name may contain spaces
+    new_name = " ".join(ctx.args) or input("New name: ").strip()
     source = ctx.manager.logdir
     try:
         ctx.manager.fork(new_name)
@@ -257,8 +258,15 @@ def cmd_undo(ctx: CommandContext) -> None:
     # if int, undo n messages. Restrict to ASCII decimals: str.isdigit() is also
     # true for non-ASCII digits such as '²' or '३', where int() either raises or
     # silently reads a different count than the user wrote.
-    arg = ctx.args[0] if ctx.args else ""
-    n = int(arg) if arg.isascii() and arg.isdecimal() else 1
+    arg = " ".join(ctx.args)
+    if arg and not (arg.isascii() and arg.isdecimal()):
+        # Guessing a count would remove messages nobody asked to remove
+        print(
+            f"Nothing undone: {sanitize_for_prompt(arg)!r} is not a number of "
+            "messages. Usage: /undo [N]"
+        )
+        return
+    n = int(arg) if arg else 1
     from ..util import file_history
     from ..util.content import is_message_command  # fmt: skip
 
@@ -286,12 +294,24 @@ def cmd_undo(ctx: CommandContext) -> None:
         n += 1
         cut -= 1
     turns, partial = file_history.turns_of_tail(messages, n)
+    # The turn whose later part goes: its messages, id, and where that part starts.
+    part = (messages, partial[0], cut) if partial else None
+    if ctx.manager.current_view and not any(
+        m.role == "user" and not is_message_command(m.content)
+        for m in messages[: cut + 1]
+    ):
+        # Compaction dropped the start of that turn; only the full history has it.
+        history = ctx.manager.history_log.messages
+        away = file_history.turn_compacted_away(history, messages[cut:])
+        # Turns without stored timestamps share an id; that one is offered already.
+        if away and away[0] not in turns:
+            part = (history, *away)
     ctx.manager.undo(n)
     # The chat loop waits for the user instead of answering what is last now.
     ctx.manager.undone_to = turn_messages(ctx.manager.log)
     # Making room for one take-back must not drop the others, nor the rest of a
-    # partly undone turn, which is offered below.
-    offered = (*turns, partial[0]) if partial else tuple(turns)
+    # partly undone turn, which is named below.
+    offered = (*turns, part[1]) if part else tuple(turns)
     for turn in turns:
         for command_line in file_history.commands_in_turn(
             messages, turn, from_index=cut
@@ -318,44 +338,84 @@ def cmd_undo(ctx: CommandContext) -> None:
     # Files go back only with the whole turn; a part would leave the
     # conversation saying a file was written that no longer is. Commands in the
     # removed part still ran, so they are named even though its files stay.
-    if partial:
+    if part:
+        part_messages, part_turn, part_start = part
         for command_line in file_history.commands_in_turn(
-            messages, partial[0], from_index=cut
+            part_messages, part_turn, from_index=part_start
         ):
             print(
                 "Not taken back, this command may have changed files: "
                 f"{sanitize_for_prompt(command_line)}"
             )
         for edit in file_history.edits_without_history(
-            ctx.manager.logdir, messages, partial[0], from_index=cut
+            ctx.manager.logdir, part_messages, part_turn, from_index=part_start
         ):
             print(
                 "Not taken back, no earlier version was kept: "
                 f"{sanitize_for_prompt(edit)}"
             )
         try:
-            found = file_history.changes(ctx.manager.logdir, partial[0])
+            found = file_history.changes(ctx.manager.logdir, part_turn)
         except (OSError, ValueError) as e:
             found = None
             print(
                 "Could not read which files that turn changed: "
                 f"{sanitize_for_prompt(str(e))}"
             )
-        if found:
+        if found and not partial:
+            print(
+                f"That turn changed {len(found.paths)} file(s), which stay as they "
+                "are, because its start was compacted:"
+            )
+            for path in found.paths:
+                print(f"  {sanitize_for_prompt(str(path))}")
+        elif found and partial:
             print(
                 f"The rest of that turn changed {len(found.paths)} file(s); "
                 f"/undo {partial[1] - n} takes it back with its files."
             )
 
 
-def _agrees(question: str) -> bool:
-    """Ask in the terminal; Ctrl-C and Ctrl-D mean no."""
+def _answer(question: str) -> str:
+    """Ask in the terminal; Ctrl-C and Ctrl-D give an empty answer."""
     from ..util.prompt import prompt_alert
 
     try:
-        return prompt_alert(question) in ("y", "yes")
+        return prompt_alert(question)
     except (KeyboardInterrupt, EOFError):
-        return False
+        return ""
+
+
+def _agrees(question: str) -> bool:
+    return _answer(question) in ("y", "yes")
+
+
+# Per file; a longer diff would push the question and the file list off the screen.
+_MAX_SHOWN_DIFF_LINES = 100
+_MAX_SHOWN_DIFF_WIDTH = 500
+
+
+def _print_differences(logdir: Path, turn: str, paths: list[Path]) -> None:
+    """Show what taking ``paths`` back would lose: each file before the turn and now."""
+    from ..config.trust import sanitize_for_prompt
+    from ..util import file_history
+
+    for path in paths:
+        print(f"\n{sanitize_for_prompt(str(path))}")
+        lines = file_history.diff_lines(logdir, turn, path)
+        if lines is None:
+            print("  cannot be shown (not text, too large, or not readable)")
+        elif not lines:
+            print("  the same lines (an empty file, or only line endings differ)")
+        else:
+            for line in lines[:_MAX_SHOWN_DIFF_LINES]:
+                # A tab would be shown as \x09; the first character is the diff's own.
+                shown = sanitize_for_prompt(line[:1] + line[1:].expandtabs(4))
+                cut = " ..." if len(shown) > _MAX_SHOWN_DIFF_WIDTH else ""
+                print(f"  {shown[:_MAX_SHOWN_DIFF_WIDTH]}{cut}")
+            if len(lines) > _MAX_SHOWN_DIFF_LINES:
+                print(f"  ... {len(lines) - _MAX_SHOWN_DIFF_LINES} more line(s)")
+    print()
 
 
 def _offer_take_back(logdir: Path, turn: str, keep: tuple[str, ...] = ()) -> None:
@@ -365,6 +425,7 @@ def _offer_take_back(logdir: Path, turn: str, keep: tuple[str, ...] = ()) -> Non
     """
     from ..config.trust import can_prompt, sanitize_for_prompt
     from ..util import file_history
+    from ..util.interrupt import interruptible
 
     def shown(path: Path) -> str:
         # The model chose the name: no escape sequence or line break of its own.
@@ -387,7 +448,14 @@ def _offer_take_back(logdir: Path, turn: str, keep: tuple[str, ...] = ()) -> Non
     if not can_prompt():
         print("Files were not taken back, because there is no terminal to ask in.")
         return
-    if not _agrees("Take the files back too? [y/N]"):
+    question = "Take the files back too? [y/N/d = show differences]"
+    while (answer := _answer(question)) in ("d", "diff"):
+        try:
+            with interruptible():  # comparing two large files can take long
+                _print_differences(logdir, turn, found.changed + found.created)
+        except KeyboardInterrupt:
+            print("\nStopped showing the differences.")
+    if answer not in ("y", "yes"):
         return
     done = file_history.take_back(logdir, turn, keep=keep)
     print(f"Took back {len(done.changed) + len(done.created)} file(s).")

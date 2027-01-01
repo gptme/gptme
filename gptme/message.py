@@ -424,6 +424,10 @@ class MessageMetadata(TypedDict, total=False):
     panel_hints: list[PanelHint]
     sources: list[SourceDescriptor]  # external context this tool result holds
     tool: str  # tool that produced this result message
+    # Server decision that let this call run without prompting, kept for clients.
+    approval_source: str
+    risk_class: str
+    approval_reason: str
     # "denied": the call did not run (policy block, user skip, aborted edit);
     # "failed": the tool ran and raised or reported failure.
     # Structured signals, never inferred from text.
@@ -434,10 +438,14 @@ class MessageMetadata(TypedDict, total=False):
     # Identifies one generated startup-prompt generation. A newer generation
     # supersedes older ones in provider context while all remain on disk.
     prompt_generation: str
-    # Model (full name) and tool format a startup prompt was generated for;
+    # Model (full name), tool format and tools a startup prompt was generated for;
     # stamped on its first message so a resume can tell a stale prompt apart.
     prompt_model: str
     prompt_tool_format: str
+    # Resolved workspace and agent directory (None: none) the prompt was made with.
+    prompt_workspace: str | None
+    prompt_agent: str | None
+    prompt_tools: list[str]
     # Explicit --system/--no-workspace/--context-include choices behind a startup
     # prompt (gptme.commands.resume_prompt.ResumePromptArgs as a dict).
     prompt_args: dict[str, Any]

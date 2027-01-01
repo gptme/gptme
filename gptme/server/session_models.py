@@ -106,6 +106,7 @@ class ToolExecution:
     max_tokens: int | None = None
     temperature: float | None = None
     top_p: float | None = None
+    stream: bool | None = None
     workspace: Path | None = None
     # Generation epoch this tool belongs to. The continuation election only
     # waits for outstanding tools from its own epoch: a tool queued before a
@@ -186,6 +187,7 @@ class PendingToolContinuation:
     max_tokens: int | None = None
     temperature: float | None = None
     top_p: float | None = None
+    stream: bool | None = None
 
 
 @dataclass
@@ -940,7 +942,6 @@ class SessionManager:
                 model,
                 config.workspace,
                 branch=branch,
-                stream=config.stream,
                 reserved=True,
                 step_seq=step_seq,
                 inherit_context=False,

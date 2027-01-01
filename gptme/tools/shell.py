@@ -100,7 +100,7 @@ from ..sandbox import (
     sandbox_shell_cmd,
     verify_memory_limit,
 )
-from ..util import get_installed_programs
+from ..util import get_installed_programs, macos_proc
 from ..util.ask_execute import execute_with_confirmation
 from ..util.bash_cmd import bash_cmd
 from ..util.context import md_codeblock
@@ -329,11 +329,9 @@ Stateful Bash: foreground `cd`, exports and variables persist.
 Inspect files/git; run tests/commands. Prefer repo evidence.
 Available programs:
 {shell_programs_str}
-{_python_package_hint}Use `background: true` for long work: a separate shell inherits
-Python parent's cwd and environment, not foreground exports/variables.
-Do not rely on prior foreground `cd` for a separate background shell:
-each job must `cd` to an absolute path with `&&`, set variables and verify
-its checkout.
+{_python_package_hint}Use `background: true` for long work: a new shell with the foreground's cwd and variables
+(scalars/arrays, not readonly/nameref, Bash state, functions, aliases or options).
+Collection failure reports fallback to gptme's environment. Job changes stay there.
 Soft-timeout automatic promotion preserves the running command/state.
 Bash `&` inherits shell state. Managed jobs report exit/output automatically.
 `timeout DURATION` keeps work foreground that long.
@@ -585,11 +583,13 @@ def _strip_shell_return_marker(raw: bytes, delimiter: str) -> bytes:
 
 
 def _running_processes() -> set[tuple[int, int]]:
-    """Every process as (pid, inode of its /proc entry).
+    """Every process as (pid, inode of its /proc entry), on macOS (pid, start time).
 
-    A reused pid gets a new inode. Unlike the start time, it comes with the
-    listing, without a read per process.
+    A reused pid gets a new inode. Unlike the start time on Linux, it comes with
+    the listing, without a read per process.
     """
+    if is_macos:
+        return macos_proc.running_processes()
     if not _is_linux:
         return set()
     with os.scandir("/proc") as entries:
@@ -628,6 +628,27 @@ def _proc_hides_other_users() -> bool:
     return True
 
 
+def _pipe_id(pid: int, fd: int | str) -> str | frozenset[int]:
+    """The pipe at ``fd`` of ``pid``, the same for both of its ends."""
+    if is_macos:
+        return frozenset(macos_proc.pipe_ends(pid, int(fd)))
+    return os.readlink(f"/proc/{pid}/fd/{fd}")
+
+
+def _descriptors(pid: int) -> list[str] | list[int]:
+    """The descriptors of ``pid`` that can be a pipe."""
+    if is_macos:
+        return macos_proc.pipe_descriptors(pid)
+    return os.listdir(f"/proc/{pid}/fd")
+
+
+def _cgroup(pid: int) -> bytes | int:
+    """The cgroup of ``pid``, on macOS its coalition."""
+    if is_macos:
+        return macos_proc.coalition(pid)
+    return Path(f"/proc/{pid}/cgroup").read_bytes()
+
+
 def _pipe_has_other_holder(
     fd: int,
     shell_pid: int,
@@ -638,21 +659,21 @@ def _pipe_has_other_holder(
 
     Only such a process (a background job, a daemon, a ``2> >(filter)``) can still
     write to it once the shell has reported completion. True when in doubt, and
-    always on platforms without a Linux ``/proc``.
+    always on platforms other than macOS and Linux with ``/proc``.
 
     ``cleared`` holds the processes known not to have it. A pipe is inherited at
     birth, so they stay cleared until they exit, and each call looks only at
     processes that are new since the last one. ``shell_chain`` is a sandbox's
     wrappers and the Bash under them, which have it as the shell does.
     """
-    if not _is_linux or _proc_hides_other_users():
+    if not is_macos and _proc_hides_other_users():
         return True
     own = {os.getpid(), shell_pid, *shell_chain}
     try:
         cleared &= _running_processes()
-        pipe = os.readlink(f"/proc/self/fd/{fd}")
+        pipe = _pipe_id(os.getpid(), fd)
         session = os.getsid(shell_pid)
-        cgroup = Path(f"/proc/{shell_pid}/cgroup").read_bytes()
+        cgroup = _cgroup(shell_pid)
         unsure = False
         # A process that exits during the scan may have handed the pipe to a
         # child the listing missed, so look again for new ones.
@@ -663,7 +684,7 @@ def _pipe_has_other_holder(
                 if pid in own:
                     continue
                 try:
-                    fds = os.listdir(f"/proc/{pid}/fd")
+                    fds = _descriptors(pid)
                 except PermissionError:
                     # Another user's process, started since the last call. One that
                     # left the shell's session may be a daemon that still has the
@@ -673,7 +694,7 @@ def _pipe_has_other_holder(
                     try:
                         if os.getsid(pid) == session:
                             return True
-                        if Path(f"/proc/{pid}/cgroup").read_bytes() == cgroup:
+                        if _cgroup(pid) == cgroup:
                             unsure = True
                         cleared.add(process)
                     except (FileNotFoundError, ProcessLookupError):
@@ -685,7 +706,7 @@ def _pipe_has_other_holder(
                 readable = True
                 for other in fds:
                     try:
-                        if os.readlink(f"/proc/{pid}/fd/{other}") == pipe:
+                        if _pipe_id(pid, other) == pipe:
                             return True
                     except OSError:
                         readable = False
@@ -816,6 +837,8 @@ class ShellSession:
     # Whether the current or last statement of this run() went to the persistent
     # Bash; False while it runs on the TTY path's own ``bash -c``.
     _statement_in_shell: bool = False
+    # Whether a command of the current call mentions PIPESTATUS.
+    _reads_pipestatus: bool = False
     _command_deadline: float | None = None
     _active_output: tuple[list[str], list[str]] | None
     # Every command's (stdout, stderr) chunk lists for the ``run()`` in flight,
@@ -876,6 +899,18 @@ class ShellSession:
         # close on exit
         atexit.register(self.close)
 
+    def variables(self) -> bytes | None:
+        """Return supported user variables, or None when collection fails.
+
+        Don't call while a command runs in this shell. See shell_state for the
+        private transport, resource bounds and excluded runtime variables.
+        """
+        from .shell_state import collect_variables
+
+        if self.process.poll() is not None or _is_windows or sys.platform == "darwin":
+            return None
+        return collect_variables(self, min(1_000_000, _get_max_output_bytes() // 4))
+
     def get_cwd(self) -> Path:
         """Return the persistent shell's effective working directory."""
         return Path(self._cwd or os.getcwd())
@@ -935,7 +970,7 @@ class ShellSession:
                 raise RuntimeError("Shell session is closed")
             # Whatever runs before the shell does cannot have inherited its pipes.
             self._cleared_processes = set()
-            with suppress(OSError):  # no /proc: every command keeps the timed wait
+            with suppress(OSError):  # no list: every command keeps the timed wait
                 self._cleared_processes = _running_processes()
             try:
                 self.process = subprocess.Popen(
@@ -1267,6 +1302,7 @@ class ShellSession:
         res_stdout, res_stderr = "", ""
         self._restart_failed = False
         self._skipped_notice = None
+        self._reads_pipestatus = any("PIPESTATUS" in cmd for cmd in commands)
         reset_errexit = True
         for i, cmd in enumerate(commands):
             res_cur = self._run(
@@ -1738,7 +1774,9 @@ class ShellSession:
         restore_trap = ""
         if self._state_path:
             snapshot = _shell_state_snapshot_cmd(self._state_path) + "; "
-            snapshot_trap = _inflight_state_trap(self._state_path)
+            snapshot_trap = _inflight_state_trap(
+                self._state_path, keep_pipestatus=self._reads_pipestatus
+            )
             restore_trap = (
                 'eval "${__gptme_old_debug:-trap - DEBUG}"; unset __gptme_old_debug; '
             )
@@ -1759,10 +1797,12 @@ class ShellSession:
         # The wrapper's own commands changed `$_`: give the user's command the last
         # argument of the user's previous one. On the same line as the above, because
         # `set -v` prints every line that is read after it.
-        full_command += '{ builtin : "${__gptme_last_arg:-}"; } 2>/dev/null\n'
-        full_command += f"{command}\n"
+        full_command += '{ builtin : "${__gptme_last_arg:-}"; } 2>/dev/null'
+        if "PIPESTATUS" in command:
+            full_command += f"; {_RESTORE_PIPESTATUS}"
+        full_command += f"\n{command}\n"
         full_command += (
-            "{ __gptme_rc=$? __gptme_last_arg=$_; "
+            '{ __gptme_rc=$? __gptme_last_arg=$_ __gptme_pipe=("${PIPESTATUS[@]}"); '
             "__gptme_trace=${-//[!vx]/}; builtin set +vx; } "
             "2>/dev/null; "
             f"{restore_trap}"
@@ -3466,6 +3506,29 @@ _FAST_BASH_BUILTINS = (
 )
 
 
+# gptme's own commands run between two lines of a script and overwrite PIPESTATUS.
+# Bash ignores assignments to it, so only a pipeline of the same length, with the
+# saved exit codes, brings it back.
+_PIPELINE = (
+    "{ case ${#__gptme_pipe[@]} in "
+    + " ".join(
+        f"{n}) "
+        + " | ".join(f"(builtin exit ${{__gptme_pipe[{i}]}})" for i in range(n))
+        + " ;;"
+        for n in range(1, 17)
+    )
+    + " esac; }"
+)
+# `$?` can differ from the pipeline's own status, as after `! false`. If it does, the
+# pipeline runs again with `!`, which leaves PIPESTATUS alone. On the left side of `||`
+# or `&&`, a failure neither ends the shell under `set -e` nor runs an ERR trap. That is
+# all the `|| :` is for: up to Bash 5.0, `!` alone doesn't stop the trap.
+_RESTORE_PIPESTATUS = (
+    f"{{ case $__gptme_rc in 0) {_PIPELINE} || ! {_PIPELINE} || : ;; "
+    f"*) {_PIPELINE} && ! {_PIPELINE} ;; esac; }} 2>/dev/null"
+)
+
+
 def _shell_state_snapshot_cmd(state_path: str) -> str:
     """Write cwd + exported env to ``state_path`` (best-effort, never fatal)."""
     quoted = shlex.quote(state_path)
@@ -3476,7 +3539,12 @@ def _shell_state_snapshot_cmd(state_path: str) -> str:
     )
 
 
-def _inflight_state_trap(state_path: str) -> str:
+# Before this version (macOS has 3.2), a DEBUG trap can lose PIPESTATUS: 3.2 does not
+# put it back, and up to 5.0 a fork in the trap breaks the pipeline it runs in.
+_BASH_KEEPS_PIPESTATUS_IN_TRAPS = 501  # 5.1
+
+
+def _inflight_state_trap(state_path: str, keep_pipestatus: bool = False) -> str:
     """Install a DEBUG trap that snapshots before a command that may block.
 
     DEBUG runs *before* each simple command. Snapshotting then captures prefix
@@ -3485,6 +3553,8 @@ def _inflight_state_trap(state_path: str) -> str:
 
     The trap puts ``$_`` back. The snapshot's ``mv`` would otherwise leave the
     state file there, and ``mkdir d && mv f $_`` would move ``f`` onto it.
+
+    With ``keep_pipestatus``, a Bash whose traps lose PIPESTATUS gets no trap.
     """
     skip = "|".join(_FAST_BASH_BUILTINS)
     body = (
@@ -3494,10 +3564,13 @@ def _inflight_state_trap(state_path: str) -> str:
         f"*) {_shell_state_snapshot_cmd(state_path)} ;; "
         'esac; builtin : "$__gptme_trap_arg"; } 2>/dev/null'
     )
-    return (
-        "__gptme_old_debug=$(trap -p DEBUG 2>/dev/null || true)\n"
-        f"trap {shlex.quote(body)} DEBUG\n"
-    )
+    install = f"trap {shlex.quote(body)} DEBUG\n"
+    if keep_pipestatus:
+        install = (
+            "((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] "
+            f"< {_BASH_KEEPS_PIPESTATUS_IN_TRAPS})) || {install}"
+        )
+    return f"__gptme_old_debug=$(trap -p DEBUG 2>/dev/null || true)\n{install}"
 
 
 def _snapshot_promoted_state(shell: ShellSession) -> str | None:
@@ -4911,8 +4984,20 @@ def execute_shell(
             yield Message("system", edited_self_kill)
             return
         if background:
+            state = get_shell().variables()
+            state_note = ""
+            if state is None:
+                state_note = (
+                    "The foreground shell's variables could not be passed on "
+                    "(too large, or not readable): this job has those "
+                    "gptme was started with.\n\n"
+                )
             try:
-                job = start_background_job(command, memory_limit=_get_memory_limit())
+                job = start_background_job(
+                    command,
+                    memory_limit=_get_memory_limit(),
+                    shell_state=state,
+                )
             except (OSError, RuntimeError) as exc:
                 # RuntimeError: the configured sandbox backend is unavailable.
                 yield Message("system", f"Error: Failed to start background job: {exc}")
@@ -4920,6 +5005,7 @@ def execute_shell(
             yield Message(
                 "system",
                 f"Started background shell job #{job.id}: `{command}`\n\n"
+                f"{state_note}"
                 "Its exit code and output will be reported automatically when "
                 "it finishes. It is stopped when this gptme session ends.\n\n"
                 f"{control_commands_help(job.id)}",
@@ -5161,10 +5247,9 @@ tool = ToolSpec(
             name="background",
             type="boolean",
             description=(
-                "Run the whole tool call in a separate shell with the Python "
-                "parent's cwd/environment. Do not rely on prior foreground "
-                "cd/export or shell-local variables; initialize paths and variables "
-                "in this call. Defaults to false (foreground execution)."
+                "Run the whole tool call in a separate shell that starts with the "
+                "foreground shell's cwd and variables. Defaults to false "
+                "(foreground execution)."
             ),
             required=False,
         ),

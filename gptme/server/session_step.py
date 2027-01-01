@@ -2266,7 +2266,7 @@ def step(
     workspace: Path,
     branch: str = "main",
     auto_confirm: bool = False,
-    stream: bool = True,
+    stream: bool | None = None,
     step_seq: int | None = None,
     max_tokens: int | None = None,
     temperature: float | None = None,
@@ -2289,7 +2289,7 @@ def step(
         workspace: Workspace to use
         branch: Branch to use (default: "main")
         auto_confirm: Whether to auto-confirm tools (default: False)
-        stream: Whether to stream the response (default: True)
+        stream: Whether to stream the response (default: the conversation's setting)
         step_seq: The epoch this step owns, captured under step_lock by the caller.
             Used in finally to detect whether the continuation has taken ownership.
             If None, falls back to sampling session.step_seq at entry (racy on delay).
@@ -2326,6 +2326,7 @@ def step(
         temperature if temperature is not None else chat_config.temperature
     )
     effective_top_p = top_p if top_p is not None else chat_config.top_p
+    effective_stream = stream if stream is not None else chat_config.stream
     prepare_execution_environment(
         workspace=workspace,
         tools=SessionManager.clamp_to_server_tools(chat_config.tools),
@@ -2727,7 +2728,7 @@ def step(
                 output, tooluses, invented = "", [], False
                 sse_token_batch.clear()
                 try:
-                    if stream:
+                    if effective_stream:
                         stream_wrapper = _stream(
                             generation_msgs,
                             model,
@@ -3082,6 +3083,7 @@ def step(
                     max_tokens=max_tokens,
                     temperature=temperature,
                     top_p=top_p,
+                    stream=stream,
                     step_seq=my_step_seq,
                 )
                 session.pending_tools[tool_id] = tool_exec
@@ -3159,6 +3161,7 @@ def step(
                         max_tokens=max_tokens,
                         temperature=temperature,
                         top_p=top_p,
+                        stream=stream,
                         model_is_default=True,
                     )
         if first_auto_id is None and not session.pending_tools:
@@ -3489,6 +3492,7 @@ def _dispatch_pending_tool_continuation(conversation_id: str) -> bool | None:
             max_tokens=selected.max_tokens,
             temperature=selected.temperature,
             top_p=selected.top_p,
+            stream=selected.stream,
         )
     except Exception:
         with selected.session.step_lock:
@@ -3583,6 +3587,7 @@ def start_tool_execution(
     max_tokens: int | None = None,
     temperature: float | None = None,
     top_p: float | None = None,
+    stream: bool | None = None,
     model_is_default: bool = False,
 ) -> threading.Thread:
     """Execute a tool and handle its output.
@@ -3820,6 +3825,15 @@ def start_tool_execution(
                     raise
 
                 claimed_tool_id = current_tool_id
+                approval_metadata: MessageMetadata = (
+                    {
+                        "approval_source": SOURCE_RISK_CLASS,
+                        "risk_class": tool_exec.risk_class or "",
+                        "approval_reason": tool_exec.approval_reason or "",
+                    }
+                    if tool_exec.approval_source == SOURCE_RISK_CLASS
+                    else {}
+                )
                 try:
                     # Execute the tool
                     try:
@@ -3880,6 +3894,7 @@ def start_tool_execution(
                         if stopped:
                             tool_exec.status = ToolStatus.FAILED
                         duration_ms = (time.monotonic() - tool_exec.started_at) * 1000
+                        timing_stamped = False
                         for i in range(len(tool_outputs) - 1, -1, -1):
                             output = tool_outputs[i]
                             if (
@@ -3889,10 +3904,24 @@ def start_tool_execution(
                                 and (output.metadata or {}).get("tool_call")
                                 == call_index
                             ):
-                                tool_outputs[i] = stamp_tool_result_timing(
-                                    output, duration_ms
-                                )
-                                break
+                                if not timing_stamped:
+                                    tool_outputs[i] = stamp_tool_result_timing(
+                                        output, duration_ms
+                                    )
+                                    timing_stamped = True
+                                if (
+                                    approval_metadata
+                                    and (output.metadata or {}).get("tool_status")
+                                    != "denied"
+                                ):
+                                    tool_outputs[i] = replace(
+                                        tool_outputs[i],
+                                        metadata={
+                                            **(tool_outputs[i].metadata or {}),
+                                            "tool": tooluse.tool,
+                                            **approval_metadata,
+                                        },
+                                    )
                         if tool_exec.status not in (
                             ToolStatus.DENIED,
                             ToolStatus.FAILED,
@@ -3950,6 +3979,7 @@ def start_tool_execution(
                                         metadata={
                                             "tool": tooluse.tool,
                                             "tool_status": "failed",
+                                            **approval_metadata,
                                             **(
                                                 {"tool_call": call_index}
                                                 if call_index is not None
@@ -4246,6 +4276,7 @@ def start_tool_execution(
                                 max_tokens=max_tokens,
                                 temperature=temperature,
                                 top_p=top_p,
+                                stream=stream,
                             ),
                         )
                         queued_continuation = True
@@ -4271,6 +4302,7 @@ def start_tool_execution(
                         max_tokens=max_tokens,
                         temperature=temperature,
                         top_p=top_p,
+                        stream=stream,
                     )
                 except Exception:
                     # Dispatch failed after ownership transfer. Release that new
@@ -4476,7 +4508,7 @@ def _start_step_thread(
     workspace: Path,
     branch: str = "main",
     auto_confirm: bool = False,
-    stream: bool = True,
+    stream: bool | None = None,
     *,
     reserved: bool = False,
     step_seq: int | None = None,

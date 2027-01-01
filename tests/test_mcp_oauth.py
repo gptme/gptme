@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import http.client
 import json
 import os
 import socket
@@ -266,6 +267,20 @@ def test_idle_connection_does_not_block_the_callback():
         thread.join(timeout=5)
     finally:
         idle.close()
+        receiver.close()
+
+
+def test_request_without_a_code_does_not_end_the_sign_in():
+    receiver = LoopbackReceiver()
+    redirect = urlsplit(receiver.redirect_uri)
+    try:
+        for query, status in [("", 400), ("?code=ok&state=s", 200)]:
+            conn = http.client.HTTPConnection(str(redirect.hostname), redirect.port)
+            conn.request("GET", redirect.path + query)
+            assert conn.getresponse().status == status
+            conn.close()
+        assert asyncio.run(receiver.wait(10)) == ("ok", "s")
+    finally:
         receiver.close()
 
 

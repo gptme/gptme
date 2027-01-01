@@ -62,6 +62,45 @@ class WorkspaceError(Exception):
     """Error during workspace creation or management."""
 
 
+class DestinationExistsError(WorkspaceError):
+    """Something at the destination is in the way, so nothing was created."""
+
+
+class WorkspaceTimeoutError(WorkspaceError):
+    """A subprocess exceeded the workspace operation's deadline."""
+
+
+class PartialCreateError(WorkspaceError):
+    """A create into the user's own directory failed and left files there.
+
+    Nothing in that directory is deleted, because the user may have saved files
+    there meanwhile. The message says what failed and how to retry.
+    """
+
+    def __init__(self, path: Path, cause: Exception):
+        self.path = path
+        self.cause = cause
+        message = str(cause).rstrip() or type(cause).__name__
+        super().__init__(
+            f"{message}\n{path} still has files from this create. Nothing in it "
+            "was deleted, because you may have saved files there meanwhile. "
+            "Empty it, then try again."
+        )
+
+
+def _destination_taken(path: Path, with_fork_script: bool) -> DestinationExistsError:
+    if not with_fork_script:  # an empty directory is refused too
+        return DestinationExistsError(
+            f"Destination path already exists: {path}. Without a fork script, "
+            "use a path that doesn't exist yet."
+        )
+    return DestinationExistsError(
+        f"Destination path already exists and is not an empty directory: {path}. "
+        "Use a new or empty directory. If an earlier create failed and left "
+        "files there, empty it, then try again."
+    )
+
+
 def parse_fork_script(fork_command: str) -> str:
     """Return the relative script path from an allowlisted fork command.
 
@@ -127,6 +166,40 @@ def _fork_script_argv(
     return [str(resolved), str(dest_path), agent_name]
 
 
+def _can_create_at(path: Path, with_fork_script: bool) -> bool:
+    """Whether an agent can be created at *path* without touching user files.
+
+    An existing empty directory is accepted only with a fork script, which fills
+    it itself (the template's ``fork.sh`` accepts one). Without a fork script the
+    clone would have to be moved in entry by entry, and that can overwrite a
+    file the user saves there meanwhile (gptme/gptme#8187).
+    """
+    try:
+        if not path.exists():
+            return True
+        return with_fork_script and path.is_dir() and not any(path.iterdir())
+    except OSError:  # can't be listed, so it may hold something
+        return False
+
+
+def _move_clone_to(clone: Path, path: Path) -> None:
+    """Move the finished clone to *path*, which must still be free.
+
+    Something can be made at *path* after the last check. ``shutil.move`` would
+    nest the clone into a directory made there, and history set up afterwards
+    would commit the files in it (gptme/gptme#8187). ``os.rename`` refuses a
+    file or a directory with files in it (on Windows anything that exists), so
+    what was made there is left as it is. POSIX does let it replace an empty
+    directory; nothing in it is lost then, since it is empty.
+    """
+    try:
+        os.rename(clone, path)
+    except OSError as e:
+        if os.path.lexists(path):
+            raise _destination_taken(path, with_fork_script=False) from e
+        raise WorkspaceError(f"Failed to move the workspace to {path}: {e}") from e
+
+
 def create_workspace_from_template(
     path: Path,
     agent_name: str,
@@ -144,7 +217,10 @@ def create_workspace_from_template(
     to customize it for the new agent.
 
     Args:
-        path: Destination path for the workspace
+        path: Destination path for the workspace. With a fork command it may
+            be an existing empty directory, which is then filled in place: the
+            fork script gets it as it is, and a failed create deletes nothing
+            in it. Without a fork command it must not exist.
         agent_name: Name of the agent
         template_repo: Git URL of the template repository
         template_branch: Branch to clone
@@ -165,8 +241,9 @@ def create_workspace_from_template(
     """
     path = Path(path).expanduser().resolve()
 
-    if path.exists():
-        raise WorkspaceError(f"Destination path already exists: {path}")
+    with_fork_script = bool(fork_command)
+    if not _can_create_at(path, with_fork_script):
+        raise _destination_taken(path, with_fork_script)
 
     # Validate before cloning so a rejected payload never reaches subprocess.
     fork_script: str | None = None
@@ -184,6 +261,8 @@ def create_workspace_from_template(
     claim = path.with_name(f".{path.name}.creating")
     claimed = False
     owns_path = False
+    keep_dir = False  # the user made the directory, and may be working in it
+    reported = False  # the caller got a PartialCreateError
     try:
         # Clone template repository
         clone_cmd = [GIT_CMD, "clone"]
@@ -216,7 +295,7 @@ def create_workspace_from_template(
         # destination meanwhile. Theirs is not ours to write to or clean up, so
         # claim it first: mkdir succeeds for only one of several creates. The
         # claim is a directory beside the destination, because a fork script may
-        # refuse a destination that exists.
+        # refuse a destination that exists (the template's accepts an empty one).
         path.parent.mkdir(parents=True, exist_ok=True)
         try:
             claim.mkdir()
@@ -225,12 +304,13 @@ def create_workspace_from_template(
                 f"Another create for {path} is running. If not, remove {claim}"
             ) from None
         claimed = True
-        if path.exists():
-            raise WorkspaceError(f"Destination path already exists: {path}")
-        owns_path = True
+        if not _can_create_at(path, with_fork_script):
+            raise _destination_taken(path, with_fork_script)
 
         # Run the allowlisted template fork script if provided
         if fork_script:
+            keep_dir = path.exists()  # the script fills it in place
+            owns_path = True
             argv = _fork_script_argv(fork_script, path, agent_name, temp_dir)
             logger.info(f"Running fork command: {argv}")
 
@@ -253,26 +333,45 @@ def create_workspace_from_template(
             if result.returncode != 0:
                 error_msg = result.stderr.decode() or result.stdout.decode()
                 raise WorkspaceError(f"Fork command failed: {error_msg}")
+            # Merge project config with template config
+            _merge_project_config(path, agent_name, project_config)
         else:
-            # No fork command - move the clone and create clean git history
-            # (without this, the full template repo history would be included)
-            shutil.move(str(temp_dir), str(path))
-            _replace_template_strings(path, agent_name)
-            _reset_git_history(path, agent_name)
-
-        # Merge project config with template config
-        _merge_project_config(path, agent_name, project_config)
+            # No fork command - finish the workspace in the clone, with clean
+            # git history (without this, the full template repo history would
+            # be included), and only then move it to the destination.
+            _replace_template_strings(temp_dir, agent_name)
+            _reset_git_history(temp_dir, agent_name)
+            _merge_project_config(temp_dir, agent_name, project_config)
+            _move_clone_to(temp_dir, path)
+            owns_path = True
 
         _success = True
         return path
 
-    except subprocess.TimeoutExpired as e:
-        raise WorkspaceError(f"Operation timed out: {e}") from e
+    except Exception as e:
+        err: Exception = e
+        if isinstance(e, subprocess.TimeoutExpired):
+            err = WorkspaceTimeoutError(f"Operation timed out: {e}")
+        if keep_dir and not _can_create_at(path, with_fork_script=True):
+            # Tell the caller (the API returns only the error), not just the log.
+            reported = True
+            err = PartialCreateError(path, err)
+        if err is e:
+            raise
+        raise err from e
     finally:
         # The fork script copies out of the clone, so the clone is left over
         # after a successful run too.
         shutil.rmtree(temp_root, ignore_errors=True)
-        if owns_path and not _success and path.exists():
+        if keep_dir and not _success:
+            # The user may have put files there meanwhile, so delete nothing.
+            # An interrupt (Ctrl-C, Stop) gets no PartialCreateError, so log it.
+            if not reported and not _can_create_at(path, with_fork_script=True):
+                logger.warning(
+                    f"{path} has files from the failed create. "
+                    "Empty it before you try again."
+                )
+        elif owns_path and not _success and path.exists():
             # If a step failed after something was written to the destination,
             # clean up the partially-created workspace so callers can retry
             # without hitting "Destination path already exists".

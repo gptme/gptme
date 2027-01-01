@@ -58,14 +58,15 @@ from gptme.llm.models import (
     RECOMMENDED_MODELS,
     Provider,
     _apply_model_filters,
-    _get_models_for_provider,
     get_default_model,
     get_model,
     get_recommended_model,
     set_default_model,
 )
-from gptme.llm.models.types import is_custom_provider
+from gptme.llm.models.listing import _fetch_models_parallel
+from gptme.llm.models.types import CustomProvider, is_custom_provider
 from gptme.llm.oauth_signin import raise_if_cancelled
+from gptme.llm.provider_plugins import discover_provider_plugins
 from gptme.llm.recovery import restore_provider_reason
 from gptme.llm.validate import (
     ApiKeyValidationStatus,
@@ -456,8 +457,7 @@ def _validate_model_input(model: str, expected_provider: str | None = None) -> s
         raise ValueError("model must be fully qualified as provider/model")
 
     provider, model_name = trimmed_model.split("/", 1)
-    if provider not in PROVIDERS:
-        raise ValueError(f"Unknown provider: {provider}")
+    get_provider_from_model(trimmed_model)  # custom and plugin providers count too
     if not model_name.strip():
         raise ValueError("model must include a model name after the provider prefix")
     if expected_provider and provider != expected_provider:
@@ -1581,9 +1581,11 @@ def api_sessions_list():
 
     Returns a snapshot of all in-memory sessions with basic metadata useful
     for the admin panel (session ID, conversation ID, model, message count,
-    generating status, elapsed time).
+    generating status, elapsed time). ``running_job_since`` is the start of the
+    newest shell command still running in the background, or null.
     """
     from ..dirs import get_logs_dir
+    from ..tools.shell_background import running_job_since
     from .api_v2_sessions import SessionManager
 
     now = datetime.now(tz=timezone.utc)
@@ -1608,6 +1610,8 @@ def api_sessions_list():
         if session.generating and session.generating_since:
             elapsed_seconds = (now - session.generating_since).total_seconds()
 
+        job_since = running_job_since(conversation_id) if conversation_id else None
+
         result.append(
             {
                 "id": session_id,
@@ -1618,6 +1622,11 @@ def api_sessions_list():
                 "elapsed_seconds": elapsed_seconds,
                 "created_at": session.created_at.isoformat(),
                 "last_activity": session.last_activity.isoformat(),
+                "running_job_since": (
+                    datetime.fromtimestamp(job_since, tz=timezone.utc).isoformat()
+                    if job_since is not None
+                    else None
+                ),
             }
         )
 
@@ -4514,9 +4523,23 @@ def api_models():
     if is_proxy:
         providers_to_check = cast(list[Provider], ["openai", "anthropic", "openrouter"])
     else:
-        providers_to_check = cast(list[Provider], PROVIDERS)
-    for provider in providers_to_check:
-        provider_models = _get_models_for_provider(provider, dynamic_fetch=True)
+        # Then [[providers]] from the config and installed provider plugins
+        added = [custom.name for custom in config.user.providers]
+        added += [plugin.name for plugin in discover_provider_plugins()]
+        providers_to_check = [
+            *cast(list[Provider], PROVIDERS),
+            *(
+                CustomProvider(name)
+                for name in dict.fromkeys(added)
+                if name not in PROVIDERS
+            ),
+        ]
+    # In parallel, so that one server that is down doesn't hold up the others.
+    for provider, provider_models in zip(
+        providers_to_check,
+        _fetch_models_parallel(providers_to_check, dynamic_fetch=True),
+        strict=True,
+    ):
         models = _apply_model_filters(provider_models, include_deprecated=False)
         if provider == "openrouter":
             # Curate discovery without dropping explicit saved MiniMax choices.
@@ -4534,8 +4557,9 @@ def api_models():
         models_data.extend(
             {
                 "id": model.full,
-                "provider": model.provider,
-                "model": model.model,
+                # A custom provider's model has its name in the model field.
+                "provider": model.provider_key,
+                "model": model.full.removeprefix(f"{model.provider_key}/"),
                 "context": model.context,
                 "max_output": model.max_output,
                 "context_budget": model.context_budget,

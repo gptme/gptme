@@ -92,29 +92,120 @@ def test_partial_text_is_discarded_and_preview_reset(monkeypatch):
     assert not recovery.recovery_active()
 
 
-def test_native_tool_break_must_drain_before_return(monkeypatch):
-    # Real native parsing/detection; execute callbacks are never invoked by reply.
+CALL = '@shell(call_first): {"command": "echo first"}'
+REPLAYED = '@shell(call_second): {"command": "echo second"}'
+
+
+def reply_with_lost_tail(monkeypatch, error, first=CALL):
+    """reply() breaks at the call in ``first``; reading the rest raises ``error``."""
     from gptme.tools import init_tools
     from gptme.tools.base import set_tool_format
 
     set_tool_format("tool")
     tools = init_tools(allowlist=["shell"])
+    calls, closed = install_stream(monkeypatch, [[first, error], [REPLAYED]])
+    result = llm.reply([Message("user", "tool")], MODEL, stream=True, tools=tools)
+    return result, calls, closed
+
+
+def openai_connection_error():
+    from openai import APIConnectionError
+
+    return APIConnectionError(request=httpx2.Request("POST", "http://test/v1"))
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        httpx.RemoteProtocolError("cut"),
+        httpx.ReadTimeout("stalled"),
+        httpx2.ReadError("cut"),
+        requests.exceptions.ChunkedEncodingError("cut"),
+        openai_connection_error(),
+    ],
+    ids=lambda e: type(e).__module__.split(".")[0] + "." + type(e).__name__,
+)
+def test_connection_lost_after_a_complete_call_keeps_it(monkeypatch, caplog, error):
+    """What follows the call is dropped anyway, so losing it costs no new request."""
+    result, calls, closed = reply_with_lost_tail(monkeypatch, error)
+    assert result.content == CALL
+    assert len(calls) == 1 and closed == [0]
+    # The final usage event was in the lost part: none is made up.
+    assert result.metadata is not None
+    assert result.metadata["model"] == MODEL and "usage" not in result.metadata
+    assert "keeping the reply" in caplog.text
+
+
+def test_connection_lost_after_an_invented_result_keeps_the_reply(monkeypatch):
+    """The text from the invented result on is dropped too, received or not."""
+    from gptme.tools import init_tools
+    from gptme.tools.base import set_tool_format
+
+    monkeypatch.setenv("GPTME_BREAK_ON_TOOLUSE", "0")
+    set_tool_format("markdown")
+    tools = init_tools(allowlist=["shell"])
+    call = "```shell\necho hi\n"
     calls, closed = install_stream(
         monkeypatch,
         [
-            [
-                '@shell(call_bad): {"command": "unsafe"}',
-                httpx.RemoteProtocolError("drain failed"),
-            ],
-            ['@shell(call_good): {"command": "safe"}'],
+            [call, "```Ran command: `echo hi`\n", httpx.ReadError("cut")],
+            ["replayed"],
         ],
     )
     result = llm.reply([Message("user", "tool")], MODEL, stream=True, tools=tools)
-    assert "safe" in result.content and "unsafe" not in result.content
-    assert [use.call_id for use in llm.ToolUse.iter_from_content(result.content)] == [
-        "call_good"
-    ]
+    assert result.content.startswith(call) and "Ran command" not in result.content
+    assert len(calls) == 1 and closed == [0]
+
+
+def responses_error():
+    from gptme.llm.openai_responses import ResponsesStreamError
+
+    return ResponsesStreamError.from_error("response.failed", {"code": "server_error"})
+
+
+def test_provider_failure_after_a_complete_call_still_replays(monkeypatch):
+    """The provider said that this generation failed: its call must not run."""
+    result, calls, closed = reply_with_lost_tail(monkeypatch, responses_error())
+    assert result.content == REPLAYED
     assert len(calls) == 2 and closed == [0, 1]
+
+
+def test_other_error_after_a_complete_call_is_raised(monkeypatch):
+    with pytest.raises(ValueError, match="bug"):
+        reply_with_lost_tail(monkeypatch, ValueError("bug"))
+
+
+def test_connection_lost_inside_a_call_still_replays(monkeypatch):
+    result, calls, _ = reply_with_lost_tail(
+        monkeypatch, httpx.RemoteProtocolError("cut"), first=CALL[:-2]
+    )
+    assert result.content == REPLAYED and len(calls) == 2
+
+
+def test_cancel_after_a_complete_call_does_not_keep_it(monkeypatch):
+    """A cancel can cut the connection itself; that must not run the call."""
+    from gptme.llm import request_cancel
+
+    monkeypatch.setattr(request_cancel, "request_aborted", lambda: True)
+    with pytest.raises(request_cancel.RequestAborted):
+        reply_with_lost_tail(monkeypatch, httpx.ReadError("cut"))
+
+
+def test_stop_after_a_complete_call_does_not_keep_it(monkeypatch):
+    class Stopped(Exception):
+        pass
+
+    checks: list[int] = []
+
+    def gate():
+        checks.append(1)
+        # reply() and the first attempt pass; the Stop lands during the stream.
+        if len(checks) > 2:
+            raise Stopped
+
+    with recovery.generation_gate(gate), pytest.raises((Stopped, httpx.ReadError)):
+        reply_with_lost_tail(monkeypatch, httpx.ReadError("cut"))
+    assert len(checks) > 2
 
 
 @pytest.mark.parametrize(

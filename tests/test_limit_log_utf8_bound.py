@@ -74,14 +74,15 @@ def test_bound_is_upper_bound_of_token_count():
         assert len_tokens(log, "gpt-4") <= reduce_mod._utf8_bound(log)
 
 
-def test_lone_surrogate_raises_like_exact_counting():
-    """Master's len_tokens raises on lone surrogates; the bound must not hide that."""
+def test_lone_surrogate_matches_exact_counting():
+    """Both the UTF-8 byte bound and exact counting accept lone surrogates."""
     model = get_model("openai/gpt-4o")
     log = [Message("system", "sys"), Message("user", "bad \udcff byte")]
     with patch("gptme.llm.models.get_default_model", return_value=model):
-        assert _outcome(lambda: reduce_mod.limit_log(log)) == _outcome(
-            lambda: _exact_limit_log(log)
-        )
+        fast = reduce_mod.limit_log(log)
+        exact = _exact_limit_log(log)
+        assert [id(m) for m in fast] == [id(m) for m in log]
+        assert [id(m) for m in fast] == [id(m) for m in exact]
 
 
 def test_fitting_log_does_not_load_tokenizer(tmp_path):

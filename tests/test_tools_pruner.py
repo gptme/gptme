@@ -47,5 +47,5 @@ def test_plan_tool_output_prune_skips_full_output_requests(monkeypatch):
 def test_parse_ranges_rejects_booleans():
     assert _parse_ranges('{"ranges": [[true, 2]]}', 5) is None
     assert _parse_ranges('{"ranges": [[1, true]]}', 5) is None
-    assert _parse_ranges('{"ranges": [[false, true]]}', 5) is None
+    assert _parse_ranges('{"ranges": [[true, true]]}', 5) is None
     assert _parse_ranges('{"ranges": [[true, 2], [3, 4]]}', 5) == [(3, 4)]

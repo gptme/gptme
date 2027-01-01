@@ -6,7 +6,6 @@ The records live in the conversation's own log directory
 that this conversation has changed.
 """
 
-import difflib
 import logging
 import re
 from pathlib import Path
@@ -31,7 +30,6 @@ logger = logging.getLogger(__name__)
 file_history_api = flask.Blueprint("file_history_api", __name__)
 
 _TURN_ID = re.compile(r"\d{8}T\d{12}")
-_MAX_DIFF_BYTES = 200_000
 _MAX_DIFF_LINES = 400
 
 
@@ -82,26 +80,9 @@ def _display(path: Path, workspace: Path) -> str:
 
 
 def _diff(logdir: Path, turn: str, path: Path) -> str | None:
-    """Diff from the kept version to the file now; None if not text or not readable."""
-    try:
-        before = file_history.kept_bytes(logdir, turn, path)
-        try:
-            with file_history.open_regular(path) as f:
-                after = f.read(_MAX_DIFF_BYTES + 1)
-        except FileNotFoundError:
-            after = b""
-        if max(len(before), len(after)) > _MAX_DIFF_BYTES or b"\0" in before + after:
-            return None
-        lines = difflib.unified_diff(
-            before.decode().splitlines(),
-            after.decode().splitlines(),
-            "before",
-            "after",
-            lineterm="",
-        )
-        return "\n".join(list(lines)[:_MAX_DIFF_LINES])
-    except (OSError, KeyError, ValueError):  # one lost copy must not hide the others
-        return None
+    """The first lines of the diff from the kept version to the file now."""
+    lines = file_history.diff_lines(logdir, turn, path)
+    return None if lines is None else "\n".join(lines[:_MAX_DIFF_LINES])
 
 
 def _turn_changes(

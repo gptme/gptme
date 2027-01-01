@@ -364,7 +364,10 @@ def test_metadata_link_is_reanchored_before_installation(
     assert ok, msg
     installed = skills / (override or "bar")
     assert (installed / "SKILL.md").resolve().is_relative_to(installed)
-    assert (installed / "SKILL.md").read_text() == skill_md("bar")
+    expected = f'"{override}"' if override else "bar"
+    assert (installed / "SKILL.md").read_text() == skill_md("bar").replace(
+        "name: bar", f"name: {expected}", 1
+    )
     assert host.read_text() == skill_md("host-secret")
 
 

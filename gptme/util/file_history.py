@@ -13,6 +13,7 @@ them instead of pretending they were taken back.
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import logging
@@ -36,6 +37,7 @@ HISTORY_DIR = "file-history"
 MAX_FILE_BYTES = 20 * 1024 * 1024
 MAX_CONVERSATION_BYTES = 200 * 1024 * 1024
 MAX_AGE_SECONDS = 14 * 24 * 3600
+MAX_DIFF_BYTES = 200_000
 
 
 def open_regular(path: Path) -> BinaryIO:
@@ -93,6 +95,29 @@ def turns_of_tail(messages, n: int) -> tuple[list[str], tuple[str, int] | None]:
         i, turn = before[-1]
         partial = (turn, len(messages) - i)
     return whole, partial
+
+
+def turn_compacted_away(history, removed) -> tuple[str, int] | None:
+    """The turn that ``removed`` belongs to when the view no longer has its start.
+
+    ``removed`` are messages of a compacted view. Returns the turn's id and where
+    the first of them is in ``history``; None if ``history`` has none of them.
+    """
+    from .content import is_message_command
+
+    # Matched from the end: messages from before gptme stored timestamps share one.
+    start = len(history)
+    for m in reversed(removed):
+        for i in range(start - 1, -1, -1):
+            if (history[i].role, history[i].timestamp) == (m.role, m.timestamp):
+                start = i
+                break
+    if start == len(history):
+        return None
+    for m in reversed(history[: start + 1]):
+        if m.role == "user" and not is_message_command(m.content):
+            return m.timestamp.strftime("%Y%m%dT%H%M%S%f"), start
+    return None
 
 
 # One plain git command that only reads; anything chained or redirected is not.
@@ -517,6 +542,30 @@ def kept_bytes(logdir: Path, turn: str, path: Path) -> bytes:
     turn_dir = Path(logdir) / HISTORY_DIR / turn
     entry = _load(turn_dir)["files"][str(path)]
     return (turn_dir / entry["blob"]).read_bytes() if entry["existed"] else b""
+
+
+def diff_lines(logdir: Path, turn: str, path: Path) -> list[str] | None:
+    """Diff from the kept version to the file now; None if not text or not readable."""
+    try:
+        before = kept_bytes(logdir, turn, path)
+        try:
+            with open_regular(path) as f:
+                after = f.read(MAX_DIFF_BYTES + 1)
+        except FileNotFoundError:
+            after = b""
+        if max(len(before), len(after)) > MAX_DIFF_BYTES or b"\0" in before + after:
+            return None
+        return list(
+            difflib.unified_diff(
+                before.decode().splitlines(),
+                after.decode().splitlines(),
+                "before",
+                "after",
+                lineterm="",
+            )
+        )
+    except (OSError, KeyError, ValueError):  # one lost copy must not hide the others
+        return None
 
 
 def _restore(path: Path, data: bytes, mode: int) -> None:

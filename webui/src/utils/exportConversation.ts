@@ -405,14 +405,24 @@ function filterAssistantContent(
   return out.join('');
 }
 
+/**
+ * The visible messages to export. Tool results are visible `system` messages, as
+ * are gptme's own notices; the system prompt is hidden. Only demo conversations
+ * have the role `tool`.
+ */
 export function getExportableMessages(
   messages: Message[],
   options?: Pick<ExportMarkdownOptions, 'includeSystem' | 'includeTools'>
 ): Message[] {
   const { includeSystem = false, includeTools = true } = options ?? {};
+  const firstNonSystem = messages.findIndex((msg) => msg.role !== 'system');
+  const start = firstNonSystem === -1 ? messages.length : firstNonSystem;
   return messages.filter(
-    (msg) =>
-      !msg.hide && (includeSystem || msg.role !== 'system') && (includeTools || msg.role !== 'tool')
+    (msg, i) =>
+      !msg.hide &&
+      (i >= start || includeSystem) &&
+      (msg.role !== 'system' || includeSystem || includeTools) &&
+      (msg.role !== 'tool' || includeTools)
   );
 }
 

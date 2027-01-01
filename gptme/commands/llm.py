@@ -245,9 +245,9 @@ def cmd_model(ctx: CommandContext) -> "Generator[Message, None, None]":
 
 @command("models")
 def cmd_models(ctx: CommandContext) -> None:
-    """List available models."""
+    """List available models, of one provider if named."""
     ctx.manager.undo(1, quiet=True)
-    _print_available_models()
+    _print_available_models(ctx.args[0] if ctx.args else None)
 
 
 def _complete_tools(partial: str, _prev_args: list[str]) -> list[tuple[str, str]]:
@@ -647,8 +647,10 @@ def cmd_tokens(ctx: CommandContext) -> None:
     )
 
     session = gather_session_costs()
-    conversation = gather_conversation_costs(ctx.manager.log.messages)
-    per_step = gather_per_step_costs(ctx.manager.log.messages)
+    # Not .log: after a compaction, that is a summary and what came after it.
+    messages = ctx.manager.history_log.messages
+    conversation = gather_conversation_costs(messages)
+    per_step = gather_per_step_costs(messages)
     display_costs(session, conversation, per_step=per_step)
 
 
@@ -785,8 +787,8 @@ def cmd_btw(ctx: CommandContext) -> None:
         print(_answer_without_thinking(answer.content))
 
 
-def _print_available_models() -> None:
-    """Print all available models from all providers."""
+def _print_available_models(provider: str | None = None) -> None:
+    """Print the available models of all providers, or of ``provider``."""
     from ..llm.models import list_models  # fmt: skip
 
-    list_models(dynamic_fetch=True)
+    list_models(provider_filter=provider, dynamic_fetch=True)

@@ -53,8 +53,10 @@ def _env_key_source(config: "Config", env_var: str) -> str | None:
     """Where ``config.get_env(env_var)`` found the key, or None if it is not set.
 
     Same layers in the same order: ``GPTME_<KEY>`` and ``<KEY>`` are both env
-    names, and the config files are always read under the bare key.
+    names. The config files can use either too, and are reported by the bare one.
     """
+    from ..config.env_table import env_table_get
+
     bare = env_var.removeprefix("GPTME_")
     layers = (
         (config.env_overrides.get(bare), f"{bare} in this session's settings"),
@@ -64,14 +66,14 @@ def _env_key_source(config: "Config", env_var: str) -> str | None:
         ),
         (os.environ.get(bare), f"the {bare} environment variable"),
         (
-            config.chat and config.chat.env.get(bare),
+            config.chat and env_table_get(config.chat.env, bare),
             f"{bare} in this conversation's config",
         ),
         (
-            config.project and config.project.env.get(bare),
+            config.project and env_table_get(config.project.env, bare),
             f"{bare} in this project's gptme.toml",
         ),
-        (config.user.env.get(bare), f"{bare} in your gptme config"),
+        (env_table_get(config.user.env, bare), f"{bare} in your gptme config"),
     )
     return next((source for value, source in layers if value), None)
 

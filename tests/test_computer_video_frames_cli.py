@@ -22,9 +22,9 @@ def _make_fake_ffmpeg(out_dir: Path, n_frames: int = 3):
 
     def fake_run(cmd, **kwargs):
         # Determine output dir from the pattern argument (last arg)
-        pattern = cmd[-1]  # e.g. /tmp/gptme-video-frames-xxx/frame_%04d.png
+        pattern = cmd[-1]  # e.g. <out_dir>/.video-frames-xxx/frame_%04d.png
         out = Path(pattern).parent
-        assert out == out_dir, f"ffmpeg writing to {out}, expected {out_dir}"
+        assert out.parent == out_dir, f"ffmpeg writing to {out}, not in {out_dir}"
         for i in range(1, n_frames + 1):
             (out / f"frame_{i:04d}.png").write_bytes(
                 b"\x89PNG\r\n\x1a\n" + b"\x00" * 50
@@ -177,6 +177,64 @@ class TestVideoFramesCmd:
         assert result.exit_code != 0
         assert "ffmpeg failed" in result.output
 
+    @pytest.mark.parametrize("reuse", [True, False])
+    def test_failed_run_leaves_no_trace(self, tmp_path, reuse):
+        """It keeps an earlier run's frames, and no empty folder stays behind."""
+        video = tmp_path / "rec.mp4"
+        video.write_bytes(b"fake-mp4")
+        out_dir = tmp_path / "frames"
+        out_dir.mkdir()
+        (out_dir / "frame_0001.png").write_bytes(b"earlier")
+        before = sorted(tmp_path.rglob("*"))
+
+        def fake_run(cmd, **kwargs):
+            # Half done when it fails.
+            Path(cmd[-1]).with_name("frame_0001.png").write_bytes(b"partial")
+            raise subprocess.CalledProcessError(1, cmd, b"", b"bad \xff data")
+
+        with (
+            patch("shutil.which", return_value="/usr/bin/ffmpeg"),
+            patch("subprocess.run", side_effect=fake_run),
+            patch("tempfile.tempdir", str(tmp_path)),
+        ):
+            result = CliRunner().invoke(
+                video_frames_cmd,
+                [str(video), *(["-o", str(out_dir)] if reuse else [])],
+            )
+
+        assert result.exit_code == 1
+        assert "bad" in result.output
+        assert sorted(tmp_path.rglob("*")) == before
+        assert (out_dir / "frame_0001.png").read_bytes() == b"earlier"
+
+    def test_unusable_output_dir_exits_with_error(self, tmp_path):
+        video = tmp_path / "rec.mp4"
+        video.write_bytes(b"fake-mp4")
+
+        with patch("shutil.which", return_value="/usr/bin/ffmpeg"):
+            result = CliRunner().invoke(
+                video_frames_cmd, [str(video), "-o", str(video)]
+            )
+
+        assert result.exit_code == 1
+        assert f"Error: cannot write to {video}" in result.output
+
+    def test_ffmpeg_killed_without_output_says_so(self, tmp_path):
+        video = tmp_path / "rec.mp4"
+        video.write_bytes(b"fake-mp4")
+
+        with (
+            patch("shutil.which", return_value="/usr/bin/ffmpeg"),
+            patch(
+                "subprocess.run",
+                side_effect=subprocess.CalledProcessError(-9, "ffmpeg", b"", b""),
+            ),
+        ):
+            result = CliRunner().invoke(video_frames_cmd, [str(video)])
+
+        assert result.exit_code == 1
+        assert "died with" in result.output
+
     def test_ffmpeg_timeout_exits_with_error(self, tmp_path):
         video = tmp_path / "rec.mp4"
         video.write_bytes(b"fake-mp4")
@@ -271,14 +329,6 @@ class TestVideoFramesCmd:
         video = tmp_path / "rec.mp4"
         video.write_bytes(b"fake-mp4")
 
-        created_dirs: list[Path] = []
-
-        def fake_mkdtemp(prefix=""):
-            d = tmp_path / "tmp-frames"
-            d.mkdir()
-            created_dirs.append(d)
-            return str(d)
-
         def fake_run(cmd, **kwargs):
             out = Path(cmd[-1]).parent
             (out / "frame_0001.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 50)
@@ -288,12 +338,14 @@ class TestVideoFramesCmd:
         with (
             patch("shutil.which", return_value="/usr/bin/ffmpeg"),
             patch("subprocess.run", side_effect=fake_run),
-            patch("tempfile.mkdtemp", side_effect=fake_mkdtemp),
+            patch("tempfile.tempdir", str(tmp_path)),
         ):
             result = runner.invoke(video_frames_cmd, [str(video)])
 
         assert result.exit_code == 0, result.output
-        assert len(created_dirs) == 1
+        (frame,) = tmp_path.glob("gptme-video-frames-*/frame_0001.png")
+        assert str(frame) in result.output
+        assert not list(tmp_path.glob(".video-frames-*"))
 
     @pytest.mark.parametrize("n_frames", [1, 5, 10])
     def test_json_count_matches_extracted_frames(self, tmp_path, n_frames):

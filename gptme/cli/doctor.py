@@ -2856,7 +2856,7 @@ def doctor(verbose: bool = False, output_json: bool = False, fix: bool = False) 
             if not selected_model.startswith(f"{provider}/"):
                 selected_model = f"{provider}/{selected_model}"
             save_default_model(selected_model)
-    except (KeyboardInterrupt, click.Abort):
+    except (KeyboardInterrupt, EOFError, click.Abort):
         click.echo("\nProvider repair cancelled.")
         return exit_code
     except Exception as exc:

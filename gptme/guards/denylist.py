@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from ._rm_targets import find_rm_of_everything
 from ._shell_heredoc import (
     _ANSI_C,
     _COMMENT,
@@ -54,17 +55,6 @@ deny_groups = [
     ),
     (
         [
-            # Root-equivalent operand: `/`, `/./`, `/..`, `//`, `/*`, `'/'`,
-            # `/""`. Quotes and `.`/`*` after `/` may repeat; a real path
-            # component such as `/tmp/foo` does not match.
-            r"rm\s+-rf\s+['\"]*(?:/(?:\.{1,2}|\*)?)+['\"]*(?:\s|$|[;&|)<>])",
-            r"sudo\s+rm\s+-rf\s+['\"]*(?:/(?:\.{1,2}|\*)?)+['\"]*(?:\s|$|[;&|)<>])",
-            r"rm\s+-rf\s+\*",
-        ],
-        "Destructive file operations are blocked. Specify exact paths and avoid operations that could delete system files or entire directories.",
-    ),
-    (
-        [
             r"chmod\s+-R\s+777",
             r"chmod\s+777",
         ],
@@ -78,6 +68,8 @@ deny_groups = [
         "Killing processes indiscriminately is blocked. Use `ps aux | grep <process-name>` to find specific PIDs and `kill <PID>` to terminate them safely.",
     ),
 ]
+
+_RM_REASON = "Destructive file operations are blocked. Specify exact paths and avoid operations that could delete system files or entire directories."
 
 # A pipe into a shell, or into a script interpreter. Whether the latter runs the
 # piped text depends on its arguments, see _interpreter_pipe_problem().
@@ -428,6 +420,10 @@ def is_denylisted(cmd: str) -> tuple[bool, str | None, str | None]:
                 ):
                     continue
                 return True, reason, match.group(0)
+
+    rm = find_rm_of_everything(cmd)
+    if rm is not None:
+        return True, _RM_REASON, rm
 
     for match in _INTERPRETER_PIPE_RE.finditer(cmd):
         if not match.lastgroup or _is_in_quoted_region(match.start(), safe_regions):

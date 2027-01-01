@@ -225,6 +225,14 @@ def tools_from_setting(
     return names
 
 
+def _place(chat: ChatConfig) -> tuple[Path | None, Path | None]:
+    """The resolved workspace and agent directory of ``chat``."""
+    return (
+        chat.workspace.resolve() if chat.workspace else None,
+        chat.agent.resolve() if chat.agent else None,
+    )
+
+
 def setup_config_from_cli(
     workspace: Path,
     logdir: Path,
@@ -658,6 +666,13 @@ def setup_config_from_cli(
     log_file = logdir / "conversation.jsonl"
     if cli_model_changed and log_file.exists() and log_file.stat().st_size > 0:
         config._cli_resume_undo = existing_chat_config
+    # The saved prompt carries the files of the workspace and agent it was made
+    # for; a resume elsewhere needs a replacement (logs without the stamp).
+    config._cli_resume_place_changed = (
+        _place(config.chat) != _place(existing_chat_config)
+        if existing_chat_config is not None
+        else None
+    )
     if existing_chat_config is not None:
         # The server leaves a defaulted format unsaved; name the one it used.
         config._cli_resume_saved_format = (

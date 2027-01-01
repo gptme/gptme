@@ -9,10 +9,14 @@ import functools
 import logging
 import os
 import platform as platform_module
+import threading
 import time
 from typing import Any
 
+from ._sound_cmd import stop_count
+
 log = logging.getLogger(__name__)
+_playback_lock = threading.Lock()
 
 
 @functools.cache
@@ -239,14 +243,19 @@ def convert_audio_to_float32(data: Any) -> Any:
     return data
 
 
-def play_with_sounddevice(data: Any, sample_rate: int, volume: float = 1.0):
+def play_with_sounddevice(
+    data: Any, sample_rate: int, volume: float = 1.0, stops: int | None = None
+):
     """Play audio data using sounddevice.
 
     Args:
         data: Audio data as numpy array
         sample_rate: Sample rate of the audio
         volume: Volume level (0.0 to 1.0)
+        stops: stop_count() from when work on this sound began, if that was earlier
     """
+    if stops is None:
+        stops = stop_count()
     libs = _load_audio_libs()
     if not libs:
         raise RuntimeError("sounddevice not available")
@@ -275,7 +284,10 @@ def play_with_sounddevice(data: Any, sample_rate: int, volume: float = 1.0):
             log.debug("Playing on system default device")
 
         # Play with timeout protection
-        sd.play(data, sample_rate, device=output_device)
+        with _playback_lock:
+            if stop_count() != stops:
+                return
+            sd.play(data, sample_rate, device=output_device)
 
         # Wait with timeout
         start_time = time.time()
@@ -303,10 +315,11 @@ def stop_sounddevice_audio():
     """Stop sounddevice audio playback."""
     libs = _load_audio_libs()
     if libs:
-        try:
-            libs["sd"].stop()
-        except Exception:
-            pass
+        with _playback_lock:
+            try:
+                libs["sd"].stop()
+            except Exception:
+                pass
 
 
 def load_wav_file(file_path):

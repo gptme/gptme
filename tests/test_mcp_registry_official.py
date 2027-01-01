@@ -342,7 +342,7 @@ def test_search_null_text_fields_never_render_none(
     }
 
     with patch("gptme.mcp.registry.requests.get", return_value=fake_resp):
-        results = reg.search_official_registry("x")
+        results = reg.search_official_registry("demo")
 
     assert len(results) == 1
     result = results[0]
@@ -361,7 +361,7 @@ def test_search_null_repository_url_is_empty() -> None:
     }
 
     with patch("gptme.mcp.registry.requests.get", return_value=fake_resp):
-        results = reg.search_official_registry("x")
+        results = reg.search_official_registry("demo")
 
     assert len(results) == 1
     assert results[0].repository == ""

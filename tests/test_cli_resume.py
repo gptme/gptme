@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 import time
-from pathlib import Path  # noqa: TC003
+from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
@@ -100,6 +102,80 @@ def test_list_sessions_empty_dir(tmp_path: Path):
     empty = tmp_path / "empty"
     empty.mkdir()
     assert _list_sessions(empty) == []
+
+
+def test_sessions_where_nothing_was_said_are_skipped(
+    populated_logs: tuple[Path, list[Path]], monkeypatch
+):
+    """A chat opened and closed again is newest, but there is no work in it."""
+    logs_dir, sessions = populated_logs
+    unused = logs_dir / "session-unused"
+    unused.mkdir()
+    log = unused / "conversation.jsonl"
+    log.write_text(json.dumps({"role": "system", "content": "You are gptme."}) + "\n")
+    later = time.time() + 60
+    os.utime(log, (later, later))
+
+    assert _list_sessions(logs_dir, n=None) == sessions
+    assert _list_sessions(logs_dir, n=1) == sessions[:1]
+
+    monkeypatch.setattr("gptme.cli.cmd_resume._get_logs_dir", lambda: logs_dir)
+    result = CliRunner().invoke(resume, [])
+    assert result.exit_code == 0, result.output
+    assert "Fix the bug in utils.py" in result.output
+
+
+@pytest.mark.parametrize("last", [0, 1, 2, 3, -1])
+def test_resume_index_after_skipping_startup_only_chats(
+    populated_logs: tuple[Path, list[Path]], monkeypatch: pytest.MonkeyPatch, last: int
+) -> None:
+    """The displayed indexes and --last count conversations, not log folders."""
+    logs_dir, sessions = populated_logs
+    for index, stamp in enumerate([time.time() + 60, time.time() - 5]):
+        unused = logs_dir / f"startup-only-{index}"
+        unused.mkdir()
+        log = unused / "conversation.jsonl"
+        log.write_text(json.dumps({"role": "system", "content": "Setup"}) + "\n")
+        os.utime(log, (stamp, stamp))
+    monkeypatch.setattr("gptme.cli.cmd_resume._get_logs_dir", lambda: logs_dir)
+    runner = CliRunner()
+    listed = runner.invoke(resume, ["--list", "--output", "json"])
+    assert listed.exit_code == 0, listed.output
+    records = json.loads(listed.output)
+    assert [record["session"] for record in records] == [str(s) for s in sessions]
+
+    result = runner.invoke(resume, ["--last", str(last), "--output", "json"])
+    if 0 <= last < len(sessions):
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["session"] == str(sessions[last])
+    else:
+        assert result.exit_code == 1, result.output
+        assert f"Only 3 session(s) available; requested index {last}." in result.output
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("role", ["user", "assistant", "tool", "system"])
+def test_resume_standalone_cold_import(tmp_path: Path, role: str) -> None:
+    """Run the installed entry point without pytest's pre-imported CLI modules."""
+    session = tmp_path / "session"
+    session.mkdir()
+    (session / "conversation.jsonl").write_text(
+        json.dumps({"role": role, "content": "A recorded turn"}) + "\n"
+    )
+    result = subprocess.run(
+        [str(Path(sys.executable).with_name("gptme-resume")), "--output", "json"],
+        env={**os.environ, "GPTME_LOGS_HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if role in ("user", "assistant"):
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout)["session"] == str(session)
+    else:
+        assert result.returncode == 1, result.stderr
+        assert "No sessions found" in result.stderr
 
 
 def test_session_name_from_config(tmp_path: Path):
