@@ -159,6 +159,33 @@ def test_list_in_a_cell_and_a_note(tmp_path: Path) -> None:
     assert lines[-2:] == ["[^1]: 1. first", "2. second"]
 
 
+@pytest.mark.parametrize("kind", ["footnote", "endnote", "comment"])
+@pytest.mark.parametrize("continuation", ["continue-numbering", "continue-list"])
+@pytest.mark.parametrize("inner_continues", [False, True])
+def test_note_lists_do_not_change_body_continuation(
+    tmp_path: Path, kind: str, continuation: str, inner_continues: bool
+) -> None:
+    more = 'text:style-name="L"'
+    if inner_continues:
+        more += ' text:continue-numbering="true"'
+    inner = _list("inside", more=more)
+    if kind == "comment":
+        note = f"<office:annotation>{inner}</office:annotation>"
+    else:
+        note = (
+            f'<text:note text:note-class="{kind}"><text:note-body>'
+            f"{inner}</text:note-body></text:note>"
+        )
+    value = "true" if continuation == "continue-numbering" else "body"
+    body = _list(
+        "a", f"<text:p>b{note}</text:p>", more='text:style-name="L" xml:id="body"'
+    ) + _list("c", more=f'text:style-name="L" text:{continuation}="{value}"')
+    lines = _lines(tmp_path, body, _CLAUSES)
+    marker = {"footnote": "1", "endnote": "e1", "comment": "c1"}[kind]
+    assert lines[:3] == ["1. a", f"2. b[^{marker}]", "3. c"]
+    assert lines[-1].endswith(": 1. inside")
+
+
 def test_numbers_in_page_headers_are_their_own(tmp_path: Path) -> None:
     shared = (
         f"<office:automatic-styles>{_CLAUSES}</office:automatic-styles>"
@@ -308,6 +335,26 @@ def test_comments_of_a_sheet_name_their_cell(tmp_path: Path) -> None:
     assert lines[-5:] == [
         *("[Comments]", "AB5 (500): Eva: Too high", "Ask Bo"),
         *("A6: Eva: Too high", "Ask Bo"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "<text:p>Too</text:p><text:p>high</text:p>",
+        "<text:p>Too<text:line-break/>high</text:p>",
+        _list("Too", "high"),
+    ],
+)
+def test_sheet_comment_cell_label_stays_on_one_line(tmp_path: Path, value: str) -> None:
+    body = (
+        '<table:table table:name="Budget"><table:table-row><table:table-cell>'
+        f"{value}{_COMMENT}</table:table-cell></table:table-row></table:table>"
+    )
+    lines = _lines(tmp_path, body, kind="spreadsheet")
+    assert lines[lines.index("[Comments]") + 1 :] == [
+        "A1 (Too high): Eva: Too high",
+        "Ask Bo",
     ]
 
 

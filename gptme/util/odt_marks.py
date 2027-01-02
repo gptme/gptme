@@ -171,6 +171,10 @@ def odt_numberer(
                     visit(child)
 
         def visit(el: ET.Element) -> None:
+            if el is not root and _local(el.tag) in ("note", "annotation"):
+                # Notes and comments have their own lists and outline counters.
+                number(el)
+                return
             for child in el:
                 kind = _local(child.tag)
                 if kind == "list":
@@ -326,7 +330,7 @@ def ods_comments(
             if found and col < max_columns:
                 # Columns are letters that count like a list: Z, AA, AB.
                 where = f"{_shown(col + 1, _Level(fmt='upperLetter'))}{row + 1}"
-                if value := text_of(cell).strip()[:100]:
+                if value := _one_line(text_of(cell).strip()[:100]):
                     where += f" ({value})"
                 comments += [(where, odf_comment(el, text_of)) for el in found]
             col += _number(cell, "number-columns-repeated", 1)
