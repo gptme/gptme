@@ -1293,11 +1293,14 @@ def test_a_change_to_the_profiles_list_applies_to_the_tools_before_it(
 
 
 @pytest.mark.parametrize(
-    ("typed", "change"),
-    [("read", "+todo"), ("read,save,shell", "-shell")],
+    ("typed", "change", "expected"),
+    [
+        ("read", "+todo", ["read", "todo"]),
+        ("read,save,shell", "-shell", ["read", "save"]),
+    ],
 )
-def test_cli_resume_relative_change_is_not_applied_to_the_profile_for_a_typed_list(
-    tmp_path, typed, change
+def test_cli_resume_relative_change_is_applied_to_a_typed_list_not_to_the_profile(
+    tmp_path, typed, change, expected
 ):
     """A list typed with the profile is the user's, not the profile's own.
 
@@ -1313,7 +1316,7 @@ def test_cli_resume_relative_change_is_not_applied_to_the_profile_for_a_typed_li
 
     resumed = _run_cli(tmp_path, "again", tools=change)
     assert resumed.returncode == 0, resumed.stderr
-    assert _saved(logdir)["tools"] == [change]
+    assert _saved(logdir)["tools"] == expected
     assert "profile_tool_spec" not in _saved(logdir)
 
 
