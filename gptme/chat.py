@@ -1173,6 +1173,7 @@ def _trigger_turn_post(manager: "LogManager", *, interrupted: bool = False) -> N
     Note: pre-commit checks and autocommit are now handled by hooks. Hooks that
     take ``interrupted`` can skip slow work the user just stopped.
     """
+    user_stopped = _ended_on_user_interrupt(manager.log)
     if post_msgs := trigger_hook(
         HookType.TURN_POST,
         manager=manager,
@@ -1180,6 +1181,10 @@ def _trigger_turn_post(manager: "LogManager", *, interrupted: bool = False) -> N
     ):
         for msg in post_msgs:
             manager.append(msg)
+    if user_stopped and not _ended_on_user_interrupt(manager.log):
+        # Compaction can replace the view or append a user-role checkpoint.
+        # Neither is permission to resume generation after Ctrl+C.
+        manager.append(Message("system", INTERRUPT_CONTENT))
     # Returning to the prompt acknowledges this turn, including hook output.
     manager.write(sync=True)
 
