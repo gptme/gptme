@@ -431,6 +431,16 @@ def get_profile(name: str) -> Profile | None:
     return BUILTIN_PROFILES.get(name)
 
 
+def is_read_only_profile(name: str | None) -> bool:
+    """Whether the profile saved with a conversation is read-only.
+
+    False without a profile, or when it no longer exists: the conversation then
+    goes on without one, as it does when the CLI resumes it.
+    """
+    profile = get_profile(name) if name else None
+    return bool(profile and profile.behavior.read_only)
+
+
 def list_profiles() -> dict[str, Profile]:
     """List all available profiles (built-in and user-defined).
 

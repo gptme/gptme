@@ -40,9 +40,17 @@ from ..init import init
 from ..llm.models import get_default_model, set_default_model
 from ..logmanager import LogManager, get_conversations
 from ..model_attestation import record_runtime_selection
+from ..profiles import is_read_only_profile
 from ..prompts import get_prompt, prompt_tools
 from ..session import SessionRegistry
-from ..tools import ToolUse, get_tools, set_tools
+from ..tools import (
+    ToolUse,
+    get_tools,
+    restrict_tools_for_read_only,
+    set_read_only_session,
+    set_tools,
+    with_direct_function_calls,
+)
 from ..tools.base import ToolFormat, ToolSpec, set_tool_format
 from ..tools.mcp_adapter import create_mcp_tools
 from ..util.auto_naming import generate_conversation_id
@@ -472,6 +480,8 @@ class GptmeAgent:
         # ACP host-supplied tools and their owned MCP clients. Host definitions
         # never enter persistent config or the process-global MCP registries.
         self._session_tools: dict[str, list[Any]] = {}
+        # Loaded conversations whose saved agent profile is read-only.
+        self._read_only_sessions: set[str] = set()
         self._session_tool_prompts: dict[str, list[Message]] = {}
         self._active_commands: set[str] = set()
         self._session_mcp_clients: dict[str, dict[str, Any]] = {}
@@ -1548,6 +1558,15 @@ class GptmeAgent:
         _PromptResponse = _check_acp_import(PromptResponse, "PromptResponse")
         return _PromptResponse(stop_reason="end_turn")
 
+    def _bind_session_tools(self, session_id: str) -> None:
+        """Use the session's tools, and its profile's read-only mark, in this task."""
+        if session_id in self._session_tools:
+            set_tools(self._session_tools[session_id])
+        elif self._tools is not None:
+            set_tools(self._tools)
+        # Also refuses write tools that /tools load would add during the chat.
+        set_read_only_session(session_id in self._read_only_sessions)
+
     def _follow_tool_format(
         self,
         session_id: str,
@@ -1569,6 +1588,10 @@ class GptmeAgent:
         # they must not get into the saved prompt.
         session_tools = get_tools()
         own_tools = self._tools or session_tools
+        if session_id in self._read_only_sessions:
+            own_tools = with_direct_function_calls(
+                restrict_tools_for_read_only(own_tools)
+            )
         reopened = session_id in self._session_tool_prompts
         try:
             if reopened:
@@ -1668,10 +1691,7 @@ class GptmeAgent:
         if effective_model:
             set_default_model(effective_model)
             record_runtime_selection(effective_model, "acp_runtime")
-        if session_id in self._session_tools:
-            set_tools(self._session_tools[session_id])
-        elif self._tools is not None:
-            set_tools(self._tools)
+        self._bind_session_tools(session_id)
 
         # Resend AvailableCommandsUpdate if not yet sent for this session.
         # Handles the case where the deferred task from new_session() hasn't run yet
@@ -2543,14 +2563,14 @@ class GptmeAgent:
             logger.warning("load_session: failed to load %s: %s", session_id[:16], e)
             return None
 
-        if not cwd:
-            try:
-                workspace = ChatConfig.from_logdir(
-                    logdir, create_workspace=False
-                ).workspace
-                cwd = str(workspace) if workspace else None
-            except Exception as e:
-                logger.debug("load_session: no ChatConfig for %s: %s", session_id, e)
+        read_only = False
+        try:
+            chat_config = ChatConfig.from_logdir(logdir, create_workspace=False)
+            read_only = is_read_only_profile(chat_config.agent_profile)
+            if not cwd and chat_config.workspace:
+                cwd = str(chat_config.workspace)
+        except Exception as e:
+            logger.debug("load_session: no ChatConfig for %s: %s", session_id, e)
 
         # Cancellation clears the model along with the session. Reapply the
         # workspace override before preparing tools or sending the open banner.
@@ -2564,11 +2584,15 @@ class GptmeAgent:
         if session_id in self._closing_sessions:
             await self._close_mcp_clients(list(session_clients.values()))
             return None
-        if injected_tools or session_clients:
-            self._session_tools[session_id] = [
-                *(self._tools or get_tools()),
-                *injected_tools,
-            ]
+        if injected_tools or session_clients or read_only:
+            session_tools = [*(self._tools or get_tools()), *injected_tools]
+            if read_only:
+                self._read_only_sessions.add(session_id)
+                session_tools = with_direct_function_calls(
+                    restrict_tools_for_read_only(session_tools)
+                )
+                injected_tools = [t for t in injected_tools if t in session_tools]
+            self._session_tools[session_id] = session_tools
             self._session_mcp_clients[session_id] = session_clients
         if injected_tools:
             # The saved prompt predates these tools. Add their descriptions to
@@ -2690,6 +2714,7 @@ class GptmeAgent:
         self._session_models.pop(session_id, None)
         self._last_chunk_role.pop(session_id, None)
         self._session_tools.pop(session_id, None)
+        self._read_only_sessions.discard(session_id)
         self._session_tool_prompts.pop(session_id, None)
         self._session_mcp_servers.pop(session_id, None)
         clients = list(self._session_mcp_clients.pop(session_id, {}).values())

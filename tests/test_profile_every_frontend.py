@@ -1,0 +1,180 @@
+"""A conversation's saved agent profile applies in every frontend, not only the CLI."""
+
+import asyncio
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from gptme.config import ChatConfig
+from gptme.dirs import get_logs_dir
+from gptme.message import Message
+from gptme.tools import (
+    clear_tools,
+    get_tools,
+    init_tools,
+    is_read_only_session,
+    load_tool,
+    set_read_only_session,
+)
+
+WRITERS = {"shell", "save", "patch", "append", "ipython"}
+
+
+@pytest.fixture(autouse=True)
+def reviewer_profile(tmp_path_factory, monkeypatch):
+    """A user profile that is read-only and names no tools."""
+    profiles = tmp_path_factory.mktemp("profiles")
+    (profiles / "reviewer.toml").write_text(
+        'name = "reviewer"\ndescription = "Reads only"\n[behavior]\nread_only = true\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("gptme.profiles.get_user_profiles_dir", lambda: profiles)
+    clear_tools()
+    yield
+    clear_tools()
+
+
+def _conversation(name: str, workspace: Path, profile: str | None) -> ChatConfig:
+    """Save a conversation the way the CLI leaves it behind."""
+    logdir = get_logs_dir() / name
+    logdir.mkdir(parents=True)
+    (logdir / "conversation.jsonl").write_text(
+        '{"role": "system", "content": "prompt", "timestamp": "2026-01-01T00:00:00"}\n',
+        encoding="utf-8",
+    )
+    config = ChatConfig(
+        _logdir=logdir,
+        workspace=workspace,
+        agent_profile=profile,
+        model="openai/gpt-4o",
+    )
+    config.save()
+    return ChatConfig.from_logdir(logdir)
+
+
+def _loaded() -> set[str]:
+    return {tool.name for tool in get_tools()}
+
+
+@pytest.mark.parametrize("tools", [None, ["read", "shell", "save", "patch"]])
+def test_server_step_keeps_profile_read_only(tmp_path, tools):
+    """Every server step and tool run goes through prepare_execution_environment."""
+    from gptme.executor import prepare_execution_environment
+
+    saved = _conversation("reviewed", tmp_path, "reviewer")
+    prepare_execution_environment(tmp_path, tools, saved, server=True)
+    assert "read" in _loaded()
+    assert not _loaded() & WRITERS
+    with pytest.raises(ValueError, match="read-only session"):
+        load_tool("shell", allow_required=True)
+
+    # A reused server thread must not restrict the next conversation.
+    other = _conversation("ordinary", tmp_path, None)
+    prepare_execution_environment(tmp_path, tools, other, server=True)
+    assert {"shell", "save", "patch"} <= _loaded()
+    assert not is_read_only_session()
+
+
+@pytest.mark.parametrize("request_tools", [None, ["read", "shell"]])
+def test_server_command_keeps_profile_read_only(
+    client, tmp_path, monkeypatch, request_tools
+):
+    """A slash command runs with its own conversation's profile."""
+    _conversation("reviewed", tmp_path, "reviewer")
+    _conversation("ordinary", tmp_path, None)
+    seen: list[set[str]] = []
+
+    def record(*args, **kwargs):
+        seen.append(_loaded())
+        return iter(())
+
+    monkeypatch.setattr("gptme.server.api_v2.handle_cmd", record)
+    body: dict = {"role": "user", "content": "/tools"}
+    if request_tools:
+        body["tools"] = request_tools
+    for name in ("reviewed", "ordinary", "reviewed"):
+        response = client.post(f"/api/v2/conversations/{name}", json=body)
+        assert response.status_code == 200, response.get_json()
+    assert ["shell" in tools for tools in seen] == [False, True, False]
+    assert all("read" in tools for tools in seen)
+
+
+def test_server_create_prompt_leaves_out_denied_tools(client, tmp_path, monkeypatch):
+    described: list[set[str]] = []
+
+    def record(tools, **kwargs):
+        described.append({tool.name for tool in tools})
+        return [Message("system", "prompt")]
+
+    monkeypatch.setattr("gptme.server.api_v2.get_prompt", record)
+    response = client.put(
+        "/api/v2/conversations/created",
+        json={
+            "config": {
+                "chat": {
+                    "agent_profile": "reviewer",
+                    "tools": ["read", "shell", "save"],
+                    "workspace": str(tmp_path),
+                }
+            }
+        },
+    )
+    assert response.status_code == 200, response.get_json()
+    assert described == [{"read"}]
+
+
+def test_tui_resume_keeps_profile_read_only(tmp_path, monkeypatch):
+    pytest.importorskip("textual")
+    from click.testing import CliRunner
+
+    from gptme.tui import main as tui_main
+    from gptme.tui.app import GptmeApp
+
+    _conversation("reviewed", tmp_path, "reviewer")
+    seen: list[set[str]] = []
+    monkeypatch.setattr("gptme.init._init_done", False)
+    monkeypatch.setattr("gptme.init.init_model", lambda *_: None)
+    monkeypatch.setattr(GptmeApp, "run", lambda self: seen.append(_loaded()))
+
+    result = CliRunner(capture="fd").invoke(
+        tui_main.main, ["--name", "reviewed", "--workspace", str(tmp_path)]
+    )
+    assert result.exit_code == 0, result.output
+    assert len(seen) == 1
+    assert "read" in seen[0]
+    assert not seen[0] & WRITERS
+
+
+def test_acp_load_keeps_profile_read_only(tmp_path):
+    pytest.importorskip("acp")
+    from gptme.acp.agent import GptmeAgent
+    from gptme.tools.base import ToolSpec
+
+    _conversation("reviewed", tmp_path, "reviewer")
+    _conversation("ordinary", tmp_path, None)
+    agent = GptmeAgent()
+    agent._tools = list(init_tools(["read", "shell", "save"], include_mcp=False))
+    host_tool = ToolSpec(name="host.write", desc="Write", is_mcp=True)
+
+    async def load(name: str) -> tuple[set[str], bool]:
+        with patch.object(
+            agent,
+            "_create_session_mcp_tools",
+            AsyncMock(return_value=([host_tool], {})),
+        ):
+            assert await agent.load_session(session_id=name, cwd=str(tmp_path))
+        agent._bind_session_tools(name)
+        return _loaded(), is_read_only_session()
+
+    async def run():
+        agent._conn = MagicMock(session_update=AsyncMock())
+        return [await load("reviewed"), await load("ordinary")]
+
+    reviewed, ordinary = asyncio.run(run())
+    assert reviewed == ({"read"}, True)
+    assert "reviewed" not in agent._session_tool_prompts
+    assert ordinary == ({"read", "shell", "save", "host.write"}, False)
+    agent._cleanup_session("reviewed")
+    assert "reviewed" not in agent._read_only_sessions
+    set_read_only_session(False)
