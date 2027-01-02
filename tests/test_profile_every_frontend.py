@@ -229,6 +229,21 @@ def test_unloadable_profile_file_counts_as_read_only(tmp_path_factory, monkeypat
     assert not is_read_only_profile(None)
 
 
+def test_unloadable_builtin_override_counts_as_read_only():
+    """A broken user file does not fall through to the built-in of the same name."""
+    from gptme.profiles import get_user_profiles_dir, is_read_only_profile
+
+    # developer.toml was read-only, then became invalid TOML. The built-in
+    # developer profile is not read-only, so a fall-through would fail open.
+    (get_user_profiles_dir() / "developer.toml").write_text(
+        'name = "developer"\n[behavior]\nread_only = true\n[unterminated\n',
+        encoding="utf-8",
+    )
+    assert is_read_only_profile("developer")
+    assert is_read_only_profile("explorer")
+    assert not is_read_only_profile("never-existed")
+
+
 def test_acp_load_fails_closed_when_saved_config_cannot_be_read(tmp_path):
     """A config.toml that does not parse may have named a read-only profile."""
     pytest.importorskip("acp")

@@ -437,16 +437,19 @@ def is_read_only_profile(name: str | None) -> bool:
     False without a profile, or when it no longer exists: the conversation then
     goes on without one, as it does when the CLI resumes it. True when a profile
     file of that name exists but cannot be loaded: it may have been read-only.
+    That includes a file overriding a built-in of the same name. ``get_profile``
+    would otherwise return the built-in, which can be writable.
     """
     if not name:
         return False
-    profile = get_profile(name)
-    if profile is None:
-        profiles_dir = get_user_profiles_dir()
-        return any(
-            (profiles_dir / f"{name}{ext}").is_file() for ext in (".toml", ".md")
-        )
-    return profile.behavior.read_only
+    user_profiles = load_user_profiles()
+    if name in user_profiles:
+        return user_profiles[name].behavior.read_only
+    profiles_dir = get_user_profiles_dir()
+    if any((profiles_dir / f"{name}{ext}").is_file() for ext in (".toml", ".md")):
+        return True
+    profile = BUILTIN_PROFILES.get(name)
+    return bool(profile and profile.behavior.read_only)
 
 
 def list_profiles() -> dict[str, Profile]:
