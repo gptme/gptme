@@ -254,3 +254,13 @@ def test_normalize_dsml_skips_non_deepseek_models():
         + "\n</think>\n"
     )
     assert normalize_dsml_tool_calls(block, "tool", model="openai/gpt-6") == block
+
+
+def test_normalize_dsml_content_call_after_reasoning():
+    block = _block("shell", _param("command", "echo hi", "true"))
+    content = f"<think>\nthinking\n</think>\n\n{block}\n"
+    out = normalize_dsml_tool_calls(content, "tool", model="venice/deepseek-v4")
+    assert f"<{MARK}DSML{MARK}" not in out
+    assert "@shell(call_dsml_" in out
+    tooluses = list(ToolUse.iter_from_content(out, tool_format_override="tool"))
+    assert [t.kwargs for t in tooluses] == [{"command": "echo hi"}]

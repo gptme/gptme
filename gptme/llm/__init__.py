@@ -1369,7 +1369,7 @@ def _reply_stream(
             if added:
                 if display_enabled:
                     _display_normal(f"\n{added}\n")
-                else:
+                if emit_active:
                     _emit_chunk(f"\n{added}\n")
         if not invented and (cut := cut_invented_result(output, messages)) is not None:
             output, invented = cut, True

@@ -36,25 +36,10 @@ _TRAILING_THINK_CLOSE_RE = re.compile(
     r"(?:</think(?:ing)?(?:\s+redacted)?>\s*)*", re.IGNORECASE
 )
 _THINK_OPEN_RE = re.compile(r"<think(?:ing)?(?:\s+redacted)?>", re.IGNORECASE)
-_THINK_CLOSE_RE = re.compile(r"</think(?:ing)?(?:\s+redacted)?>", re.IGNORECASE)
 
 
 def _has_think_block(content: str) -> bool:
     return bool(_THINK_OPEN_RE.search(content))
-
-
-def _inside_think_block(content: str, pos: int) -> bool:
-    last_open = max(
-        (m.end() for m in _THINK_OPEN_RE.finditer(content) if m.end() <= pos),
-        default=-1,
-    )
-    if last_open == -1:
-        return False
-    last_close = max(
-        (m.end() for m in _THINK_CLOSE_RE.finditer(content) if m.end() <= pos),
-        default=-1,
-    )
-    return last_open > last_close
 
 
 def _parse_invokes(text: str) -> list[tuple[str, dict[str, Any]]]:
@@ -108,10 +93,10 @@ def normalize_dsml_tool_calls(
     No-op unless DSML is present and the active tool format is ``tool``.
     DSML markup outside fenced code blocks is removed. Only a call at the very
     end of the reply is executed (the shape DeepSeek emits when it finishes
-    reasoning with a DSML call); quoted examples, abandoned drafts and copies
-    beside a structured tool call are stripped without running. When the model
-    is known, only DeepSeek models are eligible, and a DSML call in visible
-    content outside a reasoning/think block is not executed.
+    reasoning with a DSML call, or right after it in the content section);
+    quoted examples, abandoned drafts and copies beside a structured tool call
+    are stripped without running. When the model is known, only DeepSeek
+    models are eligible, and execution requires a reasoning block in the reply.
     """
     if _MARKER not in content:
         return content
@@ -156,11 +141,10 @@ def normalize_dsml_tool_calls(
     if not existing:
         tail = content[entries[-1][0][1] :]
         last_span = entries[-1][0]
-        if has_think and _inside_think_block(content, last_span[0]):
-            visible_ok = True
-        else:
-            visible_ok = False
-        if visible_ok and _TRAILING_THINK_CLOSE_RE.fullmatch(tail.strip()):
+        # Require a reasoning block: DeepSeek emits DSML either at the end of
+        # reasoning or in the content section that follows it, and a reply with
+        # no reasoning at all is more likely to be quoting the format.
+        if has_think and _TRAILING_THINK_CLOSE_RE.fullmatch(tail.strip()):
             trailing.append(entries[-1])
             prev_start = last_span[0]
             for entry in reversed(entries[:-1]):
