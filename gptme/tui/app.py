@@ -1000,12 +1000,25 @@ async def _after_refresh(widget: Widget) -> None:
 
 async def _rendered(widget: Widget, markdowns: Sequence[Awaitable[object]]) -> None:
     """Wait for Markdown widgets to render, then for the widget's height to
-    settle: nested blocks (list items, tables) build their children later."""
-    await asyncio.gather(*markdowns)
-    height = -1
-    while widget.outer_size.height != height:
-        height = widget.outer_size.height
-        await _after_refresh(widget)
+    settle: nested blocks (list items, tables) build their children later.
+
+    Ends early if the widget is removed, e.g. by a redraw of the chat: what it
+    waits for never comes then, and later messages would stay hidden meanwhile.
+    """
+
+    async def settled() -> None:
+        await asyncio.gather(*markdowns)
+        height = -1
+        while widget.outer_size.height != height:
+            height = widget.outer_size.height
+            await _after_refresh(widget)
+
+    waiting = asyncio.create_task(settled())
+    try:
+        while widget.is_attached and not waiting.done():
+            await asyncio.wait([waiting], timeout=0.05)
+    finally:
+        waiting.cancel()
 
 
 def _stage(widget: Widget) -> None:

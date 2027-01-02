@@ -443,6 +443,39 @@ async def test_typing_shows_while_a_compacted_chat_is_drawn(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("removed_in", ["markdown", "height"])
+async def test_redraw_does_not_hide_what_comes_next(make_app, monkeypatch, removed_in):
+    """Redrawn while a message was still rendering, the chat showed nothing new
+    until the wait for the removed message timed out."""
+    tui = importlib.import_module("gptme.tui.app")
+    app = make_app([Message("user", "x"), Message("assistant", "ok")])
+    waiting = asyncio.Event()
+    never = asyncio.Event()
+
+    async def stall(*args) -> None:
+        waiting.set()
+        await never.wait()
+
+    async with app.run_test(size=(100, 40)) as pilot:
+        await app.wait_rendered()
+        monkeypatch.setattr(tui, "REVEAL_TIMEOUT", 60)
+        with monkeypatch.context() as m:
+            # what a removed widget waits for never comes
+            if removed_in == "markdown":
+                m.setattr(tui.ChatMarkdown, "update", lambda *_: tui.AwaitComplete())
+            else:
+                m.setattr(tui, "_after_refresh", stall)
+            app._show_message(Message("assistant", "being rendered"))
+            if removed_in == "height":
+                await _until(pilot, waiting.is_set)
+            else:
+                await pilot.pause(0.1)
+        app._rebuild_chat()
+        app._show_info("shown next")
+        await _until(pilot, lambda: "shown next" in _screen(app))
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("command", ["/summarize", "/replay last", "/replay all"])
 async def test_command_output_is_shown(make_app, monkeypatch, command):
     monkeypatch.setattr(
