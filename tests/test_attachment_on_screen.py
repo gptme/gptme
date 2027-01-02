@@ -151,6 +151,51 @@ def test_a_pdf_over_both_limits_says_how_far_convert_gets(ws, monkeypatch, pdfto
     assert only_read_pages is (pdftotext is None)
 
 
+@pytest.mark.parametrize(
+    ("name", "stopped", "rest"),
+    [
+        ("sales.xlsx", "[... stopped after 200000 cells]", "the rest of the text that"),
+        ("slides.pptx", "[... text truncated]", "the rest of the text that"),
+        # convert reads a Word file without the limits of the reader.
+        ("report.docx", "[... text truncated]", "the rest, call"),
+    ],
+)
+def test_a_document_the_reader_cut_says_how_far_convert_gets(
+    ws, monkeypatch, name, stopped, rest
+):
+    text = "\n".join(f"line {i} of the document" for i in range(20_000))
+    doc = documents.DocumentText(f"{text}\n{stopped}\n", "1 part", truncated=True)
+    monkeypatch.setattr(documents, "document_to_text", lambda path, **kwargs: doc)
+    (ws / name).write_bytes(b"PK")
+    clear_tools()
+    init_tools(["convert"])
+    try:
+        block = context.document_as_codeblock(ws / name)
+    finally:
+        clear_tools()
+    assert "[Content truncated from " in block
+    assert stopped in block
+    assert f"For {rest}" in block
+
+
+def test_a_spreadsheet_shown_up_to_the_cell_limit_does_not_name_convert(
+    ws, monkeypatch
+):
+    """convert stops at the same cell, so it has nothing to add."""
+    doc = documents.DocumentText(
+        "| a |\n[... stopped after 200000 cells]\n", "1 sheet", truncated=True
+    )
+    monkeypatch.setattr(documents, "document_to_text", lambda path, **kwargs: doc)
+    (ws / "sales.xlsx").write_bytes(b"PK")
+    clear_tools()
+    init_tools(["convert"])
+    try:
+        block = context.document_as_codeblock(ws / "sales.xlsx")
+    finally:
+        clear_tools()
+    assert "`convert`" not in block
+
+
 def test_a_stored_copy_of_a_long_document_names_convert(ws, monkeypatch):
     """Fresh context shows the saved snapshot, which must carry the same hint."""
     from types import SimpleNamespace

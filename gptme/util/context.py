@@ -39,7 +39,7 @@ from .gh import (
     transform_github_url,
 )
 from .git_cmd import git_inspect_cmd, git_inspect_env
-from .rest_hint import _pages_stopped_at, _with_rest_hint
+from .rest_hint import _stopped_at, _with_rest_hint
 from .text_encoding import encoding_note, guess_text
 from .uri import URI
 
@@ -429,7 +429,8 @@ def document_as_codeblock(path: Path, display_path: Path | str | None = None) ->
     The first line says what was extracted ("3 pages"), or why nothing could be.
     """
     label = display_path if display_path is not None else path
-    return _with_rest_hint(md_codeblock(label, _document_text(path, path.name)))
+    block = md_codeblock(label, _document_text(path, path.name))
+    return _with_rest_hint(block, path.suffix)
 
 
 def _scan_images(path: Path) -> list[Path]:
@@ -457,7 +458,7 @@ def _document_text(path: Path, name: str) -> str:
     sized = _check_content_size(text, name)
     # The cap keeps the start and drops this line. Put it back, or the hint
     # cannot tell a finished document from one that stopped early.
-    stopped = _pages_stopped_at(text)
+    stopped = _stopped_at(text)
     if stopped and stopped not in sized:
         sized = f"{sized}\n{stopped}"
     return header + "\n\n" + sized
@@ -562,7 +563,7 @@ def embed_attached_file_content(
             # what fresh context shows the model.
             block = md_codeblock(f, stored_content)
             if f.suffix.lower() in DOCUMENT_SUFFIXES:
-                block = _with_rest_hint(block)
+                block = _with_rest_hint(block, f.suffix)
             files_text[orig_f] = block
             if stored_path:
                 images = _scan_images(stored_path)
