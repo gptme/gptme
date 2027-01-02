@@ -149,19 +149,25 @@ def test_typing_into_the_menu(keys, index, text, monkeypatch):
     assert run_menu(keys) == (index, text)
 
 
+PASTE = [ESC, *b"[200~"]
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="no pick on Windows")
 @pytest.mark.parametrize(
-    ("waiting", "index", "text"),
+    ("keys", "waiting", "index", "text"),
     [
-        # a pasted text whose first line is empty
-        (b"Hi,\rline 2\r", -1, "Hi,\nline 2\n"),
-        (b"\r\rHi", -1, "\n\nHi"),
-        # Enter pressed twice, or an arrow key after it
-        (b"\r", 1, ""),
-        (b"\x1b[B", 1, ""),
+        # a pasted text, also when its first line is empty
+        ([DOWN, *PASTE], b"Hi,\rline 2\r\x1b[201~", -1, "Hi,\nline 2\n"),
+        ([DOWN, *PASTE], b"\r\rHi\x1b[201~", -1, "\n\nHi"),
+        ([*PASTE, DOWN, ENTER], b"\r\x1b[201~", 1, ""),
+        # Enter opens the marked chat, also when somebody types on at once
+        ([DOWN, ENTER], b"continue\r", 1, ""),
+        ([DOWN, ENTER], b"\r", 1, ""),
     ],
 )
-def test_enter_with_more_input_waiting(waiting, index, text, monkeypatch):
+def test_paste_and_enter_with_more_input_waiting(
+    keys, waiting, index, text, monkeypatch
+):
     """The empty first line of a paste chose an entry, and the rest was sent alone."""
     import tty
 
@@ -169,7 +175,24 @@ def test_enter_with_more_input_waiting(waiting, index, text, monkeypatch):
     tty.setcbreak(stdin)  # as the menu does
     os.write(terminal, waiting)
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(fileno=lambda: stdin))
-    assert run_menu([DOWN, ENTER]) == (index, text)
+    assert run_menu(keys) == (index, text)
+
+
+def test_on_windows_the_menu_only_chooses(logs, monkeypatch):
+    """Windows can have ``pick`` too, but not what reading a question needs."""
+    make_convs(logs, 1)
+
+    def pick(options, title, quit_keys):
+        assert quit_keys is None
+        assert "type a question" not in title
+        return options[1], 1
+
+    monkeypatch.setitem(sys.modules, "pick", SimpleNamespace(pick=pick))
+    monkeypatch.setattr("gptme.cli.conversation_picker.sys.platform", "win32")
+
+    logdir, question = pick_log_or_question()
+
+    assert (logdir.name, question) == ("conv-000", "")
 
 
 @pytest.mark.parametrize(
@@ -227,6 +250,7 @@ def test_typed_text_becomes_the_first_question(logs, monkeypatch):
     assert not logdir.name.startswith("conv-")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="no pick on Windows")
 def test_ctrl_c_at_the_question_leaves_no_directory(logs, monkeypatch):
     make_convs(logs, 1)
 
