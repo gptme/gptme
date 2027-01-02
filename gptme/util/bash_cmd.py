@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 from .git_cmd import _resolve_git_cmd
+from .win_bash import installed_bash
 
 
 def _is_wsl_launcher(directory: str) -> bool:  # pragma: no cover - Windows only
@@ -53,6 +54,9 @@ def _find_windows_bash() -> str | None:  # pragma: no cover - Windows only
         candidate = str(root / "bin" / "bash.exe")
         if root.is_absolute() and os.path.isfile(candidate):
             return candidate
+
+    if bash := installed_bash():
+        return bash
 
     # Not the WSL launcher, even with a distribution installed: it reports
     # directories as /mnt/c/..., which the shell tool cannot use.

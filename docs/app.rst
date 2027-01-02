@@ -16,6 +16,12 @@ Download the build for your platform from the
 - **macOS, Windows, and Linux** (AppImage, ``.deb`` and ``.rpm``): once installed,
   the app checks the releases for updates and updates itself. Make the AppImage
   executable before you start it: ``chmod +x gptme_*.AppImage``.
+  Nothing else has to be installed first. gptme runs commands in Bash, which an
+  ordinary Windows computer does not have: the first command asks whether to
+  download it (70 MB, from the Git for Windows project). An installed Git for
+  Windows is used instead. Uninstalling the app removes the download when it was
+  installed with the ``.exe`` installer; the ``.msi`` leaves it in
+  ``%LOCALAPPDATA%\gptme\gptme\git-bash`` for you to delete.
 - **Android**: install the APK from the release. It doesn't update itself; install
   newer releases the same way.
 

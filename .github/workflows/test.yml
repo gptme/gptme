@@ -52,6 +52,8 @@ jobs:
       code: ${{ steps.filter.outputs.code }}
       # Files the Windows path/config slice runs or depends on
       windows: ${{ steps.filter.outputs.windows }}
+      # Files that decide how gptme gets a bash on Windows
+      windows_bash: ${{ steps.filter.outputs.windows_bash }}
       # Files the macOS descriptor-walk slice runs or depends on
       macos: ${{ steps.filter.outputs.macos }}
       # Dependency or interpreter setup changed (gates the Python 3.15 job on PRs)
@@ -148,6 +150,7 @@ jobs:
             - 'tests/test_bash_cmd.py'
             - 'tests/test_guards_without_nonblock.py'
             - 'scripts/smoke_first_tool_call.sh'
+            - 'tests/test_win_bash.py'
             - 'tests/test_dirs.py'
             - 'tests/test_cmd_init_junctions.py'
             - 'tests/test_logmanager_locking.py'
@@ -160,6 +163,11 @@ jobs:
             - 'uv.lock'
             - 'pyproject.toml'
             - 'Makefile'
+            - '.github/workflows/test.yml'
+          windows_bash:
+            - 'gptme/util/win_bash.py'
+            - 'gptme/util/bash_cmd.py'
+            - 'tests/test_win_bash.py'
             - '.github/workflows/test.yml'
           macos:
             - 'gptme/prompts/**'
@@ -714,6 +722,7 @@ jobs:
       run: |
         uv run pytest -v `
           tests/test_bash_cmd.py `
+          tests/test_win_bash.py `
           tests/test_guards_without_nonblock.py `
           tests/test_dirs.py `
           tests/test_cmd_init_junctions.py `
@@ -737,6 +746,16 @@ jobs:
       timeout-minutes: 3
       run: |
         PATH="$PWD/.venv/Scripts:$PATH" bash scripts/smoke_first_tool_call.sh
+
+    # A 70 MB download, so not on every PR: nightly, and when this code changes.
+    - name: Download Bash and run a command without Git
+      if: github.event_name != 'pull_request' || needs.changes.outputs.windows_bash == 'true'
+      timeout-minutes: 5
+      env:
+        GPTME_TEST_BASH_DOWNLOAD: '1'
+        TERM: xterm
+        MODEL: local/test
+      run: uv run pytest -v tests/test_win_bash.py::test_windows_without_git_runs_a_command
 
   # macOS has no O_PATH, so instruction-file reads take a different descriptor
   # walk than Linux (gptme/gptme#5538), and no /proc, so the shell tool asks
