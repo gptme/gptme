@@ -49,6 +49,7 @@ from .docx_numbers import (
 from .images import on_white
 from .odt_marks import (
     odf_comment,
+    odf_headers_footers,
     ods_comments,
     odt_link_addresses,
     odt_mark_links,
@@ -1807,88 +1808,6 @@ def _odf_row(row: ET.Element) -> list[str]:
     return values
 
 
-def _odf_style_of(el: ET.Element) -> tuple[str, str | None]:
-    """A style name means something only with its family: a table can have the
-    name of a paragraph style."""
-    return ("table" if _local(el.tag) == "table" else "paragraph"), _attr(
-        el, "style-name"
-    )
-
-
-def _odf_first_style(root: ET.Element) -> tuple[str, str | None] | None:
-    """The style of the first paragraph or table of a text document."""
-    for body in root:
-        for text in body:
-            for el in text.iter() if _local(text.tag) == "text" else ():
-                if _local(el.tag) in ("p", "h", "table"):
-                    return _odf_style_of(el)
-    return None
-
-
-def _odf_headers_footers(
-    shared: ET.Element, root: ET.Element, number: Callable[[ET.Element], None]
-) -> tuple[list[ET.Element], list[ET.Element]]:
-    """The page headers and footers of a text document, each text once."""
-    masters = {
-        _attr(el, "name"): el for el in shared.iter() if _local(el.tag) == "master-page"
-    }
-    # The file also holds page styles that no page has. The style of a paragraph,
-    # or the one it builds on, can name the page style to go on with; the pages
-    # start with "Standard" unless the first paragraph does.
-    styles = {
-        (_attr(el, "family"), _attr(el, "name")): el
-        for part in (shared, root)
-        for el in part.iter()
-        if _local(el.tag) == "style"
-    }
-
-    def page_style(key: tuple[str, str | None] | None) -> str | None:
-        if key is None:
-            return None
-        family, name = key
-        for _ in range(20):  # a damaged file can go round in circles
-            style = styles.get((family, name))
-            if style is None:
-                return None
-            if page := _attr(style, "master-page-name"):
-                return page
-            name = _attr(style, "parent-style-name")
-        return None
-
-    names = dict.fromkeys(
-        _odf_style_of(el) for el in root.iter() if _local(el.tag) in ("p", "h", "table")
-    )
-    used = [page_style(name) for name in names]
-    if page_style(_odf_first_style(root)) is None:
-        used.insert(
-            0, "Standard" if "Standard" in masters else next(iter(masters), None)
-        )
-    found: dict[str, list[ET.Element]] = {"header": [], "footer": []}
-    seen: set[str | None] = {None, ""}
-    i = 0
-    while i < len(used):
-        name = used[i]
-        i += 1
-        if name in seen or name not in masters:
-            continue
-        seen.add(name)
-        used.append(_attr(masters[name], "next-style-name"))
-        for part in masters[name]:
-            where = _local(part.tag).split("-")[0]
-            if where not in found or _attr(part, "display") == "false":
-                continue
-            number(part)
-            text = _odf_text(part).strip()
-            tags = {_local(e.tag) for e in part.iter()}  # a comment is always shown
-            key = f"{where}:{text}"
-            paged = "page-number" in tags and _is_page_number(text)
-            if "annotation" not in tags and (key in seen or not text or paged):
-                continue
-            seen.add(key)
-            found[where].append(part)
-    return found["header"], found["footer"]
-
-
 def _odf(r: _ZipReader) -> DocumentText:
     if r.has("META-INF/manifest.xml") and b"encryption-data" in r.raw(
         "META-INF/manifest.xml"
@@ -1977,14 +1896,29 @@ def _odf(r: _ZipReader) -> DocumentText:
     footer_lines: list[str] = []
     if any(_local(el.tag) == "text" for body in root for el in body):
         shared = r.xml("styles.xml") if r.has("styles.xml") else ET.Element("styles")
-        # The styles of content.xml are not for the page parts in styles.xml, which
-        # may have others with the same names.
-        for part, styles in ((root, (shared, root)), (shared, (shared,))):
-            links = odt_link_addresses(part, _address_behind, MAX_CHARS // 2)
-            odt_mark_struck(part, *styles, marked_links=links)
-            odt_mark_links(part, _address_behind, MAX_CHARS // 2, addresses=links)
+        links = odt_link_addresses(root, _address_behind, MAX_CHARS // 2)
+        odt_mark_struck(root, shared, root, marked_links=links)
+        odt_mark_links(root, _address_behind, MAX_CHARS // 2, addresses=links)
         odt_numberer(shared, root)(root)
-        headers, footers = _odf_headers_footers(shared, root, odt_numberer(shared))
+        # The styles of content.xml are not for the page parts in styles.xml, which
+        # may have others with the same names. Bound link addresses to half of the
+        # page header/footer budget (MAX_CHARS // 10) across used master pages only.
+        page_link_room = MAX_CHARS // 20
+        page_numberer = odt_numberer(shared)
+
+        def prepare_page_part(part: ET.Element) -> None:
+            nonlocal page_link_room
+            part_links = odt_link_addresses(part, _address_behind, page_link_room)
+            page_link_room = max(
+                0, page_link_room - sum(len(a) for a in part_links.values())
+            )
+            odt_mark_struck(part, shared, marked_links=part_links)
+            odt_mark_links(part, _address_behind, 0, addresses=part_links)
+            page_numberer(part)
+
+        headers, footers = odf_headers_footers(
+            shared, root, prepare_page_part, _odf_text, _is_page_number
+        )
         comments = odt_take_comments([*headers, root, *footers], _odf_text)
         notes = odt_take_notes(root, _odf_text) + comments
         header_lines = page_parts("[Page header]", headers)

@@ -133,18 +133,28 @@ def odt_numberer(
                 return None
         return None
 
-    def draw(p: ET.Element, n: int, levels: dict[int, _Level], count: _Count) -> None:
-        if n not in levels or not any(text.strip() for text in p.itertext()):
-            return
-        if levels[n].bullet:
-            label = "  " * (n - 1) + "-"
-        else:
-            label = _label(n, levels, count)
+    def draw(
+        p: ET.Element,
+        n: int,
+        levels: dict[int, _Level],
+        count: _Count,
+        saved_text: str = "",
+    ) -> None:
         # Some programs save the number as text too, for readers that can't count.
         saved = next((e for e in p if _local(e.tag) == "number"), None)
         if saved is not None:
-            label = (saved.text or "").strip() or label
+            saved_text = (saved.text or "").strip() or saved_text
             saved.text = ""
+        if not any(text.strip() for text in p.itertext()):
+            return
+        if saved_text:
+            label = saved_text
+        elif n not in levels:
+            return
+        elif levels[n].bullet:
+            label = "  " * (n - 1) + "-"
+        else:
+            label = _label(n, levels, count)
         if label:
             p.text = f"{label} {p.text or ''}"
 
@@ -225,18 +235,15 @@ def odt_numberer(
                     if kind in ("p", "h") and not counted:
                         # Only the first paragraph of an item has the number.
                         counted = True
-                        # ODF keeps a saved number beside the paragraph. Move it
-                        # in, or a note or a cell reads that and the one we add.
+                        # ODF keeps a saved number beside the paragraph. Clear it
+                        # and pass its text to draw, so it gets a separator and
+                        # doesn't make an empty paragraph look non-empty.
                         sibling = next(
                             (e for e in item if _local(e.tag) == "number"), None
                         )
-                        if sibling is not None and not any(
-                            _local(e.tag) == "number" for e in child
-                        ):
-                            moved = child.makeelement(sibling.tag, {})
-                            moved.text = sibling.text
-                            child.insert(0, moved)
+                        saved_text = ""
                         if sibling is not None:
+                            saved_text = (sibling.text or "").strip()
                             sibling.text = ""
                         name = style or list_style_of(_attr(child, "style-name"))
                         # A list with no style of its own still counts as that
@@ -246,7 +253,7 @@ def odt_numberer(
                         levels = lists.get(name, {})
                         start = _number(item, "start-value", -1)
                         step(n, levels, count, start if start >= 0 else None)
-                        draw(child, n, levels, count)
+                        draw(child, n, levels, count, saved_text)
                     visit(child)
 
         def visit(el: ET.Element) -> None:
@@ -517,3 +524,89 @@ def odt_take_notes(root: ET.Element, text_of: Callable[[ET.Element], str]) -> li
         note.clear()
         note.text, note.tail = mark, tail
     return texts[""] + texts["e"]
+
+
+def _odf_style_of(el: ET.Element) -> tuple[str, str | None]:
+    """A style name means something only with its family: a table can have the
+    name of a paragraph style."""
+    return ("table" if _local(el.tag) == "table" else "paragraph"), _attr(
+        el, "style-name"
+    )
+
+
+def _odf_first_style(root: ET.Element) -> tuple[str, str | None] | None:
+    """The style of the first paragraph or table of a text document."""
+    for body in root:
+        for text in body:
+            for el in text.iter() if _local(text.tag) == "text" else ():
+                if _local(el.tag) in ("p", "h", "table"):
+                    return _odf_style_of(el)
+    return None
+
+
+def odf_headers_footers(
+    shared: ET.Element,
+    root: ET.Element,
+    prepare: Callable[[ET.Element], None],
+    text_of: Callable[[ET.Element], str],
+    is_page_number: Callable[[str], bool],
+) -> tuple[list[ET.Element], list[ET.Element]]:
+    """The page headers and footers of a text document, each text once."""
+    masters = {
+        _attr(el, "name"): el for el in shared.iter() if _local(el.tag) == "master-page"
+    }
+    # The file also holds page styles that no page has. The style of a paragraph,
+    # or the one it builds on, can name the page style to go on with; the pages
+    # start with "Standard" unless the first paragraph does.
+    styles = {
+        (_attr(el, "family"), _attr(el, "name")): el
+        for part in (shared, root)
+        for el in part.iter()
+        if _local(el.tag) == "style"
+    }
+
+    def page_style(key: tuple[str, str | None] | None) -> str | None:
+        if key is None:
+            return None
+        family, name = key
+        for _ in range(20):  # a damaged file can go round in circles
+            style = styles.get((family, name))
+            if style is None:
+                return None
+            if page := _attr(style, "master-page-name"):
+                return page
+            name = _attr(style, "parent-style-name")
+        return None
+
+    names = dict.fromkeys(
+        _odf_style_of(el) for el in root.iter() if _local(el.tag) in ("p", "h", "table")
+    )
+    used = [page_style(name) for name in names]
+    if page_style(_odf_first_style(root)) is None:
+        used.insert(
+            0, "Standard" if "Standard" in masters else next(iter(masters), None)
+        )
+    found: dict[str, list[ET.Element]] = {"header": [], "footer": []}
+    seen: set[str | None] = {None, ""}
+    i = 0
+    while i < len(used):
+        name = used[i]
+        i += 1
+        if name in seen or name not in masters:
+            continue
+        seen.add(name)
+        used.append(_attr(masters[name], "next-style-name"))
+        for part in masters[name]:
+            where = _local(part.tag).split("-")[0]
+            if where not in found or _attr(part, "display") == "false":
+                continue
+            prepare(part)
+            text = text_of(part).strip()
+            tags = {_local(e.tag) for e in part.iter()}  # a comment is always shown
+            key = f"{where}:{text}"
+            paged = "page-number" in tags and is_page_number(text)
+            if "annotation" not in tags and (key in seen or not text or paged):
+                continue
+            seen.add(key)
+            found[where].append(part)
+    return found["header"], found["footer"]

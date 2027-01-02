@@ -654,3 +654,51 @@ def test_struck_paragraph_does_not_split_around_self_showing_link(
         " now</text:p>"
     )
     assert _lines(tmp_path, body, _STRUCK) == ["~~See a.example/t now~~"]
+
+
+def test_saved_sibling_number_without_list_style_keeps_space(tmp_path: Path) -> None:
+    body = (
+        '<text:list text:style-name="Missing"><text:list-item>'
+        "<text:number>7)</text:number><text:p>Terms</text:p>"
+        "</text:list-item></text:list>"
+    )
+    assert _lines(tmp_path, body) == ["7) Terms"]
+
+
+def test_saved_sibling_number_on_empty_item_is_not_emitted(tmp_path: Path) -> None:
+    body = (
+        '<text:list text:style-name="Missing"><text:list-item>'
+        "<text:number>7)</text:number><text:p/>"
+        "</text:list-item></text:list>"
+        "<text:p>After</text:p>"
+    )
+    assert _lines(tmp_path, body) == ["After"]
+
+
+def test_many_long_links_in_odt_header_do_not_drop_header_or_footer_text(
+    tmp_path: Path,
+) -> None:
+    url = "https://example.com/" + "a" * 2000
+    links = "".join(
+        f'<text:p><text:a xlink:href="{url}">Link{i}</text:a></text:p>'
+        for i in range(120)
+    )
+    unused_links = "".join(
+        f'<text:p><text:a xlink:href="{url}">Unused{i}</text:a></text:p>'
+        for i in range(60)
+    )
+    styles = (
+        "<office:master-styles>"
+        '<style:master-page style:name="Unused">'
+        f"<style:header>{unused_links}</style:header>"
+        "</style:master-page>"
+        '<style:master-page style:name="Standard">'
+        f"<style:header>{links}<text:p>HeaderTail</text:p></style:header>"
+        "<style:footer><text:p>FooterKeep</text:p></style:footer>"
+        "</style:master-page>"
+        "</office:master-styles>"
+    )
+    lines = _lines(tmp_path, "<text:p>Body</text:p>", shared=styles)
+    assert "HeaderTail" in lines
+    assert "FooterKeep" in lines
+    assert "[... more page headers and footers not shown]" not in lines
