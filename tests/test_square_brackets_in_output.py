@@ -36,7 +36,8 @@ def test_context_cmd_with_a_closing_bracket_pattern_runs(tmp_path: Path, capsys)
 
     assert output is not None
     assert "a+b<c>" in output
-    assert "tr '[/]'" in capsys.readouterr().out
+    # One word, so that it is never wrapped.
+    assert "'[/]'" in capsys.readouterr().out
 
 
 def test_doctor_shows_brackets_in_names_and_messages(capsys):
