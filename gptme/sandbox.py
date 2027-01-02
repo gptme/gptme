@@ -41,6 +41,8 @@ import tempfile
 import threading
 import urllib.request
 import uuid
+from concurrent.futures import Future
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -286,6 +288,33 @@ def sandbox_shell_cmd(
         # The guards judge grep's options as if these were not set.
         env = {k: v for k, v in inherited.items() if k not in GREP_VARIABLES}
     return cmd, env
+
+
+def popen_shell(cmd: list[str], **kwargs) -> subprocess.Popen:
+    """Popen for a command from :func:`sandbox_shell_cmd`.
+
+    ``bwrap --die-with-parent`` kills the command when the *thread* that started
+    it ends, not only the process. A server runs each tool call in its own
+    thread, so start bwrap from one that stays until the command is done.
+    """
+    if cmd[0] != "bwrap":
+        return subprocess.Popen(cmd, **kwargs)
+
+    started: Future[subprocess.Popen] = Future()
+
+    def run() -> None:
+        try:
+            process = subprocess.Popen(cmd, **kwargs)
+        except Exception as exc:
+            started.set_exception(exc)
+            return
+        started.set_result(process)
+        # WNOWAIT leaves the exit status for the owner of the process.
+        with suppress(ChildProcessError):
+            os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
+
+    threading.Thread(target=run, name="bwrap-parent", daemon=True).start()
+    return started.result()
 
 
 def _parse_size(value: str) -> int:

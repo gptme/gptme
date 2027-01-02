@@ -1489,3 +1489,41 @@ class TestBackgroundJobSandbox:
             f"cat {shlex.quote(str(outside / 'secret.txt'))} || echo blocked"
         )
         assert "host-only" not in _finished_output(job)
+
+    @pytest.mark.skipif(
+        sys.platform != "linux" or not shutil.which("bwrap"),
+        reason="needs bubblewrap",
+    )
+    @pytest.mark.parametrize("ampersand", [False, True])
+    def test_real_bwrap_job_outlives_the_tool_call(
+        self, monkeypatch, tmp_path, ampersand
+    ):
+        """The server runs each tool call in a thread that ends with it."""
+        from gptme.tools.shell import get_shell, independent_shell_context
+
+        monkeypatch.setenv("GPTME_SANDBOX", "bwrap")
+        monkeypatch.chdir(tmp_path)
+        probe = start_background_job("true")
+        probe.process.wait(timeout=10)
+        if probe.process.returncode != 0:
+            pytest.skip("bwrap cannot create namespaces here")
+
+        done = tmp_path / "done"
+        command = "sleep 1.5; echo ok > done"
+
+        def tool_call() -> None:
+            with independent_shell_context():
+                if ampersand:
+                    get_shell().run(f"({command}) &", output=False)
+                else:
+                    start_background_job(command)
+                time.sleep(0.5)  # bwrap has asked for the parent-death signal
+
+        caller = Thread(target=tool_call)
+        caller.start()
+        caller.join(timeout=10)
+        assert not done.exists()
+        deadline = time.monotonic() + 5
+        while not done.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert done.exists()
