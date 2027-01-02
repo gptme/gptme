@@ -255,10 +255,20 @@ def test_tool_use_is_parsed_once_per_message_and_tool_set(monkeypatch):
         return real(content, **kwargs)
 
     monkeypatch.setattr(ToolUse, "iter_from_content", counted)
-    reduce_mod._contains_tool_use.cache_clear()
+    reduce_mod._tool_use_answers.clear()
     msg = Message("assistant", "```shell\nls\n```")
     assert all(message_contains_tool_use(msg) for _ in range(5))
     assert len(parsed) == 1
     with tools_loaded_as([]):
         assert not message_contains_tool_use(msg)
     assert message_contains_tool_use(msg)
+
+
+def test_tool_use_answers_hold_no_conversation_text(monkeypatch):
+    """They live as long as a server does, and stay bounded."""
+    monkeypatch.setattr(reduce_mod, "_contains_tool_use", lambda content: False)
+    reduce_mod._tool_use_answers.clear()
+    for i in range(5000):
+        message_contains_tool_use(Message("assistant", f"words {i} \ud800"))
+    assert len(reduce_mod._tool_use_answers) <= 4096
+    assert all(len(key) == 32 for key in reduce_mod._tool_use_answers)

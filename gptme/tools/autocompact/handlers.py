@@ -7,6 +7,7 @@ from time import monotonic
 from ...config import get_project_config
 from ...llm.models import get_default_model
 from ...message import Message, len_tokens
+from ...util.interrupt import hold_thread_interrupt
 from .config import _get_keep_head
 from .context_provider import CompressionConfig, get_context_provider
 from .decision import should_auto_compact
@@ -127,8 +128,9 @@ def _compact_trim(ctx, msgs: list[Message]) -> Generator[Message, None, None]:
     # stays intact, so the byte-range recovery references the trim stamped
     # into truncated messages keep pointing at the original content.
     view_name = ctx.manager.get_next_view_name()
-    ctx.manager.create_view(view_name, compacted_msgs)
-    ctx.manager.switch_view(view_name)
+    with hold_thread_interrupt():
+        ctx.manager.create_view(view_name, compacted_msgs)
+        ctx.manager.switch_view(view_name)
 
     reduction_pct = (
         ((original_tokens - compacted_tokens) / original_tokens * 100)

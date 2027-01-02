@@ -27,6 +27,7 @@ from ...tools import ToolSpec, ToolUse, get_native_tools, get_tool_format, has_t
 from ...util.context import md_codeblock
 from ...util.context_budget import get_context_budget
 from ...util.context_measurement import measure_context_tokens
+from ...util.interrupt import hold_thread_interrupt
 from ...util.master_context import is_tool_result_message
 from ...util.reduce import limit_log
 from .decision import TRIM_TARGET_RATIO
@@ -1355,18 +1356,20 @@ def _apply_native_compaction(
         return False
     if use_view_branch:
         view_name = manager.get_next_view_name()
-        manager.create_view(view_name, new_log)
-        manager.switch_view(view_name)
+        with hold_thread_interrupt():
+            manager.create_view(view_name, new_log)
+            manager.switch_view(view_name)
         preservation_note = "• Original conversation preserved losslessly on disk"
     else:
         # Save the full original log as a backup view before replacing it.
         _idx = 1
         while f"pre-compact-{_idx:03d}" in getattr(manager, "_views", {}):
             _idx += 1
-        manager.preserve_lossless_log()
-        manager.create_view(f"pre-compact-{_idx:03d}", manager.log)
-        manager.log = Log(new_log)
-        manager.write()
+        with hold_thread_interrupt():
+            manager.preserve_lossless_log()
+            manager.create_view(f"pre-compact-{_idx:03d}", manager.log)
+            manager.log = Log(new_log)
+            manager.write()
         preservation_note = "• Original conversation backed up to recovery view"
 
     yield Message(
@@ -1873,15 +1876,17 @@ def _resume_via_llm(
 
     if use_view_branch:
         view_name = manager.get_next_view_name()
-        manager.create_view(view_name, new_log)
-        manager.switch_view(view_name)
+        with hold_thread_interrupt():
+            manager.create_view(view_name, new_log)
+            manager.switch_view(view_name)
     else:
         # Preserve lossless snapshot first — must succeed before conversation.jsonl is touched.
         # If this raises (e.g. ENOSPC), conversation.jsonl is left unchanged.
-        manager.preserve_lossless_log()
-        # Replace the log directly (user-invoked /compact resume)
-        manager.log = Log(new_log)
-        manager.write()
+        with hold_thread_interrupt():
+            manager.preserve_lossless_log()
+            # Replace the log directly (user-invoked /compact resume)
+            manager.log = Log(new_log)
+            manager.write()
 
     # Build status message
     files_loaded_str = ""

@@ -156,6 +156,101 @@ async def test_ctrl_c_stops_a_slow_hook(make_app, hook):
 
 
 @pytest.mark.asyncio
+async def test_ctrl_c_in_a_step_hook_skips_compaction(make_app, hook, monkeypatch):
+    """One Ctrl+C: no compaction, which can call the model, but the checks run."""
+    started, compacted, posts = [], [], []
+
+    def slow(manager, **kwargs):
+        started.append(1)
+        for _ in range(500):
+            time.sleep(0.01)
+        yield from ()
+
+    def check(manager, interrupted=False):
+        posts.append(interrupted)
+        yield Message("system", "1 check failed")
+
+    hook(HookType.STEP_POST, slow)
+    hook(HookType.TURN_POST, check)
+
+    def compact(manager):
+        compacted.append(1)
+        return False
+
+    monkeypatch.setattr("gptme.chat._run_post_tool_compaction", compact)
+    app = make_app()
+    async with app.run_test(size=(100, 40)) as pilot:
+        await _send(app, pilot, "hello")
+        await _until(pilot, lambda: started)
+        await pilot.press("ctrl+c")
+        await _until(pilot, lambda: not app.generating)
+        assert app.state == "idle"
+        assert "1 check failed" in _screen(app)
+    assert not compacted
+    assert posts == [True]
+    assert len(_replies(app)) == 1  # the failed check doesn't start the model again
+    assert [m.content for m in app.manager.log][-2:] == [
+        "Interrupted by user",
+        "1 check failed",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_second_ctrl_c_stops_the_checks(make_app, hook, monkeypatch):
+    started = []
+
+    def slow(manager, **kwargs):
+        started.append(1)
+        for _ in range(500):
+            time.sleep(0.01)
+        yield Message("system", "never")
+
+    def interrupted_step(*args, **kwargs):
+        raise KeyboardInterrupt
+        yield
+
+    hook(HookType.TURN_POST, slow)
+    monkeypatch.setattr("gptme.tui.app.step", interrupted_step)
+    app = make_app()
+    async with app.run_test() as pilot:
+        await _send(app, pilot, "hello")
+        await _until(pilot, lambda: started)
+        began = time.monotonic()
+        await pilot.press("ctrl+c")
+        await _until(pilot, lambda: not app.generating)
+        assert time.monotonic() - began < 4
+        assert app.state == "idle"
+    assert started == [1]
+    assert "never" not in [m.content for m in app.manager.log]
+
+
+@pytest.mark.asyncio
+async def test_inline_prints_what_a_compaction_adds(make_app, hook, monkeypatch):
+    def compact(manager, **kwargs):
+        if not manager.current_view:
+            manager.create_view("short", [Message("assistant", "the summary")])
+            manager.switch_view("short")
+            yield Message("system", "compacted it", metadata={"context_only": True})
+
+    hook(HookType.TURN_POST, compact)
+    app = make_app()
+    app.inline = True
+    shown = []
+    show = app._show_message
+
+    def record(msg):
+        shown.append(msg.content)
+        show(msg)
+
+    monkeypatch.setattr(app, "_show_message", record)
+    async with app.run_test(size=(100, 40)) as pilot:
+        await _send(app, pilot, "hello")
+        await _until(pilot, lambda: not app.generating and app.manager.current_view)
+    assert shown.count("compacted it") == 1
+    assert "the summary" not in shown
+
+
+@pytest.mark.asyncio
 async def test_long_conversation_is_compacted(make_app, monkeypatch, hook):
     """With the real compaction: the model writes a summary, then a view replaces the log."""
     monkeypatch.setattr(

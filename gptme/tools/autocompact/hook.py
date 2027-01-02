@@ -19,6 +19,7 @@ from ...logmanager import prepare_messages
 from ...message import Message, len_tokens
 from ...util.context_budget import get_context_budget
 from ...util.context_measurement import measure_context_tokens
+from ...util.interrupt import hold_thread_interrupt
 from ..base import ToolSpec, ToolUse
 from .config import _get_keep_head
 from .context_provider import CompressionConfig, get_context_provider
@@ -266,6 +267,7 @@ def autocompact_hook(
     manager: "LogManager",
     *,
     llm_unlocked: AbstractContextManager[object] | None = None,
+    interrupted: bool = False,
 ) -> Generator[Message | StopPropagation, None, None]:
     """
     Hook that checks if auto-compacting is needed and applies it.
@@ -281,7 +283,10 @@ def autocompact_hook(
 
     Args:
         manager: Conversation manager with log and workspace
+        interrupted: The user just stopped the turn: don't start a model call
     """
+    if interrupted:
+        return
 
     current_time = time.time()
     _prune_attempts(current_time)
@@ -472,8 +477,9 @@ def autocompact_hook(
                 # Create a view branch with compacted content
                 # Master branch (main) stays intact with full history
                 view_name = manager.get_next_view_name()
-                manager.create_view(view_name, compacted_msgs)
-                manager.switch_view(view_name)
+                with hold_thread_interrupt():
+                    manager.create_view(view_name, compacted_msgs)
+                    manager.switch_view(view_name)
                 post_trim_count = _effective_message_count(manager.log.messages)
                 _last_autocompact_attempt[conv_key] = (current_time, post_trim_count)
                 # The latch deliberately survives a successful trim: an ineffective

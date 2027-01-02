@@ -4,10 +4,10 @@ Tools to reduce a log to a smaller size.
 Typically used when the log exceeds a token limit and needs to be shortened.
 """
 
+import hashlib
 import logging
 import re
 from collections.abc import Generator
-from functools import lru_cache
 from typing import Literal
 
 from ..codeblock import Codeblock
@@ -41,18 +41,26 @@ def message_contains_tool_use(msg: Message) -> bool:
 
     from ..tools import get_tools
 
-    tools = tuple((tool.name, tuple(tool.block_types)) for tool in get_tools())
-    return _contains_tool_use(msg.content, tools)
+    # What counts as a call depends on the loaded tools.
+    tools = [(tool.name, tool.block_types) for tool in get_tools()]
+    digest = hashlib.sha256(repr(tools).encode("utf-8", "surrogatepass"))
+    digest.update(msg.content.encode("utf-8", "surrogatepass"))
+    key = digest.digest()
+    answer = _tool_use_answers.get(key)
+    if answer is None:
+        answer = _contains_tool_use(msg.content)
+        if len(_tool_use_answers) >= 4096:
+            _tool_use_answers.clear()
+        _tool_use_answers[key] = answer
+    return answer
 
 
-@lru_cache(maxsize=4096)
-def _contains_tool_use(
-    content: str, tools: tuple[tuple[str, tuple[str, ...]], ...]
-) -> bool:
-    """Parse ``content`` once: a compaction asks about each message many times.
+# A compaction asks about each message many times. Keyed by digest: this lives as
+# long as the process, and a server must not keep the text of old conversations.
+_tool_use_answers: dict[bytes, bool] = {}
 
-    ``tools`` is only a cache key: what counts as a call depends on the loaded tools.
-    """
+
+def _contains_tool_use(content: str) -> bool:
     from ..tools.base import ToolUse
 
     tool_formats: tuple[Literal["tool", "xml"], ...] = ("tool", "xml")

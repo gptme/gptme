@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from ...message import len_tokens
+from ...util.interrupt import hold_thread_interrupt
 from .config import _get_keep_head
 from .context_provider import CompressionConfig, get_context_provider
 
@@ -261,8 +262,9 @@ def recover_reply(
                     with guard():
                         view_name = manager.get_next_view_name()
                         candidate = _carry_checkpoint_request(candidate, view_name)
-                        manager.create_view(view_name, candidate)
-                        manager.switch_view(view_name)
+                        with hold_thread_interrupt():
+                            manager.create_view(view_name, candidate)
+                            manager.switch_view(view_name)
                     retry_messages = prepare(manager.log.messages)
                     provider_after = len_tokens(retry_messages, model)
                     if provider_after < provider_before:

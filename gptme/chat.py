@@ -1167,14 +1167,16 @@ def _finish_stopped_turn(manager: "LogManager", exc: SessionCompleteException) -
         logger.exception("TURN_POST during session-complete failed")
 
 
-def _trigger_turn_post(manager: "LogManager") -> None:
+def _trigger_turn_post(manager: "LogManager", *, interrupted: bool = False) -> None:
     """Trigger post-process hooks after message processing completes (turn.post).
 
-    Note: pre-commit checks and autocommit are now handled by hooks.
+    Note: pre-commit checks and autocommit are now handled by hooks. Hooks that
+    take ``interrupted`` can skip slow work the user just stopped.
     """
     if post_msgs := trigger_hook(
         HookType.TURN_POST,
         manager=manager,
+        interrupted=interrupted,
     ):
         for msg in post_msgs:
             manager.append(msg)
