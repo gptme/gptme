@@ -519,6 +519,63 @@ def test_auto_naming_reuses_config_after_a_later_clear(logs, monkeypatch):
     assert config.title.origin == "auto"
 
 
+@pytest.mark.parametrize("requests", [1, 5])
+def test_auto_naming_refreshes_unnamed_snapshot_before_generation(
+    logs, monkeypatch, requests
+):
+    logdir = _chat(logs)
+    config = ChatConfig.from_logdir(logdir)
+    result = CliRunner().invoke(chats_rename, [logdir.name, "Mine"])
+    assert result.exit_code == 0, result.output
+    current = ChatConfig.from_logdir(logdir)
+    current.set_title(None, origin="manual", pinned=False)
+    current.save()
+    messages = [
+        message
+        for _ in range(requests)
+        for message in (
+            Message("user", "Please fix the conversation naming behavior"),
+            Message("assistant", "Working on the requested change."),
+        )
+    ]
+    assert auto_naming.in_naming_window(messages)
+    monkeypatch.setattr(
+        auto_naming, "auto_generate_display_name", lambda *_: "Generated"
+    )
+    assert auto_naming.try_auto_name(config, messages, "test/model") == "Generated"
+    assert config.title == _title(logdir)
+    assert config.name == "Generated"
+    if requests == 5:
+        assert not auto_naming.in_naming_window(
+            [*messages, Message("assistant", "The next step.")]
+        )
+
+
+@pytest.mark.parametrize("choice", ["pin", "clear", "assigned-clear"])
+def test_auto_naming_keeps_unsaved_unnamed_choice(logs, monkeypatch, choice):
+    logdir = _chat(logs)
+    if choice != "pin":
+        assert rename_conversation(logdir.name, "Mine")
+    config = ChatConfig.from_logdir(logdir)
+    if choice == "assigned-clear":
+        config.name = None
+    else:
+        config.set_title(None, origin="manual", pinned=choice == "pin")
+    saved_title = _title(logdir)
+    snapshot = config.title
+    pending = config._title_change
+
+    def generate(*_):
+        pytest.fail("An unsaved title choice must not trigger generation")
+
+    monkeypatch.setattr(auto_naming, "auto_generate_display_name", generate)
+    assert auto_naming.try_auto_name(config, MESSAGES, "test/model") is None
+    assert config.name is None
+    assert config.title == snapshot
+    assert config._title_change == pending
+    assert _title(logdir) == saved_title
+
+
 @pytest.mark.parametrize("origin", ["auto", "manual", "unknown"])
 def test_auto_naming_observes_clear_of_a_loaded_name(logs, monkeypatch, origin):
     logdir = _chat(logs)
