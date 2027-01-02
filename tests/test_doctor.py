@@ -4,6 +4,7 @@ import importlib
 import json
 import logging
 import os
+import platform
 import subprocess
 import sys
 import time
@@ -546,12 +547,17 @@ class TestCheckPythonDeps:
         extras = [
             ExtraInfo("dspy", False, "DSPy", ["dspy", "other"], ["dspy"]),
             ExtraInfo("tui", False, "Terminal UI", ["textual"], ["textual"]),
+            ExtraInfo("old", False, "Old", ["x"], ["x"], unsupported=["x"]),
         ]
         monkeypatch.setattr("gptme.cli.doctor.get_installed_extras", lambda: extras)
-        assert [r.message for r in _check_python_deps()] == [
+        results = _check_python_deps()
+        assert [r.message for r in results] == [
             "Missing dspy - DSPy",
             "Not installed - Terminal UI",
+            f"Missing x (not for Python {platform.python_version()}) - Old",
         ]
+        # Installing the last one again would change nothing.
+        assert [bool(r.fix_hint) for r in results] == [True, True, False]
 
     def test_pyproject_fallback_used_when_metadata_empty(self, tmp_path):
         """Test that pyproject.toml is read when Provides-Extra is absent.

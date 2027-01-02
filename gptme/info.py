@@ -16,6 +16,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.request import url2pathname
 
+from packaging.requirements import InvalidRequirement, Requirement
+
 from .__version__ import __version__
 from .dirs import get_logs_dir
 
@@ -29,6 +31,20 @@ class ExtraInfo:
     description: str
     packages: list[str] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
+    unsupported: list[str] = field(default_factory=list)  # not for this Python
+
+    @property
+    def installable(self) -> bool:
+        """Whether installing the extra adds anything that is missing."""
+        return not self.missing or any(p not in self.unsupported for p in self.missing)
+
+    @property
+    def missing_note(self) -> str:
+        """What is missing and why, or "" if that is simply the whole extra."""
+        if len(self.missing) == len(self.packages) and not self.unsupported:
+            return ""
+        reason = f" (not for Python {platform.python_version()})"
+        return ", ".join(p + reason * (p in self.unsupported) for p in self.missing)
 
 
 @dataclass
@@ -101,6 +117,40 @@ def _requirement_package_name(requirement: str) -> str | None:
     return match.group(1)
 
 
+def _excluding_marker(requirement: str, extra: str) -> str | None:
+    """The marker that makes pip skip a requirement of an extra here, if it does."""
+    try:
+        marker = Requirement(requirement).marker
+    except InvalidRequirement:
+        return None
+    if marker is None or marker.evaluate({"extra": extra}):
+        return None
+    return str(marker)
+
+
+def _add_package(extra: ExtraInfo, requirement: str) -> None:
+    """Add a requirement to an extra, unless only other platforms need it."""
+    name = _requirement_package_name(requirement)
+    if not name:
+        return
+    marker = _excluding_marker(requirement, extra.name)
+    if marker is None:
+        if name in extra.unsupported:  # listed once per Python version
+            extra.unsupported.remove(name)
+    elif name in extra.packages or not re.search(r"python_(full_)?version", marker):
+        return
+    else:
+        extra.unsupported.append(name)
+    if name not in extra.packages:
+        extra.packages.append(name)
+
+
+def _new_extra(name: str) -> ExtraInfo:
+    """An extra without packages yet. get_installed_extras() sets `installed`."""
+    description = _EXTRA_DESCRIPTIONS.get(name, name.replace("_", " ").title())
+    return ExtraInfo(name=name, installed=False, description=description)
+
+
 def _parse_extras_from_pyproject(pyproject_path: Path) -> list[ExtraInfo]:
     """Parse extras from pyproject.toml as a fallback for editable installs.
 
@@ -121,23 +171,11 @@ def _parse_extras_from_pyproject(pyproject_path: Path) -> list[ExtraInfo]:
     for name, packages in sorted(extras_dict.items()):
         if name in _INTERNAL_EXTRAS:
             continue
-        normalized_packages = []
+        extra = _new_extra(name)
         for package in packages:
-            if not isinstance(package, str):
-                continue
-            package_name = _requirement_package_name(package)
-            if package_name and package_name not in normalized_packages:
-                normalized_packages.append(package_name)
-        result.append(
-            ExtraInfo(
-                name=name,
-                installed=False,
-                description=_EXTRA_DESCRIPTIONS.get(
-                    name, name.replace("_", " ").title()
-                ),
-                packages=normalized_packages,
-            )
-        )
+            if isinstance(package, str):
+                _add_package(extra, package)
+        result.append(extra)
     return result
 
 
@@ -179,7 +217,7 @@ def _parse_extras_from_metadata() -> list[ExtraInfo]:
 
     # Parse dependencies for each extra from Requires-Dist
     requires = dist.requires or []
-    extra_deps: dict[str, list[str]] = {e: [] for e in extras}
+    result = {name: _new_extra(name) for name in sorted(extras)}
 
     # Pattern to match extra markers like: extra == "name" or extra == 'name'
     extra_pattern = re.compile(r'extra\s*==\s*["\'](\w+)["\']')
@@ -188,35 +226,13 @@ def _parse_extras_from_metadata() -> list[ExtraInfo]:
         if "extra ==" not in req and "extra==" not in req:
             continue
 
-        # Examples: "flask (>=3.0,<4.0)", "textual<9,>=8; extra == 'tui'", "playwright"
-        pkg_name = _requirement_package_name(req)
-        if not pkg_name:
-            continue
-
         # Find all extras this requirement belongs to
         for match in extra_pattern.finditer(req):
             extra_name = match.group(1)
-            if extra_name in extra_deps:
-                # Keep original package name - _is_package_installed handles normalization
-                if pkg_name not in extra_deps[extra_name]:
-                    extra_deps[extra_name].append(pkg_name)
+            if extra_name in result:
+                _add_package(result[extra_name], req)
 
-    # Build ExtraInfo list
-    result = []
-    for extra in sorted(extras):
-        deps = extra_deps.get(extra, [])
-        result.append(
-            ExtraInfo(
-                name=extra,
-                installed=False,  # Will be set by get_installed_extras()
-                description=_EXTRA_DESCRIPTIONS.get(
-                    extra, extra.replace("_", " ").title()
-                ),
-                packages=deps,
-            )
-        )
-
-    return result
+    return list(result.values())
 
 
 def _get_extras() -> list[ExtraInfo]:
@@ -429,9 +445,8 @@ def format_version_info(verbose: bool = False, output_json: bool = False) -> str
     ok, warnings, errors = get_quick_health()
 
     def describe(extra: ExtraInfo) -> str:
-        if 0 < len(extra.missing) < len(extra.packages):
-            return f"{extra.description}; missing: {', '.join(extra.missing)}"
-        return extra.description
+        note = extra.missing_note
+        return f"{extra.description}; missing: {note}" if note else extra.description
 
     installed_extras = [e.name for e in extras if e.installed]
     not_installed_extras = [e.name for e in extras if not e.installed]

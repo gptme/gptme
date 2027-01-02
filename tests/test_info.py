@@ -6,6 +6,7 @@ health checks, and version formatting (both human-readable and JSON).
 
 import importlib.metadata
 import json
+import platform
 from dataclasses import fields
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -60,7 +61,14 @@ class TestExtraInfo:
 
     def test_fields(self):
         names = {f.name for f in fields(ExtraInfo)}
-        assert names == {"name", "installed", "description", "packages", "missing"}
+        assert names == {
+            "name",
+            "installed",
+            "description",
+            "packages",
+            "missing",
+            "unsupported",
+        }
 
 
 class TestInstallInfo:
@@ -547,6 +555,36 @@ class TestGetInstalledExtras:
         assert extra.installed is False
         assert extra.missing == ["not-a-package"]
         assert get_complete_extras() == []
+
+    @patch("gptme.info._EXTRAS_CACHE", None)
+    @patch("gptme.info.importlib.metadata.distribution")
+    def test_packages_that_pip_skips_here(self, mock_dist):
+        """Another platform's package isn't missing. One without a version for this
+        Python is, but installing the extra again doesn't help."""
+        dist = MagicMock()
+        dist.metadata.get_all.return_value = ["a", "b", "c"]
+        dist.requires = [
+            "pytest; extra == 'a'",
+            "not-here; sys_platform == 'other' and extra == 'a'",
+            "pytest; extra == 'b'",
+            "too-old; python_version < '3' and extra == 'b'",
+            "absent<2; python_version < '3' and extra == 'c'",
+            "absent>=2; python_version >= '3' and extra == 'c'",
+        ]
+        installed = {"gptme": dist, "pytest": dist}
+
+        def find(name):
+            if name not in installed:
+                raise importlib.metadata.PackageNotFoundError(name)
+            return installed[name]
+
+        mock_dist.side_effect = find
+        a, b, c = get_installed_extras()
+        python = platform.python_version()
+        assert (a.installed, a.packages) == (True, ["pytest"])
+        assert (b.installed, b.installable) == (False, False)
+        assert b.missing_note == f"too-old (not for Python {python})"
+        assert (c.installed, c.installable, c.missing_note) == (False, True, "")
 
     @patch("gptme.info.get_installed_extras")
     def test_version_names_the_missing_part(self, mock_extras):

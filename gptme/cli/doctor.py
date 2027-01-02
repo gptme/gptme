@@ -789,7 +789,7 @@ def _check_python_deps(verbose: bool = False) -> list[CheckResult]:
     extras = get_installed_extras()
 
     # `uv tool install` replaces the list of extras, so a second hint would undo the first.
-    several = sum(not extra.installed for extra in extras) > 1
+    several = sum(not e.installed and e.installable for e in extras) > 1
     together = several and detect_install_environment() == "uvx"
     note = "  (for several extras, name them all in one command)" if together else ""
 
@@ -803,16 +803,15 @@ def _check_python_deps(verbose: bool = False) -> list[CheckResult]:
                 )
             )
         else:
-            partly = len(extra.missing) < len(extra.packages)
-            status = (
-                f"Missing {', '.join(extra.missing)}" if partly else "Not installed"
-            )
+            note_missing = extra.missing_note
+            status = f"Missing {note_missing}" if note_missing else "Not installed"
+            hint = get_extras_install_command(extra.name) + note
             results.append(
                 CheckResult(
                     name=f"Python: {extra.name}",
                     status=CheckStatus.SKIPPED,
                     message=f"{status} - {extra.description}",
-                    fix_hint=get_extras_install_command(extra.name) + note,
+                    fix_hint=hint if extra.installable else None,
                 )
             )
 
