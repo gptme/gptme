@@ -300,8 +300,6 @@ def execute_memory(
         else:
             selected = MemoryStore.from_workspace(workspace).root(scope)
             root = MemoryRoot(selected.scope, selected.path.resolve())
-        # The file a legacy name already lives in, not the one it would get now.
-        target_path = MemoryStore([root]).destination(name, root.scope)
     except (KeyError, OSError, RuntimeError, ValueError) as e:
         error = f"Error selecting memory scope: {e}"
         scopes = (
@@ -324,6 +322,12 @@ def execute_memory(
                     "to correct it, save it again with that scope."
                 )
         yield Message("system", _printable(error))
+        return
+    try:
+        # The file a legacy name already lives in, not the one it would get now.
+        target_path = MemoryStore([root]).destination(name, root.scope)
+    except (OSError, ValueError) as e:
+        yield Message("system", _printable(f"Error saving memory '{name}': {e}"))
         return
 
     def _get_path(

@@ -585,3 +585,18 @@ def test_replace_question_escapes_and_shortens_the_earlier_text(tmp_path, text):
     assert prompt.endswith("…")
     assert text[:50] in prompt
     assert len(prompt) < 300 + len(str(target))
+
+
+def test_a_save_that_will_be_refused_is_not_asked_about(tmp_path, monkeypatch):
+    """Two names with one slug: the store refuses, so there is nothing to approve."""
+    monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path))
+    list(execute_memory("First version", ["prefer short-answers"], None))
+
+    def must_not_ask(**kwargs):
+        raise AssertionError(kwargs["preview_header"])
+
+    monkeypatch.setattr("gptme.hooks.get_confirmation", must_not_ask)
+    (message,) = execute_memory("Other", ["prefer-short answers"], None)
+    assert message.content.startswith("Error saving memory 'prefer-short answers'")
+    assert "already exists" in message.content
+    assert "First version" in (tmp_path / "prefer-short-answers.md").read_text()
