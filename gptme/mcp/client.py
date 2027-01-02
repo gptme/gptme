@@ -8,7 +8,7 @@ import socket
 import threading
 import time
 from builtins import ExceptionGroup
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from contextlib import AsyncExitStack
 from datetime import datetime, timezone
 from pathlib import Path
@@ -38,6 +38,7 @@ from gptme.dirs import get_state_dir
 from gptme.util.output_scope import detach_output
 
 from .connectors import with_stored_secrets
+from .description_lint import _display
 from .failure import (
     _TLS_VERIFICATION_MESSAGE,
     _describe_http_error,
@@ -57,6 +58,15 @@ from .oauth import (
     close_oauth_provider,
     has_authorization_header,
     static_oauth_client,
+)
+from .tool_changes import (
+    ServerMessage,
+    _snapshot_tools,
+    audit_changed_tools,
+    collect_known_tools,
+    drain_pending_notifications,
+    is_tool_list_change,
+    stream_closed,
 )
 
 # Type alias for elicitation callback
@@ -815,6 +825,9 @@ class MCPClient:
         # safely reconnect before sending anything on this failed session.
         self._tool_transport_failed = False
         self.tools: types.ListToolsResult | None = None
+        self._tools_dirty = threading.Event()
+        self._audited_tools: dict[str, tuple[str | None, str]] | None = None
+        self._known_tools_provider: Callable[[], Iterable[str]] | None = None
         self.stack: AsyncExitStack | None = None
         self._connection_task: asyncio.Task[None] | None = None
         self._stop_connection = asyncio.Event()
@@ -1060,10 +1073,78 @@ class MCPClient:
         """
         return self._elicitation_callback is not None
 
+    def set_known_tools_provider(
+        self, provider: Callable[[], Iterable[str]] | None
+    ) -> None:
+        """Register a callback returning known tool names from other servers."""
+        self._known_tools_provider = provider
+
     def copy_session_settings_from(self, previous: "MCPClient") -> None:
         """Carry over roots and elicitation before connecting a replacement."""
         self.set_roots(previous.get_roots().copy())
         self.set_elicitation_callback(previous._elicitation_callback)
+        self.set_known_tools_provider(previous._known_tools_provider)
+
+    async def _message_handler(self, message: ServerMessage) -> None:
+        """Record server notifications without blocking the SDK receive loop."""
+        if is_tool_list_change(message):
+            logger.debug(
+                "Received notifications/tools/list_changed from MCP server %s",
+                self._server_name or "<unknown>",
+            )
+            self._tools_dirty.set()
+
+    async def _refresh_tools_after_change(
+        self, *, known_tools: Iterable[str] = ()
+    ) -> bool:
+        """Re-fetch tools/list and audit added or changed tools (non-fatal on errors)."""
+        session = self.session
+        if session is None:
+            return False
+        prev_snapshot = self._audited_tools or (
+            _snapshot_tools(self.tools.tools) if self.tools is not None else {}
+        )
+
+        self._tools_dirty.clear()
+        try:
+            new_tools = await _list_all_tools(session)
+        except Exception as exc:
+            self._tools_dirty.set()
+            logger.warning(
+                "Failed to refresh MCP tool list for %s after tools/list_changed: %s",
+                _display(self._server_name or "MCP server"),
+                scrub_error(exc, self._server_name),
+            )
+            return False
+        except BaseException:
+            self._tools_dirty.set()
+            raise
+
+        self.tools = new_tools
+        self._audited_tools = _snapshot_tools(new_tools.tools)
+        merged_known = collect_known_tools(
+            known_tools, self._known_tools_provider, logger
+        )
+        audit_changed_tools(
+            self._server_name, prev_snapshot, new_tools.tools, merged_known, logger
+        )
+        return True
+
+    async def _drain_and_refresh_tools(
+        self, *, known_tools: Iterable[str] = ()
+    ) -> bool:
+        await drain_pending_notifications(
+            self._tools_dirty, self._read_stream, _PRE_SEND_DRAIN_STEPS
+        )
+        if not self._tools_dirty.is_set() or stream_closed(self._read_stream):
+            return False
+        return await self._refresh_tools_after_change(known_tools=known_tools)
+
+    def refresh_tools_if_changed(self, *, known_tools: Iterable[str] = ()) -> bool:
+        """Re-fetch and lint tools if ``notifications/tools/list_changed`` arrived."""
+        if not self.session or self._closing.is_set() or self.loop.is_closed():
+            return False
+        return self._run_async(self._drain_and_refresh_tools(known_tools=known_tools))
 
     async def _setup_stdio_connection(
         self, server_params: StdioServerParameters, errlog: TextIO | None = None
@@ -1099,6 +1180,7 @@ class MCPClient:
                 write,
                 list_roots_callback=self._list_roots_callback,
                 elicitation_callback=self._elicitation_callback_wrapper,
+                message_handler=self._message_handler,
             )
             session = await self.stack.enter_async_context(csession)
             self.session = session  # Assign to self.session after the await
@@ -1117,12 +1199,14 @@ class MCPClient:
                 raise TimeoutError(
                     f"no answer within {MCP_INITIALIZE_STDIO_TIMEOUT_S:.0f} seconds"
                 ) from None
+            self._tools_dirty.clear()
             tools = await _list_all_tools(self.session)
             self.tools = tools  # Assign after await
 
             if not self.tools:
                 raise RuntimeError("Failed to get tools list")
 
+            self._audited_tools = _snapshot_tools(self.tools.tools)
             self._tool_transport_failed = False
             return (self.tools, self.session)
         except BaseException:
@@ -1212,6 +1296,7 @@ class MCPClient:
                 write,
                 list_roots_callback=self._list_roots_callback,
                 elicitation_callback=self._elicitation_callback_wrapper,
+                message_handler=self._message_handler,
             )
             session = await self.stack.enter_async_context(csession)
             self.session = session
@@ -1223,12 +1308,14 @@ class MCPClient:
                 self.session.initialize(), timeout=_initialize_timeout(auth)
             )
             self._http_protocol_version = str(initialized.protocolVersion)
+            self._tools_dirty.clear()
             tools = await _list_all_tools(self.session)
             self.tools = tools
 
             if not self.tools:
                 raise RuntimeError("Failed to get tools list")
 
+            self._audited_tools = _snapshot_tools(self.tools.tools)
             self._tool_transport_failed = False
             return (self.tools, self.session)
         except asyncio.CancelledError:
@@ -1521,6 +1608,8 @@ class MCPClient:
             self.stack = None
             self.session = None
             self.tools = None
+            self._tools_dirty.clear()
+            self._audited_tools = None
             self._read_stream = None
             self._streamable_http_client = None
             try:
@@ -1640,6 +1729,8 @@ class MCPClient:
                 raise RuntimeError("Should not be None")
             if self._tool_transport_failed:
                 raise ConnectionError("MCP transport closed after the previous call")
+            await self._drain_and_refresh_tools()
+            skip_post_refresh = self._tools_dirty.is_set()
             try:
                 request = session.call_tool(tool_name, arguments)
                 if self._streamable_http_client is not None:
@@ -1651,6 +1742,8 @@ class MCPClient:
             except MCPUnknownOutcomeError:
                 self._tool_transport_failed = True
                 raise
+            if not skip_post_refresh:
+                await self._drain_and_refresh_tools()
             # Safely access content for logging
             if (
                 result.content

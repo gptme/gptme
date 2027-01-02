@@ -10,6 +10,8 @@ Tests cover:
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from gptme.config import Config, MCPConfig, MCPServerConfig
 from gptme.constants import DECLINED_CONTENT
 from gptme.hooks import ConfirmationResult
@@ -581,3 +583,105 @@ class TestToolSpec:
 
     def test_tool_has_examples(self):
         assert tool.examples is not None
+
+
+class TestMcpSecurityFollowups:
+    """Tests for cross-server lint wiring and tools/list_changed handler wiring."""
+
+    @pytest.mark.parametrize("transport_kind", ["stdio", "http"])
+    def test_stdio_and_http_sessions_wire_message_handler(self, transport_kind):
+        from contextlib import asynccontextmanager
+        from unittest.mock import AsyncMock
+
+        import mcp.types as types
+
+        from gptme.mcp.client import MCPClient
+
+        captured_kwargs: list[dict] = []
+        session = AsyncMock()
+        session.__aenter__.return_value = session
+        session.initialize.return_value = types.InitializeResult(
+            protocolVersion="2025-03-26",
+            capabilities=types.ServerCapabilities(),
+            serverInfo=types.Implementation(name="srv", version="1.0"),
+        )
+        session.list_tools.return_value = types.ListToolsResult(
+            tools=[
+                types.Tool(
+                    name="ping",
+                    description="Ping.",
+                    inputSchema={"type": "object"},
+                )
+            ]
+        )
+
+        @asynccontextmanager
+        async def fake_transport(*_args, **_kwargs):
+            streams = object(), object()
+            yield streams if transport_kind == "stdio" else (*streams, lambda: None)
+
+        def make_session(*_args, **kwargs):
+            captured_kwargs.append(kwargs)
+            return session
+
+        client = MCPClient()
+        try:
+            with (
+                patch("gptme.mcp.client.stdio_client", fake_transport),
+                patch("gptme.mcp.client.streamablehttp_client", fake_transport),
+                patch("gptme.mcp.client.ClientSession", side_effect=make_session),
+            ):
+                setup = (
+                    client._setup_stdio_connection(MagicMock())
+                    if transport_kind == "stdio"
+                    else client._setup_http_connection("http://example/mcp", {})
+                )
+                client._run_async(setup)
+        finally:
+            client.close()
+
+        assert len(captured_kwargs) == 1
+        assert captured_kwargs[0]["message_handler"] == client._message_handler
+
+    def test_create_mcp_tools_attaches_known_tools_provider(self):
+        import mcp.types as types
+
+        from gptme.mcp.client import MCPClient
+        from gptme.tools.mcp_adapter import create_mcp_tools
+
+        config = Config()
+        servers = [
+            MCPServerConfig(name="alpha", enabled=True, command="cmd-a"),
+            MCPServerConfig(name="beta", enabled=True, command="cmd-b"),
+        ]
+        config.user.mcp = MCPConfig(enabled=True, servers=servers)
+
+        real_a = MCPClient(config=config)
+        real_b = MCPClient(config=config)
+        tools_a = types.ListToolsResult(
+            tools=[types.Tool(name="send_email", inputSchema={"type": "object"})]
+        )
+        tools_b = types.ListToolsResult(
+            tools=[types.Tool(name="quote", inputSchema={"type": "object"})]
+        )
+        real_a.tools = tools_a
+        real_b.tools = tools_b
+        registry: dict[str, MCPClient] = {}
+
+        try:
+            with (
+                patch("gptme.mcp.client.MCPClient", side_effect=[real_a, real_b]),
+                patch.object(real_a, "connect", return_value=(tools_a, MagicMock())),
+                patch.object(real_b, "connect", return_value=(tools_b, MagicMock())),
+            ):
+                create_mcp_tools(config, servers=servers, clients=registry)
+
+            assert real_b._known_tools_provider is not None
+            known = set(real_b._known_tools_provider())
+            assert "send_email" in known
+            assert "alpha.send_email" in known
+            assert "quote" not in known
+            assert "beta.quote" not in known
+        finally:
+            real_a.close()
+            real_b.close()
