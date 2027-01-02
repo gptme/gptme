@@ -27,6 +27,7 @@ from ...tools import ToolSpec, ToolUse, get_native_tools, get_tool_format, has_t
 from ...util.context import md_codeblock
 from ...util.context_budget import get_context_budget
 from ...util.context_measurement import measure_context_tokens
+from ...util.interrupt import hold_thread_interrupt
 from ...util.master_context import is_tool_result_message
 from ...util.reduce import limit_log
 from .decision import TRIM_TARGET_RATIO
@@ -1195,6 +1196,14 @@ def _conversation_native_tools(msgs: list[Message]) -> list[ToolSpec] | None:
     return get_native_tools() if fmt == "tool" else None
 
 
+class _CompactionAppliedInterrupt(KeyboardInterrupt):
+    """Ctrl+C deferred until a compaction was installed and reported."""
+
+    def __init__(self, method: str) -> None:
+        super().__init__()
+        self.method = method
+
+
 def _apply_native_compaction(
     manager: "LogManager",
     prepared_msgs: list[Message],
@@ -1353,21 +1362,33 @@ def _apply_native_compaction(
             "Native compacted view exceeds context budget; using generic checkpoint"
         )
         return False
-    if use_view_branch:
-        view_name = manager.get_next_view_name()
-        manager.create_view(view_name, new_log)
-        manager.switch_view(view_name)
-        preservation_note = "• Original conversation preserved losslessly on disk"
-    else:
-        # Save the full original log as a backup view before replacing it.
-        _idx = 1
-        while f"pre-compact-{_idx:03d}" in getattr(manager, "_views", {}):
-            _idx += 1
-        manager.preserve_lossless_log()
-        manager.create_view(f"pre-compact-{_idx:03d}", manager.log)
-        manager.log = Log(new_log)
-        manager.write()
-        preservation_note = "• Original conversation backed up to recovery view"
+    installed = False
+    install_interrupt: KeyboardInterrupt | None = None
+    try:
+        with hold_thread_interrupt():
+            if use_view_branch:
+                view_name = manager.get_next_view_name()
+                manager.create_view(view_name, new_log)
+                manager.switch_view(view_name)
+                preservation_note = (
+                    "• Original conversation preserved losslessly on disk"
+                )
+            else:
+                # Save the full original log as a backup view before replacing it.
+                _idx = 1
+                while f"pre-compact-{_idx:03d}" in getattr(manager, "_views", {}):
+                    _idx += 1
+                manager.preserve_lossless_log()
+                manager.create_view(f"pre-compact-{_idx:03d}", manager.log)
+                manager.log = Log(new_log)
+                manager.write()
+                preservation_note = "• Original conversation backed up to recovery view"
+            installed = True
+    except KeyboardInterrupt as exc:
+        if not installed:
+            raise
+        # Report the committed change before propagating a deferred Ctrl+C.
+        install_interrupt = exc
 
     yield Message(
         "system",
@@ -1377,6 +1398,8 @@ def _apply_native_compaction(
         f"{preservation_note}",
         hide=use_view_branch,
     )
+    if install_interrupt is not None:
+        raise _CompactionAppliedInterrupt("native") from install_interrupt
     return True
 
 
@@ -1871,17 +1894,26 @@ def _resume_via_llm(
 
     new_log = fixed_parts + recent_tail
 
-    if use_view_branch:
-        view_name = manager.get_next_view_name()
-        manager.create_view(view_name, new_log)
-        manager.switch_view(view_name)
-    else:
-        # Preserve lossless snapshot first — must succeed before conversation.jsonl is touched.
-        # If this raises (e.g. ENOSPC), conversation.jsonl is left unchanged.
-        manager.preserve_lossless_log()
-        # Replace the log directly (user-invoked /compact resume)
-        manager.log = Log(new_log)
-        manager.write()
+    installed = False
+    install_interrupt: KeyboardInterrupt | None = None
+    try:
+        with hold_thread_interrupt():
+            if use_view_branch:
+                view_name = manager.get_next_view_name()
+                manager.create_view(view_name, new_log)
+                manager.switch_view(view_name)
+            else:
+                # Preserve lossless snapshot first — must succeed before conversation.jsonl is touched.
+                # If this raises (e.g. ENOSPC), conversation.jsonl is left unchanged.
+                manager.preserve_lossless_log()
+                # Replace the log directly (user-invoked /compact resume)
+                manager.log = Log(new_log)
+                manager.write()
+            installed = True
+    except KeyboardInterrupt as exc:
+        if not installed:
+            raise
+        install_interrupt = exc
 
     # Build status message
     files_loaded_str = ""
@@ -1913,4 +1945,7 @@ def _resume_via_llm(
         hide=use_view_branch,
         ui_only=True,
     )
-    return (True, "chunked" if _chunks_used[0] else "summarize")
+    method = "chunked" if _chunks_used[0] else "summarize"
+    if install_interrupt is not None:
+        raise _CompactionAppliedInterrupt(method) from install_interrupt
+    return (True, method)

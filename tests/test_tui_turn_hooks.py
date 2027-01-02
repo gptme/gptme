@@ -17,6 +17,7 @@ pytest.importorskip("textual")
 from click.testing import CliRunner
 from textual.screen import Screen
 
+from gptme.chat import _should_prompt_for_input
 from gptme.config import setup_config_from_cli
 from gptme.constants import DECLINED_CONTENT
 from gptme.hooks import HookType, register_hook, unregister_hook
@@ -158,6 +159,264 @@ async def test_ctrl_c_stops_a_slow_hook(make_app, hook):
         assert app.state == "idle"
     assert started == [1]
     assert app.manager.log[-1].content == "Interrupted by user"
+
+
+@pytest.mark.asyncio
+async def test_ctrl_c_in_a_step_hook_skips_compaction(make_app, hook, monkeypatch):
+    """One Ctrl+C: no compaction, which can call the model, but the checks run."""
+    started, compacted, posts = [], [], []
+
+    def slow(manager, **kwargs):
+        started.append(1)
+        for _ in range(500):
+            time.sleep(0.01)
+        yield from ()
+
+    def check(manager, interrupted=False):
+        posts.append(interrupted)
+        yield Message("system", "1 check failed")
+
+    hook(HookType.STEP_POST, slow)
+    hook(HookType.TURN_POST, check)
+
+    def compact(manager):
+        compacted.append(1)
+        return False
+
+    monkeypatch.setattr(
+        importlib.import_module("gptme.chat"), "_run_post_tool_compaction", compact
+    )
+    app = make_app()
+    async with app.run_test(size=(100, 40)) as pilot:
+        await _send(app, pilot, "hello")
+        await _until(pilot, lambda: started)
+        await pilot.press("ctrl+c")
+        await _until(pilot, lambda: not app.generating)
+        assert app.state == "idle"
+        assert "1 check failed" in _screen(app)
+    assert not compacted
+    assert posts == [True]
+    assert len(_replies(app)) == 1  # the failed check doesn't start the model again
+    assert [m.content for m in app.manager.log][-2:] == [
+        "Interrupted by user",
+        "1 check failed",
+    ]
+
+
+@pytest.mark.parametrize(
+    "when", ["before the step", "after its last message", "after a look-alike result"]
+)
+@pytest.mark.asyncio
+async def test_ctrl_c_between_steps_is_saved(make_app, hook, monkeypatch, when):
+    """Nothing runs that it could stop, but a resume must not go on by itself."""
+    app = make_app()
+    posts = []
+
+    def interrupt(manager, **kwargs):
+        if when == "before the step":
+            app._interrupt_event.set()
+        yield from ()
+
+    def check(manager, interrupted=False):
+        posts.append(interrupted)
+        yield Message("system", "1 check failed")
+
+    def one_tool(*args, **kwargs):
+        yield Message("assistant", "```shell\necho hi\n```")
+        if when == "after a look-alike result":
+            # a native tool's result with the marker's text is not the marker
+            yield Message("system", "Interrupted by user", call_id="c1")
+        else:
+            yield Message("system", "hi")
+        app._interrupt_event.set()
+
+    hook(HookType.STEP_PRE, interrupt)
+    hook(HookType.TURN_POST, check)
+    monkeypatch.setattr("gptme.tui.app.step", one_tool)
+    async with app.run_test(size=(100, 40)) as pilot:
+        await _send(app, pilot, "hello")
+        await _until(pilot, lambda: posts and not app.generating)
+        assert "Interrupted by user" in _screen(app)
+    assert posts == [True]
+    assert [m.content for m in app.manager.log][-2:] == [
+        "Interrupted by user",
+        "1 check failed",
+    ]
+    assert _should_prompt_for_input(app.manager.log, app.manager)
+
+
+@pytest.mark.parametrize("when", ["step", "step hook", "between steps"])
+@pytest.mark.asyncio
+async def test_second_ctrl_c_before_checks_does_not_get_lost(
+    make_app, hook, monkeypatch, when
+):
+    """The worker is showing the first stop; another key must skip the checks."""
+    app = make_app()
+    started, showing_marker, release = Event(), Event(), Event()
+    posts = []
+    call_from_thread = app.call_from_thread
+
+    def hold_marker(callback, *args, **kwargs):
+        if (
+            callback == app._on_step_message
+            and args[0].content == "Interrupted by user"
+        ):
+            showing_marker.set()
+            assert release.wait(20), "test did not release marker rendering"
+        return call_from_thread(callback, *args, **kwargs)
+
+    def slow(*args, **kwargs):
+        started.set()
+        for _ in range(500):
+            time.sleep(0.01)
+        yield from ()
+
+    def interrupt_between_steps(manager, **kwargs):
+        app.call_from_thread(app.action_interrupt)
+        yield from ()
+
+    def check(manager, **kwargs):
+        posts.append(1)
+        yield from ()
+
+    monkeypatch.setattr(app, "call_from_thread", hold_marker)
+    if when == "step":
+        monkeypatch.setattr("gptme.tui.app.step", slow)
+    elif when == "step hook":
+        hook(HookType.STEP_POST, slow)
+    else:
+        hook(HookType.STEP_PRE, interrupt_between_steps)
+    hook(HookType.TURN_POST, check)
+    async with app.run_test() as pilot:
+        try:
+            await _send(app, pilot, "hello")
+            if when != "between steps":
+                await _until(pilot, started.is_set)
+                await pilot.press("ctrl+c")
+            await _until(pilot, showing_marker.is_set)
+            await pilot.press("ctrl+c")
+        finally:
+            release.set()
+        await _until(pilot, lambda: not app.generating)
+        assert app.state == "idle"
+        assert posts == []
+        assert [m.content for m in app.manager.log].count("Interrupted by user") == 1
+        assert _should_prompt_for_input(app.manager.log, app.manager)
+
+        # A new user turn resets the count: its first Ctrl+C still runs checks.
+        unregister_hook("test.STEP_PRE", HookType.STEP_PRE)
+        unregister_hook("test.STEP_POST", HookType.STEP_POST)
+        monkeypatch.setattr("gptme.tui.app.step", slow)
+        started.clear()
+        await _send(app, pilot, "next turn")
+        await _until(pilot, started.is_set)
+        await pilot.press("ctrl+c")
+        await _until(pilot, lambda: not app.generating)
+        assert posts == [1]
+        assert [m.content for m in app.manager.log].count("Interrupted by user") == 2
+        assert app.state == "idle"
+
+
+@pytest.mark.asyncio
+async def test_slow_first_ctrl_c_does_not_stop_the_checks(make_app, hook, monkeypatch):
+    """The checks may start while the app still handles the key that ended the turn."""
+    # the marker is there already, so the worker doesn't wait for the app to show it
+    app = make_app([Message("user", "hi"), Message("system", "Interrupted by user")])
+    waiting, checking = Event(), Event()
+    finished = []
+    set_state = app._set_state
+
+    def slow_set_state(state, *args, **kwargs):
+        if state == "interrupting…":
+            assert checking.wait(10), "the checks didn't start"
+        return set_state(state, *args, **kwargs)
+
+    def wait_for_key(manager, **kwargs):
+        waiting.set()
+        assert app._interrupt_event.wait(10)
+        yield from ()
+
+    def check(manager, **kwargs):
+        checking.set()
+        for _ in range(50):
+            time.sleep(0.01)
+        finished.append(1)
+        yield from ()
+
+    monkeypatch.setattr(app, "_set_state", slow_set_state)
+    hook(HookType.STEP_PRE, wait_for_key)
+    hook(HookType.TURN_POST, check)
+    async with app.run_test() as pilot:
+        app._start_generation()
+        await _until(pilot, waiting.is_set)
+        await pilot.press("ctrl+c")
+        await _until(pilot, lambda: not app.generating)
+        assert app.state == "idle"
+    assert finished == [1]
+
+
+@pytest.mark.asyncio
+async def test_second_ctrl_c_stops_the_checks(make_app, hook, monkeypatch):
+    started = []
+    step_started = Event()
+
+    def slow(manager, **kwargs):
+        started.append(1)
+        for _ in range(500):
+            time.sleep(0.01)
+        yield Message("system", "never")
+
+    def interrupted_step(*args, **kwargs):
+        step_started.set()
+        for _ in range(500):
+            time.sleep(0.01)
+        yield from ()
+
+    hook(HookType.TURN_POST, slow)
+    monkeypatch.setattr("gptme.tui.app.step", interrupted_step)
+    app = make_app()
+    async with app.run_test() as pilot:
+        await _send(app, pilot, "hello")
+        await _until(pilot, step_started.is_set)
+        await pilot.press("ctrl+c")
+        await _until(pilot, lambda: started)
+        began = time.monotonic()
+        await pilot.press("ctrl+c")
+        await _until(pilot, lambda: not app.generating)
+        assert time.monotonic() - began < 4
+        assert app.state == "idle"
+    assert started == [1]
+    contents = [m.content for m in app.manager.log]
+    assert "never" not in contents
+    assert contents.count("Interrupted by user") == 1
+    saved = (app.manager.logdir / "conversation.jsonl").read_text(encoding="utf-8")
+    assert saved.count('"content": "Interrupted by user"') == 1
+
+
+@pytest.mark.asyncio
+async def test_inline_prints_what_a_compaction_adds(make_app, hook, monkeypatch):
+    def compact(manager, **kwargs):
+        if not manager.current_view:
+            manager.create_view("short", [Message("assistant", "the summary")])
+            manager.switch_view("short")
+            yield Message("system", "compacted it", metadata={"context_only": True})
+
+    hook(HookType.TURN_POST, compact)
+    app = make_app()
+    app.inline = True
+    shown = []
+    show = app._show_message
+
+    def record(msg):
+        shown.append(msg.content)
+        show(msg)
+
+    monkeypatch.setattr(app, "_show_message", record)
+    async with app.run_test(size=(100, 40)) as pilot:
+        await _send(app, pilot, "hello")
+        await _until(pilot, lambda: not app.generating and app.manager.current_view)
+    assert shown.count("compacted it") == 1
+    assert "the summary" not in shown
 
 
 @pytest.mark.asyncio

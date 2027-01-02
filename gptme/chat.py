@@ -1167,17 +1167,24 @@ def _finish_stopped_turn(manager: "LogManager", exc: SessionCompleteException) -
         logger.exception("TURN_POST during session-complete failed")
 
 
-def _trigger_turn_post(manager: "LogManager") -> None:
+def _trigger_turn_post(manager: "LogManager", *, interrupted: bool = False) -> None:
     """Trigger post-process hooks after message processing completes (turn.post).
 
-    Note: pre-commit checks and autocommit are now handled by hooks.
+    Note: pre-commit checks and autocommit are now handled by hooks. Hooks that
+    take ``interrupted`` can skip slow work the user just stopped.
     """
+    user_stopped = _ended_on_user_interrupt(manager.log)
     if post_msgs := trigger_hook(
         HookType.TURN_POST,
         manager=manager,
+        interrupted=interrupted,
     ):
         for msg in post_msgs:
             manager.append(msg)
+    if user_stopped and not _ended_on_user_interrupt(manager.log):
+        # Compaction can replace the view or append a user-role checkpoint.
+        # Neither is permission to resume generation after Ctrl+C.
+        manager.append(Message("system", INTERRUPT_CONTENT))
     # Returning to the prompt acknowledges this turn, including hook output.
     manager.write(sync=True)
 
@@ -1201,11 +1208,15 @@ def _ended_on_user_interrupt(log: Log) -> bool:
 
     TURN_POST hooks (pre-commit, autocommit) append their output after the
     interrupt marker, so scan the trailing system messages, not just the last.
+    As in :func:`_should_prompt_for_input`, a tool result with the same text is
+    not the marker, unless the call was denied.
     """
     for msg in reversed(log.messages):
         if msg.role != "system":
             return False
-        if msg.content == INTERRUPT_CONTENT:
+        if msg.content == INTERRUPT_CONTENT and (
+            not msg.call_id or (msg.metadata or {}).get("tool_status") == "denied"
+        ):
             return True
     return False
 

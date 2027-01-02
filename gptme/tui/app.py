@@ -83,6 +83,7 @@ from textual.worker import Worker, WorkerState
 from ..chat import (
     StepPersister,
     _close_interrupted_tool_calls,
+    _ended_on_user_interrupt,
     _should_prompt_for_input,
     _trigger_turn_post,
     maybe_start_auto_naming,
@@ -4389,9 +4390,10 @@ class GptmeApp(App):
         self._terminal_outcome: State = "idle"
         self._last_program_status: tuple[State, Kind | None] | None = None
         self._interrupt_event = threading.Event()
+        self._turn_interrupts = 0
         # see _interrupt_step()
         self._generation_thread: int | None = None
-        self._step_lock = threading.Lock()
+        self._step_lock = threading.RLock()
         self._in_step = False
         self._step_processes: set[int] = set()  # started during the step
         self._quitting = False
@@ -6368,6 +6370,7 @@ class GptmeApp(App):
             else None
         )
         self.generating = True
+        self._turn_interrupts = 0
         self._interrupt_event.clear()
         self._set_state("generating")
         self.run_worker(
@@ -6503,6 +6506,8 @@ class GptmeApp(App):
 
     def _generation_body(self) -> None:
         """Runs the step loop until no more runnable tools."""
+        from ..tools.subagent.stop import stop_turn_subagents
+
         turn_started_at = time.time()
         manager = self.manager
         persister = StepPersister(manager)
@@ -6523,10 +6528,10 @@ class GptmeApp(App):
         follow_up = StepFollowUp()
         turn_post_ran = False
 
-        def turn_post(manager: LogManager) -> None:
+        def turn_post(manager: LogManager, *, interrupted: bool = False) -> None:
             nonlocal turn_post_ran
             turn_post_ran = True
-            _trigger_turn_post(manager)
+            _trigger_turn_post(manager, interrupted=interrupted)
 
         invocation_id = self._active_skill_invocation_id
         outcome: SkillPhase = "abandoned"
@@ -6658,7 +6663,9 @@ class GptmeApp(App):
                 def finish_step(manager: LogManager) -> None:
                     for msg in trigger_hook(HookType.STEP_POST, manager=manager):
                         manager.append(mid_turn_hook_msg(msg))
-                    follow_up.after_step(manager)
+                    # trigger_hook() swallows the Ctrl+C that stopped a hook
+                    if not self._interrupt_event.is_set():
+                        follow_up.after_step(manager)
 
                 if not self._run_hooks(manager, finish_step):
                     break
@@ -6722,6 +6729,33 @@ class GptmeApp(App):
                 # next step sees them instead of waiting for the turn to end.
                 for msg in self.call_from_thread(self._take_steer_prompts):
                     manager.append(msg)
+            # However the turn ended, its tools may have changed files: run the
+            # checks and autocommit, like the CLI.
+            if not turn_post_ran and not self._quitting:
+                if self._interrupt_event.is_set():
+                    # Stop writers before checks/autocommit inspect their files.
+                    # The finally below remains the fallback for earlier errors.
+                    stop_turn_subagents(manager, turn_started_at)
+                    if not _ended_on_user_interrupt(manager.log):
+                        # It came between steps. Without the marker, a resume
+                        # would go on with what the user stopped.
+                        marker = manager.append(Message("system", INTERRUPT_CONTENT))
+                        self.call_from_thread(self._on_step_message, marker)
+                    # Consume only the first Ctrl+C. A second may have landed
+                    # while the worker was showing the interrupted messages.
+                    # Share the lock with action_interrupt so that press cannot
+                    # be erased between checking the count and clearing it.
+                    with self._step_lock:
+                        if self._turn_interrupts <= 1:
+                            self._interrupt_event.clear()
+                    try:
+                        self._run_hooks(
+                            manager, functools.partial(turn_post, interrupted=True)
+                        )
+                    finally:
+                        self._interrupt_event.set()
+                else:
+                    self._run_hooks(manager, turn_post)
         except SessionCompleteException:
             # complete tool is filtered out in interactive TUI mode, but a
             # resumed autonomous conversation may still have it loaded
@@ -6748,8 +6782,6 @@ class GptmeApp(App):
             self.call_from_thread(self._show_info, f"Error: {reason}", True)
         finally:
             if self._interrupt_event.is_set():
-                from ..tools.subagent.stop import stop_turn_subagents
-
                 stop_turn_subagents(manager, turn_started_at)
             if self._interrupt_event.is_set() or self._quitting:
                 outcome = "abandoned"
@@ -6769,7 +6801,7 @@ class GptmeApp(App):
         In the worker. Ctrl+C stops them like a step, since they can take long
         (compaction asks the model, checks run commands). False if it did.
         """
-        view, before = manager.current_view, len(manager.log)
+        view, before = manager.current_view, len(manager.full_log)
         self._step_processes = start_tracking()
         try:
             with self._step_lock:
@@ -6784,10 +6816,14 @@ class GptmeApp(App):
             self._restore_terminal()
         if interrupted := self._interrupt_event.is_set():
             self._terminal_outcome = "idle"
-            manager.append(Message("system", INTERRUPT_CONTENT))
-        # If these hooks compacted, the messages are in another log.
-        if not self._redraw_compacted() and manager.current_view == view:
-            for msg in manager.log.messages[before:]:
+            if not _ended_on_user_interrupt(manager.log):
+                manager.append(Message("system", INTERRUPT_CONTENT))
+        # If these hooks compacted, the messages are in another log: the full one
+        # has them too. Scrollback can't be redrawn, so inline mode prints them.
+        if not self._redraw_compacted() and (
+            self.inline or manager.current_view == view
+        ):
+            for msg in manager.full_log.messages[before:]:
                 self.call_from_thread(self._on_step_message, msg)
         return not interrupted
 
@@ -7334,10 +7370,15 @@ class GptmeApp(App):
         self._dismiss_dialog()
         # An idle parent can still have children or watches in flight. Keep
         # their notifications visible, but suppress autowake until a user turn.
-        self._interrupt_event.set()
+        with self._step_lock:
+            self._turn_interrupts += 1
+            self._interrupt_event.set()
+            # In the same lock: a raise that came later could hit the
+            # end-of-turn checks, which only a second Ctrl+C may stop.
+            if self.generating:
+                self._interrupt_step()
         if self.generating:
             self._set_state("interrupting…")
-            self._interrupt_step()
 
     def _leave_step(self) -> None:
         """End the window in which Ctrl+C raises into this (worker) thread.

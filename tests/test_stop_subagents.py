@@ -963,13 +963,27 @@ def test_partial_output_of_a_stopped_cell_is_kept(
     assert "PARTIAL" in outputs[0]
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
-async def test_tui_ctrl_c_stops_the_subagent(tmp_path, monkeypatch):
+async def test_tui_ctrl_c_stops_the_subagent(tmp_path, monkeypatch, request):
     pytest.importorskip("textual")
+    from gptme.hooks import HookType, register_hook, unregister_hook
     from gptme.tui.app import GptmeApp
 
     reply, started, finished = _delegate_and_wait(tmp_path)
     replies: list[str] = []
+    child_status_at_check: list[str] = []
+
+    def check(manager, **kwargs):
+        if manager.logdir == tmp_path / "log":
+            # Autocommit must not race a child that is still executing tools.
+            child_status_at_check.append(_run("w").status().status)
+            yield Message("system", "checked after stopping children")
+
+    register_hook("test.child-stopped-before-check", HookType.TURN_POST, check)
+    request.addfinalizer(
+        lambda: unregister_hook("test.child-stopped-before-check", HookType.TURN_POST)
+    )
 
     def step(log, *args, **kwargs):
         replies.append(reply)
@@ -996,6 +1010,7 @@ async def test_tui_ctrl_c_stops_the_subagent(tmp_path, monkeypatch):
         await app.workers.wait_for_complete()
         assert time.monotonic() - started_at < 4
         assert len(replies) == 1, "the turn went on after Ctrl+C"
+    assert child_status_at_check == ["cancelled"]
     _assert_child_stopped(started_at, finished)
 
 

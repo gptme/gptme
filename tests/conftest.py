@@ -1069,6 +1069,14 @@ def exclude_gh_tool(monkeypatch, clear_tools_before):
 
 
 @pytest.fixture(autouse=True)
+def forget_tool_use_answers():
+    """Tests patch the tool-call parser: don't serve them an earlier test's answers."""
+    from gptme.util.reduce import _tool_use_answers
+
+    _tool_use_answers.clear()
+
+
+@pytest.fixture(autouse=True)
 def init_(monkeypatch, isolate_user_config, exclude_gh_tool):
     # Pass MODEL from env explicitly to avoid picking up stale config.chat.model
     # values left by server tests. When _init_done is reset per-test, init_model()

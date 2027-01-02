@@ -37,6 +37,8 @@ def test_ended_on_user_interrupt_sees_past_turn_post_hook_output():
         [Message("system", "Reached max steps limit (1)")],
         # A previous turn's interrupt must not leak through the next user turn.
         [Message("system", INTERRUPT_CONTENT), Message("assistant", "ok")],
+        # A tool result is not the marker, even with the same text.
+        [Message("system", INTERRUPT_CONTENT, call_id="c1")],
     ],
 )
 def test_not_ended_on_user_interrupt(tail):
@@ -393,3 +395,73 @@ def test_cli_exits_130_after_a_headless_interrupt(
         cli.main, ["--non-interactive", "hello"], catch_exceptions=False
     )
     assert result.exit_code == code
+
+
+@pytest.mark.parametrize("interrupt_path", ["keyboard", "tool-marker"])
+@pytest.mark.parametrize("with_queued", [False, True])
+def test_cli_interrupt_survives_a_compaction_checkpoint_request(
+    tmp_path, monkeypatch, interrupt_path, with_queued
+):
+    """The real turn loop must not run a queued prompt after TURN_POST masks Ctrl+C."""
+    from gptme.hooks import HookType, register_hook
+    from gptme.llm.models import get_model
+    from gptme.tools.autocompact import hook
+
+    clear_hooks()
+    manager = LogManager(
+        [
+            Message("system", "You are a bot"),
+            Message("user", "previous task"),
+            Message("assistant", "done"),
+        ],
+        tmp_path / "conversation",
+        lock=False,
+    )
+    monkeypatch.setattr(hook, "_last_autocompact_attempt", {})
+    monkeypatch.setattr(hook, "_failed_summarize", {})
+    monkeypatch.setattr(hook, "get_default_model", lambda: get_model("openai/gpt-4o"))
+    monkeypatch.setattr(hook, "should_auto_compact", lambda *a, **k: "summarize")
+    monkeypatch.setattr(hook, "_checkpoint_fits", lambda *a: True)
+    seen: list[str] = []
+    checks: list[bool] = []
+
+    def interrupted_step(log, *_args, **_kwargs):
+        seen.append(log.messages[-1].content)
+        if len(seen) > 1:
+            pytest.fail("generated for a queued prompt after Ctrl+C")
+        if interrupt_path == "keyboard":
+            raise KeyboardInterrupt
+        yield Message("system", INTERRUPT_CONTENT, metadata={"interrupt_marker": True})
+
+    def check(manager):
+        checks.append(True)
+        yield Message("system", "end-of-turn check ran")
+
+    monkeypatch.setattr(chat, "step", interrupted_step)
+    register_hook("test.interrupted_checks", HookType.TURN_POST, check)
+    register_hook("test.interrupted_compact", HookType.TURN_POST, hook.autocompact_hook)
+    try:
+        result = chat._run_chat_loop(
+            manager,
+            [Message("user", "first")]
+            + ([Message("user", "queued")] if with_queued else []),
+            False,
+            interactive=False,
+            logdir=manager.logdir,
+        )
+    finally:
+        clear_hooks()
+
+    assert result is True
+    assert seen == ["first"]
+    assert checks == [True]
+    # Preserve the CLI's existing compaction behavior, unlike the TUI's opt-out.
+    assert any(
+        "compaction_checkpoint_view" in (msg.metadata or {}) for msg in manager.log
+    )
+    assert [msg.content for msg in manager.log if msg.content == "queued"] == (
+        ["queued"] if with_queued else []
+    )
+    reloaded = LogManager.load(manager.logdir, lock=False)
+    assert chat._ended_on_user_interrupt(reloaded.log)
+    assert chat._should_prompt_for_input(reloaded.log)

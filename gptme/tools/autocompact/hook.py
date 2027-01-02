@@ -19,6 +19,7 @@ from ...logmanager import prepare_messages
 from ...message import Message, len_tokens
 from ...util.context_budget import get_context_budget
 from ...util.context_measurement import measure_context_tokens
+from ...util.interrupt import hold_thread_interrupt
 from ..base import ToolSpec, ToolUse
 from .config import _get_keep_head
 from .context_provider import CompressionConfig, get_context_provider
@@ -33,6 +34,7 @@ from .handlers import cmd_compact_handler
 from .resume import (
     _apply_native_compaction,
     _checkpoint_fits,
+    _CompactionAppliedInterrupt,
     _resume_via_llm,
     build_checkpoint_prompt,
 )
@@ -266,6 +268,7 @@ def autocompact_hook(
     manager: "LogManager",
     *,
     llm_unlocked: AbstractContextManager[object] | None = None,
+    interrupted: bool = False,
 ) -> Generator[Message | StopPropagation, None, None]:
     """
     Hook that checks if auto-compacting is needed and applies it.
@@ -281,7 +284,10 @@ def autocompact_hook(
 
     Args:
         manager: Conversation manager with log and workspace
+        interrupted: The user just stopped the turn: don't start a model call
     """
+    if interrupted:
+        return
 
     current_time = time.time()
     _prune_attempts(current_time)
@@ -472,8 +478,17 @@ def autocompact_hook(
                 # Create a view branch with compacted content
                 # Master branch (main) stays intact with full history
                 view_name = manager.get_next_view_name()
-                manager.create_view(view_name, compacted_msgs)
-                manager.switch_view(view_name)
+                install_interrupt: KeyboardInterrupt | None = None
+                try:
+                    with hold_thread_interrupt():
+                        manager.create_view(view_name, compacted_msgs)
+                        manager.switch_view(view_name)
+                except KeyboardInterrupt as exc:
+                    if manager.current_view != view_name:
+                        raise
+                    # The view took effect. Publish its bookkeeping before
+                    # handing the deferred Ctrl+C back to the turn loop.
+                    install_interrupt = exc
                 post_trim_count = _effective_message_count(manager.log.messages)
                 _last_autocompact_attempt[conv_key] = (current_time, post_trim_count)
                 # The latch deliberately survives a successful trim: an ineffective
@@ -525,6 +540,8 @@ def autocompact_hook(
                     hide=True,  # Hide to prevent triggering responses
                     ui_only=True,  # Status message: never sent to the provider
                 )
+                if install_interrupt is not None:
+                    raise install_interrupt
         except Exception as e:
             logger.error(f"Auto-compact failed during compaction: {e}")
             # Don't yield error message to avoid triggering more hooks
@@ -537,6 +554,7 @@ def autocompact_hook(
         original_count = len(messages)
         view_before = manager.current_view
         summarize_method = "summarize"
+        summarize_interrupt: KeyboardInterrupt | None = None
         try:
             # Read compact_instructions and keep_recent_tokens from project config
             compact_instructions: str | None = None
@@ -646,6 +664,11 @@ def autocompact_hook(
                     keep_head=_get_keep_head(),
                     checkpoint_response=checkpoint_response,
                 )
+        except _CompactionAppliedInterrupt as exc:
+            # Direct native, overflow and completed checkpoint paths all need
+            # to finalize an installed compaction before propagating Ctrl+C.
+            applied, summarize_method = True, exc.method
+            summarize_interrupt = exc
         except Exception as e:
             logger.error(f"Auto-summarize failed: {e}")
             _failed_summarize[conv_key] = n_messages
@@ -736,7 +759,11 @@ def autocompact_hook(
             )
         except Exception as e:
             logger.error(f"Auto-summarize failed: {e}")
+            if summarize_interrupt is not None:
+                raise summarize_interrupt from e
             return
+        if summarize_interrupt is not None:
+            raise summarize_interrupt
 
 
 # Tool specification
