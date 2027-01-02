@@ -93,3 +93,34 @@ def test_lesson_refresh_registers_linked_skill(user_skills: Path, tmp_path: Path
     assert "Error" not in _lesson_refresh()
     assert "/skill:end" not in get_user_commands()
     assert "/end" not in get_user_commands()
+
+
+def test_alias_collision_does_not_hide_real_directory(user_skills: Path, monkeypatch):
+    """An alias rejected by precedence must not suppress the real file's path."""
+    import os
+
+    earlier = user_skills / ".config" / "gptme" / "lessons" / "alias"
+    earlier.mkdir(parents=True)
+    (earlier / "foo.md").write_text("# Earlier\n\nEarlier lesson.\n")
+    directory = user_skills / ".claude" / "skills"
+    actual = directory / "actual"
+    actual.mkdir(parents=True)
+    (actual / "foo.md").write_text("# Actual\n\nDistinct lesson.\n")
+    (directory / "alias").symlink_to(actual, target_is_directory=True)
+
+    walk = os.walk
+
+    def alias_first(*args, **kwargs):
+        for root, dirs, files in walk(*args, **kwargs):
+            # Filesystem enumeration order is unspecified; force the failing order.
+            dirs.sort(key=lambda name: name != "alias")
+            yield root, dirs, files
+
+    monkeypatch.setattr(os, "walk", alias_first)
+
+    index = LessonIndex()
+
+    assert {lesson.path for lesson in index.lessons} == {
+        earlier / "foo.md",
+        actual / "foo.md",
+    }

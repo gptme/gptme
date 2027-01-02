@@ -226,18 +226,20 @@ def _find_lesson_files(directory: Path, *, followlinks: bool = False) -> list[Pa
     ``node_modules``: npm packages can ship skills of their own, which nobody
     installed as skills. That is about directories below the root:
     ``~/.claude/skills`` itself is searched. Trusted user roots follow directory
-    links, visiting each resolved directory only once to stop cycles and aliases.
+    links, pruning cycles along each ancestry chain. Keep sibling aliases so
+    file-level deduplication can apply relative-path precedence to each spelling.
     """
     md: list[Path] = []
     mdc: list[Path] = []
-    visited: set[str] = set()
+    ancestry: dict[str, frozenset[str]] = {}
     for root, dirs, files in os.walk(directory, followlinks=followlinks):
         if followlinks:
+            parents = ancestry.pop(root, frozenset())
             real_root = os.path.realpath(root)
-            if real_root in visited:
+            if real_root in parents:
                 dirs.clear()
                 continue
-            visited.add(real_root)
+            parents = parents | {real_root}
         dirs[:] = [
             d
             for d in dirs
@@ -245,6 +247,9 @@ def _find_lesson_files(directory: Path, *, followlinks: bool = False) -> list[Pa
             and not d.endswith("worktree")
             and d != "node_modules"
         ]
+        if followlinks:
+            for d in dirs:
+                ancestry[os.path.join(root, d)] = parents
         for name in files:
             normalized = os.path.normcase(name)
             if normalized.endswith(".md"):
