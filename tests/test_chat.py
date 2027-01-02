@@ -2821,6 +2821,27 @@ def test_hoist_resume_msgs_strips_old_copy_embedded_in_startup_prompt():
     assert prepared[1].content == new.content
 
 
+@pytest.mark.parametrize("error_first", [False, True])
+def test_hoist_resume_msgs_keeps_a_core_prompt_that_looks_like_a_profile(error_first):
+    """The core prompt holds the user's --system text, whatever its first line."""
+    from gptme.logmanager.manager import _hoist_resume_msgs
+    from gptme.message import Message
+
+    msgs = [
+        Message("system", "# Agent Profile: explorer\n\nMY RULES", pinned=True),
+        Message("system", "# Agent Profile: explorer\n\nOld instructions."),
+        Message("user", "hello"),
+        _profile_resume_msg("# Agent Profile: explorer\n\nNew instructions."),
+    ]
+    if error_first:
+        msgs.insert(0, Message("system", "Error: no API key"))
+
+    context = "\n".join(m.content for m in _hoist_resume_msgs(msgs))
+    assert "MY RULES" in context
+    assert "New instructions." in context
+    assert "Old instructions." not in context
+
+
 def test_prepare_messages_survives_replacement_prompt_generation():
     """A resume message hoisted after prompt-generation filtering stays provider-visible.
 
