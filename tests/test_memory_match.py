@@ -763,6 +763,84 @@ def test_match_lessons_flag_reads_project_config_lesson_dirs(lesson_env, monkeyp
     assert hit["path"].endswith("rules/infrastructure/trajectory-persistence.md")
 
 
+@pytest.mark.parametrize("source", ["env", "user-config", "cli"])
+def test_match_lessons_keeps_explicit_extra_dir_with_project_alias(
+    lesson_env, monkeypatch, source
+):
+    """A project alias must not hide a library the user explicitly enabled."""
+    workspace = lesson_env.parent / "workspace"
+    workspace.mkdir()
+    (workspace / "skills").symlink_to(lesson_env, target_is_directory=True)
+    monkeypatch.chdir(workspace)
+    monkeypatch.setattr(Path, "home", lambda: lesson_env.parent / "home")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(lesson_env.parent / "config"))
+    args = ["memory", "match", "--lessons", "--format", "json", "--prompt", "-"]
+    if source == "env":
+        monkeypatch.setenv("GPTME_LESSONS_EXTRA_DIRS", str(lesson_env))
+    elif source == "user-config":
+        from gptme.config import get_config
+        from gptme.config.models import LessonsConfig
+
+        monkeypatch.setattr(
+            get_config().user, "lessons", LessonsConfig(dirs=[str(lesson_env)])
+        )
+    else:
+        args.extend(["--lesson-dir", str(lesson_env)])
+    result = CliRunner().invoke(util_main, args, input=INCIDENT_PEER_MESSAGE)
+    assert result.exit_code == 0, result.output
+    (hit,) = json.loads(result.stdout)["hits"]
+    assert hit["path"] == str(lesson_env / "infrastructure/trajectory-persistence.md")
+
+
+@pytest.mark.parametrize("cached_stream", [False, True])
+def test_match_lessons_warnings_leave_json_stdout_clean(
+    lesson_env, monkeypatch, cached_stream
+):
+    """Discovery diagnostics must not mix with machine-readable hook output."""
+    monkeypatch.chdir(lesson_env.parent)
+    monkeypatch.setattr(Path, "home", lambda: lesson_env.parent / "home")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(lesson_env.parent / "config"))
+    monkeypatch.setenv("GPTME_LESSONS_EXTRA_DIRS", str(lesson_env.parent / "missing"))
+
+    class StdoutHandler(logging.Handler):
+        def emit(self, record):
+            sys.stdout.write(self.format(record) + "\n")
+
+    def invoke_with_handler():
+        root = logging.getLogger()
+        handler = (
+            logging.StreamHandler(sys.stdout) if cached_stream else StdoutHandler()
+        )
+        level = root.level
+        root.addHandler(handler)
+        root.setLevel(logging.INFO)
+        try:
+            return CliRunner().invoke(
+                util_main,
+                ["memory", "match", "--lessons", "--format", "json", "--prompt", "-"],
+                input=INCIDENT_PEER_MESSAGE,
+            )
+        finally:
+            root.removeHandler(handler)
+            root.setLevel(level)
+
+    # Cache the handler's stdout under the CLI capture, not pytest's outer stream.
+    import click
+
+    @click.command()
+    def outer():
+        result = invoke_with_handler()
+        sys.stdout.write(result.stdout)
+        sys.stderr.write(result.stderr)
+        assert result.exit_code == 0, result.output
+
+    result = CliRunner().invoke(outer)
+    assert result.exit_code == 0, result.output
+    (hit,) = json.loads(result.stdout)["hits"]
+    assert hit["name"] == "trajectory-persistence"
+    assert "directory not found" in result.stderr
+
+
 @pytest.mark.parametrize("already_loaded", [False, True])
 def test_match_lessons_keeps_project_dirs_classified_while_indexing(
     lesson_env, monkeypatch, already_loaded

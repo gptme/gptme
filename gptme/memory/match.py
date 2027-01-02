@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import sys
 import tempfile
@@ -108,6 +109,12 @@ def lesson_candidates(
 
     config = get_config()
     loaded_here = include_default and config.project is None
+    # Lesson diagnostics must not propagate into a host's stdout log handler:
+    # hook callers parse stdout as JSON, including when a directory is skipped.
+    lesson_logger = logging.getLogger("gptme.lessons")
+    handlers, propagate = lesson_logger.handlers, lesson_logger.propagate
+    lesson_logger.handlers = [logging.StreamHandler(sys.stderr)]
+    lesson_logger.propagate = False
     try:
         if loaded_here:
             # Keep config through indexing: it identifies project-controlled dirs.
@@ -122,6 +129,8 @@ def lesson_candidates(
         print(f"Skipping lesson matching, discovery failed: {e}", file=sys.stderr)
         return []
     finally:
+        lesson_logger.handlers = handlers
+        lesson_logger.propagate = propagate
         if loaded_here:
             config.project = None
 
@@ -134,14 +143,20 @@ def _lesson_search_dirs(
     Default directories keep their spelling: the index confines a project's own
     directories to the workspace by path, and a resolved link would escape that.
     """
-    from ..lessons.index import LessonIndex
+    from ..lessons.index import LessonIndex, _repository_dirs
 
     dirs: list[Path] = []
     if include_default:
         dirs.extend(LessonIndex._default_dirs())
+    _, discovered, configured = _repository_dirs()
+    repository_dirs = discovered | configured
     by_target: dict[Path, Path] = {}
     for d in dirs:
-        by_target.setdefault(d.resolve(), d)
+        if d in repository_dirs:
+            by_target.setdefault(d.resolve(), d)
+        else:
+            # User-enabled targets must win over a confined project alias.
+            by_target[d.resolve()] = d
     for given in lesson_dirs:
         target = Path(given).expanduser().resolve()
         by_target[target] = target
