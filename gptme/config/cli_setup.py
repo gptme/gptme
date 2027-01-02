@@ -27,6 +27,7 @@ from ..tools._allowlist import (
     TOOL_PRESETS,
     apply_spec_to_configured_tools,
     apply_spec_to_profile_tools,
+    apply_spec_to_saved_tools,
     canonicalize_relative_spec,
     excludes_complete,
     expand_tool_allowlist_presets,
@@ -475,6 +476,25 @@ def setup_config_from_cli(
                 allowlist_spec = ""
             else:
                 allowlist_spec = _parse_tool_setting(tools_env)
+    applied_to_saved_tools = False
+    if (
+        allowlist_spec is not None
+        and allowlist_spec.startswith(("+", "-"))
+        and not tools_for_this_run
+        and not tools_from_profile
+        and saved_tools is not None
+    ):
+        # ``--tools=-x`` on a resume changes the conversation's own tools,
+        # which outrank the setting: applying it to the defaults instead
+        # would drop the saved list and turn default tools back on.
+        try:
+            allowlist_spec = apply_spec_to_saved_tools(allowlist_spec, saved_tools)
+        except ValueError as e:
+            raise ToolSettingError(
+                f"Cannot apply tool selection {tool_allowlist!r} to this "
+                f"conversation's saved tools {saved_tools!r}: {e}"
+            ) from e
+        applied_to_saved_tools = True
     elif (
         allowlist_spec is not None
         and allowlist_spec.startswith(("+", "-"))
@@ -534,7 +554,9 @@ def setup_config_from_cli(
             _init_plugins()
         implicit_watch = False
         resolved_tool_allowlist, implicit_watch = resolve_tool_allowlist_spec(
-            allowlist_spec, interactive=interactive, strict=not resumed_selector
+            allowlist_spec,
+            interactive=interactive,
+            strict=not resumed_selector and not applied_to_saved_tools,
         )
         if allowlist_spec.startswith(("+", "-")):
             persist_relative_spec = canonicalize_relative_spec(allowlist_spec)
@@ -544,6 +566,17 @@ def setup_config_from_cli(
             # goes back in the list, so that it may still be enabled when it
             # becomes available during the conversation.
             saved_additions = relative_spec_additions(allowlist_spec)
+        elif applied_to_saved_tools and saved_tools is not None:
+            # The same for names the conversation already had saved: a typed
+            # ``+x``/``-x`` must not make an unavailable saved tool fatal,
+            # while a typed addition still validates strictly below.
+            saved_names = set(saved_tools)
+            if selector := relative_tool_selector(saved_tools):
+                saved_names |= set(relative_spec_additions(selector))
+            saved_additions = tuple(
+                name for name in resolved_tool_allowlist if name in saved_names
+            )
+        if saved_additions:
             not_here = [
                 name
                 for name in unavailable_tools(saved_additions)
