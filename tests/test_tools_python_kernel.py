@@ -7,6 +7,7 @@ therefore slower than the in-process tests.
 """
 
 import os
+import threading
 from unittest.mock import Mock, patch
 
 import pytest
@@ -256,6 +257,39 @@ def test_drain_keeps_text_printed_before_an_interrupt(backend):
         backend._kc = None
     assert partial.stdout == "late\n"
     assert partial.stderr == "warning\n"
+
+
+@pytest.mark.parametrize("draining", [False, True])
+def test_stop_keeps_the_text_that_arrives_in_the_same_moment(
+    backend, monkeypatch, draining
+):
+    """A stop right after a message left the socket must not drop its text."""
+    from gptme.util.interrupt import raise_in_thread
+
+    def receive(timeout):
+        raise_in_thread(threading.get_ident(), KeyboardInterrupt)
+        return {
+            "msg_type": "stream",
+            "parent_header": {"msg_id": "cell"},
+            "content": {"name": "stdout", "text": "PARTIAL\n"},
+        }
+
+    monkeypatch.setattr(backend, "_ensure_started", lambda: None)
+    monkeypatch.setattr(backend, "_exec_silent", lambda *args, **kwargs: None)
+    backend._kc = Mock()
+    backend._kc.execute.return_value = "cell"
+    backend._kc.get_iopub_msg.side_effect = receive
+    backend._active_execute_msg_id = "cell"
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            if draining:
+                backend._drain_until_idle()
+            else:
+                backend.execute("print('PARTIAL')", timeout=5)
+        assert backend.partial_output().stdout == "PARTIAL\n"
+    finally:
+        backend._kc = None
+        backend._active_execute_msg_id = None
 
 
 @pytest.mark.slow

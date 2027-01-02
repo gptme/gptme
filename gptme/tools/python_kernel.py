@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from ..util.install import get_extras_install_command
+from ..util.interrupt import hold_thread_interrupt
 from ..util.processes import list_processes
 from ..util.workspace import current_workspace
 from .shell_memory import Target as MemoryTarget
@@ -1112,7 +1113,7 @@ class KernelBackend:
                 break
             try:
                 # Short poll so we don't block too long after an external interrupt
-                msg = self._kc.get_iopub_msg(timeout=min(remaining, 0.5))
+                msg = self._next_iopub_msg(timeout=min(remaining, 0.5))
             except Exception:
                 # No iopub message within the poll window. A kernel killed by
                 # the memory guard, OOM or a crash sends nothing: check it is
@@ -1152,22 +1153,16 @@ class KernelBackend:
                 visible_images.clear()
                 clear_images_pending = False
 
-            if msg_type == "stream":
-                self._add_stream_text(content)
-
-            elif msg_type == "execute_result":
+            # _next_iopub_msg has already stored the text of stream and display
+            # messages.
+            if msg_type == "execute_result":
                 data = content.get("data", {})
                 collect_output(content, msg_type)
                 text = data.get("text/plain")
                 result_text = _cap_kernel_text(text) if text is not None else None
 
             elif msg_type in ("display_data", "update_display_data"):
-                # explicit display() calls — collect as stdout so they aren't silently dropped
-                data = content.get("data", {})
                 collect_output(content, msg_type)
-                text = data.get("text/plain", "")
-                if text:
-                    stdout.add(text, end="\n")
 
             elif msg_type == "error":
                 import re
@@ -1245,9 +1240,24 @@ class KernelBackend:
             image_notices=image_notices,
         )
 
-    def _add_stream_text(self, content: dict) -> None:
-        if stream := self._streams.get(content.get("name", "")):
-            stream.add(content.get("text", ""))
+    def _next_iopub_msg(self, timeout: float) -> dict:
+        """Receive one message and store the text it has from the current cell.
+
+        A stop that lands between the two would lose the text, so it waits.
+        """
+        with hold_thread_interrupt():
+            msg = self._kc.get_iopub_msg(timeout=timeout)
+            parent_id = msg.get("parent_header", {}).get("msg_id")
+            if parent_id == self._active_execute_msg_id:
+                content = msg.get("content", {})
+                if msg.get("msg_type") == "stream":
+                    if stream := self._streams.get(content.get("name", "")):
+                        stream.add(content.get("text", ""))
+                elif msg.get("msg_type") in ("display_data", "update_display_data"):
+                    # display() calls, kept as stdout so they aren't dropped
+                    if text := content.get("data", {}).get("text/plain", ""):
+                        self._streams["stdout"].add(text, end="\n")
+            return msg
 
     def partial_output(self) -> KernelExecResult:
         """What the last cell printed so far, for a cell that was interrupted."""
@@ -1268,17 +1278,11 @@ class KernelBackend:
         # One clock read per poll: pyzmq blocks forever on a negative timeout.
         while (remaining := deadline - _monotonic()) > 0:
             try:
-                msg = self._kc.get_iopub_msg(timeout=min(remaining, 0.5))
+                msg = self._next_iopub_msg(timeout=min(remaining, 0.5))
             except queue.Empty:
                 continue
             except Exception:
                 break
-            if (
-                msg.get("msg_type") == "stream"
-                and msg.get("parent_header", {}).get("msg_id")
-                == self._active_execute_msg_id
-            ):
-                self._add_stream_text(msg.get("content", {}))
             if (
                 msg.get("msg_type") == "status"
                 and msg.get("parent_header", {}).get("msg_id")

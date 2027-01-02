@@ -245,6 +245,23 @@ def test_raise_in_thread_stops_interruptible_sleep():
     assert time.sleep.__name__ == "sleep"  # restored
 
 
+@pytest.mark.parametrize("error", [None, ValueError])
+def test_held_interrupt_lands_after_the_block(error):
+    """Also when the block ends with its own error, such as an empty poll."""
+    from gptme.util import interrupt
+
+    steps = []
+    with pytest.raises(KeyboardInterrupt):
+        with interrupt.hold_thread_interrupt():
+            interrupt.raise_in_thread(threading.get_ident(), KeyboardInterrupt)
+            steps.append("stored")
+            if error:
+                raise error
+        steps.append("ran on")
+    assert steps == ["stored"]
+    assert not interrupt._held
+
+
 def test_clear_pending_leaves_an_empty_slot_alone(monkeypatch):
     """On Python 3.11 clearing an empty slot hangs the thread under --profile."""
     import ctypes
