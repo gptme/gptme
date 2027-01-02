@@ -497,7 +497,7 @@ Execute shell? [Y/n/c/e/a/?]
 ```
 
 Read the preview first: `y` or Enter runs it, `n` declines it, and `?` explains
-the other choices. Read-only commands can run without asking.
+the other choices. A few commands, such as `ls`, run without asking: see [when it asks](#when-it-asks).
 
 ### Example Commands
 
