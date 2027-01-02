@@ -1368,6 +1368,66 @@ def test_edited_same_profile_on_an_old_prompt_warns(tmp_path):
     assert "OLD-RULES" not in context
 
 
+@pytest.mark.slow
+def test_plain_resume_of_an_edited_profile_does_not_blame_the_env(tmp_path):
+    """gptme#8306: a plain resume never set ``GPTME_AGENT_PROFILE``.
+
+    The unmarked prompt still holds ``OLD-RULES`` and this run appends
+    ``NEW-RULES``, so the warning names that edit. A later
+    ``GPTME_AGENT_PROFILE=other`` still has ``OLD-RULES`` in the prompt: the
+    resume message from the edit is the new text, and that is not a reason to
+    stay quiet.
+    """
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    profile = profiles / "custom.toml"
+    profile.write_text(
+        'name = "custom"\ndescription = "test"\nsystem_prompt = "OLD-RULES"\n'
+    )
+    (profiles / "other.toml").write_text(
+        'name = "other"\ndescription = "test"\nsystem_prompt = "OTHER-RULES"\n'
+    )
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "custom", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    _drop_profile_record(tmp_path, everything=True)
+    unmarked = (tmp_path / "logs" / "resume-fmt" / "conversation.jsonl").read_text()
+
+    unchanged = _run_cli(tmp_path, "same", tools=None)
+    assert unchanged.returncode == 0, unchanged.stderr
+    assert "holds the instructions" not in _said(unchanged)
+    # That resume may append the same text. Put the unmarked prompt back so
+    # the edit is judged on its own, not against that copy.
+    (tmp_path / "logs" / "resume-fmt" / "conversation.jsonl").write_text(unmarked)
+
+    profile.write_text(
+        'name = "custom"\ndescription = "test"\nsystem_prompt = "NEW-RULES"\n'
+    )
+    plain = _run_cli(tmp_path, "edited", tools=None)
+    assert plain.returncode == 0, plain.stderr
+    said = _said(plain)
+    assert "holds the instructions of profile 'custom'" in said
+    assert "GPTME_AGENT_PROFILE" not in said
+    assert "current instructions" in said
+    assert "--agent-profile custom" in said
+    context = _provider_context(tmp_path)
+    assert "OLD-RULES" in context
+    assert "NEW-RULES" in context
+
+    env_run = _run_cli(
+        tmp_path, "override", extra_env={"GPTME_AGENT_PROFILE": "other"}, tools=None
+    )
+    assert env_run.returncode == 0, env_run.stderr
+    said = _said(env_run)
+    assert "holds the instructions of profile 'custom'" in said
+    assert "GPTME_AGENT_PROFILE" in said
+    sent = _sent_during_last_run(tmp_path)
+    assert "OLD-RULES" in sent
+    assert "OTHER-RULES" in sent
+    assert "NEW-RULES" not in sent
+
+
 def test_profile_warning_is_not_repeated_when_the_message_is_already_there(
     tmp_path, caplog
 ):

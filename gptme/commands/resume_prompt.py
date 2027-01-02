@@ -10,6 +10,7 @@ of the new place.
 """
 
 import logging
+import os
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING
 
@@ -581,7 +582,10 @@ def _profile_left_in_old_prompt(log: "Iterable[Message]", msg: "Message") -> str
     ):
         return None
     # An older resume may have added the profile as a message of its own, which
-    # this one supersedes. It is in the prompt only if the prompt holds its text.
+    # this one supersedes. That message's text missing from the prompt is not
+    # enough: an edit leaves the old copy in the prompt and the new text only
+    # in the message. The profile was never in the prompt when its header is
+    # absent too.
     applied = next(
         (
             m
@@ -591,12 +595,12 @@ def _profile_left_in_old_prompt(log: "Iterable[Message]", msg: "Message") -> str
         ),
         None,
     )
-    if applied is not None and not any(
-        isinstance(m.content, str) and applied.content in m.content
-        for m in _leading_system_messages(log)
-        if m is not applied
+    if applied is not None and not _leading_contains(
+        log, applied.content, skip=applied
     ):
-        return None
+        header = f"# Agent Profile: {name}\n\n"
+        if not _leading_contains(log, header, skip=applied):
+            return None
     profile = get_profile(name)
     if profile is not None and not profile.system_prompt:
         return None
@@ -611,6 +615,30 @@ def _leading_system_messages(msgs: "Iterable[Message]") -> "list[Message]":
             break
         leading.append(msg)
     return leading
+
+
+def _leading_contains(
+    log: "Iterable[Message]", text: str, *, skip: "Message | None" = None
+) -> bool:
+    """Whether a leading system message other than ``skip`` contains ``text``."""
+    return any(
+        m is not skip and isinstance(m.content, str) and text in m.content
+        for m in _leading_system_messages(log)
+    )
+
+
+def _message_is_env_profile(msg: "Message") -> bool:
+    """Whether ``msg`` is this run's ``GPTME_AGENT_PROFILE``.
+
+    A different name sets ``run_scope``. The same name is re-applied without
+    it, and the environment variable is what distinguishes that from a plain
+    resume of the saved profile.
+    """
+    if (msg.metadata or {}).get("run_scope"):
+        return True
+    chosen = os.environ.get("GPTME_AGENT_PROFILE")
+    content = msg.content if isinstance(msg.content, str) else ""
+    return bool(chosen) and content.startswith(f"# Agent Profile: {chosen}\n")
 
 
 def _apply_resume_msgs(manager: "LogManager", resume_msgs: "list[Message]") -> None:
@@ -683,15 +711,26 @@ def _apply_resume_msgs(manager: "LogManager", resume_msgs: "list[Message]") -> N
         if not only_replaces and (
             kept := _profile_left_in_old_prompt(manager.log, msg)
         ):
-            logger.warning(
-                "This conversation's system prompt is from an older gptme and "
-                "holds the instructions of profile '%s', which gptme cannot take "
-                "out of it. This run gets those as well as the instructions of "
-                "GPTME_AGENT_PROFILE. To use only the new profile, resume with "
-                "--agent-profile NAME: that saves it with the conversation and "
-                "replaces the old prompt.",
-                kept,
-            )
+            if _message_is_env_profile(msg):
+                logger.warning(
+                    "This conversation's system prompt is from an older gptme and "
+                    "holds the instructions of profile '%s', which gptme cannot take "
+                    "out of it. This run gets those as well as the instructions of "
+                    "GPTME_AGENT_PROFILE. To use only the new profile, resume with "
+                    "--agent-profile NAME: that saves it with the conversation and "
+                    "replaces the old prompt.",
+                    kept,
+                )
+            else:
+                logger.warning(
+                    "This conversation's system prompt is from an older gptme and "
+                    "holds the instructions of profile '%s', which gptme cannot take "
+                    "out of it. Those are an older copy: this run also sends the "
+                    "profile's current instructions. To use only the current ones, "
+                    "resume with --agent-profile %s.",
+                    kept,
+                    kept,
+                )
 
         manager.append(msg)
 
