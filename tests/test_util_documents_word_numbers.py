@@ -639,3 +639,60 @@ def test_rules_without_an_id_do_not_number_plain_text(
         else "",
     )
     assert _lines(path) == ["plain", "1. numbered", "plain"]
+
+
+def test_level_named_by_a_style_beats_the_level_of_its_base(tmp_path: Path) -> None:
+    """The expected numbers are what LibreOffice 26.8 shows for this file."""
+    path = _word(
+        tmp_path / "derived.docx",
+        _p("one", style="H1")
+        + _p("a", style="Sub")
+        + _p("b", style="Sub")
+        + _p("two", style="H1")
+        + _p("three", style="Plain"),
+        numbering=_abstract(
+            0,
+            _level(0, "upperRoman", "Article %1", '<w:pStyle w:val="H1"/>'),
+            _level(1, "decimal", "%1.%2", "<w:isLgl/>"),
+        )
+        + _num(1, 0),
+        styles='<w:style w:type="paragraph" w:styleId="H1"><w:pPr><w:numPr>'
+        '<w:numId w:val="1"/></w:numPr></w:pPr></w:style>'
+        '<w:style w:type="paragraph" w:styleId="Sub"><w:basedOn w:val="H1"/>'
+        '<w:pPr><w:numPr><w:ilvl w:val="1"/></w:numPr></w:pPr></w:style>'
+        '<w:style w:type="paragraph" w:styleId="Plain"><w:basedOn w:val="H1"/>'
+        "</w:style>",
+    )
+    assert _lines(path) == [
+        "Article I one",
+        "1.1 a",
+        "1.2 b",
+        "Article II two",
+        "Article III three",
+    ]
+
+
+def test_crossed_out_text_is_one_piece_without_outer_spaces(tmp_path: Path) -> None:
+    def struck(text: str) -> str:
+        return (
+            "<w:r><w:rPr><w:strike/></w:rPr>"
+            f'<w:t xml:space="preserve">{text}</w:t></w:r>'
+        )
+
+    path = _word(
+        tmp_path / "struck.docx",
+        "<w:p><w:r><w:t>Due in</w:t></w:r>"
+        + struck(" ")
+        + struck(" 30")
+        + '<w:commentRangeStart w:id="1"/><w:bookmarkStart w:id="2" w:name="b"/>'
+        + struck(" days ")
+        + '<w:commentRangeEnd w:id="1"/><w:r><w:t>now</w:t></w:r></w:p>'
+        + f'<w:p><w:hyperlink r:id="link">{struck("the old site")}</w:hyperlink></w:p>'
+        + f'<w:p><w:hyperlink r:id="link">{struck("a.example")}</w:hyperlink></w:p>',
+        link="https://a.example",
+    )
+    assert _lines(path) == [
+        "Due in  ~~30 days~~ now",
+        "~~the old site~~ (https://a.example)",
+        "~~a.example~~",
+    ]

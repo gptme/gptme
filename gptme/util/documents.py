@@ -648,8 +648,9 @@ def _docx_blocks(
         except DocumentError:
             note = ET.Element("comment")
             notes.append(("[The comments of this document could not be read]", note))
-        _docx_mark_links(body, _docx_link_targets(r, main))
         _docx_mark_struck(body)
+        # After the strikes: the address is ours, not part of the crossed-out text.
+        _docx_mark_links(body, _docx_link_targets(r, main))
     headers, footers = _docx_headers_footers(r, body, rels, styles)
     yield from ((block, False) for block in headers)
     yield from ((block, True) for block in _docx_content(body, styles))
@@ -775,7 +776,7 @@ def _docx_shows_address(shown: str, target: str) -> bool:
 
     ``https://a.example.evil.test`` does not show that a link leads to ``a.example``.
     """
-    words = (word.strip("()[]<>\"',;:.") for word in shown.split())
+    words = (word.strip("()[]<>\"',;:.~") for word in shown.split())
     return _bare_address(target) in map(_bare_address, (shown, *words))
 
 
@@ -798,12 +799,17 @@ def _docx_mark_links(body: ET.Element, targets: dict[str, str]) -> None:
         texts[-1].text = f"{texts[-1].text} ({target})"
 
 
+# Marks between two runs that do not interrupt the text.
+_DOCX_POINTS = {"proofErr", "bookmarkStart", "bookmarkEnd"}
+_DOCX_POINTS |= {"commentRangeStart", "commentRangeEnd"}
+
+
 def _docx_mark_struck(body: ET.Element) -> None:
     """Put ``~~`` around text that is crossed out but still in the document."""
     for parent in [body, *_docx_live(body)]:
         struck: list[ET.Element] = []
         for child in [*parent, None]:
-            if child is not None and _local(child.tag) in ("proofErr", "bookmarkEnd"):
+            if child is not None and _local(child.tag) in _DOCX_POINTS:
                 continue
             if (
                 child is not None
@@ -812,9 +818,16 @@ def _docx_mark_struck(body: ET.Element) -> None:
             ):
                 struck += [e for e in child if _local(e.tag) == "t" and e.text]
                 continue
-            if "".join(e.text or "" for e in struck).strip():
-                struck[0].text = f"~~{struck[0].text}"
-                struck[-1].text = f"{struck[-1].text}~~"
+            # Spaces stay outside: "~~ 30 days~~" is not crossed out in Markdown.
+            words = [e for e in struck if (e.text or "").strip()]
+            if words:
+                first, last = words[0], words[-1]
+                text = first.text or ""
+                start = len(text) - len(text.lstrip())
+                first.text = f"{text[:start]}~~{text[start:]}"
+                text = last.text or ""
+                end = len(text.rstrip())
+                last.text = f"{text[:end]}~~{text[end:]}"
             struck = []
 
 
@@ -915,17 +928,13 @@ def _docx_number_paragraphs(
         levels = abstracts.get(abstract, {}) | overrides
         level = _docx_ilvl(ilvl)
         if from_style:
-            # Prefer the paragraph's style over its ancestors, not level order.
-            level = next(
-                (
-                    n
-                    for name in seen
-                    if name is not None
-                    for n, lvl in levels.items()
-                    if lvl.style == name
-                ),
-                level,
-            )
+            # The nearest style decides, by standing for a level or by naming one.
+            for name in seen:
+                stands_for = [n for n, lvl in levels.items() if lvl.style == name]
+                if stands_for:
+                    level = stands_for[0]
+                if stands_for or own[name][1] is not None:
+                    break
         rule = levels.get(level)
         if rule is None:
             continue
